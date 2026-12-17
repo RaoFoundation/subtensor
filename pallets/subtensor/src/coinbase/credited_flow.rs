@@ -215,7 +215,7 @@ impl Slice {
     }
 }
 
-#[crate::freeze_struct("1a37a8fa6d78f676")]
+#[crate::freeze_struct("1b77975772e51b91")]
 #[derive(
     Default, Clone, codec::Encode, codec::Decode, scale_info::TypeInfo, Debug, PartialEq, Eq,
 )]
@@ -224,6 +224,7 @@ pub struct Purchase {
     stake: Slice,
     borrow: Slice,
     buy_long: Slice,
+    bonded: Exposure,
 }
 impl Purchase {
     fn advance(&mut self, now: Clocks) {
@@ -233,11 +234,13 @@ impl Purchase {
         self.stake.advance(d, f);
         self.borrow.advance(d, f);
         self.buy_long.advance(d, f);
+        self.bonded.scale(d, f);
     }
     fn total(&self) -> Slice {
         let mut s = self.stake.clone();
         s.combine(&self.borrow, true);
         s.combine(&self.buy_long, true);
+        s.liquid.combine(&self.bonded, true);
         s
     }
 }
@@ -302,6 +305,40 @@ impl<T: Config> Pallet<T> {
         let mut aggregate = FlowUnmatured::<T>::get(net);
         aggregate.advance(now);
         aggregate.withheld
+    }
+
+    /// Record the actual TAO deposited into a subnet's pool at registration as a
+    /// price-only pending component. Never enters CreditedFlow.
+    pub(crate) fn record_initial_pool_funding(net: NetUid, amount: TaoBalance) {
+        let rao = u64::from(amount);
+        if !net.is_root() && rao > 0 {
+            SubnetInitialFunding::<T>::insert(net, (rao, Self::flow_clocks()));
+        } else {
+            SubnetInitialFunding::<T>::remove(net);
+        }
+    }
+
+    /// Price-only pending initial pool funding for `net` at `now`, aged on the exact
+    /// same decay and maturity clocks as `FlowUnmatured.withheld`.
+    /// For subnets registered before this upgrade (`SubnetInitialFunding` absent),
+    /// lazily ages `SubnetLocked(net)` from `NetworkRegisteredAt(net)` using the
+    /// live `FlowDecayRate` and `FlowMaturityRate` so old established pools start
+    /// fully matured (~0) while recently registered pools carry their real remaining
+    /// pending seed without any migration.
+    pub(super) fn pending_initial_funding_at(net: NetUid, now: Clocks) -> U64F64 {
+        if let Some((amount, registered_at)) = SubnetInitialFunding::<T>::get(net) {
+            return U64F64::saturating_from_num(amount).saturating_mul(aging(now, registered_at));
+        }
+        let locked = u64::from(SubnetLocked::<T>::get(net));
+        if locked == 0 {
+            return U64F64::default();
+        }
+        let reg_block = NetworkRegisteredAt::<T>::get(net);
+        let age = Self::get_current_block_as_u64().saturating_sub(reg_block);
+        let d_elapsed = periods(age, FlowDecayRate::<T>::get());
+        let m_elapsed = periods(age, FlowMaturityRate::<T>::get());
+        let factor = decay(d_elapsed).saturating_mul(decay(m_elapsed));
+        U64F64::saturating_from_num(locked).saturating_mul(factor)
     }
 
     pub fn credited_flow(net: NetUid) -> (i128, U64F64, I96F32) {
@@ -495,6 +532,35 @@ impl<T: Config> Pallet<T> {
 
     // Source already debited. Basket accounting maintains the post-sale
     // denominator even for escrow with thousands of historical validators.
+    pub(crate) fn flow_bond(net: NetUid, owner: &T::AccountId, c: TaoBalance) {
+        let c = u64::from(c);
+        if c > 0 && FlowNet::<T>::contains_key(net) {
+            Self::update_net(net, i128::from(c));
+            let a = U64F64::saturating_from_num(c);
+            let add = Exposure::new(a, a, FlowStakeBonusBps::<T>::get());
+            Self::edit_purchase(net, owner, |p| p.bonded.combine(&add, true));
+        }
+    }
+
+    pub(crate) fn flow_unbond(
+        net: NetUid,
+        owner: &T::AccountId,
+        released: AlphaBalance,
+        old_locked: AlphaBalance,
+    ) {
+        let released = u64::from(released);
+        let old_locked = u64::from(old_locked);
+        if released > 0 && old_locked > 0 && FlowPosition::<T>::contains_key(net, owner) {
+            Self::edit_purchase(net, owner, |p| {
+                let mut part = p.bonded.clone();
+                let frac = periods(released, old_locked);
+                part.scale(frac, frac);
+                p.bonded.combine(&part, false);
+                p.stake.liquid.combine(&part, true);
+            });
+        }
+    }
+
     fn flow_take(
         net: NetUid,
         owner: &T::AccountId,
@@ -511,17 +577,20 @@ impl<T: Config> Pallet<T> {
         let mut part = Purchase::default();
         Self::edit_purchase(net, owner, |p| {
             if let Some(sold) = alpha {
+                let sold_u64: u64 = sold.into();
                 let total = if owner == &Self::get_beta_escrow_account_id() {
-                    SubnetBasketLiveAlpha::<T>::get(net).saturating_add(sold.into())
+                    SubnetBasketLiveAlpha::<T>::get(net).saturating_add(sold_u64)
                 } else {
-                    total_before
+                    let raw: u64 = total_before
                         .unwrap_or_else(|| {
                             Self::total_coldkey_alpha_on_subnet(owner, net).saturating_add(sold)
                         })
-                        .into()
+                        .into();
+                    let bonded: u64 = Self::total_miner_collateral_for_coldkey(owner, net).into();
+                    raw.saturating_sub(bonded).max(sold_u64)
                 };
                 part.stake = p.stake.clone();
-                part.stake.scale(periods(sold.into(), total));
+                part.stake.scale(periods(sold_u64, total));
                 p.stake.combine(&part.stake, false);
             } else {
                 part = core::mem::take(p);
@@ -587,6 +656,7 @@ impl<T: Config> Pallet<T> {
                 p.stake.combine(&part.stake, true);
                 p.borrow.combine(&part.borrow, true);
                 p.buy_long.combine(&part.buy_long, true);
+                p.bonded.combine(&part.bonded, true);
             });
         }
     }
@@ -618,19 +688,39 @@ impl<T: Config> Pallet<T> {
             });
         }
     }
-    // A buy-long principal sale can consume the entire refund. In that
-    // case the remaining U continues its ramp without a sellable claim.
-    pub(crate) fn flow_detach_buy_long(net: NetUid, owner: &T::AccountId) {
-        if !FlowPosition::<T>::contains_key(net, owner) {
+    // A buy-long principal sale or default can consume part or all of the
+    // collateral without a flow_out debit. Detach that proportional slice into
+    // `FlowUnmatured` (preserving both withheld U and bonus) so it continues
+    // ramping cleanly without being matured by a dust sell and without any
+    // boundary discontinuity between 0 and 1 RAO remaining.
+    pub fn flow_detach_buy_long_slice(
+        net: NetUid,
+        owner: &T::AccountId,
+        detached: u64,
+        total: u64,
+    ) {
+        if detached == 0 || total == 0 || !FlowPosition::<T>::contains_key(net, owner) {
             return;
         }
-        let mut pending = U64F64::default();
+        let mut detached_slice = Slice::default();
         Self::edit_purchase(net, owner, |p| {
-            pending = core::mem::take(&mut p.buy_long).total().pending;
+            detached_slice = p.buy_long.clone();
+            detached_slice.scale(periods(detached, total));
+            p.buy_long.combine(&detached_slice, false);
         });
-        if pending > U64F64::default() {
-            FlowUnmatured::<T>::mutate(net, |a| a.withheld = a.withheld.saturating_add(pending));
+        let exposure = detached_slice.total();
+        if exposure.pending > U64F64::default()
+            || exposure.bonus.principal > U256::zero()
+            || exposure.bonus.pending > U256::zero()
+        {
+            FlowUnmatured::<T>::mutate(net, |a| {
+                a.withheld = a.withheld.saturating_add(exposure.pending);
+                a.bonus.combine(&exposure.bonus, true);
+            });
         }
+    }
+    pub(crate) fn flow_detach_buy_long(net: NetUid, owner: &T::AccountId) {
+        Self::flow_detach_buy_long_slice(net, owner, 1, 1);
     }
     pub(crate) fn flow_release(net: NetUid, owner: &T::AccountId, buy: bool) {
         if FlowPosition::<T>::contains_key(net, owner) {

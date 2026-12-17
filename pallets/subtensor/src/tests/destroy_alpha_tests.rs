@@ -496,6 +496,10 @@ fn test_destroy_alpha_in_out_stakes_settle_stakes_multi_block_total_issuance() {
         status.subnet_distributed_tao = Some(0);
         status.last_key = None;
 
+        // Isolate settle_stakes from the per-block pool liquidity tax, which would
+        // otherwise burn SubnetTAO and change TotalIssuance across next_block().
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(0));
+
         let total_issuance_before = TotalIssuance::<Test>::get();
 
         // Phase 2: settle_stakes with per-call weight enough for 2 out of 10 stakers.
@@ -509,6 +513,7 @@ fn test_destroy_alpha_in_out_stakes_settle_stakes_multi_block_total_issuance() {
             .reads(29)
             .saturating_add(<Test as frame_system::Config>::DbWeight::get().writes(8));
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         let mut last_key = status.last_key.clone();
         let mut completed = false;
         let mut iterations = 0u32;

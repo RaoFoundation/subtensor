@@ -456,18 +456,24 @@ async function ensureEvmWhitelistDisabled() {
 }
 
 async function assertIssuanceMatch(label) {
-  const [balancesIssuance, subtensorIssuance] = await Promise.all([
+  // After migrate_tao_removal_accounting: TotalIssuance == Balances + TotalTaoBurned + gap.
+  const [balancesIssuance, subtensorIssuance, burnedIssuance, gapRaw] = await Promise.all([
     api.query.balances.totalIssuance(),
     api.query.subtensorModule.totalIssuance(),
+    api.query.subtensorModule.totalTaoBurned(),
+    api.query.subtensorModule.issuanceAccountingGap(),
   ]);
   const balances = balancesIssuance.toBigInt();
   const subtensor = subtensorIssuance.toBigInt();
+  const burned = burnedIssuance.toBigInt();
+  const gap = BigInt(gapRaw.toString());
+  const expected = balances + burned + gap;
   assert.equal(
     subtensor,
-    balances,
-    `${label}: SubtensorModule.TotalIssuance ${subtensor} does not match Balances.TotalIssuance ${balances}`
+    expected,
+    `${label}: SubtensorModule.TotalIssuance ${subtensor} does not match Balances ${balances} + TotalTaoBurned ${burned} + IssuanceAccountingGap ${gap} (= ${expected})`
   );
-  console.log(`${label}: issuance match`, balances.toString());
+  console.log(`${label}: issuance match`, { balances: balances.toString(), burned: burned.toString(), gap: gap.toString() });
 }
 
 async function findTransferEnabledSubnet() {

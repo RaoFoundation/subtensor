@@ -189,7 +189,6 @@ class SubnetInfoRuntimeApi:
     get_metagraph = Method('SubnetInfoRuntimeApi', 'get_metagraph')
     get_all_mechagraphs = Method('SubnetInfoRuntimeApi', 'get_all_mechagraphs')
     get_mechagraph = Method('SubnetInfoRuntimeApi', 'get_mechagraph')
-    get_credited_flow = Method('SubnetInfoRuntimeApi', 'get_credited_flow')
     get_dynamic_info = Method('SubnetInfoRuntimeApi', 'get_dynamic_info')
     get_subnet_state = Method('SubnetInfoRuntimeApi', 'get_subnet_state')
     get_selective_metagraph = Method('SubnetInfoRuntimeApi', 'get_selective_metagraph')
@@ -202,6 +201,7 @@ class SubnetInfoRuntimeApi:
     get_subnet_hyperparams_v3 = Method('SubnetInfoRuntimeApi', 'get_subnet_hyperparams_v3')
     get_subnet_emission_weights = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights')
     get_subnet_emission_weights_v2 = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights_v2')
+    get_credited_flow = Method('SubnetInfoRuntimeApi', 'get_credited_flow')
 
 class SubnetRegistrationRuntimeApi:
     get_network_registration_cost = Method('SubnetRegistrationRuntimeApi', 'get_network_registration_cost')
@@ -217,6 +217,13 @@ class SwapRuntimeApi:
 
 class TaggedTransactionQueue:
     validate_transaction = Method('TaggedTransactionQueue', 'validate_transaction')
+
+class TaoRemovalRuntimeApi:
+    get_total_tao_burned = Method('TaoRemovalRuntimeApi', 'get_total_tao_burned')
+    get_total_tao_recycled = Method('TaoRemovalRuntimeApi', 'get_total_tao_recycled')
+    get_tao_burned_last_block = Method('TaoRemovalRuntimeApi', 'get_tao_burned_last_block')
+    get_tao_recycled_last_block = Method('TaoRemovalRuntimeApi', 'get_tao_recycled_last_block')
+    get_tao_removal_mode = Method('TaoRemovalRuntimeApi', 'get_tao_removal_mode')
 
 class TransactionPaymentApi:
     query_info = Method('TransactionPaymentApi', 'query_info')

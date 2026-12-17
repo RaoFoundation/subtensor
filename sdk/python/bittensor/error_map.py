@@ -236,6 +236,8 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "BasketTurnoverBudgetExceeded": _C.RATE_LIMITED,
     "BasketSameSubnet": _C.INVALID_ARGUMENT,
     "BasketSellAllowanceExceeded": _C.POLICY_VIOLATION,
+    "InvalidPoolLiquidityTaxBps": _C.INVALID_ARGUMENT,
+    "InvalidStakerYieldHalfLife": _C.INVALID_ARGUMENT,
     "BasketLiquidityCapExceeded": _C.LIMIT_EXCEEDED,
     "BasketSwapBatchEmpty": _C.INVALID_ARGUMENT,
     "BasketMinOutNotMet": _C.INSUFFICIENT_LIQUIDITY,  # user floor, same family as SlippageTooHigh
@@ -640,6 +642,8 @@ CUSTOM_TRANSACTION_ERRORS: dict[int, str] = {
     25: "NonAssociatedColdKey",
     26: "DelegateTakeTooLow",
     27: "DelegateTakeTooHigh",
+    220: "PqAuthorizationRequired",
+    221: "EcFreezeRejected",
     255: "BadRequest",
 }
 
@@ -760,6 +764,16 @@ DISPATCH_ERRORS: dict[str, tuple[ErrorCode, str]] = {
     "InvalidShieldedTxPubKeyHash": (
         _C.INVALID_ARGUMENT,
         "The shielded extrinsic's public-key hash does not match the expected key.",
+    ),
+    "PqAuthorizationRequired": (
+        _C.NOT_AUTHORIZED,
+        "This Ethereum H160 address is bound or committed to post-quantum "
+        "authorization and no longer accepts legacy ECDSA transactions.",
+    ),
+    "EcFreezeRejected": (
+        _C.DISABLED,
+        "The post-quantum EC freeze rejects this legacy ECDSA transaction "
+        "(value movement, EIP-7702 delegation, or EVM-key association).",
     ),
     "BadRequest": (
         _C.INVALID_ARGUMENT,

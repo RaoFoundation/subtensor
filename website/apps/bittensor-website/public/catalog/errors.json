@@ -366,8 +366,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 681,
-          "url": "/code/pallets/lending/src/lib.rs#L681",
+          "line": 794,
+          "url": "/code/pallets/lending/src/lib.rs#L794",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -519,8 +519,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 531,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L531",
+          "line": 538,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L538",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -582,8 +582,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/shield/src/lib.rs#L267",
+          "line": 279,
+          "url": "/code/pallets/shield/src/lib.rs#L279",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -825,8 +825,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 687,
-          "url": "/code/pallets/lending/src/lib.rs#L687",
+          "line": 800,
+          "url": "/code/pallets/lending/src/lib.rs#L800",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -933,8 +933,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 677,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L677",
+          "line": 732,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L732",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1005,8 +1005,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 731,
-          "url": "/code/pallets/lending/src/lib.rs#L731",
+          "line": 844,
+          "url": "/code/pallets/lending/src/lib.rs#L844",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1023,8 +1023,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 727,
-          "url": "/code/pallets/lending/src/lib.rs#L727",
+          "line": 840,
+          "url": "/code/pallets/lending/src/lib.rs#L840",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1266,8 +1266,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 525,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L525",
+          "line": 532,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L532",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -1329,8 +1329,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 708,
-          "url": "/code/pallets/lending/src/lib.rs#L708",
+          "line": 821,
+          "url": "/code/pallets/lending/src/lib.rs#L821",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1644,8 +1644,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 701,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L701",
+          "line": 756,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L756",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1662,8 +1662,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 699,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L699",
+          "line": 754,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L754",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1860,8 +1860,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 699,
-          "url": "/code/pallets/lending/src/lib.rs#L699",
+          "line": 812,
+          "url": "/code/pallets/lending/src/lib.rs#L812",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -2040,8 +2040,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 697,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L697",
+          "line": 752,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L752",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         },
         {
@@ -2137,8 +2137,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 669,
-          "url": "/code/pallets/lending/src/lib.rs#L669",
+          "line": 782,
+          "url": "/code/pallets/lending/src/lib.rs#L782",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -2227,8 +2227,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 533,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L533",
+          "line": 540,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L540",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -2245,8 +2245,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 709,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L709",
+          "line": 764,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L764",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2893,8 +2893,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 703,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L703",
+          "line": 758,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L758",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3082,8 +3082,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 707,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L707",
+          "line": 762,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L762",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3118,8 +3118,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 521,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L521",
+          "line": 528,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L528",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3225,8 +3225,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 702,
-          "url": "/code/pallets/lending/src/lib.rs#L702",
+          "line": 815,
+          "url": "/code/pallets/lending/src/lib.rs#L815",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3305,8 +3305,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 723,
-          "url": "/code/pallets/lending/src/lib.rs#L723",
+          "line": 836,
+          "url": "/code/pallets/lending/src/lib.rs#L836",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3359,8 +3359,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 679,
-          "url": "/code/pallets/lending/src/lib.rs#L679",
+          "line": 792,
+          "url": "/code/pallets/lending/src/lib.rs#L792",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3377,8 +3377,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 564,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L564",
+          "line": 571,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L571",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3755,9 +3755,27 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 710,
-          "url": "/code/pallets/lending/src/lib.rs#L710",
+          "line": 823,
+          "url": "/code/pallets/lending/src/lib.rs#L823",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
+    "InvalidPoolLiquidityTaxBps": {
+      "code": "invalid_argument",
+      "description": "The annual pool liquidity tax in basis points exceeds 10_000 (100%/yr). `AdminUtils.sudo_set_pool_liquidity_tax_bps` refuses any `bps` above that; the live rate is in `PoolLiquidityTaxBps` (default 0 = off).",
+      "docs_url": "/docs/errors/chain/InvalidPoolLiquidityTaxBps",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPoolLiquidityTaxBps/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 531,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L531",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
     },
@@ -3791,8 +3809,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 705,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L705",
+          "line": 760,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L760",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3965,8 +3983,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 497,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L497",
+          "line": 504,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L504",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         },
         {
@@ -3985,6 +4003,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidSpecName/content.md",
       "pallets": [
         "System"
+      ]
+    },
+    "InvalidStakerYieldHalfLife": {
+      "code": "invalid_argument",
+      "description": "The measured alpha-staker yield EMA half-life must be at least one block. `AdminUtils.sudo_set_staker_yield_half_life_blocks` refuses `blocks < 1`; the live value is in `StakerYieldHalfLifeBlocks` (default 50_400 \u2248 7 days).",
+      "docs_url": "/docs/errors/chain/InvalidStakerYieldHalfLife",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidStakerYieldHalfLife/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 533,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L533",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
       ]
     },
     "InvalidTickRange": {
@@ -4025,8 +4061,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 691,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L691",
+          "line": 746,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L746",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4232,8 +4268,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 515,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L515",
+          "line": 522,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L522",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4250,8 +4286,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 548,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L548",
+          "line": 555,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L555",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4268,8 +4304,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 544,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L544",
+          "line": 551,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L551",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4286,8 +4322,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 546,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L546",
+          "line": 553,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L553",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4304,8 +4340,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 554,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L554",
+          "line": 561,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L561",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4322,8 +4358,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 542,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L542",
+          "line": 549,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L549",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4403,8 +4439,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 720,
-          "url": "/code/pallets/lending/src/lib.rs#L720",
+          "line": 833,
+          "url": "/code/pallets/lending/src/lib.rs#L833",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4421,8 +4457,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 716,
-          "url": "/code/pallets/lending/src/lib.rs#L716",
+          "line": 829,
+          "url": "/code/pallets/lending/src/lib.rs#L829",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4439,8 +4475,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 675,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L675",
+          "line": 730,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L730",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4457,8 +4493,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 689,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L689",
+          "line": 744,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L744",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4475,8 +4511,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 687,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L687",
+          "line": 742,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L742",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4547,8 +4583,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 673,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L673",
+          "line": 728,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L728",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4671,8 +4707,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 683,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L683",
+          "line": 738,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L738",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4689,8 +4725,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 685,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L685",
+          "line": 740,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L740",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4806,8 +4842,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 679,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L679",
+          "line": 734,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L734",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5013,8 +5049,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 540,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L540",
+          "line": 547,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L547",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5076,8 +5112,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 677,
-          "url": "/code/pallets/lending/src/lib.rs#L677",
+          "line": 790,
+          "url": "/code/pallets/lending/src/lib.rs#L790",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5438,8 +5474,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 693,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L693",
+          "line": 748,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L748",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5564,8 +5600,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 568,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L568",
+          "line": 575,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L575",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5582,8 +5618,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 499,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L499",
+          "line": 506,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L506",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5600,8 +5636,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 562,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L562",
+          "line": 569,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L569",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5618,8 +5654,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 501,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L501",
+          "line": 508,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L508",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5636,8 +5672,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 503,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L503",
+          "line": 510,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L510",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5654,8 +5690,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 513,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L513",
+          "line": 520,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L520",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5672,8 +5708,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 558,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L558",
+          "line": 565,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L565",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5690,8 +5726,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 560,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L560",
+          "line": 567,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L567",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5708,8 +5744,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 556,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L556",
+          "line": 563,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L563",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5778,8 +5814,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 712,
-          "url": "/code/pallets/lending/src/lib.rs#L712",
+          "line": 825,
+          "url": "/code/pallets/lending/src/lib.rs#L825",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5814,8 +5850,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 695,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L695",
+          "line": 750,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L750",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5832,8 +5868,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 529,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L529",
+          "line": 536,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L536",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5850,8 +5886,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 550,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L550",
+          "line": 557,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L557",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5868,8 +5904,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 552,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L552",
+          "line": 559,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L559",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5886,8 +5922,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 519,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L519",
+          "line": 526,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L526",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5922,8 +5958,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 673,
-          "url": "/code/pallets/lending/src/lib.rs#L673",
+          "line": 786,
+          "url": "/code/pallets/lending/src/lib.rs#L786",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5940,8 +5976,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 713,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L713",
+          "line": 768,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L768",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5958,8 +5994,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 711,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L711",
+          "line": 766,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L766",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5976,8 +6012,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 719,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L719",
+          "line": 774,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L774",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5994,8 +6030,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 717,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L717",
+          "line": 772,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L772",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6012,8 +6048,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 721,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L721",
+          "line": 776,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L776",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6030,8 +6066,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 715,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L715",
+          "line": 770,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L770",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6057,8 +6093,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 505,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L505",
+          "line": 512,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L512",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6228,8 +6264,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 517,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L517",
+          "line": 524,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L524",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6246,8 +6282,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 523,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L523",
+          "line": 530,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L530",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6435,8 +6471,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 511,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L511",
+          "line": 518,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L518",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6651,8 +6687,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 692,
-          "url": "/code/pallets/lending/src/lib.rs#L692",
+          "line": 805,
+          "url": "/code/pallets/lending/src/lib.rs#L805",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6669,8 +6705,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 666,
-          "url": "/code/pallets/lending/src/lib.rs#L666",
+          "line": 779,
+          "url": "/code/pallets/lending/src/lib.rs#L779",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6696,8 +6732,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 684,
-          "url": "/code/pallets/lending/src/lib.rs#L684",
+          "line": 797,
+          "url": "/code/pallets/lending/src/lib.rs#L797",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6759,8 +6795,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 733,
-          "url": "/code/pallets/lending/src/lib.rs#L733",
+          "line": 846,
+          "url": "/code/pallets/lending/src/lib.rs#L846",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6930,8 +6966,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 671,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L671",
+          "line": 726,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L726",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6984,8 +7020,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 671,
-          "url": "/code/pallets/lending/src/lib.rs#L671",
+          "line": 784,
+          "url": "/code/pallets/lending/src/lib.rs#L784",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -7064,8 +7100,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 509,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L509",
+          "line": 516,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L516",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -7254,8 +7290,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 566,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L566",
+          "line": 573,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L573",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -7380,8 +7416,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/shield/src/lib.rs#L271",
+          "line": 283,
+          "url": "/code/pallets/shield/src/lib.rs#L283",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -7398,8 +7434,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 675,
-          "url": "/code/pallets/lending/src/lib.rs#L675",
+          "line": 788,
+          "url": "/code/pallets/lending/src/lib.rs#L788",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -7759,8 +7795,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 507,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L507",
+          "line": 514,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L514",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -7876,8 +7912,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/shield/src/lib.rs#L269",
+          "line": 281,
+          "url": "/code/pallets/shield/src/lib.rs#L281",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -7975,8 +8011,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 681,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L681",
+          "line": 736,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L736",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -8047,8 +8083,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/shield/src/lib.rs#L273",
+          "line": 285,
+          "url": "/code/pallets/shield/src/lib.rs#L285",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -8182,8 +8218,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 538,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L538",
+          "line": 545,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L545",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]

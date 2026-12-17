@@ -34,7 +34,7 @@ check() {
 from importlib.metadata import version
 
 import bittensor_core
-from bittensor import pq_evm, pq_migration, seed_migration, sp_core
+from bittensor import _policy, pq_evm, pq_migration, seed_migration, sp_core
 
 core = version("bittensor-core")
 missing = [
@@ -43,6 +43,7 @@ missing = [
     if getattr(sp_core, name) is not getattr(bittensor_core, name, None)
 ]
 pq_exports = (
+    "policy_evaluate",
     "PqMigrationKeypair",
     "SlhPqMigrationKeypair",
     "P384RollingKeypair",
@@ -62,8 +63,8 @@ pq_exports = (
 missing.extend(name for name in pq_exports if not hasattr(bittensor_core, name))
 if missing:
     raise SystemExit(f"bittensor-core {core} does not export {', '.join(missing)}")
-# Confirm PQ migration modules import cleanly against this core build.
-assert pq_evm and pq_migration and seed_migration
+# Confirm shared policy and PQ migration modules import cleanly against this core build.
+assert _policy and pq_evm and pq_migration and seed_migration
 print(
     f"bittensor-core {core} exports {', '.join(sp_core._CORE_HELPERS_SINCE)} "
     f"and {len(pq_exports)} PQ migration helpers"

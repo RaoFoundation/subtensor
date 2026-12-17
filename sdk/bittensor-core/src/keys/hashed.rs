@@ -170,6 +170,7 @@ pub fn verify_hashed_authorization_for_account(
 /// Signing additionally requires the original, independent master seed.
 /// When migrated in place from an existing permanent account, `account_override`
 /// preserves that permanent `AccountId32` instead of `account_id(&descriptor)`.
+#[derive(Clone)]
 pub struct HashedKeypair {
     descriptor: Descriptor,
     master_seed: Option<Zeroizing<[u8; 32]>>,
@@ -298,6 +299,7 @@ impl Keypair {
             ));
         }
         Ok(Self {
+            derivation_source: None,
             inner: KeypairInner::Hashed(HashedKeypair {
                 descriptor,
                 master_seed: None,
@@ -342,6 +344,7 @@ impl Keypair {
                 account_override: Some(account),
             }),
             ss58_format: self.ss58_format,
+            derivation_source: self.derivation_source.clone(),
             mnemonic: self.mnemonic.clone(),
             seed: self.seed.clone(),
         })
@@ -415,6 +418,7 @@ impl Keypair {
                 account_override: hashed.account_override,
             }),
             ss58_format: self.ss58_format,
+            derivation_source: self.derivation_source.clone(),
             mnemonic: self.mnemonic.clone(),
             seed: self.seed.clone(),
         })

@@ -118,9 +118,7 @@ def _end_window(position: dict, now: int, seconds_per_block: float) -> str:
 
 
 def _short_end(short: dict, now: int, seconds_per_block: float) -> str:
-    """The end window of a short, or that the chain could not close it in its window."""
-    if short["overdue"]:
-        return "overdue: the chain could not close it and tries again at each charge"
+    """The end window of a short."""
     return _end_window(short, now, seconds_per_block)
 
 
@@ -447,9 +445,8 @@ def show_position(
     duration (7 days at launch) is ended by the chain at a random block of the
     next day. Close it yourself before that if you want your own price limit.
     The chain closes a short with no price bound, if its locked TAO can pay for
-    the whole buy-back. If it cannot, the short stays open, is shown as overdue
-    and pays the highest rate, and the chain tries the close again at each
-    interest charge. A borrow or a long that the chain ends defaults.
+    the whole buy-back. If it cannot, the short is force-settled in that same
+    block as a default. A borrow or a long that the chain ends defaults.
 
     Examples:
 
@@ -664,6 +661,15 @@ _HELP = {
 short_app.command("open", help=_HELP["open_short"], short_help=_short_help("open_short"))(
     intent_command("open_short")
 )
+short_app.command(
+    "open-with-root-stake",
+    help=_HELP.get(
+        "open_short_with_root_stake",
+        "Open a short whose collateral locks your root stake on a hotkey "
+        "(stake stays staked and keeps earning dividends).",
+    ),
+    short_help="Open a short with root-stake collateral",
+)(intent_command("open_short_with_root_stake"))
 short_app.command("close", help=_HELP["close_short"], short_help=_short_help("close_short"))(
     intent_command("close_short")
 )

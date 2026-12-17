@@ -1,7 +1,7 @@
 use super::*;
 
 use sp_runtime::PerU16;
-use sp_std::collections::{btree_map::BTreeMap, btree_set::BTreeSet};
+use sp_std::collections::btree_map::BTreeMap;
 use subtensor_runtime_common::NetUid;
 
 /// Maximum stored delegation fan-in per child on each subnet, including inert edges.
@@ -324,42 +324,24 @@ impl<T: Config> Pallet<T> {
         Self::set_childkeys(pivot.clone(), netuid, new_children_vec.clone());
         weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 1));
 
-        // Build quick-lookup sets for diffing
-        let prev_children_set: BTreeSet<T::AccountId> =
-            prev_children_vec.iter().map(|(_, c)| c.clone()).collect();
-        let new_children_set: BTreeSet<T::AccountId> = new_children_map.keys().cloned().collect();
+        let prev_children_map: BTreeMap<T::AccountId, u64> =
+            prev_children_vec.into_iter().map(|(p, c)| (c, p)).collect();
 
-        // Added children = new / prev
-        for added in new_children_set
-            .iter()
-            .filter(|c| !prev_children_set.contains(*c))
-        {
-            let p = match new_children_map.get(added) {
-                Some(p) => *p,
-                None => return Err(Error::<T>::ChildParentInconsistency.into()),
-            };
-            let mut pk = ParentKeys::<T>::get(added.clone(), netuid);
-            PCRelations::<T>::upsert_edge(&mut pk, p, &pivot);
-            Self::set_parentkeys(added.clone(), netuid, pk);
-            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
-        }
-
-        // Updated children = intersection where proportion changed
-        for common in new_children_set.intersection(&prev_children_set) {
-            let new_p = match new_children_map.get(common) {
-                Some(p) => *p,
-                None => return Err(Error::<T>::ChildParentInconsistency.into()),
-            };
-            let mut pk = ParentKeys::<T>::get(common.clone(), netuid);
+        // Added or updated children (skip unchanged proportions)
+        for (child, &new_p) in new_children_map {
+            if prev_children_map.get(child) == Some(&new_p) {
+                continue;
+            }
+            let mut pk = ParentKeys::<T>::get(child.clone(), netuid);
             PCRelations::<T>::upsert_edge(&mut pk, new_p, &pivot);
-            Self::set_parentkeys(common.clone(), netuid, pk);
+            Self::set_parentkeys(child.clone(), netuid, pk);
             weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
         }
 
-        // Removed children = prev \ new  => remove (pivot) from ParentKeys(child)
-        for removed in prev_children_set
-            .iter()
-            .filter(|c| !new_children_set.contains(*c))
+        // Removed children = prev \ new => remove (pivot) from ParentKeys(child)
+        for removed in prev_children_map
+            .keys()
+            .filter(|c| !new_children_map.contains_key(*c))
         {
             let mut pk = ParentKeys::<T>::get(removed.clone(), netuid);
             PCRelations::<T>::remove_edge(&mut pk, &pivot);
@@ -376,45 +358,29 @@ impl<T: Config> Pallet<T> {
             .map(|(p, pr)| (*pr, p.clone()))
             .collect();
 
-        let prev_parents_vec = ParentKeys::<T>::get(&pivot, netuid);
-
         // Overwrite pivot's parents vector
-        Self::set_parentkeys(pivot.clone(), netuid, new_parents_vec.clone());
+        Self::set_parentkeys(pivot.clone(), netuid, new_parents_vec);
 
-        let prev_parents_set: BTreeSet<T::AccountId> =
-            prev_parents_vec.into_iter().map(|(_, p)| p).collect();
-        let new_parents_set: BTreeSet<T::AccountId> = new_parents_map.keys().cloned().collect();
+        let prev_parents_map: BTreeMap<T::AccountId, u64> = previous_parents
+            .into_iter()
+            .map(|(pr, p)| (p, pr))
+            .collect();
 
-        // Added parents = new / prev  => ensure ChildKeys(parent) has (p, pivot)
-        for added in new_parents_set
-            .iter()
-            .filter(|p| !prev_parents_set.contains(*p))
-        {
-            let p_val = match new_parents_map.get(added) {
-                Some(p) => *p,
-                None => return Err(Error::<T>::ChildParentInconsistency.into()),
-            };
-            let mut ck = ChildKeys::<T>::get(added.clone(), netuid);
-            PCRelations::<T>::upsert_edge(&mut ck, p_val, &pivot);
-            Self::set_childkeys(added.clone(), netuid, ck);
+        // Added or updated parents (skip unchanged proportions)
+        for (parent, &new_p) in new_parents_map {
+            if prev_parents_map.get(parent) == Some(&new_p) {
+                continue;
+            }
+            let mut ck = ChildKeys::<T>::get(parent.clone(), netuid);
+            PCRelations::<T>::upsert_edge(&mut ck, new_p, &pivot);
+            Self::set_childkeys(parent.clone(), netuid, ck);
             weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
         }
 
-        // Updated parents = intersection where proportion changed
-        for common in new_parents_set.intersection(&prev_parents_set) {
-            let new_p = new_parents_map
-                .get(common)
-                .ok_or(Error::<T>::ChildParentInconsistency)?;
-            let mut ck = ChildKeys::<T>::get(common.clone(), netuid);
-            PCRelations::<T>::upsert_edge(&mut ck, *new_p, &pivot);
-            Self::set_childkeys(common.clone(), netuid, ck);
-            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
-        }
-
-        // Removed parents = prev \ new  => remove (pivot) from ChildKeys(parent)
-        for removed in prev_parents_set
-            .iter()
-            .filter(|p| !new_parents_set.contains(*p))
+        // Removed parents = prev \ new => remove (pivot) from ChildKeys(parent)
+        for removed in prev_parents_map
+            .keys()
+            .filter(|p| !new_parents_map.contains_key(*p))
         {
             let mut ck = ChildKeys::<T>::get(removed.clone(), netuid);
             PCRelations::<T>::remove_edge(&mut ck, &pivot);
@@ -454,20 +420,12 @@ impl<T: Config> Pallet<T> {
         for (parent, _) in relations.parents().iter() {
             let mut ck = ChildKeys::<T>::get(parent.clone(), netuid);
             PCRelations::<T>::remove_edge(&mut ck, old_hotkey);
-            ChildKeys::<T>::insert(parent.clone(), netuid, ck);
+            Self::set_childkeys(parent.clone(), netuid, ck);
             weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
         }
         //    2c) Clear direct maps of old_hotkey
-        ChildKeys::<T>::insert(
-            old_hotkey.clone(),
-            netuid,
-            Vec::<(u64, T::AccountId)>::new(),
-        );
-        Self::set_parentkeys(
-            old_hotkey.clone(),
-            netuid,
-            Vec::<(u64, T::AccountId)>::new(),
-        );
+        ChildKeys::<T>::remove(old_hotkey, netuid);
+        ParentKeys::<T>::remove(old_hotkey, netuid);
         weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 2));
 
         // 3) Rebind pivot to new_hotkey (validate no self-loop with existing maps)
@@ -586,12 +544,12 @@ impl<T: Config> Pallet<T> {
         let relations = Self::load_child_parent_relations(&hotkey, netuid)?;
         relations.ensure_pending_consistency(&children)?;
 
-        // Check that the parent key has at least the minimum own stake
-        // if children vector is not empty
-        // (checking with check_weights_min_stake wouldn't work because it considers
-        // grandparent stake in this case)
+        // Clearing requires an existing live or pending relation when below the stake threshold.
+        let has_existing_children = !ChildKeys::<T>::get(&hotkey, netuid).is_empty()
+            || PendingChildKeys::<T>::contains_key(netuid, &hotkey);
         ensure!(
-            children.is_empty() || Self::hotkey_meets_childkey_threshold(&hotkey, netuid),
+            (children.is_empty() && has_existing_children)
+                || Self::hotkey_meets_childkey_threshold(&hotkey, netuid),
             Error::<T>::NotEnoughStakeToSetChildkeys
         );
 

@@ -1054,6 +1054,7 @@ fn dissolve_materializes_nonzero_protocol_reservoirs_before_cleanup() {
             staker_before
         );
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         run_block_idle();
 
         // Reservoir alpha is treated like materialized protocol pool alpha.
@@ -1294,6 +1295,7 @@ fn dissolve_chain_bought_alpha_is_converted_to_tao_and_recycled() {
         let issuance_before = TotalIssuance::<Test>::get();
         let owner_before = SubtensorModule::get_coldkey_balance(&owner_cold);
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         assert_ok!(SubtensorModule::do_dissolve_network(net));
         run_block_idle();
 

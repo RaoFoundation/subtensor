@@ -60,6 +60,7 @@ sp_api::decl_runtime_apis! {
         fn get_metagraph(netuid: NetUid) -> Option<Metagraph<AccountId32>>;
         fn get_all_mechagraphs() -> Vec<Option<Metagraph<AccountId32>>>;
         fn get_mechagraph(netuid: NetUid, mecid: MechId) -> Option<Metagraph<AccountId32>>;
+        #[api_version(5)]
         fn get_credited_flow(netuid: NetUid) -> (Option<u64>, bool, i128, u128, i128);
         fn get_dynamic_info(netuid: NetUid) -> Option<DynamicInfo<AccountId32>>;
         fn get_subnet_state(netuid: NetUid) -> Option<SubnetState<AccountId32>>;
@@ -111,6 +112,17 @@ sp_api::decl_runtime_apis! {
     pub trait ProxyFilterRuntimeApi {
         fn get_proxy_types() -> Vec<ProxyTypeInfo>;
         fn get_proxy_filters(proxy_types: Option<Vec<u8>>) -> Vec<ProxyFilterInfo>;
+    }
+
+    /// Burn/recycle TAO accounting: cumulative totals, last-block rates, and the
+    /// global TAO removal mode (`0` = Burn, `1` = Recycle).
+    pub trait TaoRemovalRuntimeApi {
+        fn get_total_tao_burned() -> TaoBalance;
+        fn get_total_tao_recycled() -> TaoBalance;
+        fn get_tao_burned_last_block() -> TaoBalance;
+        fn get_tao_recycled_last_block() -> TaoBalance;
+        /// `0` = Burn (default), `1` = Recycle.
+        fn get_tao_removal_mode() -> u8;
     }
 
     pub trait BetaBasketRuntimeApi {

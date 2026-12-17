@@ -266,6 +266,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_flow_stake_bonus_bps",
         "sudo_set_flow_gate_temperature",
         "sudo_set_flow_price_maturity_lambda",
+        "sudo_set_price_gate_enabled",
         "sudo_set_flow_decay_rate",
         "sudo_set_emission_gate_exponent",
         "sudo_set_evm_chain_id",
@@ -294,6 +295,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_owner_hparam_rate_limit",
         "sudo_set_rao_recycled",
         "sudo_set_recycle_or_burn",
+        # global burn-vs-recycle switch for TAO removals — root-only
+        "sudo_set_tao_removal_mode",
         # basket concentration cap (swap_basket guardrail) — root-only, no semantic wrapper
         "sudo_set_basket_concentration_cap",
         # validator basket trading gates and budget — root-only governance toggles
@@ -310,7 +313,11 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_basket_claim_dust",
         "sudo_set_sn_owner_hotkey",
         "sudo_set_stake_threshold",
+        # measured alpha-staker yield EMA half-life for lending shorts — root-only
+        "sudo_set_staker_yield_half_life_blocks",
         "sudo_set_start_call_delay",
+        # annual matched SubnetTAO/SubnetAlphaIn burn — root-only
+        "sudo_set_pool_liquidity_tax_bps",
         # superseded by v2, which the SetSubnetEmissionWeights intent sends
         "sudo_set_subnet_emission_weights",
         # global owner-update interval for the emission weight vector — root-only
@@ -399,9 +406,10 @@ def check_coverage() -> int:
     return 0
 
 
-# u8 codes from common/src/transaction_error.rs (CustomTransactionError).
+# u8 codes from common/src/transaction_error.rs (CustomTransactionError: 0..=27, 255)
+# and runtime/src/evm_origin.rs (InvalidTransaction::Custom(220 | 221)).
 # Keep in lockstep when Rust adds/removes variants.
-_RUST_CUSTOM_TRANSACTION_CODES = frozenset(range(28)) | {255}
+_RUST_CUSTOM_TRANSACTION_CODES = frozenset(range(28)) | {220, 221, 255}
 
 
 def check_names() -> int:

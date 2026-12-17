@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -202,6 +202,88 @@ async def test_connected_attachment_rejects_pending_nonce_and_missing_finalized_
     conn.get_chain_finalised_head.return_value = None
     with pytest.raises(SubstrateRequestException, match="finalized"):
         await conn.prepare_mldsa_unsigned(b"call", descriptor=wallet.hashed_descriptor)
+
+
+async def test_connected_preparation_pins_an_explicit_nonce(signing_wallet):
+    wallet = signing_wallet
+    conn, _codec, _state = connection(wallet)
+    codec = OfflineCodec()
+    conn._runtimes.codec_at.return_value = codec
+    descriptor = wallet.hashed_descriptor
+    if wallet.crypto_type not in FIXED_PQ_CRYPTO_TYPES:
+        # Rotating accounts sign only at the current nonce and generation.
+        request = await conn.prepare_mldsa_unsigned(b"call", descriptor=descriptor, nonce=13)
+        assert request.authority.nonce == request.unsigned.nonce == 13
+        with pytest.raises(ValueError, match="current on-chain nonce 13"):
+            await conn.prepare_mldsa_unsigned(b"call", descriptor=descriptor, nonce=14)
+        return
+    conn._nonces.next_for.reset_mock()
+    # A Shield inner extrinsic follows its carrier's nonce.
+    request = await conn.prepare_mldsa_unsigned(b"call", descriptor=descriptor, nonce=14)
+    conn._nonces.next_for.assert_not_called()
+    assert request.authority.nonce == request.unsigned.nonce == 14
+    assert json.loads(request.unsigned.included_in_extrinsic)["nonce"] == 14
+    proof = sign_prepared_mldsa(request, wallet, codec=codec, expected_genesis_hash=GENESIS)
+    assert (await conn.attach_signature(request, proof)).data.endswith(proof)
+    with pytest.raises(ValueError, match="already been consumed"):
+        await conn.prepare_mldsa_unsigned(b"call", descriptor=descriptor, nonce=12)
+    for invalid in (-1, True, "14"):
+        with pytest.raises(ValueError, match="non-negative integer"):
+            await conn.prepare_mldsa_unsigned(b"call", descriptor=descriptor, nonce=invalid)
+
+
+async def test_prepare_mldsa_forwards_nonce_and_pinned_era():
+    from bittensor._substrate import RpcSubstrate
+
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = Mock(prepare_mldsa_unsigned=AsyncMock(return_value="prepared"))
+    raw = substrate._substrate.prepare_mldsa_unsigned
+    assert (
+        await substrate.prepare_mldsa(
+            b"call",
+            descriptor=b"d",
+            nonce=14,
+            period=64,
+            era_start=128,
+            era_start_hash="0xbirth",
+            tip=3,
+        )
+        == "prepared"
+    )
+    raw.assert_awaited_once_with(
+        b"call",
+        descriptor=b"d",
+        era={"period": 64, "current": 128, "birth_hash": "0xbirth"},
+        nonce=14,
+        tip=3,
+        metadata_hash=None,
+    )
+    raw.reset_mock()
+    await substrate.prepare_mldsa(b"call", descriptor=b"d", period=None)
+    assert raw.await_args.kwargs["era"] is None
+    assert raw.await_args.kwargs["nonce"] is None
+    with pytest.raises(ValueError, match="mortal period"):
+        await substrate.prepare_mldsa(b"call", descriptor=b"d", period=None, era_start=128)
+    with pytest.raises(ValueError, match="requires era_start"):
+        await substrate.prepare_mldsa(b"call", descriptor=b"d", era_start_hash="0xbirth")
+
+
+async def test_pinned_era_anchors_stateless_request_at_its_birth_block(signing_wallet):
+    wallet = signing_wallet
+    if wallet.crypto_type not in FIXED_PQ_CRYPTO_TYPES:
+        pytest.skip("rotating accounts normalize the era against the finalized head")
+    conn, _codec, _state = connection(wallet)
+    codec = OfflineCodec()
+    conn._runtimes.codec_at.return_value = codec
+    conn.get_block_number = AsyncMock(side_effect=AssertionError("era start was pinned"))
+    era_hash = "0x" + "55" * 32
+    request = await conn.prepare_mldsa_unsigned(
+        b"call",
+        descriptor=wallet.hashed_descriptor,
+        era={"period": 64, "current": 128, "birth_hash": era_hash},
+    )
+    assert request.unsigned.era == {"period": 64, "current": 128}
+    assert request.unsigned.era_block_hash == era_hash
 
 
 def test_attachment_rejects_correctly_signed_zero_next_commitment():

@@ -5,9 +5,7 @@ use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use subtensor_macros::freeze_struct;
 
-use crate::math::{
-    DebtSums, Price, RateSums, accrue, accrue_at_cap, accrue_long, rate_bps, value_floor,
-};
+use crate::math::{DebtSums, Price, RateSums, accrue, accrue_long, rate_bps, value_floor};
 
 /// The side of a position. A coldkey holds at most one position of each side on a subnet.
 /// The side is part of the keys of the indexes that shorts and longs share, and of the seed
@@ -90,7 +88,7 @@ pub struct Accrual {
 
 /// A short position. Its custody account is derived from its holder, its subnet and
 /// `opened_at` (`Pallet::custody_of`) and holds exactly `collateral + proceeds + lifted_tao`.
-#[freeze_struct("102057008d0ceb78")]
+#[freeze_struct("6e85eaef7ea51d24")]
 #[derive(
     Clone,
     Copy,
@@ -117,10 +115,6 @@ pub struct Position<BlockNumber> {
     /// The last block of the charge window of the position's next interest charge: the
     /// charge is at a random block of that window (`schedule`).
     pub charge_by: BlockNumber,
-    /// Whether the short reached its maximum duration and the chain could not close it in
-    /// full. An overdue short accrues at the rate cap, and the chain tries the full close
-    /// again after each of its scheduled charges. It stays overdue until it ends.
-    pub overdue: bool,
     /// How the short was funded. It ends the way it opened.
     pub kind: ShortKind,
     /// `L`: the TAO a lift-funded short lifted out of the pool with `q`, in rao; zero for a
@@ -165,7 +159,6 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
                 due: 0,
             },
             charge_by,
-            overdue: false,
             kind,
             lifted_tao,
             interest_base: Some(interest_base),
@@ -178,6 +171,18 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         self.collateral
             .saturating_add(self.proceeds)
             .saturating_add(self.lifted_tao)
+    }
+
+    /// The TAO its custody holds on its books: `P + L` for a short whose collateral is
+    /// locked root stake (`root_backed`), whose `C` stays on the holder's stake, and
+    /// [`Self::custody_books`] otherwise.
+    #[must_use]
+    pub fn custody_tao(&self, root_backed: bool) -> u64 {
+        if root_backed {
+            self.proceeds.saturating_add(self.lifted_tao)
+        } else {
+            self.custody_books()
+        }
     }
 
     /// The debt value at `spot`: `floor(q * spot)`. Views and settlement still read this;
@@ -240,13 +245,9 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
 
     /// The yearly rate in bps of the position as it stands, on a subnet whose base rate is
     /// `base_bps`: `min(cap, base * max(1, u))` with `u = q * price / (C + P)`. `price` is
-    /// the slow cover price (`ShortSlowPrice`), not live one-block spot. An overdue
-    /// position is at the cap.
+    /// the slow cover price (`ShortSlowPrice`), not live one-block spot.
     #[must_use]
     pub fn rate_bps(&self, base_bps: u32, cap_bps: u32, price: Price) -> u32 {
-        if self.overdue {
-            return cap_bps;
-        }
         rate_bps(
             base_bps,
             cap_bps,
@@ -256,27 +257,22 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     }
 
     /// Accrues the position to the debt sums `sums` of its subnet: adds the interest of the
-    /// blocks since its last accrual (`math::accrue`, or `math::accrue_at_cap` for an
-    /// overdue position) on its opening TAO value `P` and takes `min(due, C)` from the
-    /// collateral. Interest the collateral cannot pay stays in `accrual.due`.
+    /// blocks since its last accrual (`math::accrue`) on its opening TAO value `P` and
+    /// takes `min(due, C)` from the collateral. Interest the collateral cannot pay stays in
+    /// `accrual.due`.
     ///
     /// Returns what the collateral pays: the caller burns that TAO.
     /// Accruing never defaults a position: only the scheduled charge acts on a collateral
     /// of zero with interest still due.
     pub fn accrue_to(&mut self, sums: &DebtSums) -> u64 {
         let window = sums.since(&self.accrual.seen);
-        let debt = self.opening_tao();
-        let accrued = if self.overdue {
-            accrue_at_cap(debt, &window, self.accrual.remainder)
-        } else {
-            accrue(
-                debt,
-                self.q,
-                self.holdings(),
-                &window,
-                self.accrual.remainder,
-            )
-        };
+        let accrued = accrue(
+            self.opening_tao(),
+            self.q,
+            self.holdings(),
+            &window,
+            self.accrual.remainder,
+        );
         let due = self.accrual.due.saturating_add(accrued.owed);
         let amount = due.min(self.collateral);
         self.collateral = self.collateral.saturating_sub(amount);
@@ -287,6 +283,21 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         }
         amount
     }
+}
+
+/// The root stake that is the collateral `C` of a short opened with
+/// `open_short_with_root_stake`. The stake stays on root on `(holder, hotkey)` and keeps
+/// earning root dividends; `locked` of it cannot leave the position while the short is
+/// open. Interest and the end of the short draw from it. `locked` is the short's `C`.
+#[freeze_struct("9308c6d7923adabe")]
+#[derive(
+    Clone, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo,
+)]
+pub struct ShortRootLock<AccountId> {
+    /// The hotkey of the locked stake.
+    pub hotkey: AccountId,
+    /// The root stake still locked, in rao (one alpha of root is one TAO).
+    pub locked: u64,
 }
 
 /// Interest accrual of one long. Every scheduled charge, and every end of the long (a

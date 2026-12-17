@@ -35,6 +35,7 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
         let issued = alpha_issuance(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
@@ -282,7 +283,6 @@ fn a_price_rise_neither_takes_from_the_holder_nor_defaults_the_short() {
         assert_eq!(after.q, Q);
         assert_eq!(after.proceeds, pos.proceeds);
         assert!(after.collateral > 0 && after.collateral < pos.collateral);
-        assert!(!after.overdue);
         let events = lending_events();
         assert_eq!(events.len(), 3);
         assert!(
@@ -376,6 +376,7 @@ fn there_is_no_top_up_and_no_withdrawal_for_either_side() {
             "open_buy_long",
             "open_long",
             "open_short",
+            "open_short_with_root_stake",
             "set_is_buy_longing_enabled",
             "set_is_longing_enabled",
             "set_is_shorting_enabled",
@@ -545,20 +546,9 @@ fn a_buy_back_cheaper_than_the_existential_deposit_closes_and_expires() {
         assert!(expired[0].2 > 0);
         assert_eq!(balance(&alice()), before + expired[0].2);
         assert!(position(alice(), netuid).is_none());
-        assert!(overdue_shorts().is_empty());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
-}
-
-fn overdue_shorts() -> Vec<U256> {
-    lending_events()
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::ShortOverdue { who, .. } => Some(who),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]

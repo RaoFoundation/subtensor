@@ -175,8 +175,13 @@ def utf8_text(value: Any) -> Any:
     """Decode chain byte-strings (hex, bytes, or byte-value lists) to text
     where possible. Compact-u16 vectors (e.g. the metagraph's ``name`` and
     ``symbol``) arrive as lists of ints carrying utf-8 bytes."""
-    if isinstance(value, str) and value.startswith("0x"):
-        value = bytes.fromhex(value[2:])
+    if isinstance(value, str) and value.startswith(("0x", "0X")):
+        hex_body = value[2:]
+        if len(hex_body) % 2 == 0:
+            try:
+                value = bytes.fromhex(hex_body)
+            except ValueError:
+                return value
     if isinstance(value, (list, tuple)):
         try:
             value = bytes(int(b) for b in value)

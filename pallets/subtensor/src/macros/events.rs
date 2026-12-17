@@ -1133,5 +1133,44 @@ mod events {
             /// Hotkey released.
             hotkey: T::AccountId,
         },
+        /// Root set the annual pool liquidity tax rate in basis points.
+        PoolLiquidityTaxBpsSet {
+            /// New annual rate in bps (10_000 = 100%/yr).
+            bps: u16,
+        },
+        /// The per-block pool liquidity tax destroyed matched TAO and alpha from a subnet.
+        PoolLiquidityTaxed {
+            /// Subnet whose reserves were taxed.
+            netuid: NetUid,
+            /// TAO removed from the pool via recycle_or_burn (and from total stake).
+            /// Field name kept for compat; numbers follow [`TaoRemovalMode`].
+            tao_burned: TaoBalance,
+            /// Alpha burned from the pool reserve (left alpha issuance).
+            alpha_burned: AlphaBalance,
+        },
+        /// Root changed the EMA half-life of the measured alpha-staker yield.
+        StakerYieldHalfLifeBlocksSet {
+            /// New half-life in blocks.
+            blocks: u64,
+        },
+        /// Root set the global TAO removal mode (burn vs recycle) for fees, dust,
+        /// swaps, lending custody, pool-tax TAO, and other recycle_or_burn sites.
+        TaoRemovalModeSet {
+            /// New mode.
+            mode: TaoRemovalMode,
+        },
+        /// One epoch sample of measured alpha-staker yield was recorded and EMA'd.
+        StakerYieldSample {
+            /// Subnet that paid the dividends.
+            netuid: NetUid,
+            /// Nominator alpha paid after take this epoch.
+            paid: AlphaBalance,
+            /// Stake denominator (tempo peak of TotalAlphaStaked).
+            stake: AlphaBalance,
+            /// Instantaneous yearly yield in bps before EMA.
+            instant_bps: u32,
+            /// EMA'd yearly yield in bps after this sample.
+            ema_bps: u32,
+        },
     }
 }

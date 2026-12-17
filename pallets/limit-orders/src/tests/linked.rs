@@ -816,7 +816,7 @@ fn v2_readable_message_includes_link_fields() {
             has_linked_order: true,
         });
         let rendered = String::from_utf8(LimitOrders::render_order(&order)).unwrap();
-        assert!(rendered.starts_with("TAO.com order v2:"));
+        assert!(rendered.starts_with("Limit order v2:"));
         assert!(rendered.contains(
             "250000000 ppb of order 0xabababababababababababababababababababababababababababababababab output"
         ));
@@ -843,7 +843,7 @@ fn v1_readable_message_unchanged() {
             partial_fills_enabled: false,
         });
         let rendered = String::from_utf8(LimitOrders::render_order(&v1)).unwrap();
-        assert!(rendered.starts_with("TAO.com order v1:"));
+        assert!(rendered.starts_with("Limit order v1:"));
         assert!(!rendered.contains("has-linked-order"));
         assert!(rendered.contains("Limit buy 1000 on subnet 1"));
     });

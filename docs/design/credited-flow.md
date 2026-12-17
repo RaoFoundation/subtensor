@@ -26,57 +26,64 @@ Q96.32 bits. The view projects to the queried block without writing. Raw
 aggregate and individual values at their last touch. A missing net has zero
 values. Check subnet existence separately.
 
-## Emission gate
+## Emission gate (composable 3-stage pipeline)
 
-With `FlowGateEnabled` off, release 508 runs unchanged (bit-for-bit):
-
-* Each eligible subnet's moving price is divided by the sum of moving prices.
-* `EmissionBarRank` sets the one-based midpoint K (default 32; mainnet 48). The
-  bar `EmissionGateBar` is the Kth largest positive price share, or the smallest
-  positive share if there are fewer than K. With K set to zero, the bar is the
-  share where cumulative descending price shares reach `EmissionBarQuantile`
-  (default 0.61).
-* The pallet recomputes the bar when unset and on blocks divisible by 360.
-  It stores only positive results. Root can change K or the quantile through
-  `AdminUtils.sudo_set_emission_bar_rank` or
-  `AdminUtils.sudo_set_emission_bar_quantile`. Either clears the bar.
-  `AdminUtils.sudo_set_emission_gate_exponent` controls the steepness
-  `EmissionGateExponent` (h, default 3) without clearing it.
-* For price share s the Hill multiplier is `1 / (1 + (bar / s)^h)`. At refresh,
-  rank K passes half. A zero bar or fixed-point underflow of every product leaves
-  shares unchanged.
-
-With `FlowGateEnabled` on, the gate switches to a pure rank sigmoid that depends
-only on a subnet's credited-flow rank among eligible subnets (positive moving
-price and `SubnetEmissionEnabled == true`; disabled subnets take no rank slot
-and remain at zero for the alpha output path):
+Emission shares are computed by a composable 3-stage multiplicative pipeline
+where each stage is independently root-toggleable:
 
 ```text
-emission_i = price_share_i * g(r_i) / sum_j (price_share_j * g(r_j))
-g(r)       = 1 / (1 + exp((r - K) / T))
+maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
 ```
 
-* Eligible subnets with positive price shares are ordered by descending signed
-  credited flow `FlowNet - FlowUnmatured` projected to this block (signed i128
-  Q96.32 bits), breaking ties by ascending netuid, to obtain 1-based rank `r_i`.
+1. **Stage 1 — `maybe_matured(price)` (`FlowPriceMaturityLambda`, default `0` = off):**
+   When nonzero, discounts each subnet's EMA price output inside
+   `get_shares_price_ema_with_total` before normalization:
+   `p_eff_i = p_i * max(0, 1 - lambda * min(U_i, tau_i) / tau_i)`.
+   When `0`, returns via the original path before reading any flow, funding, or
+   reserve storage.
+2. **Stage 2 — `maybe_gated_price(p_eff)` (`PriceGateEnabled`, default `true`):**
+   When `true`, runs the release-508 Hill price gate (`maybe_update_emission_gate_bar`
+   + `apply_emission_gate` with `EmissionBarRank`, `EmissionBarQuantile`, and
+   `EmissionGateExponent`) on the Stage-1 shares. When `false`, skips the price
+   gate (multiplier `= 1`) and leaves `EmissionGateBar` untouched. Root toggles
+   it via `AdminUtils.sudo_set_price_gate_enabled` (`call_index 155`).
+3. **Stage 3 — `maybe_gated_flow(flow)` (`FlowGateEnabled`, default `false`):**
+   When `true`, excludes emission-disabled subnets from ranking (they stay at
+   zero for the alpha output path) and multiplies each eligible subnet's Stage-2
+   weight `w_i` by the pure rank sigmoid:
+   `final_i = w_i * g(r_i) / sum_j (w_j * g(r_j))`,
+   `g(r) = 1 / (1 + exp((r - K) / T))`.
+   When `false`, skips Stage 3 (multiplier `= 1`).
+
+The upgrade default `(lambda = 0, PriceGateEnabled = true, FlowGateEnabled = false)`
+is bit-for-bit identical to release 508.
+
+* `EmissionBarRank` sets the one-based midpoint K (default 32; mainnet 48).
+  For Stage 2 (Hill gate), `EmissionGateBar` is the Kth largest positive share
+  (or `EmissionBarQuantile` when `K == 0`), recomputed every 360 blocks with
+  steepness `EmissionGateExponent` (h, default 3).
+* For Stage 3 (flow rank sigmoid), eligible subnets with positive Stage-2
+  weight are ordered by descending signed credited flow `FlowNet - FlowUnmatured`
+  projected to this block (signed i128 Q96.32 bits), breaking ties by ascending
+  netuid, to obtain 1-based rank `r_i`.
 * `K = EmissionBarRank` (mainnet 48) is the midpoint: `g(K) = 0.5` exactly,
   tending to `1` for `r < K` and `0` for `r > K`. Flow magnitude never weights
   payouts. Zero price shares remain zero.
 * `T = FlowGateTemperature` (in ranks, `U64F64`, must be nonzero) controls the
   transition width. The sigmoid slope at `r = K` is `-1 / (4T)`. Very large `T`
-  approaches price-proportional emission; very small `T` approaches a hard top-K
-  cutoff. Fixed-point evaluation computes only `exp(-|r - K| / T)` with an
-  exponent clamp at 40 and reflects around `K`, using saturating arithmetic.
-* Default `T = 9.0677155503` ranks (`U64F64` raw bits
-  `167_269_828_089_235_472_384`, slope `-1 / (4T) = -0.027570`), calibrated to
-  match the release-508 Hill (`h = 3`) curve's central-difference slope across
-  ranks 47–49 over the 132 emission-enabled subnets on the spec-507 mainnet
-  snapshot (block 9,731,873). At `K = 48`: `g(1) = 0.9944`, `g(32) = 0.8538`,
-  `g(48) = 0.5000`, `g(64) = 0.1462`, `g(96) = 0.0050`, `g(132) = 0.0001`.
-  Governance can adjust `T` via `AdminUtils.sudo_set_flow_gate_temperature`.
+  approaches Stage-2 weights; very small `T` approaches a hard top-K cutoff.
+  Fixed-point evaluation computes only `exp(-|r - K| / T)` with an exponent
+  clamp at 40 and reflects around `K`, using saturating arithmetic.
+* Default `T = 50` ranks (`U64F64::from_num(50)`, slope `-1 / (4T) = -0.005000`).
+  At `K = 48`: `g(1) = 0.719100`, `g(32) = 0.579324`, `g(48) = 0.500000`,
+  `g(64) = 0.420676`, `g(96) = 0.276878`, `g(132) = 0.157095`. Earlier
+  release-508 Hill-slope calibrations on the spec-507 mainnet snapshot
+  (block 9,731,873) gave `T = 24.594224` ranks (literal 508 over 135 positive
+  shares) and `T = 9.067716` ranks (132 emission-enabled subnets only);
+  governance can adjust `T` via `AdminUtils.sudo_set_flow_gate_temperature`.
 * If all weighted prices underflow to zero (e.g. `K = 0` with tiny `T`), the
-  ungated price shares are restored so no emission is stranded. Zero total
-  moving price still gives zero allocation.
+  Stage-2 weights are restored so no emission is stranded. Zero total moving
+  price still gives zero allocation.
 
 ### Maturity-weighted emission price discount (dormant)
 
@@ -87,14 +94,28 @@ subnet's EMA price output inside `get_shares_price_ema` before normalization:
 p_eff_i = p_i * max(0, 1 - lambda * min(U_i, tau_i) / tau_i)
 ```
 
-where `tau_i = SubnetTAO(i)` and `U_i` is the subnet's decayed unmatured liquid
-stake (`FlowUnmatured.withheld`, excluding pending covers and irreversible
-burns). `SubnetMovingPrice` storage and all other `get_moving_alpha_price`
-consumers are untouched. A failed division (`tau_i == 0`) treats the ratio as
-`1`. When `lambda == 0` (the launch default), `get_shares_price_ema` returns
-via the original path before reading any flow or reserve storage, keeping
+where `tau_i = SubnetTAO(i)` and `U_i` is the sum of:
+
+1. Decayed unmatured liquid stake (`FlowUnmatured.withheld`, excluding pending
+   covers and irreversible burns).
+2. Price-only pending initial pool funding (`SubnetInitialFunding`), which
+   records the actual TAO deposited into `SubnetTAO` at subnet registration
+   (`(amount_rao, (decay_clock, maturity_clock))`) and ages on the exact same
+   `FlowDecayRate` and `FlowMaturityRate` clocks. For existing subnets
+   registered before upgrade (`SubnetInitialFunding` absent), the runtime lazily
+   ages `SubnetLocked(i)` from `NetworkRegisteredAt(i)` on both clocks so old
+   established pools contribute ~0 while recently registered pools carry their
+   true remaining pending seed without any migration. Dissolution clears
+   `SubnetInitialFunding` so reused netuids start clean. Initial pool funding
+   never enters `FlowNet`, `FlowUnmatured`, or `CreditedFlow` and never affects
+   flow ranking.
+
+`SubnetMovingPrice` storage and all other `get_moving_alpha_price` consumers
+are untouched. A failed division (`tau_i == 0`) treats the ratio as `1`. When
+`lambda == 0` (the launch default), `get_shares_price_ema` returns via the
+original path before reading any flow, funding, or reserve storage, keeping
 emissions bit-for-bit unchanged. Root sets `lambda` via
-`AdminUtils.sudo_set_flow_price_maturity_lambda` (`call_index 151`, full
+`AdminUtils.sudo_set_flow_price_maturity_lambda` (`call_index 154`, full
 `U64F64` range with saturating arithmetic).
 
 ## Exposure accounting
@@ -189,18 +210,19 @@ still apply. A zero charge interval schedules every block.
 | EmissionBarQuantile | 0.61 | U64F64 | 100 | sudo_set_emission_bar_quantile |
 | EmissionGateExponent | 3 | U64F64 | 101 | sudo_set_emission_gate_exponent |
 | EmissionBarRank | 32 | u16 | 102 | sudo_set_emission_bar_rank |
-| FlowGateEnabled | false | enable once | 140 | sudo_enable_flow_gate |
-| FlowDecayRate | 432,000 | nonzero u64 | 141 | sudo_set_flow_decay_rate |
-| FlowMaturityRate | 216,000 | nonzero u64 | 142 | sudo_set_flow_maturity_rate |
-| FlowPerpetualLockBonusBps | 0 | u64 | 143 | sudo_set_flow_perpetual_lock_bonus_bps |
-| FlowDecayingLockBonusBps | 0 | u64 | 144 | sudo_set_flow_decaying_lock_bonus_bps |
-| FlowCoverCapBps | 10,000 | u64 | 145 | sudo_set_flow_cover_cap_bps |
-| FlowShortMinHold | 50,400 | u64 | 146 | sudo_set_flow_short_min_hold |
-| FlowPendingCoverBps | 10,000 | u64 | 147 | sudo_set_flow_pending_cover_bps |
-| FlowBurnBonusBps | 0 | u64 | 148 | sudo_set_flow_burn_bonus_bps |
-| FlowStakeBonusBps | 0 | u64 | 149 | sudo_set_flow_stake_bonus_bps |
-| FlowGateTemperature | 9.067716 ranks (`167_269_828_089_235_472_384` Q64.64 bits) | nonzero U64F64 | 150 | sudo_set_flow_gate_temperature |
-| FlowPriceMaturityLambda | 0 (dormant) | U64F64 | 151 | sudo_set_flow_price_maturity_lambda |
+| FlowGateEnabled | false | enable once | 143 | sudo_enable_flow_gate |
+| FlowDecayRate | 432,000 | nonzero u64 | 144 | sudo_set_flow_decay_rate |
+| FlowMaturityRate | 216,000 | nonzero u64 | 145 | sudo_set_flow_maturity_rate |
+| FlowPerpetualLockBonusBps | 0 | u64 | 146 | sudo_set_flow_perpetual_lock_bonus_bps |
+| FlowDecayingLockBonusBps | 0 | u64 | 147 | sudo_set_flow_decaying_lock_bonus_bps |
+| FlowCoverCapBps | 10,000 | u64 | 148 | sudo_set_flow_cover_cap_bps |
+| FlowShortMinHold | 50,400 | u64 | 149 | sudo_set_flow_short_min_hold |
+| FlowPendingCoverBps | 10,000 | u64 | 150 | sudo_set_flow_pending_cover_bps |
+| FlowBurnBonusBps | 0 | u64 | 151 | sudo_set_flow_burn_bonus_bps |
+| FlowStakeBonusBps | 0 | u64 | 152 | sudo_set_flow_stake_bonus_bps |
+| FlowGateTemperature | 50 ranks | nonzero U64F64 | 153 | sudo_set_flow_gate_temperature |
+| FlowPriceMaturityLambda | 0 (dormant) | U64F64 | 154 | sudo_set_flow_price_maturity_lambda |
+| PriceGateEnabled | true (508 parity) | bool | 155 | sudo_set_price_gate_enabled |
 | ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | `cover_bps >= 10,000`; `u32` for rest | Lending 11 | set_short_params |
 | LendingParamsStore.min_notional, apr_bps, yield_margin_bps, rate_cap_bps, charge_interval_blocks | 10 billion RAO / 1,800 / 500 / 20,000 / 1,800 | u64 then u32 each | Lending 12 | set_lending_params |
 | LongParamsStore.dump_cover_bps, max_long_share_bps, max_long_duration_blocks, apr_bps, rate_cap_bps | 10,000 / 100 / 50,400 / 1,800 / 20,000 | u32 each | Lending 15 | set_long_params |

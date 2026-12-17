@@ -76,12 +76,14 @@ async def hotkey_identities(view, hotkey_ss58s: list[str]) -> dict[str, dict]:
 
 
 def _decode_commitment_data(fields: list) -> str:
-    """Concatenate Raw* field bytes; utf-8 when possible, else 0x-hex."""
+    """Concatenate Raw* and BigRaw field bytes; utf-8 when possible, else 0x-hex."""
     data = b""
     for entry in fields:
         for variant, value in metagraph_module._field_items(entry):
-            if (variant.startswith("Raw") or variant == "BigRaw") and isinstance(value, str):
-                data += bytes.fromhex(value.removeprefix("0x"))
+            if variant.startswith("Raw") or variant == "BigRaw":
+                chunk = metagraph_module._commitment_field_bytes(value)
+                if chunk is not None:
+                    data += chunk
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -297,8 +299,10 @@ async def channel_commitment(
         active.data,
         active.fields,
         [
-            # Transport strings are already rendered as plaintext or hex.
-            {"data": data if isinstance(data, str) else utf8_text(data), "block": int(block)}
+            {
+                "data": metagraph_module._revealed_entry((data, block), encoding="raw")[1],
+                "block": int(block),
+            }
             for data, block in reveals or []
         ],
     )
@@ -321,11 +325,17 @@ def _age_text(seconds: float) -> str:
 
 @read(
     "commitments",
-    {"netuid": "integer"},
+    {"netuid": "integer", "revealed_encoding": "string"},
     category="Identity & commitments",
-    param_docs={"netuid": "Subnet whose commitments to list."},
+    param_docs={
+        "netuid": "Subnet whose commitments to list.",
+        "revealed_encoding": (
+            "How to decode revealed timelock payloads: 'raw' (default) preserves "
+            "plaintext verbatim; 'scale' unwraps legacy SCALE-encoded byte vectors."
+        ),
+    },
 )
-async def commitments(view, netuid: int) -> list[dict]:
+async def commitments(view, netuid: int, revealed_encoding: str = "raw") -> list[dict]:
     """Every commitment on a subnet, newest first: hotkey, uid, content, block, age, reveal state.
 
     One row per hotkey that has (or had) a commitment — including sealed
@@ -335,7 +345,9 @@ async def commitments(view, netuid: int) -> list[dict]:
     `commitment` is the currently visible content: the plaintext, or the
     latest chain-decrypted payload; null while sealed or failed.
     """
-    records = await metagraph_module.fetch_commitments(view, netuid)
+    records = await metagraph_module.fetch_commitments(
+        view, netuid, revealed_encoding=revealed_encoding
+    )
     return [
         {
             "hotkey": c.hotkey,

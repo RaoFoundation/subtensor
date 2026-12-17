@@ -190,20 +190,38 @@ impl<T: Config> Pallet<T> {
     /// Settle, then decrease this fund's tracked live alpha on `netuid` by `alpha`
     /// (sells, write-offs, dissolution conversion, dust consolidation).
     /// Updates [`crate::BasketLiveAlpha`] in lockstep with [`crate::SubnetBasketLiveAlpha`].
+    ///
+    /// Removes at most the fund's own watermark from the subnet total, so a debit larger
+    /// than the tracked holding (share-pool rounding, or growth that was never noted) cannot
+    /// eat into other funds' live alpha and keeps `SubnetBasketLiveAlpha == Σ BasketLiveAlpha`.
     pub fn note_basket_holding_decrease(hotkey: &T::AccountId, netuid: NetUid, alpha: u64) {
         if netuid.is_root() || alpha == 0 {
             return;
         }
         Self::settle_basket_sell_allowance(hotkey, netuid);
-        BasketLiveAlpha::<T>::mutate(hotkey, netuid, |live| {
-            *live = live.saturating_sub(alpha);
-        });
-        if BasketLiveAlpha::<T>::get(hotkey, netuid) == 0 {
+        let tracked = BasketLiveAlpha::<T>::get(hotkey, netuid);
+        let removed = alpha.min(tracked);
+        let left = tracked.saturating_sub(removed);
+        if left == 0 {
             BasketLiveAlpha::<T>::remove(hotkey, netuid);
+        } else {
+            BasketLiveAlpha::<T>::insert(hotkey, netuid, left);
         }
         SubnetBasketLiveAlpha::<T>::mutate(netuid, |total| {
-            *total = total.saturating_sub(alpha);
+            *total = total.saturating_sub(removed);
         });
+    }
+
+    /// Note growth of this fund's escrow holding on `netuid` that happened without a
+    /// direct credit to the escrow: a pool-wide credit to the validator hotkey (nominator
+    /// dividends) also grows the escrow's share of that pool. `escrow_before` is the escrow
+    /// holding read before the credit. The growth absorbs only future inflation.
+    pub fn note_basket_escrow_growth(hotkey: &T::AccountId, netuid: NetUid, escrow_before: u64) {
+        if netuid.is_root() {
+            return;
+        }
+        let grown = Self::basket_live_escrow_alpha(hotkey, netuid).saturating_sub(escrow_before);
+        Self::note_basket_holding_increase(hotkey, netuid, grown);
     }
 
     /// Clear per-fund sell-cap rows for `(hotkey, netuid)` after the holding is gone

@@ -1110,6 +1110,12 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_tao_removal_mode() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, pallet_subtensor::TaoRemovalMode::Recycle);
+    }
+
+    #[benchmark]
     fn sudo_set_ck_burn() {
         #[extrinsic_call]
         _(RawOrigin::Root, u64::MAX);
@@ -1271,6 +1277,13 @@ mod benchmarks {
             pallet_subtensor::FlowPriceMaturityLambda::<T>::get(),
             U64F64::from_num(1)
         );
+    }
+
+    #[benchmark]
+    fn sudo_set_price_gate_enabled() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, false);
+        assert!(!pallet_subtensor::PriceGateEnabled::<T>::get());
     }
 
     #[benchmark]

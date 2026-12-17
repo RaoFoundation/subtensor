@@ -2200,6 +2200,9 @@ impl<T: Config> Pallet<T> {
                 // The position is economically unusable and no executable sale exists. Remove
                 // it explicitly instead of allowing one bad subnet to pin claim/dissolution
                 // progress forever. This is a proportional loss to the fund as a whole.
+                let total_before =
+                    SubnetBasketLiveAlpha::<T>::get(netuid).saturating_add(holding_alpha.to_u64());
+                Self::flow_burn(netuid, escrow, holding_alpha, total_before.into());
                 Self::burn_subnet_alpha(netuid, holding_alpha);
                 Self::deposit_event(Event::BasketAlphaWrittenOff {
                     hotkey: hotkey.clone(),
@@ -2219,6 +2222,9 @@ impl<T: Config> Pallet<T> {
                 {
                     // A late shallow-pool failure is safe to write off because the sale
                     // helper atomically rolled back every attempted chunk.
+                    let total_before = SubnetBasketLiveAlpha::<T>::get(netuid)
+                        .saturating_add(holding_alpha.to_u64());
+                    Self::flow_burn(netuid, escrow, holding_alpha, total_before.into());
                     Self::burn_subnet_alpha(netuid, holding_alpha);
                     Self::deposit_event(Event::BasketAlphaWrittenOff {
                         hotkey: hotkey.clone(),

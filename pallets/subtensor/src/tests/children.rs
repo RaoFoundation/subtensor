@@ -5714,3 +5714,115 @@ fn test_owner_subnet_maturation_does_not_lift_global_suspension() {
         assert_eq!(SubtensorModule::get_parents(&child, other), vec![]);
     });
 }
+
+#[test]
+fn test_empty_set_children_rejected_below_threshold_without_existing_relation() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let coldkey = U256::from(10);
+        let hotkey = U256::from(11);
+        let child = U256::from(12);
+        add_network(netuid, 100, 0);
+        SubtokenEnabled::<Test>::insert(netuid, true);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &coldkey, &hotkey
+        ));
+        StakeThreshold::<Test>::put(1_000_000_000_000u64);
+
+        // Zero-stake hotkey with no live or pending children cannot enqueue an empty update.
+        assert_err!(
+            SubtensorModule::do_schedule_children(
+                RuntimeOrigin::signed(coldkey),
+                hotkey,
+                netuid,
+                vec![],
+            ),
+            Error::<Test>::NotEnoughStakeToSetChildkeys
+        );
+        assert!(!PendingChildKeys::<Test>::contains_key(netuid, hotkey));
+
+        // Once a live relation exists, clearing below the threshold still succeeds.
+        ChildKeys::<Test>::insert(hotkey, netuid, vec![(u64::MAX, child)]);
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(coldkey),
+            hotkey,
+            netuid,
+            vec![],
+        ));
+        assert!(PendingChildKeys::<Test>::contains_key(netuid, hotkey));
+    });
+}
+
+#[test]
+fn test_parent_child_swap_hotkey_removes_empty_childkeys_and_skips_unchanged_edges() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let parent = U256::from(1);
+        let old = U256::from(2);
+        let new = U256::from(3);
+        let child_a = U256::from(4);
+        let child_b = U256::from(5);
+        add_network(netuid, 1, 0);
+
+        // Build parent -> old -> {child_a, child_b}, then swap old -> new.
+        SubtensorModule::persist_pending_chidren_ok(netuid, &parent, &vec![(100, old)]);
+        SubtensorModule::persist_pending_chidren_ok(
+            netuid,
+            &old,
+            &vec![(200, child_a), (300, child_b)],
+        );
+        let mut swap_weight = frame_support::weights::Weight::zero();
+        assert_ok!(SubtensorModule::parent_child_swap_hotkey(
+            &old,
+            &new,
+            netuid,
+            &mut swap_weight
+        ));
+
+        // Direct keys for `old` are removed (never left as empty vecs), so future unstakes
+        // on `old` do not queue `on_idle` threshold checks.
+        assert!(!ChildKeys::<Test>::contains_key(old, netuid));
+        assert!(!ParentKeys::<Test>::contains_key(old, netuid));
+        SubtensorModule::queue_childkey_threshold_check(&old);
+        assert!(!ChildkeyThresholdChecks::<Test>::contains_key(old));
+        assert_eq!(ChildKeys::<Test>::get(parent, netuid), vec![(100, new)]);
+        assert_eq!(
+            ChildKeys::<Test>::get(new, netuid),
+            vec![(200, child_a), (300, child_b)]
+        );
+
+        // Re-persisting with `child_a` unchanged and `child_b` updated touches 1 fewer
+        // neighbor than updating both children.
+        let one_changed = SubtensorModule::load_relations_from_pending(
+            new,
+            &vec![(200, child_a), (400, child_b)],
+            netuid,
+        )
+        .unwrap();
+        let mut weight_one = frame_support::weights::Weight::zero();
+        assert_ok!(SubtensorModule::persist_child_parent_relations(
+            one_changed,
+            netuid,
+            &mut weight_one
+        ));
+        assert_eq!(ParentKeys::<Test>::get(child_a, netuid), vec![(200, new)]);
+        assert_eq!(ParentKeys::<Test>::get(child_b, netuid), vec![(400, new)]);
+
+        let both_changed = SubtensorModule::load_relations_from_pending(
+            new,
+            &vec![(250, child_a), (450, child_b)],
+            netuid,
+        )
+        .unwrap();
+        let mut weight_both = frame_support::weights::Weight::zero();
+        assert_ok!(SubtensorModule::persist_child_parent_relations(
+            both_changed,
+            netuid,
+            &mut weight_both
+        ));
+        assert_eq!(
+            weight_both.saturating_sub(weight_one),
+            <Test as frame_system::Config>::DbWeight::get().reads_writes(1, 1)
+        );
+    });
+}

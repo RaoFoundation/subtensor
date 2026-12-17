@@ -221,10 +221,10 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
             assert!(gain > (u128::from(pot_before) * value / counted) as u64);
         }
         // Lending burned nothing: no settlement TAO left issuance except what the cleanup
-        // recycles of the pool itself.
+        // recycles of the pool itself. Dissolution does not burn minted residual from the
+        // reserve (the cleanup retires the pool).
         assert!(tao_issuance() <= tao_issued);
-        // No alpha was burned: the minted alpha stayed where the sale put it.
-        let _ = alpha_issued;
+        let _ = (alpha_issued, bob_q);
         assert_invariants();
     });
 }
@@ -325,25 +325,18 @@ fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
         set_spot(other, 0.125);
         ShortSettlePrice::<Test>::remove(other);
         ShortSettleAlpha::<Test>::remove(other);
+        let live_alpha = pallet_subtensor::SubnetAlphaIn::<Test>::get(other).to_u64();
         assert_ok!(SubtensorModule::do_dissolve_network(other));
         System::reset_events();
         assert_eq!(
             settle_now(other).paid_into_pot,
-            settle_owed(
-                120 * RAO,
-                U64F64::from_num(0.125),
-                pallet_subtensor::SubnetAlphaIn::<Test>::get(other).to_u64(),
-            )
+            settle_owed(120 * RAO, U64F64::from_num(0.125), live_alpha,)
         );
         let all = settled(&lending_events());
         assert_eq!(all.len(), 1);
         assert_eq!(
             all[0].2,
-            settle_owed(
-                120 * RAO,
-                U64F64::from_num(0.125),
-                pallet_subtensor::SubnetAlphaIn::<Test>::get(other).to_u64()
-            )
+            settle_owed(120 * RAO, U64F64::from_num(0.125), live_alpha)
         );
         assert_invariants();
     });
@@ -558,6 +551,8 @@ fn settle_edge(q: u64, proceeds: u64, collateral: u64, custody_tao: u64, price: 
         let reserve = pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64();
         let holder_before = balance(&alice());
         let issued = tao_issuance();
+        // Capture before settle: residual burn lowers live SubnetAlphaIn.
+        let settle_alpha = pool_alpha(netuid);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         let done = settle_now(netuid);
@@ -566,10 +561,7 @@ fn settle_edge(q: u64, proceeds: u64, collateral: u64, custody_tao: u64, price: 
         let (_, _, paid, refund) = seen[0];
         // Invariant 11: settled once, at the frozen price, with `paid + refund = custody`.
         assert_eq!(paid + refund, held);
-        assert_eq!(
-            paid,
-            settle_owed(q, settle_price, pool_alpha(netuid)).min(held)
-        );
+        assert_eq!(paid, settle_owed(q, settle_price, settle_alpha).min(held));
         assert_eq!(balance(&pot), pot_before + paid);
         assert_eq!(balance(&alice()), holder_before + refund);
         assert_eq!(balance(&custody_account), 0);
@@ -1070,11 +1062,13 @@ fn settlement_edge_a_fresh_pot_account() {
         craft_short(bob(), netuid, 1_000, 100 * RAO, 300 * RAO, 400 * RAO);
         let issued = tao_issuance();
         let price = spot(netuid);
+        // Capture before settle: residual burn lowers live SubnetAlphaIn.
+        let settle_alpha = pool_alpha(netuid);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         let done = settle_now(netuid);
-        let owed = settle_owed(Q, price, pool_alpha(netuid));
-        let small = settle_owed(1_000, price, pool_alpha(netuid));
+        let owed = settle_owed(Q, price, settle_alpha);
+        let small = settle_owed(1_000, price, settle_alpha);
         assert_eq!(small, 99);
         let mut seen = settled(&lending_events());
         seen.sort();
@@ -1130,7 +1124,7 @@ fn the_settlement_charges_no_interest() {
             }
             assert!(paid + refund > 48 * RAO);
         }
-        // No TAO and no alpha was burned for interest.
+        // No TAO and no alpha was burned for interest. Dissolution does not burn residual.
         assert_eq!(
             (tao_issuance(), alpha_issuance(netuid)),
             (tao_issued, alpha_issued)
@@ -1414,7 +1408,8 @@ fn property_settlement_never_fails_and_conserves_custody() {
             }
             let price = U64F64::from_num(rng.range(0, 3_000) as f64 / 1_000.0);
             ShortSettlePrice::<Test>::insert(netuid, price);
-            ShortSettleAlpha::<Test>::insert(netuid, pool_alpha(netuid));
+            let settle_alpha = pool_alpha(netuid);
+            ShortSettleAlpha::<Test>::insert(netuid, settle_alpha);
             let pot = SubtensorModule::get_subnet_account_id(netuid).unwrap();
             let pot_before = balance(&pot);
             let issued = tao_issuance();
@@ -1429,7 +1424,7 @@ fn property_settlement_never_fails_and_conserves_custody() {
             for (who, at, paid, refund) in seen {
                 let (custody_tao, q, before) = held.remove(&who).expect("settled once");
                 assert_eq!(at, price);
-                let owed = settle_owed(q, price, pool_alpha(netuid)).min(custody_tao);
+                let owed = settle_owed(q, price, settle_alpha).min(custody_tao);
                 assert_eq!(paid, owed, "seed {seed}");
                 let rest = custody_tao - owed;
                 // The refund reaches the holder unless it is dust for an account that does

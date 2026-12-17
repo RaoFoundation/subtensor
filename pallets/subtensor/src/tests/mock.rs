@@ -69,6 +69,7 @@ use sp_runtime::{
 use sp_std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
+    collections::btree_map::BTreeMap,
     sync::OnceLock,
 };
 use sp_tracing::tracing_subscriber;
@@ -473,7 +474,7 @@ impl crate::Config for Test {
     type MaxImmuneUidsPercentage = MaxImmuneUidsPercentage;
     type CommitmentsInterface = CommitmentsI;
     type AlphaAssets = AlphaAssets;
-    type Lending = ();
+    type Lending = MockLending;
     type EvmKeyAssociateRateLimit = EvmKeyAssociateRateLimit;
     type AuthorshipProvider = MockAuthorshipProvider;
     type SubtensorPalletId = SubtensorPalletId;
@@ -591,6 +592,9 @@ impl pallet_preimage::Config for Test {
 
 thread_local! {
     pub static PROXIES: RefCell<FakeProxier> = const { RefCell::new(FakeProxier(vec![])) };
+    /// Mock root stake locked by lending shorts: `(coldkey, hotkey) → rao`.
+    static MOCK_LENDING_ROOT_LOCK: RefCell<BTreeMap<(U256, U256), u64>> =
+        const { RefCell::new(BTreeMap::new()) };
     /// Deterministic op counters for basket-flush asymptotics tests.
     static BASKET_SWAP_OPS: Cell<u64> = const { Cell::new(0) };
     static BASKET_QUOTE_OPS: Cell<u64> = const { Cell::new(0) };
@@ -729,6 +733,77 @@ pub fn set_reference_deferred_claims(reference: bool) {
 
 pub(crate) fn reference_deferred_claims() -> bool {
     REFERENCE_DEFERRED_CLAIMS.get()
+}
+
+/// Clears mock lending root-stake locks. Called from [`new_test_ext`].
+pub fn clear_mock_lending_root_locks() {
+    MOCK_LENDING_ROOT_LOCK.with_borrow_mut(|m| m.clear());
+}
+
+/// Sets the root stake that a mock lending short locks for `(coldkey, hotkey)`.
+pub fn set_mock_lending_root_lock(coldkey: U256, hotkey: U256, locked: u64) {
+    MOCK_LENDING_ROOT_LOCK.with_borrow_mut(|m| {
+        if locked == 0 {
+            m.remove(&(coldkey, hotkey));
+        } else {
+            m.insert((coldkey, hotkey), locked);
+        }
+    });
+}
+
+/// Test LendingInterface: default no-ops, with configurable root-stake locks.
+pub struct MockLending;
+
+impl crate::staking::lending::LendingInterface<U256> for MockLending {
+    fn coldkey_swap_destination_ok(_old: &U256, _new: &U256) -> bool {
+        true
+    }
+
+    fn coldkey_swap_admission_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn on_coldkey_swap(
+        _old: &U256,
+        _new: &U256,
+    ) -> Result<Weight, crate::staking::lending::DestinationHoldsLendingPositions> {
+        Ok(Weight::zero())
+    }
+
+    fn coldkey_swap_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
+        (Weight::zero(), 0)
+    }
+
+    fn on_trading_start(_netuid: NetUid) -> Weight {
+        Weight::zero()
+    }
+
+    fn uses_staking_hotkey(_coldkey: &U256, _hotkey: &U256) -> bool {
+        false
+    }
+
+    fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64) {
+        (alloc::collections::BTreeMap::new(), 0)
+    }
+
+    fn root_stake_locked(coldkey: &U256, hotkey: &U256) -> u64 {
+        MOCK_LENDING_ROOT_LOCK.with_borrow(|m| m.get(&(*coldkey, *hotkey)).copied().unwrap_or(0))
+    }
+
+    fn total_root_stake_locked(coldkey: &U256) -> u64 {
+        MOCK_LENDING_ROOT_LOCK.with_borrow(|m| {
+            m.iter()
+                .filter(|((ck, _), _)| ck == coldkey)
+                .map(|(_, locked)| *locked)
+                .fold(0u64, |acc, x| acc.saturating_add(x))
+        })
+    }
+
+    fn on_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256) {}
 }
 
 pub struct FakeProxier(pub Vec<(U256, U256)>);
@@ -948,6 +1023,7 @@ pub fn init_logs_for_tests() {
 pub fn new_test_ext(block_number: BlockNumber) -> sp_io::TestExternalities {
     ProtectedOwnerAccounts::set(Vec::new());
     BlockedEthereumAuthorities::set(Vec::new());
+    clear_mock_lending_root_locks();
     init_logs_for_tests();
     let t = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
@@ -962,6 +1038,9 @@ pub fn new_test_ext(block_number: BlockNumber) -> sp_io::TestExternalities {
         BasketClaimRowDustCapTao::<Test>::put(0);
         BasketClaimRowDustBps::<Test>::put(0);
         BasketClaimSliceDustTao::<Test>::put(0);
+        // Production default is 0 (off). Keep an explicit put so tests that
+        // mutate the rate leave a clear baseline for the next case.
+        PoolLiquidityTaxBps::<Test>::put(0);
     });
     ext
 }

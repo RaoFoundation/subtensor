@@ -712,6 +712,11 @@ pub mod pallet {
             /// Discount strength lambda.
             value: U64F64,
         },
+        /// Toggled the Stage-2 Hill price gate on or off.
+        PriceGateEnabledSet {
+            /// Whether the price gate is enabled.
+            enabled: bool,
+        },
         /// Changed the stake bonus in basis points.
         FlowStakeBonusBpsSet {
             /// New setting.
@@ -3022,7 +3027,7 @@ pub mod pallet {
 
         /// Cut over to credited flow, preserving the history collected since upgrade.
         /// Clear the cached price bar. Flow ranking uses K directly.
-        #[pallet::call_index(140)]
+        #[pallet::call_index(143)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_enable_flow_gate())]
         pub fn sudo_enable_flow_gate(origin: OriginFor<T>) -> DispatchResult {
             ensure_root(origin)?;
@@ -3034,7 +3039,7 @@ pub mod pallet {
         }
 
         /// Set the time constant for credited flow forgetting.
-        #[pallet::call_index(141)]
+        #[pallet::call_index(144)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_decay_rate())]
         pub fn sudo_set_flow_decay_rate(origin: OriginFor<T>, blocks: u64) -> DispatchResult {
             ensure_root(origin)?;
@@ -3045,7 +3050,7 @@ pub mod pallet {
         }
 
         /// Set the liquid purchase maturity period in blocks.
-        #[pallet::call_index(142)]
+        #[pallet::call_index(145)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_maturity_rate())]
         pub fn sudo_set_flow_maturity_rate(origin: OriginFor<T>, value: u64) -> DispatchResult {
             ensure_root(origin)?;
@@ -3056,7 +3061,7 @@ pub mod pallet {
         }
 
         /// Set the perpetual lock bonus in basis points.
-        #[pallet::call_index(143)]
+        #[pallet::call_index(146)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_perpetual_lock_bonus_bps())]
         pub fn sudo_set_flow_perpetual_lock_bonus_bps(
             origin: OriginFor<T>,
@@ -3069,7 +3074,7 @@ pub mod pallet {
         }
 
         /// Set the decaying lock bonus in basis points.
-        #[pallet::call_index(144)]
+        #[pallet::call_index(147)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_decaying_lock_bonus_bps())]
         pub fn sudo_set_flow_decaying_lock_bonus_bps(
             origin: OriginFor<T>,
@@ -3082,7 +3087,7 @@ pub mod pallet {
         }
 
         /// Set the scale of the surviving opening debit eligible for cover.
-        #[pallet::call_index(145)]
+        #[pallet::call_index(148)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_cover_cap_bps())]
         pub fn sudo_set_flow_cover_cap_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
             ensure_root(origin)?;
@@ -3092,7 +3097,7 @@ pub mod pallet {
         }
 
         /// Set the minimum interest duration in blocks on voluntary short close.
-        #[pallet::call_index(146)]
+        #[pallet::call_index(149)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_short_min_hold())]
         pub fn sudo_set_flow_short_min_hold(origin: OriginFor<T>, value: u64) -> DispatchResult {
             ensure_root(origin)?;
@@ -3102,7 +3107,7 @@ pub mod pallet {
         }
 
         /// Set the weight of pending short covers against open interest.
-        #[pallet::call_index(147)]
+        #[pallet::call_index(150)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_pending_cover_bps())]
         pub fn sudo_set_flow_pending_cover_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
             ensure_root(origin)?;
@@ -3112,7 +3117,7 @@ pub mod pallet {
         }
 
         /// Set the bonus for gamma, registration burns, alpha burns and recycling in basis points.
-        #[pallet::call_index(148)]
+        #[pallet::call_index(151)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_burn_bonus_bps())]
         pub fn sudo_set_flow_burn_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
             ensure_root(origin)?;
@@ -3122,7 +3127,7 @@ pub mod pallet {
         }
 
         /// Set the stake bonus in basis points.
-        #[pallet::call_index(149)]
+        #[pallet::call_index(152)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_stake_bonus_bps())]
         pub fn sudo_set_flow_stake_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
             ensure_root(origin)?;
@@ -3132,7 +3137,7 @@ pub mod pallet {
         }
 
         /// Set the flow gate temperature in ranks.
-        #[pallet::call_index(150)]
+        #[pallet::call_index(153)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_gate_temperature())]
         pub fn sudo_set_flow_gate_temperature(
             origin: OriginFor<T>,
@@ -3146,7 +3151,7 @@ pub mod pallet {
         }
 
         /// Set the maturity discount strength on emission EMA prices (0 disables it).
-        #[pallet::call_index(151)]
+        #[pallet::call_index(154)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_price_maturity_lambda())]
         pub fn sudo_set_flow_price_maturity_lambda(
             origin: OriginFor<T>,
@@ -3155,6 +3160,16 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::FlowPriceMaturityLambda::<T>::put(value);
             Self::deposit_event(Event::FlowPriceMaturityLambdaSet { value });
+            Ok(())
+        }
+
+        /// Enable or disable the Stage-2 Hill price gate independently of the flow gate.
+        #[pallet::call_index(155)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_price_gate_enabled())]
+        pub fn sudo_set_price_gate_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::PriceGateEnabled::<T>::put(enabled);
+            Self::deposit_event(Event::PriceGateEnabledSet { enabled });
             Ok(())
         }
 
@@ -4336,6 +4351,45 @@ pub mod pallet {
             })?;
             Self::deposit_event(Event::PqAuthorityRemoved { aura });
             Ok(())
+        }
+
+        /// Sets the annual pool liquidity tax in basis points (default 0 = off).
+        /// Applied each block to every non-root subnet's TAO and alpha reserves at a
+        /// matched fraction so the pool price does not change. Root only. `bps` must be
+        /// at most 5_000.
+        #[pallet::call_index(140)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_pool_liquidity_tax_bps())]
+        pub fn sudo_set_pool_liquidity_tax_bps(origin: OriginFor<T>, bps: u16) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::Pallet::<T>::set_pool_liquidity_tax_bps(bps)
+        }
+
+        /// Sets the exact EMA half-life (blocks) of the measured alpha-staker yield used
+        /// by lending shorts (`a = 1 − 2^(−tempo/H)`). Default 50_400 = 7 days. Must be
+        /// at least 1.
+        #[pallet::call_index(141)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_staker_yield_half_life_blocks())]
+        pub fn sudo_set_staker_yield_half_life_blocks(
+            origin: OriginFor<T>,
+            blocks: u64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::Pallet::<T>::set_staker_yield_half_life_blocks(blocks)
+        }
+
+        /// Sets the global TAO removal mode for every recycle_or_burn site (fees, dust,
+        /// swaps, lending custody, pool-tax TAO, root registration, leftover emission).
+        /// - `Burn` (default): Balances issuance falls; Subtensor `TotalIssuance` does not.
+        /// - `Recycle`: both fall (legacy re-mintable behaviour).
+        /// Root only.
+        #[pallet::call_index(142)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_tao_removal_mode())]
+        pub fn sudo_set_tao_removal_mode(
+            origin: OriginFor<T>,
+            mode: pallet_subtensor::TaoRemovalMode,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::Pallet::<T>::set_tao_removal_mode(mode)
         }
     }
 

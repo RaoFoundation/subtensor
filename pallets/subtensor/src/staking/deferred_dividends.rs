@@ -512,9 +512,11 @@ impl<T: Config> Pallet<T> {
                     // Reserve the paid entitlement before the sale and before its TAO
                     // becomes new root stake. The stake rebase below is separate.
                     claim.reserve(index, alpha)?;
+                    // Shrink live basket holdings before the sale so `flow_sell`
+                    // sees the exact post-debit total (storage layer rolls back on error).
+                    Self::note_basket_holding_decrease(hotkey, netuid, alpha);
                     let tao = Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?.to_u64();
                     ensure!(tao > 0, Error::<T>::AmountTooLow);
-                    Self::note_basket_holding_decrease(hotkey, netuid, alpha);
                     PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
                         *pending = pending.saturating_sub(alpha.into())
                     });

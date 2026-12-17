@@ -3,7 +3,9 @@
 //! Every short has its own custody account, a sub-account of the pallet id derived from a
 //! hash of the side, the holder, the subnet and the opening block. It holds the short's
 //! collateral and proceeds, and the TAO a lift-funded short lifted out of the pool, and
-//! nothing else moves through it. Nobody holds a key for it.
+//! nothing else moves through it. Nobody holds a key for it. The collateral of a short
+//! opened with root stake stays on that stake (`root_collateral`): its custody holds the
+//! proceeds and the lifted TAO alone.
 //!
 //! A long locks no TAO, so it has no custody account. Its alpha (its collateral and its
 //! lifted alpha) is not a balance of any account: the chain keeps alpha as stake or as pool
@@ -77,15 +79,17 @@ impl<T: Config> Pallet<T> {
         .unwrap_or_else(|_| CreditOf::<T>::zero())
     }
 
-    /// Burns up to `amount` rao of `from`: the TAO leaves the account and total issuance, and
-    /// no account or pool is credited. Returns the amount burned.
+    /// Destroys up to `amount` rao of `from` under Subtensor's global
+    /// [`pallet_subtensor::TaoRemovalMode`]: the TAO leaves the account (and, in recycle
+    /// mode, Subtensor total issuance); no account or pool is credited. Returns the
+    /// amount removed.
     pub(crate) fn burn(from: &T::AccountId, amount: u64) -> u64 {
         if amount == 0 {
             return 0;
         }
         let credit = Self::take(from, amount);
         let burned = credit.peek().to_u64();
-        pallet_subtensor::Pallet::<T>::recycle_credit(credit);
+        pallet_subtensor::Pallet::<T>::recycle_or_burn_credit(credit);
         burned
     }
 
@@ -99,7 +103,7 @@ impl<T: Config> Pallet<T> {
         match CurrencyOf::<T>::resolve(to, credit) {
             Ok(()) => amount,
             Err(credit) => {
-                pallet_subtensor::Pallet::<T>::recycle_credit(credit);
+                pallet_subtensor::Pallet::<T>::recycle_or_burn_credit(credit);
                 0
             }
         }
@@ -145,14 +149,21 @@ impl<T: Config> Pallet<T> {
     /// proceeds, then the lifted TAO. Custody can
     /// hold less than the books only when a burn left it below the existential deposit and
     /// the chain removed that dust. Returns `(proceeds, lifted_tao)` written off, which the
-    /// caller takes out of the subnet's proceeds total and short lift total.
+    /// caller takes out of the subnet's proceeds total and short lift total. The collateral
+    /// of a `root_backed` short is locked root stake, not custody, and is not written down
+    /// here (`root_collateral`).
     pub(crate) fn follow_custody(
         pos: &mut Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
+        root_backed: bool,
     ) -> (u64, u64) {
         let held = Self::balance(custody);
-        let mut missing = pos.custody_books().saturating_sub(held);
-        let from_collateral = missing.min(pos.collateral);
+        let mut missing = pos.custody_tao(root_backed).saturating_sub(held);
+        let from_collateral = if root_backed {
+            0
+        } else {
+            missing.min(pos.collateral)
+        };
         pos.collateral = pos.collateral.saturating_sub(from_collateral);
         missing = missing.saturating_sub(from_collateral);
         let from_proceeds = missing.min(pos.proceeds);

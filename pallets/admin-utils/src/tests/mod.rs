@@ -6427,7 +6427,7 @@ fn sudo_set_flow_gate_temperature() {
         System::set_block_number(100);
         assert_eq!(
             pallet_subtensor::FlowGateTemperature::<Test>::get(),
-            U64F64::from_bits(167_269_828_089_235_472_384)
+            U64F64::from_num(50)
         );
         let value = U64F64::from_num(10);
         for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
@@ -6487,6 +6487,36 @@ fn sudo_set_flow_price_maturity_lambda() {
         }
         System::assert_last_event(RuntimeEvent::AdminUtils(
             crate::Event::FlowPriceMaturityLambdaSet { value },
+        ));
+    });
+}
+
+#[test]
+fn sudo_set_price_gate_enabled() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert!(pallet_subtensor::PriceGateEnabled::<Test>::get());
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_price_gate_enabled(origin, false),
+                DispatchError::BadOrigin
+            );
+        }
+        assert_ok!(AdminUtils::sudo_set_price_gate_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert!(!pallet_subtensor::PriceGateEnabled::<Test>::get());
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::PriceGateEnabledSet { enabled: false },
+        ));
+        assert_ok!(AdminUtils::sudo_set_price_gate_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert!(pallet_subtensor::PriceGateEnabled::<Test>::get());
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::PriceGateEnabledSet { enabled: true },
         ));
     });
 }

@@ -90,6 +90,18 @@ pub trait WeightInfo {
 	fn sudo_set_total_issuance() -> Weight;
 	fn sudo_set_rao_recycled() -> Weight;
 	fn sudo_set_stake_threshold() -> Weight;
+	/// Reuses the stake-threshold setter weight until reference benchmarks regenerate it.
+	fn sudo_set_pool_liquidity_tax_bps() -> Weight {
+		Self::sudo_set_stake_threshold()
+	}
+	/// Reuses the stake-threshold setter weight until reference benchmarks regenerate it.
+	fn sudo_set_staker_yield_half_life_blocks() -> Weight {
+		Self::sudo_set_stake_threshold()
+	}
+	/// Reuses the stake-threshold setter weight until reference benchmarks regenerate it.
+	fn sudo_set_tao_removal_mode() -> Weight {
+		Self::sudo_set_stake_threshold()
+	}
 	fn sudo_set_nominator_min_required_stake() -> Weight;
 	fn sudo_set_tx_delegate_take_rate_limit() -> Weight;
 	fn sudo_set_min_delegate_take() -> Weight;
@@ -188,6 +200,9 @@ pub trait WeightInfo {
         Self::sudo_set_flow_decay_rate()
     }
     fn sudo_set_flow_price_maturity_lambda() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_price_gate_enabled() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }
     fn sudo_set_flow_stake_bonus_bps() -> Weight {

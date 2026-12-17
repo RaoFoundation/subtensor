@@ -542,3 +542,83 @@ fn no_long_opens_in_the_block_that_turns_the_first_switch_on() {
         assert_invariants();
     });
 }
+
+#[test]
+fn single_pass_hook_preserves_pre_step_seed_and_non_trading_gating() {
+    new_test_ext().execute_with(|| {
+        let trading = lending_subnet();
+        let non_trading = lending_subnet();
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(non_trading);
+
+        // Remove settle snapshots so the fused hook seeds ShortSettlePrice from
+        // max(pre-step ShortSlowPrice, SubnetMovingPrice) before stepping ShortSlowPrice.
+        crate::ShortSettlePrice::<Test>::remove(trading);
+        crate::ShortSettleAlpha::<Test>::remove(trading);
+        crate::ShortSettlePrice::<Test>::remove(non_trading);
+        crate::ShortSettleAlpha::<Test>::remove(non_trading);
+        crate::ShortSlowPrice::<Test>::remove(non_trading);
+
+        let pre_step_slow = crate::math::Price::from_num(5);
+        crate::ShortSlowPrice::<Test>::insert(trading, pre_step_slow);
+        pallet_subtensor::SubnetMovingPrice::<Test>::insert(
+            trading,
+            substrate_fixed::types::I96F32::from_num(0),
+        );
+
+        let live_spot = Lending::spot_price(trading);
+        assert!(live_spot < pre_step_slow);
+
+        step_lending(1);
+
+        // Settle seeded from pre-step slow, then slow stepped down toward spot.
+        assert_eq!(
+            crate::ShortSettlePrice::<Test>::get(trading),
+            Some(pre_step_slow)
+        );
+        assert!(crate::ShortSlowPrice::<Test>::get(trading).unwrap() < pre_step_slow);
+        assert_eq!(
+            crate::ShortSettleAlpha::<Test>::get(trading),
+            Some(pool_alpha(trading))
+        );
+
+        // Non-trading subnet skips settle averages but still steps ShortSlowPrice and BlockStartPools.
+        assert!(!crate::ShortSettlePrice::<Test>::contains_key(non_trading));
+        assert!(!crate::ShortSettleAlpha::<Test>::contains_key(non_trading));
+        assert_eq!(
+            crate::ShortSlowPrice::<Test>::get(non_trading),
+            Some(Lending::spot_price(non_trading))
+        );
+        assert_eq!(
+            BlockStartPools::<Test>::get(non_trading).unwrap().at,
+            System::block_number()
+        );
+
+        // Negative I96F32 moving price saturates to 0 even when ShortSlowPrice is 0.
+        crate::ShortSettlePrice::<Test>::remove(trading);
+        crate::ShortSettleAlpha::<Test>::remove(trading);
+        crate::ShortSlowPrice::<Test>::insert(trading, crate::math::Price::from_num(0));
+        pallet_subtensor::SubnetMovingPrice::<Test>::insert(
+            trading,
+            substrate_fixed::types::I96F32::from_num(-2),
+        );
+        step_lending(1);
+        assert_eq!(
+            crate::ShortSettlePrice::<Test>::get(trading),
+            Some(crate::math::Price::from_num(0))
+        );
+
+        // Direct integer I96F32 -> U64F64 conversion preserves the 2^-32 LSB above 2^21
+        // (which an f64 round-trip would round away).
+        crate::ShortSettlePrice::<Test>::remove(trading);
+        crate::ShortSettleAlpha::<Test>::remove(trading);
+        let exact_i96 = substrate_fixed::types::I96F32::from_bits(((1_i128 << 22) << 32) | 1);
+        pallet_subtensor::SubnetMovingPrice::<Test>::insert(trading, exact_i96);
+        step_lending(1);
+        assert_eq!(
+            crate::ShortSettlePrice::<Test>::get(trading),
+            Some(crate::math::Price::from_bits(
+                ((1_u128 << 22) << 64) | (1_u128 << 32)
+            ))
+        );
+    });
+}

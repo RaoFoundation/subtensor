@@ -2251,6 +2251,13 @@ type Migrations = (
     pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
         Runtime,
     >,
+    // v3: resync per-fund and per-subnet basket live alpha to escrow + pending after
+    // unnoted dividend growth and over-subtracted debits drifted them.
+    pallet_subtensor::migrations::migrate_resync_basket_sell_cap_v3::resync_basket_sell_cap_v3::Migration<
+        Runtime,
+    >,
+    // One-shot reconciliation of SubnetAlphaOut against live alpha claims plus AlphaBurned.
+    pallet_subtensor::migrations::migrate_reconcile_alpha_accounting::Migration<Runtime>,
 );
 
 // Unchecked extrinsic type as expected by this runtime.
@@ -3028,7 +3035,7 @@ impl_runtime_apis! {
         }
     }
 
-    #[api_version(4)]
+    #[api_version(5)]
     impl subtensor_custom_rpc_runtime_api::SubnetInfoRuntimeApi<Block> for Runtime {
         fn get_subnet_info(netuid: NetUid) -> Option<SubnetInfo<AccountId32>> {
             SubtensorModule::get_subnet_info(netuid)
@@ -3267,6 +3274,27 @@ impl_runtime_apis! {
 
         fn get_proxy_filters(proxy_types: Option<Vec<u8>>) -> Vec<ProxyFilterInfo> {
             proxy_filters::get_proxy_filters(proxy_types)
+        }
+    }
+
+    impl subtensor_custom_rpc_runtime_api::TaoRemovalRuntimeApi<Block> for Runtime {
+        fn get_total_tao_burned() -> TaoBalance {
+            pallet_subtensor::TotalTaoBurned::<Runtime>::get()
+        }
+        fn get_total_tao_recycled() -> TaoBalance {
+            pallet_subtensor::TotalTaoRecycled::<Runtime>::get()
+        }
+        fn get_tao_burned_last_block() -> TaoBalance {
+            pallet_subtensor::TaoBurnedLastBlock::<Runtime>::get()
+        }
+        fn get_tao_recycled_last_block() -> TaoBalance {
+            pallet_subtensor::TaoRecycledLastBlock::<Runtime>::get()
+        }
+        fn get_tao_removal_mode() -> u8 {
+            match pallet_subtensor::RemovalMode::<Runtime>::get() {
+                pallet_subtensor::TaoRemovalMode::Burn => 0u8,
+                pallet_subtensor::TaoRemovalMode::Recycle => 1u8,
+            }
         }
     }
 
