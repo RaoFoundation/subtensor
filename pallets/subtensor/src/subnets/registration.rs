@@ -1,4 +1,5 @@
 use super::*;
+use alloc::vec::Vec;
 use frame_support::dispatch::DispatchResultWithPostInfo;
 use frame_support::storage::{TransactionOutcome, with_transaction};
 use frame_support::weights::Weight;
@@ -865,24 +866,43 @@ impl<T: Config> Pallet<T> {
         // Reset per-block registrations counter for the new block.
         let _ = RegistrationsThisBlock::<T>::clear(u32::MAX, None);
 
+        let decay_active = current_block > 1;
+        let mut last_factor: Option<(u16, u64)> = None;
+        let mut factor_cache: Vec<(u16, u64)> = Vec::new();
+
         for &netuid in netuids {
             // --- 1) Apply continuous per-block decay.
             let burn_u64: u64 = Self::get_burn(netuid).into();
             let min_burn_u64: u64 = Self::get_min_burn(netuid).into();
             let max_burn_u64: u64 = Self::get_max_burn(netuid).into();
-            let half_life: u16 = BurnHalfLife::<T>::get(netuid);
+            let burn_needs_decay = burn_u64 > min_burn_u64 && min_burn_u64 < max_burn_u64;
 
-            let factor =
-                (half_life > 0 && current_block > 1).then(|| Self::decay_factor_q32(half_life));
+            let difficulty_state = if !netuid.is_root() {
+                let difficulty = Difficulty::<T>::get(netuid);
+                let (min, max) = Self::pow_difficulty_bounds(netuid);
+                let needs_decay = difficulty > min && min < max;
+                Some((difficulty, min, max, needs_decay))
+            } else {
+                None
+            };
+            let diff_needs_decay = difficulty_state.is_some_and(|(_, _, _, needs)| needs);
+
+            let factor = if decay_active && (burn_needs_decay || diff_needs_decay) {
+                let half_life: u16 = BurnHalfLife::<T>::get(netuid);
+                (half_life > 0).then(|| {
+                    Self::cached_decay_factor_q32(half_life, &mut last_factor, &mut factor_cache)
+                })
+            } else {
+                None
+            };
+
             let new_burn_u64 =
                 Self::decayed_registration_price(burn_u64, min_burn_u64, max_burn_u64, factor);
 
             // PoW and burn consume the same UID capacity and share demand
             // parameters. Root remains burn-only. Keep prices responsive even
             // while PoW admission is disabled, so enabling it cannot reset demand.
-            if !netuid.is_root() {
-                let difficulty = Difficulty::<T>::get(netuid);
-                let (min, max) = Self::pow_difficulty_bounds(netuid);
+            if let Some((difficulty, min, max, _)) = difficulty_state {
                 let new_difficulty = Self::decayed_registration_price(difficulty, min, max, factor);
                 if new_difficulty != difficulty {
                     Self::set_difficulty(netuid, new_difficulty);
@@ -904,6 +924,35 @@ impl<T: Config> Pallet<T> {
                 }
             }
         }
+    }
+
+    fn cached_decay_factor_q32(
+        half_life: u16,
+        last_factor: &mut Option<(u16, u64)>,
+        factor_cache: &mut Vec<(u16, u64)>,
+    ) -> u64 {
+        if let Some((cached_hl, cached_f)) = *last_factor
+            && cached_hl == half_life
+        {
+            return cached_f;
+        }
+        if let Ok(idx) = factor_cache.binary_search_by_key(&half_life, |&(hl, _)| hl)
+            && let Some(&(_, cached_f)) = factor_cache.get(idx)
+        {
+            *last_factor = Some((half_life, cached_f));
+            return cached_f;
+        }
+        let factor = Self::decay_factor_q32(half_life);
+        if let Some((prev_hl, prev_f)) = *last_factor {
+            if factor_cache.is_empty() {
+                factor_cache.push((prev_hl, prev_f));
+            }
+            if let Err(pos) = factor_cache.binary_search_by_key(&half_life, |&(hl, _)| hl) {
+                factor_cache.insert(pos, (half_life, factor));
+            }
+        }
+        *last_factor = Some((half_life, factor));
+        factor
     }
 
     pub fn get_commit_burn(
@@ -973,6 +1022,9 @@ impl<T: Config> Pallet<T> {
     }
 
     fn decayed_registration_price(value: u64, min: u64, max: u64, factor: Option<u64>) -> u64 {
+        if min >= max || (value <= min && factor.is_none_or(|f| f <= (1u64 << 32))) {
+            return min.min(max);
+        }
         factor
             .map_or(value, |factor| Self::mul_by_q32(value, factor))
             .max(min)
