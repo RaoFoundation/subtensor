@@ -148,7 +148,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::min_price::<TaoBalance>(),
             false,
         )?;
-        Self::flow_out(netuid, swap.amount_paid_out);
+        Self::flow_borrow_out(netuid, swap.amount_paid_out);
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == alpha,
             Error::<T>::LendingSwapNotFilled
@@ -185,7 +185,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::min_price::<TaoBalance>(),
             false,
         )?;
-        Self::flow_out(netuid, swap.amount_paid_out);
+        Self::flow_borrow_out(netuid, swap.amount_paid_out);
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == alpha,
             Error::<T>::LendingSwapNotFilled

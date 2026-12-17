@@ -6364,22 +6364,6 @@ check_flow_parameter!(
     [0]
 );
 check_flow_parameter!(
-    sudo_set_flow_perpetual_lock_bonus_bps,
-    FlowPerpetualLockBonusBps,
-    FlowPerpetualLockBonusBpsSet,
-    0,
-    5_000,
-    []
-);
-check_flow_parameter!(
-    sudo_set_flow_decaying_lock_bonus_bps,
-    FlowDecayingLockBonusBps,
-    FlowDecayingLockBonusBpsSet,
-    0,
-    5_000,
-    []
-);
-check_flow_parameter!(
     sudo_set_flow_cover_cap_bps,
     FlowCoverCapBps,
     FlowCoverCapBpsSet,
@@ -6407,14 +6391,6 @@ check_flow_parameter!(
     sudo_set_flow_burn_bonus_bps,
     FlowBurnBonusBps,
     FlowBurnBonusBpsSet,
-    0,
-    5_000,
-    []
-);
-check_flow_parameter!(
-    sudo_set_flow_stake_bonus_bps,
-    FlowStakeBonusBps,
-    FlowStakeBonusBpsSet,
     0,
     5_000,
     []

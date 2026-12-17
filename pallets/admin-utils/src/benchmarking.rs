@@ -1212,26 +1212,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn sudo_set_flow_perpetual_lock_bonus_bps() {
-        #[extrinsic_call]
-        _(RawOrigin::Root, u64::MAX);
-        assert_eq!(
-            pallet_subtensor::FlowPerpetualLockBonusBps::<T>::get(),
-            u64::MAX
-        );
-    }
-
-    #[benchmark]
-    fn sudo_set_flow_decaying_lock_bonus_bps() {
-        #[extrinsic_call]
-        _(RawOrigin::Root, u64::MAX);
-        assert_eq!(
-            pallet_subtensor::FlowDecayingLockBonusBps::<T>::get(),
-            u64::MAX
-        );
-    }
-
-    #[benchmark]
     fn sudo_set_flow_cover_cap_bps() {
         #[extrinsic_call]
         _(RawOrigin::Root, u64::MAX);
@@ -1284,13 +1264,6 @@ mod benchmarks {
         #[extrinsic_call]
         _(RawOrigin::Root, false);
         assert!(!pallet_subtensor::PriceGateEnabled::<T>::get());
-    }
-
-    #[benchmark]
-    fn sudo_set_flow_stake_bonus_bps() {
-        #[extrinsic_call]
-        _(RawOrigin::Root, u64::MAX);
-        assert_eq!(pallet_subtensor::FlowStakeBonusBps::<T>::get(), u64::MAX);
     }
 
     #[benchmark]

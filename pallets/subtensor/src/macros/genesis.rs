@@ -132,6 +132,9 @@ mod genesis {
             BlockAtRegistration::<T>::insert(netuid, 0, block_number); // Fill block at registration.
             IsNetworkMember::<T>::insert(hotkey.clone(), netuid, true); // Fill network is member.
             TokenSymbol::<T>::insert(netuid, Pallet::<T>::get_symbol_for_subnet(netuid));
+
+            // Initialize credited-flow tracking on fresh genesis chains (idempotent).
+            let _ = Pallet::<T>::start_flow();
         }
     }
 }

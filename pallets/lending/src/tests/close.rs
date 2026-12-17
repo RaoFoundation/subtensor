@@ -783,3 +783,40 @@ fn maciej_1_closed_shorts_pending_covers_count_in_oi_cap_never_in_short_rate_bps
         assert_eq!(Lending::short_rate_bps(net, &lending, &short), rate_before);
     });
 }
+
+#[test]
+fn audit_2_short_open_uses_flow_borrow_out_without_shrinking_unmatured_u() {
+    use crate::{ShortFunding, types::ShortKind};
+    use substrate_fixed::types::U64F64;
+    for kind in [ShortKind::Mint, ShortKind::Lift] {
+        new_test_ext().execute_with(|| {
+            ShortFunding::<Test>::put(kind);
+            let net = lending_subnet();
+            SubtensorModule::start_flow();
+            // Seed pending unmatured stake U > 0 on the subnet.
+            assert_ok!(SubtensorModule::add_stake(
+                RuntimeOrigin::signed(bob()),
+                long_hotkey(),
+                net,
+                TaoBalance::from(50 * RAO),
+            ));
+            let (n_before, u_before, r_before) = SubtensorModule::credited_flow(net);
+            assert!(u_before > U64F64::default());
+
+            // Opening a short must debit FlowNet immediately (dropping R) and leave U.withheld
+            // unchanged (not retired by the short sale).
+            open_standard(alice(), net);
+            let proceeds = position(alice(), net).unwrap().proceeds;
+            let (n_after, u_after, r_after) = SubtensorModule::credited_flow(net);
+            assert!(n_after <= n_before - i128::from(proceeds));
+            assert!(r_after < r_before);
+            // U.withheld must NOT drop by `proceeds` (only the tiny ~0.05% block-author fee swap
+            // outflow can retire at most ~0.05% of proceeds).
+            let u_drop = (u_before.to_num::<f64>() - u_after.to_num::<f64>()).abs();
+            assert!(
+                u_drop < (proceeds as f64) * 0.01,
+                "short open retired U.withheld: drop={u_drop}, proceeds={proceeds}"
+            );
+        });
+    }
+}

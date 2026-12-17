@@ -180,13 +180,10 @@ export const storage = Object.freeze({
     FlowPriceMaturityLambda: ["SubtensorModule", "FlowPriceMaturityLambda"] as const,
     SubnetInitialFunding: ["SubtensorModule", "SubnetInitialFunding"] as const,
     FlowMaturityRate: ["SubtensorModule", "FlowMaturityRate"] as const,
-    FlowPerpetualLockBonusBps: ["SubtensorModule", "FlowPerpetualLockBonusBps"] as const,
-    FlowDecayingLockBonusBps: ["SubtensorModule", "FlowDecayingLockBonusBps"] as const,
     FlowCoverCapBps: ["SubtensorModule", "FlowCoverCapBps"] as const,
     FlowShortMinHold: ["SubtensorModule", "FlowShortMinHold"] as const,
     FlowPendingCoverBps: ["SubtensorModule", "FlowPendingCoverBps"] as const,
     FlowBurnBonusBps: ["SubtensorModule", "FlowBurnBonusBps"] as const,
-    FlowStakeBonusBps: ["SubtensorModule", "FlowStakeBonusBps"] as const,
     FlowNetLast: ["SubtensorModule", "FlowNetLast"] as const,
     FlowNet: ["SubtensorModule", "FlowNet"] as const,
     FlowUnmatured: ["SubtensorModule", "FlowUnmatured"] as const,
@@ -327,6 +324,7 @@ export const storage = Object.freeze({
     LastTxBlockDelegateTake: ["SubtensorModule", "LastTxBlockDelegateTake"] as const,
     StakeThreshold: ["SubtensorModule", "StakeThreshold"] as const,
     PoolLiquidityTaxBps: ["SubtensorModule", "PoolLiquidityTaxBps"] as const,
+    PendingPoolLiquidityTax: ["SubtensorModule", "PendingPoolLiquidityTax"] as const,
     StakerYieldHalfLifeBlocks: ["SubtensorModule", "StakerYieldHalfLifeBlocks"] as const,
     SubnetStakerYieldEma: ["SubtensorModule", "SubnetStakerYieldEma"] as const,
     SubnetStakerYieldStakePeak: ["SubtensorModule", "SubnetStakerYieldStakePeak"] as const,
@@ -1338,14 +1336,11 @@ export const calls = Object.freeze({
     sudo_set_flow_burn_bonus_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_burn_bonus_bps", { "value": value }] },
     sudo_set_flow_cover_cap_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_cover_cap_bps", { "value": value }] },
     sudo_set_flow_decay_rate(blocks: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_decay_rate", { "blocks": blocks }] },
-    sudo_set_flow_decaying_lock_bonus_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_decaying_lock_bonus_bps", { "value": value }] },
     sudo_set_flow_gate_temperature(value: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_flow_gate_temperature", { "value": value }] },
     sudo_set_flow_maturity_rate(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_maturity_rate", { "value": value }] },
     sudo_set_flow_pending_cover_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_pending_cover_bps", { "value": value }] },
-    sudo_set_flow_perpetual_lock_bonus_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_perpetual_lock_bonus_bps", { "value": value }] },
     sudo_set_flow_price_maturity_lambda(value: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_flow_price_maturity_lambda", { "value": value }] },
     sudo_set_flow_short_min_hold(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_short_min_hold", { "value": value }] },
-    sudo_set_flow_stake_bonus_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_stake_bonus_bps", { "value": value }] },
     sudo_set_gamma_enabled(enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_gamma_enabled", { "enabled": enabled }] },
     sudo_set_hashed_account_registration_deposit(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_hashed_account_registration_deposit", { "value": value }] },
     sudo_set_hashed_accounts_enabled(enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_hashed_accounts_enabled", { "enabled": enabled }] },
@@ -3621,13 +3616,6 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
-    "function": "sudo_set_flow_decaying_lock_bonus_bps",
-    "args": [
-      "value"
-    ]
-  },
-  {
-    "pallet": "AdminUtils",
     "function": "sudo_set_flow_gate_temperature",
     "args": [
       "value"
@@ -3649,13 +3637,6 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
-    "function": "sudo_set_flow_perpetual_lock_bonus_bps",
-    "args": [
-      "value"
-    ]
-  },
-  {
-    "pallet": "AdminUtils",
     "function": "sudo_set_flow_price_maturity_lambda",
     "args": [
       "value"
@@ -3664,13 +3645,6 @@ export const callDescriptors = [
   {
     "pallet": "AdminUtils",
     "function": "sudo_set_flow_short_min_hold",
-    "args": [
-      "value"
-    ]
-  },
-  {
-    "pallet": "AdminUtils",
-    "function": "sudo_set_flow_stake_bonus_bps",
     "args": [
       "value"
     ]

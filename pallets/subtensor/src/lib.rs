@@ -2766,25 +2766,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowMaturityRate<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultFlowMaturityRate<T>>;
-    /// Perpetual lock bonus in basis points.
-    #[pallet::type_value]
-    pub fn DefaultFlowPerpetualLockBonusBps<T: Config>() -> u64 {
-        0
-    }
-    /// Perpetual lock bonus in basis points.
-    #[pallet::storage]
-    pub type FlowPerpetualLockBonusBps<T: Config> =
-        StorageValue<_, u64, ValueQuery, DefaultFlowPerpetualLockBonusBps<T>>;
-
-    /// Decaying lock bonus in basis points.
-    #[pallet::type_value]
-    pub fn DefaultFlowDecayingLockBonusBps<T: Config>() -> u64 {
-        0
-    }
-    /// Decaying lock bonus in basis points.
-    #[pallet::storage]
-    pub type FlowDecayingLockBonusBps<T: Config> =
-        StorageValue<_, u64, ValueQuery, DefaultFlowDecayingLockBonusBps<T>>;
 
     /// Scale of the surviving opening debit eligible for cover.
     #[pallet::type_value]
@@ -2825,16 +2806,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowBurnBonusBps<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultFlowBurnBonusBps<T>>;
-
-    /// Stake bonus in basis points.
-    #[pallet::type_value]
-    pub fn DefaultFlowStakeBonusBps<T: Config>() -> u64 {
-        0
-    }
-    /// Stake bonus in basis points.
-    #[pallet::storage]
-    pub type FlowStakeBonusBps<T: Config> =
-        StorageValue<_, u64, ValueQuery, DefaultFlowStakeBonusBps<T>>;
 
     /// Cumulative decay periods when the signed net was last written.
     #[pallet::storage]
@@ -3751,6 +3722,12 @@ pub mod pallet {
     #[pallet::storage]
     pub type PoolLiquidityTaxBps<T> =
         StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;
+
+    /// Accumulated per-block pool liquidity tax per subnet awaiting epoch or
+    /// dissolution summary emission: `(start_block, tao_burned, alpha_recycled)`.
+    #[pallet::storage]
+    pub type PendingPoolLiquidityTax<T> =
+        StorageMap<_, Identity, NetUid, (u64, TaoBalance, AlphaBalance), OptionQuery>;
 
     /// Exact EMA half-life (blocks) for the measured alpha-staker yield used by lending
     /// shorts: blend weight `a = 1 − 2^(−elapsed/H)`. Default 50_400 = 7 days. Root sets

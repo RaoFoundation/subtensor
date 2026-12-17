@@ -178,12 +178,6 @@ pub trait WeightInfo {
     fn sudo_set_flow_maturity_rate() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }
-    fn sudo_set_flow_perpetual_lock_bonus_bps() -> Weight {
-        Self::sudo_set_flow_decay_rate()
-    }
-    fn sudo_set_flow_decaying_lock_bonus_bps() -> Weight {
-        Self::sudo_set_flow_decay_rate()
-    }
     fn sudo_set_flow_cover_cap_bps() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }
@@ -203,9 +197,6 @@ pub trait WeightInfo {
         Self::sudo_set_flow_decay_rate()
     }
     fn sudo_set_price_gate_enabled() -> Weight {
-        Self::sudo_set_flow_decay_rate()
-    }
-    fn sudo_set_flow_stake_bonus_bps() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }
     // Same two writes as the rank setter plus the idempotence read.

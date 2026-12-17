@@ -33,38 +33,44 @@ pub struct FlowParams {
     pub bar_quantile: u128,
     pub gate_exponent: u128,
     pub temperature: u128,
-    pub stake_bonus_bps: u64,
     pub burn_bonus_bps: u64,
-    pub decaying_lock_bonus_bps: u64,
-    pub perpetual_lock_bonus_bps: u64,
     pub short_min_hold: u64,
     pub cover_cap_bps: u64,
     pub pending_cover_bps: u64,
 }
 
 impl<T: Config> Pallet<T> {
-    /// Batch credited-flow view for every active non-root subnet, ranked by
-    /// descending signed credited flow `R` (breaking ties by ascending `NetUid`),
-    /// using the exact same ordering as `apply_flow_gate`.
-    /// Returns `(netuid, N, U_bits, R_bits, flow_rank)` where `flow_rank` is 1-based.
+    /// Batch credited-flow view for every active non-root subnet.
+    /// Assigns `flow_rank` (1-based) to the exact same emission-eligible,
+    /// `SubnetEmissionEnabled == true`, positive Stage-2 weight subnets that live
+    /// Stage 3 ranks (matching `EmissionGateInfo.flow_rank`), and `0` for unranked
+    /// subnets. Ordered by ranked subnets ascending (1, 2, ...), then unranked by
+    /// descending `R` and ascending `NetUid`.
     pub fn get_all_credited_flow() -> Vec<(NetUid, i128, u128, i128, u16)> {
         let now = Self::flow_clocks();
-        let mut rows: Vec<(NetUid, i128, u128, i128)> = Self::get_all_subnet_netuids()
+        let all_nets = Self::get_all_subnet_netuids();
+        let eligible = Self::get_subnets_to_emit_to(&all_nets);
+        let rank_map: alloc::collections::BTreeMap<NetUid, u16> =
+            Self::evaluate_emission_gate(&eligible, false)
+                .2
+                .into_iter()
+                .filter(|info| info.flow_rank > 0)
+                .map(|info| (info.netuid, info.flow_rank))
+                .collect();
+
+        let mut rows: Vec<(NetUid, i128, u128, i128, u16)> = all_nets
             .into_iter()
             .filter(|net| !net.is_root())
             .map(|net| {
                 let (n, u, r) = Self::credited_flow_at(net, now);
-                (net, n, u.to_bits(), r.to_bits())
+                let rank = rank_map.get(&net).copied().unwrap_or(0);
+                (net, n, u.to_bits(), r.to_bits(), rank)
             })
             .collect();
-        rows.sort_unstable_by_key(|&(net, _, _, r_bits)| (core::cmp::Reverse(r_bits), net));
-        rows.into_iter()
-            .enumerate()
-            .map(|(i, (net, n, u_bits, r_bits))| {
-                let rank = u16::try_from(i.saturating_add(1)).unwrap_or(u16::MAX);
-                (net, n, u_bits, r_bits, rank)
-            })
-            .collect()
+        rows.sort_unstable_by_key(|&(net, _, _, r_bits, rank)| {
+            (rank == 0, rank, core::cmp::Reverse(r_bits), net)
+        });
+        rows
     }
 
     /// Pure read-only inspection of all 3 emission-gate stages for every
@@ -96,10 +102,7 @@ impl<T: Config> Pallet<T> {
             bar_quantile: EmissionBarQuantile::<T>::get().to_bits(),
             gate_exponent: EmissionGateExponent::<T>::get().to_bits(),
             temperature: FlowGateTemperature::<T>::get().to_bits(),
-            stake_bonus_bps: FlowStakeBonusBps::<T>::get(),
             burn_bonus_bps: FlowBurnBonusBps::<T>::get(),
-            decaying_lock_bonus_bps: FlowDecayingLockBonusBps::<T>::get(),
-            perpetual_lock_bonus_bps: FlowPerpetualLockBonusBps::<T>::get(),
             short_min_hold: FlowShortMinHold::<T>::get(),
             cover_cap_bps: FlowCoverCapBps::<T>::get(),
             pending_cover_bps: FlowPendingCoverBps::<T>::get(),

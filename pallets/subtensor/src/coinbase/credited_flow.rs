@@ -67,61 +67,18 @@ fn scaled(value: u64, bps: u64) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-// Bonus amounts use Q64.64 RAO multiplied by basis points. The extra
-// 64 bits of a U256 hold the full multiplier even at u64::MAX. Keep
-// principal and withheld amounts separate until projecting the query.
-#[crate::freeze_struct("a00f0e1fdc2caba9")]
-#[derive(
-    Default, Clone, codec::Encode, codec::Decode, scale_info::TypeInfo, Debug, PartialEq, Eq,
-)]
-struct Bonus {
-    principal: U256,
-    pending: U256,
+fn burn_bonus_rao(value: u64, bps: u64) -> i128 {
+    if value == 0 || bps == 0 {
+        return 0;
+    }
+    let rao = U256::from(value)
+        .saturating_mul(U256::from(bps))
+        .checked_div(U256::from(10_000))
+        .unwrap_or_default();
+    i128::try_from(rao).unwrap_or(i128::MAX)
 }
 
-impl Bonus {
-    fn new(principal: U64F64, pending: U64F64, bps: u64) -> Self {
-        let weighted = |x: U64F64| U256::from(x.to_bits()).saturating_mul(U256::from(bps));
-        Self {
-            principal: weighted(principal),
-            pending: weighted(pending),
-        }
-    }
-    fn scale(&mut self, d: U64F64, dm: U64F64) {
-        self.principal = self
-            .principal
-            .saturating_mul(U256::from(d.to_bits()))
-            .checked_div(U256::from(1u128 << 64))
-            .unwrap_or_default();
-        self.pending = self
-            .pending
-            .saturating_mul(U256::from(dm.to_bits()))
-            .checked_div(U256::from(1u128 << 64))
-            .unwrap_or_default();
-    }
-    fn combine(&mut self, other: &Self, add: bool) {
-        let apply = |a: U256, b| {
-            if add {
-                a.saturating_add(b)
-            } else {
-                a.saturating_sub(b)
-            }
-        };
-        self.principal = apply(self.principal, other.principal);
-        self.pending = apply(self.pending, other.pending);
-    }
-    fn earned(&self) -> i128 {
-        let whole: U256 = self
-            .principal
-            .saturating_sub(self.pending)
-            .checked_div(U256::from(1u128 << 64))
-            .unwrap_or_default();
-        let rao = whole.checked_div(U256::from(10_000)).unwrap_or_default();
-        i128::try_from(rao).unwrap_or(i128::MAX)
-    }
-}
-
-#[crate::freeze_struct("7ad94bb5c0bb221b")]
+#[crate::freeze_struct("dbfa643b0408a191")]
 #[derive(
     Default, Clone, codec::Encode, codec::Decode, scale_info::TypeInfo, Debug, PartialEq, Eq,
 )]
@@ -131,7 +88,6 @@ pub struct Unmatured {
     covers: U64F64,
     // Same-block closes already reserve the full opening principal in Lending.
     new_covers: u64,
-    bonus: Bonus,
 }
 
 impl Unmatured {
@@ -140,33 +96,15 @@ impl Unmatured {
         if self.last != now {
             self.new_covers = 0;
         }
-        self.bonus
-            .scale(decay(now.0.saturating_sub(self.last.0)), factor);
         self.last = now;
         self.withheld = self.withheld.saturating_mul(factor);
         self.covers = self.covers.saturating_mul(factor);
     }
 
-    /// Retire `amount` LIFO from `self.withheld`, cancelling only the proportional
-    /// unmatured bonus (`pending`) on both `principal` and `pending` without clawing
-    /// back already-matured bonus. Returns the retired amount.
+    /// Retire `amount` LIFO from `self.withheld`. Returns the retired amount.
     fn retire_lifo(&mut self, amount: U64F64) -> U64F64 {
         let retired = self.withheld.min(amount);
-        if retired > U64F64::default() {
-            let before = self.withheld;
-            self.withheld = before.saturating_sub(retired);
-            let frac = retired
-                .checked_div(before)
-                .unwrap_or_else(|| U64F64::saturating_from_num(1));
-            let cancel = self
-                .bonus
-                .pending
-                .saturating_mul(U256::from(frac.to_bits()))
-                .checked_div(U256::from(1u128 << 64))
-                .unwrap_or_default();
-            self.bonus.principal = self.bonus.principal.saturating_sub(cancel);
-            self.bonus.pending = self.bonus.pending.saturating_sub(cancel);
-        }
+        self.withheld = self.withheld.saturating_sub(retired);
         retired
     }
 }
@@ -282,8 +220,7 @@ impl<T: Config> Pallet<T> {
         let n = decay_net(
             FlowNet::<T>::get(net),
             now.0.saturating_sub(FlowNetLast::<T>::get(net)),
-        )
-        .saturating_add(aggregate.bonus.earned());
+        );
         let u = aggregate.withheld.saturating_add(aggregate.covers);
         (
             n,
@@ -311,8 +248,7 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn flow_in(net: NetUid, c: TaoBalance) {
         Self::update_net(net, i128::from(u64::from(c)));
     }
-    /// Subnet-level LIFO outflow: debits `N -= c` and retires `min(U.withheld, c)`
-    /// along with its proportional unmatured stake bonus.
+    /// Subnet-level LIFO outflow: debits `N -= c` and retires `min(U.withheld, c)`.
     pub fn flow_out(net: NetUid, c: TaoBalance) {
         let amount = u64::from(c);
         if amount == 0 || !FlowNet::<T>::contains_key(net) {
@@ -327,8 +263,9 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn flow_sell(net: NetUid, c: TaoBalance) {
         Self::flow_out(net, c);
     }
-    /// Cash-borrow long lift: debits `FlowNet` by `-L` ONLY without shrinking `U`,
-    /// so open + close churn cannot prematurely mature anyone else's `U`.
+    /// Lending outflow (cash-borrow long lift or short open): debits `FlowNet` by `-c`
+    /// ONLY without shrinking `U.withheld`, so opening a borrow/short immediately lowers
+    /// `R` and never prematurely matures pending `U`.
     pub fn flow_borrow_out(net: NetUid, c: TaoBalance) {
         let amount = u64::from(c);
         if amount > 0 && FlowNet::<T>::contains_key(net) {
@@ -355,9 +292,8 @@ impl<T: Config> Pallet<T> {
         Self::flow_registration(net, c.into());
     }
     pub(crate) fn flow_registration(net: NetUid, c: u64) {
-        let amount = U64F64::saturating_from_num(c);
-        let bonus = Bonus::new(amount, U64F64::default(), FlowBurnBonusBps::<T>::get());
-        Self::update_net(net, i128::from(c).saturating_add(bonus.earned()));
+        let bonus = burn_bonus_rao(c, FlowBurnBonusBps::<T>::get());
+        Self::update_net(net, i128::from(c).saturating_add(bonus));
     }
     pub fn pending_short_covers(net: NetUid) -> u64 {
         let mut a = FlowUnmatured::<T>::get(net);
@@ -389,7 +325,7 @@ impl<T: Config> Pallet<T> {
         });
     }
 
-    /// Subnet-level buy: `N += c`, `U.withheld += c`, and stake bonus `(c, c)` (`DeltaR = 0`).
+    /// Subnet-level buy: `N += c`, `U.withheld += c` (`DeltaR = 0`).
     pub(crate) fn flow_buy(net: NetUid, c: TaoBalance) {
         let amount = u64::from(c);
         if amount == 0 || !FlowNet::<T>::contains_key(net) {
@@ -397,17 +333,14 @@ impl<T: Config> Pallet<T> {
         }
         Self::update_net(net, i128::from(amount));
         let a = U64F64::saturating_from_num(amount);
-        let bonus = Bonus::new(a, a, FlowStakeBonusBps::<T>::get());
         Self::edit_unmatured(net, |u| {
             u.withheld = u.withheld.saturating_add(a);
-            u.bonus.combine(&bonus, true);
         });
     }
 
     /// Current-value alpha burn / recycle / terminal basket write-off:
     /// values `alpha` at the current pool's realizable TAO (`v`), retires `min(U.withheld, v)`
-    /// LIFO (cancelling proportional unmatured stake bonus), and credits
-    /// `Bonus::new(v, 0, FlowBurnBonusBps).earned()` immediately into `FlowNet`.
+    /// LIFO, and credits `burn_bonus_rao(v, FlowBurnBonusBps)` immediately into `FlowNet`.
     pub(crate) fn flow_burn(net: NetUid, alpha: AlphaBalance) {
         if alpha.is_zero() || !FlowNet::<T>::contains_key(net) {
             return;
@@ -420,56 +353,9 @@ impl<T: Config> Pallet<T> {
         Self::edit_unmatured(net, |u| {
             u.retire_lifo(v_fp);
         });
-        let bonus = Bonus::new(v_fp, U64F64::default(), FlowBurnBonusBps::<T>::get()).earned();
+        let bonus = burn_bonus_rao(v, FlowBurnBonusBps::<T>::get());
         if bonus > 0 {
             Self::update_net(net, bonus);
         }
-    }
-
-    /// Current-value conviction lock:
-    /// values newly locked `alpha` at the current pool's realizable TAO (`v`),
-    /// accelerates `accel = min(U.withheld, v) * f_L` where
-    /// `f_L = UnlockRate / (UnlockRate + FlowDecayRate)`, cancels `eligible`'s
-    /// proportional unmatured stake bonus, and adds the lock bonus for `(eligible, eligible - accel)`.
-    pub(crate) fn flow_lock(net: NetUid, owner: &T::AccountId, alpha: AlphaBalance) {
-        if alpha.is_zero() || !FlowNet::<T>::contains_key(net) {
-            return;
-        }
-        let v = u64::from(Self::lending_sim_sell(net, alpha));
-        if v == 0 {
-            return;
-        }
-        let v_fp = U64F64::saturating_from_num(v);
-        let rate = UnlockRate::<T>::get();
-        let f_l = periods(rate, rate.saturating_add(FlowDecayRate::<T>::get()));
-        let bonus_bps = if Self::is_perpetual_lock(owner, net) {
-            FlowPerpetualLockBonusBps::<T>::get()
-        } else {
-            FlowDecayingLockBonusBps::<T>::get()
-        };
-        Self::edit_unmatured(net, |u| {
-            let eligible = u.withheld.min(v_fp);
-            if eligible == U64F64::default() {
-                return;
-            }
-            let before = u.withheld;
-            let accel = eligible.saturating_mul(f_l);
-            let frac = eligible
-                .checked_div(before)
-                .unwrap_or_else(|| U64F64::saturating_from_num(1));
-            let cancel = u
-                .bonus
-                .pending
-                .saturating_mul(U256::from(frac.to_bits()))
-                .checked_div(U256::from(1u128 << 64))
-                .unwrap_or_default();
-            u.bonus.principal = u.bonus.principal.saturating_sub(cancel);
-            u.bonus.pending = u.bonus.pending.saturating_sub(cancel);
-            u.withheld = before.saturating_sub(accel);
-            u.bonus.combine(
-                &Bonus::new(eligible, eligible.saturating_sub(accel), bonus_bps),
-                true,
-            );
-        });
     }
 }

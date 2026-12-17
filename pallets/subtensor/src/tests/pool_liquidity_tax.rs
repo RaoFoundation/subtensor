@@ -8,8 +8,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::mock::*;
 use crate::{
-    Error, Event, NetworksAdded, PoolLiquidityTaxBps, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMechanism, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake, TotalTaoBurned,
+    Error, Event, NetworksAdded, PendingPoolLiquidityTax, PoolLiquidityTaxBps, SubnetAlphaIn,
+    SubnetAlphaOut, SubnetMechanism, SubnetTAO, SubtokenEnabled, Tempo, TotalIssuance, TotalStake,
+    TotalTaoBurned,
     coinbase::pool_liquidity_tax::{
         DEFAULT_POOL_LIQUIDITY_TAX_BPS, POOL_LIQUIDITY_TAX_FLOOR, matched_burns,
     },
@@ -118,14 +119,116 @@ fn one_block_keeps_the_price_and_burns_issuance() {
         let _ = burned_alpha;
         assert_eq!(SubnetTAO::<Test>::get(NetUid::ROOT), root_tao0);
 
+        // Issue #3503: per-block tax accumulates in PendingPoolLiquidityTax without emitting
+        // per-block PoolLiquidityTaxed events; flush emits one summary event.
+        let taxed_events = System::events()
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e.event,
+                    RuntimeEvent::SubtensorModule(Event::PoolLiquidityTaxed { .. })
+                )
+            })
+            .count();
+        assert_eq!(taxed_events, 0);
+        assert_eq!(
+            PendingPoolLiquidityTax::<Test>::get(netuid),
+            Some((
+                1,
+                TaoBalance::from(burned_tao),
+                AlphaBalance::from(burned_alpha)
+            ))
+        );
+
+        SubtensorModule::flush_pending_pool_liquidity_tax(netuid, 1);
+        assert_eq!(PendingPoolLiquidityTax::<Test>::get(netuid), None);
         System::assert_last_event(
             Event::PoolLiquidityTaxed {
                 netuid,
+                start_block: 1,
+                end_block: 1,
                 tao_burned: TaoBalance::from(burned_tao),
                 alpha_burned: AlphaBalance::from(burned_alpha),
             }
             .into(),
         );
+    });
+}
+
+#[test]
+fn issue_3503_aggregates_tax_across_blocks_flushes_at_epoch_and_on_dissolution() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let tao0 = 50_000 * 1_000_000_000u64;
+        let alpha0 = 500_000 * 1_000_000_000u64;
+        fund_pool(netuid, tao0, alpha0);
+        Tempo::<Test>::insert(netuid, 2);
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(TAX_MATH_BPS));
+
+        // Apply tax across blocks 10, 11, 12: zero PoolLiquidityTaxed events emitted per block.
+        let mut total_tao = 0u64;
+        let mut total_alpha = 0u64;
+        for blk in [10u64, 11, 12] {
+            System::set_block_number(blk);
+            let t_before = SubnetTAO::<Test>::get(netuid).to_u64();
+            let a_before = SubnetAlphaIn::<Test>::get(netuid).to_u64();
+            SubtensorModule::apply_pool_liquidity_tax();
+            total_tao += t_before - SubnetTAO::<Test>::get(netuid).to_u64();
+            total_alpha += a_before - SubnetAlphaIn::<Test>::get(netuid).to_u64();
+        }
+        assert!(total_tao > 0 && total_alpha > 0);
+        let events_before = System::events()
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e.event,
+                    RuntimeEvent::SubtensorModule(Event::PoolLiquidityTaxed { .. })
+                )
+            })
+            .count();
+        assert_eq!(events_before, 0);
+        assert_eq!(
+            PendingPoolLiquidityTax::<Test>::get(netuid),
+            Some((
+                10,
+                TaoBalance::from(total_tao),
+                AlphaBalance::from(total_alpha)
+            ))
+        );
+
+        // Flush at epoch block 12 emits exactly ONE summary event and resets accumulator.
+        SubtensorModule::flush_pending_pool_liquidity_tax(netuid, 12);
+        assert_eq!(PendingPoolLiquidityTax::<Test>::get(netuid), None);
+        System::assert_last_event(
+            Event::PoolLiquidityTaxed {
+                netuid,
+                start_block: 10,
+                end_block: 12,
+                tao_burned: TaoBalance::from(total_tao),
+                alpha_burned: AlphaBalance::from(total_alpha),
+            }
+            .into(),
+        );
+
+        // Accumulate again on block 13 and dissolve: dissolution flushes pending non-zero totals.
+        System::set_block_number(13);
+        let t_before = SubnetTAO::<Test>::get(netuid).to_u64();
+        let a_before = SubnetAlphaIn::<Test>::get(netuid).to_u64();
+        SubtensorModule::apply_pool_liquidity_tax();
+        let d_tao = t_before - SubnetTAO::<Test>::get(netuid).to_u64();
+        let d_alpha = a_before - SubnetAlphaIn::<Test>::get(netuid).to_u64();
+        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+        assert_eq!(PendingPoolLiquidityTax::<Test>::get(netuid), None);
+        assert!(System::events().into_iter().any(|e| {
+            e.event
+                == RuntimeEvent::SubtensorModule(Event::PoolLiquidityTaxed {
+                    netuid,
+                    start_block: 13,
+                    end_block: 13,
+                    tao_burned: TaoBalance::from(d_tao),
+                    alpha_burned: AlphaBalance::from(d_alpha),
+                })
+        }));
     });
 }
 

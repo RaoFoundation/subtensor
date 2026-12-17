@@ -209,10 +209,17 @@ impl<T: Config> Pallet<T> {
         now: BlockNumberFor<T>,
         lending: &LendingParams,
     ) -> Weight {
+        let proceeds_before = pos.proceeds;
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
         let (_, settle_flush) =
             Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
-        settle_flush.saturating_add(Self::default_short(netuid, who, &pos, &custody))
+        settle_flush.saturating_add(Self::default_short(
+            netuid,
+            who,
+            &pos,
+            &custody,
+            proceeds_before,
+        ))
     }
 }

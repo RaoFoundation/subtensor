@@ -320,13 +320,19 @@ impl<T: Config> Pallet<T> {
             return (true, flush_weight);
         }
         let mut pos = pos;
+        let proceeds_before = pos.proceeds;
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
         let (_, mut flush_weight) =
             Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         if pos.collateral == 0 && pos.accrual.due > 0 {
-            flush_weight =
-                flush_weight.saturating_add(Self::default_short(netuid, who, &pos, &custody));
+            flush_weight = flush_weight.saturating_add(Self::default_short(
+                netuid,
+                who,
+                &pos,
+                &custody,
+                proceeds_before,
+            ));
             return (true, flush_weight);
         }
         pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
@@ -352,11 +358,11 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
+        proceeds_before: u64,
     ) -> Weight {
         // A root-backed short moves all of its locked stake into custody first: a default
         // spends all of its collateral. Stake that is no longer there is not collateral.
         let mut pos = *pos;
-        let proceeds_before = pos.proceeds;
         let mut flush_weight = Weight::zero();
         if Self::is_root_backed(netuid, who) {
             let (collateral, weight) =
