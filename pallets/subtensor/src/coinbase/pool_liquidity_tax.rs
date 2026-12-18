@@ -9,7 +9,9 @@
 //! [`crate::TotalIssuance`] only under recycle mode) and leaves
 //! [`crate::TotalStake`]; alpha leaves issuance via [`Pallet::recycle_subnet_alpha`].
 //! Nothing is paid to anyone. Reserves never fall below [`POOL_LIQUIDITY_TAX_FLOOR`]
-//! (the production swap minimum).
+//! (the production swap minimum). Completed removals are accumulated per subnet in
+//! [`crate::PendingPoolLiquidityTax`] and emitted as a single [`Event::PoolLiquidityTaxed`]
+//! summary when the subnet runs an epoch or is dissolved/removed.
 //!
 //! Rounding: the per-block fraction is computed from
 //! `f = 1 - (1 - r)^(1/BLOCKS_PER_YEAR)` in Q64 and rounded **up** by one ULP so
@@ -76,7 +78,8 @@ impl<T: Config> Pallet<T> {
         neg_expm1_q64(ln_per).saturating_add(1)
     }
 
-    /// Applies the tax to every non-root subnet. Returns the weight used.
+    /// Applies the tax to every non-root subnet, accumulating completed burns in
+    /// [`crate::PendingPoolLiquidityTax`]. Returns the weight used.
     pub fn apply_pool_liquidity_tax() -> Weight {
         let bps = Self::get_pool_liquidity_tax_bps();
         let mut weight = T::DbWeight::get().reads(1);
@@ -98,18 +101,34 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             if let Some((tao, alpha)) = Self::tax_subnet_pool(netuid, f_q64, floor) {
-                // Account + reserves + issuance/stake + alpha-out/asset.
-                weight.saturating_accrue(T::DbWeight::get().reads_writes(6, 6));
-                Self::deposit_event(Event::PoolLiquidityTaxed {
-                    netuid,
-                    tao_burned: tao,
-                    alpha_burned: alpha,
+                // Account + reserves + issuance/stake + alpha-out/asset + pending tax map.
+                weight.saturating_accrue(T::DbWeight::get().reads_writes(7, 7));
+                PendingPoolLiquidityTax::<T>::mutate(netuid, |pending| {
+                    let (total_tao, total_alpha) =
+                        pending.get_or_insert((TaoBalance::ZERO, AlphaBalance::ZERO));
+                    *total_tao = total_tao.saturating_add(tao);
+                    *total_alpha = total_alpha.saturating_add(alpha);
                 });
             } else {
                 weight.saturating_accrue(T::DbWeight::get().reads(2));
             }
         }
         weight
+    }
+
+    /// Flushes any non-zero accumulated pool liquidity tax for `netuid` as a
+    /// single [`Event::PoolLiquidityTaxed`] summary and removes its storage entry.
+    pub fn flush_pending_pool_liquidity_tax(netuid: NetUid) {
+        let Some((tao_burned, alpha_burned)) = PendingPoolLiquidityTax::<T>::take(netuid) else {
+            return;
+        };
+        if !tao_burned.is_zero() || !alpha_burned.is_zero() {
+            Self::deposit_event(Event::PoolLiquidityTaxed {
+                netuid,
+                tao_burned,
+                alpha_burned,
+            });
+        }
     }
 
     /// Burns a matched fraction of the reserves of `netuid`. Returns amounts burned.

@@ -195,6 +195,7 @@ impl<T: Config> Pallet<T> {
         // subnets have splits.
         SubnetGammaEmissionWhitelisted::<T>::remove(netuid);
         SubnetGammaEmission::<T>::remove(netuid);
+        Self::flush_pending_pool_liquidity_tax(netuid);
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::PendingDissolution);
         // Reduce the total networks count.
         TotalNetworks::<T>::mutate(|n: &mut u16| *n = n.saturating_sub(1));
@@ -391,7 +392,7 @@ impl<T: Config> Pallet<T> {
         // Flat write charge for the `::remove(netuid)` list below. Bump this when
         // adding or removing entries from that list so the weight stays in step.
         let removal_weight = T::DbWeight::get()
-            .writes(100)
+            .writes(101)
             .saturating_add(Self::remove_gamma_emission_target_weight());
         if !weight_meter.can_consume(removal_weight) {
             return false;
@@ -444,6 +445,7 @@ impl<T: Config> Pallet<T> {
         PendingGammaEmission::<T>::remove(netuid);
         PendingRootAlphaDivs::<T>::remove(netuid);
         PendingOwnerCut::<T>::remove(netuid);
+        Self::flush_pending_pool_liquidity_tax(netuid);
         MinerBurned::<T>::remove(netuid);
         MinerBurnedAutoBurn::<T>::remove(netuid);
         MinerBurnedAutoRecycle::<T>::remove(netuid);

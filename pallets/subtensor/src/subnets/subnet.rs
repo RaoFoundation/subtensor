@@ -580,6 +580,7 @@ impl<T: Config> Pallet<T> {
         // `set_new_network_state` re-asserts `true` after this; root may still
         // disable via `sudo_set_subnet_emission_enabled`.
         SubnetEmissionEnabled::<T>::insert(netuid, true);
+        PendingPoolLiquidityTax::<T>::remove(netuid);
 
         // Make network parameters explicit.
         if !Tempo::<T>::contains_key(netuid) {
