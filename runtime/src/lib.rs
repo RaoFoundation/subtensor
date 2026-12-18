@@ -346,7 +346,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 510,
+    spec_version: 600,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -3206,7 +3206,7 @@ impl_runtime_apis! {
         }
     }
 
-    #[api_version(6)]
+    #[api_version(5)]
     impl subtensor_custom_rpc_runtime_api::BetaBasketRuntimeApi<Block> for Runtime {
         fn get_root_basket_owed(coldkey: AccountId32) -> TaoBalance {
             SubtensorModule::get_root_basket_owed_tao(&coldkey)
@@ -3261,9 +3261,6 @@ impl_runtime_apis! {
         }
         fn get_root_basket_claim_previews(coldkey: AccountId32) -> Vec<pallet_subtensor::rpc_info::basket_info::BasketClaimPreview<AccountId32>> {
             SubtensorModule::get_root_basket_claim_previews(&coldkey)
-        }
-        fn get_basket_redeem_preview(hotkey: AccountId32, coldkey: AccountId32, shares: Option<u64>) -> Option<pallet_subtensor::rpc_info::basket_info::BasketRedeemPreview<AccountId32>> {
-            SubtensorModule::get_basket_redeem_preview(&hotkey, &coldkey, shares)
         }
     }
 

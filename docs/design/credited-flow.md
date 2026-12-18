@@ -1,5 +1,5 @@
 ---
-title: "Release 510 credited flow"
+title: "Credited flow and emission ranking"
 description: "Subnet-level LIFO credited flow, composable 3-stage emission gate, and read-only runtime APIs."
 ---
 
@@ -69,9 +69,16 @@ maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
    `EmissionGateBar` untouched. Root toggles it via
    `AdminUtils.sudo_set_price_gate_enabled` (`call_index 155`).
 3. **Stage 3 — `maybe_gated_flow(flow)` (`FlowGateEnabled`, default `false`):**
-   Filters `!SubnetEmissionEnabled` ONLY at Stage-3 ranking (disabled subnets
-   take no rank slot and are zeroed at the end of Stage 3) and multiplies each
-   eligible subnet's Stage-2 weight `w_i` by the pure rank sigmoid:
+   Starting in release 600, rank emission-eligible subnets with `SubnetEmissionEnabled` and positive
+   Stage-2 weight by `R / sqrt(SubnetTAO)`, highest first. Here `R` is signed
+   credited TAO and `SubnetTAO` is the current pool reserve used in Stage 1.
+   With zero reserve, positive flow scores positive infinity and negative
+   flow scores negative infinity. Zero flow always scores zero. Break all
+   ties by ascending netuid. Disabled subnets take no rank and receive zero.
+   Read-only views report these ranks even when the gate is off.
+
+   The gate multiplies each eligible
+   subnet's Stage-2 weight `w_i` by the rank sigmoid:
    `final_i = w_i * g(r_i) / sum_j (w_j * g(r_j))`,
    `g(r) = 1 / (1 + exp((r - K) / T))`.
    When `false`, skips Stage 3 (multiplier `= 1`).
@@ -86,6 +93,83 @@ is bit-for-bit identical to release 508.
   (literal 508 over 135 positive shares) and `T = 9.067716` (132 enabled only).
 * If all Stage-3 weighted shares underflow to zero, Stage-2 weights are restored
   (renormalized over enabled subnets) and `flow_gate_mult` is reported as `1`.
+
+## Why pool size matters
+
+The flow gate rewards subnets that attract and retain TAO. A withdrawal
+of 100 TAO matters more to a pool holding 1,000 TAO than to one holding
+100,000. Ranking by raw TAO alone treats those withdrawals equally.
+Dividing by the full reserve gives very small pools a large advantage
+for modest inflows. The square root balances the amount of TAO retained
+with the size of the pool.
+
+**Ranking score = credited TAO ÷ √(current pool TAO)**
+
+Consider two subnets with the same credited flow of −100 TAO. With 1,000
+TAO in reserve, the score is −3.16. With 100,000 TAO, it is −0.32. The
+larger pool ranks higher. With +100 TAO of credited flow, the smaller pool
+ranks higher. A 100-fold difference in pool size changes the magnitude of
+the score tenfold.
+
+Only the order used by the flow gate changes. Credited TAO stays in TAO.
+The gate uses rank, and the price calculation and both gates still determine
+the final emission share. A higher rank alone does not guarantee a larger
+payout. Adjusting for size cannot establish genuine customer revenue,
+prevent all manipulation or solve inactivity.
+
+Retained stake, qualifying locks and demand for gamma can offset selling
+pressure. Stake earns credit as it matures. Standalone locks give no
+immediate credit. The atomic buy-and-lock bonus defaults to zero. Spending
+TAO on gamma counts once, with no extra credit for spending the gamma.
+
+### Comparing inflows
+
+Let `R` be signed credited TAO and `P` be the current `SubnetTAO` reserve
+used for matured pricing. Consider three eligible pools at the same block.
+Both amounts are in TAO.
+
+| Reserve P | Credited flow R | R / P | V600 score R / sqrt(P) |
+| ---: | ---: | ---: | ---: |
+| 1,000,000 | 1,000 | 0.1% | 1 |
+| 10,000 | 200 | 2% | 2 |
+| 100 | 5 | 5% | 0.5 |
+
+Raw flow favors depth. At a fixed percentage of reserves, credited flow
+grows linearly with pool size. The largest pool wins on 0.1% inflow even
+though the middle pool attracts 2% of its reserve. Full normalization by
+`P` reverses the bias in the capital required to compete. Just 5 TAO gives
+the smallest pool the highest percentage.
+
+For positive reserves, `R / sqrt(P)` is the geometric mean of raw flow
+and proportional flow when both are positive. At a fixed score, required
+inflow grows sublinearly with depth. A pool 100 times as deep needs 10
+times the inflow to tie, compared with equal inflow under raw ranking or
+100 times the inflow under percentage ranking. The middle pool wins here
+because its demand is substantial both in TAO and relative to pool depth.
+
+### Exact signed ordering
+
+Compare the signs first, with positive above zero above negative. For two
+nonzero flows of the same sign, let `a` and `b` be their signed I96F32
+bits and `P_a` and `P_b` their reserves in rao. Compare `|a|² × P_b`
+against `|b|² × P_a`. The larger product wins for positive flows. The
+smaller product wins for negative flows, so equal outflows rank higher
+in deeper pools and always remain below zero. Common unit factors cancel.
+
+Unsigned magnitudes include `i128::MIN` safely. Squares fit in U256
+(at most 2^254), and multiplying by a u64 reserve gives a product below
+2^318, computed in U512. The runtime uses neither floating point nor a
+square root. Cross multiplication puts positive flow at zero reserve first
+and negative flow at zero reserve last. Same-sign infinities tie. Zero
+flow always scores zero, even in an empty pool. Lower netuid wins all ties.
+
+Only the order changes. Credited TAO and its counters, eligibility, price
+gate, maturity, bonuses, the `EmissionBarRank` midpoint and the default
+temperature of 50 stay unchanged. Activation defaults remain price gate
+on, maturity discount zero and flow gate off. `FlowLockBonusBps`,
+`FlowBurnBonusBps` and `PoolLiquidityTaxBps` all default to zero.
+The score selects a rank
+and never enters the emission denominator directly.
 
 ## Subnet-level LIFO accounting
 

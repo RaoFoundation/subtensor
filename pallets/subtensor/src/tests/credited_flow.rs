@@ -1737,3 +1737,93 @@ fn runtime_api_v5_read_only_flow_gate_and_params_match_live_pipeline_without_wri
         }
     });
 }
+
+#[test]
+fn reserve_adjusted_flow_is_a_total_order_even_at_integer_limits() {
+    use crate::coinbase::subnet_emissions::FlowRankKey;
+
+    // Best to worst. Check every pair, including all ties, in both directions.
+    let max = u64::MAX;
+    let rows = [
+        (1, 1, 0),
+        (2, i128::MAX, 0),
+        (9, i128::MAX, max - 1),
+        (8, i128::MAX, max),
+        (7, i128::MAX - 1, max),
+        (6, 20, 100),
+        (3, 10, 100),
+        (4, 20, 400),
+        (5, 10, 400),
+        (10, 0, max),
+        (11, 0, 0),
+        (12, 0, 1),
+        (18, -10, 400),
+        (16, -20, 400),
+        (17, -10, 100),
+        (15, -20, 100),
+        (14, i128::MIN + 1, max),
+        (13, i128::MIN, max),
+        (19, i128::MIN, max - 1),
+        (20, i128::MIN, 0),
+        (21, -1, 0),
+    ];
+    let keys = rows.map(|(net, bits, reserve)| FlowRankKey::new(NetUid::from(net), bits, reserve));
+    for (i, a) in keys.iter().enumerate() {
+        for (j, b) in keys.iter().enumerate() {
+            assert_eq!(a.compare(b), i.cmp(&j), "rows {i}, {j}");
+        }
+    }
+}
+
+#[test]
+fn reserve_adjusted_ranks_match_live_emissions_and_both_views() {
+    new_test_ext(1).execute_with(|| {
+        let nets @ [large, small, disabled] = gate_subnets();
+        for (net, reserve) in nets.into_iter().zip([400u64, 25, 0]) {
+            FirstEmissionBlockNumber::<Test>::insert(net, 1);
+            SubtokenEnabled::<Test>::insert(net, true);
+            NetworkRegistrationAllowed::<Test>::insert(net, true);
+            SubnetMovingPrice::<Test>::insert(net, I96F32::from_num(1));
+            SubnetTAO::<Test>::insert(net, TaoBalance::from(reserve));
+        }
+        SubnetEmissionEnabled::<Test>::insert(disabled, false);
+        SubtensorModule::start_flow();
+        SubtensorModule::flow_in(large, 20.into());
+        SubtensorModule::flow_in(small, 10.into());
+        SubtensorModule::flow_in(disabled, 100.into());
+        PriceGateEnabled::<Test>::put(false);
+        let one = U64F64::from_num(1);
+        FlowGateTemperature::<Test>::put(one);
+        for enabled in [false, true] {
+            FlowGateEnabled::<Test>::put(enabled);
+            let rows = SubtensorModule::get_all_credited_flow();
+            assert_eq!(
+                rows.iter().map(|r| (r.0, r.4)).collect::<Vec<_>>(),
+                [(small, 1), (large, 2), (disabled, 0)]
+            );
+            let infos = SubtensorModule::get_all_emission_gate_info();
+            let live = SubtensorModule::get_subnet_block_emissions(&nets, U96F32::from_num(1));
+            let mut total = 0;
+            for (net, rank) in [(small, 1), (large, 2), (disabled, 0)] {
+                let info = infos.iter().find(|i| i.netuid == net).unwrap();
+                assert_eq!(info.flow_rank, rank);
+                if rank != 0 {
+                    let expected = if enabled {
+                        SubtensorModule::flow_multiplier(u64::from(rank), 2, one)
+                    } else {
+                        one
+                    };
+                    assert_eq!(info.flow_gate_mult, expected.to_bits());
+                } else {
+                    assert_eq!(info.final_weight, 0);
+                }
+                total += info.final_weight;
+                let expected = U96F32::from_num(U64F64::from_bits(info.final_weight));
+                assert!(live[&net].to_bits().abs_diff(expected.to_bits()) <= 1);
+            }
+            assert!(total.abs_diff(one.to_bits()) <= 2);
+            assert_eq!(live[&disabled], U96F32::default());
+            assert_eq!(live[&small] > live[&large], enabled);
+        }
+    });
+}

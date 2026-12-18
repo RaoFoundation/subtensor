@@ -71,12 +71,15 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         // and both clocks, then eligibility and three flow reads for each live subnet.
         // Also charge the maturity price-discount flag and, when active, its clock +
         // per-subnet reads.
+        let maturity = FlowPriceMaturityLambda::<T>::get() > U64F64::default();
         let gate_reads = if FlowGateEnabled::<T>::get() {
-            12u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(4))
+            // Ranking reuses SubnetTAO when maturity already reads it.
+            let reads_per_net = if maturity { 4 } else { 5 };
+            12u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(reads_per_net))
         } else {
             4
         };
-        let discount_reads = if FlowPriceMaturityLambda::<T>::get() > U64F64::default() {
+        let discount_reads = if maturity {
             5u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(5))
         } else {
             1
