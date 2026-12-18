@@ -638,7 +638,6 @@ fn no_coldkey_is_swapped_into_an_account_of_the_hub() {
         let cost = SubtensorModule::get_key_swap_cost();
         add_balance_to_coldkey_account(&source, cost + ExistentialDeposit::get());
 
-
         // An announcement of the older kind names only a hash. The swap is refused when
         // it is carried out.
         let hash = <Test as frame_system::Config>::Hashing::hash_of(&hub);
