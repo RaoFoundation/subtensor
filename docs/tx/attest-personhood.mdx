@@ -32,7 +32,7 @@ btcli query attestation --attester <ss58|name> --coldkey <ss58|name> --json
 | --- | --- | --- | --- |
 | `coldkey_ss58` | string | yes | Target coldkey receiving the personhood attestation. |
 | `person_id` | string | yes | Non-zero 32-byte attester-scoped human identifier as 0x-prefixed hex. |
-| `expires_at` | integer | no | Optional inclusive expiry block number (must be strictly greater than the current block). Omit for no expiry. |
+| `expires_at` | integer | no | Optional inclusive expiry block number (must be strictly greater than the inclusion block). Omit for no expiry. |
 
 Address parameters (`--hotkey`, `--coldkey`, `--dest`, ...) accept a raw ss58
 address, an address-book or proxy-book name, or a local wallet/hotkey name.

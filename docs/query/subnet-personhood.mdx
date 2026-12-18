@@ -7,9 +7,8 @@ description: "Personhood attestations for every neuron on a subnet in one batche
 
 Reads the subnet's neurons and fetches `Personhood.Attestations` for all
 distinct coldkeys in a single block-pinned `query_batch` round-trip. Each
-returned row carries `uid`, `hotkey`, `coldkey`, `attester`,
-`valid`, `person_id` (`None` when unattested), `expires_at`, and
-`deposit`.
+returned row carries `uid`, `hotkey`, `coldkey`, `valid`,
+`person_id` (`None` when unattested), and `expires_at`.
 
 **Category:** Identity & commitments
 
@@ -44,9 +43,3 @@ result = sub.read("subnet_personhood", netuid=1, attester_ss58="5F...")
 ```
 
 Async is the same surface awaited: `async with bt.Subtensor() as client:`.
-
-## On-chain implementation
-
-- Storage [`Personhood.Attestations`](/code/pallets/personhood/src/lib.rs#L97)
-
-Every file is browsable under [/code](/code) exactly as built into the runtime.

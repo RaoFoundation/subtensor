@@ -458,7 +458,7 @@
         },
         "expires_at": {
           "type": "integer",
-          "description": "Optional inclusive expiry block number (must be strictly greater than the current block). Omit for no expiry."
+          "description": "Optional inclusive expiry block number (must be strictly greater than the inclusion block). Omit for no expiry."
         }
       },
       "required": [

@@ -84,6 +84,8 @@ Reads are free, unsigned, and safe to call at any time. Each CLI command is `btc
 | Query | Summary |
 | --- | --- |
 | [`attestation`](/docs/query/attestation) | The proof-of-personhood attestation for `(attester, coldkey)`, or None. |
+| [`attestations-for-coldkeys`](/docs/query/attestations-for-coldkeys) | Personhood attestations for many coldkeys under one attester in one batched RPC. |
+| [`attester-attestations`](/docs/query/attester-attestations) | Every coldkey currently attested by an attester (active first, then expired). |
 | [`channel-commitment`](/docs/query/channel-commitment) | One hotkey's independent channel commitment, or None when absent. |
 | [`commit-burn`](/docs/query/commit-burn) | Live decayed channel burn price and its stored configuration. |
 | [`commitment`](/docs/query/commitment) | The commitment a hotkey has published on a subnet, or None. |

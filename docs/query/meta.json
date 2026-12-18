@@ -52,6 +52,8 @@
     "weights-rate-limit",
     "---Identity & commitments---",
     "attestation",
+    "attestations-for-coldkeys",
+    "attester-attestations",
     "channel-commitment",
     "commit-burn",
     "commitment",

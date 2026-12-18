@@ -132,6 +132,49 @@
     ]
   },
   {
+    "name": "attestations_for_coldkeys",
+    "summary": "Personhood attestations for many coldkeys under one attester in one batched RPC.",
+    "description": "Personhood attestations for many coldkeys under one attester in one batched RPC.\n\nIntended for validators that already hold `metagraph.coldkeys`: deduplicates\nthe coldkey list, pins one block, and fetches every row in a single\n`query_batch` round-trip without re-fetching the subnet metagraph.",
+    "params": {
+      "attester_ss58": "string",
+      "coldkey_ss58s": "array"
+    },
+    "param_docs": {
+      "attester_ss58": "Attester account whose namespace to query.",
+      "coldkey_ss58s": "Coldkeys to resolve in a single batched storage RPC."
+    },
+    "category": "Identity & commitments",
+    "docs_url": "/docs/query/attestations-for-coldkeys",
+    "markdown_url": "/llms.mdx/docs/query/attestations-for-coldkeys/content.md",
+    "python": "sub.identity.attestations_for_coldkeys(...)"
+  },
+  {
+    "name": "attester_attestations",
+    "summary": "Every coldkey currently attested by an attester (active first, then expired).",
+    "description": "Every coldkey currently attested by an attester (active first, then expired).\n\nScans `Personhood.Attestations` under the `attester_ss58` prefix at a\npinned block so operators and auditors can inspect active attestations and\nspot expired rows holding reclaimable deposits.",
+    "params": {
+      "attester_ss58": "string"
+    },
+    "param_docs": {
+      "attester_ss58": "Attester account whose attested coldkeys to list."
+    },
+    "category": "Identity & commitments",
+    "docs_url": "/docs/query/attester-attestations",
+    "markdown_url": "/llms.mdx/docs/query/attester-attestations/content.md",
+    "python": "sub.identity.attester_attestations(...)",
+    "hits": [
+      {
+        "kind": "storage",
+        "container": "Personhood",
+        "name": "Attestations",
+        "path": "pallets/personhood/src/lib.rs",
+        "line": 97,
+        "url": "/code/pallets/personhood/src/lib.rs#L97",
+        "raw_url": "/code/raw/pallets/personhood/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "auto_stake",
     "summary": "The hotkey a coldkey auto-stakes its rewards to on a subnet, or None if unset.",
     "description": "The hotkey a coldkey auto-stakes its rewards to on a subnet, or None if unset.",
@@ -3247,7 +3290,7 @@
   {
     "name": "subnet_personhood",
     "summary": "Personhood attestations for every neuron on a subnet in one batched storage RPC.",
-    "description": "Personhood attestations for every neuron on a subnet in one batched storage RPC.\n\nReads the subnet's neurons and fetches `Personhood.Attestations` for all\ndistinct coldkeys in a single block-pinned `query_batch` round-trip. Each\nreturned row carries `uid`, `hotkey`, `coldkey`, `attester`,\n`valid`, `person_id` (`None` when unattested), `expires_at`, and\n`deposit`.",
+    "description": "Personhood attestations for every neuron on a subnet in one batched storage RPC.\n\nReads the subnet's neurons and fetches `Personhood.Attestations` for all\ndistinct coldkeys in a single block-pinned `query_batch` round-trip. Each\nreturned row carries `uid`, `hotkey`, `coldkey`, `valid`,\n`person_id` (`None` when unattested), and `expires_at`.",
     "params": {
       "netuid": "integer",
       "attester_ss58": "string"
@@ -3259,18 +3302,7 @@
     "category": "Identity & commitments",
     "docs_url": "/docs/query/subnet-personhood",
     "markdown_url": "/llms.mdx/docs/query/subnet-personhood/content.md",
-    "python": "sub.identity.subnet_personhood(...)",
-    "hits": [
-      {
-        "kind": "storage",
-        "container": "Personhood",
-        "name": "Attestations",
-        "path": "pallets/personhood/src/lib.rs",
-        "line": 97,
-        "url": "/code/pallets/personhood/src/lib.rs#L97",
-        "raw_url": "/code/raw/pallets/personhood/src/lib.rs"
-      }
-    ]
+    "python": "sub.identity.subnet_personhood(...)"
   },
   {
     "name": "subnet_registration_cost",
