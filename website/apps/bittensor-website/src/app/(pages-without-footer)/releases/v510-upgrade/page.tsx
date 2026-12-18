@@ -180,7 +180,7 @@ Emission share   = weight / sum of all eligible weights`}</pre>
         <section className={styles.section} id='compatibility'>
           <h2 className={styles.subtitle}>Runtime compatibility</h2>
           <p>
-            V510 raises <code>spec_version</code> from <strong>508</strong> to <strong>510</strong>.
+            V510 raises <code>spec_version</code> from <strong>509</strong> to <strong>510</strong>.
             The <code>transaction_version</code> stays at <strong>3</strong>.
           </p>
           <p>
@@ -189,8 +189,8 @@ Emission share   = weight / sum of all eligible weights`}</pre>
           </p>
           <p>
             See the{' '}
-            <a className={styles.inline_link} href='/releases/v508-upgrade'>
-              V508 release notes
+            <a className={styles.inline_link} href='/releases/v509-upgrade'>
+              V509 release notes
             </a>{' '}
             for the prior release.
           </p>
@@ -198,7 +198,7 @@ Emission share   = weight / sum of all eligible weights`}</pre>
         <section className={styles.section} id='sdk'>
           <h2 className={styles.subtitle}>SDK</h2>
           <p>
-            Python SDK <strong>11.3.15</strong> and bittensor-core <strong>0.1.22</strong> are the
+            Python SDK <strong>11.3.16</strong> and bittensor-core <strong>0.1.23</strong> are the
             paired releases for runtime 510. The TypeScript SDK intent and policy catalogs are
             regenerated from the Rust core so <code>open_short_with_root_stake</code> is a typed
             intent.

@@ -28,8 +28,16 @@ const releases: Release[] = [
     title: 'The Flow Gate',
     summary:
       'Credited flow ranks subnets at the emission gate. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call. ' +
-      'Raises the runtime spec from 508 to 510 and ships Python SDK 11.3.15 / bittensor-core 0.1.22.',
+      'Raises the runtime spec from 509 to 510 and ships Python SDK 11.3.16 / bittensor-core 0.1.23.',
     href: '/releases/v510-upgrade',
+  },
+  {
+    tag: 'v509',
+    date: 'Proposed',
+    title: 'The Flow Gate',
+    summary:
+      'Credited flow ranks subnets at the emission gate. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call.',
+    href: '/releases/v509-upgrade',
   },
   {
     tag: 'v508',
