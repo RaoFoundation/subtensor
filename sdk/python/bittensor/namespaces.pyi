@@ -13,6 +13,7 @@ from .metagraph import CommitmentEncoding, Metagraph, NeuronCommitment
 from .reads.delegation import DelegateInfo, DelegatedStake
 from .reads.identity import ChannelCommitment, Commitment
 from .reads.neurons import Neuron
+from .reads.personhood import Attestation
 from .reads.prices import SwapQuote
 from .reads.staking import StakePosition, StakeValuation
 from .reads.subnets import SubnetEmissionWeights, SubnetInfo, SubnetLifecycleState
@@ -320,6 +321,13 @@ class Hyperparameters(_ReadNamespace):
 class Identity(_ReadNamespace):
     """On-chain identities and commitments."""
 
+    async def attestation(self, attester_ss58: str, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[Attestation]:
+        """The proof-of-personhood attestation for `(attester, coldkey)`, or None.
+
+        Pins the read to a single block so `valid` reflects inclusive expiry
+        (`expires_at is None or expires_at >= block`) at the exact block read.
+        """
+
     async def channel_commitment(self, netuid: int, mechid: int = 0, channel: int = 0, hotkey_ss58: Optional[str] = None, *, block: Optional[int] = None) -> Optional[ChannelCommitment]:
         """One hotkey's independent channel commitment, or None when absent.
 
@@ -361,6 +369,16 @@ class Identity(_ReadNamespace):
 
     async def revealed_commitment(self, netuid: int, hotkey_ss58: str, *, block: Optional[int] = None) -> Any:
         """The revealed (timelock-decrypted) commitment for a hotkey on a subnet, or None."""
+
+    async def subnet_personhood(self, netuid: int, attester_ss58: str, *, block: Optional[int] = None) -> list[dict]:
+        """Personhood attestations for every neuron on a subnet in one batched storage RPC.
+
+        Reads the subnet's neurons and fetches `Personhood.Attestations` for all
+        distinct coldkeys in a single block-pinned `query_batch` round-trip. Each
+        returned row carries `uid`, `hotkey`, `coldkey`, `attester`,
+        `valid`, `person_id` (`None` when unattested), `expires_at`, and
+        `deposit`.
+        """
 
 class Leasing(_ReadNamespace):
     """Leases and crowdloans."""

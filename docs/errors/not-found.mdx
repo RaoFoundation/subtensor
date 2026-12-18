@@ -19,6 +19,7 @@ The exact chain error names (from the extrinsic receipt) that classify to `not_f
 
 | Chain error | Description |
 | --- | --- |
+| [`AttestationNotFound`](/docs/errors/chain/AttestationNotFound) | `Personhood.revoke` or `Personhood.unlink` targeted an `(attester, coldkey)` pair that has no stored attestation in `Personhood.Attestations`. |
 | [`CallUnavailable`](/docs/errors/chain/CallUnavailable) | During `finalize` the crowdloan's stored call could not be fetched from preimage storage, so nothing was dispatched. Check that the preimage referenced by the `call` field of the `Crowdloans` entry still exists in the preimage pallet. |
 | [`CodeInfoNotFound`](/docs/errors/chain/CodeInfoNotFound) | No `CodeInfoOf` entry exists for the supplied code hash, so its owner and deposit metadata cannot be read. Verify the code hash argument and that the code was uploaded and not since removed. |
 | [`CodeNotFound`](/docs/errors/chain/CodeNotFound) | No uploaded WASM binary exists under the supplied code hash. Verify the `code_hash` argument used in instantiation, `set_code`, or a delegate call, and that the code was uploaded via `upload_code` and not removed. |

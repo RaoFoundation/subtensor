@@ -525,6 +525,24 @@
         }
       ]
     },
+    "AttestationNotFound": {
+      "code": "not_found",
+      "description": "`Personhood.revoke` or `Personhood.unlink` targeted an `(attester, coldkey)` pair that has no stored attestation in `Personhood.Attestations`.",
+      "docs_url": "/docs/errors/chain/AttestationNotFound",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AttestationNotFound/content.md",
+      "pallets": [
+        "Personhood"
+      ],
+      "sources": [
+        {
+          "pallet": "Personhood",
+          "path": "pallets/personhood/src/lib.rs",
+          "line": 148,
+          "url": "/code/pallets/personhood/src/lib.rs#L148",
+          "raw_url": "/code/raw/pallets/personhood/src/lib.rs"
+        }
+      ]
+    },
     "AuthenticationKindConflict": {
       "code": "policy_violation",
       "description": "The account already has a different permanent authorization kind. Direct and derived authorities cannot replace one another; check the registered account and descriptor.",
@@ -933,8 +951,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 732,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L732",
+          "line": 737,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L737",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1644,8 +1662,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 756,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L756",
+          "line": 761,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L761",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1662,8 +1680,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 754,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L754",
+          "line": 759,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L759",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2040,8 +2058,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 752,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L752",
+          "line": 757,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L757",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         },
         {
@@ -2245,8 +2263,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 764,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L764",
+          "line": 769,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L769",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2893,8 +2911,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 758,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L758",
+          "line": 763,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L763",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3082,8 +3100,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 762,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L762",
+          "line": 767,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L767",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3563,6 +3581,24 @@
         "PqKeys"
       ]
     },
+    "InvalidExpiry": {
+      "code": "invalid_argument",
+      "description": "`Personhood.attest` received an `expires_at` block number less than or equal to the current block number. Pass `None` for no expiry or a future block number.",
+      "docs_url": "/docs/errors/chain/InvalidExpiry",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidExpiry/content.md",
+      "pallets": [
+        "Personhood"
+      ],
+      "sources": [
+        {
+          "pallet": "Personhood",
+          "path": "pallets/personhood/src/lib.rs",
+          "line": 146,
+          "url": "/code/pallets/personhood/src/lib.rs#L146",
+          "raw_url": "/code/raw/pallets/personhood/src/lib.rs"
+        }
+      ]
+    },
     "InvalidFinalizationConfig": {
       "code": "invalid_argument",
       "description": "Exactly one of `call` or `target_address` must be set, but both or neither were provided to `create`, or the stored crowdloan holds an inconsistent pair at `finalize` time. Check those two fields on the `create` arguments or the `Crowdloans` entry.",
@@ -3761,6 +3797,24 @@
         }
       ]
     },
+    "InvalidPersonId": {
+      "code": "invalid_argument",
+      "description": "`Personhood.attest` received an all-zero 32-byte `person_id`. Every attested human must have a non-zero 32-byte identifier scoped to the attester account.",
+      "docs_url": "/docs/errors/chain/InvalidPersonId",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPersonId/content.md",
+      "pallets": [
+        "Personhood"
+      ],
+      "sources": [
+        {
+          "pallet": "Personhood",
+          "path": "pallets/personhood/src/lib.rs",
+          "line": 144,
+          "url": "/code/pallets/personhood/src/lib.rs#L144",
+          "raw_url": "/code/raw/pallets/personhood/src/lib.rs"
+        }
+      ]
+    },
     "InvalidPoolLiquidityTaxBps": {
       "code": "invalid_argument",
       "description": "The annual pool liquidity tax in basis points exceeds 10_000 (100%/yr). `AdminUtils.sudo_set_pool_liquidity_tax_bps` refuses any `bps` above that; the live rate is in `PoolLiquidityTaxBps` (default 0 = off).",
@@ -3809,8 +3863,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 760,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L760",
+          "line": 765,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L765",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4061,8 +4115,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 746,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L746",
+          "line": 751,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L751",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4475,8 +4529,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 730,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L730",
+          "line": 735,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L735",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4493,8 +4547,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 744,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L744",
+          "line": 749,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L749",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4511,8 +4565,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 742,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L742",
+          "line": 747,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L747",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4583,8 +4637,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 728,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L728",
+          "line": 733,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L733",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4707,8 +4761,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 738,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L738",
+          "line": 743,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L743",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4725,8 +4779,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 740,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L740",
+          "line": 745,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L745",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4842,8 +4896,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 734,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L734",
+          "line": 739,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L739",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5474,8 +5528,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 748,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L748",
+          "line": 753,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L753",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5850,8 +5904,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 750,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L750",
+          "line": 755,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L755",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5976,8 +6030,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 768,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L768",
+          "line": 773,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L773",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5994,8 +6048,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 766,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L766",
+          "line": 771,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L771",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6012,8 +6066,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 774,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L774",
+          "line": 779,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L779",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6030,8 +6084,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 772,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L772",
+          "line": 777,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L777",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6048,8 +6102,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 776,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L776",
+          "line": 781,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L781",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6066,8 +6120,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 770,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L770",
+          "line": 775,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L775",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6966,8 +7020,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 726,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L726",
+          "line": 731,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L731",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -8011,8 +8065,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 736,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L736",
+          "line": 741,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L741",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
