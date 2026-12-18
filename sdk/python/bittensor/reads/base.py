@@ -160,12 +160,18 @@ def list_reads() -> list[dict[str, Any]]:
 
 def scalar_read(name: str, item, *, per_netuid: bool, doc: str, category: str):
     """Register a one-storage-value read (query + int cast) in one line."""
-    params = {"netuid": "integer"} if per_netuid else {}
-    param_docs = {"netuid": "Subnet to query."} if per_netuid else {}
+    if per_netuid:
+        params = {"netuid": "integer"}
+        param_docs = {"netuid": "Subnet to query."}
 
-    async def fetch(view, netuid: Optional[int] = None) -> int:
-        keys = [netuid] if per_netuid else None
-        return int(await view.query(item, keys))
+        async def fetch(view, netuid: int) -> int:
+            return int(await view.query(item, [netuid]))
+    else:
+        params = {}
+        param_docs = {}
+
+        async def fetch(view) -> int:
+            return int(await view.query(item, None))
 
     fetch.__doc__ = doc
     read(name, params, category=category, param_docs=param_docs)(fetch)

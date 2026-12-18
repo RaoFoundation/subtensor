@@ -34,10 +34,12 @@ for path in sorted((root/'sdk/python/bittensor/reads').glob('*.py')):
    rows.append(dict(name=eval_expr(call.args[0], constants),category='Hyperparameters' if hyper else eval_expr(kw['category'], constants),params={'netuid':'integer'} if per else {},defaults={},summary=eval_expr(call.args[2] if hyper else kw['doc'], constants)))
 rows.sort(key=lambda r:r['name'])
 text='// Read names and parameter contracts mirror sdk/python/bittensor/reads.\nexport const READ_CATALOG = '+json.dumps(rows,indent=2)+' as const\n\nexport interface ReadParams {\n'
+def ts_type(key, typ):
+ return {'integer':'number | bigint' if key.endswith('_raw') else 'number','number':'number | string','boolean':'boolean','string':'string','array':'number[]' if key=='netuids' else 'string[]'}[typ]
 for row in rows:
  ps=[]
  for key,typ in row['params'].items():
-  t={'integer':'number','number':'number | string','boolean':'boolean','string':'string','array':'number[]' if key=='netuids' else 'string[]'}[typ]
+  t=ts_type(key, typ)
   if row['defaults'].get(key,'x') is None:t+=' | null'
   ps.append(f"{key}{'?' if key in row['defaults'] else ''}: {t}")
  if row['name'] == 'quote_open_short':
@@ -82,7 +84,7 @@ for category, name in category_names.items():
    continue
   parameters = []
   for key, kind in row['params'].items():
-   annotation = {'integer': 'number', 'number': 'number | string', 'boolean': 'boolean', 'string': 'string', 'array': 'number[]' if key == 'netuids' else 'string[]'}[kind]
+   annotation = ts_type(key, kind)
    if key.endswith('_ss58s'):
     annotation = 'ReadAddress[]'
    elif key.endswith('_ss58'):

@@ -100,6 +100,7 @@ _REVIEW_TITLES = {
     "claim_root": "Claim",
     "claim_root_with_hotkey": "Claim",
     "stake_into_basket": "Allocate",
+    "redeem_basket": "Redeem",
     "swap_basket": "Swap",
     "add_stake": "Stake",
     "add_stake_limit": "Stake",

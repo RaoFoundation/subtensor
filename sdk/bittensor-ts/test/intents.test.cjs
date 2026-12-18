@@ -179,10 +179,19 @@ for (const tool of listIntentTools()) {
 }
 
 test('dynamic baskets and optional root claims cannot bypass a subnet allowlist', async () => {
-  for (const op of ['stake_into_basket', 'claim_root_with_hotkey']) {
-    const plan = await buildIntent(op, { hotkey_ss58: 'hotkey', ...(op === 'stake_into_basket' ? { amount_tao: '1' } : {}) }).prepare(reader(), context)
+  for (const op of ['stake_into_basket', 'redeem_basket', 'claim_root_with_hotkey']) {
+    const plan = await buildIntent(op, {
+      hotkey_ss58: 'hotkey',
+      ...(op === 'stake_into_basket' ? { amount_tao: '1' } : {}),
+      ...(op === 'redeem_basket' ? { shares: '15.5', min_tao_out: '10' } : {}),
+    }).prepare(reader(), context)
     assert.equal(plan.affectsAllSubnets, true)
     assert.match(checkIntentPolicy(plan, { allowedNetuids: [1] }).join(), /all subnets/)
+    if (op === 'redeem_basket') {
+      assert.equal(plan.call.call, 'redeem_basket')
+      assert.equal(plan.call.params.shares, 15_500_000_000n)
+      assert.equal(plan.call.params.min_tao_out, 10_000_000_000n)
+    }
   }
   const explicit = await buildIntent('claim_root', { subnets: [1, 7] }).prepare(reader(), context)
   assert.deepEqual(explicit.netuids, [])

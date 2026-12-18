@@ -26,6 +26,8 @@ export type ReadResult<Name extends ReadName> = Awaited<ReturnType<(typeof READ_
 const exhaustive: Record<ReadName, (view: ReadView, params: any) => Promise<any>> = READ_HANDLERS
 void exhaustive
 
+const U64_MAX = (1n << 64n) - 1n
+
 export function snapshotReadValue(value: unknown, active = new Set<object>()): unknown {
   if (value === null || typeof value !== 'object') return value
   if (Array.isArray(value)) return Object.freeze(value.map(entry => snapshotReadValue(entry, active)))
@@ -73,7 +75,13 @@ export async function dispatchRead(view: ReadView, name: string, params: Record<
       if (!(key in spec.defaults)) throw new TypeError(`missing parameter ${key} for ${name}`)
       continue
     }
-    if (kind === 'integer' && (!Number.isSafeInteger(value) || Number(value) < 0)) throw new TypeError(`${key} must be a non-negative safe integer`)
+    if (kind === 'integer') {
+      if (typeof value === 'bigint') {
+        if (!key.endsWith('_raw') || value < 0n || value > U64_MAX) throw new TypeError(`${key} must be a non-negative u64 integer`)
+      } else if (!Number.isSafeInteger(value) || Number(value) < 0) {
+        throw new TypeError(`${key} must be a non-negative safe integer`)
+      }
+    }
     if (kind === 'boolean' && typeof value !== 'boolean') throw new TypeError(`${key} must be boolean`)
     if (kind === 'string' && typeof value !== 'string') throw new TypeError(`${key} must be a string`)
     if (kind === 'array' && !Array.isArray(value)) throw new TypeError(`${key} must be an array`)

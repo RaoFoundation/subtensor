@@ -68,6 +68,13 @@ export const rootReads = {
     const available = integer(row.tao_available), budget = integer(row.budget_tao), refill = integer(row.refill_blocks)
     return { enabled: Boolean(row.enabled), frozen: Boolean(row.frozen), refill_blocks: num(refill), refill_per_block_tao: bal(view, refill ? budget / refill : 0n), used_tao: bal(view, max(budget - available, 0n)), budget_tao: bal(view, budget), remaining_tao: bal(view, min(available, budget)) }
   },
+  basket_redeem_preview: async (view: ReadView, p: { hotkey_ss58: string; coldkey_ss58: string; shares_raw?: bigint | number | null }) => {
+    const sharesArg = p.shares_raw == null ? null : p.shares_raw
+    const row = await view.runtime(basketApi('get_basket_redeem_preview'), [p.hotkey_ss58, p.coldkey_ss58, sharesArg])
+    if (row == null) return null
+    const owed = integer(row.owed_shares), selected = integer(row.shares), remaining = max(owed - selected, 0n)
+    return { hotkey: String(row.hotkey), owed_shares_raw: owed, owed_beta: raoToNumber(owed), shares_raw: selected, beta: raoToNumber(selected), remaining_shares_raw: remaining, remaining_beta: raoToNumber(remaining), gross_tao: bal(view, row.gross_tao), redeemable_tao: bal(view, row.redeemable_tao), forfeited_tao_est: bal(view, row.forfeited_tao_est), rows: num(row.rows), rows_to_sell: num(row.rows_to_sell), dust_rows: num(row.dust_rows), swept: num(row.swept) }
+  },
   root_basket_total_nav: async (view: ReadView) => bal(view, await view.runtime(basketApi('get_root_basket_total_nav'), [])),
   root_claim_threshold: async (view: ReadView) => bal(view, fixedBits(await view.query(st('RootClaimableThreshold'), [0])) >> 32n),
 }
