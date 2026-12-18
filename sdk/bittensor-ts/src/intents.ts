@@ -175,12 +175,24 @@ export class Intent {
     if (tool == null) throw new RangeError(`unknown intent ${op}`)
     const normalized = { ...copy(tool.defaults), ...copy(args) }
     delete normalized.op
+    if ((op === 'open_short' || op === 'open_short_with_root_stake') && 'amount_alpha' in normalized) {
+      if (normalized.alpha != null && normalized.amount_alpha != null) {
+        throw new TypeError(`${op}: pass alpha or amount_alpha, not both`)
+      }
+      if (normalized.alpha == null && normalized.amount_alpha != null) {
+        normalized.alpha = normalized.amount_alpha
+      }
+      delete normalized.amount_alpha
+    }
     for (const key of Object.keys(normalized)) if (!(key in tool.input_schema.properties)) throw new TypeError(`${op}: unknown argument ${key}`)
     for (const key of tool.input_schema.required ?? []) if (normalized[key] == null) throw new TypeError(`${op}: missing ${key}`)
     for (const [key, value] of Object.entries(normalized)) {
       if (value == null) continue
       if (tool.money_fields.includes(key)) {
-        normalized[key] = key.endsWith('_gamma') ? gammaAmount(value, tool.all_amount_fields.includes(key)) : amount(value, moneyNetuid(op, key, normalized), tool.all_amount_fields.includes(key))
+        normalized[key] =
+          key.endsWith('_gamma') || (op === 'redeem_basket' && key === 'shares')
+            ? gammaAmount(value, tool.all_amount_fields.includes(key))
+            : amount(value, moneyNetuid(op, key, normalized), tool.all_amount_fields.includes(key))
         continue
       }
       const type = tool.input_schema.properties[key]?.type
@@ -348,6 +360,10 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
         if (!value) throw new RangeError('basket has no origin holding to sell')
       } else value = rao(a.amount)
       plan.call = stakingCall(op, a, { hotkey: hotkey(), amount: value })
+      break
+    }
+    case 'redeem_basket': {
+      plan.call = stakingCall(op, a, { hotkey: hotkey() })
       break
     }
     case 'swap_basket_many': {

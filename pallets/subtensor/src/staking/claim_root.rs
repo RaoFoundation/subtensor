@@ -1,9 +1,11 @@
 use super::basket_flush::{BasketFlushWork, MAX_BASKET_ROWS};
 use super::*;
 use crate::migrations::migrate_alpha_v2::retired::Alpha;
+use crate::rpc_info::basket_info::BasketRedeemPreview;
 use crate::weights::WeightInfo;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
-use frame_support::storage::{TransactionOutcome, with_transaction};
+use frame_support::dispatch::{DispatchResultWithPostInfo, Pays};
+use frame_support::storage::{TransactionOutcome, with_storage_layer, with_transaction};
 use frame_support::weights::{Weight, WeightMeter};
 use scale_info::TypeInfo;
 use sp_core::Get;
@@ -46,6 +48,10 @@ impl RootClaimOutcome {
         self.flush = self.flush.saturating_add(other.flush);
     }
 }
+
+/// Floor on the `AutoStakeDestination` read budget for full-exit `redeem_basket` cleanup
+/// (`redeem_basket_cleanup_weight` scales up with `SubnetLimit` if governance raises it higher).
+pub const MAX_REDEEM_CLEANUP_AUTO_STAKE_SCAN: u64 = 256;
 
 /// What sizes one single-hotkey claim: the fund's stored rows and its queued dividend
 /// credits, as [`Pallet::root_claim_hotkey_work`] counts them.
@@ -96,6 +102,23 @@ pub(crate) struct ValuedHolding {
     pub(crate) anchored: u64,
     pub(crate) terminal_garbage: bool,
     pub(crate) dust: bool,
+}
+
+/// Share counts for one basket redemption (`to_burn <= owed <= total`).
+#[derive(Clone, Copy)]
+struct BasketShareSlice {
+    to_burn: u64,
+    owed: u64,
+    total: u64,
+}
+
+/// Where basket redemption proceeds settle.
+#[derive(Clone, Copy)]
+enum BasketPayout {
+    /// Compound realized TAO into root stake on the same validator (`claim_root*`).
+    RootStake,
+    /// Credit realized TAO to the caller's free balance with a minimum TAO floor (`redeem_basket`).
+    FreeBalance(TaoBalance),
 }
 
 impl<T: Config> Pallet<T> {
@@ -719,6 +742,20 @@ impl<T: Config> Pallet<T> {
         Ok(outcome)
     }
 
+    /// Whether a basket claim with `estimated_payout` clears the redemption gate shared by
+    /// `root_claim_for_hotkey_into` and `preview_basket_claim`.
+    pub(crate) fn basket_claim_redeems(
+        estimated_payout: u64,
+        has_terminal_garbage: bool,
+        ignore_minimum_condition: bool,
+    ) -> bool {
+        has_terminal_garbage
+            || (estimated_payout > 0
+                && (ignore_minimum_condition
+                    || I96F32::saturating_from_num(estimated_payout)
+                        >= RootClaimableThreshold::<T>::get(NetUid::ROOT)))
+    }
+
     /// [`Self::root_claim_for_hotkey`] writing its work counters into `outcome` as it goes,
     /// so a claim that fails still reports the flush, scan and swaps it performed.
     fn root_claim_for_hotkey_into(
@@ -769,25 +806,12 @@ impl<T: Config> Pallet<T> {
         // swap error on one pool) still scanned every row up to it, and the refund on that
         // failure must charge the scan, not report zero rows.
         let holdings = Self::get_basket_holdings(hotkey);
-        outcome.rows = outcome.rows.saturating_add(holdings.len() as u32);
+        outcome.rows = outcome
+            .rows
+            .saturating_add(u32::try_from(holdings.len()).unwrap_or(u32::MAX));
         let valued_holdings = Self::plan_basket_claim_rows(holdings, owed_shares, shares_total)?;
 
         let has_terminal_garbage = valued_holdings.iter().any(|row| row.terminal_garbage);
-        let dust_rows: u32 = valued_holdings.iter().filter(|row| row.dust).count() as u32;
-        // What the skipped slices would have paid at the pre-sale quote. Informational only
-        // (the event): nothing in the accounting below depends on it. The claim burns the
-        // whole entitlement, so this value stays in the fund for the remaining holders.
-        let forfeited_est: u64 =
-            valued_holdings
-                .iter()
-                .filter(|row| row.dust)
-                .fold(0u64, |acc, row| {
-                    acc.saturating_add(Self::basket_payout_from(
-                        owed_shares,
-                        row.value,
-                        shares_total,
-                    ))
-                });
         // Threshold check against the payout the claim can actually make: the owed fraction
         // of the redeemed (non-dust) rows' realizable value. A claim that would sell nothing
         // is a no-op that burns nothing.
@@ -797,33 +821,63 @@ impl<T: Config> Pallet<T> {
             .fold(0u64, |acc, row| acc.saturating_add(row.value));
         let estimated_payout: u64 =
             Self::basket_payout_from(owed_shares, redeemable_nav, shares_total);
-        if !ignore_minimum_condition
-            && !has_terminal_garbage
-            && I96F32::saturating_from_num(estimated_payout)
-                < RootClaimableThreshold::<T>::get(NetUid::ROOT)
-        {
+        if !Self::basket_claim_redeems(
+            estimated_payout,
+            has_terminal_garbage,
+            ignore_minimum_condition,
+        ) {
             log::debug!(
                 "root claim skipped (below threshold): payout={estimated_payout:?} h={hotkey:?} c={coldkey:?}"
             );
             return Ok(()); // no-op
         }
-        if estimated_payout == 0 && !has_terminal_garbage {
-            return Ok(());
-        }
 
+        Self::execute_basket_redemption(
+            hotkey,
+            coldkey,
+            BasketShareSlice {
+                to_burn: owed_shares,
+                owed: owed_shares,
+                total: shares_total,
+            },
+            &valued_holdings,
+            BasketPayout::RootStake,
+            outcome,
+        )
+        .map(|_| ())
+    }
+
+    /// Redeems `slice.to_burn` (out of `slice.owed` and `slice.total`) across `valued_holdings`,
+    /// settling realized TAO according to `payout`. Shared by `claim_root*` (`RootStake`) and
+    /// `redeem_basket` (`FreeBalance`). Returns `(gross_tao, forfeited_tao_est, dust_rows)`.
+    fn execute_basket_redemption(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        slice: BasketShareSlice,
+        valued_holdings: &[ValuedHolding],
+        payout: BasketPayout,
+        outcome: &mut RootClaimOutcome,
+    ) -> Result<(u64, u64, u32), DispatchError> {
+        let shares_to_burn = slice.to_burn;
+        let owed_shares = slice.owed;
+        let shares_total = slice.total;
         let escrow = Self::get_beta_escrow_account_id();
 
         // Redeemed slots are counted outside the transaction: a rolled-back redemption
         // still executed its swaps, so the work is charged either way.
         let realized = &mut outcome.realized;
-        let redeemed_tao = with_transaction(|| {
-            // TAO credited to the staker's root stake, split by source: the root-slot portion is
-            // a stake reassignment (no new TAO on root), while subnet sells realize new TAO that
-            // must also be credited to the root reserves.
+        let (redeemed_tao, gross_tao, forfeited_est, dust_rows) = with_transaction(|| {
+            // TAO realized for the claimant, split by source: `root_slot_tao` leaves escrow's
+            // root stake (already counted in root reserves), while `claimant_swapped_tao` comes
+            // from subnet alpha sells that landed in the root subnet account without touching
+            // root reserves yet.
             let mut root_slot_tao: u64 = 0;
             let mut claimant_swapped_tao: u64 = 0;
             let mut retained_swapped_tao: u64 = 0;
             let mut written_off: u32 = 0;
+            let mut gross_tao: u64 = 0;
+            let mut forfeited_est: u64 = 0;
+            let mut dust_rows: u32 = 0;
 
             for ValuedHolding {
                 netuid,
@@ -834,15 +888,18 @@ impl<T: Config> Pallet<T> {
                 ..
             } in valued_holdings.iter()
             {
+                let slot_entitlement =
+                    Self::basket_payout_from(shares_to_burn, *slot_value, shares_total);
+                gross_tao = gross_tao.saturating_add(slot_entitlement);
                 // A dust row is left whole in the fund: no sale, no payout, no stake write.
                 if *dust {
+                    dust_rows = dust_rows.saturating_add(1);
+                    forfeited_est = forfeited_est.saturating_add(slot_entitlement);
                     continue;
                 }
-                let slot_entitlement =
-                    Self::basket_payout_from(owed_shares, *slot_value, shares_total);
-                // This staker's pro-rata slice of the holding: slot_alpha * owed / P.
+                // This holder's pro-rata slice of the holding: slot_alpha * shares_to_burn / P.
                 let proportional_take =
-                    Self::mul_div_u64(slot_alpha.to_u64(), owed_shares, shares_total);
+                    Self::mul_div_u64(slot_alpha.to_u64(), shares_to_burn, shares_total);
                 // A high-value alpha row can owe at least one rao even when its proportional
                 // alpha slice floors to zero. Sell one atomic alpha unit, pay no more than the
                 // marked entitlement below, and retain the sale surplus as fund root cash.
@@ -863,37 +920,40 @@ impl<T: Config> Pallet<T> {
 
                 *realized = realized.saturating_add(1);
 
-                if !netuid.is_root() {
-                    // Settle + shrink live total before the escrow debit.
-                    Self::note_basket_holding_decrease(hotkey, *netuid, take);
-                }
-                Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+                let debited = Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
                     hotkey,
                     &escrow,
                     *netuid,
                     take.into(),
                 );
+                if debited.is_zero() {
+                    continue;
+                }
+                if !netuid.is_root() {
+                    // Settle + shrink live total by the exact debited alpha.
+                    Self::note_basket_holding_decrease(hotkey, *netuid, debited.to_u64());
+                }
 
                 if netuid.is_root() {
-                    // Root slot: already TAO (1:1), just reassign custody escrow -> staker below.
-                    root_slot_tao = root_slot_tao.saturating_add(take);
+                    // Root slot: already TAO (1:1), reassigned or transferred out below.
+                    root_slot_tao = root_slot_tao.saturating_add(debited.to_u64());
                     continue;
                 }
 
                 if *terminal_garbage {
-                    Self::flow_burn(*netuid, take.into());
-                    Self::burn_subnet_alpha(*netuid, take.into());
+                    Self::flow_burn(*netuid, debited);
+                    Self::burn_subnet_alpha(*netuid, debited);
                     Self::deposit_event(Event::BasketAlphaWrittenOff {
                         hotkey: hotkey.clone(),
                         netuid: *netuid,
-                        alpha: take.into(),
+                        alpha: debited,
                     });
                     written_off = written_off.saturating_add(1);
                     continue;
                 }
 
                 // Sell the slice to TAO.
-                let tao = match Self::sell_basket_alpha_for_root_tao(*netuid, take.into()) {
+                let tao = match Self::sell_basket_alpha_for_root_tao(*netuid, debited) {
                     Ok(tao) => tao,
                     Err(err)
                         if T::SwapInterface::classify_failure(&err)
@@ -902,12 +962,12 @@ impl<T: Config> Pallet<T> {
                         // The sale helper rolls back all of its chunks on failure. The stake
                         // decrease above remains in this outer transaction, so the exact slice
                         // can be written off without disturbing any healthy slot.
-                        Self::flow_burn(*netuid, take.into());
-                        Self::burn_subnet_alpha(*netuid, take.into());
+                        Self::flow_burn(*netuid, debited);
+                        Self::burn_subnet_alpha(*netuid, debited);
                         Self::deposit_event(Event::BasketAlphaWrittenOff {
                             hotkey: hotkey.clone(),
                             netuid: *netuid,
-                            alpha: take.into(),
+                            alpha: debited,
                         });
                         written_off = written_off.saturating_add(1);
                         continue;
@@ -924,12 +984,12 @@ impl<T: Config> Pallet<T> {
                 // Shares are minted and quoted against full-liquidation NAV. Selling a raw
                 // alpha fraction on a concave AMM curve realizes more than the same NAV
                 // fraction, so pay only the priced entitlement and retain the surplus as
-                // fund cash. Otherwise a permissionless deposit followed by a claim can
+                // fund cash. Otherwise a permissionless deposit followed by a redemption can
                 // extract the difference from earlier holders.
                 let realized_tao = tao.to_u64();
-                // A final claimant has no remaining holders to retain a surplus for. Give
+                // A final redeemer has no remaining holders to retain a surplus for. Give
                 // them every realized rao so no root cash is stranded behind zero shares.
-                let claimant_tao = if owed_shares == shares_total {
+                let claimant_tao = if shares_to_burn == shares_total {
                     realized_tao
                 } else {
                     realized_tao.min(slot_entitlement)
@@ -941,13 +1001,29 @@ impl<T: Config> Pallet<T> {
 
             let total_tao: u64 = root_slot_tao.saturating_add(claimant_swapped_tao);
 
-            // Nothing was actually realized (every per-holding take floored to zero, or the
-            // swaps returned zero TAO). The marked estimate above can be positive while the raw
-            // alpha takes floor to zero (high-price, tiny-alpha holdings), so this must NOT
-            // settle: roll back and leave the watermark untouched, otherwise the staker's owed
-            // shares would be burned for a zero payout.
-            if total_tao == 0 && written_off == 0 {
-                return TransactionOutcome::Rollback(Ok(0));
+            if let BasketPayout::FreeBalance(min_tao_out) = payout
+                && total_tao < min_tao_out.to_u64()
+            {
+                return TransactionOutcome::Rollback(Err(Error::<T>::BasketMinOutNotMet.into()));
+            }
+            // Never burn shares for a zero payout on wallet redemptions (even if a dissolved or
+            // terminally shallow holding was written off while healthy holdings were skipped as
+            // dust); root claims preserve terminal write-off cleanup when `written_off > 0`.
+            if total_tao == 0 {
+                match payout {
+                    BasketPayout::FreeBalance(_) => {
+                        return TransactionOutcome::Rollback(Err(Error::<T>::AmountTooLow.into()));
+                    }
+                    BasketPayout::RootStake if written_off == 0 => {
+                        return TransactionOutcome::Rollback(Ok((
+                            0,
+                            gross_tao,
+                            forfeited_est,
+                            dust_rows,
+                        )));
+                    }
+                    BasketPayout::RootStake => {}
+                }
             }
 
             // The sale surplus still belongs to the fund. It already landed in the root
@@ -958,44 +1034,58 @@ impl<T: Config> Pallet<T> {
                 Self::credit_root_slot(hotkey, &escrow, retained_swapped_tao.into());
             }
 
-            // Stake the redeemed TAO on root for the staker. Only sold TAO is new on root;
-            // the root-slot portion was already counted in the root reserves.
-            if total_tao > 0 {
-                Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
-                    hotkey,
-                    coldkey,
-                    NetUid::ROOT,
-                    total_tao.into(),
-                );
-            }
-            if claimant_swapped_tao > 0 {
-                Self::credit_root_reserves(claimant_swapped_tao.into());
+            match payout {
+                BasketPayout::RootStake => {
+                    // Stake the redeemed TAO on root for the staker. Only sold TAO is new on root;
+                    // the root-slot portion was already counted in the root reserves.
+                    if total_tao > 0 {
+                        Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                            hotkey,
+                            coldkey,
+                            NetUid::ROOT,
+                            total_tao.into(),
+                        );
+                    }
+                    if claimant_swapped_tao > 0 {
+                        Self::credit_root_reserves(claimant_swapped_tao.into());
+                    }
+
+                    // Claimed root stake must start (or refresh) the unlock hold, same as a
+                    // direct add_stake on root — otherwise JIT snipers can deposit → epoch →
+                    // claim → immediate remove_stake.
+                    if total_tao > 0 {
+                        Self::touch_root_stake_age(coldkey, hotkey);
+                    }
+
+                    // The staker's root stake just grew; rebase their claimed watermark so the new
+                    // stake does not retroactively inflate their claimable.
+                    if total_tao > 0
+                        && let Err(error) =
+                            Self::add_stake_adjust_root_claimed_for_hotkey_and_coldkey(
+                                hotkey, coldkey, total_tao,
+                            )
+                    {
+                        return TransactionOutcome::Rollback(Err(error));
+                    }
+                }
+                BasketPayout::FreeBalance(_) => {
+                    // `root_slot_tao` is leaving root reserves; `claimant_swapped_tao` landed in
+                    // the root subnet account without touching root reserves. Both transfer out
+                    // to the caller's free balance in one transfer.
+                    if root_slot_tao > 0 {
+                        Self::debit_root_reserves(root_slot_tao.into());
+                    }
+                    if total_tao > 0
+                        && let Err(error) =
+                            Self::transfer_tao_from_subnet(NetUid::ROOT, coldkey, total_tao.into())
+                    {
+                        return TransactionOutcome::Rollback(Err(error));
+                    }
+                }
             }
 
-            // Claimed root stake must start (or refresh) the unlock hold, same as a
-            // direct add_stake on root — otherwise JIT snipers can deposit → epoch →
-            // claim → immediate remove_stake.
-            if total_tao > 0 {
-                Self::touch_root_stake_age(coldkey, hotkey);
-            }
-
-            // The staker's root stake just grew; rebase their claimed watermark so the new stake
-            // does not retroactively inflate their claimable.
-            if total_tao > 0
-                && let Err(error) = Self::add_stake_adjust_root_claimed_for_hotkey_and_coldkey(
-                    hotkey, coldkey, total_tao,
-                )
-            {
-                return TransactionOutcome::Rollback(Err(error));
-            }
-
-            // Burn the full owed shares once this claim realized value (or wrote off
-            // terminal garbage). Staker claims are not clamped by sell allowance.
-            let shares_to_burn = owed_shares;
-            // Nothing liquidated and nothing written off: leave the watermark.
-            if shares_to_burn == 0 && written_off == 0 && total_tao == 0 {
-                return TransactionOutcome::Rollback(Ok(0));
-            }
+            // Burn the selected shares once this redemption realized value (or wrote off
+            // terminal garbage). Holder redemptions are not clamped by sell allowance.
             let remaining = BasketShares::<T>::mutate(hotkey, |p| {
                 *p = p.saturating_sub(shares_to_burn);
                 *p
@@ -1005,10 +1095,15 @@ impl<T: Config> Pallet<T> {
                 // future revival stamps fresh instead of inheriting a stale splice.
                 Self::retire_beta_display_state(hotkey);
             }
-            BasketClaimed::<T>::mutate(hotkey, coldkey, |claimed| {
-                *claimed = claimed.saturating_add(i128::from(shares_to_burn));
+            let new_claimed = BasketClaimed::<T>::mutate_exists(hotkey, coldkey, |slot| {
+                let next = slot.unwrap_or(0).saturating_add(i128::from(shares_to_burn));
+                *slot = (next != 0).then_some(next);
+                next
             });
-            if BasketClaimed::<T>::get(hotkey, coldkey) >= 0 {
+            if new_claimed >= 0
+                && !DeferredBasketDebts::<T>::contains_key(hotkey, coldkey)
+                && DeferredBasketCashClaimed::<T>::get(hotkey, coldkey) >= 0
+            {
                 HotkeySwapBasketCredits::<T>::remove(coldkey, hotkey);
             }
             BasketRedeemedTao::<T>::mutate(hotkey, |total| {
@@ -1023,17 +1118,35 @@ impl<T: Config> Pallet<T> {
                     forfeited_tao_est: forfeited_est.into(),
                 });
             }
-            Self::deposit_event(Event::BasketClaimed {
-                hotkey: hotkey.clone(),
-                coldkey: coldkey.clone(),
-                tao: total_tao.into(),
-            });
+            match payout {
+                BasketPayout::RootStake => {
+                    Self::deposit_event(Event::BasketClaimed {
+                        hotkey: hotkey.clone(),
+                        coldkey: coldkey.clone(),
+                        tao: total_tao.into(),
+                    });
+                }
+                BasketPayout::FreeBalance(_) => {
+                    Self::deposit_event(Event::BasketRedeemed {
+                        hotkey: hotkey.clone(),
+                        coldkey: coldkey.clone(),
+                        shares: shares_to_burn,
+                        tao: total_tao.into(),
+                        remaining_shares: owed_shares.saturating_sub(shares_to_burn),
+                    });
+                }
+            }
 
-            TransactionOutcome::Commit(Ok::<u64, DispatchError>(total_tao))
+            TransactionOutcome::Commit(Ok::<(u64, u64, u64, u32), DispatchError>((
+                total_tao,
+                gross_tao,
+                forfeited_est,
+                dust_rows,
+            )))
         })?;
         outcome.tao = outcome.tao.saturating_add(redeemed_tao);
 
-        Ok(())
+        Ok((gross_tao, forfeited_est, dust_rows))
     }
 
     /// Every row of `hotkey`'s fund as a claim of `owed_shares` out of `shares_total` would
@@ -1659,6 +1772,156 @@ impl<T: Config> Pallet<T> {
         )
     }
 
+    /// Extra fixed DB work of [`Pallet::redeem_basket`] over a single-hotkey root claim:
+    /// debiting root reserves and transferring realized TAO to the caller's free balance.
+    /// Aliased to `root_claim_hotkey_declared_weight_for` plus these DB terms until CI measures
+    /// the dedicated `redeem_basket` benchmark.
+    pub fn redeem_basket_payout_weight() -> Weight {
+        T::DbWeight::get().reads_writes(5, 5)
+    }
+
+    /// Worst-case DB work of [`Pallet::maybe_remove_staking_hotkey`] on a full basket exit:
+    /// probing alpha/deferred markers, scanning `AutoStakeDestination` (bounded by
+    /// `SubnetLimit`, which netuid allocation reuses from 1), checking lending positions, and
+    /// mutating `StakingHotkeys`.
+    pub fn redeem_basket_cleanup_weight() -> Weight {
+        let auto_stake_reads =
+            u64::from(SubnetLimit::<T>::get()).max(MAX_REDEEM_CLEANUP_AUTO_STAKE_SCAN);
+        T::DbWeight::get()
+            .reads_writes(auto_stake_reads.saturating_add(7), 1)
+            .saturating_add(T::Lending::uses_staking_hotkey_weight())
+    }
+
+    /// Declared weight of [`Pallet::redeem_basket`] for `hotkey` and `shares`: `Some(0)` rejects
+    /// immediately before touching fund storage, while positive/`None` redemptions compose the
+    /// measured single-hotkey claim envelope with wallet payout and full-exit cleanup bounds
+    /// until CI measures the dedicated `redeem_basket` benchmark.
+    pub fn redeem_basket_declared_weight_for(hotkey: &T::AccountId, shares: Option<u64>) -> Weight {
+        if shares == Some(0) {
+            return T::DbWeight::get().reads(1);
+        }
+        Self::root_claim_hotkey_declared_weight_for(hotkey)
+            .saturating_add(Self::redeem_basket_payout_weight())
+            .saturating_add(Self::redeem_basket_cleanup_weight())
+    }
+
+    /// Redeems `shares` (or all owed shares when `None`) of `hotkey`'s beta basket directly to
+    /// `coldkey`'s free balance, refunding unused declared weight on both success and failure.
+    pub fn do_redeem_basket(
+        coldkey: T::AccountId,
+        hotkey: T::AccountId,
+        shares: Option<u64>,
+        min_tao_out: TaoBalance,
+    ) -> DispatchResultWithPostInfo {
+        if shares == Some(0) {
+            return Err(Self::fail_with_weight(
+                Error::<T>::AmountTooLow,
+                T::DbWeight::get().reads(1),
+            ));
+        }
+        ensure!(
+            !Self::basket_rows_opened_in_current_transaction(&hotkey),
+            Error::<T>::RootClaimTooHeavy
+        );
+        let Some(work) = Self::root_claim_hotkey_work(&hotkey) else {
+            return Err(Error::<T>::RootClaimTooHeavy.into());
+        };
+
+        let sizing = Self::root_claim_hotkey_sizing_weight(work.rows, work.queued);
+        let settlement =
+            Self::root_claim_debt_settlement_weight(Self::root_claim_debts(&hotkey, &coldkey));
+        let mut outcome = RootClaimOutcome::default();
+        let mut extra_weight = sizing;
+        let result = Self::ensure_beta_basket_seed_idle()
+            .map_err(DispatchError::from)
+            .and_then(|()| {
+                with_storage_layer(|| {
+                    extra_weight = extra_weight
+                        .saturating_add(settlement)
+                        .saturating_add(Self::redeem_basket_payout_weight());
+                    let (_preview, cleaned) = Self::try_do_redeem_basket(
+                        &coldkey,
+                        &hotkey,
+                        shares,
+                        min_tao_out,
+                        &mut outcome,
+                    )?;
+                    if cleaned {
+                        extra_weight =
+                            extra_weight.saturating_add(Self::redeem_basket_cleanup_weight());
+                    }
+                    Ok(())
+                })
+            });
+        let weight = Self::root_claim_actual_weight(1, 0, &outcome).saturating_add(extra_weight);
+        match result {
+            Ok(()) => Ok((Some(weight), Pays::Yes).into()),
+            Err(err) => Err(Self::fail_with_weight(err, weight)),
+        }
+    }
+
+    pub(crate) fn try_do_redeem_basket(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        shares: Option<u64>,
+        min_tao_out: TaoBalance,
+        outcome: &mut RootClaimOutcome,
+    ) -> Result<(BasketRedeemPreview<T::AccountId>, bool), DispatchError> {
+        let (flush_work, _, flush_completed) = Self::flush_basket_deposits_for_hotkey(hotkey);
+        outcome.flush = flush_work;
+        Self::settle_deferred_debts(hotkey, coldkey)?;
+        ensure!(flush_completed, Error::<T>::BasketDepositPending);
+
+        let shares_total: u64 = BasketShares::<T>::get(hotkey);
+        let owed_shares: u64 = Self::get_basket_owed_shares(hotkey, coldkey).min(shares_total);
+        ensure!(shares != Some(0), Error::<T>::AmountTooLow);
+        let shares_to_burn = shares.unwrap_or(owed_shares);
+        ensure!(
+            shares_to_burn > 0 && shares_to_burn <= owed_shares,
+            Error::<T>::NotEnoughStakeToWithdraw
+        );
+
+        outcome.swept = Self::consolidate_dust_basket_holdings(hotkey);
+        let holdings = Self::get_basket_holdings(hotkey);
+        outcome.rows = outcome
+            .rows
+            .saturating_add(u32::try_from(holdings.len()).unwrap_or(u32::MAX));
+        let valued_holdings = Self::plan_basket_claim_rows(holdings, shares_to_burn, shares_total)?;
+
+        let (gross_tao, forfeited_tao_est, dust_rows) = Self::execute_basket_redemption(
+            hotkey,
+            coldkey,
+            BasketShareSlice {
+                to_burn: shares_to_burn,
+                owed: owed_shares,
+                total: shares_total,
+            },
+            &valued_holdings,
+            BasketPayout::FreeBalance(min_tao_out),
+            outcome,
+        )?;
+        let cleaned = BasketClaimed::<T>::get(hotkey, coldkey) == 0;
+        if cleaned {
+            Self::maybe_remove_staking_hotkey(hotkey, coldkey);
+        }
+
+        Ok((
+            BasketRedeemPreview {
+                hotkey: hotkey.clone(),
+                owed_shares,
+                shares: shares_to_burn,
+                gross_tao: gross_tao.into(),
+                redeemable_tao: outcome.tao.into(),
+                forfeited_tao_est: forfeited_tao_est.into(),
+                rows: outcome.rows,
+                rows_to_sell: outcome.realized,
+                dust_rows,
+                swept: outcome.swept,
+            },
+            cleaned,
+        ))
+    }
+
     pub fn do_root_claim(
         coldkey: T::AccountId,
         hotkeys: Vec<T::AccountId>,
@@ -1928,8 +2191,11 @@ impl<T: Config> Pallet<T> {
         // One row per historical coldkey — may be large; weight is charged by the caller.
         let claimed_entries: Vec<(T::AccountId, i128)> =
             BasketClaimed::<T>::iter_prefix(old_hotkey).collect();
-        let mut moved_rows = (claimed_entries.len() as u32)
-            .saturating_add(Self::move_deferred_dividends(old_hotkey, new_hotkey));
+        let (deferred_rows, mut migrated_coldkeys) =
+            Self::move_deferred_dividends(old_hotkey, new_hotkey);
+        let mut moved_rows = u32::try_from(claimed_entries.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(deferred_rows);
         for (coldkey, claimed) in claimed_entries {
             BasketClaimed::<T>::remove(old_hotkey, &coldkey);
             BasketClaimed::<T>::mutate(new_hotkey, &coldkey, |c| {
@@ -1940,6 +2206,13 @@ impl<T: Config> Pallet<T> {
             {
                 HotkeySwapBasketCredits::<T>::insert(&coldkey, new_hotkey, ());
             }
+            migrated_coldkeys.insert(coldkey);
+        }
+        // Basket-only buyers have no alpha on `old_hotkey` and are not visited by the stake
+        // coldkey cleanup loop; drop `old_hotkey` from `StakingHotkeys` once all basket and
+        // deferred watermarks have moved off it.
+        for coldkey in &migrated_coldkeys {
+            Self::maybe_remove_staking_hotkey(old_hotkey, coldkey);
         }
 
         // Banked sell allowance and live-alpha watermarks follow the fund so a hotkey
@@ -2212,8 +2485,6 @@ impl<T: Config> Pallet<T> {
                 return TransactionOutcome::Commit(Ok::<(), DispatchError>(()));
             }
 
-            let total_stake_before_sale =
-                (!NetworksAdded::<T>::get(netuid)).then(TotalStake::<T>::get);
             let tao = match Self::sell_basket_alpha_for_root_tao(netuid, holding_alpha) {
                 Ok(tao) => tao,
                 Err(err)
@@ -2237,18 +2508,6 @@ impl<T: Config> Pallet<T> {
                 }
             };
 
-            // On a dissolved subnet the whole `SubnetTAO` already left `TotalStake` when the
-            // network was removed (`do_dissolve_network`), so the sale's own `TotalStake`
-            // decrement (`swap_alpha_for_tao`) took it out a second time. Restore the exact
-            // pre-sale value rather than the nominal proceeds: the decrement saturates, so
-            // adding all proceeds could restore more than it removed. The TAO now moves into
-            // the fund's root slot, which `credit_root_slot` books once, and `TotalStake` stays
-            // the sum of live subnet reserves. Finney drifted by exactly the converted amount
-            // when subnet 108 dissolved (block 9111229).
-            if let Some(total_stake_before_sale) = total_stake_before_sale {
-                TotalStake::<T>::put(total_stake_before_sale);
-            }
-
             // Hold the realized TAO as the fund's root-slot (cash) position.
             Self::credit_root_slot(hotkey, escrow, tao);
 
@@ -2265,13 +2524,27 @@ impl<T: Config> Pallet<T> {
 
     /// Sells basket `alpha` on `netuid` for TAO and lands it in the root subnet account, booking
     /// the protocol outflow. The alpha must already have been removed from the escrow position.
-    /// Shared by claim redemption and dissolution conversion; callers stay transactional.
+    /// Shared by claim redemption, wallet redemption, and dissolution conversion; callers stay
+    /// transactional.
     pub(super) fn sell_basket_alpha_for_root_tao(
         netuid: NetUid,
         alpha: AlphaBalance,
     ) -> Result<TaoBalance, DispatchError> {
+        let total_stake_before_sale = (!NetworksAdded::<T>::get(netuid)).then(TotalStake::<T>::get);
         let tao = Self::swap_basket_alpha_for_tao_chunks(netuid, alpha)
             .inspect_err(|err| log::warn!("Unable to swap basket alpha for TAO: {err:?}"))?;
+
+        // On a dissolved subnet the whole `SubnetTAO` already left `TotalStake` when the
+        // network was removed (`do_dissolve_network`), so the sale's own `TotalStake`
+        // decrement (`swap_alpha_for_tao`) took it out a second time. Restore the exact
+        // pre-sale value rather than the nominal proceeds: the decrement saturates, so
+        // adding all proceeds could restore more than it removed. Callers that move TAO into
+        // root reserves (`credit_root_slot` / `credit_root_reserves`) book it once; callers
+        // paying free balance leave `TotalStake` unchanged. Finney drifted by exactly the
+        // converted amount when subnet 108 dissolved (block 9111229).
+        if let Some(total_stake_before_sale) = total_stake_before_sale {
+            TotalStake::<T>::put(total_stake_before_sale);
+        }
 
         let root_subnet_account_id =
             Self::get_subnet_account_id(NetUid::ROOT).ok_or(Error::<T>::RootNetworkDoesNotExist)?;
@@ -2457,7 +2730,7 @@ impl<T: Config> Pallet<T> {
     /// Credit `amount` TAO onto the root pool's reserves. Root has no AMM pool, so whenever TAO is
     /// placed on root these three storages must be moved in lockstep by hand (subnets get this for
     /// free inside `swap_tao_for_alpha`). Single source of truth for that invariant.
-    pub(super) fn credit_root_reserves(amount: TaoBalance) {
+    pub(crate) fn credit_root_reserves(amount: TaoBalance) {
         SubnetTAO::<T>::mutate(NetUid::ROOT, |total| *total = total.saturating_add(amount));
         SubnetAlphaOut::<T>::mutate(NetUid::ROOT, |total| {
             *total = total.saturating_add(u64::from(amount).into())
@@ -2477,7 +2750,7 @@ impl<T: Config> Pallet<T> {
 
     /// Place `tao` into the fund's root cash slot: the escrow's root stake row (TAO at 1:1,
     /// there is no pool to buy from) and the root reserves move together.
-    pub(super) fn credit_root_slot(hotkey: &T::AccountId, escrow: &T::AccountId, tao: TaoBalance) {
+    pub(crate) fn credit_root_slot(hotkey: &T::AccountId, escrow: &T::AccountId, tao: TaoBalance) {
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
             hotkey,
             escrow,

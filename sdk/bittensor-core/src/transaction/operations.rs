@@ -92,6 +92,7 @@ impl IntentCall {
             "SubtensorModule.start_call" => &["netuid"],
             "SubtensorModule.claim_root" => &["subnets"],
             "SubtensorModule.stake_into_basket" => &["hotkey", "amount_staked"],
+            "SubtensorModule.redeem_basket" => &["hotkey", "shares", "min_tao_out"],
             "SubtensorModule.swap_basket" => &[
                 "hotkey",
                 "origin_netuid",
@@ -460,6 +461,7 @@ impl IntentCall {
                 | "claim_root"
                 | "claim_root_with_hotkey"
                 | "stake_into_basket"
+                | "redeem_basket"
         ) || operation == "Crowdloan.finalize"
             // A full split can remove targets added after preparation. No
             // observed snapshot constrains which targets exist at inclusion.
@@ -988,6 +990,14 @@ mod tests {
                 record(&[
                     ("hotkey", Value::str("validator")),
                     ("amount_staked", Value::Uint(1)),
+                ]),
+            ),
+            (
+                "SubtensorModule.redeem_basket",
+                record(&[
+                    ("hotkey", Value::str("validator")),
+                    ("shares", Value::Null),
+                    ("min_tao_out", Value::Uint(0)),
                 ]),
             ),
         ] {

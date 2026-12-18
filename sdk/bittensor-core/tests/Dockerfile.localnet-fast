@@ -36,7 +36,7 @@ ENV RUN_IN_DOCKER=1
 # boot the runtime built from the PR.
 ENV SUBTENSOR_LOCALNET_RUNTIME_WASM=/target/fast-runtime/release/node_subtensor_runtime.compact.compressed.wasm
 
-EXPOSE 30334 30335 9944 9945
+EXPOSE 30334 30335 30336 30337 9944 9945 9946 9947
 
 ENTRYPOINT ["/scripts/localnet.sh"]
 CMD ["True"]

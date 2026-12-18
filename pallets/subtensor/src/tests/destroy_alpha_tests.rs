@@ -513,7 +513,6 @@ fn test_destroy_alpha_in_out_stakes_settle_stakes_multi_block_total_issuance() {
             .reads(29)
             .saturating_add(<Test as frame_system::Config>::DbWeight::get().writes(8));
 
-        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         let mut last_key = status.last_key.clone();
         let mut completed = false;
         let mut iterations = 0u32;
@@ -530,10 +529,19 @@ fn test_destroy_alpha_in_out_stakes_settle_stakes_multi_block_total_issuance() {
 
             next_block();
 
+            // Default TaoRemovalMode::Burn: each block mints its emission and the
+            // undistributed part is burned, so Subtensor TotalIssuance grows by exactly
+            // one block emission per block while settle_stakes itself moves none.
+            let emission = TaoBalance::from(DefaultBlockEmission::<Test>::get());
             assert_eq!(
                 TotalIssuance::<Test>::get(),
-                total_issuance_before,
-                "TotalIssuance unchanged after block {block}"
+                total_issuance_before + emission * TaoBalance::from(u64::from(block)),
+                "TotalIssuance grows only by the burned block emission after block {block}"
+            );
+            assert_eq!(
+                TotalTaoBurned::<Test>::get(),
+                emission * TaoBalance::from(u64::from(block)),
+                "burned TAO equals the block emissions after block {block}"
             );
 
             if done {

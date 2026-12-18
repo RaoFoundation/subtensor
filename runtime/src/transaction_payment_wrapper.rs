@@ -2307,4 +2307,107 @@ mod tests {
             assert!(matches!(val, Val::Charge { tip, .. } if tip == TaoBalance::new(0)));
         });
     }
+
+    #[test]
+    fn close_gamma_deposit_refunds_direct_success_and_charges_failures_and_wrappers() {
+        new_test_ext().execute_with(|| {
+            use subtensor_runtime_common::{GammaBalance, NetUid, Token};
+
+            let netuid = NetUid::from(1);
+            pallet_subtensor::NetworksAdded::<Runtime>::insert(netuid, true);
+            let (coldkey, delegate) = (real_a(), signer());
+            let (empty_hk, full_hk, batch_hk, proxy_hk) = (
+                AccountId::from([41u8; 32]),
+                AccountId::from([42u8; 32]),
+                AccountId::from([43u8; 32]),
+                AccountId::from([44u8; 32]),
+            );
+            for (hk, balance) in [
+                (&empty_hk, GammaBalance::ZERO),
+                (&full_hk, GammaBalance::new(1_000_000_000)),
+                (&batch_hk, GammaBalance::ZERO),
+                (&proxy_hk, GammaBalance::ZERO),
+            ] {
+                pallet_subtensor::GammaDeposits::<Runtime>::insert(
+                    netuid,
+                    hk,
+                    pallet_subtensor::GammaDeposit {
+                        coldkey: coldkey.clone(),
+                        balance,
+                        daily_spend_cap: None,
+                    },
+                );
+                pallet_subtensor::ColdkeyGammaHotkeys::<Runtime>::mutate(
+                    netuid,
+                    &coldkey,
+                    |hotkeys| hotkeys.try_push(hk.clone()).unwrap(),
+                );
+            }
+            add_proxy(&coldkey, &delegate);
+
+            let close = |hotkey: &AccountId| {
+                RuntimeCall::SubtensorModule(pallet_subtensor::Call::close_gamma_deposit {
+                    hotkey: hotkey.clone(),
+                    netuid,
+                })
+            };
+            let run = |who: &AccountId, call: RuntimeCall| {
+                let before = pallet_balances::Pallet::<Runtime>::free_balance(who);
+                let info = call.get_dispatch_info();
+                let ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::ZERO);
+                let res = ext
+                    .test_run(
+                        RuntimeOrigin::signed(who.clone()),
+                        &call,
+                        &info,
+                        100,
+                        0,
+                        |o| call.clone().dispatch(o),
+                    )
+                    .unwrap();
+                let after = pallet_balances::Pallet::<Runtime>::free_balance(who);
+                (res, before, after)
+            };
+
+            let (res, before, after) = run(&coldkey, close(&empty_hk));
+            assert_ok!(res);
+            assert_eq!(after, before);
+            assert_eq!(
+                pallet_subtensor::GammaDeposits::<Runtime>::get(netuid, &empty_hk),
+                None
+            );
+
+            let (res, before, after) = run(&coldkey, close(&full_hk));
+            assert_eq!(
+                res.unwrap_err().error,
+                pallet_subtensor::Error::<Runtime>::GammaDepositNotEmpty.into()
+            );
+            assert!(after < before);
+            assert!(pallet_subtensor::GammaDeposits::<Runtime>::contains_key(
+                netuid, &full_hk
+            ));
+
+            let (res, before, after) = run(&coldkey, batch_call(vec![close(&batch_hk)]));
+            assert_ok!(res);
+            assert!(after < before);
+            assert_eq!(
+                pallet_subtensor::GammaDeposits::<Runtime>::get(netuid, &batch_hk),
+                None
+            );
+
+            let (res, before, after) =
+                run(&delegate, proxy_call(coldkey.clone(), close(&proxy_hk)));
+            assert_ok!(res);
+            assert!(after < before);
+            assert_eq!(
+                pallet_subtensor::GammaDeposits::<Runtime>::get(netuid, &proxy_hk),
+                None
+            );
+            assert_eq!(
+                pallet_subtensor::ColdkeyGammaHotkeys::<Runtime>::get(netuid, &coldkey)
+                    .into_inner(),
+                vec![full_hk]
+            );
+        });
+    }
 }

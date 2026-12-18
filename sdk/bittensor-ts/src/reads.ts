@@ -26,14 +26,47 @@ export type ReadResult<Name extends ReadName> = Awaited<ReturnType<(typeof READ_
 const exhaustive: Record<ReadName, (view: ReadView, params: any) => Promise<any>> = READ_HANDLERS
 void exhaustive
 
+const U64_MAX = (1n << 64n) - 1n
+
+export function snapshotReadValue(value: unknown, active = new Set<object>()): unknown {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return Object.freeze(value.map(entry => snapshotReadValue(entry, active)))
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
+  if (active.has(value)) return value
+  const descriptors = Object.getOwnPropertyDescriptors(value)
+  // Accessor-backed objects (e.g. wallets with lazily unlocked keys) are live views:
+  // never invoke their getters; pass them through untouched.
+  if (Object.values(descriptors).some(d => d.get !== undefined || d.set !== undefined)) return value
+  active.add(value)
+  try {
+    const copy: Record<string, unknown> = {}
+    for (const key of Object.keys(value)) {
+      copy[key] = snapshotReadValue(descriptors[key].value, active)
+    }
+    return Object.freeze(copy)
+  } finally {
+    active.delete(value)
+  }
+}
+
 export function listReads() { return READ_CATALOG.map(row => ({ ...row, params: { ...row.params }, defaults: { ...row.defaults } })) }
 export async function dispatchRead<Name extends ReadName>(view: ReadView, name: Name, ...args: ReadArgs<Name>): Promise<ReadResult<Name>>
 export async function dispatchRead(view: ReadView, name: string, params?: Record<string, unknown>): Promise<unknown>
 export async function dispatchRead(view: ReadView, name: string, params: Record<string, unknown> = {}): Promise<unknown> {
   const spec = READ_CATALOG.find(row => row.name === name)
   if (!spec) throw new Error(`unknown read ${name}`)
-  for (const key of Object.keys(params)) if (!(key in spec.params)) throw new TypeError(`unknown parameter ${key} for ${name}`)
-  const normalized: Record<string, unknown> = { ...spec.defaults, ...params }
+  const frozenParams = snapshotReadValue(params) as Record<string, unknown>
+  let rawParams = frozenParams
+  if (name === 'quote_open_short' && 'alpha' in frozenParams) {
+    if ('amount_alpha' in frozenParams && frozenParams.amount_alpha !== undefined && frozenParams.alpha !== undefined) {
+      throw new TypeError('quote_open_short: pass amount_alpha or alpha, not both')
+    }
+    const { alpha, ...rest } = frozenParams
+    rawParams = alpha === undefined ? rest : { ...rest, amount_alpha: alpha }
+  }
+  for (const key of Object.keys(rawParams)) if (!(key in spec.params)) throw new TypeError(`unknown parameter ${key} for ${name}`)
+  const normalized: Record<string, unknown> = { ...spec.defaults, ...rawParams }
   for (const [key, kind] of Object.entries(spec.params)) {
     let value = normalized[key]
     if (key.endsWith('_ss58s') && Array.isArray(value)) value = normalized[key] = await Promise.all(value.map(entry => readAddress(entry, key)))
@@ -42,14 +75,20 @@ export async function dispatchRead(view: ReadView, name: string, params: Record<
       if (!(key in spec.defaults)) throw new TypeError(`missing parameter ${key} for ${name}`)
       continue
     }
-    if (kind === 'integer' && (!Number.isSafeInteger(value) || Number(value) < 0)) throw new TypeError(`${key} must be a non-negative safe integer`)
+    if (kind === 'integer') {
+      if (typeof value === 'bigint') {
+        if (!key.endsWith('_raw') || value < 0n || value > U64_MAX) throw new TypeError(`${key} must be a non-negative u64 integer`)
+      } else if (!Number.isSafeInteger(value) || Number(value) < 0) {
+        throw new TypeError(`${key} must be a non-negative safe integer`)
+      }
+    }
     if (kind === 'boolean' && typeof value !== 'boolean') throw new TypeError(`${key} must be boolean`)
     if (kind === 'string' && typeof value !== 'string') throw new TypeError(`${key} must be a string`)
     if (kind === 'array' && !Array.isArray(value)) throw new TypeError(`${key} must be an array`)
     if (kind === 'number' && typeof value !== 'number' && typeof value !== 'string') throw new TypeError(`${key} must be an amount`)
   }
   // A read and all its dependent requests use the same block, including fallback paths.
-  return READ_HANDLERS[name as ReadName](await view.at(), normalized as never)
+  return READ_HANDLERS[name as ReadName](await view.at(), Object.freeze(normalized) as never)
 }
 
 export async function readAddress(value: unknown, param: string, seen = new Set<object>()): Promise<string> {

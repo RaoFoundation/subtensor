@@ -45,6 +45,7 @@ mod null_mechanism_limits;
 mod owner_hotkey_lock_aggregates;
 mod pool_liquidity_tax;
 mod recycle_alpha;
+mod redeem_basket;
 mod registration;
 mod regression;
 mod remove_data_tests;

@@ -7,6 +7,7 @@ import native, {
   type NativeTxParams,
 } from './native'
 import { nativeCall } from './errors'
+import { hexToBytes } from './crypto'
 import { fromWire, toBigInt, toBuffer, toWire } from './wire'
 import type {
   ByteLike,
@@ -44,6 +45,16 @@ export interface RuntimeSignerPayload extends NativeSignerPayload {
   assetId?: string | null
   metadataHash?: string | null
   mode?: number | null
+}
+
+function extrinsicDataBytes(data: ByteLike | string): Buffer {
+  if (typeof data === 'string') {
+    if (!data.startsWith('0x') && !data.startsWith('0X')) {
+      throw new TypeError('data must be a Buffer, Uint8Array, or 0x-hex string')
+    }
+    return hexToBytes(data.slice(2), 'data')
+  }
+  return toBuffer(data, 'data')
 }
 
 function nativeTxParams(params: TransactionParams): NativeTxParams {
@@ -987,16 +998,16 @@ export class Runtime implements RustRuntimePublic<Buffer, ByteLike, IntegerLike>
   }
 
   decodeExtrinsic<T extends ScaleValue = ScaleValue>(
-    data: ByteLike,
+    data: ByteLike | string,
     strict = true,
   ): T {
     return nativeCall(
-      () => fromWire(this.handle.decodeExtrinsic(toBuffer(data, 'data'), strict)) as T,
+      () => fromWire(this.handle.decodeExtrinsic(extrinsicDataBytes(data), strict)) as T,
     )
   }
 
   decode_extrinsic<T extends ScaleValue = ScaleValue>(
-    data: ByteLike,
+    data: ByteLike | string,
     strict = true,
   ): T {
     return this.decodeExtrinsic(data, strict)

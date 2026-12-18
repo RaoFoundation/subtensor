@@ -431,6 +431,13 @@ where
 
 		let block_size_limit = block_size_limit.unwrap_or(self.default_block_size_limit);
 
+		// Not `PendingKey`: after a skipped slot it names another author's key.
+		let own_key_hash = self
+			.shield_keystore
+			.current_enc_key()
+			.ok()
+			.map(|key| sp_core::hashing::twox_128(&key));
+
 		debug!(target: LOG_TARGET, "Attempting to push transactions from the pool at {:?}.", self.parent_hash);
 		let mut transaction_pushed = false;
 
@@ -467,15 +474,11 @@ where
 				.flatten();
 
 			// Skip shielded txs we can't decrypt (wrong key or disabled via env var) without
-			// reporting them as invalid, they stay in the pool for the right block author to
-			// pick them up.
+			// reporting them invalid to the pool, so they stay ready for the right block author.
 			if let Some(shielded_tx) = &maybe_shielded_tx {
-				let using_current_key = api
-					.is_shielded_using_current_key(self.parent_hash, &shielded_tx.key_hash)
-					.unwrap_or(false);
-
-				if skip_shielded_txs() || !using_current_key {
+				if skip_shielded_txs() || own_key_hash != Some(shielded_tx.key_hash) {
 					debug!(target: LOG_TARGET, "Skipping shielded transaction");
+					pending_iterator.report_invalid(&pending_tx);
 					continue;
 				}
 			}
@@ -805,8 +808,8 @@ mod tests {
 		prelude::*,
 		runtime::{
 			Block as TestBlock, Extrinsic, ExtrinsicBuilder, Transfer,
-			SHIELD_TEST_CARRIER_DISPATCHED_KEY, SHIELD_TEST_CURRENT_KEY, SHIELD_TEST_DECODE_KEY,
-			SHIELD_TEST_UNSHIELD_KEY,
+			SHIELD_TEST_CARRIER_DISPATCHED_KEY, SHIELD_TEST_DECODE_KEY,
+			SHIELD_TEST_DECODE_ONLY_TX_KEY, SHIELD_TEST_UNSHIELD_KEY,
 		},
 		TestClientBuilder, TestClientBuilderExt,
 	};
@@ -1407,7 +1410,6 @@ mod tests {
 	fn shielded_test_client(
 		decode: Option<ShieldedTransaction>,
 		unshield: Option<Extrinsic>,
-		is_current_key: bool,
 	) -> Arc<substrate_test_runtime_client::TestClient> {
 		let mut builder = TestClientBuilder::new();
 		if let Some(tx) = decode {
@@ -1416,14 +1418,12 @@ mod tests {
 		if let Some(ext) = unshield {
 			builder = builder.add_extra_storage(SHIELD_TEST_UNSHIELD_KEY.to_vec(), ext.encode());
 		}
-		builder =
-			builder.add_extra_storage(SHIELD_TEST_CURRENT_KEY.to_vec(), is_current_key.encode());
 		Arc::new(builder.build())
 	}
 
 	#[test]
 	fn shielded_tx_and_inner_tx_both_included_in_block() {
-		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)), true);
+		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)));
 		let spawner = sp_core::testing::TaskExecutor::new();
 		let txpool = Arc::from(BasicPool::new_full(
 			Default::default(),
@@ -1466,7 +1466,7 @@ mod tests {
 	#[test]
 	fn shielded_tx_included_when_unshielding_fails() {
 		// Decode succeeds but unshielding fails (no unshield key in storage)
-		let client = shielded_test_client(Some(mock_shielded_tx(100)), None, true);
+		let client = shielded_test_client(Some(mock_shielded_tx(100)), None);
 		let spawner = sp_core::testing::TaskExecutor::new();
 		let txpool = Arc::from(BasicPool::new_full(
 			Default::default(),
@@ -1547,7 +1547,7 @@ mod tests {
 
 	#[test]
 	fn shielded_tx_not_unshielded_when_wrapper_dispatch_fails() {
-		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)), true);
+		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)));
 		// Valid, but its dispatch fails: a root-only call from a signed origin.
 		let failing_wrapper = ExtrinsicBuilder::new(
 			substrate_test_runtime_client::runtime::BalancesCall::force_set_balance {
@@ -1572,7 +1572,6 @@ mod tests {
 			TestClientBuilder::new()
 				.add_extra_storage(SHIELD_TEST_DECODE_KEY.to_vec(), mock_shielded_tx(100).encode())
 				.add_extra_storage(SHIELD_TEST_UNSHIELD_KEY.to_vec(), extrinsic(1).encode())
-				.add_extra_storage(SHIELD_TEST_CURRENT_KEY.to_vec(), true.encode())
 				.add_extra_storage(SHIELD_TEST_CARRIER_DISPATCHED_KEY.to_vec(), false.encode())
 				.build(),
 		);
@@ -1585,7 +1584,7 @@ mod tests {
 
 	#[test]
 	fn should_skip_shielded_txs_when_env_var_is_set() {
-		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(2)), true);
+		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(2)));
 		let spawner = sp_core::testing::TaskExecutor::new();
 		let txpool = Arc::from(BasicPool::new_full(
 			Default::default(),
@@ -1635,8 +1634,7 @@ mod tests {
 	#[test]
 	fn block_size_accounts_for_unshielded_tx_size() {
 		let aead_ct_len = 10_000;
-		let client =
-			shielded_test_client(Some(mock_shielded_tx(aead_ct_len)), Some(extrinsic(1)), true);
+		let client = shielded_test_client(Some(mock_shielded_tx(aead_ct_len)), Some(extrinsic(1)));
 		let spawner = sp_core::testing::TaskExecutor::new();
 		let txpool = Arc::from(BasicPool::new_full(
 			Default::default(),
@@ -1700,8 +1698,12 @@ mod tests {
 
 	#[test]
 	fn shielded_tx_skipped_when_not_using_current_key() {
-		// is_shielded_using_current_key returns false → tx is skipped entirely (stays in pool)
-		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)), false);
+		// Encrypted to another author's key while `PendingKey` still names it → stays in pool.
+		let other_key = ShieldedTransaction {
+			key_hash: sp_core::hashing::twox_128(b"previous author's key"),
+			..mock_shielded_tx(100)
+		};
+		let client = shielded_test_client(Some(other_key), Some(extrinsic(1)));
 		let spawner = sp_core::testing::TaskExecutor::new();
 		let txpool = Arc::from(BasicPool::new_full(
 			Default::default(),
@@ -1744,9 +1746,62 @@ mod tests {
 	}
 
 	#[test]
+	fn skipped_shielded_tx_keeps_dependent_tx_in_pool() {
+		let other_key = ShieldedTransaction {
+			key_hash: sp_core::hashing::twox_128(b"previous author's key"),
+			..mock_shielded_tx(100)
+		};
+		let carrier = extrinsic(0);
+		let dependent = extrinsic(1);
+		let client = Arc::new(
+			TestClientBuilder::new()
+				.add_extra_storage(SHIELD_TEST_DECODE_KEY.to_vec(), other_key.encode())
+				.add_extra_storage(SHIELD_TEST_DECODE_ONLY_TX_KEY.to_vec(), carrier.encode())
+				.build(),
+		);
+		let spawner = sp_core::testing::TaskExecutor::new();
+		let txpool = Arc::from(BasicPool::new_full(
+			Default::default(),
+			true.into(),
+			None,
+			spawner.clone(),
+			client.clone(),
+		));
+		let genesis_hash = client.info().genesis_hash;
+
+		block_on(txpool.submit_at(genesis_hash, SOURCE, vec![carrier, dependent])).unwrap();
+		block_on(txpool.maintain(chain_event(
+			client.expect_header(genesis_hash).expect("there should be header"),
+		)));
+		assert_eq!(txpool.ready().count(), 2);
+
+		let mut proposer_factory = ProposerFactory::new(
+			spawner,
+			client.clone(),
+			txpool.clone(),
+			None,
+			None,
+			Arc::new(TestShieldKeystore::default()),
+		);
+		let proposer =
+			block_on(proposer_factory.init(&client.expect_header(genesis_hash).unwrap())).unwrap();
+		let block = block_on(proposer.propose(
+			Default::default(),
+			Default::default(),
+			time::Duration::from_secs(9),
+			None,
+		))
+		.map(|r| r.block)
+		.unwrap();
+
+		assert_eq!(block.extrinsics().len(), 0);
+		assert_eq!(txpool.ready().count(), 2);
+	}
+
+	#[test]
 	fn shielded_wrapper_included_when_dec_key_unavailable() {
 		// Keystore returns error for current_dec_key → wrapper is included, inner is skipped
-		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)), true);
+		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)));
 		let spawner = sp_core::testing::TaskExecutor::new();
 		let txpool = Arc::from(BasicPool::new_full(
 			Default::default(),
@@ -1811,6 +1866,10 @@ mod tests {
 			Ok(Vec::new())
 		}
 
+		fn current_enc_key(&self) -> TraitResult<Vec<u8>> {
+			Ok(TEST_ENC_KEY.to_vec())
+		}
+
 		fn current_dec_key(&self) -> TraitResult<Vec<u8>> {
 			if self.dec_key_available {
 				Ok(Vec::new())
@@ -1820,9 +1879,11 @@ mod tests {
 		}
 	}
 
+	const TEST_ENC_KEY: &[u8] = b"own encapsulation key";
+
 	fn mock_shielded_tx(aead_ct_len: usize) -> ShieldedTransaction {
 		ShieldedTransaction {
-			key_hash: [0u8; 16],
+			key_hash: sp_core::hashing::twox_128(TEST_ENC_KEY),
 			kem_ct: vec![0u8; 32],
 			aead_ct: vec![0u8; aead_ct_len],
 			nonce: [0u8; 24],

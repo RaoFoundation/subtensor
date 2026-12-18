@@ -586,6 +586,7 @@ fn expected(
             | "add_collateral"
             | "stake_burn"
             | "stake_into_basket"
+            | "redeem_basket"
             | "swap_basket"
             | "unstake_all"
             | "unstake_all_alpha"
