@@ -173,6 +173,15 @@ impl<T: transaction_fee_parameters::Config>
     }
 }
 
+pub struct RuntimeMinimumFeeMultiplier<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<Multiplier>
+    for RuntimeMinimumFeeMultiplier<T>
+{
+    fn get() -> Multiplier {
+        transaction_fee_parameters::MinimumFeeMultiplier::<T>::get()
+    }
+}
+
 pub struct RuntimeOperationalFeeMultiplier<T>(PhantomData<T>);
 impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<u8>
     for RuntimeOperationalFeeMultiplier<T>
