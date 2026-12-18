@@ -14,6 +14,6 @@ Requires `std`.
 
 ## How it fits in
 
-Wire `MemoryShieldKeystore` into the node service: pass it to the proposer factory and the inherent data provider, and spawn the key rotation task. During block authoring, the proposer uses `is_shielded_using_current_key` (via the runtime API) to check whether a shielded transaction's `key_hash` matches the key it can decrypt, then calls `current_dec_key()` and passes it to the runtime API for in-WASM decryption.
+Wire `MemoryShieldKeystore` into the node service: pass it to the proposer factory and the inherent data provider, and spawn the key rotation task. During block authoring, the proposer checks that a shielded transaction's `key_hash` matches the hash of `current_enc_key()`, then calls `current_dec_key()` and passes it to the runtime API for in-WASM decryption.
 
 See [`stp-shield`](../../primitives/shield) for the trait definitions and types.
