@@ -227,6 +227,7 @@ PALLET_DIRS = {
     "Lending": "pallets/lending",
     "LimitOrders": "pallets/limit-orders",
     "MevShield": "pallets/shield",
+    "Personhood": "pallets/personhood",
     "Proxy": "pallets/proxy",
     "Swap": "pallets/swap",
     "Utility": "pallets/utility",
