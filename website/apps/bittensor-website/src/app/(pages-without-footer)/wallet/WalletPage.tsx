@@ -201,7 +201,7 @@ const walletsSectionCards: WalletCardConfig[] = [
     primaryHref: '/docs/quickstart#1-install',
     primaryAriaLabel: 'Bittensor CLI — open install docs',
     description: 'Command-line interface for managing wallets, staking, and on-chain interactions',
-    platforms: [{kind: 'cli'}],
+    platforms: [{kind: 'cli'}, {kind: 'ledger'}],
   },
   {
     title: 'Crucible Wallet',
