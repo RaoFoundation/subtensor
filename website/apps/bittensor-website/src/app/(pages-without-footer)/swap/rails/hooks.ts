@@ -4,7 +4,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {
   creditsOf,
   findAnswer,
-  loadHolding,
+  loadHoldings,
   loadTokens,
   orderStatus,
   quote,
@@ -80,7 +80,7 @@ export function usePortfolio(rails: Rails | null, account: string | null, tokens
       const [balance, stillOwed, held, spent] = await Promise.all([
         stableBalance(rails, account),
         stableOwed(rails, account).catch(() => ZERO),
-        Promise.all((tokens ?? []).map((token) => loadHolding(rails, token, account))),
+        loadHoldings(rails, tokens ?? [], account),
         Promise.all(
           rails.config.services.map((service) =>
             creditsOf(rails, service.netuid, service.account, account).catch(() => ZERO),
@@ -90,7 +90,7 @@ export function usePortfolio(rails: Rails | null, account: string | null, tokens
       if (cancelled) return;
       setStable(balance);
       setOwed(stillOwed);
-      setHoldings(Object.fromEntries((tokens ?? []).map((token, i) => [token.address, held[i]])));
+      setHoldings(held);
       setCredits(
         Object.fromEntries(rails.config.services.map((service, i) => [service.account, spent[i]])),
       );

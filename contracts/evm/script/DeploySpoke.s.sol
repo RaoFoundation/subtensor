@@ -18,6 +18,8 @@ import {MockSanctions} from "../src/mocks/MockSanctions.sol";
 import {MockSavings} from "../src/mocks/MockSavings.sol";
 import {MockStable} from "../src/mocks/MockStable.sol";
 import {MockUsds} from "../src/mocks/MockUsds.sol";
+import {IWardMintable, UsdsFaucet} from "../src/mocks/UsdsFaucet.sol";
+import {AlphaToken} from "../src/tokens/AlphaToken.sol";
 
 interface IWards {
     function rely(address usr) external;
@@ -45,7 +47,10 @@ interface IWards {
 /// - `CEILING_ESCROW`, `CEILING_MESSAGE`, `CEILING_CHAIN_HOURLY`, `CEILING_NETUID_HOURLY`,
 ///   `CEILING_BASKET_HOURLY`: the portal's hard ceiling, in whole dollars.
 /// - `NAME_PREFIX`, `SYMBOL_PREFIX`: the deployment's label (see `Portal.Label`).
-/// - `OUTPUT`: where to write the addresses, under `deployments/`.
+/// - `USDS_FAUCET`: on a test network, `true` deploys a faucet of 1,000 USDS an hour per
+///   address and makes it a ward of USDS. The deployer must be a ward.
+/// - `OUTPUT`: where to write the addresses, under `deployments/`. It also holds
+///   `alphaTokenCode`, the hash that the hub's `set_alpha_token_code` takes.
 /// - `PRIVATE_KEY`: the deployer's key, optional: else Foundry's own signer options.
 contract DeploySpoke is Script {
     struct Assets {
@@ -80,9 +85,12 @@ contract DeploySpoke is Script {
         );
         Portal portal = _portal(implementation, vault, ism, oracles);
         require(address(portal) == proxy, "the portal is not where the vault expects it");
+        address faucet = _faucet(assets.usds);
         vm.stopBroadcast();
 
         string memory json = "spoke";
+        if (faucet != address(0)) vm.serializeAddress(json, "usdsFaucet", faucet);
+        vm.serializeBytes32(json, "alphaTokenCode", keccak256(type(AlphaToken).creationCode));
         vm.serializeAddress(json, "usdc", assets.usdc);
         vm.serializeAddress(json, "usds", assets.usds);
         vm.serializeAddress(json, "susds", assets.susds);
@@ -118,6 +126,15 @@ contract DeploySpoke is Script {
             )
         );
         return Portal(payable(address(new ERC1967Proxy(address(implementation), initialize))));
+    }
+
+    /// @dev On a test network with `USDS_FAUCET`: a faucet of USDS, made a ward of it.
+    function _faucet(address usds) private returns (address) {
+        if (!vm.envOr("USDS_FAUCET", false)) return address(0);
+        require(!_mainnet, "no faucet on a public network");
+        UsdsFaucet faucet = new UsdsFaucet(IWardMintable(usds), 1_000e18, 1 hours);
+        IWards(usds).rely(address(faucet));
+        return address(faucet);
     }
 
     function _assets() private returns (Assets memory assets) {

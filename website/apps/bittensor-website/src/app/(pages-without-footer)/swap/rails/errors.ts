@@ -33,6 +33,7 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
     message?: string;
     code?: unknown;
     data?: {message?: string};
+    info?: {error?: {code?: unknown; message?: string}};
   };
   const code =
     error.code !== undefined && error.code !== null ? String(error.code) : null;
@@ -101,13 +102,24 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       code,
     };
   }
-  if (code === 'RPC_DOWN' || /rpc|network error|failed to fetch|429|503/i.test(message)) {
+  // A public endpoint that limits requests answers a read with an error that ethers reports
+  // as a revert without data: it is the endpoint, not the contract.
+  const inner = error.info?.error;
+  const limited =
+    String(inner?.code) === '-32007' ||
+    String(inner?.code) === '-32005' ||
+    /\/sec|rate.?limit|too many requests/i.test(inner?.message ?? '');
+  if (
+    limited ||
+    code === 'RPC_DOWN' ||
+    /rpc|network error|failed to fetch|429|503/i.test(message)
+  ) {
     return {
+      code: limited ? 'RPC_DOWN' : code,
       title: 'Network hiccup',
-      detail: 'The Base or hub RPC did not answer. We will retry on another endpoint.',
+      detail: 'The chain or hub RPC did not answer, or asked the page to slow down. We retry.',
       action: {label: 'Retry', kind: 'retry'},
       supportId: supportId('rpc'),
-      code,
     };
   }
   if (code === '-32002' || /already pending|request.*pending/i.test(message)) {

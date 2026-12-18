@@ -13,6 +13,12 @@ export const ERC20_ABI = [
 /** The local test stablecoin lets anyone mint. */
 export const FAUCET_ABI = ['function mint(address to, uint256 amount)'];
 
+/** Multicall3, at the same address on every chain that has it: many reads in one call. */
+export const MULTICALL_ADDRESS = '0xcA11bde05977b3631167028862bE2a173976CA11';
+export const MULTICALL_ABI = [
+  'function aggregate3(tuple(address target, bool allowFailure, bytes callData)[] calls) view returns (tuple(bool success, bytes returnData)[])',
+];
+
 /** A test faucet contract: sends a fixed amount to the caller, once in a while. */
 export const DRIP_ABI = ['function drip()', 'function amount() view returns (uint256)'];
 
@@ -36,6 +42,7 @@ export const INDEX_TOKEN_ABI = [
 
 export const PORTAL_ABI = [
   'function tao() view returns (address)',
+  'function label() view returns (string name, string symbol)',
   'function alphaTokens(uint16 netuid) view returns (address)',
   'function basketTokens(uint16 basket) view returns (address)',
   'function orderSlots() view returns (uint64)',

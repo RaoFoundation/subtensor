@@ -10,6 +10,8 @@ import {
   DRIP_ABI,
   FAUCET_ABI,
   INDEX_TOKEN_ABI,
+  MULTICALL_ABI,
+  MULTICALL_ADDRESS,
   PORTAL_ABI,
   TOKEN_ABI,
   VAULT_ABI,
@@ -90,20 +92,71 @@ export function openRails(config: RailsConfig): Rails | null {
   };
 }
 
+const ERC20 = new Interface(ERC20_ABI);
+const INDEX = new Interface(INDEX_TOKEN_ABI);
+
+/**
+ * Many reads of the spoke in one call (Multicall3): a public endpoint counts requests, and
+ * the page reads every token. A read that fails gives `null`.
+ */
+async function multicall(
+  rails: Rails,
+  calls: {target: string; data: string}[],
+): Promise<(string | null)[]> {
+  const multicall = new Contract(MULTICALL_ADDRESS, MULTICALL_ABI, rails.spoke);
+  const results: (string | null)[] = [];
+  for (let at = 0; at < calls.length; at += 200) {
+    const chunk = calls.slice(at, at + 200);
+    const answers = (await multicall.aggregate3(
+      chunk.map((call) => ({target: call.target, allowFailure: true, callData: call.data})),
+    )) as {success: boolean; returnData: string}[];
+    results.push(...answers.map((answer) => (answer.success ? answer.returnData : null)));
+  }
+  return results;
+}
+
+/** What the page keeps of the tokens between loads: what never changes. */
+type TokenCache = {
+  at: number;
+  tokens: Token[];
+  tao: Token | null;
+  label: {name: string; symbol: string} | null;
+  /** The address of each alpha token that exists, by netuid. */
+  alphas: Map<number, string>;
+};
+const tokenCaches = new WeakMap<Rails, TokenCache>();
+/** How often the page asks for the list of tokens again. */
+const TOKENS_TTL_MS = 60_000;
+
 /**
  * Canonical TAO first, then the alpha token of every market that the hub lists on this
  * bridge and the portal has created, then the token of every configured basket. The
  * `markets` setting, if it names any, keeps only those subnets, in its order.
+ *
+ * The names of alpha tokens are the hub's registry (which the hub keeps with the names
+ * that subnets publish) after the portal's label: the same as the tokens' own `name()`.
  */
 export async function loadTokens(rails: Rails): Promise<Token[]> {
-  const describe = async (kind: Token['kind'], netuid: number, address: string) => {
+  const cache = tokenCaches.get(rails) ?? {
+    at: 0,
+    tokens: [],
+    tao: null,
+    label: null,
+    alphas: new Map<number, string>(),
+  };
+  tokenCaches.set(rails, cache);
+  if (cache.tokens.length > 0 && Date.now() - cache.at < TOKENS_TTL_MS) return cache.tokens;
+
+  if (!cache.tao) {
+    const address: string = await rails.portal.tao();
     const token = new Contract(address, ERC20_ABI, rails.spoke);
     const [symbol, name] = await Promise.all([token.symbol(), token.name()]);
-    return {kind, netuid, address, symbol, name} satisfies Token;
-  };
-  const existing = (kind: Token['kind'], id: number, address: string) =>
-    /^0x0+$/.test(address) ? null : describe(kind, id, address);
-  const tao = describe('tao', 0, await rails.portal.tao());
+    cache.tao = {kind: 'tao', netuid: 0, address, symbol, name};
+  }
+  if (!cache.label) {
+    const [name, symbol] = (await rails.portal.label()) as [string, string];
+    cache.label = {name, symbol};
+  }
   const listed = await markets(rails.hub, rails.config.hub.bridge).catch(() => []);
   const wanted = rails.config.markets;
   const chosen = (
@@ -111,15 +164,101 @@ export async function loadTokens(rails: Rails): Promise<Token[]> {
       ? wanted.flatMap((netuid) => listed.filter((market) => market.netuid === netuid))
       : [...listed].sort((a, b) => a.netuid - b.netuid)
   ).filter((market) => market.status !== 'windingDown');
-  const alphas = chosen.map(async (market) => {
-    const token = await existing('alpha', market.netuid, await rails.portal.alphaTokens(market.netuid));
-    return token && {...token, salesOnly: market.status === 'salesOnly'};
-  });
-  const baskets = rails.config.baskets.map(async (basket) =>
-    existing('basket', basket, await rails.portal.basketTokens(basket)),
+  // Which tokens the portal has created since the last load.
+  const unknown = chosen.filter((market) => !cache.alphas.has(market.netuid));
+  const portal = await rails.portal.getAddress();
+  const created = await multicall(
+    rails,
+    unknown.map((market) => ({
+      target: portal,
+      data: PORTAL.encodeFunctionData('alphaTokens', [market.netuid]),
+    })),
   );
-  const tokens = await Promise.all([tao, ...alphas, ...baskets]);
-  return tokens.filter((token): token is Token => token !== null);
+  unknown.forEach((market, i) => {
+    const data = created[i];
+    if (!data) return;
+    const address = String(PORTAL.decodeFunctionResult('alphaTokens', data)[0]);
+    if (!/^0x0+$/.test(address)) cache.alphas.set(market.netuid, address);
+  });
+  const label = cache.label;
+  const alphas: Token[] = chosen.flatMap((market) => {
+    const address = cache.alphas.get(market.netuid);
+    if (!address) return [];
+    return [
+      {
+        kind: 'alpha' as const,
+        netuid: market.netuid,
+        address,
+        name: label.name + market.name,
+        symbol: label.symbol + market.symbol,
+        salesOnly: market.status === 'salesOnly',
+      },
+    ];
+  });
+  const baskets = await Promise.all(
+    rails.config.baskets.map(async (basket) => {
+      const address: string = await rails.portal.basketTokens(basket);
+      if (/^0x0+$/.test(address)) return null;
+      const token = new Contract(address, ERC20_ABI, rails.spoke);
+      const [symbol, name] = (await Promise.all([token.symbol(), token.name()])) as string[];
+      const found: Token = {kind: 'basket', netuid: basket, address, symbol, name};
+      return found;
+    }),
+  );
+  cache.tokens = [cache.tao, ...alphas, ...baskets.filter((t): t is Token => t !== null)];
+  cache.at = Date.now();
+  return cache.tokens;
+}
+
+/**
+ * What `account` holds of each token, in two calls to the spoke: the balances, then the
+ * principal and the reported rate of the alpha and basket tokens that it holds.
+ */
+export async function loadHoldings(
+  rails: Rails,
+  tokens: Token[],
+  account: string,
+): Promise<Record<string, Holding>> {
+  const balances = await multicall(
+    rails,
+    tokens.map((token) => ({
+      target: token.address,
+      data: ERC20.encodeFunctionData('balanceOf', [account]),
+    })),
+  );
+  const holdings: Record<string, Holding> = {};
+  const held: Token[] = [];
+  tokens.forEach((token, i) => {
+    const data = balances[i];
+    const balance = data ? (ERC20.decodeFunctionResult('balanceOf', data)[0] as bigint) : ZERO;
+    holdings[token.address] = {balance, worth: null, principal: null};
+    if (token.kind !== 'tao' && balance > ZERO) held.push(token);
+  });
+  const details = await multicall(
+    rails,
+    held.flatMap((token) => [
+      {target: token.address, data: INDEX.encodeFunctionData('principalOf', [account])},
+      {target: token.address, data: INDEX.encodeFunctionData('rate')},
+    ]),
+  );
+  await Promise.all(
+    held.map(async (token, i) => {
+      const principalData = details[2 * i];
+      const rateData = details[2 * i + 1];
+      const principal = principalData
+        ? (INDEX.decodeFunctionResult('principalOf', principalData)[0] as bigint)
+        : null;
+      const reported = rateData ? (INDEX.decodeFunctionResult('rate', rateData)[0] as bigint) : ZERO;
+      // The live rate of an alpha token is on Bittensor. The token's own is what the hub
+      // last reported, and a basket's token has that one only.
+      const live =
+        token.kind === 'alpha' ? await alphaRate(rails.hub, token.netuid).catch(() => ZERO) : ZERO;
+      const rate = live > ZERO ? live : reported;
+      const balance = holdings[token.address].balance;
+      holdings[token.address] = {balance, worth: (balance * rate) / RATE_SCALE, principal};
+    }),
+  );
+  return holdings;
 }
 
 /**

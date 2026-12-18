@@ -25,7 +25,7 @@ import {
   claim,
   creditsOf,
   deposit,
-  loadHolding,
+  loadHoldings,
   ASSET_STABLE,
   findAnswer,
   loadTokens,
@@ -294,10 +294,10 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         const loaded = await loadTokens(rails);
         setTokens(loaded);
         if (account) {
-          const [bal, stillOwed, ...held] = await Promise.all([
+          const [bal, stillOwed, heldByToken, ...spent] = await Promise.all([
             stableBalance(rails, account, coin ?? undefined),
             stableOwed(rails, account).catch(() => ZERO),
-            ...loaded.map((t) => loadHolding(rails, t, account)),
+            loadHoldings(rails, loaded, account),
             ...services.map((s) =>
               creditsOf(rails, s.netuid, s.account, account).catch(() => ZERO),
             ),
@@ -305,13 +305,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           setStable(bal);
           setOwed(stillOwed);
           if (coins.length > 1) setPayoutState(await payoutOf(rails, account).catch(() => null));
-          setHoldings(Object.fromEntries(loaded.map((t, i) => [t.address, held[i] as Holding])));
-          const creditStart = loaded.length;
-          setCredits(
-            Object.fromEntries(
-              services.map((s, i) => [s.account, held[creditStart + i] as bigint]),
-            ),
-          );
+          setHoldings(heldByToken);
+          setCredits(Object.fromEntries(services.map((s, i) => [s.account, spent[i]])));
           setHistory(loadOrders(account).map((o) => storedToMockRecord(o, config)));
         } else {
           setStable(null);
