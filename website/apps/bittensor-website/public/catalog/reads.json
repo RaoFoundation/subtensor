@@ -68,9 +68,9 @@
         "container": "SwapRuntimeApi",
         "name": "current_alpha_price_all",
         "path": "runtime/src/lib.rs",
-        "line": 3481,
-        "end_line": 3491,
-        "url": "/code/runtime/src/lib.rs#L3481-L3491",
+        "line": 3484,
+        "end_line": 3494,
+        "url": "/code/runtime/src/lib.rs#L3484-L3494",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -217,6 +217,37 @@
     "docs_url": "/docs/query/basket-position",
     "markdown_url": "/llms.mdx/docs/query/basket-position/content.md",
     "python": "sub.staking.basket_position(...)"
+  },
+  {
+    "name": "basket_redeem_preview",
+    "summary": "What `redeem_basket` would pay to free TAO for a slice of one validator's basket.",
+    "description": "What `redeem_basket` would pay to free TAO for a slice of one validator's basket.\n\nComputed under a rolled-back runtime transaction using the same dust rules as\n`redeem_basket`. Excludes separately owed deferred dividends and ignores\n`RootClaimableThreshold`. Omit `shares_raw` (`None`) for all owed shares.\nReturns `None` when the holder has no owed shares, requested zero or more than owed,\nor the fund cannot be valued.",
+    "params": {
+      "hotkey_ss58": "string",
+      "coldkey_ss58": "string",
+      "shares_raw": "integer"
+    },
+    "param_docs": {
+      "hotkey_ss58": "Validator whose basket to preview redemption from.",
+      "coldkey_ss58": "Coldkey holding the basket shares.",
+      "shares_raw": "Raw share count to preview (1 beta = 10^9 raw units). Omit (None) to preview all owed shares."
+    },
+    "category": "Staking",
+    "docs_url": "/docs/query/basket-redeem-preview",
+    "markdown_url": "/llms.mdx/docs/query/basket-redeem-preview/content.md",
+    "python": "sub.staking.basket_redeem_preview(...)",
+    "hits": [
+      {
+        "kind": "runtime",
+        "container": "BetaBasketRuntimeApi",
+        "name": "get_basket_redeem_preview",
+        "path": "pallets/subtensor/src/rpc_info/basket_info.rs",
+        "line": 371,
+        "end_line": 383,
+        "url": "/code/pallets/subtensor/src/rpc_info/basket_info.rs#L371-L383",
+        "raw_url": "/code/raw/pallets/subtensor/src/rpc_info/basket_info.rs"
+      }
+    ]
   },
   {
     "name": "basket_trading_status",
@@ -418,9 +449,9 @@
         "container": "LendingRuntimeApi",
         "name": "buy_long_position",
         "path": "runtime/src/lib.rs",
-        "line": 3445,
-        "end_line": 3450,
-        "url": "/code/runtime/src/lib.rs#L3445-L3450",
+        "line": 3448,
+        "end_line": 3453,
+        "url": "/code/runtime/src/lib.rs#L3448-L3453",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1400,9 +1431,9 @@
         "container": "LendingRuntimeApi",
         "name": "market_v2",
         "path": "runtime/src/lib.rs",
-        "line": 3382,
-        "end_line": 3384,
-        "url": "/code/runtime/src/lib.rs#L3382-L3384",
+        "line": 3385,
+        "end_line": 3387,
+        "url": "/code/runtime/src/lib.rs#L3385-L3387",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       },
       {
@@ -1410,9 +1441,9 @@
         "container": "LendingRuntimeApi",
         "name": "market",
         "path": "runtime/src/lib.rs",
-        "line": 3378,
-        "end_line": 3380,
-        "url": "/code/runtime/src/lib.rs#L3378-L3380",
+        "line": 3381,
+        "end_line": 3383,
+        "url": "/code/runtime/src/lib.rs#L3381-L3383",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1451,9 +1482,9 @@
         "container": "LendingRuntimeApi",
         "name": "params",
         "path": "runtime/src/lib.rs",
-        "line": 3374,
-        "end_line": 3376,
-        "url": "/code/runtime/src/lib.rs#L3374-L3376",
+        "line": 3377,
+        "end_line": 3379,
+        "url": "/code/runtime/src/lib.rs#L3377-L3379",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       },
       {
@@ -1461,9 +1492,9 @@
         "container": "LendingRuntimeApi",
         "name": "long_params",
         "path": "runtime/src/lib.rs",
-        "line": 3413,
-        "end_line": 3415,
-        "url": "/code/runtime/src/lib.rs#L3413-L3415",
+        "line": 3416,
+        "end_line": 3418,
+        "url": "/code/runtime/src/lib.rs#L3416-L3418",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1544,9 +1575,9 @@
         "container": "LendingRuntimeApi",
         "name": "long_position",
         "path": "runtime/src/lib.rs",
-        "line": 3417,
-        "end_line": 3422,
-        "url": "/code/runtime/src/lib.rs#L3417-L3422",
+        "line": 3420,
+        "end_line": 3425,
+        "url": "/code/runtime/src/lib.rs#L3420-L3425",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2314,9 +2345,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_tao_for_alpha",
         "path": "runtime/src/lib.rs",
-        "line": 3493,
-        "end_line": 3521,
-        "url": "/code/runtime/src/lib.rs#L3493-L3521",
+        "line": 3496,
+        "end_line": 3524,
+        "url": "/code/runtime/src/lib.rs#L3496-L3524",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2343,9 +2374,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_alpha_for_tao",
         "path": "runtime/src/lib.rs",
-        "line": 3523,
-        "end_line": 3551,
-        "url": "/code/runtime/src/lib.rs#L3523-L3551",
+        "line": 3526,
+        "end_line": 3554,
+        "url": "/code/runtime/src/lib.rs#L3526-L3554",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2451,9 +2482,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_positions",
         "path": "pallets/subtensor/src/rpc_info/basket_info.rs",
-        "line": 262,
-        "end_line": 277,
-        "url": "/code/pallets/subtensor/src/rpc_info/basket_info.rs#L262-L277",
+        "line": 264,
+        "end_line": 279,
+        "url": "/code/pallets/subtensor/src/rpc_info/basket_info.rs#L264-L279",
         "raw_url": "/code/raw/pallets/subtensor/src/rpc_info/basket_info.rs"
       }
     ]
@@ -2522,8 +2553,8 @@
         "name": "get_all_validator_baskets",
         "path": "pallets/subtensor/src/rpc_info/basket_info.rs",
         "line": 211,
-        "end_line": 215,
-        "url": "/code/pallets/subtensor/src/rpc_info/basket_info.rs#L211-L215",
+        "end_line": 217,
+        "url": "/code/pallets/subtensor/src/rpc_info/basket_info.rs#L211-L217",
         "raw_url": "/code/raw/pallets/subtensor/src/rpc_info/basket_info.rs"
       }
     ]
@@ -2614,9 +2645,9 @@
         "container": "LendingRuntimeApi",
         "name": "position",
         "path": "runtime/src/lib.rs",
-        "line": 3386,
-        "end_line": 3391,
-        "url": "/code/runtime/src/lib.rs#L3386-L3391",
+        "line": 3389,
+        "end_line": 3394,
+        "url": "/code/runtime/src/lib.rs#L3389-L3394",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3608,9 +3639,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_validator_basket",
         "path": "pallets/subtensor/src/staking/basket_views.rs",
-        "line": 167,
-        "end_line": 175,
-        "url": "/code/pallets/subtensor/src/staking/basket_views.rs#L167-L175",
+        "line": 192,
+        "end_line": 200,
+        "url": "/code/pallets/subtensor/src/staking/basket_views.rs#L192-L200",
         "raw_url": "/code/raw/pallets/subtensor/src/staking/basket_views.rs"
       }
     ]

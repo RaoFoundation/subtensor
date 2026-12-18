@@ -155,6 +155,30 @@ test('basket turnover budget clamps available and computes refill in bigint', as
   assert.equal(result.refill_per_block_tao.rao, 12n)
 })
 
+test('basket redeem preview round-trips u64 bigint shares_raw through public dispatch', async () => {
+  const big = 9007199254740993n
+  let seen
+  const v = view({
+    runtime: {
+      'BetaBasketRuntimeApi.get_basket_redeem_preview': params => {
+        seen = params
+        return { hotkey: 'hot', owed_shares: big + 5n, shares: big, gross_tao: 100n, redeemable_tao: 95n, forfeited_tao_est: 5n, rows: 2, rows_to_sell: 1, dust_rows: 1, swept: 0 }
+      },
+    },
+  })
+  const result = await dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: big })
+  assert.deepEqual(seen, ['hot', 'cold', big])
+  assert.equal(result.shares_raw, big)
+  assert.equal(result.remaining_shares_raw, 5n)
+  assert.equal(result.redeemable_tao.rao, 95n)
+  await dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: 0n })
+  assert.deepEqual(seen, ['hot', 'cold', 0n])
+  await dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold' })
+  assert.deepEqual(seen, ['hot', 'cold', null])
+  await assert.rejects(dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: -1n }), /u64/)
+  await assert.rejects(dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: 1n << 64n }), /u64/)
+})
+
 test('collateral reports exact headroom and needed work and survives deregistration', async () => {
   const v = view({ queries: { 'SubtensorModule.Owner': 'cold', 'SubtensorModule.MinerCollateral': { locked: 9007199254740997n, min_locked: 7n, earned: 2n, drain_ratio: { bits: 1n << 63n } } } })
   const result = await dispatchRead(v, 'miner_collateral', { netuid: 2, hotkey_ss58: 'hot' })

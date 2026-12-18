@@ -189,7 +189,10 @@ export class Intent {
     for (const [key, value] of Object.entries(normalized)) {
       if (value == null) continue
       if (tool.money_fields.includes(key)) {
-        normalized[key] = key.endsWith('_gamma') ? gammaAmount(value, tool.all_amount_fields.includes(key)) : amount(value, moneyNetuid(op, key, normalized), tool.all_amount_fields.includes(key))
+        normalized[key] =
+          key.endsWith('_gamma') || (op === 'redeem_basket' && key === 'shares')
+            ? gammaAmount(value, tool.all_amount_fields.includes(key))
+            : amount(value, moneyNetuid(op, key, normalized), tool.all_amount_fields.includes(key))
         continue
       }
       const type = tool.input_schema.properties[key]?.type
@@ -357,6 +360,10 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
         if (!value) throw new RangeError('basket has no origin holding to sell')
       } else value = rao(a.amount)
       plan.call = stakingCall(op, a, { hotkey: hotkey(), amount: value })
+      break
+    }
+    case 'redeem_basket': {
+      plan.call = stakingCall(op, a, { hotkey: hotkey() })
       break
     }
     case 'swap_basket_many': {

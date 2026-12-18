@@ -58,12 +58,12 @@ impl<T: Config> Pallet<T> {
             return Weight::zero();
         }
         let rows = Self::basket_claimed_swap_rows(old_hotkey);
-        // One read per scanned row + remove/insert pair per row. Three prefix
-        // heads are covered by the +1 / +2 slack on the first map plus the
-        // extra reads here being cheaper than an under-reservation.
+        // Per migrated claimant row: drain + insert watermark, HotkeySwapBasketCredits::take +
+        // insert, StakingHotkeys lookup, and old-hotkey StakingHotkeys cleanup. The +3 read slack
+        // covers empty prefix scans.
         T::DbWeight::get().reads_writes(
-            rows.saturating_mul(2).saturating_add(3),
-            rows.saturating_mul(2),
+            rows.saturating_mul(5).saturating_add(3),
+            rows.saturating_mul(5),
         )
     }
 
@@ -1359,7 +1359,7 @@ impl<T: Config> Pallet<T> {
                 let ops = num_holdings
                     .saturating_mul(2)
                     .saturating_add(4)
-                    .saturating_add(claimed_count.saturating_mul(2));
+                    .saturating_add(claimed_count.saturating_mul(5));
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(ops, ops));
 
                 // Transfer AutoParentDelegationEnabled flag from old_hotkey to new_hotkey.

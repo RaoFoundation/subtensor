@@ -786,6 +786,10 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         false
     }
 
+    fn uses_staking_hotkey_weight() -> Weight {
+        Weight::zero()
+    }
+
     fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64) {
         (alloc::collections::BTreeMap::new(), 0)
     }
