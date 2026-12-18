@@ -27,6 +27,11 @@ public key. Post-quantum signatures such as ML-DSA
 ([NIST FIPS 204](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf))
 are designed to resist this.
 
+This isn't expected to put every account at risk at once: early quantum
+computers would likely crack keys one at a time. The emergency brake is there
+so the network can stop classical keys from moving funds as soon as attacks
+become practical.
+
 AI adds pressure too: it keeps getting better at finding weaknesses in
 cryptographic software and at speeding up research into breaking it. A break
 could come sooner than expected, or from an unexpected direction. That is why
@@ -79,10 +84,11 @@ That's it. You don't need to run any command on this page today, and multisig,
 proxy, and Ledger setups need no changes. To know whether the brake is on, watch
 official announcements.
 
-You can also create a brand-new post-quantum wallet
-([Wallet crypto types](/docs/guides/wallet-crypto-types)), but we don't consider
-it necessary right now. It means a new address and moving your funds, and
-upgrading in place covers the same need.
+**Prefer a new post-quantum wallet?** Bittensor already supports new wallets
+that sign with ML-DSA-65, Falcon-512, or Falcon-1024, each with a fixed or
+rotating key. A new wallet has a new address, so you'd move your funds and stake
+to it yourself. Most holders don't need one right now. To set one up, see
+[Wallet crypto types](/docs/guides/wallet-crypto-types).
 
 ## After the brake: migrate in place
 
