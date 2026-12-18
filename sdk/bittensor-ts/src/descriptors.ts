@@ -869,6 +869,7 @@ export const runtimeApi = Object.freeze({
     get_basket_trading_status: ["BetaBasketRuntimeApi", "get_basket_trading_status"] as const,
     get_basket_claim_preview: ["BetaBasketRuntimeApi", "get_basket_claim_preview"] as const,
     get_root_basket_claim_previews: ["BetaBasketRuntimeApi", "get_root_basket_claim_previews"] as const,
+    get_basket_redeem_preview: ["BetaBasketRuntimeApi", "get_basket_redeem_preview"] as const,
   }),
   BlockBuilder: Object.freeze({
     apply_extrinsic: ["BlockBuilder", "apply_extrinsic"] as const,
@@ -1143,6 +1144,7 @@ export const calls = Object.freeze({
     move_stake_limit(origin_hotkey: string | Uint8Array, destination_hotkey: string | Uint8Array, origin_netuid: number, destination_netuid: number, alpha_amount: bigint | number | string, limit_price: bigint | number | string, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "move_stake_limit", { "origin_hotkey": origin_hotkey, "destination_hotkey": destination_hotkey, "origin_netuid": origin_netuid, "destination_netuid": destination_netuid, "alpha_amount": alpha_amount, "limit_price": limit_price, "allow_partial": allow_partial }] },
     pow_register(netuid: number, work_block: bigint | number | string, nonce: bigint | number | string, work: ScaleValue, hotkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "pow_register", { "netuid": netuid, "work_block": work_block, "nonce": nonce, "work": work, "hotkey": hotkey }] },
     recycle_alpha(hotkey: string | Uint8Array, amount: bigint | number | string, netuid: number): GeneratedCall { return ["SubtensorModule", "recycle_alpha", { "hotkey": hotkey, "amount": amount, "netuid": netuid }] },
+    redeem_basket(hotkey: string | Uint8Array, shares: ScaleValue, min_tao_out: bigint | number | string): GeneratedCall { return ["SubtensorModule", "redeem_basket", { "hotkey": hotkey, "shares": shares, "min_tao_out": min_tao_out }] },
     register(netuid: number, block_number: bigint | number | string, nonce: bigint | number | string, work: ScaleValue, hotkey: string | Uint8Array, coldkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "register", { "netuid": netuid, "block_number": block_number, "nonce": nonce, "work": work, "hotkey": hotkey, "coldkey": coldkey }] },
     register_leased_network(emissions_share: number, end_block: ScaleValue): GeneratedCall { return ["SubtensorModule", "register_leased_network", { "emissions_share": emissions_share, "end_block": end_block }] },
     register_limit(netuid: number, hotkey: string | Uint8Array, limit_price: bigint | number | string): GeneratedCall { return ["SubtensorModule", "register_limit", { "netuid": netuid, "hotkey": hotkey, "limit_price": limit_price }] },
@@ -2113,6 +2115,15 @@ export const callDescriptors = [
       "hotkey",
       "amount",
       "netuid"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "redeem_basket",
+    "args": [
+      "hotkey",
+      "shares",
+      "min_tao_out"
     ]
   },
   {

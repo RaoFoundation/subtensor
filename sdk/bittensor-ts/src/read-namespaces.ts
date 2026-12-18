@@ -96,6 +96,10 @@ export interface StakingReadNamespace {
   basket_position(params: ReadParams['basket_position'], block?: ReadBlock): Promise<ReadResult<'basket_position'>>
   basketPosition(hotkey_ss58: ReadAddress, coldkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'basket_position'>>
   basketPosition(params: ReadParams['basket_position'], block?: ReadBlock): Promise<ReadResult<'basket_position'>>
+  basket_redeem_preview(hotkey_ss58: ReadAddress, coldkey_ss58: ReadAddress, shares_raw?: number | bigint | null, block?: ReadBlock): Promise<ReadResult<'basket_redeem_preview'>>
+  basket_redeem_preview(params: ReadParams['basket_redeem_preview'], block?: ReadBlock): Promise<ReadResult<'basket_redeem_preview'>>
+  basketRedeemPreview(hotkey_ss58: ReadAddress, coldkey_ss58: ReadAddress, shares_raw?: number | bigint | null, block?: ReadBlock): Promise<ReadResult<'basket_redeem_preview'>>
+  basketRedeemPreview(params: ReadParams['basket_redeem_preview'], block?: ReadBlock): Promise<ReadResult<'basket_redeem_preview'>>
   basket_trading_status(hotkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'basket_trading_status'>>
   basket_trading_status(params: ReadParams['basket_trading_status'], block?: ReadBlock): Promise<ReadResult<'basket_trading_status'>>
   basketTradingStatus(hotkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'basket_trading_status'>>

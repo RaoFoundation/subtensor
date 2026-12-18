@@ -83,6 +83,19 @@ export const READ_CATALOG = [
     "summary": "A staker's beta token position in one validator's basket."
   },
   {
+    "name": "basket_redeem_preview",
+    "category": "Staking",
+    "params": {
+      "hotkey_ss58": "string",
+      "coldkey_ss58": "string",
+      "shares_raw": "integer"
+    },
+    "defaults": {
+      "shares_raw": null
+    },
+    "summary": "What ``redeem_basket`` would pay to free TAO for a slice of one validator's basket."
+  },
+  {
     "name": "basket_trading_status",
     "category": "Staking",
     "params": {
@@ -1239,6 +1252,7 @@ export interface ReadParams {
   balance: { coldkey_ss58: ReadAddress }
   balances: { coldkey_ss58s: ReadAddress[] }
   basket_position: { hotkey_ss58: ReadAddress; coldkey_ss58: ReadAddress }
+  basket_redeem_preview: { hotkey_ss58: ReadAddress; coldkey_ss58: ReadAddress; shares_raw?: number | bigint | null }
   basket_trading_status: { hotkey_ss58: ReadAddress }
   block_info: { block: number }
   block_time: {  }
