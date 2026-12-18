@@ -29,6 +29,26 @@ pub trait SwapEngine<O: Order>: DefaultPriceLimit<O::PaidIn, O::PaidOut> {
         drop_fees: bool,
         should_rollback: bool,
     ) -> Result<SwapResult<O::PaidIn, O::PaidOut>, DispatchError>;
+
+    /// Execute all swap validation and AMM math without writing storage, returning
+    /// the metadata required to commit or validate reuse against unchanged pool state.
+    fn prepare_swap(
+        netuid: NetUid,
+        order: O,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> Result<PreparedSwap<O::PaidIn, O::PaidOut>, DispatchError>;
+
+    /// Return `true` when `prepared` produces the exact same `SwapResult` and
+    /// success/error outcome as executing `(netuid, order, price_limit, drop_fees)`
+    /// against the same unchanged pool state.
+    fn can_reuse_prepared_swap(
+        prepared: &PreparedSwap<O::PaidIn, O::PaidOut>,
+        netuid: NetUid,
+        order: &O,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> bool;
 }
 
 pub trait SwapHandler {
@@ -47,6 +67,36 @@ pub trait SwapHandler {
     ) -> Result<SwapResult<O::PaidIn, O::PaidOut>, DispatchError>
     where
         Self: SwapEngine<O>;
+
+    /// Execute all swap validation and AMM math without writing storage, returning
+    /// the metadata required to commit or validate reuse against unchanged pool state.
+    fn prepare_swap<O: Order>(
+        netuid: NetUid,
+        order: O,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> Result<PreparedSwap<O::PaidIn, O::PaidOut>, DispatchError>
+    where
+        Self: SwapEngine<O>;
+
+    /// Return `true` when `prepared` produces the exact same `SwapResult` and
+    /// success/error outcome as executing `(netuid, order, price_limit, drop_fees)`
+    /// against the same unchanged pool state.
+    fn can_reuse_prepared_swap<O: Order>(
+        prepared: &PreparedSwap<O::PaidIn, O::PaidOut>,
+        netuid: NetUid,
+        order: &O,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> bool
+    where
+        Self: SwapEngine<O>;
+
+    /// Persist the side effects of a prepared swap (initializing PalSwap if needed)
+    /// without re-running AMM math or re-reading reserves.
+    fn commit_prepared_swap<PaidIn: Token, PaidOut: Token>(
+        prepared: &PreparedSwap<PaidIn, PaidOut>,
+    );
 
     fn approx_fee_amount<T: Token>(netuid: NetUid, amount: T) -> T;
     fn current_alpha_price(netuid: NetUid) -> U64F64;
@@ -233,6 +283,30 @@ where
     PaidOut: Token,
 {
     fn default_price_limit<C: Token>() -> C;
+}
+
+/// In-memory result of a simulated dynamic AMM swap together with the minimal
+/// metadata needed to commit it or prove exact reuse for another price limit
+/// without re-running Balancer math or re-reading pool state.
+///
+/// Callers must guarantee that subnet mechanism, pool reserves, balancer weights,
+/// fee rate, and initialization state have not changed since preparation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedSwap<PaidIn, PaidOut>
+where
+    PaidIn: Token,
+    PaidOut: Token,
+{
+    pub result: SwapResult<PaidIn, PaidOut>,
+    pub netuid: NetUid,
+    pub amount_in: PaidIn,
+    pub price_limit: TaoBalance,
+    pub drop_fees: bool,
+    pub initialized: bool,
+    pub current_price: U64F64,
+    /// `Some(target_price)` when the prepared swap filled `requested_delta_in`
+    /// without clamping to `price_limit`.
+    pub full_fill_target_price: Option<U64F64>,
 }
 
 /// Externally used swap result (for RPC)
