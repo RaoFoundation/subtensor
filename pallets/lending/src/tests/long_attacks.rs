@@ -159,19 +159,13 @@ fn team_dumps_longs_in_the_same_block_and_defaults() -> u64 {
 // block, leaves the pool of the start of the block as it was: on that pool alone the team
 // would lift as much as with no dump, out of a pool that holds less TAO. The open must
 // pass on the live pool too, so the team does not beat the plain sale.
-/// Walk-away TAO may beat a plain collateral sale by at most 100 bps: Karl's excess
-/// alpha burn raises the pool price before refunded collateral is sold (Jacob Option B).
-fn walk_away_within_100_bps(walked: u64, sold: u64) -> bool {
-    u128::from(walked).saturating_mul(10_000) <= u128::from(sold).saturating_mul(10_100)
-}
-
 #[test]
 fn a_team_that_dumps_and_then_opens_in_the_same_block_does_not_beat_selling_the_collateral() {
     let sold = team_sells();
     let dumped_first = team_dumps_longs_in_the_same_block_and_defaults();
     assert!(
-        walk_away_within_100_bps(dumped_first, sold),
-        "the long after a dump paid {dumped_first}, the plain sale {sold} (max 100 bps Karl burn edge)"
+        dumped_first < sold,
+        "the long after a dump paid {dumped_first}, the plain sale {sold}"
     );
 }
 
@@ -180,8 +174,8 @@ fn a_team_that_opens_a_long_and_dumps_its_alpha_does_not_beat_selling_the_collat
     let sold = team_sells();
     let defaulted = team_longs_dumps_and_defaults();
     assert!(
-        walk_away_within_100_bps(defaulted, sold),
-        "the long paid {defaulted}, the plain sale {sold} (max 100 bps Karl burn edge)"
+        defaulted < sold,
+        "the long paid {defaulted}, the plain sale {sold}"
     );
 }
 
@@ -222,13 +216,8 @@ fn a_default_leaves_the_holder_less_than_the_sale_of_the_collateral_at_the_open(
             assert_eq!(alpha_kept + alpha_refunded + sold, TEAM_COLLATERAL);
             assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
             // The lifted TAO, and the refunded collateral at what it sells for now.
-            // Karl excess-alpha burn can raise the post-default sale price of refunded
-            // collateral; allow at most a 100 bps edge over the open-time sale (Jacob Option B).
             let holds = lift + sale(netuid, alpha_refunded);
-            assert!(
-                walk_away_within_100_bps(holds, sale_at_open),
-                "price {price_after}: holds {holds}, sale_at_open {sale_at_open}"
-            );
+            assert!(holds < sale_at_open, "price {price_after}: {holds}");
             assert_invariants();
         });
     }

@@ -1,4 +1,6 @@
 //! Slow cover price (`ShortSlowPrice`): half-life 25 blocks, used only at short open.
+//! Always-on block walk (auditor finding 6): updates every block for every active trading
+//! subnet, independent of lending switches and position counts.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -12,9 +14,32 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, ShortParamsStore, ShortSlowPrice,
+    Error, Positions, ShortParamsStore, ShortSlowPrice, SyntheticOutstanding,
     math::{Price, short_cover, short_slow_price_weight, value_floor},
 };
+
+/// Turns every lending switch off. Opens stay blocked; ShortSlowPrice still steps.
+fn pause_all_lending() {
+    assert_ok!(Lending::set_is_shorting_enabled(
+        RuntimeOrigin::root(),
+        false
+    ));
+    assert_ok!(Lending::set_is_longing_enabled(
+        RuntimeOrigin::root(),
+        false
+    ));
+    assert_ok!(Lending::set_is_buy_longing_enabled(
+        RuntimeOrigin::root(),
+        false
+    ));
+}
+
+fn enable_shorting() {
+    assert_ok!(Lending::set_is_shorting_enabled(
+        RuntimeOrigin::root(),
+        true
+    ));
+}
 
 fn open(
     who: U256,
@@ -174,6 +199,158 @@ fn a_steady_price_needs_the_same_collateral_as_before() {
         // Notional still uses start-of-block spot alone.
         assert_eq!(quote.notional, value_floor(Q, start.spot));
         assert_ok!(open(alice(), netuid, Q, quote.min_collateral));
+        assert_invariants();
+    });
+}
+
+// PROTECTED_REGRESSION: ShortSlowPrice tracks spot during a full lending pause; changes require explicit human approval.
+#[test]
+fn during_a_full_pause_short_slow_price_tracks_market_changes() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        step_lending(1);
+        let high = slow(netuid);
+        pause_all_lending();
+        // Pool record freezes; opens stay refused.
+        assert_noop!(
+            open(alice(), netuid, Q, COLLATERAL),
+            Error::<Test>::ShortingDisabled
+        );
+
+        dump(netuid, bob(), 50_000 * RAO);
+        let dumped = spot(netuid);
+        assert!(dumped < high);
+        step_lending(1);
+        let after_one = slow(netuid);
+        assert!(after_one < high);
+        assert!(after_one > dumped);
+
+        // Two half-lives while still fully paused.
+        step_lending(49);
+        let later = slow(netuid);
+        assert!(later < after_one);
+        assert!(
+            later < dumped.saturating_mul(Price::from_num(1.05))
+                || later.saturating_sub(dumped) < high.saturating_mul(Price::from_num(0.05))
+        );
+        // Switch-gated pool record is not refreshed while paused.
+        match crate::BlockStartPools::<Test>::get(netuid) {
+            None => {}
+            Some(recorded) => assert!(recorded.at < System::block_number()),
+        }
+        assert_invariants();
+    });
+}
+
+// PROTECTED_REGRESSION: open shorts see ShortSlowPrice moves while lending is paused; changes require explicit human approval.
+#[test]
+fn existing_short_interest_reflects_slow_price_during_and_after_pause() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        leave_collateral(alice(), netuid, 20 * RAO);
+        step_lending(1);
+        let base_rate = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
+        assert_eq!(base_rate, 2_000);
+
+        pause_all_lending();
+        // Sustained pump while paused: ShortSlowPrice walks up; the view stretches with it.
+        pump(netuid, 1, 50_000 * RAO);
+        step_lending(50);
+        let elevated = slow(netuid);
+        let stretched = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
+        assert!(elevated > spot(netuid).saturating_mul(Price::from_num(0.5)));
+        assert!(
+            stretched > base_rate,
+            "stretched {stretched} base {base_rate} slow {elevated}"
+        );
+
+        // After reopen the open short still marks above base on the walked average.
+        enable_shorting();
+        step_lending(1);
+        let after_reopen = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
+        assert!(
+            after_reopen > base_rate,
+            "after_reopen {after_reopen} base {base_rate}"
+        );
+        assert_invariants();
+    });
+}
+
+// PROTECTED_REGRESSION: reopening after a pause uses a current ShortSlowPrice, not a frozen one; changes require explicit human approval.
+#[test]
+fn on_reopening_new_opens_use_a_current_average_not_a_stale_one() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        step_lending(1);
+        let stale_high = slow(netuid);
+        pause_all_lending();
+
+        dump(netuid, bob(), 50_000 * RAO);
+        let low = spot(netuid);
+        assert!(low < stale_high);
+        // Let the always-on EMA catch the dump while paused (~two half-lives).
+        step_lending(50);
+        let current_slow = slow(netuid);
+        assert!(current_slow < stale_high);
+        assert!(current_slow.saturating_sub(low) < stale_high.saturating_sub(low) / 2);
+
+        enable_shorting();
+        step_lending(1);
+        let start_spot = Lending::block_start_pool(netuid).unwrap().spot;
+        let cover_bps = ShortParamsStore::<Test>::get().cover_bps;
+        let quote = Lending::quote_open_short(netuid, Q).unwrap();
+        let cover_at_current = short_cover(
+            Q,
+            quote.proceeds,
+            Lending::cover_spot(netuid, start_spot),
+            cover_bps,
+        )
+        .unwrap();
+        let cover_at_stale =
+            short_cover(Q, quote.proceeds, stale_high.max(start_spot), cover_bps).unwrap();
+        assert_eq!(quote.cover, cover_at_current);
+        assert!(
+            cover_at_current < cover_at_stale,
+            "current {cover_at_current} stale {cover_at_stale}"
+        );
+        assert_ok!(open(
+            alice(),
+            netuid,
+            Q,
+            cover_at_current.saturating_sub(quote.proceeds)
+        ));
+        assert_invariants();
+    });
+}
+
+// PROTECTED_REGRESSION: idle subnets (no positions) still step ShortSlowPrice; changes require explicit human approval.
+#[test]
+fn subnets_with_no_positions_still_update_short_slow_price() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        let idle = another_subnet(7);
+        step_lending(1);
+        assert_eq!(SyntheticOutstanding::<Test>::get(netuid), 0);
+        assert_eq!(SyntheticOutstanding::<Test>::get(idle), 0);
+        assert!(Positions::<Test>::iter_prefix(idle).next().is_none());
+
+        let before = slow(idle);
+        pause_all_lending();
+        set_spot(idle, 0.05);
+        let dumped = spot(idle);
+        assert!(dumped < before);
+        step_lending(1);
+        let after_one = slow(idle);
+        assert_ne!(after_one, before);
+        assert!(after_one < before);
+        assert!(after_one > dumped);
+
+        step_lending(49);
+        let later = slow(idle);
+        assert!(later < after_one);
+        // The subnet that never had a position kept moving too.
+        assert!(slow(netuid) > Price::from_num(0));
         assert_invariants();
     });
 }

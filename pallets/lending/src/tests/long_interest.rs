@@ -14,7 +14,7 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_ok, traits::Hooks};
+use frame_support::{assert_ok, dispatch::GetDispatchInfo, traits::Hooks};
 use pallet_subtensor::SubnetTAO;
 use pallet_subtensor_swap::FeeRate;
 use sp_core::U256;
@@ -22,8 +22,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
-    longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
+    Call, DebtIndexes, Event, LendingParamsStore, LongParamsStore, TotalPositions, WeightInfo,
     math::{RATE_DEN, RateSums, accrue_long, rate_bps},
     params::LendingParams,
 };
@@ -378,48 +377,31 @@ fn the_collateral_shrinks_across_many_charges_and_the_long_still_closes() {
         assert_eq!(alpha_issuance(netuid), alpha_issued);
         assert_invariants();
 
-        // The long still closes: the pool gets back the lift, then burns interest alpha
-        // that already counted toward the excess cap (Karl / Jacob, 2026-12-10–11).
+        // The long still closes: the pool gets back exactly what was lifted, and the
+        // holder gets back the collateral that is left.
         let staked = stake(alice(), netuid);
         let held = balance(&alice());
         let (pool, pool_a) = (pool_tao(netuid), pool_alpha(netuid));
-        let alpha_before_close = alpha_issuance(netuid);
         System::reset_events();
         assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
-        let alpha_burned = lending_events()
-            .iter()
-            .find_map(|event| match event {
-                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                _ => None,
-            })
-            .expect("prior interest sales restore alpha above the lift");
         // The close is in the block of the last charge: no interest has accrued since.
         assert_eq!(
             lending_events(),
-            vec![
-                Event::LongAlphaSqueezeBurned {
-                    who: alice(),
-                    netuid,
-                    alpha: alpha_burned,
-                },
-                Event::LongClosed {
-                    who: alice(),
-                    netuid,
-                    lifted_tao: LIFT,
-                    lifted_alpha: opened.lifted_alpha,
-                    interest_burned: 0,
-                    collateral_returned: collateral,
-                },
-            ]
+            vec![Event::LongClosed {
+                who: alice(),
+                netuid,
+                lifted_tao: LIFT,
+                lifted_alpha: opened.lifted_alpha,
+                interest_burned: 0,
+                collateral_returned: collateral,
+            }]
         );
         assert_eq!(stake(alice(), netuid), staked + collateral);
         assert_eq!(balance(&alice()), held - LIFT);
-        assert_eq!(pool_tao(netuid), pool + LIFT);
         assert_eq!(
-            pool_alpha(netuid),
-            pool_a + opened.lifted_alpha - alpha_burned
+            (pool_tao(netuid), pool_alpha(netuid)),
+            (pool + LIFT, pool_a + opened.lifted_alpha)
         );
-        assert_eq!(alpha_issuance(netuid), alpha_before_close - alpha_burned);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
@@ -480,13 +462,6 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
             // The collateral cannot cover the charge: all of it is sold and the proceeds
             // are burned. The interest counts as paid, and the long, with no collateral
             // left, defaults.
-            let alpha_burned = lending_events()
-                .iter()
-                .find_map(|event| match event {
-                    Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                    _ => None,
-                })
-                .expect("excess alpha over the lift burns at default");
             assert_eq!(
                 lending_events(),
                 vec![
@@ -496,11 +471,6 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
                         burned: worth,
                         alpha_sold: collateral,
                         rate_bps: rate,
-                    },
-                    Event::LongAlphaSqueezeBurned {
-                        who: alice(),
-                        netuid,
-                        alpha: alpha_burned,
                     },
                     Event::LongDefaulted {
                         who: alice(),
@@ -514,12 +484,11 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
                 ]
             );
             burned_total += worth;
-            // Deposit then excess burn.
+            // The pool got the collateral, by the sale, and the lifted alpha back.
             assert_eq!(
                 pool_alpha(netuid),
-                pool_a + collateral + opened.lifted_alpha - alpha_burned
+                pool_a + collateral + opened.lifted_alpha
             );
-            assert_eq!(alpha_issuance(netuid), alpha_issued - alpha_burned);
             break;
         }
         // It took several charges, each at a higher rate than the one before.
@@ -533,9 +502,9 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
         // The holder keeps the lifted TAO and gets no collateral back.
         assert_eq!(balance(&alice()), held);
         assert_eq!(stake(alice(), netuid), staked);
-        // All the interest that was paid was burned as TAO; excess alpha also left
-        // issuance (asserted at the default above).
+        // All the interest that was paid was burned; no alpha was.
         assert_eq!(tao_issuance(), issued - burned_total);
+        assert_eq!(alpha_issuance(netuid), alpha_issued);
         assert_invariants();
     });
 }
@@ -563,13 +532,6 @@ fn a_long_whose_collateral_cannot_be_sold_defaults_at_its_charge() {
         // alpha goes into the pool all the same, nothing is burned, and the interest
         // counts as paid. The long has no collateral left, so it defaults, with no
         // collateral to keep or to refund.
-        let alpha_burned = lending_events()
-            .iter()
-            .find_map(|event| match event {
-                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                _ => None,
-            })
-            .expect("interest alpha above the lift burns");
         assert_eq!(
             lending_events(),
             vec![
@@ -579,11 +541,6 @@ fn a_long_whose_collateral_cannot_be_sold_defaults_at_its_charge() {
                     burned: 0,
                     alpha_sold: LONG_COLLATERAL,
                     rate_bps: 20_000,
-                },
-                Event::LongAlphaSqueezeBurned {
-                    who: alice(),
-                    netuid,
-                    alpha: alpha_burned,
                 },
                 Event::LongDefaulted {
                     who: alice(),
@@ -596,11 +553,11 @@ fn a_long_whose_collateral_cannot_be_sold_defaults_at_its_charge() {
                 },
             ]
         );
-        // Nothing went to the holder. Deposit then excess burn.
+        // Nothing went to the holder, and all of the long's alpha is in the pool.
         assert_eq!(stake(alice(), netuid), staked);
         assert_eq!(
             pool_alpha(netuid),
-            pool_a + LONG_COLLATERAL + opened.lifted_alpha - alpha_burned
+            pool_a + LONG_COLLATERAL + opened.lifted_alpha
         );
         assert_eq!(tao_issuance(), issued);
         assert!(long(alice(), netuid).is_none());
@@ -640,8 +597,6 @@ fn regression_a_close_one_block_after_the_open_pays_its_dust_interest() {
 
         let quote = Lending::quote_close_long(&alice(), netuid).expect("the close is quotable");
         assert!(pays(quote.interest_burned, due));
-        // Dust interest on this fixture sells 7,990 rao of alpha (Karl / Jacob excess burn).
-        assert_eq!(quote.alpha_sold, 7_990);
         let issued = tao_issuance();
         let alpha_issued = alpha_issuance(netuid);
         let (pool, pool_a) = (pool_tao(netuid), pool_alpha(netuid));
@@ -649,14 +604,6 @@ fn regression_a_close_one_block_after_the_open_pays_its_dust_interest() {
         let author_held = balance(&author());
         System::reset_events();
         assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
-        let alpha_burned = lending_events()
-            .iter()
-            .find_map(|event| match event {
-                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                _ => None,
-            })
-            .expect("dust interest sales restore alpha above the lift; the excess burns");
-        assert_eq!(alpha_burned, quote.alpha_sold);
         assert_eq!(
             lending_events().last(),
             Some(&Event::LongClosed {
@@ -671,13 +618,13 @@ fn regression_a_close_one_block_after_the_open_pays_its_dust_interest() {
         // The interest is burned, to the rao.
         assert_eq!(tao_issuance(), issued - quote.interest_burned);
         assert_eq!(pool_tao(netuid), pool + SMALL_LIFT - quote.interest_burned);
-        // The sale's alpha enters the pool with the lift return, then Karl's excess burn
-        // removes the interest alpha (7,990 rao) so restoration does not exceed the open.
+        // All the alpha the sale took, its fee with it, is in the pool: the pool keeps the
+        // dust and the author gets none of it.
         assert_eq!(
             pool_alpha(netuid),
-            pool_a + quote.lifted_alpha + quote.alpha_sold - alpha_burned
+            pool_a + quote.lifted_alpha + quote.alpha_sold
         );
-        assert_eq!(alpha_issuance(netuid), alpha_issued - alpha_burned);
+        assert_eq!(alpha_issuance(netuid), alpha_issued);
         assert_eq!(balance(&author()), author_held);
         // The holder paid back the lift and has the rest of the collateral.
         assert_eq!(balance(&alice()), held - SMALL_LIFT);
@@ -894,8 +841,9 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
-        let idle =
-            <() as WeightInfo>::on_initialize_idle().saturating_add(Lending::block_start_weight(1));
+        let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::short_slow_price_update_weight(1))
+            .saturating_add(Lending::block_start_weight(1));
         for index in 0..4 {
             let who = trader(index);
             give_stake(who, long_hotkey(), netuid, START_STAKE);
@@ -904,32 +852,26 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
         open_standard(alice(), netuid);
         // The last block of the charge window of the five: every one of them fires.
         begin_block(3_599);
-        // One debt index, four long charges and one short charge. A long
-        // charge is weighed as the heavier of a charge that sells collateral and one that
-        // sells all of it and defaults. On top, the one search of each at its limit: the
-        // execution time of that many swap simulations.
-        let probes = |count: u32| {
-            <() as WeightInfo>::sale_probes(count)
-                .saturating_sub(<() as WeightInfo>::sale_probes(0))
-        };
-        assert_eq!(Lending::search_margin(MAX_PROBES_PER_SEARCH), probes(16));
-        assert_eq!(probes(16).proof_size(), 0);
-        let long_charges = <() as WeightInfo>::charge_due_longs(4)
-            .max(<() as WeightInfo>::default_due_longs(4))
-            .saturating_add(probes(16).saturating_mul(4));
+        // One debt index, four long charges and one short charge. A long charge is weighed
+        // as the heavier of a charge that sells collateral and one that sells all of it
+        // and defaults. There is no search-era probe padding: collateral is sized by the
+        // direct formula.
+        let long_charges =
+            <() as WeightInfo>::charge_due_longs(4).max(<() as WeightInfo>::default_due_longs(4));
         assert_eq!(Lending::long_charges_weight(4), long_charges);
-        // An expiry runs two searches.
-        assert_eq!(MAX_EXPIRY_PROBES, 32);
         assert_eq!(
             Lending::long_expiries_weight(3),
-            <() as WeightInfo>::expire_longs(3).saturating_add(probes(32).saturating_mul(3))
+            <() as WeightInfo>::expire_longs(3)
         );
         // On top, the reads of the walks of the schedule: at least the three that find
         // no entry. A lane reads at most one key for each window it visits and one past
         // them, two to start each arc, and one for each entry: here one window of at most
         // five entries in each lane.
         let weight = Lending::on_initialize(3_599);
+        // Continuous settle averages always run; measure the same path after the hook.
+        let settle = Lending::update_short_settle_prices();
         let work = idle
+            .saturating_add(settle)
             .saturating_add(<() as WeightInfo>::step_debt_indexes(1))
             .saturating_add(Lending::short_charges_weight(1))
             .saturating_add(long_charges);
@@ -938,6 +880,141 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
             weight.all_lte(work.saturating_add(Lending::schedule_reads_weight(3 * (2 + 2 + 5))))
         );
         assert_eq!(TotalPositions::<Test>::get(), 5);
+        assert_invariants();
+    });
+}
+
+/// Regression: long interest charges, voluntary closes and expiries size collateral with
+/// the direct pool formula (`alpha_to_raise`), and declared weights no longer add the
+/// obsolete search-era probe padding (`search_margin` / `sale_probes`).
+#[test]
+fn regression_long_paths_use_formula_and_weights_drop_search_margin() {
+    new_test_ext().execute_with(|| {
+        // Weights: measured work only. No probe padding on charges, expiries or close.
+        let charges =
+            <() as WeightInfo>::charge_due_longs(2).max(<() as WeightInfo>::default_due_longs(2));
+        assert_eq!(Lending::long_charges_weight(2), charges);
+        assert_eq!(
+            Lending::long_expiries_weight(2),
+            <() as WeightInfo>::expire_longs(2)
+        );
+        let close_info = Call::<Test>::close_long {
+            netuid: NetUid::from(1),
+        }
+        .get_dispatch_info();
+        assert_eq!(close_info.call_weight, <() as WeightInfo>::close_long());
+        // close_buy_long never carried the padding; keep that true.
+        let buy_close_info = Call::<Test>::close_buy_long {
+            netuid: NetUid::from(1),
+        }
+        .get_dispatch_info();
+        assert_eq!(
+            buy_close_info.call_weight,
+            <() as WeightInfo>::close_buy_long()
+        );
+
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        let opened = long(alice(), netuid).unwrap();
+
+        // Charge: expected amounts from the pool before the charge; formula matches the
+        // test oracle and the event.
+        let due = interest_at(LIFT, 2_000, 1_800);
+        let worth = sale(netuid, LONG_COLLATERAL);
+        let sell = least_alpha_for(netuid, LONG_COLLATERAL, due);
+        assert_eq!(
+            Lending::alpha_to_raise(netuid, LONG_COLLATERAL, worth, due),
+            sell
+        );
+        System::reset_events();
+        run_lending_to(1_801);
+        let charge = long_charges();
+        assert_eq!(charge.len(), 1);
+        assert!(pays(charge[0].1, due));
+        assert_eq!(charge[0].2, sell);
+
+        // Close: quote and close agree; formula sizes the interest sale.
+        let pos = long(alice(), netuid).unwrap();
+        step_lending(1);
+        let close_due = interest_at(LIFT, 2_000, 1);
+        let close_sell = least_alpha_for(netuid, pos.collateral, close_due);
+        assert_eq!(
+            Lending::alpha_to_raise(
+                netuid,
+                pos.collateral,
+                sale(netuid, pos.collateral),
+                close_due
+            ),
+            close_sell
+        );
+        let quote = Lending::quote_close_long(&alice(), netuid).expect("close is quotable");
+        assert_eq!(quote.alpha_sold, close_sell);
+        System::reset_events();
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        assert_eq!(
+            lending_events().last(),
+            Some(&Event::LongClosed {
+                who: alice(),
+                netuid,
+                lifted_tao: LIFT,
+                lifted_alpha: opened.lifted_alpha,
+                interest_burned: quote.interest_burned,
+                collateral_returned: quote.collateral_returned,
+            })
+        );
+        assert!(long(alice(), netuid).is_none());
+        assert_invariants();
+    });
+
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        LongParamsStore::<Test>::mutate(|params| params.max_long_duration_blocks = 7_200);
+        open_standard_long(bob(), netuid);
+        let opened = long(bob(), netuid).unwrap();
+        run_lending_to(7_200);
+        let pos = long(bob(), netuid).unwrap();
+        let due = flat_long_interest(&pos, netuid, 2_000, 1_800).owed;
+        let sell = least_alpha_for(netuid, pos.collateral, due);
+        assert_eq!(
+            Lending::alpha_to_raise(netuid, pos.collateral, sale(netuid, pos.collateral), due),
+            sell
+        );
+        System::reset_events();
+        run_lending_to(7_201);
+        let Event::LongInterestCharged {
+            alpha_sold, burned, ..
+        } = lending_events()
+            .into_iter()
+            .find(|e| matches!(e, Event::LongInterestCharged { .. }))
+            .expect("expiry settles interest")
+        else {
+            unreachable!()
+        };
+        assert_eq!(alpha_sold, sell);
+        let Event::LongExpired {
+            alpha_kept,
+            alpha_refunded,
+            tao_burned,
+            ..
+        } = lending_events()
+            .into_iter()
+            .find(|e| matches!(e, Event::LongExpired { .. }))
+            .expect("long expired")
+        else {
+            unreachable!()
+        };
+        assert_eq!(tao_burned, burned);
+        assert_eq!(alpha_kept + alpha_refunded, pos.collateral - sell);
+        // Reconstruct the pool as the default saw it (after the interest sale, before
+        // the kept collateral and lifted alpha went in) and check the formula size.
+        let kept_by_formula =
+            with_reserves_lowered(netuid, 0, opened.lifted_alpha + alpha_kept, || {
+                let remaining = pos.collateral - sell;
+                let worth = sale(netuid, remaining);
+                Lending::alpha_to_raise(netuid, remaining, worth, LIFT)
+            });
+        assert_eq!(alpha_kept, kept_by_formula);
+        assert!(long(bob(), netuid).is_none());
         assert_invariants();
     });
 }

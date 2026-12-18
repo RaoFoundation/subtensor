@@ -849,6 +849,7 @@ impl<T: Config> Pallet<T> {
         BTreeMap<T::AccountId, U96F32>,
         bool,
         bool,
+        bool,
     ) {
         let zero = asfloat!(0.0);
         let skip_zero_dividends = Self::get_epoch_consensus(netuid) == EpochConsensus::Null;
@@ -879,10 +880,14 @@ impl<T: Config> Pallet<T> {
 
         let mut prop_alpha_dividends: BTreeMap<T::AccountId, U96F32> = BTreeMap::new();
         let mut root_alpha_dividends: BTreeMap<T::AccountId, U96F32> = BTreeMap::new();
+        let mut alpha_paid = false;
         let mut root_paid = false;
         for (hotkey, [alpha_u, root_u, take_u]) in units {
             let alpha_payout = asfloat!(pending_validator_alpha)
                 .saturating_mul(alpha_u.checked_div(total_alpha).unwrap_or(zero));
+            if alpha_payout.saturating_to_num::<u64>() > 0 {
+                alpha_paid = true;
+            }
             let root_payout = asfloat!(pending_root_alpha)
                 .saturating_mul(root_u.checked_div(total_root).unwrap_or(zero));
             // Root-earned childkey take is priced strictly from `pending_root_alpha` and
@@ -906,6 +911,7 @@ impl<T: Config> Pallet<T> {
             prop_alpha_dividends,
             root_alpha_dividends,
             total_alpha == zero && total_root != zero,
+            alpha_paid,
             root_paid,
         )
     }
@@ -923,7 +929,7 @@ impl<T: Config> Pallet<T> {
             BTreeMap<T::AccountId, U96F32>,
         ),
     ) {
-        let (incentives, alpha_dividends, root_alpha_dividends, _, _) =
+        let (incentives, alpha_dividends, root_alpha_dividends, _, _, _) =
             Self::calculate_dividend_and_incentive_distribution_inner(
                 netuid,
                 pending_root_alpha,
@@ -978,7 +984,7 @@ impl<T: Config> Pallet<T> {
         let root_alpha = pending_root_alpha;
         let owner_cut = pending_owner_cut;
 
-        let (incentives, alpha_dividends, root_alpha_dividends, root_only, root_paid) =
+        let (incentives, alpha_dividends, root_alpha_dividends, root_only, alpha_paid, root_paid) =
             Self::calculate_dividend_and_incentive_distribution_inner(
                 netuid,
                 root_alpha,
@@ -987,9 +993,23 @@ impl<T: Config> Pallet<T> {
                 tao_weight,
             );
 
-        // A root-only epoch has no recipient for the local validator budget.
-        if root_only {
-            Self::recycle_subnet_alpha(netuid, validator_alpha);
+        // Recycle local validator budget that still has no recipient.
+        //
+        // `alpha_paid` covers dividend payouts. Null's (and the shared) no-validator
+        // fallback redirects that same local budget into miner incentives, so the
+        // surplus of `incentive_sum` above the pure mining budget already assigns
+        // `pending_validator_alpha` and must not be recycled again.
+        // `root_only` implies `!alpha_paid` and no such redirect, so it recycles once.
+        let local_paid_via_incentives = incentive_sum.saturating_sub(pending_server_alpha);
+        let unassigned_validator_alpha = if root_only {
+            validator_alpha
+        } else if !alpha_paid {
+            validator_alpha.saturating_sub(local_paid_via_incentives.min(pending_validator_alpha))
+        } else {
+            AlphaBalance::ZERO
+        };
+        if !unassigned_validator_alpha.is_zero() {
+            Self::recycle_subnet_alpha(netuid, unassigned_validator_alpha);
         }
 
         // If no dividend earner qualifies for root dividends (none is registered on the

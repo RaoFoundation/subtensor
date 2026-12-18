@@ -675,7 +675,7 @@ impl<T: Config> Pallet<T> {
 
         PendingChildKeys::<T>::iter_prefix(netuid).for_each(
             |(hotkey, (children, cool_down_block))| {
-                if (cool_down_block < current_block) || !start_call_occured {
+                if (cool_down_block <= current_block) || !start_call_occured {
                     let scheduled_at =
                         TransactionType::SetChildren.last_block_on_subnet::<T>(&hotkey, netuid);
                     if Self::pending_children_invalidated_by_disassociation(&children, scheduled_at)

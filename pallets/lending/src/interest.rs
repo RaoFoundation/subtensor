@@ -63,7 +63,6 @@ use subtensor_runtime_common::NetUid;
 use crate::{
     Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, LongParamsStore, Pallet,
     Positions, ShortSlowPrice, SyntheticOutstanding, WeightInfo,
-    longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{DebtSums, Price, RateSums},
     params::LendingParams,
     schedule::Lane,
@@ -226,32 +225,22 @@ impl<T: Config> Pallet<T> {
 
     /// The weight of `count` scheduled charges of longs. A charge sells collateral for its
     /// interest and is scheduled again, or sells all of it and defaults. The weight is the
-    /// larger of the two measurements for that many longs, so it covers any mix, plus the
-    /// one search of each at its limit ([`Self::search_margin`]).
+    /// larger of the two measurements for that many longs, so it covers any mix.
+    ///
+    /// Collateral sizing uses the direct pool formula ([`Self::alpha_to_raise`]), so there
+    /// is no search-era probe padding on top of the measurement.
     #[must_use]
     pub fn long_charges_weight(count: u32) -> Weight {
         <T as Config>::WeightInfo::charge_due_longs(count)
             .max(<T as Config>::WeightInfo::default_due_longs(count))
-            .saturating_add(Self::search_margin(MAX_PROBES_PER_SEARCH).saturating_mul(count.into()))
     }
 
-    /// The weight of `count` expiries of longs: the measurement, plus the two searches of
-    /// each at their limits ([`Self::search_margin`]).
+    /// The weight of `count` expiries of longs: the measurement alone. An expiry settles
+    /// interest and defaults; both size collateral with the direct formula, so there is no
+    /// search-era probe padding.
     #[must_use]
     pub fn long_expiries_weight(count: u32) -> Weight {
         <T as Config>::WeightInfo::expire_longs(count)
-            .saturating_add(Self::search_margin(MAX_EXPIRY_PROBES).saturating_mul(count.into()))
-    }
-
-    /// The measured execution time of `probes` swap simulations on a pool that has been
-    /// read: `sale_probes` for that many, less its fixed part. The measurements of a
-    /// charge, an expiry and a close of a long ran their searches as the pool's own answer
-    /// led them, in a few simulations. A search can run more, up to its limits; this is the
-    /// time of that many, added whole to the measurement.
-    #[must_use]
-    pub fn search_margin(probes: u32) -> Weight {
-        <T as Config>::WeightInfo::sale_probes(probes)
-            .saturating_sub(<T as Config>::WeightInfo::sale_probes(0))
     }
 
     /// Runs every charge that fires at `now`, shorts and longs as the walk finds them, with
@@ -339,17 +328,6 @@ impl<T: Config> Pallet<T> {
         custody: &T::AccountId,
     ) {
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, pos.proceeds);
-        // Cap TAO restored (buy-back spend plus custody emptied into the pool, which
-        // includes L for a lift-funded short) at what the open took out.
-        if let Some(subnet) = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid) {
-            Self::maybe_burn_short_squeeze(
-                netuid,
-                who,
-                &subnet,
-                bought.tao_spent.saturating_add(bought.tao_to_pool),
-                pos.proceeds.saturating_add(pos.lifted_tao),
-            );
-        }
         // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
         // alpha left outstanding, and its lifted TAO went into the pool with the rest.
         let residual_alpha = match pos.kind {

@@ -84,6 +84,18 @@ impl<RuntimeCall> ExtrinsicDecryptor<RuntimeCall> for () {
 pub trait CarrierLocator<RuntimeCall, ShieldCall> {
     /// Return the shield call carried by `call`, if any.
     fn locate(call: &RuntimeCall) -> Option<&ShieldCall>;
+
+    /// Whether the carrier located in `call` actually ran, given that `call` was just
+    /// applied with a successful dispatch outcome. Read on the resulting state.
+    ///
+    /// The proposer decrypts the inner transaction only if this holds, so the plaintext
+    /// is never revealed for a carrier its wrapper refused. A wrapper that can return
+    /// success while its wrapped call fails (such as `Proxy::proxy`, which records the
+    /// proxied call's error instead of returning it) must override this. A top-level
+    /// carrier has no wrapper, so the default is `true`.
+    fn carrier_dispatched(_call: &RuntimeCall) -> bool {
+        true
+    }
 }
 
 /// Default: only a top-level shield call is a carrier.
@@ -666,6 +678,13 @@ impl<T: Config> Pallet<T> {
     /// [`Config::CarrierLocator`] accepts the carrier.
     pub fn carrier_ciphertext_in(call: &<T as frame_system::Config>::RuntimeCall) -> Option<&[u8]> {
         Self::carrier_ciphertext(T::CarrierLocator::locate(call)?)
+    }
+
+    /// Whether the carrier in a signed outer call ran, for a call that was just applied
+    /// with a successful dispatch outcome. `false` when `call` carries no ciphertext.
+    /// See [`CarrierLocator::carrier_dispatched`].
+    pub fn carrier_dispatched_in(call: &<T as frame_system::Config>::RuntimeCall) -> bool {
+        Self::carrier_ciphertext_in(call).is_some() && T::CarrierLocator::carrier_dispatched(call)
     }
 
     pub fn is_shielded_using_current_key(key_hash: &[u8; 16]) -> bool {

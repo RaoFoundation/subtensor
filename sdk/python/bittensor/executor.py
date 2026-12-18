@@ -1086,11 +1086,17 @@ class Executor:
                         )
             else:
                 signer_address = self._public_keypair(wallet, intent.signer).ss58_address
+                # Pin consent, AccountPolicy, and free-balance reads to one head so
+                # a mid-preview revoke/migration cannot mix states across blocks.
+                fee_pin = None if carrier_real is None else await self.substrate.block_hash()
                 carrier_payer = (
                     signer_address
                     if carrier_real is None
                     else await shield_carrier_fee_payer(
-                        self.substrate, real=carrier_real, delegate=signer_address
+                        self.substrate,
+                        real=carrier_real,
+                        delegate=signer_address,
+                        block_hash=fee_pin,
                     )
                 )
                 if carrier_real is not None:
@@ -1102,7 +1108,9 @@ class Executor:
                     )
                 if carrier_payer != signer_address:
                     # RealPaysFee: the real, not the signer, pays the carrier.
-                    account = await self.substrate.query("System", "Account", [carrier_payer])
+                    account = await self.substrate.query(
+                        "System", "Account", [carrier_payer], block_hash=fee_pin
+                    )
                     real_free = Balance.from_rao(
                         int(((account or {}).get("data") or {}).get("free") or 0)
                     )
@@ -2204,10 +2212,11 @@ class Executor:
         try:
             # An inclusion-only failure can be retracted. Keep the signed
             # inner nonce reserved until finality makes it safe to reuse.
-            # The proposer can still dispatch a whitelisted inner call when
-            # Safe Mode filters the carrier's dispatch.
-            filtered = result.error is not None and result.error.name == "CallFiltered"
-            follow_inner = result.success or (filtered and result.block_hash is not None)
+            # A landed carrier (any error, including Safe Mode CallFiltered)
+            # can still have its decrypted inner dispatched/succeeded, so
+            # always scan for the inner before reporting failure or freeing
+            # the reserved inner nonce.
+            follow_inner = result.success or result.block_hash is not None
             release_inner = (
                 wait_for_finalization and not follow_inner and result.block_hash is not None
             )

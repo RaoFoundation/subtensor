@@ -128,21 +128,28 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
             false
         ));
         BlockStartPools::<Test>::remove(netuid);
-        // The idle hook, and the reads that find the schedule empty.
+        // The idle hook, the always-on slow cover price walk (one trading subnet), and
+        // the reads that find the schedule empty.
         let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::short_slow_price_update_weight(1))
             .saturating_add(Lending::schedule_reads_weight(3));
+        // Continuous settle averages still step for trading subnets with switches off.
+        let settle = Lending::update_short_settle_prices();
 
         // Every switch is off: the hook reads the three switches and records nothing.
+        // ShortSlowPrice still steps for the active trading subnet.
         System::set_block_number(2);
         assert_eq!(
             Lending::on_initialize(2),
             idle.saturating_add(Lending::block_start_weight(0))
+                .saturating_add(settle)
         );
         assert_eq!(
             Lending::block_start_weight(0),
             <Test as frame_system::Config>::DbWeight::get().reads(3)
         );
         assert_eq!(BlockStartPools::<Test>::iter().count(), 0);
+        assert!(crate::ShortSlowPrice::<Test>::contains_key(netuid));
 
         // Root turns shorting on in block 2. The block began with no record, so no short
         // opens in it: the open is refused as if shorting were still off.
@@ -163,9 +170,11 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
 
         // The next block has a record, and the same open goes through.
         System::set_block_number(3);
+        let settle = Lending::update_short_settle_prices();
         assert_eq!(
             Lending::on_initialize(3),
             idle.saturating_add(Lending::block_start_weight(1))
+                .saturating_add(settle)
         );
         assert_ok!(open(alice(), netuid, Q, COLLATERAL));
 
@@ -239,9 +248,11 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
 
         // The live pool would let both through: its spot and its TAO rose. The quote
         // matches the open and still refuses both on the calm start-of-block checks.
+        // Lift-funded room divides by `2*BPS + share`, so a +10k TAO pump grows room by
+        // ~49.75 RAO at the default 100 bps share — still clearly above the calm room.
         assert!(value_floor(too_small, spot(netuid)) >= min_notional);
         let live_room = Lending::market_view(netuid).unwrap().cap_room;
-        assert!(live_room > calm_room + 50 * RAO);
+        assert!(live_room > calm_room + 40 * RAO);
         assert_eq!(
             Lending::quote_open_short(netuid, too_small),
             Err(Error::<Test>::BelowMinNotional.into())
@@ -271,10 +282,10 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
             cover,
             (u128::from(pos.proceeds) * u128::from(cover_bps)).div_ceil(10_000) as u64
         );
-        // The cap counted L + P on the calm pool TAO less its own proceeds.
+        // The cap counted B + L on min(start unchanged, live after the op).
         assert!(crate::math::within_share(
-            u128::from(pos.proceeds.saturating_add(pos.lifted_tao)),
-            calm.tao - pos.proceeds,
+            u128::from(pos.opening_tao().saturating_add(pos.lifted_tao)),
+            calm.tao.min(pool_tao(netuid)),
             100
         ));
         assert_ok!(Lending::close_short(

@@ -10,31 +10,49 @@
 //! hooks of `pallet_subtensor` and of the swap.
 //!
 //! The record is kept only while a switch is on: a chain with every switch off pays three
-//! reads a block. A subnet has no record in the block in which the first switch is turned
-//! on, and no position opens on it in that block.
+//! reads a block for the pool record, plus the always-on slow cover price walk. A subnet
+//! has no record in the block in which the first switch is turned on, and no position
+//! opens on it in that block.
+//!
+//! [`ShortSlowPrice`] is updated every block for every active trading subnet, whether or
+//! not any lending switch is on and whether or not the subnet has positions. That walk is
+//! separate from the switch-gated pool record.
 //!
 //! A quote is not a check. It reads the pool as it is when the quote runs
 //! ([`Pallet::live_pool`]): that is the closest reading of the start of the next block.
 
 use frame_support::{traits::Get, weights::Weight};
 use frame_system::pallet_prelude::BlockNumberFor;
-use pallet_subtensor::{SubnetAlphaIn, SubnetTAO};
+use pallet_subtensor::{FirstEmissionBlockNumber, SubnetAlphaIn, SubnetTAO, SubtokenEnabled};
 use subtensor_runtime_common::{NetUid, Token};
 
-use alloc::collections::BTreeSet;
-
 use crate::{
-    BlockStartPools, Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled,
-    LongLiftTotal, Pallet, ShortSettleAlpha, ShortSettlePrice, ShortSlowPrice,
-    SyntheticOutstanding,
+    BlockStartPools, Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, Pallet,
+    ShortSettleAlpha, ShortSettlePrice, ShortSlowPrice,
     math::{Price, short_slow_price_weight},
     types::BlockStartPool,
 };
 
-/// Storage reads of one subnet's record: the subnet in the list of subnets, its
-/// dissolution state, its two reserves, the four reads of the swap's price (the
-/// mechanism, the two reserves and the pool's weights), and the slow cover price.
-pub const BLOCK_START_READS_PER_SUBNET: u64 = 9;
+/// Storage reads of one subnet's block-start pool record: the subnet in the list of
+/// subnets, its dissolution state, its two reserves, and the four reads of the swap's
+/// price (the mechanism, the two reserves and the pool's weights). The slow cover price
+/// is weighed separately ([`SHORT_SLOW_PRICE_READS_PER_SUBNET`]).
+pub const BLOCK_START_READS_PER_SUBNET: u64 = 8;
+
+/// Storage reads of one subnet's [`ShortSlowPrice`] step: the subnet in the list, its
+/// dissolution state, the four swap price reads, and the stored slow cover price.
+///
+/// FILL-IN: DbWeight estimate until a dedicated `update_short_slow_prices` benchmark lands
+/// on reference hardware. Matches the established `block_start_weight` style.
+pub const SHORT_SLOW_PRICE_READS_PER_SUBNET: u64 = 6;
+
+/// Per trading subnet already holding a settle snapshot: dissolving check, both settle
+/// maps, `SubnetAlphaIn`, `moving_price_step` (FirstEmission + halving + moving alpha), and
+/// the swap spot (~4). Position books are not scanned.
+pub const SETTLE_STEP_READS_PER_SUBNET: u64 = 11;
+
+/// Writes of one settle step: [`ShortSettlePrice`] and [`ShortSettleAlpha`].
+pub const SETTLE_STEP_WRITES_PER_SUBNET: u64 = 2;
 
 /// A subnet's pool as one reading of it: the reserves and the spot price.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,10 +100,26 @@ impl<T: Config> Pallet<T> {
             .unwrap_or(block_start_spot)
     }
 
+    /// The price a short's interest base is floored at: [`ShortSlowPrice`] by itself, the
+    /// slow cover price of the start of the block, not its max with spot. Falls back to
+    /// `block_start_spot` when the slow price has not been seeded yet.
+    #[must_use]
+    pub fn interest_floor_price(netuid: NetUid, block_start_spot: Price) -> Price {
+        ShortSlowPrice::<T>::get(netuid).unwrap_or(block_start_spot)
+    }
+
+    /// Whether `netuid` has finished `start_call` and has subtoken trading enabled.
+    /// Mainnet sets both together in `start_call`; the migration and the block hook use
+    /// the same gate so settle averages track every trading subnet, not open loans.
+    #[must_use]
+    pub fn trading_is_active(netuid: NetUid) -> bool {
+        FirstEmissionBlockNumber::<T>::get(netuid).is_some() && SubtokenEnabled::<T>::get(netuid)
+    }
+
     /// Updates [`ShortSlowPrice`] from `spot` at the start of the block: seeds on first
     /// write, otherwise `next = a * spot + (1 - a) * old` with half-life 25 blocks.
-    /// Called from [`Self::record_block_start_pools`] with the same spot just recorded in
-    /// [`BlockStartPools`], before any extrinsic of the block.
+    /// Called from [`Self::update_short_slow_prices`] with the live spot, before any
+    /// extrinsic of the block.
     pub(crate) fn step_short_slow_price(netuid: NetUid, spot: Price) {
         let next = match ShortSlowPrice::<T>::get(netuid) {
             None => spot,
@@ -101,34 +135,90 @@ impl<T: Config> Pallet<T> {
         ShortSlowPrice::<T>::insert(netuid, next);
     }
 
-    /// Advances the slow spot price and alpha reserve of each subnet with any open
-    /// position (shorts or longs) by the same step as `SubnetMovingPrice`. The price
-    /// starts at the live pool spot ([`Self::spot_price`]) and the reserve at the current
-    /// `SubnetAlphaIn`. Both hold before start_call and while dissolution is pending
-    /// (the dissolving skip freezes them), and are removed when no position remains.
+    /// Seeds [`ShortSettlePrice`] and [`ShortSettleAlpha`] for `netuid` when either map is
+    /// missing. Preserves a full existing snapshot. Seed price is
+    /// `max(ShortSlowPrice, SubnetMovingPrice)` when the slow cover EMA exists, else live
+    /// spot; alpha seeds from the current `SubnetAlphaIn`. Returns whether it wrote.
+    pub(crate) fn seed_settle_averages(netuid: NetUid) -> bool {
+        let has_price = ShortSettlePrice::<T>::contains_key(netuid);
+        let has_alpha = ShortSettleAlpha::<T>::contains_key(netuid);
+        if has_price && has_alpha {
+            return false;
+        }
+        let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
+        if !has_price {
+            let seed = match ShortSlowPrice::<T>::get(netuid) {
+                Some(slow) => {
+                    let moving = Price::saturating_from_num(
+                        pallet_subtensor::SubnetMovingPrice::<T>::get(netuid).to_num::<f64>(),
+                    );
+                    slow.max(moving)
+                }
+                None => Self::spot_price(netuid),
+            };
+            ShortSettlePrice::<T>::insert(netuid, seed);
+        }
+        if !has_alpha {
+            ShortSettleAlpha::<T>::insert(netuid, alpha);
+        }
+        true
+    }
+
+    /// Seeds or steps [`ShortSlowPrice`] for every active trading subnet from the live
+    /// pool spot. Runs every block in the lending hook, independent of the three lending
+    /// switches and of whether the subnet has open positions. Root and dissolving subnets
+    /// are skipped (dissolution still removes the entry). Returns how many subnets were
+    /// updated.
+    pub(crate) fn update_short_slow_prices() -> u32 {
+        let mut updated = 0u32;
+        for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
+            if netuid.is_root() || Self::is_dissolving(netuid) {
+                continue;
+            }
+            Self::step_short_slow_price(netuid, Self::spot_price(netuid));
+            updated = updated.saturating_add(1);
+        }
+        updated
+    }
+
+    /// Advances the dissolution settle EMAs of every trading subnet, independent of open
+    /// loans. Skips dissolving subnets (freeze). Seeds a missing snapshot with the same
+    /// math as the first write used to; then steps price and alpha with
+    /// `SubnetMovingPrice`'s factor.
+    ///
+    /// Separate from [`ShortSlowPrice`]: settlement averages track every trading subnet;
+    /// the slow cover price walks every active trading subnet every block.
+    ///
+    /// Weight scales with the number of trading subnets (~128 on mainnet), not with open
+    /// positions. An already-seeded step costs about [`SETTLE_STEP_READS_PER_SUBNET`] reads
+    /// and [`SETTLE_STEP_WRITES_PER_SUBNET`] writes; there is no scan of position books.
     pub(crate) fn update_short_settle_prices() -> Weight {
         let mut reads = 0u64;
         let mut writes = 0u64;
-        // Union of subnets with open shorts or open longs (either kind).
-        let netuids: BTreeSet<_> = SyntheticOutstanding::<T>::iter_keys()
-            .chain(LongLiftTotal::<T>::iter_keys())
-            .collect();
-        for netuid in netuids {
-            // The walk, dissolution state, old price, old alpha, mechanism and both seeds.
-            // A step adds three EMA reads, `SubnetAlphaIn` and the swap price's four.
-            reads = reads.saturating_add(6);
+        for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
+            // NetworksAdded walk already paid; per candidate: FirstEmission + SubtokenEnabled.
+            reads = reads.saturating_add(2);
+            if netuid.is_root() || !Self::trading_is_active(netuid) {
+                continue;
+            }
+            reads = reads.saturating_add(1);
             if Self::is_dissolving(netuid) {
                 continue;
             }
             let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
+            reads = reads.saturating_add(1);
             let Some(old) = ShortSettlePrice::<T>::get(netuid) else {
-                // Seed from the unclamped 25-block EMA when it exists; else the live spot.
-                // Never the emission-clamped moving price. Works for shorts-only, longs-only,
-                // or mixed books. One dump of live spot before the first position opens must
-                // not pin settlement to that dump when ShortSlowPrice is already populated.
-                reads = reads.saturating_add(1);
-                let seed =
-                    ShortSlowPrice::<T>::get(netuid).unwrap_or_else(|| Self::spot_price(netuid));
+                // Missing snapshot on a trading subnet: seed from max(slow, moving) or spot.
+                reads = reads.saturating_add(2);
+                let seed = match ShortSlowPrice::<T>::get(netuid) {
+                    Some(slow) => {
+                        let moving = Price::saturating_from_num(
+                            pallet_subtensor::SubnetMovingPrice::<T>::get(netuid).to_num::<f64>(),
+                        );
+                        slow.max(moving)
+                    }
+                    None => Self::spot_price(netuid),
+                };
                 ShortSettlePrice::<T>::insert(netuid, seed);
                 ShortSettleAlpha::<T>::insert(netuid, alpha);
                 writes = writes.saturating_add(2);
@@ -143,6 +233,7 @@ impl<T: Config> Pallet<T> {
             let Some(step) = pallet_subtensor::Pallet::<T>::moving_price_step(netuid) else {
                 continue;
             };
+            // moving_price_step + spot_price (swap's four) on top of the settle reads above.
             reads = reads.saturating_add(6);
             let current = Self::spot_price(netuid);
             let next = step.saturating_mul(current).saturating_add(
@@ -166,9 +257,8 @@ impl<T: Config> Pallet<T> {
         T::DbWeight::get().reads_writes(reads, writes)
     }
 
-    /// Records the pool of `netuid` as the pool of the start of block `now`. Returns the
-    /// spot it stored, so the slow cover price can seed or step from the same reading.
-    pub(crate) fn record_block_start_pool(netuid: NetUid, now: BlockNumberFor<T>) -> Price {
+    /// Records the pool of `netuid` as the pool of the start of block `now`.
+    pub(crate) fn record_block_start_pool(netuid: NetUid, now: BlockNumberFor<T>) {
         let Pool { tao, alpha, spot } = Self::live_pool(netuid);
         BlockStartPools::<T>::insert(
             netuid,
@@ -179,16 +269,12 @@ impl<T: Config> Pallet<T> {
                 spot,
             },
         );
-        spot
     }
 
     /// Records the pool of every live subnet at the start of block `now`, if any switch is
-    /// on, and steps each subnet's slow cover price from that same spot. The block hook
-    /// calls it before anything else. Returns the number of subnets it recorded.
-    ///
-    /// Per recorded subnet this adds: one read and one write of [`ShortSlowPrice`] on top
-    /// of the block-start pool record (see [`BLOCK_START_READS_PER_SUBNET`] and
-    /// [`Self::block_start_weight`]).
+    /// on. The block hook calls it after [`Self::update_short_slow_prices`]. Returns the
+    /// number of subnets it recorded. Does not touch [`ShortSlowPrice`]: that walk is
+    /// always-on and switch-independent.
     pub(crate) fn record_block_start_pools(now: BlockNumberFor<T>) -> u32 {
         if !IsShortingEnabled::<T>::get()
             && !IsLongingEnabled::<T>::get()
@@ -202,19 +288,16 @@ impl<T: Config> Pallet<T> {
             if netuid.is_root() || Self::is_dissolving(netuid) {
                 continue;
             }
-            let spot = Self::record_block_start_pool(netuid, now);
-            // Seed or step from the same spot just recorded. First write is always a seed
-            // at this hook; never from a mid-block pool after trades.
-            Self::step_short_slow_price(netuid, spot);
+            Self::record_block_start_pool(netuid, now);
             recorded = recorded.saturating_add(1);
         }
         recorded
     }
 
     /// The weight of the records of a block that recorded `recorded` subnets: the three
-    /// switches, and per subnet [`BLOCK_START_READS_PER_SUBNET`] reads and two writes
-    /// (block-start pool and slow cover price). It is the database weight of that storage
-    /// access, not a measurement.
+    /// switches, and per subnet [`BLOCK_START_READS_PER_SUBNET`] reads and one write
+    /// (block-start pool). It is the database weight of that storage access, not a
+    /// measurement.
     #[must_use]
     pub fn block_start_weight(recorded: u32) -> Weight {
         let recorded = u64::from(recorded);
@@ -222,7 +305,20 @@ impl<T: Config> Pallet<T> {
             BLOCK_START_READS_PER_SUBNET
                 .saturating_mul(recorded)
                 .saturating_add(3),
-            recorded.saturating_mul(2),
+            recorded,
+        )
+    }
+
+    /// The weight of stepping [`ShortSlowPrice`] on `updated` active trading subnets:
+    /// [`SHORT_SLOW_PRICE_READS_PER_SUBNET`] reads and one write each.
+    ///
+    /// FILL-IN: DbWeight until a dedicated benchmark on reference hardware replaces it.
+    #[must_use]
+    pub fn short_slow_price_update_weight(updated: u32) -> Weight {
+        let updated = u64::from(updated);
+        T::DbWeight::get().reads_writes(
+            SHORT_SLOW_PRICE_READS_PER_SUBNET.saturating_mul(updated),
+            updated,
         )
     }
 }

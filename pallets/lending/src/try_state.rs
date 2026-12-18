@@ -24,7 +24,7 @@ use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
     Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal,
-    SyntheticOutstanding, TotalPositions,
+    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::Lane,
@@ -38,7 +38,39 @@ impl<T: Config> Pallet<T> {
         Self::check_books()?;
         Self::check_custody()?;
         Self::check_interest()?;
+        Self::check_settle_averages()?;
         Self::check_indexes()
+    }
+
+    /// Settle averages are a pair: a subnet has both maps or neither. Trading subnets that
+    /// are not dissolving must hold both once the block hook or trading-start seed has run
+    /// (positions imply trading, so any open book requires a snapshot).
+    fn check_settle_averages() -> Result<(), TryRuntimeError> {
+        for netuid in ShortSettlePrice::<T>::iter_keys() {
+            ensure!(
+                ShortSettleAlpha::<T>::contains_key(netuid),
+                "settle: ShortSettlePrice without ShortSettleAlpha"
+            );
+            ensure!(!netuid.is_root(), "settle: root has a settle snapshot");
+        }
+        for netuid in ShortSettleAlpha::<T>::iter_keys() {
+            ensure!(
+                ShortSettlePrice::<T>::contains_key(netuid),
+                "settle: ShortSettleAlpha without ShortSettlePrice"
+            );
+        }
+        for netuid in SyntheticOutstanding::<T>::iter_keys().chain(LongLiftTotal::<T>::iter_keys())
+        {
+            if SyntheticOutstanding::<T>::get(netuid) == 0 && LongLiftTotal::<T>::get(netuid) == 0 {
+                continue;
+            }
+            ensure!(
+                ShortSettlePrice::<T>::contains_key(netuid)
+                    && ShortSettleAlpha::<T>::contains_key(netuid),
+                "settle: open positions without settle averages"
+            );
+        }
+        Ok(())
     }
 
     /// Invariant 13: every parameter is within its bounds.
@@ -60,12 +92,16 @@ impl<T: Config> Pallet<T> {
 
     /// Invariants 1 and 2: per subnet, the sum of `q` over its open shorts is
     /// `SyntheticOutstanding`, the sum of their stored `P` is `ShortProceedsTotal`, and the
-    /// sum of their stored `L` is `ShortLiftTotal`.
+    /// sum of their stored `L` is `ShortLiftTotal`, and the sum of their `opening_tao` (the
+    /// protected principal the open-interest cap counts) is `ShortCapPrincipalTotal`.
     fn check_books() -> Result<(), TryRuntimeError> {
         let mut minted = BTreeMap::<NetUid, u128>::new();
         let mut proceeds = BTreeMap::<NetUid, u128>::new();
         let mut short_lifted = BTreeMap::<NetUid, u128>::new();
+        let mut principal = BTreeMap::<NetUid, u128>::new();
         for (netuid, _, pos) in Positions::<T>::iter() {
+            let b = principal.entry(netuid).or_default();
+            *b = b.saturating_add(u128::from(pos.opening_tao()));
             let q = minted.entry(netuid).or_default();
             *q = q.saturating_add(u128::from(pos.q));
             let p = proceeds.entry(netuid).or_default();
@@ -105,6 +141,16 @@ impl<T: Config> Pallet<T> {
                 short_lifted.get(netuid).copied().unwrap_or(0)
                     == stored_short_lifted.get(netuid).copied().unwrap_or(0),
                 "2b: ShortLiftTotal is not the sum of the shorts' lifted TAO"
+            );
+        }
+        let stored_principal: BTreeMap<NetUid, u128> = crate::ShortCapPrincipalTotal::<T>::iter()
+            .map(|(netuid, total)| (netuid, u128::from(total)))
+            .collect();
+        for netuid in principal.keys().chain(stored_principal.keys()) {
+            ensure!(
+                principal.get(netuid).copied().unwrap_or(0)
+                    == stored_principal.get(netuid).copied().unwrap_or(0),
+                "2c: ShortCapPrincipalTotal is not the sum of the shorts' opening principal"
             );
         }
         // Invariant 1 of the longs: per subnet, the sum of `L` over its open longs is

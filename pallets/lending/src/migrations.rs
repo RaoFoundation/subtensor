@@ -17,26 +17,32 @@
 //! book starts at zero and the try-state check `2b` fails
 //! (`SPEC-v2.3.md`, update 46).
 //!
-//! Version 5 rekeys [`LongInterestAlphaSold`] from `(netuid, who)` to
-//! `(netuid, side, who)` so a regular long and a buying long on the same subnet keep
-//! independent interest books (Jacob review #1 on PR #3444). Existing entries move to
-//! the side that still holds a position; when both exist the book goes to the regular
-//! long (the shared counter was already ambiguous).
-//!
-//! Version 6 backfills [`ScheduleTicket`] from every [`Schedule`] entry so unschedule and
+//! Version 5 backfills [`ScheduleTicket`] from every [`Schedule`] entry so unschedule and
 //! "is scheduled" stay O(1) after the ticket-lookup map was added. Without this, open
 //! positions scheduled before the upgrade would keep a `Schedule` row the new code cannot
-//! find by key.
+//! find by key. Contiguous after Karl's excess-burn v5 was reverted from release-505.
+//! The ticket backfill always runs (idempotent) so Karl-era intermediate testnets that
+//! already stamped v5 without tickets still recover on the next upgrade.
+//!
+//! Version 6 adds the frozen interest base of a short (`Position::interest_base`,
+//! Jacob, 2026-12-14). A short stored before it (the v3-v5 layout, recognized by its raw
+//! length) is rewritten with `interest_base: None` and nothing else of it changes: it keeps
+//! its old base, the stored proceeds, so its interest is the same as before. The
+//! open-interest principal [`ShortCapPrincipalTotal`] is rebuilt from the open shorts' bases
+//! (idempotent), which for those shorts is their proceeds: the cap counts them as before.
+//!
+//! Version 7 seeds [`crate::ShortSettlePrice`] / [`crate::ShortSettleAlpha`] for every
+//! trading-active subnet (start_call done and subtoken enabled), preserving any existing
+//! valid snapshot. Mainnet only: no handling for intermediate/staged testnet states.
+//! The seed is idempotent and order-independent with v6: it only touches settle maps,
+//! never interest-base / DebtSums / cap books.
 
 use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
 use frame_support::{
-    Identity, Twox64Concat,
-    pallet_prelude::ValueQuery,
     storage::{storage_prefix, unhashed},
-    storage_alias,
     traits::{Get, PalletInfoAccess, StorageVersion},
     weights::Weight,
 };
@@ -45,28 +51,16 @@ use subtensor_runtime_common::NetUid;
 use frame_system::pallet_prelude::BlockNumberFor;
 
 use crate::{
-    BuyLongPositions, Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled,
-    LendingParamsStore, LongInterestAlphaSold, LongParamsStore, LongPositions,
-    LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket, ShortFunding,
-    ShortLiftTotal, ShortParamsStore, ShortYieldPerRootProportion,
+    Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
+    LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket,
+    ShortCapPrincipalTotal, ShortFunding, ShortLiftTotal, ShortParamsStore, ShortSettleAlpha,
+    ShortSettlePrice, ShortYieldPerRootProportion,
     params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
-    types::{Accrual, Position, ShortKind, Side},
+    types::{Accrual, Position, ShortKind},
 };
 
 /// The storage version this migration stores.
-const VERSION: u16 = 6;
-
-/// Pre-v5 layout: one interest-sold book per `(netuid, who)`, shared by both long kinds.
-#[storage_alias]
-type LongInterestAlphaSoldV4<T: Config> = StorageDoubleMap<
-    Pallet<T>,
-    Identity,
-    NetUid,
-    Twox64Concat,
-    <T as frame_system::Config>::AccountId,
-    u64,
-    ValueQuery,
->;
+pub const VERSION: u16 = 7;
 
 /// A short as stored before lift-funded shorts: every one was minted. Kept for decoding
 /// stored bytes. Every field is fixed-width, so its encoded length is its maximum.
@@ -93,14 +87,68 @@ impl<BlockNumber> LegacyPosition<BlockNumber> {
             overdue: self.overdue,
             kind: ShortKind::Mint,
             lifted_tao: 0,
+            interest_base: None,
         }
     }
 }
 
-/// Migrates every short stored in the old layout to a minted short with no lifted TAO.
-/// Returns the positions read and the positions rewritten.
+/// A short as stored from lift-funded shorts (version 3) to before the frozen interest
+/// base (version 6). Kept for decoding stored bytes. Every field is fixed-width, so its
+/// encoded length is its maximum, and differs from both the older and the newer layout.
+#[derive(Decode, Encode, MaxEncodedLen)]
+struct PositionV5<BlockNumber> {
+    q: u64,
+    proceeds: u64,
+    collateral: u64,
+    opened_at: BlockNumber,
+    accrual: Accrual,
+    charge_by: BlockNumber,
+    overdue: bool,
+    kind: ShortKind,
+    lifted_tao: u64,
+}
+
+impl<BlockNumber> PositionV5<BlockNumber> {
+    /// The same short with no frozen base: it keeps accruing on its stored proceeds.
+    fn without_base(self) -> Position<BlockNumber> {
+        Position {
+            q: self.q,
+            proceeds: self.proceeds,
+            collateral: self.collateral,
+            opened_at: self.opened_at,
+            accrual: self.accrual,
+            charge_by: self.charge_by,
+            overdue: self.overdue,
+            kind: self.kind,
+            lifted_tao: self.lifted_tao,
+            interest_base: None,
+        }
+    }
+}
+
+/// The current encoding of a stored short of an older layout, or `None` if it already has
+/// the current one.
+fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
+    encoded: &[u8],
+) -> Option<Position<BlockNumber>> {
+    let len = encoded.len();
+    if len == LegacyPosition::<BlockNumber>::max_encoded_len() {
+        LegacyPosition::<BlockNumber>::decode(&mut &encoded[..])
+            .ok()
+            .map(LegacyPosition::minted)
+    } else if len == PositionV5::<BlockNumber>::max_encoded_len() {
+        PositionV5::<BlockNumber>::decode(&mut &encoded[..])
+            .ok()
+            .map(PositionV5::without_base)
+    } else {
+        None
+    }
+}
+
+/// Migrates every short stored in an older layout: one from before lift-funded shorts to a
+/// minted short with no lifted TAO, and every one to the current layout with no frozen
+/// interest base. Returns the positions read and the positions rewritten.
 fn migrate_positions<T: Config>() -> (u64, u64) {
-    let legacy_len = LegacyPosition::<BlockNumberFor<T>>::max_encoded_len();
     let mut read: u64 = 0;
     let mut written: u64 = 0;
     for (netuid, who) in Positions::<T>::iter_keys() {
@@ -109,11 +157,8 @@ fn migrate_positions<T: Config>() -> (u64, u64) {
         let Some(encoded) = unhashed::get_raw(&key) else {
             continue;
         };
-        if encoded.len() != legacy_len {
-            continue;
-        }
-        if let Ok(old) = LegacyPosition::<BlockNumberFor<T>>::decode(&mut encoded.as_slice()) {
-            Positions::<T>::insert(netuid, &who, old.minted());
+        if let Some(pos) = upgraded::<BlockNumberFor<T>>(&encoded) {
+            Positions::<T>::insert(netuid, &who, pos);
             written = written.saturating_add(1);
         }
     }
@@ -149,8 +194,35 @@ fn migrate_short_lift_total<T: Config>() -> (u64, u64) {
     (read, written)
 }
 
-/// Moves each pre-v5 [`LongInterestAlphaSold`] entry onto the side that still holds a
-/// position. Returns entries read and entries rewritten under the new key.
+/// Rebuilds [`ShortCapPrincipalTotal`] as the sum of each open short's `opening_tao`.
+/// Idempotent. Returns positions read and book writes.
+fn migrate_cap_principal_total<T: Config>() -> (u64, u64) {
+    let mut sums = BTreeMap::<NetUid, u64>::new();
+    let mut read: u64 = 0;
+    for (netuid, _, pos) in Positions::<T>::iter() {
+        read = read.saturating_add(1);
+        let total = sums.entry(netuid).or_default();
+        *total = total.saturating_add(pos.opening_tao());
+    }
+    let mut written: u64 = 0;
+    for netuid in ShortCapPrincipalTotal::<T>::iter_keys().collect::<alloc::vec::Vec<_>>() {
+        read = read.saturating_add(1);
+        if !sums.contains_key(&netuid) {
+            ShortCapPrincipalTotal::<T>::remove(netuid);
+            written = written.saturating_add(1);
+        }
+    }
+    for (netuid, total) in sums {
+        if total == 0 {
+            ShortCapPrincipalTotal::<T>::remove(netuid);
+        } else {
+            ShortCapPrincipalTotal::<T>::insert(netuid, total);
+        }
+        written = written.saturating_add(1);
+    }
+    (read, written)
+}
+
 /// Fills [`ScheduleTicket`] from every existing [`Schedule`] key: `(window, ticket)` for
 /// each `(lane, side, netuid, who)`.
 fn migrate_schedule_tickets<T: Config>() -> (u64, u64) {
@@ -164,28 +236,34 @@ fn migrate_schedule_tickets<T: Config>() -> (u64, u64) {
     (reads, writes)
 }
 
-fn migrate_long_interest_alpha_sold_by_side<T: Config>() -> (u64, u64) {
-    let mut read: u64 = 0;
-    let mut written: u64 = 0;
-    let entries: alloc::vec::Vec<_> = LongInterestAlphaSoldV4::<T>::drain().collect();
-    for (netuid, who, sold) in entries {
-        read = read.saturating_add(1);
-        if sold == 0 {
+/// Seeds dissolve-settle averages for every trading-active non-root subnet that lacks a
+/// full snapshot. Existing valid history is left alone. Returns (reads, writes).
+///
+/// Per trading subnet without a full snapshot this is a handful of reads plus up to two
+/// writes; a subnet that already has both maps costs two existence reads only. Mainnet
+/// scale is ~128 trading subnets.
+fn migrate_settle_averages<T: Config>() -> (u64, u64) {
+    let mut reads = 0u64;
+    let mut writes = 0u64;
+    for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
+        // FirstEmission + SubtokenEnabled for the trading gate.
+        reads = reads.saturating_add(2);
+        if netuid.is_root() || !Pallet::<T>::trading_is_active(netuid) {
             continue;
         }
-        let has_long = LongPositions::<T>::contains_key(netuid, &who);
-        let has_buy = BuyLongPositions::<T>::contains_key(netuid, &who);
-        let side = match (has_long, has_buy) {
-            (true, false) => Side::Long,
-            (false, true) => Side::BuyLong,
-            // Shared book was already ambiguous; keep it on the regular long.
-            (true, true) => Side::Long,
-            (false, false) => continue,
-        };
-        LongInterestAlphaSold::<T>::insert((netuid, side, who), sold);
-        written = written.saturating_add(1);
+        reads = reads.saturating_add(2);
+        let had_both = ShortSettlePrice::<T>::contains_key(netuid)
+            && ShortSettleAlpha::<T>::contains_key(netuid);
+        if had_both {
+            continue;
+        }
+        // seed_settle_averages re-checks existence and may read slow/moving/spot + alpha.
+        reads = reads.saturating_add(5);
+        if Pallet::<T>::seed_settle_averages(netuid) {
+            writes = writes.saturating_add(2);
+        }
     }
-    (read, written)
+    (reads, writes)
 }
 
 /// The parameter groups and switches before the upgrade, for its post-checks.
@@ -200,14 +278,18 @@ pub struct Before {
     long_yield: Option<u32>,
     /// Every stored short as it must read after the upgrade, in the order of its raw key.
     positions: alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)>,
+    /// Full settle snapshots present before the upgrade: must be unchanged after.
+    settle: alloc::vec::Vec<(NetUid, crate::math::Price, u64)>,
 }
 
 /// The storage item of the per-block work budgets, removed with the budgets.
 const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
 
-/// Initializes missing groups, marks every short of the old layout minted, and fills
-/// [`ShortLiftTotal`] from open shorts. Existing parameter values stay unchanged.
-/// Repeated upgrades change nothing once the books already match the positions.
+/// Initializes missing groups, marks every short of the old layout minted, moves every
+/// short to the current layout, fills [`ShortLiftTotal`] and [`ShortCapPrincipalTotal`]
+/// from open shorts, backfills schedule tickets, and seeds settle averages for every
+/// trading subnet. Existing parameter values and valid settle snapshots stay unchanged.
+/// Repeated upgrades change nothing once storage matches.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
     let mut reads: u64 = 0;
@@ -254,19 +336,19 @@ pub fn initialize<T: Config>() -> Weight {
     let (lift_read, lift_written) = migrate_short_lift_total::<T>();
     reads = reads.saturating_add(lift_read);
     writes = writes.saturating_add(lift_written);
-    // Only rewrite the interest-sold book while the on-chain layout is still v4. A
-    // second run must not drain the new NMap keys through the old DoubleMap decoder.
-    if StorageVersion::get::<Pallet<T>>() < StorageVersion::new(5) {
-        let (sold_read, sold_written) = migrate_long_interest_alpha_sold_by_side::<T>();
-        reads = reads.saturating_add(sold_read);
-        writes = writes.saturating_add(sold_written);
-    }
-    // Backfill ticket lookups while the on-chain layout is still below v6.
-    if StorageVersion::get::<Pallet<T>>() < StorageVersion::new(6) {
-        let (ticket_read, ticket_written) = migrate_schedule_tickets::<T>();
-        reads = reads.saturating_add(ticket_read);
-        writes = writes.saturating_add(ticket_written);
-    }
+    let (principal_read, principal_written) = migrate_cap_principal_total::<T>();
+    reads = reads.saturating_add(principal_read);
+    writes = writes.saturating_add(principal_written);
+    // Always backfill ticket lookups. Chains that already reached v5 under
+    // Karl's removed excess-burn migration skipped this step; re-running is
+    // idempotent (same `(window, place)` for each Schedule key) and is what
+    // the clean `main` → 505 path needs when coming from below v5.
+    let (ticket_read, ticket_written) = migrate_schedule_tickets::<T>();
+    reads = reads.saturating_add(ticket_read);
+    writes = writes.saturating_add(ticket_written);
+    let (settle_read, settle_written) = migrate_settle_averages::<T>();
+    reads = reads.saturating_add(settle_read);
+    writes = writes.saturating_add(settle_written);
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
         REMOVED_WORK_BUDGETS,
@@ -280,6 +362,13 @@ pub fn initialize<T: Config>() -> Weight {
 #[cfg(feature = "try-runtime")]
 #[must_use]
 pub fn before<T: Config>() -> Before {
+    let mut settle = alloc::vec::Vec::new();
+    for (netuid, price) in ShortSettlePrice::<T>::iter() {
+        if let Some(alpha) = ShortSettleAlpha::<T>::get(netuid) {
+            settle.push((netuid, price, alpha));
+        }
+    }
+    settle.sort_by_key(|(netuid, _, _)| *netuid);
     Before {
         switches: (
             IsShortingEnabled::<T>::exists().then(IsShortingEnabled::<T>::get),
@@ -294,27 +383,24 @@ pub fn before<T: Config>() -> Before {
         long_yield: LongYieldPerRootProportion::<T>::exists()
             .then(LongYieldPerRootProportion::<T>::get),
         positions: expected_positions::<T>(),
+        settle,
     }
 }
 
 /// Every stored short, keyed by its raw storage key, with the encoding it must have after
-/// the upgrade: an old-layout short as a minted one, anything else unchanged.
+/// the upgrade: an old-layout short as a minted one, a short of an older layout with no
+/// frozen interest base, anything else unchanged.
 #[cfg(feature = "try-runtime")]
 fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)> {
-    let legacy_len = LegacyPosition::<BlockNumberFor<T>>::max_encoded_len();
     let mut out = alloc::vec::Vec::new();
     for (netuid, who) in Positions::<T>::iter_keys() {
         let key = Positions::<T>::hashed_key_for(netuid, &who);
         let Some(encoded) = unhashed::get_raw(&key) else {
             continue;
         };
-        let expected = if encoded.len() == legacy_len {
-            LegacyPosition::<BlockNumberFor<T>>::decode(&mut encoded.as_slice())
-                .map(|old| old.minted().encode())
-                .unwrap_or(encoded)
-        } else {
-            encoded
-        };
+        let expected = upgraded::<BlockNumberFor<T>>(&encoded)
+            .map(|pos| pos.encode())
+            .unwrap_or(encoded);
         out.push((key, expected));
     }
     out.sort();
@@ -412,12 +498,46 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
     }
     ensure!(
         StorageVersion::get::<Pallet<T>>() == StorageVersion::new(VERSION),
-        "lending: the migration did not store version 6"
+        "lending: the migration did not store its storage version"
     );
+    let mut principal = BTreeMap::<NetUid, u128>::new();
+    for (netuid, _, pos) in Positions::<T>::iter() {
+        let total = principal.entry(netuid).or_default();
+        *total = total.saturating_add(u128::from(pos.opening_tao()));
+    }
+    for (netuid, total) in &principal {
+        ensure!(
+            u128::from(ShortCapPrincipalTotal::<T>::get(netuid)) == *total,
+            "lending: ShortCapPrincipalTotal is not the sum of the shorts' bases after the upgrade"
+        );
+    }
+    for (netuid, total) in ShortCapPrincipalTotal::<T>::iter() {
+        ensure!(
+            principal.contains_key(&netuid) || total == 0,
+            "lending: ShortCapPrincipalTotal is stored for a subnet with no open short"
+        );
+    }
     for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
         ensure!(
             ScheduleTicket::<T>::get((lane, side, netuid, &who)) == Some((window, place)),
             "lending: ScheduleTicket was not backfilled from Schedule"
+        );
+    }
+    for (netuid, price, alpha) in before.settle {
+        ensure!(
+            ShortSettlePrice::<T>::get(netuid) == Some(price)
+                && ShortSettleAlpha::<T>::get(netuid) == Some(alpha),
+            "lending: the upgrade rewrote an existing settle snapshot"
+        );
+    }
+    for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
+        if netuid.is_root() || !Pallet::<T>::trading_is_active(netuid) {
+            continue;
+        }
+        ensure!(
+            ShortSettlePrice::<T>::contains_key(netuid)
+                && ShortSettleAlpha::<T>::contains_key(netuid),
+            "lending: trading subnet missing settle averages after the upgrade"
         );
     }
     Ok(())

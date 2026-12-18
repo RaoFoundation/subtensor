@@ -187,18 +187,10 @@ fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
                         // Invariant 13 of the longs: the lifted reserves are back, on
                         // top of what the sale for the interest did. That sale put its
                         // alpha into the pool and took out the TAO that was burned, and
-                        // the TAO of the swap fee. Excess alpha above the original lift
-                        // (Karl) is then burned from the pool.
-                        let alpha_burned: u64 = lending_events()
-                            .iter()
-                            .filter_map(|event| match event {
-                                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                                _ => None,
-                            })
-                            .sum();
+                        // the TAO of the swap fee.
                         assert_eq!(
                             pool_alpha(netuid),
-                            pool.1 + quote.lifted_alpha + quote.alpha_sold - alpha_burned,
+                            pool.1 + quote.lifted_alpha + quote.alpha_sold,
                             "seed {seed}"
                         );
                         let tao = pool.0 + quote.lifted_tao - quote.interest_burned;
@@ -365,11 +357,6 @@ fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
                     // proceeds, out of the pool (the anti-squeeze cap).
                     Event::ShortSqueezeBurned { tao, .. } => {
                         tao_issued -= tao;
-                    }
-                    // Excess alpha restored to the pool above the long's original lift is
-                    // burned from the pool (Karl / Jacob, 2026-12-10–11).
-                    Event::LongAlphaSqueezeBurned { netuid, alpha, .. } => {
-                        expected[at(netuid)].alpha_issuance -= alpha;
                     }
                     // The interest of a short is burned as TAO, and burns no alpha.
                     Event::InterestCharged { tao, rate_bps, .. } => {
@@ -543,26 +530,28 @@ fn property_an_open_needs_exactly_its_cover_for_any_price_size_and_multiple() {
 }
 
 /// What the open of `q` by `who` would do with the open-interest cap lifted: its counted
-/// amount (`L + P`) and the pool TAO the cap reads (start-of-block TAO less those proceeds).
+/// amount (`B + L`) and the pool TAO the cap reads (`min(start unchanged, live after)`).
 /// Nothing is kept.
 fn uncapped_sale(who: U256, netuid: NetUid, q: u64) -> (u64, u64) {
     with_transaction(|| {
         uncap(netuid);
-        let pool_before = pool_tao(netuid);
+        let start = Lending::block_start_pool(netuid)
+            .map(|pool| pool.tao)
+            .unwrap_or_else(|| pool_tao(netuid));
         let quote = Lending::quote_open_short(netuid, q).expect("the open is quotable");
         assert_ok!(open(who, netuid, q, quote.min_collateral));
         let pos = position(who, netuid).unwrap();
-        let counted = pos.proceeds.saturating_add(pos.lifted_tao);
-        let sale = (counted, pool_before - pos.proceeds);
+        let counted = pos.opening_tao().saturating_add(pos.lifted_tao);
+        let sale = (counted, start.min(pool_tao(netuid)));
         TransactionOutcome::Rollback(Ok::<_, DispatchError>(sale))
     })
     .unwrap()
 }
 
 // Invariant 5, as a property. For any pool weight and any share: after every open the
-// counted L+P total is within the share of the pool TAO of the start of the block less the
-// proceeds of the sale, a refused open is one whose own L+P would have taken the total
-// past it, and a refused open changes nothing. Each open is the first trade of its block.
+// counted B+L total is within the share of min(start unchanged, live after the op),
+// a refused open is one whose own B+L would have taken the total past it, and a refused
+// open changes nothing. Each open is the first trade of its block.
 #[test]
 fn property_the_open_interest_cap_is_measured_on_the_block_start_pool_less_each_sale() {
     let mut refused = 0u32;
@@ -574,6 +563,7 @@ fn property_the_open_interest_cap_is_measured_on_the_block_start_pool_less_each_
             let netuid = random_market(&mut rng, 10_000, share_bps);
             let mut total = 0u64;
             let mut proceeds_total = 0u64;
+            let mut lifted_total = 0u64;
             for index in 0..24 {
                 // The pool moves between opens.
                 move_price(netuid, rng.range(80, 125));
@@ -590,15 +580,18 @@ fn property_the_open_interest_cap_is_measured_on_the_block_start_pool_less_each_
                         assert_ok!(open(who, netuid, q, quote.min_collateral));
                         let pos = position(who, netuid).unwrap();
                         proceeds_total += pos.proceeds;
-                        total = total.saturating_add(pos.proceeds.saturating_add(pos.lifted_tao));
+                        // The cap counts the protected principal plus L (update 48).
+                        total =
+                            total.saturating_add(pos.opening_tao().saturating_add(pos.lifted_tao));
+                        lifted_total += pos.lifted_tao;
                         assert_eq!(books(netuid).2, proceeds_total);
-                        assert_eq!(
-                            crate::ShortLiftTotal::<Test>::get(netuid),
-                            total - proceeds_total
-                        );
-                        // The cap is read on the pool TAO the block began with, less
-                        // the proceeds of this sale; counted amount is L + P.
-                        let pool = before.2 - pos.proceeds;
+                        assert_eq!(crate::ShortLiftTotal::<Test>::get(netuid), lifted_total);
+                        assert_eq!(Lending::short_cap_counted(netuid), u128::from(total));
+                        // Denominator: min(start-of-block unchanged, live after) (update 49).
+                        let start = Lending::block_start_pool(netuid)
+                            .map(|pool| pool.tao)
+                            .unwrap_or(before.2);
+                        let pool = start.min(pool_tao(netuid));
                         assert!(
                             u128::from(total) * 10_000 <= u128::from(share_bps) * u128::from(pool),
                             "seed {seed} open {index}"

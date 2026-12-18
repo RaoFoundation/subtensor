@@ -102,6 +102,18 @@ pub fn short_cover(q: u64, proceeds: u64, spot: Price, cover_bps: u32) -> Option
     u64::try_from(mul_div_ceil(value, u128::from(cover_bps), BPS)?).ok()
 }
 
+/// The interest base a short freezes at its open (Jacob, 2026-12-14):
+/// `max(P, floor(q * slow_price))`. `proceeds` is `P`, what the sale actually paid;
+/// `slow_price` is the slow cover price ([`crate::ShortSlowPrice`]) of the start of the
+/// opening block, by itself and not its max with spot. A dump in the block of the open
+/// shrinks `P` but not the slow price, so the base cannot be pushed below the slow value
+/// of the alpha sold. It is a number for interest and the open-interest cap only: the TAO
+/// that moves is still `P`.
+#[must_use]
+pub fn short_interest_base(q: u64, proceeds: u64, slow_price: Price) -> u64 {
+    value_floor(q, slow_price).max(proceeds)
+}
+
 /// The alpha count the dump cover of a long asks for:
 /// `ceil(X * (1 - (1 - l)^(1 / w_alpha)) * bps / 10,000)` with `l = L / T`.
 ///
@@ -156,42 +168,12 @@ pub fn pro_rata_floor(pot: u64, alpha: u64, total_alpha: u128) -> u64 {
         .min(pot)
 }
 
-/// The TAO a short owes at dissolution for buying back only its own `q` from the frozen
-/// pool snapshot `(price, alpha)`: `floor(floor(q × price) × alpha / (alpha − q))`.
-/// Unbounded (`None`) when `q >= alpha` or the product does not fit.
+/// Excess TAO a short close restored above what its open removed from the pool:
+/// `max(0, restored − removed)`. Saturating, so the burn never exceeds the true excess
+/// (rounds in the pool's favour). Swap fees must already be excluded from `restored`.
 #[must_use]
-pub fn settle_short_owed(q: u64, price: Price, alpha: u64) -> Option<u64> {
-    let remaining = alpha.checked_sub(q).filter(|left| *left > 0)?;
-    let owed = mul_div_floor(
-        u128::from(value_floor(q, price)),
-        u128::from(alpha),
-        u128::from(remaining),
-    )?;
-    u64::try_from(owed).ok()
-}
-
-/// The alpha a long must sell into the frozen pool snapshot `(price, alpha)` to raise
-/// `tao` TAO under the same constant-product model the short buy-back uses: with
-/// `T = floor(alpha × price)`, `ceil(tao × alpha / (T − tao))`, rounded up in the pool's
-/// favour (Karl / Jacob, 2026-12-10–11). `None` when the pool cannot pay `tao` (empty
-/// reserve, `tao >= T`, or overflow): the caller then sells all available alpha.
-#[must_use]
-pub fn settle_long_alpha_for_debt(tao: u64, price: Price, alpha: u64) -> Option<u64> {
-    if tao == 0 {
-        return Some(0);
-    }
-    let tao_reserve = value_floor(alpha, price);
-    let left = tao_reserve.checked_sub(tao).filter(|left| *left > 0)?;
-    let needed = mul_div_ceil(u128::from(tao), u128::from(alpha), u128::from(left))?;
-    u64::try_from(needed).ok()
-}
-
-/// Excess of a cumulative restoration over the amount originally removed from the pool:
-/// `max(0, restored − removed)`. Used by the short TAO and long alpha squeeze caps
-/// (Karl / Jacob, 2026-12-10–11).
-#[must_use]
-pub fn restoration_excess(restored: u64, originally_removed: u64) -> u64 {
-    restored.saturating_sub(originally_removed)
+pub fn restoration_excess(restored: u64, removed: u64) -> u64 {
+    restored.saturating_sub(removed)
 }
 
 /// The TAO one alpha gets when `pot` is split over `total_alpha`, as a price. Zero for a
@@ -570,6 +552,20 @@ mod tests {
         assert_eq!(saturate_u64(None), u64::MAX);
         assert_eq!(saturate_u64(Some(u128::MAX)), u64::MAX);
         assert_eq!(saturate_u64(Some(7)), 7);
+    }
+
+    /// Open removed 100; close returned 149 after a 1 fee on a 150 cost → burn 49.
+    #[test]
+    fn restoration_excess_excludes_fees_and_never_overburns() {
+        let removed = 100u64;
+        let cost = 150u64;
+        let fee = 1u64;
+        let returned = cost - fee;
+        assert_eq!(restoration_excess(returned, removed), 49);
+        assert_eq!(restoration_excess(removed, removed), 0);
+        assert_eq!(restoration_excess(removed - 1, removed), 0);
+        // Fee left in `restored` would overburn by that fee — callers must exclude it.
+        assert_eq!(restoration_excess(cost, removed), 50);
     }
 
     #[test]

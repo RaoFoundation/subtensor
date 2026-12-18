@@ -854,19 +854,17 @@ impl<T: Config> Pallet<T> {
                         // for a later block. What the positions owe is in the pot after it,
                         // and the walk below pays it with the rest of the pot. The weight
                         // of the call is charged in full.
-                        let (weight, returned_alpha, alpha_debit) = T::Lending::on_dissolve(
+                        let (weight, returned_alpha) = T::Lending::on_dissolve(
                             netuid,
                             status.subnet_total_alpha_value.unwrap_or_default(),
                         );
                         // The alpha the longs lifted is counted back, so a lift changes no
-                        // one's share of the pot. Unabsorbed interest excess above the lift
-                        // is debited so the cleanup denominator matches the pot split.
+                        // one's share of the pot.
                         status.subnet_total_alpha_value = Some(
                             status
                                 .subnet_total_alpha_value
                                 .unwrap_or_default()
-                                .saturating_add(returned_alpha)
-                                .saturating_sub(alpha_debit),
+                                .saturating_add(returned_alpha),
                         );
                         Self::charge_in_full(weight_meter, weight);
                     } else {

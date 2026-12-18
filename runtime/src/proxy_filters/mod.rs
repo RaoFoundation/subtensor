@@ -79,9 +79,10 @@ type ValidateAllowed = (WeightCalls, NeuronServingCalls, CommitmentCalls);
 /// delegate root, including forced transfers.
 /// `SudoCalls` and `TaoUsdPriceFeedCalls` are inventory-only: no restricted
 /// proxy grants them.
-/// Calls a classical (ECC) signer may still submit while `EcFrozen` is set.
-/// The freeze only stops value movement, so this is everything that neither
-/// moves, locks, burns nor spends TAO/alpha: weight setting, subnet owner and
+///
+/// During `EcFrozen`, classical signers may use these groups except for
+/// `terminate_lease`, which `FrozenEcAllowedCalls` rejects before this check.
+/// Fund-neutral calls remain available: weight setting, subnet owner and
 /// root hyperparameters, serving, child keys, takes, identity, deposit-free
 /// commitments and POW registration. Utility batches and `Proxy::proxy` are
 /// allowed only when every inner call is; every other wrapper (Multisig, Sudo,
@@ -105,6 +106,7 @@ pub struct FrozenEcAllowedCalls;
 
 impl FrozenEcAllowedCalls {
     fn allowed(call: &RuntimeCall, depth: u32) -> bool {
+        use pallet_subtensor::Call as SubtensorCall;
         use pallet_subtensor_proxy::Call as ProxyCall;
         use pallet_subtensor_utility::Call as UtilityCall;
         if depth > FROZEN_EC_MAX_DEPTH {
@@ -117,6 +119,8 @@ impl FrozenEcAllowedCalls {
                 calls.iter().all(|inner| Self::allowed(inner, depth + 1))
             }
             RuntimeCall::Proxy(ProxyCall::proxy { call, .. }) => Self::allowed(call, depth + 1),
+            // Termination settles dividends and transfers subnet ownership and residual stake.
+            RuntimeCall::SubtensorModule(SubtensorCall::terminate_lease { .. }) => false,
             other => FrozenEcInnerAllowed::contains(other),
         }
     }
@@ -2299,6 +2303,26 @@ mod frozen_ec_tests {
         ] {
             assert!(FrozenEcAllowedCalls::contains(&call), "{call:?}");
             assert!(frozen_classical_validate(&call), "{call:?}");
+        }
+    }
+
+    #[test]
+    fn freeze_blocks_classical_lease_termination_including_wrapped() {
+        let terminate = RuntimeCall::SubtensorModule(SubtensorCall::terminate_lease {
+            lease_id: 1,
+            hotkey: AccountId32::new([9; 32]),
+        });
+        for call in [
+            terminate.clone(),
+            batch(vec![set_weights(), terminate.clone()]),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                real: MultiAddress::Id(AccountId32::new([10; 32])),
+                force_proxy_type: None,
+                call: Box::new(terminate),
+            }),
+        ] {
+            assert!(!FrozenEcAllowedCalls::contains(&call), "{call:?}");
+            assert!(!frozen_classical_validate(&call), "{call:?}");
         }
     }
 

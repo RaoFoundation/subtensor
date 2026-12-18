@@ -4262,19 +4262,61 @@ fn test_childkey_activates_after_one_tempo_not_7200() {
         assert_ne!(cool_down_block, schedule_block.saturating_add(7_200));
         assert!(SubtensorModule::get_children(&parent, netuid).is_empty());
 
-        // At the cool-down block itself, pending children are not yet applied
-        // (`cool_down_block < current_block` is required).
-        System::set_block_number(cool_down_block);
+        // One block before the cool-down block, pending children are not yet applied.
+        System::set_block_number(cool_down_block.saturating_sub(1));
         SubtensorModule::do_set_pending_children(netuid);
         assert!(
             PendingChildKeys::<Test>::contains_key(netuid, parent),
-            "must still be pending at cool_down_block"
+            "must still be pending before cool_down_block"
         );
         assert!(SubtensorModule::get_children(&parent, netuid).is_empty());
 
-        // One block later (tempo + 1 from schedule), activation succeeds.
-        System::set_block_number(cool_down_block.saturating_add(1));
+        // At the cool-down block itself (exactly one tempo from schedule), activation succeeds.
+        System::set_block_number(cool_down_block);
         SubtensorModule::do_set_pending_children(netuid);
+        assert!(!PendingChildKeys::<Test>::contains_key(netuid, parent));
+        assert_eq!(
+            SubtensorModule::get_children(&parent, netuid),
+            vec![(proportion, child)]
+        );
+    });
+}
+
+/// Spiigot #12: children scheduled on an epoch block cool down exactly on the next epoch
+/// block, and must activate there (one tempo), not on the epoch after it (two tempos).
+#[test]
+fn test_childkey_scheduled_on_epoch_block_activates_on_next_epoch() {
+    new_test_ext(1).execute_with(|| {
+        let coldkey = U256::from(1);
+        let parent = U256::from(2);
+        let child = U256::from(3);
+        let netuid = NetUid::from(1);
+        let tempo = 13u16;
+        let proportion: u64 = 1000;
+
+        add_network(netuid, tempo, 0);
+        register_ok_neuron(netuid, parent, coldkey, 0);
+        StakeThreshold::<Test>::put(0);
+
+        step_epochs(1, netuid);
+        let epoch_block = SubtensorModule::get_current_block_as_u64();
+        assert_eq!(LastEpochBlock::<Test>::get(netuid), epoch_block);
+
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(coldkey),
+            parent,
+            netuid,
+            vec![(proportion, child)],
+        ));
+        let cool_down_block = PendingChildKeys::<Test>::get(netuid, parent).1;
+        assert_eq!(
+            cool_down_block,
+            epoch_block.saturating_add(u64::from(tempo))
+        );
+
+        step_block(tempo);
+        assert_eq!(SubtensorModule::get_current_block_as_u64(), cool_down_block);
+        assert_eq!(LastEpochBlock::<Test>::get(netuid), cool_down_block);
         assert!(!PendingChildKeys::<Test>::contains_key(netuid, parent));
         assert_eq!(
             SubtensorModule::get_children(&parent, netuid),

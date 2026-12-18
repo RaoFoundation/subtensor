@@ -647,6 +647,28 @@ fn native_classical_allows(signer: &AccountId, call: &RuntimeCall) -> bool {
         .is_ok()
 }
 
+#[test]
+fn freeze_blocks_classical_lease_termination_in_native_and_evm_calls() {
+    new_test_ext(&[]).execute_with(|| {
+        let signer = AccountId::new([0x61; 32]);
+        let call = RuntimeCall::SubtensorModule(pallet_subtensor::Call::terminate_lease {
+            lease_id: 1,
+            hotkey: AccountId::new([0x62; 32]),
+        });
+        let evm_allows = || {
+            subtensor_runtime_common::with_evm_context(|| {
+                <Runtime as frame_system::Config>::BaseCallFilter::contains(&call)
+            })
+        };
+
+        assert!(native_classical_allows(&signer, &call));
+        assert!(evm_allows());
+        freeze();
+        assert!(!native_classical_allows(&signer, &call));
+        assert!(!evm_allows());
+    });
+}
+
 // PROTECTED_REGRESSION: precompile dispatch and native classical signing share one freeze allowlist; changes require explicit human approval.
 #[test]
 fn precompile_dispatch_filter_matches_native_freeze_allowlist() {

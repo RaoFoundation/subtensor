@@ -2038,3 +2038,34 @@ fn test_sync_miner_withheld_does_not_mutate_weights_full_or_recycle() {
         assert!(!MinerBurnedAutoRecycle::<Test>::contains_key(netuid));
     });
 }
+
+// PROTECTED_REGRESSION: hand-set emission weights must clear MinerBurnedAuto*; changes require explicit human approval.
+#[test]
+fn test_hand_set_emission_weights_clears_miner_burned_auto() {
+    new_test_ext(1).execute_with(|| {
+        let subnet_owner_ck = U256::from(2);
+        let subnet_owner_hk = U256::from(1);
+        let netuid = add_dynamic_network(&subnet_owner_hk, &subnet_owner_ck);
+        remove_owner_registration_stake(netuid);
+
+        MinerBurnedAutoBurn::<Test>::insert(netuid, 1_000);
+        MinerBurnedAutoRecycle::<Test>::insert(netuid, 2_000);
+        assert!(MinerBurnedAutoBurn::<Test>::contains_key(netuid));
+        assert!(MinerBurnedAutoRecycle::<Test>::contains_key(netuid));
+
+        let weights = SubtensorModule::get_subnet_emission_weights(netuid);
+        assert_ok!(SubtensorModule::do_set_subnet_emission_weights(
+            netuid,
+            vec![OWNER],
+            vec![weights[EmissionIndex::Owner.position()]],
+        ));
+        assert!(
+            !MinerBurnedAutoBurn::<Test>::contains_key(netuid),
+            "owner hand-set must clear AutoBurn watermark"
+        );
+        assert!(
+            !MinerBurnedAutoRecycle::<Test>::contains_key(netuid),
+            "owner hand-set must clear AutoRecycle watermark"
+        );
+    });
+}

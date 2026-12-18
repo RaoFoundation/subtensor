@@ -18,7 +18,7 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, Schedule, ScheduleTicket, ShortParamsStore,
+    Event, Positions, Schedule, ScheduleTicket, ShortParamsStore,
     params::ShortParams,
     schedule::{END_WINDOW_BLOCKS, arc, draw, fires, on_arc, ticket, window_end},
 };
@@ -713,6 +713,47 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
         assert_eq!(collected.taken(), 150 - charged);
         assert!(collected.reads <= 5 + collected.taken());
         assert_invariants();
+    });
+}
+
+/// An end row whose position is already gone must be removed when it fires,
+/// so orphan schedule / ticket rows do not linger forever.
+#[test]
+fn expire_due_removes_orphan_end_rows_when_position_is_gone() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let pos = position(alice(), netuid).unwrap();
+        assert!(Lending::end_is_scheduled(
+            Side::Short,
+            netuid,
+            &alice(),
+            pos.opened_at
+        ));
+        // Position gone, end row left behind (book desync / partial cleanup).
+        Positions::<Test>::remove(netuid, alice());
+        assert!(position(alice(), netuid).is_none());
+        assert!(ScheduleTicket::<Test>::contains_key((
+            Lane::ShortEnd,
+            Side::Short,
+            netuid,
+            alice()
+        )));
+        // Last block of the end window: every remaining end entry fires.
+        let last = Lending::ends_by(Side::Short, pos.opened_at);
+        System::set_block_number(last);
+        let expired = Lending::expire_due(last);
+        assert!(expired.shorts >= 1);
+        assert!(
+            !ScheduleTicket::<Test>::contains_key((Lane::ShortEnd, Side::Short, netuid, alice())),
+            "orphan end ticket must be cleared"
+        );
+        assert!(!Lending::end_is_scheduled(
+            Side::Short,
+            netuid,
+            &alice(),
+            pos.opened_at
+        ));
     });
 }
 

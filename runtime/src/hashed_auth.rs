@@ -1332,6 +1332,22 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
 
     fn on_authority_changed(account: &AccountId) {
         crate::LimitOrders::revoke_live_approvals(account);
+        subtensor_precompiles::StakingPrecompileV2::<Runtime>::revoke_allowances(account);
+
+        // An unaliased native account can also call EVM from its first 20 bytes.
+        // The precompile maps that address to a separate legacy backing account.
+        let address = sp_core::H160::from_slice(&AsRef::<[u8; 32]>::as_ref(account)[..20]);
+        if !address.is_zero()
+            && !pallet_pq_keys::MigratedH160::<Runtime>::contains_key(address)
+            && !pallet_pq_keys::PqCommitmentOfH160::<Runtime>::contains_key(address)
+            && !pallet_pq_keys::PqKeyOfH160::<Runtime>::contains_key(address)
+            && crate::evm_origin::hashed_owner(&address).is_none()
+        {
+            let backing = crate::evm_origin::legacy_backing_account(address);
+            if backing != *account {
+                subtensor_precompiles::StakingPrecompileV2::<Runtime>::revoke_allowances(&backing);
+            }
+        }
     }
 
     #[cfg(feature = "runtime-benchmarks")]

@@ -1,18 +1,22 @@
 //! Read-only runtime API of the lending pallet. The view types are the pallet's own
 //! (`pallet_lending::views`); nothing here writes state.
+//!
+//! Version 2 adds `market_v2`, the market with the long-side staker yield. `market` keeps
+//! the version 1 shape for clients that decode it.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
 use codec::Codec;
 use pallet_lending::views::{
     BuyLongCloseQuote, BuyLongOpenQuote, CloseQuote, LongCloseQuote, LongOpenQuote, LongParamsView,
-    LongPositionView, MarketView, OpenQuote, ParamsView, PositionView,
+    LongPositionView, MarketView, MarketViewV1, OpenQuote, ParamsView, PositionView,
 };
 use sp_runtime::DispatchError;
 use sp_std::vec::Vec;
 use subtensor_runtime_common::NetUid;
 
 sp_api::decl_runtime_apis! {
+    #[api_version(2)]
     pub trait LendingRuntimeApi<AccountId, BlockNumber>
     where
         AccountId: Codec,
@@ -21,9 +25,13 @@ sp_api::decl_runtime_apis! {
         /// The shorting switch, the live parameter groups and the work budgets in force.
         fn params() -> ParamsView;
         /// The pool, the spot price, the books of the shorts and of the longs, the room under
-        /// each cap, the staker yield and the base rate of `netuid`; `None` for a subnet that
-        /// does not exist.
-        fn market(netuid: NetUid) -> Option<MarketView>;
+        /// each cap, the short staker yield and the base rates of `netuid`; `None` for a
+        /// subnet that does not exist. The version 1 shape: `market_v2` adds the long-side
+        /// staker yield.
+        fn market(netuid: NetUid) -> Option<MarketViewV1>;
+        /// `market` with the long-side staker yield `long_staker_yield_bps`.
+        #[api_version(2)]
+        fn market_v2(netuid: NetUid) -> Option<MarketView>;
         /// The short `coldkey` holds on `netuid`, if it is open.
         fn position(
             coldkey: AccountId,

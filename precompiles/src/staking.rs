@@ -35,7 +35,7 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 use frame_support::Blake2_128Concat;
 use frame_support::dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo};
-use frame_support::pallet_prelude::{StorageDoubleMap, ValueQuery};
+use frame_support::pallet_prelude::{StorageDoubleMap, StorageMap, ValueQuery};
 use frame_support::traits::{ConstU32, Get, IsSubType, StorageInstance};
 use frame_system::RawOrigin;
 use pallet_evm::{
@@ -92,7 +92,43 @@ impl StorageInstance for AllowancesPrefix {
     }
 }
 
-pub type AllowancesStorage = StorageDoubleMap<
+struct AllowanceGenerationPrefix;
+impl StorageInstance for AllowanceGenerationPrefix {
+    const STORAGE_PREFIX: &'static str = "AllowanceGeneration";
+
+    fn pallet_prefix() -> &'static str {
+        AllowancesPrefix::pallet_prefix()
+    }
+}
+
+// Keyed by the mapped coldkey. A legacy H160 backing account is a one-way hash.
+type AllowanceGeneration<R> = StorageMap<
+    AllowanceGenerationPrefix,
+    Blake2_128Concat,
+    <R as frame_system::Config>::AccountId,
+    u64,
+    ValueQuery,
+>;
+
+#[derive(codec::Encode)]
+struct StoredAllowance {
+    amount: U256,
+    generation: u64,
+}
+
+impl codec::Decode for StoredAllowance {
+    fn decode<I: codec::Input>(input: &mut I) -> Result<Self, codec::Error> {
+        // Existing rows contain only a SCALE U256 and belong to generation zero.
+        let amount = U256::decode(input)?;
+        let generation = match input.remaining_len()? {
+            Some(0) => 0,
+            _ => u64::decode(input)?,
+        };
+        Ok(Self { amount, generation })
+    }
+}
+
+type AllowancesStorage = StorageDoubleMap<
     AllowancesPrefix,
     // For each approver (EVM address as only EVM-natives need the precompile)
     Blake2_128Concat,
@@ -101,10 +137,42 @@ pub type AllowancesStorage = StorageDoubleMap<
     // entries written under a previous registration of the same netuid.
     Blake2_128Concat,
     (H160, u16, u64),
-    // Allowed amount
-    U256,
-    ValueQuery,
+    StoredAllowance,
 >;
+
+struct AllowanceSlot {
+    approver: H160,
+    key: (H160, u16, u64),
+    generation: u64,
+}
+
+impl AllowanceSlot {
+    fn amount(&self) -> U256 {
+        AllowancesStorage::get(self.approver, self.key)
+            .filter(|row| row.generation == self.generation)
+            .map_or_else(U256::zero, |row| row.amount)
+    }
+
+    fn set(&self, amount: U256) -> EvmResult<()> {
+        if amount.is_zero() {
+            AllowancesStorage::remove(self.approver, self.key);
+        } else {
+            // Reserve the saturated generation so a grant can never survive exhaustion.
+            if self.generation == u64::MAX {
+                return Err(revert("allowance generation exhausted"));
+            }
+            AllowancesStorage::insert(
+                self.approver,
+                self.key,
+                StoredAllowance {
+                    amount,
+                    generation: self.generation,
+                },
+            );
+        }
+        Ok(())
+    }
+}
 
 // Old StakingPrecompile had ETH-precision in values, which was not alligned with Substrate API. So
 // it's kinda deprecated, but exists for backward compatibility. Eventually, we should remove it
@@ -835,11 +903,23 @@ where
         Ok(())
     }
 
-    /// Current registration counter for `netuid`, used as part of the
-    /// `AllowancesStorage` secondary key to invalidate approvals granted
-    /// for a previous registration of the same netuid.
-    fn current_subnet_counter(netuid: u16) -> u64 {
-        pallet_subtensor::Pallet::<R>::get_registered_subnet_counter(netuid.into())
+    /// Invalidate every spender and subnet in one read/write, including legacy rows.
+    pub fn revoke_allowances(account: &R::AccountId) {
+        AllowanceGeneration::<R>::mutate(account, |generation| {
+            *generation = generation.saturating_add(1);
+        });
+    }
+
+    fn allowance_slot(approver: H160, spender: H160, netuid: u16) -> AllowanceSlot {
+        let account =
+            <R::AddressMapping as AddressMapping<R::AccountId>>::into_account_id(approver);
+        let generation = AllowanceGeneration::<R>::get(&account);
+        let counter = pallet_subtensor::Pallet::<R>::get_registered_subnet_counter(netuid.into());
+        AllowanceSlot {
+            approver,
+            key: (spender, netuid, counter),
+            generation,
+        }
     }
 
     #[precompile::public("approve(address,uint256,uint256)")]
@@ -859,17 +939,9 @@ where
         }
 
         let approver = handle.context().caller;
-        let spender = spender_address.0;
         let netuid = try_u16_from_u256(origin_netuid)?;
-        let counter = Self::current_subnet_counter(netuid);
-
-        if amount_alpha.is_zero() {
-            AllowancesStorage::remove(approver, (spender, netuid, counter));
-        } else {
-            AllowancesStorage::insert(approver, (spender, netuid, counter), amount_alpha);
-        }
-
-        Ok(())
+        let slot = Self::allowance_slot(approver, spender_address.0, netuid);
+        slot.set(amount_alpha)
     }
 
     #[precompile::public("allowance(address,address,uint256)")]
@@ -883,14 +955,9 @@ where
         // AllowancesStorage read + RegisteredSubnetCounter read
         handle.record_db_reads::<R>(2)?;
 
-        let spender = spender_address.0;
         let netuid = try_u16_from_u256(origin_netuid)?;
-        let counter = Self::current_subnet_counter(netuid);
-
-        Ok(AllowancesStorage::get(
-            source_address.0,
-            (spender, netuid, counter),
-        ))
+        let slot = Self::allowance_slot(source_address.0, spender_address.0, netuid);
+        Ok(slot.amount())
     }
 
     #[precompile::public("increaseAllowance(address,uint256,uint256)")]
@@ -910,18 +977,9 @@ where
         Self::ensure_value_movement_not_frozen()?;
 
         let approver = handle.context().caller;
-        let spender = spender_address.0;
         let netuid = try_u16_from_u256(origin_netuid)?;
-        let counter = Self::current_subnet_counter(netuid);
-
-        let approval_key = (spender, netuid, counter);
-
-        let current_amount = AllowancesStorage::get(approver, approval_key);
-        let new_amount = current_amount.saturating_add(amount_alpha_increase);
-
-        AllowancesStorage::insert(approver, approval_key, new_amount);
-
-        Ok(())
+        let slot = Self::allowance_slot(approver, spender_address.0, netuid);
+        slot.set(slot.amount().saturating_add(amount_alpha_increase))
     }
 
     #[precompile::public("decreaseAllowance(address,uint256,uint256)")]
@@ -940,22 +998,9 @@ where
         handle.record_db_writes::<R>(1)?;
 
         let approver = handle.context().caller;
-        let spender = spender_address.0;
         let netuid = try_u16_from_u256(origin_netuid)?;
-        let counter = Self::current_subnet_counter(netuid);
-
-        let approval_key = (spender, netuid, counter);
-
-        let current_amount = AllowancesStorage::get(approver, approval_key);
-        let new_amount = current_amount.saturating_sub(amount_alpha_decrease);
-
-        if new_amount.is_zero() {
-            AllowancesStorage::remove(approver, approval_key);
-        } else {
-            AllowancesStorage::insert(approver, approval_key, new_amount);
-        }
-
-        Ok(())
+        let slot = Self::allowance_slot(approver, spender_address.0, netuid);
+        slot.set(slot.amount().saturating_sub(amount_alpha_decrease))
     }
 
     fn try_consume_allowance(
@@ -964,30 +1009,21 @@ where
         spender: H160,
         netuid: u16,
         amount: U256,
-    ) -> EvmResult<()> {
+    ) -> EvmResult<R::AccountId> {
         if amount.is_zero() {
-            return Ok(());
+            return handle.mapped_account_id::<R>(approver);
         }
 
         // AllowancesStorage read + write + RegisteredSubnetCounter read
         handle.record_db_reads::<R>(2)?;
         handle.record_db_writes::<R>(1)?;
-
-        let counter = Self::current_subnet_counter(netuid);
-        let approval_key = (spender, netuid, counter);
-
-        let current_amount = AllowancesStorage::get(approver, approval_key);
-        let Some(new_amount) = current_amount.checked_sub(amount) else {
+        let slot = Self::allowance_slot(approver, spender, netuid);
+        let Some(new_amount) = slot.amount().checked_sub(amount) else {
             return Err(revert("trying to spend more than allowed"));
         };
-
-        if new_amount.is_zero() {
-            AllowancesStorage::remove(approver, approval_key);
-        } else {
-            AllowancesStorage::insert(approver, approval_key, new_amount);
-        }
-
-        Ok(())
+        slot.set(new_amount)?;
+        let source_id = handle.mapped_account_id::<R>(approver)?;
+        Ok(source_id)
     }
 
     #[precompile::public("transferStakeFrom(address,address,bytes32,uint256,uint256,uint256)")]
@@ -1008,7 +1044,13 @@ where
         let destination_netuid = try_u16_from_u256(destination_netuid)?;
         let alpha_amount: u64 = amount_alpha.unique_saturated_into();
 
-        Self::try_consume_allowance(handle, source_address, spender, origin_netuid, amount_alpha)?;
+        let source_id = Self::try_consume_allowance(
+            handle,
+            source_address,
+            spender,
+            origin_netuid,
+            amount_alpha,
+        )?;
 
         let call = pallet_subtensor::Call::<R>::transfer_stake {
             destination_coldkey,
@@ -1017,8 +1059,6 @@ where
             destination_netuid: destination_netuid.into(),
             alpha_amount: alpha_amount.into(),
         };
-        let source_id = handle.mapped_account_id::<R>(source_address)?;
-
         handle.try_dispatch_stake_exit::<R>(call, source_id)
     }
 
@@ -3992,6 +4032,31 @@ mod tests {
 
             let proxies = pallet_subtensor_proxy::Proxies::<Runtime>::get(&caller_account).0;
             assert!(proxies.is_empty());
+        });
+    }
+
+    #[test]
+    fn legacy_allowances_remain_visible_until_the_approvers_authority_changes() {
+        use codec::Encode;
+
+        new_test_ext().execute_with(|| {
+            let netuid = setup_staking_subnet();
+            let counter =
+                pallet_subtensor::Pallet::<Runtime>::get_registered_subnet_counter(netuid);
+            let source = addr_from_index(0x2001);
+            let other = addr_from_index(0x2002);
+            let spender = addr_from_index(0x2003);
+            let amount = U256::from(APPROVED_ALLOWANCE_RAO);
+            for owner in [source, other] {
+                let key =
+                    AllowancesStorage::hashed_key_for(owner, (spender, TEST_NETUID_U16, counter));
+                sp_io::storage::set(&key, &amount.encode());
+                assert_allowance(owner, spender, spender, amount);
+            }
+
+            StakingPrecompileV2::<Runtime>::revoke_allowances(&mapped_account(source));
+            assert_allowance(source, spender, spender, U256::zero());
+            assert_allowance(other, spender, spender, amount);
         });
     }
 

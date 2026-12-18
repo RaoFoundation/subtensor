@@ -283,23 +283,26 @@ The call walks no staker and pays no staker. **What the positions owe goes into 
 
 The cleanup calls lending once, when it has counted the subnet's alpha and before it pays any of the pot. The count is mainnet's own, and the call gets it: `N_counted`, the alpha value of the stakers and of the alpha that is no stake.
 
-**Long settlement follows Karl's simulated AMM repayment** (decision 49 of 2026-12-10–11), not the earlier share-on-`P+ΣL` then deduct-`L` rule of decision 23. Goal: continuity with closing just before removal.
+**The collateral of a long is ordinary alpha in the split of the pot** (decision 17). It is not paid first, and it is not paid at the moving price.
+
+**The share of a long is computed on the pot with the lifted TAO in it** (decision 23 of 2026-12-03 UTC). The longs took their lifted TAO out of the pool at the open, so the pot is lower by it. A share of the pot alone, with the lifted TAO then deducted as debt, charged a long twice for its lift. The share is now computed as if the lifted TAO of all the subnet's longs were back in the pot, and each long's own debt is deducted from its share.
 
 Order within the call:
 
 1. **No interest is charged**, on either side (decision 31). The interest that accrued since a position's last charge is simply not paid.
-2. The shorts are settled per position from the slow price and alpha-reserve averages (`p̄` and `Ā`, v2.3 section 10). What they pay goes into the pot (`SubnetTAO`), after the excess-TAO burn of update 46.
-3. Each long and buying long is sized against the same frozen snapshot `(p̄, Ā)`:
-   * `α_debt = min(ceil(L × Ā / (⌊Ā × p̄⌋ − L)), A)` (or all of `A` when the pool cannot pay `L`);
-   * equity `A − α_debt` participates in the pot split;
-   * protocol-owned alpha `α_lift + α_debt` is capped by decision 48 (interest already returned counts) and, on post-June subnets only, added to the denominator; pre-June subnets exclude it.
-4. The pot `P` (with what the shorts paid) is split over `N = N_counted + Σ equity + Σ protocol_α` (post-June) or `N = N_counted + Σ equity` (pre-June). Lifted TAO is **not** added into the share base.
-5. The pot is lowered by what left it: the holders' equity payments.
+2. The shorts are settled per position from the slow price and alpha-reserve averages (`p̄` and `Ā`, v2.3 section 10). What they pay goes into the pot (`SubnetTAO`).
+3. The call reads three numbers, once, before it settles any long:
+   * the pot `P` (`SubnetTAO`), with what the shorts paid in it;
+   * the lifted TAO of the subnet's longs, `ΣL` (`LongLiftTotal`). It is not in the pot: the holders have it;
+   * the alpha the pot is split over. On a subnet registered after `TaoInRefundDeploymentBlock`, whose cleanup count includes the pool's own alpha, `N = N_counted + Σ A + Σ α_lift`. On a legacy subnet, whose count excludes the pool's alpha, `N = N_counted + Σ A`. `Σ A` is `LongCollateralTotal`. The collateral of the longs is in the denominator, as if it were still stake. Counting the lifted alpha back on a newer subnet reverses its removal from the pool's alpha in the split; it receives no payment itself.
+4. The longs are settled on that split.
+5. The pot is lowered by what left it: the holders' payments.
 
 For each long:
 
-* **Share.** `share = ⌊P × equity / N⌋`, rounded down in the stakers' favour.
-* **Holder.** The call pays the holder `share` out of the pot. The holder keeps walk-away `L` from the open. `LongSettledOnDissolution.paid` records `L`.
+* **Share.** `share = ⌊(P + ΣL) × A / N⌋`: the TAO the same alpha would get as stake if the lifted TAO of the longs were in the pot. It is rounded down, in the stakers' favour.
+* **Debt.** `min(L, share)` is deducted from the share. The debt of a long is its lifted TAO, `D = L`: what a close would return. No interest is added to it. No TAO moves for the debt. The holder has had the lifted TAO since the open, and the part of the pot that the deduction leaves stays with the stakers.
+* **Holder.** The call pays the holder `max(0, share − L)` out of the pot, in TAO. If `share < L`, the holder gets nothing, keeps the lifted TAO, and the stakers take the gap. Nothing is asked of the holder beyond the collateral.
 * `LongLiftTotal` falls by `L`, `LongCollateralTotal` falls by `A`, and the position is removed.
 
 Example. With no long the pool held 1,000 TAO and 10,000 alpha. One long then lifted 100 TAO and 1,000 alpha, so the pot holds 900 TAO. On a newer subnet `N_counted` is therefore 9,000 alpha. The long's collateral is 2,000 alpha, so `N = 9,000 + 2,000 + 1,000 = 12,000` alpha. The counted alpha, the collateral and the returned lifted alpha are 75%, about 16.667% and about 8.333% of `N` respectively.
@@ -332,9 +335,9 @@ From the dissolution flag of the subnet to the settlement, no position of the su
 
 ## 11. Issuance and accounting
 
-* A long does not mint TAO. Open, charge, close and default move alpha between the pool reserve and the position's books; they do not mint alpha. Decision 48 burns excess restored alpha from the pool's reserve and recycles it (alpha issuance falls by the burn). At deregistration the excess is excluded from the pot split rather than burned from a live reserve; the subnet's remaining alpha is retired as today.
+* A long does not mint or burn alpha, and it does not mint TAO. Alpha issuance is unchanged by open, charge, close or default. The lift moves existing pool alpha out of the pool's reserve; an interest sale, a close and a default move alpha into it. At deregistration the subnet's alpha is retired as it is today, including `α_lift` and `A`.
 * `L` paid to the holder at open is existing pool TAO, not new TAO. On a successful close, that amount returns to the pool from the holder's free balance.
-* Interest is burned and leaves total issuance: the TAO a sale of collateral paid. The pool pays that TAO and gets the sold alpha, as in any sale. That alpha counts toward the excess-alpha cap of decision 48. The sale pays no swap fee. A deregistration settlement charges no interest.
+* Interest is burned and leaves total issuance: the TAO a sale of collateral paid. The pool pays that TAO and gets the sold alpha, as in any sale. The sale pays no swap fee. A deregistration settlement charges no interest.
 * **Swap fees** (decision 28). The trades the chain makes for a long pay no swap fee: every interest sale, also the one inside a holder's `close_long`. The lift of an open and the return of a close are not swaps, so they have no swap fee either. A long has no trade of its holder's that pays a swap fee.
 * The alpha a long locks (`A` and `α_lift`) is held on the pallet's books, in the position's record. It is counted in the alpha outside the pool (`SubnetAlphaOut`), it is no account's stake, and it earns nothing. A long locks no TAO, so it has no custody account. `L` is not kept by the chain after open.
 * **Coldkey swap** (decision 32; v2.3 section 11). A swap is refused at the request if the new coldkey has any open lending position, short or long. When the swap is carried out, a new coldkey with any open position stops the whole swap, which reverts: nothing moves. Otherwise all positions move from the old coldkey to the new one.
@@ -559,10 +562,8 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 
 47. **The long-rate migration is cut (2026-12-09).** Decided by Jacob on 2026-12-09 16:40 UTC (`SPEC-v2.3.md`, update 40): "Cut the long-cap migration... Nothing is released, so no real chain has the old setting." The start-up step no longer copies the shared APR and cap into `LongParams` and no longer reads a stored three-field layout. The long cap comes only from the `LongParams` defaults (200%) unless root sets it. The removal of the old work-budget key and the position migration stay; the storage version stays 3, which still marks the position migration.
 
-48. **Excess alpha restoration burned on every long / buying-long settlement (Karl / Jacob, 2026-12-10–11).** Karl's proposal, approved by Jacob on 2026-12-10 and re-confirmed 2026-12-11 for staging into `release-505`: cap cumulative alpha restoration to the pool — inclusive of linked escrow kept or sold for the debt, and of alpha already returned via interest payments — at the amount originally removed from the pool (`α_lift` for a borrow; the same lift figure is the coded cap for a buying long), and burn any excess. Applies to all four settlements: end date (expiry), voluntary closure, collateral exhaustion (default), and subnet deregistration. Live paths deposit the restored alpha then burn the excess from the pool's alpha reserve (`lending_burn_pool_alpha`) and emit `LongAlphaSqueezeBurned`. At deregistration the excess is excluded from the protocol-owned alpha counted in the pot split rather than burned from a live reserve; the same event still reports it. Interest sales are tracked in `LongInterestAlphaSold` for the cumulative count. `spec_version` stays 505.
+48. **Short interest uses opening TAO `P`, not live spot (2026-12-11).** Decided by Jacob on 2026-12-11 (`SPEC-v2.3.md`, update 47). Long interest and buying-long interest are unchanged: they still accrue on lifted TAO. Short auto-close is unchanged.
 
-49. **Long / buying-long deregistration simulates AMM repayment (Karl / Jacob, 2026-12-10–11).** Karl's proposal, approved by Jacob on 2026-12-10 and re-confirmed 2026-12-11. Against the frozen `ShortSettlePrice` / `ShortSettleAlpha` snapshot, each long sells (conceptually) `α_debt = min(ceil(L × α / (⌊α × p̄⌋ − L)), A)` of its collateral to repay `L`, or all of `A` when the pool cannot pay `L`. Remaining equity `A − α_debt` takes a pro-rata share of the pot alone (lifted TAO is no longer added into the share base; the simulated sale handles the debt). The holder keeps walk-away `L`. Post-June subnets count capped protocol-owned alpha (`α_lift + α_debt` after the excess-alpha cap of decision 48) in the denominator; pre-June subnets exclude it. Goal: waiting for removal does not beat closing just before removal. Replaces decision 23's share-on-`P+ΣL` then deduct-`L` rule for this settlement. Section 10's formulas above are superseded by this decision for the coded path. `spec_version` stays 505.
-50. **Short interest uses opening TAO `P`, not live spot (2026-12-11).** Decided by Jacob on 2026-12-11 (`SPEC-v2.3.md`, update 49). Long interest and buying-long interest are unchanged: they still accrue on lifted TAO. Short auto-close is unchanged.
 
 ## 19. Open points for Jacob
 

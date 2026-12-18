@@ -152,7 +152,8 @@ pub fn begin_block_on(netuid: NetUid) {
 }
 
 /// The moving price of `netuid`: the deregistration ranking reads it. Dissolution
-/// settlement seeds from `ShortSlowPrice` (else live spot), never from this clamped price.
+/// settlement seeds from `max(ShortSlowPrice, moving)` when the slow cover EMA exists,
+/// else live spot.
 pub fn moving(netuid: NetUid) -> U64F64 {
     SubtensorModule::get_moving_alpha_price(netuid)
 }
@@ -222,7 +223,8 @@ pub fn flat_sums(base_bps: u32, blocks: u64) -> DebtSums {
 }
 
 /// What `pos` accrues over `blocks` blocks at the base rate `base_bps` on its opening TAO
-/// value `P`, stretched with the subnet's current short-interest price.
+/// value (`opening_tao()`, the frozen interest base), stretched with the subnet's current
+/// short-interest price.
 pub fn flat_interest(pos: &Position<u64>, netuid: NetUid, base_bps: u32, blocks: u64) -> Accrued {
     let price = Lending::short_interest_price(netuid);
     accrue(
@@ -288,6 +290,11 @@ pub fn setup_pool(netuid: NetUid, weight: u64) {
     SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1_000_000 * RAO));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::saturating_from_num(spot(netuid)));
     begin_block_on(netuid);
+    // Mirror production `start_call` / migration: trading-active test subnets hold settle
+    // averages from the first block, independent of open loans.
+    if Lending::trading_is_active(netuid) {
+        Lending::seed_settle_averages(netuid);
+    }
 }
 
 /// A subnet with the standard pool at quote weight `weight`%, shorting on, and Alice, Bob,
@@ -1013,6 +1020,7 @@ pub fn has_lending_records(netuid: NetUid) -> bool {
         || crate::ShortSlowPrice::<Test>::contains_key(netuid)
         || ResidualAlpha::<Test>::contains_key(netuid)
         || ShortProceedsTotal::<Test>::contains_key(netuid)
+        || crate::ShortCapPrincipalTotal::<Test>::contains_key(netuid)
         || ShortLiftTotal::<Test>::contains_key(netuid)
         || crate::ShortClosedCountedThisBlock::<Test>::contains_key(netuid)
         || LongLiftTotal::<Test>::contains_key(netuid)

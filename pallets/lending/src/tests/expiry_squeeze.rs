@@ -1,12 +1,12 @@
-//! The anti-squeeze cap of every short settlement (Karl / Jacob, 2026-12-10–11; extends
-//! the chain-end rule of update 39).
+//! The anti-squeeze cap of the chain's end of a short (spec section 9, update 39).
 //!
-//! When a short ends — chain end, holder close, default, or deregistration — the TAO it
-//! puts back into the pool must not exceed the TAO it took out at its open. A lift-funded
-//! short took `L + P` out and puts `cost + L` back; a minted short took `P` and puts
-//! `cost` back. The excess, `max(0, cost - P)`, is burned out of the pool's reserve and
-//! the subnet account (or out of the removal pot at deregistration). The holder's cost
-//! and refund do not change.
+//! When the chain closes a short at its end date (the expiry, or a later retry of an
+//! overdue short), the TAO the short puts back into the pool must not exceed the TAO it
+//! took out at its open. A lift-funded short took `L + P` out and puts `cost + L` back; a
+//! minted short took `P` and puts `cost` back. The excess, `max(0, cost - P)`, is burned
+//! out of the pool's reserve and the subnet account. The holder's cost and refund do not
+//! change. A holder's voluntary close has its own fee-aware excess burn (see
+//! `voluntary_squeeze`).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -358,36 +358,40 @@ fn a_minted_end_burns_the_gain_up_and_nothing_down() {
     });
 }
 
-// Test 6: the holder's own close is capped the same way as the chain's end (Karl /
-// Jacob, 2026-12-10–11). With the price up, restoration (`cost + L`) exceeds what the
-// open removed (`P + L`); the excess is burned. The holder's cost and refund are
-// unchanged; only where the pool's gain goes changes.
+// Test 6: the holder's voluntary close burns only the net SubnetTAO excess after fees.
+// The buy-back fee paid to the block author is not burned.
 #[test]
-fn a_holders_close_with_the_price_up_burns_the_excess() {
+fn a_holders_close_with_the_price_up_burns_excess_after_fees() {
     for kind in [ShortKind::Lift, ShortKind::Mint] {
         new_test_ext().execute_with(|| {
             let (netuid, close) = up_to_end(kind, 2, 1, None);
+            let author_before = balance(&U256::from(BLOCK_AUTHOR));
             assert_ok!(Lending::close_short(
                 RuntimeOrigin::signed(alice()),
                 netuid,
                 u64::MAX
             ));
             let events = lending_events();
-            let Some(Event::PositionClosed { cost, .. }) = events.last().cloned() else {
+            let Some(Event::PositionClosed { cost, .. }) = events
+                .iter()
+                .rev()
+                .find(|e| matches!(e, Event::PositionClosed { .. }))
+                .cloned()
+            else {
                 panic!("{events:?}");
             };
             assert!(cost > close.proceeds + close.proceeds / 2);
-            let burned = cost.saturating_sub(close.proceeds);
-            assert_eq!(squeezed(), vec![burned]);
-            // Interest plus the squeeze burn left issuance. The holder's buy-back pays
-            // its swap fee to the block author; the pool keeps at most `L + P` over the
-            // post-open reserve (and less by that fee), never above the pre-open level.
+            let fee = balance(&U256::from(BLOCK_AUTHOR)).saturating_sub(author_before);
+            let burned = cost.saturating_sub(fee).saturating_sub(close.proceeds);
+            assert!(burned > 0, "{kind:?}");
+            assert_eq!(squeezed(), vec![burned], "{kind:?}");
             assert_eq!(
                 tao_issuance(),
-                close.issuance_before_end - interest_charged() - burned
+                close.issuance_before_end - interest_charged() - burned,
+                "{kind:?}"
             );
-            assert!(pool_tao(netuid) <= close.pool_after_open + close.lifted + close.proceeds);
-            assert!(pool_tao(netuid) <= close.pool_before_open);
+            // After the burn the pool keeps at most the open's removed TAO of the buy-back.
+            assert!(pool_tao(netuid) <= close.pool_before_open + fee, "{kind:?}");
             assert_invariants();
         });
     }

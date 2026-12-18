@@ -15,10 +15,14 @@
 //! measurement, so a block with more items than the measured range is charged by the same
 //! line.
 //!
-//! The searches of a long (`Pallet::alpha_to_raise`) run as the pool's own answer leads
-//! them here: a few swap simulations. `sale_probes` measures the simulation alone; the
-//! weights add the most simulations a search can run on top
-//! (`longs::MAX_PROBES_PER_SEARCH` for each search).
+//! A long sizes the collateral it sells or keeps with the direct pool formula
+//! (`Pallet::alpha_to_raise`): one estimate, then one sale. There is no iterative search
+//! and no probe-count padding on the measured weights.
+//!
+//! FILL-IN (benchmarks): `sale_probes` was removed with that padding. `charge_due_longs`,
+//! `default_due_longs`, `expire_longs`, and `close_long` were last measured on reference
+//! hardware on 2026-12-06 after the formula landed; re-run those on reference hardware
+//! when convenient. Do not invent replacement numbers here.
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
@@ -47,7 +51,7 @@ use crate::{
     IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongLiftTotal,
     LongParamsStore, LongPositions, Pallet, Positions, Schedule, ShortFunding, ShortParamsStore,
     ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
-    longs::{LongOf, MAX_EXPIRY_PROBES},
+    longs::LongOf,
     math::RAO,
     migrations,
     params::{LendingParams, LongParams, ShortParams},
@@ -332,6 +336,7 @@ fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         SHORT_Q,
         0,
         10 * RAO,
+        10 * RAO,
         SHORT_COLLATERAL,
         now,
         charge_by,
@@ -346,6 +351,9 @@ fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         .expect("the holder has room");
     SyntheticOutstanding::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.q));
     ShortProceedsTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.proceeds));
+    crate::ShortCapPrincipalTotal::<T>::mutate(netuid, |total| {
+        *total = total.saturating_add(pos.opening_tao())
+    });
 }
 
 fn set_block<T: Config>(block: BlockNumberFor<T>) {
@@ -725,28 +733,6 @@ mod benchmarks {
 
         assert_eq!((collected.long_charges, collected.defaults), (n, n));
         assert_eq!(TotalPositions::<T>::get(), 0);
-    }
-
-    /// `p` simulations of a sale into one pool: the unit of the searches of a long. A
-    /// charge, an expiry and a close run a few of them; the weights add the most a search
-    /// can run.
-    #[benchmark]
-    fn sale_probes(p: Linear<1, MAX_EXPIRY_PROBES>) {
-        let netuid = NetUid::from(1);
-        setup_market::<T>(netuid);
-        let mut paid = 0u64;
-
-        #[block]
-        {
-            for probe in 1..=p {
-                paid = paid.saturating_add(Pallet::<T>::sale_value(
-                    netuid,
-                    LONG_COLLATERAL.saturating_mul(u64::from(probe)),
-                ));
-            }
-        }
-
-        assert!(paid > 0);
     }
 
     /// `n` expiries in one block, each a full close: interest burned, all of `q` bought back

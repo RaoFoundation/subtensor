@@ -1039,6 +1039,17 @@ pub(crate) fn shielded_transaction(
     )?)
 }
 
+/// Proposer gate, read on the in-block state right after `xt` was applied with a
+/// successful dispatch outcome: whether the carrier it recognized via
+/// [`shielded_transaction`] actually ran. A deposit guard is `batch_all`, which fails
+/// as a whole when any call in it fails, so a successful outcome reached the carrier's
+/// wrapper; the locator then checks the wrapper did not swallow the carrier's failure.
+pub(crate) fn carrier_dispatched(xt: UncheckedExtrinsic) -> bool {
+    let UncheckedExtrinsic::Legacy(xt) = xt;
+    matches!(xt.0.preamble, Preamble::Signed(..))
+        && crate::MevShield::carrier_dispatched_in(unwrap_deposit_guarded_call(&xt.0.function))
+}
+
 /// Only signed or self-contained user transactions may be unshielded into a block.
 pub(crate) fn is_unshieldable_tx(xt: &UncheckedExtrinsic) -> bool {
     let UncheckedExtrinsic::Legacy(xt) = xt;

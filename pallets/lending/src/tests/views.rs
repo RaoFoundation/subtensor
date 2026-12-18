@@ -7,6 +7,7 @@
     clippy::indexing_slicing
 )]
 
+use codec::{Decode, Encode};
 use frame_support::assert_ok;
 use sp_io::storage::root as storage_root;
 use sp_runtime::StateVersion;
@@ -14,10 +15,13 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore, ShortSlowPrice,
+    Error, Event, LendingParamsStore, LongParamsStore, ShortFunding, ShortParamsStore,
+    ShortSlowPrice,
     longs::LiftedPool,
-    math::{value_floor, within_share},
+    math::{BPS, short_cover, value_floor, within_share},
     params::{LendingParams, LongParams},
+    types::ShortKind,
+    views::MarketViewV1,
 };
 
 #[test]
@@ -72,12 +76,14 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
             (0, 0, 2_000)
         );
         assert!(empty.in_emission_set && !empty.is_dissolving);
-        // The room under a 1% cap on the pool as a sale leaves it: `T / 101`.
-        assert_eq!(empty.cap_room, POOL_TAO / 101);
+        // The room under a 1% cap on the pool as a sale leaves it, for a lift-funded short
+        // that counts its lift with its principal: `T / 202` (update 49: denom removes 2p).
+        assert_eq!(empty.cap_room, POOL_TAO / 202);
 
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
-        let counted = pos.proceeds.saturating_add(pos.lifted_tao);
+        // The cap counts the protected principal plus the lift (update 48).
+        let counted = pos.opening_tao().saturating_add(pos.lifted_tao);
         let view = Lending::market_view(netuid).unwrap();
         assert_eq!(view.synthetic_outstanding, Q);
         assert_eq!(view.short_proceeds_total, pos.proceeds);
@@ -85,18 +91,31 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
             (view.pool_tao, view.pool_alpha),
             (pool_tao(netuid), pool_alpha(netuid))
         );
-        assert!(view.cap_room < empty.cap_room.saturating_sub(counted));
-        // A further counted amount of the room's size fits the cap; the fee makes the true
-        // limit a little lower, so a little over it does not.
+        // Room falls with the open. The live-after estimate uses the live pool and the
+        // counted book; `B >= P` means it need not fall by a full `counted / 2` of the
+        // empty-book room (update 48 + 49).
+        assert_eq!(
+            view.cap_room,
+            Lending::short_cap_room(
+                view.pool_tao,
+                counted,
+                ShortParamsStore::<Test>::get().max_short_share_bps,
+                ShortFunding::<Test>::get(),
+            )
+        );
+        assert!(view.cap_room < empty.cap_room);
+        // Principal of the room's size and a lift as large fit the cap; one rao more of each
+        // does not. The lift is a little larger than the principal, so the true limit is a
+        // little lower. Denominator removes `2 * room` once (update 49).
         let room = view.cap_room;
         assert!(within_share(
-            u128::from(counted + room),
-            view.pool_tao - room,
+            u128::from(counted + 2 * room),
+            view.pool_tao - 2 * room,
             100
         ));
         assert!(!within_share(
-            u128::from(counted + room + 2),
-            view.pool_tao - room - 2,
+            u128::from(counted + 2 * (room + 1)),
+            view.pool_tao - 2 * (room + 1),
             100
         ));
 
@@ -105,6 +124,87 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
         let view = Lending::market_view(netuid).unwrap();
         assert!(view.is_dissolving && !view.in_emission_set);
         assert_eq!(view.synthetic_outstanding, Q);
+    });
+}
+
+// The open-interest cap of an open counts its proceeds `P` and its lift `L`. A minted short
+// lifts nothing; a lift-funded short lifts `L >= P`. The room the market shows is the room
+// of the kind the next short opens with, and the largest short the quote admits uses it.
+#[test]
+fn market_cap_room_is_the_room_of_the_funding_the_next_short_opens_with() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        step_lending(1);
+        let share = u128::from(ShortParamsStore::<Test>::get().max_short_share_bps);
+        // `P` with `legs * P <= share * (T - legs * P)` on the empty book (update 49).
+        let formula = |legs: u128| (share * u128::from(POOL_TAO) / (legs * (BPS + share))) as u64;
+        // The proceeds of the largest short the cap admits, by the quote.
+        let largest_proceeds = || {
+            let (mut low, mut high) = (Q, 8_000 * RAO);
+            while high - low > 1 {
+                let mid = low + (high - low) / 2;
+                if Lending::quote_open_short(netuid, mid).is_ok() {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            Lending::quote_open_short(netuid, low).unwrap().proceeds
+        };
+
+        assert_eq!(ShortFunding::<Test>::get(), ShortKind::Lift);
+        let lift_room = Lending::market_view(netuid).unwrap().cap_room;
+        assert_eq!(lift_room, formula(2));
+        let lift_largest = largest_proceeds();
+        assert!(lift_largest <= lift_room, "{lift_largest} > {lift_room}");
+        assert!(lift_largest > lift_room - lift_room / 50, "{lift_largest}");
+
+        minted_shorts();
+        let mint_room = Lending::market_view(netuid).unwrap().cap_room;
+        assert_eq!(mint_room, formula(1));
+        let mint_largest = largest_proceeds();
+        assert!(mint_largest <= mint_room, "{mint_largest} > {mint_room}");
+        assert!(mint_largest > mint_room - mint_room / 50, "{mint_largest}");
+
+        // The minted room is about twice what a lift-funded short can take: shown for a
+        // lift-funded short, it would promise room the open refuses.
+        assert!(mint_room > lift_largest * 19 / 10);
+    });
+}
+
+// Version 1 of the runtime API returns `MarketViewV1`: the market as it was encoded before
+// `long_staker_yield_bps`, so a client built against version 1 still decodes it.
+#[test]
+fn market_v1_is_the_market_without_the_long_staker_yield() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let view = Lending::market_view(netuid).unwrap();
+        let v1 = MarketViewV1::from(view.clone());
+        let bytes = (
+            (
+                view.pool_tao,
+                view.pool_alpha,
+                view.spot_price,
+                view.synthetic_outstanding,
+                view.residual_alpha,
+                view.short_proceeds_total,
+                view.cap_room,
+            ),
+            (
+                view.staker_yield_bps,
+                view.base_rate_bps,
+                view.long_lift_total,
+                view.long_cap_room,
+                view.long_base_rate_bps,
+                view.in_emission_set,
+                view.is_dissolving,
+            ),
+        )
+            .encode();
+        assert_eq!(v1.encode(), bytes);
+        assert_eq!(MarketViewV1::decode(&mut &bytes[..]), Ok(v1));
+        assert_eq!(view.encode().len(), bytes.len() + 4);
     });
 }
 
@@ -165,11 +265,19 @@ fn quote_open_short_is_the_open_and_changes_nothing() {
             let before = spot(netuid);
             let quote = Lending::quote_open_short(netuid, q).unwrap();
             assert_eq!(storage_root(StateVersion::V1), root);
-            // The size reads the start-of-block spot; the cover may use the slow cover
-            // price when it is above that spot (Karl's excess burns leave the pool
-            // permanently smaller after a prior close, so the slow price can lag).
+            // Notional uses start-of-block spot; cover uses max(spot, slow).
             assert_eq!(quote.notional, value_floor(q, before));
-            assert!(quote.cover >= 4 * quote.notional.max(quote.proceeds));
+            let cover_bps = ShortParamsStore::<Test>::get().cover_bps;
+            assert_eq!(
+                quote.cover,
+                short_cover(
+                    q,
+                    quote.proceeds,
+                    Lending::cover_spot(netuid, before),
+                    cover_bps
+                )
+                .unwrap()
+            );
             assert_eq!(quote.min_collateral, quote.cover - quote.proceeds);
 
             let who = trader(q % 97);

@@ -1,20 +1,11 @@
 {
   "kind": "python",
   "packages": [
-    {
-      "name": "bittensor",
-      "version": "11.3.12"
-    },
-    {
-      "name": "bittensor-core",
-      "version": "0.1.19"
-    }
+    {"name": "bittensor", "version": "11.3.12"},
+    {"name": "bittensor-core", "version": "0.1.19"}
   ],
   "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v505-upgrade/page.tsx",
   "public_path": "/releases/v505-upgrade",
-  "audiences": [
-    "Python SDK users",
-    "miners and validators"
-  ],
-  "summary": "Bittensor 11.3.12 and bittensor-core 0.1.19 ship the paired Python SDK release for runtime spec 505, carrying the release-503 SDK surface (btcli lending, proxied shield carriers, RealPaysFee), the lending short-cap and schedule fixes from lending-v2.3-shorts, and follow-ups #3432 #3433 #3438 #3439 #3440, and Karl dereg settlement / excess burns from #3444."
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.12 and bittensor-core 0.1.19 ship the paired Python SDK release for runtime spec 505, carrying the release-503 SDK surface (btcli lending, proxied shield carriers, RealPaysFee), the lending short-cap and schedule fixes from lending-v2.3-shorts, and follow-ups #3432 #3433 #3438 #3439 #3440."
 }

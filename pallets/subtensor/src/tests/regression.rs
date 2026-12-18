@@ -8,9 +8,9 @@ use crate::{
     ColdkeySwapAnnouncementDelay, ColdkeySwapAnnouncements, ColdkeySwapDestinationReservations,
     ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots, Error,
     FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, MechanismCountCurrent,
-    PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubnetEpochIndex, SubnetLimit,
-    SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
-    subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
+    PendingBasketDeposits, PendingValidatorEmission, RootClaimableThreshold, SubnetAlphaOut,
+    SubnetEpochIndex, SubnetLimit, SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled,
+    TotalNetworks, WeightCommits, Weights, subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
 use alloc::collections::BTreeMap;
 use frame_support::{
@@ -2076,11 +2076,53 @@ fn root_only_epoch_recycles_unassigned_validator_alpha() {
     });
 }
 
+// Spiigot #3: an epoch with no local alpha dividend earner (and no root earner) used to leave
+// the whole validator budget in `SubnetAlphaOut` with no owner.
+// PROTECTED_REGRESSION: unassigned validator alpha must be recycled, not left ownerless; changes require explicit human approval.
+#[test]
+fn epoch_without_alpha_recipient_recycles_unassigned_validator_alpha() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let hotkey = U256::from(2);
+        let coldkey = U256::from(3);
+        add_network(netuid, 1, 0);
+        register_ok_neuron(netuid, hotkey, coldkey, 0);
+
+        let local_budget = AlphaBalance::from(2_000_000_000u64);
+        let issuance_before = pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid);
+        let outstanding_before = SubnetAlphaOut::<Test>::get(netuid);
+        let stake_before = SubtensorModule::get_stake_for_hotkey_on_subnet(&hotkey, netuid);
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(netuid, local_budget));
+        PendingValidatorEmission::<Test>::insert(netuid, local_budget);
+
+        let epoch_block = SubtensorModule::get_current_block_as_u64().saturating_add(1);
+        System::set_block_number(epoch_block);
+        let emissions = SubtensorModule::drain_pending(&[netuid], epoch_block);
+        assert!(emissions.contains_key(&netuid));
+        SubtensorModule::distribute_emissions_to_subnets(&emissions);
+
+        assert_eq!(
+            PendingValidatorEmission::<Test>::get(netuid),
+            AlphaBalance::ZERO
+        );
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_on_subnet(&hotkey, netuid),
+            stake_before
+        );
+        assert_eq!(SubnetAlphaOut::<Test>::get(netuid), outstanding_before);
+        assert_eq!(
+            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid),
+            issuance_before,
+        );
+    });
+}
+
 // Half of miner incentive on an owner/immune hotkey must withhold once in payout.
 // Syncing that withhold into SubnetEmissionWeights would shrink the miner slot and
 // leave miners with ~25% of the original miner budget on the next tempo.
 // PROTECTED_REGRESSION: miners must not be double-withheld via SubnetEmissionWeights sync; changes require explicit human approval.
 #[test]
+#[allow(clippy::expect_used)]
 fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
     use crate::{EmissionIndex, MinerBurned, MinerBurnedAutoBurn, Owner};
 
@@ -2094,7 +2136,10 @@ fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
         let netuid = add_dynamic_network(&owner_hk, &owner_ck);
         remove_owner_registration_stake(netuid);
         let weights_before = SubtensorModule::get_subnet_emission_weights(netuid);
-        let miner_share_before = weights_before[EmissionIndex::Miner.position()];
+        let miner_idx = EmissionIndex::Miner.position();
+        let miner_share_before = *weights_before
+            .get(miner_idx)
+            .expect("miner emission slot exists");
         assert!(miner_share_before > 0);
         let miner_stake_before =
             SubtensorModule::get_stake_for_hotkey_on_subnet(&miner_hk, netuid).to_u64();
@@ -2123,7 +2168,10 @@ fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
         let weights_after = SubtensorModule::get_subnet_emission_weights(netuid);
         assert_eq!(weights_after, weights_before);
         assert_eq!(
-            weights_after[EmissionIndex::Miner.position()],
+            weights_after
+                .get(miner_idx)
+                .copied()
+                .expect("miner emission slot exists"),
             miner_share_before
         );
         assert!(!MinerBurnedAutoBurn::<Test>::contains_key(netuid));
@@ -2134,6 +2182,7 @@ fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
 // withhold drops, miners receive again without a manual emission-weights reset.
 // PROTECTED_REGRESSION: miners must not be double-withheld via SubnetEmissionWeights sync; changes require explicit human approval.
 #[test]
+#[allow(clippy::expect_used)]
 fn miner_withhold_full_then_lower_restores_miner_payouts_without_reset() {
     use crate::{EmissionIndex, MinerBurned, MinerBurnedAutoBurn, Owner};
 
@@ -2147,7 +2196,10 @@ fn miner_withhold_full_then_lower_restores_miner_payouts_without_reset() {
         let netuid = add_dynamic_network(&owner_hk, &owner_ck);
         remove_owner_registration_stake(netuid);
         let weights_before = SubtensorModule::get_subnet_emission_weights(netuid);
-        let miner_share_before = weights_before[EmissionIndex::Miner.position()];
+        let miner_idx = EmissionIndex::Miner.position();
+        let miner_share_before = *weights_before
+            .get(miner_idx)
+            .expect("miner emission slot exists");
         assert!(miner_share_before > 0);
 
         let full = AlphaBalance::from(10_000_000u64);
@@ -2164,7 +2216,10 @@ fn miner_withhold_full_then_lower_restores_miner_payouts_without_reset() {
         let after_full = SubtensorModule::get_subnet_emission_weights(netuid);
         assert_eq!(after_full, weights_before);
         assert_ne!(
-            after_full[EmissionIndex::Miner.position()],
+            after_full
+                .get(miner_idx)
+                .copied()
+                .expect("miner emission slot exists"),
             0,
             "full withhold must not zero the miner slot via SubnetEmissionWeights sync"
         );

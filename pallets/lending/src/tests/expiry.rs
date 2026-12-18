@@ -665,6 +665,7 @@ fn the_holder_can_close_an_overdue_short() {
         let cost = quote.cost;
         // The holder's close pays the swap fee on its buy-back: the chain's would not.
         assert!(cost > chain_close_quote(alice(), netuid).unwrap().cost);
+        let author_before = balance(&U256::from(BLOCK_AUTHOR));
         System::reset_events();
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(alice()),
@@ -672,21 +673,20 @@ fn the_holder_can_close_an_overdue_short() {
             u64::MAX
         ));
         // The 99 blocks since its last charge are charged at the cap, and the close is the
-        // holder's own. Excess restoration over `L + P` is burned.
-        let squeezed = cost
-            .saturating_add(before.lifted_tao)
-            .saturating_sub(before.proceeds.saturating_add(before.lifted_tao));
+        // holder's own. A voluntary close also burns SubnetTAO excess after fees.
+        let fee = balance(&U256::from(BLOCK_AUTHOR)).saturating_sub(author_before);
+        let excess = cost.saturating_sub(fee).saturating_sub(before.proceeds);
         let mut expected = vec![Event::InterestCharged {
             who: alice(),
             netuid,
             tao: interest,
             rate_bps: 20_000,
         }];
-        if squeezed > 0 {
+        if excess > 0 {
             expected.push(Event::ShortSqueezeBurned {
                 who: alice(),
                 netuid,
-                tao: squeezed,
+                tao: excess,
             });
         }
         expected.push(Event::PositionClosed {

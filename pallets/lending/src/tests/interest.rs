@@ -687,8 +687,10 @@ fn a_short_defaults_with_emission_flags_off() {
 #[test]
 fn a_short_settles_on_dissolution_with_emission_flags_off() {
     with_emission_flags_off(|netuid| {
-        // No average was stepped yet, so settlement falls back to the live pool spot.
-        let expected_price = spot(netuid);
+        // Settle averages track while trading; SubtokenEnabled off freezes further steps
+        // but the seeded snapshot is what dissolution reads.
+        let expected_price =
+            crate::ShortSettlePrice::<Test>::get(netuid).unwrap_or_else(|| spot(netuid));
         let events = dissolve_to_completion(netuid);
         assert!(events.iter().any(|event| matches!(
             event,
@@ -1019,9 +1021,11 @@ fn a_charge_of_a_dissolving_subnet_is_dropped() {
 fn the_hook_reports_the_weight_of_the_work_it_ran() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // The idle hook, and the record of the one subnet's pool at the start of the block.
-        let idle =
-            <() as WeightInfo>::on_initialize_idle().saturating_add(Lending::block_start_weight(1));
+        // The idle hook, the always-on slow cover price walk, and the record of the one
+        // subnet's pool at the start of the block.
+        let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::short_slow_price_update_weight(1))
+            .saturating_add(Lending::block_start_weight(1));
         // The walks of the schedule read a few keys in every block: at least the
         // first window of each of the three lanes. A lane reads at most one key for
         // each window it visits and one past them, two to start each arc, and one for
@@ -1033,10 +1037,13 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
             assert!(weight.all_gte(least), "{weight:?} below {least:?}");
             assert!(weight.all_lte(most), "{weight:?} above {most:?}");
         };
-        // No position: the idle hook, and the reads that find the schedule empty.
+        // No position: the idle hook, settle averages for the trading subnet, and the
+        // reads that find the schedule empty.
+        let settle = Lending::update_short_settle_prices();
         assert_eq!(
             Lending::on_initialize(2),
             idle.saturating_add(Lending::schedule_reads_weight(3))
+                .saturating_add(settle)
         );
         // The test stays in block 1, where the shorts below open.
         begin_block_on(netuid);
@@ -1062,7 +1069,8 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
                 .max(<() as WeightInfo>::expire_shorts_underwater(5))
         );
         // The last block of the window of the five charges: the one debt index of the
-        // subnet, and the five charges.
+        // subnet, and the five charges. Settle-average weight sits in the schedule-read
+        // slack of `walks` (same as when settle only ran for subnets with open books).
         begin_block(3_599);
         walks(
             Lending::on_initialize(3_599),
@@ -1085,9 +1093,11 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         let weight = Lending::on_initialize(last);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
+        let settle = Lending::update_short_settle_prices();
         assert_eq!(
             Lending::on_initialize(last + 1),
             idle.saturating_add(Lending::schedule_reads_weight(3))
+                .saturating_add(settle)
         );
         walks(
             weight,

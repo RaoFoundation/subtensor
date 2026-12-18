@@ -582,7 +582,7 @@ class SubtensorModule:
 
     @staticmethod
     def set_pending_childkey_cooldown(cooldown: 'u64') -> Call:
-        'Sets the pending childkey cooldown (in blocks). Root only.'
+        'Sets the pending childkey cooldown ceiling (in blocks). Root only.  Scheduling delay is `min(cooldown, subnet tempo)`. Values at or above tempo (including the default 7_200) yield a one-tempo activation delay; smaller values shorten it (0 disables the delay, used in tests).'
         return Call('SubtensorModule', 'set_pending_childkey_cooldown', {'cooldown': cooldown})
 
     @staticmethod
@@ -2196,6 +2196,11 @@ class Lending:
         return Call('Lending', 'set_long_params', {'params': params})
 
     @staticmethod
+    def set_long_yield_per_root_proportion(multiplier: 'u32') -> Call:
+        'Sets the long-side multiplier on root proportion for the long staker yield: `y_long = multiplier × root_proportion`. Default 2.'
+        return Call('Lending', 'set_long_yield_per_root_proportion', {'multiplier': multiplier})
+
+    @staticmethod
     def set_short_funding(kind: 'ShortKind') -> Call:
         'Sets how new shorts are funded: lifted out of the pool or minted. Open shorts keep the kind they opened with.'
         return Call('Lending', 'set_short_funding', {'kind': kind})
@@ -2209,8 +2214,3 @@ class Lending:
     def set_short_yield_per_root_proportion(multiplier: 'u32') -> Call:
         'Sets the short-side multiplier on root proportion for the short staker yield: `y_short = multiplier × root_proportion`. Default 2.'
         return Call('Lending', 'set_short_yield_per_root_proportion', {'multiplier': multiplier})
-
-    @staticmethod
-    def set_long_yield_per_root_proportion(multiplier: 'u32') -> Call:
-        'Sets the long-side multiplier on root proportion for the long staker yield: `y_long = multiplier × root_proportion`. Default 2.'
-        return Call('Lending', 'set_long_yield_per_root_proportion', {'multiplier': multiplier})
