@@ -669,7 +669,7 @@ impl<T: Config> Pallet<T> {
         prepared_stake: Option<&PreparedHotkeyStake<T::AccountId>>,
     ) -> DispatchResult {
         ensure!(
-            Self::is_subnet_account_id(new_hotkey).is_none(),
+            !Self::is_system_hotkey(new_hotkey),
             Error::<T>::CannotUseSystemAccount
         );
         // 2. Swap the stake locks
@@ -805,7 +805,7 @@ impl<T: Config> Pallet<T> {
 
         // Check that new hotkey is a non-system hotkey
         ensure!(
-            Self::is_subnet_account_id(new_hotkey).is_none(),
+            !Self::is_system_hotkey(new_hotkey),
             Error::<T>::CannotUseSystemAccount
         );
 

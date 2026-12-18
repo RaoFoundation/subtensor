@@ -1,0 +1,79 @@
+[package]
+name = "pallet-rails"
+version = "0.1.0"
+description = "The hub of the canonical rails: settles orders that bridges relay between other chains and Bittensor."
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+codec = { workspace = true, features = ["derive"] }
+frame-benchmarking = { workspace = true, optional = true }
+frame-support.workspace = true
+frame-system.workspace = true
+libsecp256k1 = { workspace = true, features = ["static-context"] }
+log.workspace = true
+pallet-canonical-pool.workspace = true
+pallet-tusd.workspace = true
+scale-info = { workspace = true, features = ["derive"] }
+sp-api.workspace = true
+sp-arithmetic.workspace = true
+serde_json = { workspace = true, features = ["alloc"] }
+sp-core.workspace = true
+sp-io.workspace = true
+sp-runtime.workspace = true
+subtensor-macros.workspace = true
+subtensor-runtime-common.workspace = true
+
+[dev-dependencies]
+hex = { workspace = true, features = ["std"] }
+libsecp256k1 = { workspace = true, features = ["hmac", "static-context", "std"] }
+pallet-balances = { workspace = true, features = ["std"] }
+precompile-utils = { workspace = true, features = ["std"] }
+pallet-timestamp = { workspace = true, features = ["std"] }
+
+[features]
+default = ["std"]
+std = [
+	"codec/std",
+	"frame-benchmarking?/std",
+	"frame-support/std",
+	"frame-system/std",
+	"libsecp256k1/std",
+	"log/std",
+	"pallet-balances/std",
+	"pallet-canonical-pool/std",
+	"pallet-timestamp/std",
+	"pallet-tusd/std",
+	"scale-info/std",
+	"serde_json/std",
+	"sp-api/std",
+	"sp-arithmetic/std",
+	"sp-core/std",
+	"sp-io/std",
+	"sp-runtime/std",
+	"subtensor-runtime-common/std",
+]
+runtime-benchmarks = [
+	"libsecp256k1/hmac",
+	"frame-benchmarking/runtime-benchmarks",
+	"frame-support/runtime-benchmarks",
+	"frame-system/runtime-benchmarks",
+	"pallet-balances/runtime-benchmarks",
+	"pallet-canonical-pool/runtime-benchmarks",
+	"pallet-timestamp/runtime-benchmarks",
+	"pallet-tusd/runtime-benchmarks",
+	"sp-runtime/runtime-benchmarks",
+	"subtensor-runtime-common/runtime-benchmarks",
+]
+try-runtime = [
+	"frame-support/try-runtime",
+	"frame-system/try-runtime",
+	"pallet-balances/try-runtime",
+	"pallet-canonical-pool/try-runtime",
+	"pallet-timestamp/try-runtime",
+	"pallet-tusd/try-runtime",
+	"sp-runtime/try-runtime",
+]

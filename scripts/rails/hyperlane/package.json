@@ -1,0 +1,9 @@
+{
+  "name": "rails-rig-hyperlane-cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Hyperlane CLI that the local rails rig deploys the transport with. The lockfile pins every package that it runs.",
+  "dependencies": {
+    "@hyperlane-xyz/cli": "45.2.0"
+  }
+}

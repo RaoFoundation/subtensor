@@ -9533,6 +9533,7 @@ dependencies = [
  "frame-try-runtime",
  "hex",
  "insta",
+ "libsecp256k1",
  "log",
  "pallet-admin-utils",
  "pallet-alpha-assets",
@@ -9543,6 +9544,7 @@ dependencies = [
  "pallet-bags-list",
  "pallet-balances",
  "pallet-base-fee",
+ "pallet-canonical-pool",
  "pallet-commitments",
  "pallet-contracts",
  "pallet-crowdloan",
@@ -9568,6 +9570,7 @@ dependencies = [
  "pallet-offences",
  "pallet-pq-keys",
  "pallet-preimage",
+ "pallet-rails",
  "pallet-safe-mode",
  "pallet-scheduler",
  "pallet-session",
@@ -9585,6 +9588,7 @@ dependencies = [
  "pallet-timestamp",
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc-runtime-api",
+ "pallet-tusd",
  "parity-scale-codec",
  "polkadot-runtime-common",
  "precompile-utils",
@@ -10520,6 +10524,28 @@ dependencies = [
  "sp-arithmetic",
  "sp-core",
  "sp-runtime",
+]
+
+[[package]]
+name = "pallet-canonical-pool"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "pallet-balances",
+ "pallet-subtensor-swap",
+ "pallet-tusd",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-api",
+ "sp-arithmetic",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "substrate-fixed",
+ "subtensor-macros",
+ "subtensor-runtime-common",
 ]
 
 [[package]]
@@ -11610,6 +11636,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-rails"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "hex",
+ "libsecp256k1",
+ "log",
+ "pallet-balances",
+ "pallet-canonical-pool",
+ "pallet-timestamp",
+ "pallet-tusd",
+ "parity-scale-codec",
+ "precompile-utils",
+ "scale-info",
+ "serde_json",
+ "sp-api",
+ "sp-arithmetic",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "subtensor-macros",
+ "subtensor-runtime-common",
+]
+
+[[package]]
 name = "pallet-ranked-collective"
 version = "41.0.0"
 dependencies = [
@@ -12320,6 +12373,22 @@ dependencies = [
  "serde",
  "sp-core",
  "sp-runtime",
+]
+
+[[package]]
+name = "pallet-tusd"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "subtensor-macros",
+ "subtensor-runtime-common",
 ]
 
 [[package]]

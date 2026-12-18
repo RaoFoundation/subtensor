@@ -1,0 +1,33 @@
+{
+  "chains": {
+    "bittensor": {
+      "name": "bittensor",
+      "protocol": "ethereum",
+      "chainId": 964,
+      "domainId": 964,
+      "rpcUrls": [{ "http": "http://127.0.0.1:9944" }],
+      "blocks": { "confirmations": 1, "reorgPeriod": "finalized", "estimateBlockTime": 12 },
+      "nativeToken": { "name": "TAO", "symbol": "TAO", "decimals": 18 },
+      "mailbox": "0x0000000000000000000000000000000000000000",
+      "merkleTreeHook": "0x0000000000000000000000000000000000000000",
+      "validatorAnnounce": "0x0000000000000000000000000000000000000000",
+      "interchainGasPaymaster": "0x0000000000000000000000000000000000000000",
+      "index": { "from": 0 }
+    },
+    "base": {
+      "name": "base",
+      "protocol": "ethereum",
+      "chainId": 8453,
+      "domainId": 8453,
+      "rpcUrls": [{ "http": "https://base-rpc.example" }, { "http": "https://base-rpc-2.example" }],
+      "blocks": { "confirmations": 1, "reorgPeriod": 10, "estimateBlockTime": 2 },
+      "nativeToken": { "name": "Ether", "symbol": "ETH", "decimals": 18 },
+      "mailbox": "0x0000000000000000000000000000000000000000",
+      "merkleTreeHook": "0x0000000000000000000000000000000000000000",
+      "validatorAnnounce": "0x0000000000000000000000000000000000000000",
+      "interchainGasPaymaster": "0x0000000000000000000000000000000000000000",
+      "index": { "from": 0 }
+    }
+  },
+  "defaultRpcConsensusType": "fallback"
+}

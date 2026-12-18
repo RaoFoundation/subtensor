@@ -1,0 +1,23 @@
+# The page of the rails pilot: the swap page of the website, built for the pilot's
+# contracts (`pilot.sh site`). It listens on the loopback address only: a proxy on the
+# machine serves it to the world over TLS. `pilot.sh site` installs this unit, with the
+# user and the paths of the machine in the place of the ones here.
+
+[Unit]
+Description=Page of the rails pilot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=const
+WorkingDirectory=/home/const/subtensor
+Environment=PILOT_HOME=/home/const/rails-pilot
+Environment=NODE_ENV=production
+ExecStart=/home/const/subtensor/scripts/rails/pilot/pilot.sh site-serve
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -30,6 +30,9 @@ scale-info = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["alloc"] }
 pallet-aura = { workspace = true, default-features = false }
 pallet-alpha-assets = { workspace = true }
+pallet-canonical-pool = { workspace = true }
+pallet-rails = { workspace = true }
+pallet-tusd = { workspace = true }
 pallet-pq-keys = { workspace = true, features = ["risc0-verifier"] }
 pallet-balances = { workspace = true }
 pallet-subtensor = { workspace = true }
@@ -167,6 +170,7 @@ ethereum.workspace = true
 
 [dev-dependencies]
 evm = "0.43.4"
+libsecp256k1 = { workspace = true, features = ["hmac", "static-context", "std"] }
 sp-keystore = { workspace = true, features = ["std"] }
 frame-metadata.workspace = true
 sp-tracing.workspace = true
@@ -210,6 +214,9 @@ std = [
 	"frame-try-runtime/std",
 	"pallet-subtensor/std",
 	"pallet-alpha-assets/std",
+	"pallet-canonical-pool/std",
+	"pallet-rails/std",
+	"pallet-tusd/std",
 	"pallet-pq-keys/std",
 	"pallet-balances/std",
 	"pallet-grandpa/std",
@@ -312,6 +319,9 @@ std = [
 ]
 runtime-benchmarks = [
 	"pallet-hashed-accounts/runtime-benchmarks",
+	"pallet-canonical-pool/runtime-benchmarks",
+	"pallet-rails/runtime-benchmarks",
+	"pallet-tusd/runtime-benchmarks",
 	"pallet-pq-keys/runtime-benchmarks",
 	"frame-benchmarking/runtime-benchmarks",
 	"frame-support/runtime-benchmarks",
@@ -366,6 +376,9 @@ runtime-benchmarks = [
 try-runtime = [
 	"pallet-pq-keys/try-runtime",
 	"pallet-hashed-accounts/try-runtime",
+	"pallet-canonical-pool/try-runtime",
+	"pallet-rails/try-runtime",
+	"pallet-tusd/try-runtime",
 	"frame-try-runtime/try-runtime",
 	"frame-executive/try-runtime",
 	"frame-system/try-runtime",

@@ -1,0 +1,192 @@
+# The settings of the pilot: an unofficial test of the canonical rails, with real USDC on
+# Base and a copy of Bittensor as the hub. The caps are small, because test keys hold
+# every role. docs/guides/bridge-pilot.mdx is the runbook.
+#
+# A file `local.toml` in the pilot's directory of state (`~/rails-pilot`, or $PILOT_HOME)
+# changes any of these settings on one machine: an RPC endpoint of your own, for example.
+# That file is not in the repository, so an endpoint with an access key stays private.
+#
+# Amounts of dollars and of USDC are whole numbers. Coin on Base is in wei. TAO is in rao
+# (a TAO is 1,000,000,000 rao).
+
+[pilot]
+# What the portal puts before the name and the symbol of every token that it creates, so
+# that no wallet shows a test's token under a canonical name. A space follows the name's
+# label: canonical TAO is "TEST unofficial Bittensor", with the symbol "TEST-TAO".
+label_name = "TEST unofficial"
+label_symbol = "TEST-"
+# What the page says on every view.
+notice = "TEST / unofficial. This is a trial of the Bittensor rails on a copy of Bittensor. Its tokens have no value outside this trial. Do not send more than you are ready to lose."
+# The bridge signers, and how many must sign a message: more than two thirds.
+# compose.yaml runs this many.
+signers = 4
+threshold = 3
+# The owners of the admin multisig (a Safe), and how many must sign.
+owners = 3
+owner_threshold = 2
+# What the transport charges for one message on each chain, in wei, and the most that its
+# owner can raise the charge to. The protocol pays it: the portal on Base, the hub's
+# account for the bridge on Bittensor. On Bittensor's EVM 1,000,000,000,000 wei are
+# 1,000 rao.
+transport_fee = 1_000_000_000_000
+transport_fee_ceiling = 1_000_000_000_000_000
+
+# ---------------------------------------------------------------- Base
+
+[base]
+name = "base"
+title = "Base"
+chain_id = 8453
+# The transport's domain of the pilot's own Mailbox on Base.
+domain = 8453
+rpc = ["https://mainnet.base.org", "https://base-rpc.publicnode.com"]
+explorer = "https://basescan.org"
+block_time = 2
+# A signer attests a block of Base when this many blocks are on top of it: what
+# Hyperlane's registry gives for Base (chains/base/metadata.yaml, blocks.reorgPeriod).
+reorg_period = 10
+# The timelock waits 48 hours.
+timelock_delay = 172_800
+
+# USDC, issued by Circle. Source: https://developers.circle.com/stablecoins/usdc-contract-addresses
+# (row "Base"). base.py checks its symbol and its decimals on the chain.
+stable = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+# Safe 1.4.1, the same addresses on every chain. Source:
+# https://github.com/safe-global/safe-deployments, src/assets/v1.4.1:
+# safe_proxy_factory.json, safe_l2.json, compatibility_fallback_handler.json (network 8453).
+safe_proxy_factory = "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67"
+safe_singleton = "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
+safe_fallback_handler = "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"
+# The deterministic deployment proxy that Foundry deploys a library through. Source:
+# https://github.com/Arachnid/deterministic-deployment-proxy
+create2_deployer = "0x4e59b44847b379578588920cA78FbF26c0B4956C"
+# The OP Stack's GasPriceOracle: what a transaction's data costs on Ethereum. Source:
+# https://docs.optimism.io/stack/smart-contracts (predeploys).
+l1_fee_oracle = "0x420000000000000000000000000000000000000F"
+
+# The portal's hard ceiling, in dollars. Only the timelock moves it.
+[base.ceiling]
+escrow = 100
+message = 20
+chain_hourly = 50
+netuid_hourly = 50
+basket_hourly = 50
+
+# What the vault releases: `limit` USDC in `period` seconds.
+[base.release]
+limit = 50
+period = 3_600
+
+# The coin that the deployer gives the accounts that send transactions on Base, in wei.
+# At the fees of 3 December 2026 a delivery of the relayer costs about 0.000002 ETH.
+# `needed` is what the deployer must hold before it starts: these amounts, and the gas
+# of the deployment (about 42 million) with room for fees that are ten times higher.
+[base.coin]
+relayer = 5_000_000_000_000_000
+signer = 500_000_000_000_000
+guardian = 1_000_000_000_000_000
+# The portal pays the transport's charge for each order from this.
+portal = 500_000_000_000_000
+needed = 20_000_000_000_000_000
+
+# ---------------------------------------------------------------- the hub
+
+[hub]
+name = "clone"
+title = "gamma-rails-clone"
+coin_name = ["TAO", "TAO"]
+chain_id = 964
+# The transport's domain of the pilot's own Mailbox on the hub. Not 964: that is the
+# domain that Hyperlane gives the real Bittensor.
+domain = 10_964
+ws = "ws://127.0.0.1:9944"
+rpc = "http://127.0.0.1:9944"
+# The account that is root on the copy: a development key that everyone knows.
+sudo = "//Alice"
+block_time = 12
+timelock_delay = 172_800
+
+# The TAO that root's account gives the accounts that pay on the hub, in rao.
+[hub.coin]
+deployer = 5_000_000_000
+admin = 1_000_000_000
+guardian = 1_000_000_000
+signer = 1_000_000_000
+relayer = 20_000_000_000
+keeper = 10_000_000_000
+
+# The bridge of Base on the hub.
+[hub.bridge]
+id = 8453
+# The most tUSD that the bridge has out, and the most that it mints in a window of
+# `window_period` blocks. In dollars.
+mint_cap = 100
+window_limit = 50
+window_period = 300
+# What the hub sets aside for one message to Base, the most that it pays for one, and
+# what the pilot pays into the bridge's account for messages. In rao.
+message_reserve = 1_000_000
+message_ceiling = 2_000_000
+message_fund = 5_000_000_000
+# The most orders of the portal that can be on their way at once.
+order_slots = 16
+# The most canonical TAO on Base, in rao.
+tao_cap = 2_000_000_000
+
+# The limits of Base on the hub, in dollars. The portal gets a copy, and applies it under
+# its ceiling.
+[hub.limits]
+escrow_cap = 100
+per_message = 20
+chain_hourly = 50
+netuid_hourly = 50
+min_deposit = 1
+basket_hourly = 50
+basket_cap = 100
+
+# The subnets that get a market, and the most alpha that each market holds, in rao of
+# alpha. A service of each subnet sells credits: the hotkey of the subnet's owner.
+[hub.markets]
+netuids = [64, 51]
+cap = 1_000_000_000_000_000
+
+# The pool of tUSD and TAO. The first liquidity is `seed` dollars: so small a pool needs
+# wider caps on a swap than the pool starts with, or an order of two dollars would be
+# too large for it. One swap may pay in half of a reserve, and all swaps one way a whole
+# reserve in `window` blocks. In parts of a million, and in blocks.
+[hub.pool]
+seed = 30
+per_swap = 500_000
+per_window = 1_000_000
+window = 300
+
+# The validator basket: the validators of the root network with the most stake, with
+# these weights in parts of a million.
+[hub.basket]
+id = 1
+name = "Bittensor Validator Basket"
+symbol = "BETA"
+# The most TAO that the basket holds, and that it stakes with one validator. In rao.
+cap = 10_000_000_000
+max_stake = 10_000_000_000
+weights = [500_000, 300_000, 200_000]
+
+# ---------------------------------------------------------------- the keeper
+
+[keeper]
+# Seconds between looks at the hub's messages for Base.
+every = 12
+# Seconds that the transport gets to carry the hub's order limit to the portal before
+# the keeper has the hub send the limit again.
+patience = 300
+
+# ---------------------------------------------------------------- the site
+
+[site]
+# Where a browser finds the page, and the endpoints that the page reads the two chains
+# from. The page binds to the loopback address only: a proxy in front serves it.
+url = "https://3-135-206-31.sslip.io"
+listen = "127.0.0.1"
+port = 3000
+hub_rpc = "wss://3-135-206-31.sslip.io/rpc"
+base_rpc = "https://mainnet.base.org"

@@ -7,7 +7,7 @@ use crate::consensus::ConsensusMechanism;
 use futures::{FutureExt, StreamExt as _, channel::mpsc};
 use node_subtensor_runtime::{RuntimeApi, TransactionConverter, opaque::Block};
 use sc_chain_spec::ChainType;
-use sc_client_api::{Backend as BackendT, BlockBackend};
+use sc_client_api::{Backend as BackendT, BlockBackend, BlockchainEvents};
 use sc_consensus::{BasicQueue, BoxBlockImport};
 use sc_consensus_grandpa::BlockNumberOps;
 use sc_consensus_slots::BackoffAuthoringOnFinalizedHeadLagging;
@@ -25,7 +25,7 @@ use sp_core::H256;
 use sp_core::crypto::KeyTypeId;
 use sp_keystore::Keystore;
 use sp_runtime::key_types;
-use sp_runtime::traits::{Block as BlockT, NumberFor};
+use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor, SaturatedConversion};
 use stc_shield::{self, MemoryShieldKeystore};
 use std::collections::HashSet;
 use std::path::Path;
@@ -509,6 +509,27 @@ where
             .run(client.clone(), task_manager.spawn_handle())
             .boxed(),
         );
+    }
+
+    // The bridge validator in the offchain worker signs a message of the hub only once
+    // GRANDPA finalized the block that queued it. The worker cannot see finality, so the
+    // node writes the number of each final block where the worker reads it.
+    if let Some(mut offchain_db) = backend.offchain_storage() {
+        let mut finality = client.finality_notification_stream();
+        task_manager
+            .spawn_handle()
+            .spawn("rails-finality-to-offchain", None, async move {
+                use futures::StreamExt;
+                use sp_core::offchain::OffchainStorage;
+                while let Some(notification) = finality.next().await {
+                    let number: u32 = (*notification.header.number()).saturated_into();
+                    offchain_db.set(
+                        sp_offchain::STORAGE_PREFIX,
+                        b"rails/finalized",
+                        &codec::Encode::encode(&number),
+                    );
+                }
+            });
     }
 
     let role = config.role;

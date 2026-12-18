@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
+import {Test} from "forge-std/Test.sol";
+
+import {RailsIsm} from "../src/RailsIsm.sol";
+
+contract RailsIsmTest is Test {
+    uint32 internal constant HUB_DOMAIN = 964;
+    bytes32 internal constant HOOK = bytes32(uint256(0x400C));
+    address internal portal = makeAddr("portal");
+    uint256[3] internal keys = [uint256(0xA11CE), uint256(0xB0B), uint256(0xCA11)];
+    address[] internal validators;
+    RailsIsm internal ism;
+
+    function setUp() public {
+        // In the order of their addresses, as the hub keeps them.
+        for (uint256 i = 0; i < 3; ++i) {
+            validators.push(vm.addr(keys[i]));
+        }
+        ism = new RailsIsm(portal, 1, 2, validators);
+    }
+
+    function message(uint32 nonce) internal view returns (bytes memory) {
+        return abi.encodePacked(
+            uint8(3),
+            nonce,
+            HUB_DOMAIN,
+            bytes32(uint256(0x6A7E)),
+            uint32(84_532),
+            bytes32(uint256(uint160(portal))),
+            hex"0102"
+        );
+    }
+
+    function signed(bytes memory body, uint256[] memory signers)
+        internal
+        view
+        returns (bytes memory metadata)
+    {
+        bytes32 root = keccak256("root");
+        uint32 index = 7;
+        bytes32 digest = MessageHashUtils.toEthSignedMessageHash(
+            keccak256(
+                abi.encodePacked(
+                    keccak256(abi.encodePacked(HUB_DOMAIN, HOOK, "HYPERLANE")),
+                    root,
+                    index,
+                    keccak256(body)
+                )
+            )
+        );
+        metadata = abi.encodePacked(HOOK, root, index);
+        for (uint256 i = 0; i < signers.length; ++i) {
+            (uint8 v, bytes32 r, bytes32 s) = vm.sign(signers[i], digest);
+            metadata = abi.encodePacked(metadata, r, s, v);
+        }
+    }
+
+    function pick(uint256 a, uint256 b) internal view returns (uint256[] memory list) {
+        list = new uint256[](2);
+        list[0] = keys[a];
+        list[1] = keys[b];
+    }
+
+    function test_TheThresholdOfTheSetSignsAMessage() public view {
+        bytes memory body = message(0);
+        assertTrue(ism.verify(signed(body, pick(0, 2)), body));
+        assertTrue(ism.verify(signed(body, pick(1, 2)), body));
+    }
+
+    function test_TooFewOrOutOfOrderSignaturesFail() public {
+        bytes memory body = message(0);
+        uint256[] memory one = new uint256[](1);
+        one[0] = keys[0];
+        bytes memory metadata = signed(body, one);
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.NotEnoughSignatures.selector, 1, 2));
+        ism.verify(metadata, body);
+        metadata = signed(body, pick(2, 0));
+        vm.expectRevert(RailsIsm.InvalidSignature.selector);
+        ism.verify(metadata, body);
+        // The same validator twice.
+        metadata = signed(body, pick(1, 1));
+        vm.expectRevert(RailsIsm.InvalidSignature.selector);
+        ism.verify(metadata, body);
+    }
+
+    function test_AStrangerSignsNothing() public {
+        bytes memory body = message(0);
+        uint256[] memory list = pick(0, 1);
+        list[1] = 0xBAD;
+        bytes memory metadata = signed(body, list);
+        vm.expectRevert(RailsIsm.InvalidSignature.selector);
+        ism.verify(metadata, body);
+    }
+
+    function test_TheNewSetSignsTheMessagesAfterTheChange() public {
+        address[] memory next = new address[](1);
+        next[0] = validators[2];
+        vm.prank(portal);
+        ism.setValidators(5, 2, 1, next);
+        uint256[] memory last = new uint256[](1);
+        last[0] = keys[2];
+        // Message 4 is the old set's.
+        bytes memory body = message(4);
+        bytes memory metadata = signed(body, last);
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.NotEnoughSignatures.selector, 1, 2));
+        ism.verify(metadata, body);
+        body = message(5);
+        assertTrue(ism.verify(signed(body, last), body));
+        // A set for messages before the newest is refused.
+        vm.prank(portal);
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.StaleSet.selector, uint64(5)));
+        ism.setValidators(5, 3, 1, next);
+    }
+}
