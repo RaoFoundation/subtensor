@@ -322,6 +322,8 @@ READ_SAMPLES: dict[str, dict] = {
     "alpha_prices": {},
     "associated_evm_key": {"netuid": 1, "uid": 0},
     "attestation": {"attester_ss58": ALICE, "coldkey_ss58": BOB},
+    "attestations_for_coldkeys": {"attester_ss58": ALICE, "coldkey_ss58s": [ALICE, BOB]},
+    "attester_attestations": {"attester_ss58": ALICE},
     "auto_stake": {"coldkey_ss58": ALICE, "netuid": 1},
     "auto_stake_all": {"coldkey_ss58": ALICE},
     "balance": {"coldkey_ss58": ALICE},

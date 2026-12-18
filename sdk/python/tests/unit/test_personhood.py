@@ -1,4 +1,4 @@
-"""Unit tests for proof-of-personhood intents, reads, errors, and precompile catalog."""
+"""Unit tests for proof-of-personhood intents, preflights, reads, errors, and precompile catalog."""
 
 from __future__ import annotations
 
@@ -11,11 +11,22 @@ from bittensor.balance import Balance
 from bittensor.error_descriptions import DESCRIPTIONS
 from bittensor.error_map import NAME_TO_CODE, ErrorCode
 from bittensor.evm import precompiles
-from bittensor.intents import AttestPersonhood, RevokePersonhood, UnlinkPersonhood, build
+from bittensor.hashed import descriptor_value
+from bittensor.intents import (
+    AttestPersonhood,
+    Batch,
+    RevokePersonhood,
+    UnlinkPersonhood,
+    build,
+)
 from bittensor.reads import Attestation
+from bittensor.receiving import receiving_address
 from bittensor.result import BittensorError
+from bittensor.sp_core import CRYPTO_HASHED, Keypair
 from tests.harness.fake_substrate import FakeSubstrate
 from tests.harness.samples import ALICE, ALICE_HOT, BOB, BOB_HOT, dev_wallet
+
+CHARLIE = Keypair.create_from_uri("//Charlie").ss58_address
 
 PERSON_A = "0x" + "11" * 32
 PERSON_B = "0x" + "22" * 32
@@ -81,6 +92,126 @@ class TestPersonhoodIntents:
         assert unlinked.function == "unlink"
         assert unlinked.params == {"attester": ALICE}
 
+    def test_attest_preflight_checks_expiry_update_wallet_and_malformed_rows(self):
+        substrate = FakeSubstrate()
+        substrate.block = 100
+        alice_wallet = dev_wallet("//Alice", "//Alice//hot")
+        bob_wallet = dev_wallet("//Bob", "//Bob//hot")
+        client = Client(substrate=substrate)
+
+        # New insert reports refundable hold and accepts Wallet objects + expires_at > head + 1.
+        ok_plan = asyncio.run(
+            client.plan(
+                AttestPersonhood(coldkey_ss58=bob_wallet, person_id=PERSON_A, expires_at=102),
+                alice_wallet,
+            )
+        )
+        assert ok_plan.ok
+        assert any("refundable" in e for e in ok_plan.effects)
+
+        # expires_at <= head + 1 always fails on chain because earliest inclusion is block head + 1.
+        for bad_exp in (100, 101):
+            past_plan = asyncio.run(
+                client.plan(
+                    AttestPersonhood(coldkey_ss58=BOB, person_id=PERSON_A, expires_at=bad_exp),
+                    alice_wallet,
+                )
+            )
+            assert not past_plan.ok
+            assert any("greater than next block" in v for v in past_plan.violations)
+
+        # In-place update reports unchanged deposit hold.
+        substrate.seed(
+            "Personhood",
+            "Attestations",
+            [ALICE, BOB],
+            {"person_id": PERSON_A, "expires_at": None, "deposit": 1_000_000},
+        )
+        update_plan = asyncio.run(
+            client.plan(AttestPersonhood(coldkey_ss58=BOB, person_id=PERSON_B), alice_wallet)
+        )
+        assert update_plan.ok
+        assert any("unchanged" in e for e in update_plan.effects)
+
+        # Valid attest-then-revoke batch is not blocked by pre-batch absence of the row.
+        batch_plan = asyncio.run(
+            client.plan(
+                Batch(
+                    [
+                        AttestPersonhood(coldkey_ss58=CHARLIE, person_id=PERSON_A),
+                        RevokePersonhood(coldkey_ss58=CHARLIE),
+                    ]
+                ),
+                alice_wallet,
+            )
+        )
+        assert batch_plan.ok
+
+        # Malformed stored record raises instead of silently reporting a zero deposit.
+        substrate.seed("Personhood", "Attestations", [ALICE, CHARLIE], {})
+        with pytest.raises(ValueError, match="malformed attestation"):
+            asyncio.run(
+                client.plan(
+                    AttestPersonhood(coldkey_ss58=CHARLIE, person_id=PERSON_A), alice_wallet
+                )
+            )
+        with pytest.raises(ValueError, match="malformed attestation"):
+            asyncio.run(client.plan(RevokePersonhood(coldkey_ss58=CHARLIE), alice_wallet))
+
+    def test_attest_accepts_registered_hashed_receiving_address(self):
+        substrate = FakeSubstrate()
+        substrate.seed("AdminUtils", "HashedAccountsEnabled", [], True)
+        substrate.seed_constant("HashedAccounts", "RegistrationDeposit", 200_000_000)
+        hashed = Keypair.create_from_seed(bytes([77]) * 32, CRYPTO_HASHED)
+        substrate.seed(
+            "HashedAccounts",
+            "Accounts",
+            [hashed.ss58_address],
+            {
+                "descriptor": descriptor_value(bytes(hashed.hashed_descriptor)),
+                "generation": 0,
+                "commitment": hashed.hashed_current_commitment,
+            },
+        )
+        addr = receiving_address(hashed)
+        alice_wallet = dev_wallet("//Alice", "//Alice//hot")
+        client = Client(substrate=substrate)
+        plan = asyncio.run(
+            client.plan(AttestPersonhood(coldkey_ss58=addr, person_id=PERSON_A), alice_wallet)
+        )
+        assert plan.ok
+        built = asyncio.run(
+            AttestPersonhood(coldkey_ss58=addr, person_id=PERSON_A).build(substrate, alice_wallet)
+        )
+        assert built.params["coldkey"] == hashed.ss58_address
+
+    def test_revoke_and_unlink_preflight_warn_on_missing_and_reversed_direction(self):
+        substrate = FakeSubstrate()
+        alice_wallet = dev_wallet("//Alice", "//Alice//hot")
+        bob_wallet = dev_wallet("//Bob", "//Bob//hot")
+        client = Client(substrate=substrate)
+
+        # Missing row warns before signing without blocking atomic batches.
+        missing = asyncio.run(client.plan(RevokePersonhood(coldkey_ss58=BOB), alice_wallet))
+        assert missing.ok
+        assert any("no attestation currently exists" in w for w in missing.warnings)
+
+        # Seed Alice -> Bob; if Bob calls revoke_personhood(Alice), hint unlink_personhood.
+        substrate.seed(
+            "Personhood",
+            "Attestations",
+            [ALICE, BOB],
+            {"person_id": PERSON_A, "expires_at": None, "deposit": 1_000_000},
+        )
+        reversed_plan = asyncio.run(client.plan(RevokePersonhood(coldkey_ss58=ALICE), bob_wallet))
+        assert reversed_plan.ok
+        assert any("unlink_personhood" in w for w in reversed_plan.warnings)
+
+        # Existing row reports refund destination in effects and facts.
+        unlink_plan = asyncio.run(client.plan(UnlinkPersonhood(attester_ss58=ALICE), bob_wallet))
+        assert unlink_plan.ok
+        assert any(ALICE in e and "τ0.001000000" in e for e in unlink_plan.effects)
+
 
 class TestPersonhoodReads:
     def test_attestation_handles_absent_active_inclusive_and_expired(self):
@@ -133,7 +264,7 @@ class TestPersonhoodReads:
         with pytest.raises(ValueError):
             asyncio.run(client.identity.attestation(ALICE, BOB))
 
-    def test_subnet_personhood_deduplicates_coldkeys_in_single_batch(self):
+    def test_subnet_personhood_and_coldkey_batch_deduplicate_in_single_rpc(self):
         substrate = FakeSubstrate()
         substrate.block = 50
         substrate.seed_runtime(
@@ -183,6 +314,48 @@ class TestPersonhoodReads:
             (0, True, PERSON_A),
             (1, True, PERSON_A),
             (2, False, PERSON_B),
+        ]
+        assert set(rows[0].keys()) == {
+            "uid",
+            "hotkey",
+            "coldkey",
+            "valid",
+            "person_id",
+            "expires_at",
+        }
+
+        by_ck = asyncio.run(client.identity.attestations_for_coldkeys(ALICE, [ALICE, ALICE, BOB]))
+        assert len(batch_calls) == 2
+        assert batch_calls[1] == [[ALICE, ALICE], [ALICE, BOB]]
+        assert by_ck[ALICE] is not None and by_ck[ALICE].valid is True
+        assert by_ck[BOB] is not None and by_ck[BOB].valid is False
+
+    def test_attester_attestations_lists_active_before_expired(self):
+        substrate = FakeSubstrate()
+        substrate.block = 50
+        substrate.seed_map(
+            "Personhood",
+            "Attestations",
+            [
+                (
+                    (ALICE, ALICE),
+                    {"person_id": PERSON_A, "expires_at": 49, "deposit": 1_000_000},
+                ),
+                (
+                    (ALICE, BOB),
+                    {"person_id": PERSON_B, "expires_at": 60, "deposit": 1_000_000},
+                ),
+                (
+                    (BOB, ALICE),
+                    {"person_id": PERSON_A, "expires_at": None, "deposit": 1_000_000},
+                ),
+            ],
+        )
+        client = Client(substrate=substrate)
+        rows = asyncio.run(client.identity.attester_attestations(ALICE))
+        assert [(r["coldkey"], r["valid"], r["person_id"]) for r in rows] == [
+            (BOB, True, PERSON_B),
+            (ALICE, False, PERSON_A),
         ]
 
 
