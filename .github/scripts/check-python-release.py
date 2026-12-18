@@ -36,6 +36,8 @@ PUBLISHER_WORKFLOWS = (
     "publish-python-stable.yml",
 )
 MAX_RESPONSE_SIZE = 10 * 1024 * 1024
+# The bittensor-core 0.1.22 archive is ~30 MiB. Keep JSON and member limits separate.
+MAX_SDIST_SIZE = 64 * 1024 * 1024
 PUBLISH_PREDICATE = "https://docs.pypi.org/attestations/publish/v1"
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 
@@ -352,9 +354,9 @@ def download_sdist(entry: dict[str, Any]) -> bytes:
     ):
         raise ApiError("invalid PyPI source distribution URL")
     with urlopen(url, timeout=30) as response:
-        data = response.read(MAX_RESPONSE_SIZE + 1)
+        data = response.read(MAX_SDIST_SIZE + 1)
     if (
-        len(data) > MAX_RESPONSE_SIZE
+        len(data) > MAX_SDIST_SIZE
         or hashlib.sha256(data).hexdigest() != entry["digests"]["sha256"]
     ):
         raise ApiError("PyPI source distribution size or digest mismatch")
@@ -399,11 +401,13 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
     root = filename.removesuffix(".tar.gz") + "/"
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         published = {}
+        published_files = set()
         for member in archive:
-            if not member.name.startswith(root):
+            if not member.isfile() or not member.name.startswith(root):
                 continue
             path = member.name.removeprefix(root)
-            if not member.isfile() or not (path.startswith(roots) or path in manifests):
+            published_files.add(path)
+            if not (path.startswith(roots) or path in manifests):
                 continue
             if path in published or member.size > MAX_RESPONSE_SIZE:
                 raise ApiError("invalid member in PyPI source distribution")
@@ -415,9 +419,28 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
             if not sdk and path == "pyproject.toml"
             else prefix + path
         )
-        if path not in published or manifest(published.pop(path), path) != manifest(
-            Path(current).read_bytes(), path
-        ):
+        if path not in published:
+            return False
+        shipped = manifest(published.pop(path), path)
+        expected = manifest(Path(current).read_bytes(), path)
+        if path == "sdk/bittensor-core/Cargo.toml":
+            # Cargo omits explicit targets excluded by the crate's package
+            # include list. Target paths are relative to this Cargo.toml.
+            crate_dir = Path(path).parent
+            for key in ("test", "bench", "example"):
+                if key not in expected:
+                    continue
+                kept = [
+                    target
+                    for target in expected[key]
+                    if "path" not in target
+                    or (crate_dir / target["path"]).as_posix() in published_files
+                ]
+                if kept:
+                    expected[key] = kept
+                else:
+                    del expected[key]
+        if shipped != expected:
             return False
     return local == published
 

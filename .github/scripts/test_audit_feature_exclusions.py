@@ -83,6 +83,11 @@ class AuditExclusions(unittest.TestCase):
             with self.subTest(tree=tree):
                 self.assertTrue(module.violations(tree))
 
+    def test_wasmtime_async_and_gc_require_review(self):
+        for feature in ("async", "gc", "gc-drc"):
+            with self.subTest(feature=feature):
+                self.assertTrue(module.violations(f"wasmtime v8.0.1 cache,{feature}"))
+
 
 if __name__ == "__main__":
     unittest.main()

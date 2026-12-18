@@ -41,8 +41,11 @@ export default function Page() {
             <strong>Activation.</strong> At upgrade, the price gate stays on, the maturity discount
             starts at zero and the flow gate stays off. The chain begins recording flow immediately.
             Separate root calls control each stage without resetting that history. We will enable
-            the flow gate separately. The preview shows all three stages active, with the full
-            maturity discount.
+            the flow gate separately. The preview uses the{' '}
+            <a className={styles.inline_link} href='/releases/v600-upgrade'>
+              V600 ranking formula
+            </a>{' '}
+            with all three stages active and the full maturity discount.
           </p>
           <FlowGate />
         </section>
@@ -62,10 +65,16 @@ export default function Page() {
             after the maturity adjustment.
           </p>
           <p>
-            <strong>3. Flow gate.</strong> Rank the subnets that still have weight by credited TAO,
-            highest first. At rank 48, half of the remaining weight passes. With temperature 50,
-            about 60% passes at rank 28 and 40% at rank 68. Lower temperatures sharpen the
-            transition. A subnet can rank well even with negative flow if others lose more TAO.
+            <strong>3. Flow gate.</strong> V509 ranks by signed credited TAO. Starting in V600, for
+            each enabled subnet with positive weight, divide signed credited TAO by the square root
+            of its current TAO reserve. Higher scores rank first. Ties go to the lower subnet ID.
+            With an empty pool, positive flow ranks first, negative flow ranks last and zero flow
+            still scores zero.
+          </p>
+          <p>
+            At rank 48, half of the remaining weight passes. With temperature 50, about 60% passes
+            at rank 28 and 40% at rank 68. Lower temperatures sharpen the transition. For the same
+            outflow, the larger pool ranks higher.
           </p>
           <pre className={styles.code_block}>{`Pending fraction = min(pending TAO / pool TAO, 1)
 Matured price    = moving price × max(0, 1 − λ × pending fraction)
@@ -110,11 +119,10 @@ Emission share   = weight / sum of all eligible weights`}</pre>
             maturing there. Transfers within the same subnet leave its total unchanged.
           </p>
           <p>
-            <strong>Conviction.</strong> A lock limits how quickly the holder can leave. The gate
-            recognizes some of that commitment up front, up to the pending balance. At the proposed
-            settings, locking a fresh 100 TAO purchase credits about 68 TAO immediately. Even a
-            perpetual lock can enter the unlock schedule, so both lock types use that schedule for
-            their base credit. Only the remaining uncredited portion can accelerate.
+            <strong>Conviction.</strong> A lock limits how quickly the holder can leave. Locking
+            existing stake gives no immediate credit. Buying and locking in a single call earns a
+            bonus only when <code>FlowLockBonusBps</code> is positive. It defaults to zero. The
+            purchase still matures over time.
           </p>
           <p>
             <strong>Alpha burns and gamma.</strong> Burning purchased alpha removes the option to

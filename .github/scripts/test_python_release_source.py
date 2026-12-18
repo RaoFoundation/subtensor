@@ -1,5 +1,6 @@
 """Regression checks for the release PR's published-source comparison."""
 
+import hashlib
 import io
 import runpy
 import subprocess
@@ -84,6 +85,62 @@ class ReleaseSourceTests(unittest.TestCase):
                 checks["IncompleteRelease"], "one is already on PyPI"
             ):
                 check(**args)
+
+    def test_sdist_has_separate_limit_and_requires_matching_digest(self):
+        download = checks["download_sdist"]
+        data = b"archive"
+        entry = {
+            "url": "https://files.pythonhosted.org/core.tar.gz",
+            "digests": {"sha256": hashlib.sha256(data).hexdigest()},
+        }
+        with patch.dict(
+            download.__globals__,
+            MAX_RESPONSE_SIZE=3,
+            MAX_SDIST_SIZE=len(data),
+            urlopen=lambda *args, **kwargs: io.BytesIO(data),
+        ):
+            self.assertEqual(download(entry), data)
+            with patch.dict(download.__globals__, MAX_SDIST_SIZE=len(data) - 1):
+                with self.assertRaises(checks["ApiError"]):
+                    download(entry)
+            entry["digests"]["sha256"] = "0" * 64
+            with self.assertRaises(checks["ApiError"]):
+                download(entry)
+
+    def test_core_targets_are_relative_to_the_packaged_crate(self):
+        cargo = b'[package]\nname = "core"\ninclude = ["src/**"]\n'
+        target = b'[[test]]\nname = "e2e"\npath = "tests/e2e.rs"\n'
+        files = {
+            "pyproject.toml": b"[tool.maturin]\n",
+            "sdk/bittensor-core-py/Cargo.toml": b'[package]\nname = "bindings"\n',
+            "sdk/bittensor-core/Cargo.toml": cargo,
+        }
+
+        def matches():
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as archive:
+                for path, content in files.items():
+                    entry = tarfile.TarInfo("core/" + path)
+                    entry.size = len(content)
+                    archive.addfile(entry, io.BytesIO(content))
+            return checks["source_matches"](data.getvalue(), "core.tar.gz", sdk=False)
+
+        with tempfile.TemporaryDirectory() as root, chdir(root):
+            core = Path("sdk/bittensor-core")
+            bindings = Path("sdk/bittensor-core-py")
+            core.mkdir(parents=True)
+            bindings.mkdir()
+            (core / "Cargo.toml").write_bytes(cargo + target)
+            (bindings / "Cargo.toml").write_bytes(files[str(bindings / "Cargo.toml")])
+            (bindings / "pyproject.toml").write_bytes(files["pyproject.toml"])
+            subprocess.run(["git", "init", "-q"], check=True)
+            self.assertTrue(matches())
+            files["sdk/bittensor-core/tests/e2e.rs"] = b""
+            self.assertFalse(matches())
+            files["sdk/bittensor-core/Cargo.toml"] = cargo + target
+            self.assertTrue(matches())
+            files["sdk/bittensor-core/Cargo.toml"] += b"test = false\n"
+            self.assertFalse(matches())
 
 
 if __name__ == "__main__":

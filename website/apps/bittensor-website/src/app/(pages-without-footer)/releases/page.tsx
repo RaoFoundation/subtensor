@@ -23,6 +23,14 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v600',
+    date: 'Proposed',
+    title: 'Flow rank and pool size',
+    summary:
+      'The flow gate ranks subnets by signed credited TAO divided by the square root of their TAO reserve. Credited balances and gate settings stay the same.',
+    href: '/releases/v600-upgrade',
+  },
+  {
     tag: 'v509',
     date: 'Proposed',
     title: 'The Flow Gate',
