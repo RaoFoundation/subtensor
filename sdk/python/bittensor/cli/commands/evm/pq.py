@@ -20,7 +20,7 @@ from .... import wallets
 from ...._transport.codec import ss58_decode, ss58_encode
 from ....balance import Balance
 from ....evm import precompiles as evm_precompiles
-from ....evm.addresses import normalize_h160, resolve_evm_recipient
+from ....evm.addresses import is_h160, normalize_h160, resolve_evm_recipient
 from ....evm.rpc import balance_to_wei
 from ....pq_evm import (
     evm_execution_succeeded,
@@ -1351,13 +1351,14 @@ def transfer(
     app_ctx = ctx_of(ctx)
     try:
         value = balance_to_wei(Balance.from_tao(amount))
-        if dest.startswith("0x"):
-            target = bytes.fromhex(normalize_h160(dest)[2:])
+        dest_text = dest.strip()
+        if dest_text.startswith(("0x", "0X")) or is_h160("0x" + dest_text):
+            target = bytes.fromhex(normalize_h160(dest_text)[2:])
             data = b""
         else:
             precompile = evm_precompiles.get_precompile("balance-transfer")
             target = bytes.fromhex(precompile.address.removeprefix("0x"))
-            encoded = evm_precompiles.encode_call(precompile.function("transfer"), [dest])
+            encoded = evm_precompiles.encode_call(precompile.function("transfer"), [dest_text])
             data = bytes.fromhex(encoded.removeprefix("0x"))
         preview = _review_and_confirm_pq_evm_call(
             app_ctx,
