@@ -243,15 +243,18 @@ impl<T: Config> Pallet<T> {
             let mut unfinished = false;
             if let Some(status) = Self::market_status(id) {
                 let list = status == MarketStatus::Open;
+                // A token keeps the last name of its subnet once the subnet is gone: its
+                // holders still sell it under that name.
+                let rename = status != MarketStatus::WindingDown;
                 for bridge in bridges.iter().copied() {
-                    if !Self::has_room(bridge) || !Self::needs_message(id, bridge, list) {
+                    if !Self::has_room(bridge) || !Self::needs_message(id, bridge, list, rename) {
                         continue;
                     }
                     if messages == 0 {
                         unfinished = true;
                         break;
                     }
-                    if Self::list_or_rename(id, bridge, list) {
+                    if Self::list_or_rename(id, bridge, list, rename) {
                         used = used.saturating_add(list_weight);
                         messages = messages.saturating_sub(1);
                     }
@@ -267,17 +270,17 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Whether [`Pallet::list_or_rename`] would queue a message for `netuid` on `bridge`.
-    fn needs_message(netuid: NetUid, bridge: BridgeId, list: bool) -> bool {
+    fn needs_message(netuid: NetUid, bridge: BridgeId, list: bool, rename: bool) -> bool {
         match Tokens::<T>::get(bridge, SpokeAsset::Alpha(netuid)) {
             None => list && AlphaTokenCode::<T>::contains_key(bridge),
-            Some(token) => Self::token_identity(netuid).0 != token.name,
+            Some(token) => rename && Self::token_identity(netuid).0 != token.name,
         }
     }
 
     /// Lists the market of `netuid` on `bridge` if it is not listed there and `list`
-    /// allows, or renames its token there if the subnet published another name. Returns
-    /// whether it queued a message.
-    fn list_or_rename(netuid: NetUid, bridge: BridgeId, list: bool) -> bool {
+    /// allows, or renames its token there if the subnet published another name and
+    /// `rename` allows. Returns whether it queued a message.
+    fn list_or_rename(netuid: NetUid, bridge: BridgeId, list: bool, rename: bool) -> bool {
         let asset = SpokeAsset::Alpha(netuid);
         match Tokens::<T>::get(bridge, asset) {
             None if !list => false,
@@ -285,6 +288,7 @@ impl<T: Config> Pallet<T> {
                 Some(address) => Self::do_list_market(netuid, bridge, address).is_ok(),
                 None => false,
             },
+            Some(_) if !rename => false,
             Some(mut token) => {
                 let (name, _) = Self::token_identity(netuid);
                 if name == token.name {

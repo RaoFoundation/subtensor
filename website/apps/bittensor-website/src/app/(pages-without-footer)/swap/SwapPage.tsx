@@ -177,8 +177,23 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const [payout, setPayoutState] = useState<string | null>(null);
   const service: Service | null = services.find((s) => s.account === serviceAccount) ?? null;
   const holding: Holding | null = token ? (holdings[token.address] ?? null) : null;
+  // A token that the wallet does not hold cannot be sold: show its purchase instead.
+  const holdsNone = holding !== null && holding.balance === ZERO;
+  // A token of a dissolved subnet can only be sold.
+  const closedHeld = Boolean(token?.closed) && holding !== null && holding.balance > ZERO;
+  useEffect(() => {
+    if (holdsNone) setSide('buy');
+    else if (closedHeld) setSide('sell');
+  }, [holdsNone, closedHeld, token?.address]);
   const effectiveSide: Side = mode === 'credits' || mode === 'tusd' ? 'buy' : side;
   const tusdAccount = useMemo(() => accountOf(tusdAddress), [tusdAddress]);
+  // A purchase pays with the chosen coin; a sale pays out in the coin the vault pays this
+  // account in.
+  const payoutSymbol =
+    coins.find((c) => c.address.toLowerCase() === payout?.toLowerCase())?.symbol ??
+    coins[0]?.symbol ??
+    STABLE;
+  const tradeSymbol = effectiveSide === 'sell' ? payoutSymbol : stableSymbol;
   const tradeAccount = account ?? PLACEHOLDER;
 
   const trade = useMemo(
@@ -191,9 +206,9 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         tusdAccount,
         tradeAccount,
         amountText,
-        stableSymbol,
+        tradeSymbol,
       ),
-    [mode, effectiveSide, token, service, tusdAccount, tradeAccount, amountText, stableSymbol],
+    [mode, effectiveSide, token, service, tusdAccount, tradeAccount, amountText, tradeSymbol],
   );
 
   useEffect(() => {
@@ -321,7 +336,10 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           setTusdHeld(null);
         }
         if (trade) {
-          setCaps(await loadLiveCaps(rails, trade.target, trade.amountWallet, config.caps));
+          // The deposit bounds are in dollars: they limit what a purchase pays, not the
+          // tokens that a sale burns.
+          const paid = trade.source.kind === 'stable' ? trade.amountWallet : null;
+          setCaps(await loadLiveCaps(rails, trade.target, paid, config.caps));
         }
       }
     } catch (cause) {
@@ -452,6 +470,12 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                   },
                   proofs: {
                     ...prev.proofs,
+                    // The hub acted on the order: its message had the signers' quorum.
+                    signerQuorum: {
+                      collected: config.signers.threshold,
+                      threshold: config.signers.threshold,
+                      stuck: false,
+                    },
                     hubSettlement: {
                       status: current.status,
                       detail:
@@ -1050,8 +1074,9 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               </button>
               {salesOnly && (
                 <p className={styles.problem}>
-                  {token?.name} takes sales only now: its pool on Bittensor is too thin. You can
-                  still sell what you hold.
+                  {token?.closed
+                    ? `${token.name}: its subnet was dissolved on Bittensor. You can still sell what you hold.`
+                    : `${token?.name} takes sales only now: its pool on Bittensor is too thin. You can still sell what you hold.`}
                 </p>
               )}
               {!connected && (
@@ -1361,7 +1386,7 @@ function ModeFields(props: {
           {alphaTokens.map((option) => (
             <option key={option.netuid} value={option.netuid}>
               {option.symbol} · {option.name} · subnet {option.netuid}
-              {option.salesOnly ? ' · sales only' : ''}
+              {option.closed ? ' · subnet closed, sales only' : option.salesOnly ? ' · sales only' : ''}
             </option>
           ))}
         </select>
@@ -1728,7 +1753,9 @@ function Holdings({
       <p className={styles.sub}>
         {holding?.worth != null
           ? `worth ${formatUnits9(holding.worth)} ${token.kind === 'alpha' ? 'alpha' : 'TAO'}`
-          : 'in your wallet when connected'}
+          : holding
+            ? 'in your wallet'
+            : 'in your wallet when connected'}
         {change && (
           <span className={clsx(styles.change, change.startsWith('−') && styles.changeDown)}>
             {change} since bought

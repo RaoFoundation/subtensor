@@ -32,6 +32,8 @@ export type Token = {
   name: string;
   /** An alpha token whose market takes sales only: its pool is thin, or it is blocked. */
   salesOnly?: boolean;
+  /** An alpha token whose subnet was dissolved: its holders can still sell it. */
+  closed?: boolean;
 };
 
 /** What an account holds of a token. */
@@ -125,6 +127,8 @@ type TokenCache = {
   alphas: Map<number, string>;
 };
 const tokenCaches = new WeakMap<Rails, TokenCache>();
+/** How many basket ids the page looks for when the settings name none. */
+const BASKET_IDS_PROBED = 8;
 /** How often the page asks for the list of tokens again. */
 const TOKENS_TTL_MS = 60_000;
 
@@ -163,7 +167,7 @@ export async function loadTokens(rails: Rails): Promise<Token[]> {
     wanted.length > 0
       ? wanted.flatMap((netuid) => listed.filter((market) => market.netuid === netuid))
       : [...listed].sort((a, b) => a.netuid - b.netuid)
-  ).filter((market) => market.status !== 'windingDown');
+  );
   // Which tokens the portal has created since the last load.
   const unknown = chosen.filter((market) => !cache.alphas.has(market.netuid));
   const portal = await rails.portal.getAddress();
@@ -191,14 +195,33 @@ export async function loadTokens(rails: Rails): Promise<Token[]> {
         address,
         name: label.name + market.name,
         symbol: label.symbol + market.symbol,
-        salesOnly: market.status === 'salesOnly',
+        salesOnly: market.status !== 'open',
+        closed: market.status === 'windingDown',
       },
     ];
   });
+  // Without a list in the settings, the page offers every basket that the portal has a
+  // token for, among the first ids.
+  const basketIds =
+    rails.config.baskets.length > 0
+      ? rails.config.baskets
+      : Array.from({length: BASKET_IDS_PROBED}, (_, i) => i + 1);
+  const found = await multicall(
+    rails,
+    basketIds.map((basket) => ({
+      target: portal,
+      data: PORTAL.encodeFunctionData('basketTokens', [basket]),
+    })),
+  );
+  const knownBaskets = new Map<number, string>();
+  basketIds.forEach((basket, i) => {
+    const data = found[i];
+    if (!data) return;
+    const address = String(PORTAL.decodeFunctionResult('basketTokens', data)[0]);
+    if (!/^0x0+$/.test(address)) knownBaskets.set(basket, address);
+  });
   const baskets = await Promise.all(
-    rails.config.baskets.map(async (basket) => {
-      const address: string = await rails.portal.basketTokens(basket);
-      if (/^0x0+$/.test(address)) return null;
+    [...knownBaskets.entries()].map(async ([basket, address]) => {
       const token = new Contract(address, ERC20_ABI, rails.spoke);
       const [symbol, name] = (await Promise.all([token.symbol(), token.name()])) as string[];
       const found: Token = {kind: 'basket', netuid: basket, address, symbol, name};
@@ -471,24 +494,39 @@ export async function findAnswer(
   fromBlock: number,
 ): Promise<Answer | null> {
   // A filter names every field of the event in order. `order` is the seventh.
-  const logs = await rails.portal.queryFilter(
-    rails.portal.filters.Credited(null, null, null, null, null, null, nonce),
-    fromBlock,
-  );
-  for (const log of logs) {
-    const parsed = PORTAL.parseLog({topics: [...log.topics], data: log.data});
-    if (parsed?.args.answersOrder) {
-      return {
-        amount: parsed.args.amount,
-        refund: parsed.args.refund,
-        hash: log.transactionHash,
-        to: String(parsed.args.to),
-        asset: Number(parsed.args.asset),
-      };
+  const filter = rails.portal.filters.Credited(null, null, null, null, null, null, nonce);
+  const key = `${rails.config.contracts?.portal}:${nonce}`;
+  const latest = await rails.spoke.getBlockNumber();
+  // A public endpoint serves logs of a few blocks at a time, so the page reads them in
+  // windows, and goes on next time from where it stopped.
+  let start = Math.max(fromBlock, scannedTo.get(key) ?? 0);
+  for (let window = 0; window < LOG_WINDOWS_PER_CALL && start <= latest; window++) {
+    const end = Math.min(start + LOG_RANGE - 1, latest);
+    const logs = await rails.portal.queryFilter(filter, start, end);
+    for (const log of logs) {
+      const parsed = PORTAL.parseLog({topics: [...log.topics], data: log.data});
+      if (parsed?.args.answersOrder) {
+        return {
+          amount: parsed.args.amount,
+          refund: parsed.args.refund,
+          hash: log.transactionHash,
+          to: String(parsed.args.to),
+          asset: Number(parsed.args.asset),
+        };
+      }
     }
+    start = end + 1;
+    scannedTo.set(key, start);
   }
   return null;
 }
+
+/** The most blocks that one log query spans: Base's public endpoint allows 200. */
+const LOG_RANGE = 200;
+/** The most log queries of one look for an answer. */
+const LOG_WINDOWS_PER_CALL = 5;
+/** For each order, the first block that no look for its answer has read yet. */
+const scannedTo = new Map<string, number>();
 
 /**
  * The stablecoin that the hub told the portal to pay `account` and the vault has not

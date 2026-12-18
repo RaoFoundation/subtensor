@@ -25,6 +25,10 @@ import {describe} from './useWallet';
 
 const REFRESH_MS = 6_000;
 const QUOTE_DELAY_MS = 350;
+/** How long the page waits before it asks again for a quote that failed. */
+const QUOTE_RETRY_MS = 1_500;
+/** How often the page asks again for the quote of an order that has not changed. */
+const QUOTE_REFRESH_MS = 10_000;
 const ORDER_POLL_MS = 2_500;
 
 /** The canonical tokens on the spoke. `null` while they load. */
@@ -166,21 +170,38 @@ export function useQuote(
     }
     let cancelled = false;
     setState({state: 'loading'});
+    // A public endpoint drops a read now and then: a quote is asked again twice before the
+    // page shows that it failed.
+    const ask = (tries: number): Promise<Quote> =>
+      quote(rails, source, amount, target).catch((cause) =>
+        tries > 0 && !cancelled
+          ? new Promise<Quote>((resolve) => setTimeout(resolve, QUOTE_RETRY_MS)).then(() =>
+              ask(tries - 1),
+            )
+          : Promise.reject(cause),
+      );
+    const show = (result: Quote) => {
+      if (cancelled) return;
+      setState(
+        result.ok
+          ? {state: 'ready', amountOut: result.amountOut}
+          : {state: 'refused', reason: result.reason},
+      );
+    };
     const timer = setTimeout(() => {
-      quote(rails, source, amount, target)
-        .then((result: Quote) => {
-          if (cancelled) return;
-          setState(
-            result.ok
-              ? {state: 'ready', amountOut: result.amountOut}
-              : {state: 'refused', reason: result.reason},
-          );
-        })
+      ask(2)
+        .then(show)
         .catch((cause) => !cancelled && setState({state: 'error', message: describe(cause)}));
     }, QUOTE_DELAY_MS);
+    // The quote is asked again while the order stays the same, so that it never goes
+    // stale on the review screen. A failed refresh keeps the last answer.
+    const again = setInterval(() => {
+      quote(rails, source, amount, target).then(show, () => undefined);
+    }, QUOTE_REFRESH_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      clearInterval(again);
     };
     // `key` stands for source, amount and target.
     // eslint-disable-next-line react-hooks/exhaustive-deps

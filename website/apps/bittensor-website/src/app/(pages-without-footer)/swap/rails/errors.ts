@@ -32,6 +32,7 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
     reason?: string;
     message?: string;
     code?: unknown;
+    action?: string;
     data?: {message?: string};
     info?: {error?: {code?: unknown; message?: string}};
   };
@@ -105,7 +106,9 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
   // A public endpoint that limits requests answers a read with an error that ethers reports
   // as a revert without data: it is the endpoint, not the contract.
   const inner = error.info?.error;
+  // The portal's views do not revert: a read that fails without data is the endpoint's.
   const limited =
+    (code === 'CALL_EXCEPTION' && error.action === 'call' && /missing revert data/i.test(message)) ||
     String(inner?.code) === '-32007' ||
     String(inner?.code) === '-32005' ||
     /\/sec|rate.?limit|too many requests/i.test(inner?.message ?? '');

@@ -346,6 +346,28 @@ fn a_rename_is_queued_once() {
 }
 
 #[test]
+fn a_dissolved_subnets_token_keeps_its_name() {
+    new_test_ext().execute_with(|| {
+        automatic();
+        add_subnet(1, "Apex");
+        walk_around();
+        flush();
+        // The subnet and its name are gone: the token keeps the name its holders know.
+        set_subnet_status(1, SubnetStatus::Absent);
+        for _ in 0..(2 * (NETUID_BOUND / 8 + 1)) {
+            walk();
+            assert!(
+                !flush()
+                    .iter()
+                    .any(|outbound| matches!(outbound.message, Message::RenameToken { .. }))
+            );
+        }
+        let token = Tokens::<Test>::get(BASE, SpokeAsset::Alpha(netuid(1))).unwrap();
+        assert_eq!(token.name.to_vec(), b"Apex".to_vec());
+    });
+}
+
+#[test]
 fn a_dissolved_subnet_is_not_listed() {
     new_test_ext().execute_with(|| {
         automatic();
