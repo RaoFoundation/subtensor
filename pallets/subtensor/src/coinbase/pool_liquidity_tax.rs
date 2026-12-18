@@ -88,6 +88,7 @@ impl<T: Config> Pallet<T> {
             return weight;
         }
         let floor = POOL_LIQUIDITY_TAX_FLOOR;
+        let current_block = Self::get_current_block_as_u64();
         let netuids = Self::get_all_subnet_netuids();
         weight.saturating_accrue(T::DbWeight::get().reads(1));
         for netuid in netuids {
@@ -98,18 +99,39 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             if let Some((tao, alpha)) = Self::tax_subnet_pool(netuid, f_q64, floor) {
-                // Account + reserves + issuance/stake + alpha-out/asset.
-                weight.saturating_accrue(T::DbWeight::get().reads_writes(6, 6));
-                Self::deposit_event(Event::PoolLiquidityTaxed {
-                    netuid,
-                    tao_burned: tao,
-                    alpha_burned: alpha,
+                // Account + reserves + issuance/stake + alpha-out/asset + pending accumulator.
+                weight.saturating_accrue(T::DbWeight::get().reads_writes(7, 7));
+                PendingPoolLiquidityTax::<T>::mutate(netuid, |slot| match slot {
+                    Some((_, acc_tao, acc_alpha)) => {
+                        *acc_tao = acc_tao.saturating_add(tao);
+                        *acc_alpha = acc_alpha.saturating_add(alpha);
+                    }
+                    None => {
+                        *slot = Some((current_block, tao, alpha));
+                    }
                 });
             } else {
                 weight.saturating_accrue(T::DbWeight::get().reads(2));
             }
         }
         weight
+    }
+
+    /// Emits a single summary `PoolLiquidityTaxed` event for `netuid` covering
+    /// `start_block..=end_block` and clears its pending accumulator, if non-zero.
+    pub(crate) fn flush_pending_pool_liquidity_tax(netuid: NetUid, end_block: u64) {
+        if let Some((start_block, tao_burned, alpha_burned)) =
+            PendingPoolLiquidityTax::<T>::take(netuid)
+            && (!tao_burned.is_zero() || !alpha_burned.is_zero())
+        {
+            Self::deposit_event(Event::PoolLiquidityTaxed {
+                netuid,
+                start_block,
+                end_block,
+                tao_burned,
+                alpha_burned,
+            });
+        }
     }
 
     /// Burns a matched fraction of the reserves of `netuid`. Returns amounts burned.

@@ -581,9 +581,6 @@ impl<T: Config> Pallet<T> {
             }
         }
 
-        if current_enabled != enabled {
-            Self::flow_set_perpetual(netuid, coldkey, enabled);
-        }
         if enabled {
             DecayingLock::<T>::insert(coldkey, netuid, false);
         } else {
@@ -723,7 +720,7 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         hotkey: &T::AccountId,
         amount: AlphaBalance,
-        user_purchase: bool,
+        _user_purchase: bool,
     ) -> dispatch::DispatchResult {
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
         ensure!(!amount.is_zero(), Error::<T>::AmountTooLow);
@@ -760,14 +757,6 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InsufficientStakeForLock
         );
 
-        if user_purchase {
-            Self::flow_lock(
-                netuid,
-                coldkey,
-                amount,
-                lockable.saturating_sub(before.locked_mass),
-            );
-        }
         let conviction_delta = if model.owner_lock {
             U64F64::saturating_from_num(u64::from(amount))
         } else {

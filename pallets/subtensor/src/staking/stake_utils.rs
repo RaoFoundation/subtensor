@@ -1152,6 +1152,9 @@ impl<T: Config> Pallet<T> {
                         &block_author,
                         fee_swap.amount_paid_out.into(),
                     )?;
+                    if !netuid.is_root() {
+                        Self::flow_out(netuid, fee_swap.amount_paid_out);
+                    }
                 }
                 Ok(fee_swap.amount_paid_out)
             }
@@ -1237,7 +1240,7 @@ impl<T: Config> Pallet<T> {
         // Refuse to strip conviction-locked or collateral-bonded alpha even when
         // callers (e.g. alpha fee withdrawal) skip the remove-stake validators.
         // Reuse the validated pre-debit total for flow attribution.
-        let (total_before, _, available) = Self::stake_availability(coldkey, netuid);
+        let (_, _, available) = Self::stake_availability(coldkey, netuid);
         ensure!(available >= alpha, Error::<T>::StakeUnavailable);
         Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
 
@@ -1284,8 +1287,7 @@ impl<T: Config> Pallet<T> {
 
         // Record TAO outflow
         if !netuid.is_root() {
-            Self::flow_out(netuid, swap_result.amount_paid_out);
-            Self::flow_unstake(netuid, coldkey, alpha.saturating_sub(refund), total_before);
+            Self::flow_sell(netuid, swap_result.amount_paid_out);
         }
         Self::record_tao_outflow(
             netuid,
@@ -1335,6 +1337,20 @@ impl<T: Config> Pallet<T> {
         price_limit: TaoBalance,
         drop_fees: bool,
     ) -> Result<AlphaBalance, DispatchError> {
+        Self::stake_into_subnet_with_paid(hotkey, coldkey, netuid, tao, price_limit, drop_fees)
+            .map(|(_, alpha)| alpha)
+    }
+
+    /// Inner helper for `stake_into_subnet` returning `(tao_paid_in, alpha_out)`, where
+    /// `tao_paid_in` is the exact actual TAO swapped into the pool (matching `flow_buy`).
+    pub(crate) fn stake_into_subnet_with_paid(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        tao: TaoBalance,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> Result<(TaoBalance, AlphaBalance), DispatchError> {
         // Root stake is the claimant base for queued basket deposits: flush the hotkey's
         // pending dividend credits before the new stake lands, so it can't capture
         // flushable dividends earned before it arrived.
@@ -1396,7 +1412,7 @@ impl<T: Config> Pallet<T> {
         }
 
         // Record TAO inflow
-        Self::flow_buy(netuid, coldkey, swap_result.amount_paid_in);
+        Self::flow_buy(netuid, swap_result.amount_paid_in);
         Self::record_tao_inflow(netuid, swap_result.amount_paid_in.into());
 
         // Cleanup locks if needed
@@ -1436,7 +1452,10 @@ impl<T: Config> Pallet<T> {
             swap_result.fee_paid,
         );
 
-        Ok(swap_result.amount_paid_out.into())
+        Ok((
+            swap_result.amount_paid_in.into(),
+            swap_result.amount_paid_out.into(),
+        ))
     }
 
     /// Transfers stake between coldkeys and/or hotkey within one subnet without running it
@@ -1529,7 +1548,7 @@ impl<T: Config> Pallet<T> {
         // The lock must follow the stake to the destination hotkey, otherwise a
         // hotkey-changing transfer would leave the recipient's lock and conviction
         // stranded on the origin hotkey.
-        let total_before = Self::transfer_lock_with_policy(
+        let _ = Self::transfer_lock_with_policy(
             origin_coldkey,
             destination_coldkey,
             destination_hotkey,
@@ -1563,13 +1582,6 @@ impl<T: Config> Pallet<T> {
             Self::maybe_become_delegate(destination_hotkey);
         }
 
-        Self::flow_transfer_from_total(
-            netuid,
-            origin_coldkey,
-            destination_coldkey,
-            Some(alpha_removed),
-            Some(total_before),
-        );
         // Increase alpha on destination keys by exactly what the origin lost
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
             destination_hotkey,

@@ -672,16 +672,6 @@ pub mod pallet {
             /// New setting.
             value: u64,
         },
-        /// Changed the perpetual lock bonus in basis points.
-        FlowPerpetualLockBonusBpsSet {
-            /// New setting.
-            value: u64,
-        },
-        /// Changed the decaying lock bonus in basis points.
-        FlowDecayingLockBonusBpsSet {
-            /// New setting.
-            value: u64,
-        },
         /// Changed the scale of the surviving opening debit eligible for cover.
         FlowCoverCapBpsSet {
             /// New setting.
@@ -717,8 +707,8 @@ pub mod pallet {
             /// Whether the price gate is enabled.
             enabled: bool,
         },
-        /// Changed the stake bonus in basis points.
-        FlowStakeBonusBpsSet {
+        /// Changed the atomic add-stake-and-lock flow bonus in basis points.
+        FlowLockBonusBpsSet {
             /// New setting.
             value: u64,
         },
@@ -3060,32 +3050,6 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Set the perpetual lock bonus in basis points.
-        #[pallet::call_index(146)]
-        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_perpetual_lock_bonus_bps())]
-        pub fn sudo_set_flow_perpetual_lock_bonus_bps(
-            origin: OriginFor<T>,
-            value: u64,
-        ) -> DispatchResult {
-            ensure_root(origin)?;
-            pallet_subtensor::FlowPerpetualLockBonusBps::<T>::put(value);
-            Self::deposit_event(Event::FlowPerpetualLockBonusBpsSet { value });
-            Ok(())
-        }
-
-        /// Set the decaying lock bonus in basis points.
-        #[pallet::call_index(147)]
-        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_decaying_lock_bonus_bps())]
-        pub fn sudo_set_flow_decaying_lock_bonus_bps(
-            origin: OriginFor<T>,
-            value: u64,
-        ) -> DispatchResult {
-            ensure_root(origin)?;
-            pallet_subtensor::FlowDecayingLockBonusBps::<T>::put(value);
-            Self::deposit_event(Event::FlowDecayingLockBonusBpsSet { value });
-            Ok(())
-        }
-
         /// Set the scale of the surviving opening debit eligible for cover.
         #[pallet::call_index(148)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_cover_cap_bps())]
@@ -3126,16 +3090,6 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Set the stake bonus in basis points.
-        #[pallet::call_index(152)]
-        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_stake_bonus_bps())]
-        pub fn sudo_set_flow_stake_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
-            ensure_root(origin)?;
-            pallet_subtensor::FlowStakeBonusBps::<T>::put(value);
-            Self::deposit_event(Event::FlowStakeBonusBpsSet { value });
-            Ok(())
-        }
-
         /// Set the flow gate temperature in ranks.
         #[pallet::call_index(153)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_gate_temperature())]
@@ -3170,6 +3124,16 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::PriceGateEnabled::<T>::put(enabled);
             Self::deposit_event(Event::PriceGateEnabledSet { enabled });
+            Ok(())
+        }
+
+        /// Set the bonus in basis points for TAO atomically bought and locked via `add_stake_and_lock`.
+        #[pallet::call_index(156)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_lock_bonus_bps())]
+        pub fn sudo_set_flow_lock_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowLockBonusBps::<T>::put(value);
+            Self::deposit_event(Event::FlowLockBonusBpsSet { value });
             Ok(())
         }
 

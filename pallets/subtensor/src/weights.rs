@@ -169,6 +169,11 @@ pub trait WeightInfo {
 	fn sudo_set_root_claim_threshold() -> Weight;
 	fn set_auto_parent_delegation_enabled() -> Weight;
 	fn add_stake_burn() -> Weight;
+	fn add_stake_and_lock() -> Weight {
+		Self::add_stake_limit()
+			.saturating_add(Self::lock_stake())
+			.saturating_add(RocksDbWeight::get().reads_writes(4, 2))
+	}
 	fn set_pending_childkey_cooldown() -> Weight;
 	fn lock_stake() -> Weight;
 	fn move_lock() -> Weight;

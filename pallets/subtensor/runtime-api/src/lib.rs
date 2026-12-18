@@ -11,6 +11,7 @@ use pallet_subtensor::rpc_info::{
     },
     delegate_info::DelegateInfo,
     dynamic_info::DynamicInfo,
+    flow_info::{EmissionGateInfo, FlowParams},
     gamma_info::GammaDepositInfo,
     metagraph::{Metagraph, SelectiveMetagraph},
     neuron_info::{NeuronInfo, NeuronInfoLite},
@@ -62,6 +63,14 @@ sp_api::decl_runtime_apis! {
         fn get_mechagraph(netuid: NetUid, mecid: MechId) -> Option<Metagraph<AccountId32>>;
         #[api_version(5)]
         fn get_credited_flow(netuid: NetUid) -> (Option<u64>, bool, i128, u128, i128);
+        #[api_version(5)]
+        fn get_all_credited_flow() -> Vec<(NetUid, i128, u128, i128, u16)>;
+        #[api_version(5)]
+        fn get_emission_gate_info(netuid: NetUid) -> Option<EmissionGateInfo>;
+        #[api_version(5)]
+        fn get_all_emission_gate_info() -> Vec<EmissionGateInfo>;
+        #[api_version(5)]
+        fn get_flow_params() -> FlowParams;
         fn get_dynamic_info(netuid: NetUid) -> Option<DynamicInfo<AccountId32>>;
         fn get_subnet_state(netuid: NetUid) -> Option<SubnetState<AccountId32>>;
         fn get_selective_metagraph(netuid: NetUid, metagraph_indexes: Vec<u16>) -> Option<SelectiveMetagraph<AccountId32>>;

@@ -903,7 +903,7 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn coldkey_swap_gamma_and_flow(
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
-        tracking: bool,
+        _tracking: bool,
     ) -> (u32, u32, bool, u32) {
         Self::get_all_subnet_netuids().into_iter().fold(
             (0, 0, true, 0),
@@ -919,9 +919,7 @@ impl<T: Config> Pallet<T> {
                     old.saturating_add(on_old),
                     new.saturating_add(on_new),
                     fits && on_old.saturating_add(on_new) <= crate::MAX_GAMMA_DEPOSITS,
-                    flows.saturating_add(u32::from(
-                        tracking && FlowPosition::<T>::contains_key(netuid, old_coldkey),
-                    )),
+                    flows,
                 )
             },
         )

@@ -377,7 +377,7 @@ impl<T: Config> Pallet<T> {
                 Self::swap_basket_tao_for_alpha_chunks(*dest_netuid, tao_s.into())?;
             ensure!(!bought.is_zero(), Error::<T>::AmountTooLow);
             // Record the buy as protocol inflow (TAO entered the pool, fee excluded).
-            Self::flow_buy(*dest_netuid, &escrow, paid_in);
+            Self::flow_buy(*dest_netuid, paid_in);
             Self::record_protocol_inflow(*dest_netuid, paid_in);
             // Settle pre-buy, then grow live total before the credit (no retroactive unlock).
             Self::note_basket_holding_increase(hotkey, *dest_netuid, bought.to_u64());
@@ -881,6 +881,7 @@ impl<T: Config> Pallet<T> {
                 }
 
                 if *terminal_garbage {
+                    Self::flow_burn(*netuid, take.into());
                     Self::burn_subnet_alpha(*netuid, take.into());
                     Self::deposit_event(Event::BasketAlphaWrittenOff {
                         hotkey: hotkey.clone(),
@@ -901,6 +902,7 @@ impl<T: Config> Pallet<T> {
                         // The sale helper rolls back all of its chunks on failure. The stake
                         // decrease above remains in this outer transaction, so the exact slice
                         // can be written off without disturbing any healthy slot.
+                        Self::flow_burn(*netuid, take.into());
                         Self::burn_subnet_alpha(*netuid, take.into());
                         Self::deposit_event(Event::BasketAlphaWrittenOff {
                             hotkey: hotkey.clone(),
@@ -2200,9 +2202,7 @@ impl<T: Config> Pallet<T> {
                 // The position is economically unusable and no executable sale exists. Remove
                 // it explicitly instead of allowing one bad subnet to pin claim/dissolution
                 // progress forever. This is a proportional loss to the fund as a whole.
-                let total_before =
-                    SubnetBasketLiveAlpha::<T>::get(netuid).saturating_add(holding_alpha.to_u64());
-                Self::flow_burn(netuid, escrow, holding_alpha, total_before.into());
+                Self::flow_burn(netuid, holding_alpha);
                 Self::burn_subnet_alpha(netuid, holding_alpha);
                 Self::deposit_event(Event::BasketAlphaWrittenOff {
                     hotkey: hotkey.clone(),
@@ -2222,9 +2222,7 @@ impl<T: Config> Pallet<T> {
                 {
                     // A late shallow-pool failure is safe to write off because the sale
                     // helper atomically rolled back every attempted chunk.
-                    let total_before = SubnetBasketLiveAlpha::<T>::get(netuid)
-                        .saturating_add(holding_alpha.to_u64());
-                    Self::flow_burn(netuid, escrow, holding_alpha, total_before.into());
+                    Self::flow_burn(netuid, holding_alpha);
                     Self::burn_subnet_alpha(netuid, holding_alpha);
                     Self::deposit_event(Event::BasketAlphaWrittenOff {
                         hotkey: hotkey.clone(),
@@ -2281,7 +2279,7 @@ impl<T: Config> Pallet<T> {
         Self::transfer_tao_from_subnet(netuid, &root_subnet_account_id, tao.into())
             .inspect_err(|err| log::error!("Error transferring basket TAO from subnet: {err:?}"))?;
 
-        Self::flow_sell(netuid, &Self::get_beta_escrow_account_id(), alpha, tao);
+        Self::flow_sell(netuid, tao);
         Self::record_protocol_outflow(netuid, tao);
 
         Ok(tao)

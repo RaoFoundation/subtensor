@@ -578,6 +578,7 @@ impl<T: Config> Pallet<T> {
                 // post-distribute (see the caller), so bonds masking can read the
                 // previous successful run.
                 BlocksSinceLastStep::<T>::insert(netuid, 0);
+                Self::flush_pending_pool_liquidity_tax(netuid, current_block);
 
                 // Get and drain the subnet pending emission.
                 let pending_server_alpha = PendingServerEmission::<T>::get(netuid);

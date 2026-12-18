@@ -191,6 +191,7 @@ impl<T: Config> Pallet<T> {
         FlowNetLast::<T>::remove(netuid);
         FlowUnmatured::<T>::remove(netuid);
         SubnetInitialFunding::<T>::remove(netuid);
+        Self::flush_pending_pool_liquidity_tax(netuid, Self::get_current_block_as_u64());
         // No split may name it while its cleanup removes it from every split, and only live
         // subnets have splits.
         SubnetGammaEmissionWhitelisted::<T>::remove(netuid);
@@ -215,8 +216,6 @@ impl<T: Config> Pallet<T> {
         let write_weight = T::DbWeight::get().writes(1);
 
         let result = clear_prefix_with_meter(weight_meter, write_weight, |limit| {
-            FlowPosition::<T>::clear_prefix(netuid, limit, None)
-        }) && clear_prefix_with_meter(weight_meter, write_weight, |limit| {
             Keys::<T>::clear_prefix(netuid, limit, None)
         }) && clear_prefix_with_meter(weight_meter, write_weight, |limit| {
             Uids::<T>::clear_prefix(netuid, limit, None)

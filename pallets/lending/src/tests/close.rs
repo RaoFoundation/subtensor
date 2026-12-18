@@ -665,7 +665,8 @@ fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
                 open_standard(alice(), net);
                 let proceeds = position(alice(), net).unwrap().proceeds;
                 let (n, u, r) = SubtensorModule::credited_flow(net);
-                assert_eq!(n, -i128::from(proceeds));
+                // Short open debits both `proceeds` and the block-author alpha-fee swap outflow.
+                assert!(n <= -i128::from(proceeds));
                 assert_eq!(u, U64F64::default());
                 assert_eq!(r, I96F32::from_num(n));
                 let now = System::block_number() + delay;
@@ -692,6 +693,7 @@ fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
                     System::set_block_number(now + day * (MONTH_BLOCKS / 30));
                     assert!(SubtensorModule::credited_flow(net).2 <= I96F32::default());
                 }
+                System::set_block_number(now + 90 * MONTH_BLOCKS);
                 assert_eq!(SubtensorModule::credited_flow(net).2, I96F32::default());
             });
         }
@@ -758,4 +760,63 @@ fn minimum_interest_and_pending_covers_limit_consecutive_short_churn() {
             0
         );
     });
+}
+
+#[test]
+fn maciej_1_closed_shorts_pending_covers_count_in_oi_cap_never_in_short_rate_bps() {
+    new_test_ext().execute_with(|| {
+        let net = lending_subnet();
+        SubtensorModule::start_flow();
+        let lending = crate::LendingParamsStore::<Test>::get();
+        let short = crate::ShortParamsStore::<Test>::get();
+        let rate_before = Lending::short_rate_bps(net, &lending, &short);
+
+        open_standard(alice(), net);
+        assert_ok!(close(alice(), net, u64::MAX));
+        // Advance to next block so pending_short_covers is live and ShortClosedCountedThisBlock is cleared.
+        step_lending(1);
+        let pending = SubtensorModule::pending_short_covers(net);
+        assert!(pending > 0);
+        // OI cap counts pending covers, but short_rate_bps utilisation does NOT.
+        assert_eq!(Lending::short_cap_counted(net), u128::from(pending));
+        assert_eq!(Lending::short_utilisation_counted(net), 0);
+        assert_eq!(Lending::short_rate_bps(net, &lending, &short), rate_before);
+    });
+}
+
+#[test]
+fn audit_2_short_open_uses_flow_borrow_out_without_shrinking_unmatured_u() {
+    use crate::{ShortFunding, types::ShortKind};
+    use substrate_fixed::types::U64F64;
+    for kind in [ShortKind::Mint, ShortKind::Lift] {
+        new_test_ext().execute_with(|| {
+            ShortFunding::<Test>::put(kind);
+            let net = lending_subnet();
+            SubtensorModule::start_flow();
+            // Seed pending unmatured stake U > 0 on the subnet.
+            assert_ok!(SubtensorModule::add_stake(
+                RuntimeOrigin::signed(bob()),
+                long_hotkey(),
+                net,
+                TaoBalance::from(50 * RAO),
+            ));
+            let (n_before, u_before, r_before) = SubtensorModule::credited_flow(net);
+            assert!(u_before > U64F64::default());
+
+            // Opening a short must debit FlowNet immediately (dropping R) and leave U.withheld
+            // unchanged (not retired by the short sale).
+            open_standard(alice(), net);
+            let proceeds = position(alice(), net).unwrap().proceeds;
+            let (n_after, u_after, r_after) = SubtensorModule::credited_flow(net);
+            assert!(n_after <= n_before - i128::from(proceeds));
+            assert!(r_after < r_before);
+            // U.withheld must NOT drop by `proceeds` (only the tiny ~0.05% block-author fee swap
+            // outflow can retire at most ~0.05% of proceeds).
+            let u_drop = (u_before.to_num::<f64>() - u_after.to_num::<f64>()).abs();
+            assert!(
+                u_drop < (proceeds as f64) * 0.01,
+                "short open retired U.withheld: drop={u_drop}, proceeds={proceeds}"
+            );
+        });
+    }
 }

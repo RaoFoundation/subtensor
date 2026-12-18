@@ -373,7 +373,7 @@ impl<T: Config> Pallet<T> {
             Self::flow_registration(netuid, paid);
         } else {
             Self::flow_registration(netuid, paid.saturating_sub(collateral_paid));
-            Self::flow_bond(netuid, coldkey, collateral_paid.into());
+            Self::flow_buy(netuid, collateral_paid.into());
         }
         let burn_alpha = total_alpha.saturating_sub(lock_alpha);
 
@@ -585,14 +585,6 @@ impl<T: Config> Pallet<T> {
             });
         let new_locked = Self::get_miner_collateral_locked(netuid, hotkey, owner);
         Self::adjust_coldkey_miner_collateral(owner, netuid, old_locked, new_locked);
-        if old_locked > new_locked {
-            Self::flow_unbond(
-                netuid,
-                owner,
-                old_locked.saturating_sub(new_locked),
-                old_locked,
-            );
-        }
         // Settle only updates / removes existing rows; index shrink cannot fail.
         let _ = Self::sync_coldkey_collateral_hotkey_index(netuid, hotkey, owner);
         captured
