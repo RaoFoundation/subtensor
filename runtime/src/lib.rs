@@ -69,7 +69,8 @@ use sp_consensus_babe::BabeConfiguration;
 use sp_consensus_babe::BabeEpochConfiguration;
 use sp_core::{H160, H256, OpaqueMetadata, U256, crypto::KeyTypeId};
 use sp_runtime::{
-    AccountId32, ApplyExtrinsicResult, ConsensusEngineId, Cow, Percent, generic, impl_opaque_keys,
+    AccountId32, ApplyExtrinsicResult, ConsensusEngineId, Cow, FixedPointNumber, Percent,
+    Perquintill, generic, impl_opaque_keys,
     traits::{
         AccountIdConversion, AccountIdLookup, BlakeTwo256, Block as BlockT, DispatchInfoOf,
         Dispatchable, ExtrinsicCall, One, PostDispatchInfoOf, UniqueSaturatedInto, Verify,
@@ -109,7 +110,7 @@ pub use frame_system::Call as SystemCall;
 pub use pallet_balances::Call as BalancesCall;
 use pallet_commitments::GetCommitments;
 pub use pallet_timestamp::Call as TimestampCall;
-use pallet_transaction_payment::{ConstFeeMultiplier, Multiplier};
+use pallet_transaction_payment::{Multiplier, TargetedFeeAdjustment};
 #[cfg(any(feature = "std", test))]
 pub use sp_runtime::BuildStorage;
 pub use sp_runtime::{Perbill, Permill};
@@ -696,7 +697,12 @@ impl<F: FindAuthor<u32>> AuthorshipInfo<sp_runtime::AccountId32> for BlockAuthor
 
 parameter_types! {
     pub const OperationalFeeMultiplier: u8 = 5;
-    pub FeeMultiplier: Multiplier = Multiplier::one();
+    pub const TargetBlockFullness: Perquintill = Perquintill::from_percent(25);
+    /// Tuned for 12s blocks: ~4.3h empty (1,288 blocks) 1.0 -> 0.2, ~1.4h full (430 blocks) 0.2 -> 1.0.
+    pub AdjustmentVariable: Multiplier = Multiplier::saturating_from_rational(5, 1_000);
+    pub MinimumMultiplier: Multiplier = Multiplier::saturating_from_rational(1, 5);
+    /// Cap at 1.0x so dynamic fees never rise above the baseline schedule.
+    pub MaximumMultiplier: Multiplier = Multiplier::one();
 }
 
 impl pallet_transaction_payment::Config for Runtime {
@@ -706,7 +712,13 @@ impl pallet_transaction_payment::Config for Runtime {
     type WeightToFee = subtensor_transaction_fee::LinearWeightToFee;
     type OperationalFeeMultiplier = OperationalFeeMultiplier;
     type LengthToFee = subtensor_transaction_fee::LinearLengthToFee;
-    type FeeMultiplierUpdate = ConstFeeMultiplier<FeeMultiplier>;
+    type FeeMultiplierUpdate = TargetedFeeAdjustment<
+        Self,
+        TargetBlockFullness,
+        AdjustmentVariable,
+        MinimumMultiplier,
+        MaximumMultiplier,
+    >;
     type WeightInfo = pallet_transaction_payment::weights::SubstrateWeight<Runtime>;
 }
 

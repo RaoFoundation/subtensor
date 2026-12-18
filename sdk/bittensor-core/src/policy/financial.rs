@@ -597,6 +597,26 @@ fn charged(limit: i128) -> i128 {
     let n = limit.min(4);
     (claim(2 * n) + scan(n) + 110_000_000 * (6 * n).max(1)).min(249_856_000_000)
 }
+const FIXED_U128_DIV: u128 = 1_000_000_000_000_000_000;
+fn fee_multiplier(value: &Value) -> Result<BigInt> {
+    if value.is_null() {
+        return Ok(BigInt::from(FIXED_U128_DIV));
+    }
+    let parsed = text(value)?
+        .parse::<u128>()
+        .map_err(|_| range("fee multiplier must be a nonnegative u128"))?;
+    if value.is_number() && parsed > 9_007_199_254_740_991 {
+        return Err(range(
+            "fee multiplier above the safe integer range requires a decimal string",
+        ));
+    }
+    Ok(BigInt::from(parsed))
+}
+fn scale_fee(rao: i128, multiplier: &BigInt) -> Result<i128> {
+    (BigInt::from(rao) * multiplier / BigInt::from(FIXED_U128_DIV))
+        .to_i128()
+        .ok_or_else(|| range("scaled fee overflow"))
+}
 fn spent(
     reserved: i128,
     hotkeys: i128,
@@ -604,6 +624,7 @@ fn spent(
     scanned: i128,
     selection: i128,
     limit: i128,
+    multiplier: &BigInt,
 ) -> Result<i128> {
     if [hotkeys, redeem, scanned, selection, limit]
         .iter()
@@ -614,8 +635,11 @@ fn spent(
     if reserved < 0 {
         return Err(range("reserved fee must be nonnegative"));
     }
-    let base = (reserved - fee(charged(limit))).max(0);
-    let work = fee(claim(hotkeys.max(redeem).max(selection).max(1)) + scan(scanned));
+    let base = (reserved - scale_fee(fee(charged(limit)), multiplier)?).max(0);
+    let work = scale_fee(
+        fee(claim(hotkeys.max(redeem).max(selection).max(1)) + scan(scanned)),
+        multiplier,
+    )?;
     Ok(if work >= reserved - base {
         reserved
     } else {
@@ -677,15 +701,22 @@ fn root_claim(op: &str, input: &Value) -> Result<Value> {
         )),
         "charged_weight" => encoded(charged(limit)),
         "declared_weight" => encoded(claim_weight(limit, 2560, 512)),
-        "charged_fee" => encoded(fee(charged(limit))),
-        "spent_fee" => encoded(spent(
-            integer(&input["reserved"])?,
-            count(&input["hotkeys"])?,
-            count(&input["redeem"])?,
-            count(&input["scan"])?,
-            count(&input["selection"])?,
-            limit,
-        )?),
+        "charged_fee" => {
+            let mult = fee_multiplier(&input["fee_multiplier"])?;
+            encoded(scale_fee(fee(charged(limit)), &mult)?)
+        }
+        "spent_fee" => {
+            let mult = fee_multiplier(&input["fee_multiplier"])?;
+            encoded(spent(
+                integer(&input["reserved"])?,
+                count(&input["hotkeys"])?,
+                count(&input["redeem"])?,
+                count(&input["scan"])?,
+                count(&input["selection"])?,
+                limit,
+                &mult,
+            )?)
+        }
         "work" => {
             let payouts = array(&input["payouts"])?;
             let sells = array(&input["sells"])?;
@@ -765,6 +796,7 @@ fn root_claim(op: &str, input: &Value) -> Result<Value> {
                     add(&mut scanned, rows)?;
                 }
             }
+            let mult = fee_multiplier(&input["fee_multiplier"])?;
             let spent = spent(
                 reserved,
                 previews.len() as i128,
@@ -772,6 +804,7 @@ fn root_claim(op: &str, input: &Value) -> Result<Value> {
                 scanned,
                 count(&input["selection"])?,
                 limit,
+                &mult,
             )?;
             let complete = missing == 0;
             json!({"reservedFeeRao":reserved.to_string(),"spentFeeFloorRao":spent.to_string(),"possibleRefundRao":(reserved-spent).to_string(),"accruedRao":if complete{Some(accrued.to_string())}else{None},"redeemableRao":if complete{Some(redeemable.to_string())}else{None},"basketAccruedRao":accrued.to_string(),"basketRedeemableRao":redeemable.to_string(),"previewComplete":complete,"unquotedHotkeys":missing as u64,"forfeitedRao":forfeited.to_string(),"thresholdRao":threshold.to_string(),"eligibleHotkeys":eligible,"belowThresholdHotkeys":below,"dustRows":dust,"losesMoney":if complete{Some(spent>redeemable)}else{None}})
@@ -1135,6 +1168,22 @@ mod tests {
                 json!({"reserved":"7473653","hotkeys":1,"redeem":0,"scan":32,"selection":0})
             ),
             "7473653"
+        );
+        // At 0.2x fee multiplier, both the charged allowance and actual work scale by 0.2x while
+        // the unscaled 100,000 rao base/length overhead stays intact.
+        assert_eq!(
+            policy(
+                "root_claim.charged_fee",
+                json!({"limit":256,"fee_multiplier":"200000000000000000"})
+            ),
+            "1494730"
+        );
+        assert_eq!(
+            policy(
+                "root_claim.spent_fee",
+                json!({"reserved":"1594730","hotkeys":1,"redeem":1,"scan":0,"selection":0,"fee_multiplier":"200000000000000000"})
+            ),
+            "399448"
         );
         assert_eq!(
             policy(
