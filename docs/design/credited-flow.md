@@ -103,7 +103,8 @@ toward zero to whole RAO.
 | --- | --- | --- |
 | Stake buy, root basket buy, or bonded registration collateral | 0% (`DeltaR = 0`) | `N += c`, `U.withheld += c`; ramps on `FlowMaturityRate`. |
 | Sell, unstake, block-author alpha-fee swap, or cross-subnet swap | Immediate debit `N -= c` | Subnet-level LIFO: retires `min(U.withheld, c)` from `U.withheld`. |
-| Conviction locks (decaying or perpetual) | No flow event | Pure subnet-level `U`; locking does not accelerate `U` or add a lock bonus. |
+| Conviction locks (standalone `lock_stake`) | No flow event | Pure subnet-level `U`; locking pre-existing stake does not accelerate `U` or earn a bonus. |
+| Atomic buy-and-lock (`add_stake_and_lock`, `call_index 180`) | Normal `flow_buy` + `bonus_rao(tao_spent, FlowLockBonusBps)` in `FlowNet` | Locks 100% of newly acquired `alpha_out` under the existing conviction lock system (decaying or perpetual). Bonus applies strictly to actual `tao_spent` (after fees/partial fill) without touching `U.withheld`. Fully transactional: lock failure reverts the buy. |
 | Gamma direct mint or target buy of emission conversion | Irreversible alpha burn, 100% of actual TAO fill | `N += c + scaled(c, FlowBurnBonusBps)` immediately; `U` unchanged. Source leg debits `flow_out`. |
 | Alpha burn, mint gamma from stake, recycle, or terminal basket write-off | Valued at current realizable TAO `v = lending_sim_sell(net, alpha)` | Retires `min(U.withheld, v)` LIFO and credits `scaled(v, FlowBurnBonusBps)` immediately into `FlowNet`. |
 | Registration burn | 100% of burned TAO | `N += c + scaled(c, FlowBurnBonusBps)` immediately. |
@@ -145,6 +146,7 @@ All indices are local to `AdminUtils` unless marked `Lending`.
 | FlowGateTemperature | 50 ranks | nonzero U64F64 | 153 | sudo_set_flow_gate_temperature |
 | FlowPriceMaturityLambda | 0 (dormant) | U64F64 | 154 | sudo_set_flow_price_maturity_lambda |
 | PriceGateEnabled | true (508 parity) | bool | 155 | sudo_set_price_gate_enabled |
+| FlowLockBonusBps | 0 | u64 | 156 | sudo_set_flow_lock_bonus_bps |
 | ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | `cover_bps >= 10,000`; `u32` for rest | Lending 11 | set_short_params |
 | LendingParamsStore.min_notional, apr_bps, yield_margin_bps, rate_cap_bps, charge_interval_blocks | 10 billion RAO / 1,800 / 500 / 20,000 / 1,800 | u64 then u32 each | Lending 12 | set_lending_params |
 | LongParamsStore.dump_cover_bps, max_long_share_bps, max_long_duration_blocks, apr_bps, rate_cap_bps | 10,000 / 100 / 50,400 / 1,800 / 20,000 | u32 each | Lending 15 | set_long_params |

@@ -2752,6 +2752,29 @@ mod dispatches {
             Self::do_add_stake_burn(origin, hotkey, netuid, amount, limit)
         }
 
+        /// Atomically stakes TAO onto `hotkey` on a non-root subnet (with optional price limit
+        /// and partial fill) and locks 100% of the newly bought alpha under the existing
+        /// conviction lock system, earning `FlowLockBonusBps` on the actual TAO swapped.
+        #[pallet::call_index(180)]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_stake_and_lock())]
+        pub fn add_stake_and_lock(
+            origin: OriginFor<T>,
+            hotkey: T::AccountId,
+            netuid: NetUid,
+            amount_staked: TaoBalance,
+            limit_price: Option<TaoBalance>,
+            allow_partial: bool,
+        ) -> DispatchResult {
+            Self::do_add_stake_and_lock(
+                origin,
+                hotkey,
+                netuid,
+                amount_staked,
+                limit_price,
+                allow_partial,
+            )
+        }
+
         /// Clears a coldkey swap announcement after the reannouncement delay if
         /// it has not been disputed.
         ///

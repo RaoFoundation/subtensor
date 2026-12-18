@@ -1267,6 +1267,13 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_flow_lock_bonus_bps() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, u64::MAX);
+        assert_eq!(pallet_subtensor::FlowLockBonusBps::<T>::get(), u64::MAX);
+    }
+
+    #[benchmark]
     fn sudo_enable_flow_gate() {
         #[extrinsic_call]
         _(RawOrigin::Root);

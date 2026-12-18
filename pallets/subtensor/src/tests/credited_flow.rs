@@ -1425,6 +1425,161 @@ fn audit_4_5_6_8_9_pipeline_bar_ranks_view_edge_cases_and_genesis() {
 }
 
 #[test]
+fn add_stake_and_lock_happy_path_partial_fill_atomicity_and_lock_modes() {
+    use frame_support::assert_noop;
+    use subtensor_swap_interface::SwapHandler;
+    // Works identically for both decaying and perpetual lock settings on the coldkey.
+    for perpetual in [false, true] {
+        new_test_ext(1).execute_with(|| {
+            let net = gamma::gamma_subnet();
+            SubtensorModule::start_flow();
+            let cold = U256::from(501);
+            let hk1 = U256::from(502);
+            let hk2 = U256::from(503);
+            assert_ok!(SubtensorModule::create_account_if_non_existent(&cold, &hk1));
+            assert_ok!(SubtensorModule::create_account_if_non_existent(&cold, &hk2));
+            add_balance_to_coldkey_account(&cold, (20 * gamma::TAO).into());
+            if perpetual {
+                assert_ok!(SubtensorModule::do_set_perpetual_lock(&cold, net, true));
+            }
+
+            // Root subnet rejected.
+            assert_noop!(
+                SubtensorModule::add_stake_and_lock(
+                    RuntimeOrigin::signed(cold),
+                    hk1,
+                    NetUid::ROOT,
+                    gamma::TAO.into(),
+                    None,
+                    false
+                ),
+                Error::<Test>::InvalidValue
+            );
+
+            // 1. FlowLockBonusBps == 0 -> exact parity with add_stake + lock_stake (R == 0).
+            assert_eq!(FlowLockBonusBps::<Test>::get(), 0);
+            assert_eq!(SubtensorModule::get_flow_params().flow_lock_bonus_bps, 0);
+            let old_tao_flow = SubnetTaoFlow::<Test>::get(net);
+            assert_ok!(SubtensorModule::add_stake_and_lock(
+                RuntimeOrigin::signed(cold),
+                hk1,
+                net,
+                gamma::TAO.into(),
+                None,
+                false
+            ));
+            let tao_spent_0 =
+                u64::try_from(SubnetTaoFlow::<Test>::get(net) - old_tao_flow).unwrap();
+            assert!(tao_spent_0 > 0);
+            let (n0, u0, r0) = SubtensorModule::credited_flow(net);
+            assert_eq!(n0, i128::from(tao_spent_0));
+            assert_eq!(u0, U64F64::from_num(tao_spent_0));
+            assert_eq!(r0, I96F32::default());
+            assert_eq!(
+                SubtensorModule::get_current_locked(&cold, net),
+                SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &cold, net)
+            );
+
+            // 2. FlowLockBonusBps > 0 -> credits tao_spent * bps / 10_000 to FlowNet only,
+            //    without mutating U.withheld for the bonus.
+            FlowLockBonusBps::<Test>::put(5_000); // 50%
+            assert_eq!(
+                SubtensorModule::get_flow_params().flow_lock_bonus_bps,
+                5_000
+            );
+            let old_tao_flow = SubnetTaoFlow::<Test>::get(net);
+            let (n_before, u_before, _) = SubtensorModule::credited_flow(net);
+            assert_ok!(SubtensorModule::add_stake_and_lock(
+                RuntimeOrigin::signed(cold),
+                hk1,
+                net,
+                gamma::TAO.into(),
+                None,
+                false
+            ));
+            let tao_spent_1 =
+                u64::try_from(SubnetTaoFlow::<Test>::get(net) - old_tao_flow).unwrap();
+            let expected_bonus = i128::from(tao_spent_1) / 2;
+            let (n1, u1, r1) = SubtensorModule::credited_flow(net);
+            assert_eq!(n1, n_before + i128::from(tao_spent_1) + expected_bonus);
+            assert_eq!(u1, u_before + U64F64::from_num(tao_spent_1));
+            assert_eq!(r1, I96F32::from_num(expected_bonus));
+
+            // 3. Atomicity / revert: locking on a different hotkey `hk2` fails with
+            //    `LockHotkeyMismatch` and reverts the entire buy (no TAO spent, no alpha,
+            //    no FlowNet or U change).
+            let bal_before = Balances::free_balance(cold);
+            let flow_before = SubtensorModule::credited_flow(net);
+            let hk2_stake_before =
+                SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk2, &cold, net);
+            assert_noop!(
+                SubtensorModule::add_stake_and_lock(
+                    RuntimeOrigin::signed(cold),
+                    hk2,
+                    net,
+                    gamma::TAO.into(),
+                    None,
+                    false
+                ),
+                Error::<Test>::LockHotkeyMismatch
+            );
+            assert_eq!(Balances::free_balance(cold), bal_before);
+            assert_eq!(SubtensorModule::credited_flow(net), flow_before);
+            assert_eq!(
+                SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk2, &cold, net),
+                hk2_stake_before
+            );
+
+            // 4. Partial fill (`allow_partial = true` with tight `limit_price`):
+            //    bonus is strictly on actual `tao_spent`, NOT requested `amount_staked`.
+            let spot: U64F64 = <Test as Config>::SwapInterface::current_alpha_price(net.into());
+            // Tight limit ~0.2% above spot (in RAO per alpha) so a 10 TAO request only partially fills.
+            let tight_limit = TaoBalance::from(
+                spot.saturating_mul(U64F64::from_num(1_002_000_000u64))
+                    .saturating_to_num::<u64>(),
+            );
+            let old_tao_flow = SubnetTaoFlow::<Test>::get(net);
+            let (n_pre, u_pre, _) = SubtensorModule::credited_flow(net);
+            let requested = TaoBalance::from(10 * gamma::TAO);
+            assert_ok!(SubtensorModule::add_stake_and_lock(
+                RuntimeOrigin::signed(cold),
+                hk1,
+                net,
+                requested,
+                Some(tight_limit),
+                true
+            ));
+            let partial_spent =
+                u64::try_from(SubnetTaoFlow::<Test>::get(net) - old_tao_flow).unwrap();
+            assert!(partial_spent > 0 && partial_spent < u64::from(requested));
+            let (n_post, u_post, _) = SubtensorModule::credited_flow(net);
+            let expected_partial_bonus = i128::from(partial_spent) / 2;
+            assert_eq!(
+                n_post,
+                n_pre + i128::from(partial_spent) + expected_partial_bonus
+            );
+            assert_eq!(u_post, u_pre + U64F64::from_num(partial_spent));
+
+            // 5. Standalone `do_lock_stake` on pre-existing alpha still gives ZERO bonus.
+            let pre_n = FlowNet::<Test>::get(net);
+            mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk1,
+                &cold,
+                net,
+                gamma::TAO.into(),
+            );
+            assert_ok!(SubtensorModule::do_lock_stake(
+                &cold,
+                net,
+                &hk1,
+                gamma::TAO.into()
+            ));
+            assert_eq!(FlowNet::<Test>::get(net), pre_n);
+        });
+    }
+}
+
+#[test]
 fn spiigot_terminal_write_off_and_deferred_claim_retire_current_value() {
     new_test_ext(1).execute_with(|| {
         let net = start();

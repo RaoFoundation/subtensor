@@ -201,6 +201,7 @@ class SubtensorModule:
     FlowShortMinHold = Item('SubtensorModule', 'FlowShortMinHold', 'u64')
     FlowPendingCoverBps = Item('SubtensorModule', 'FlowPendingCoverBps', 'u64')
     FlowBurnBonusBps = Item('SubtensorModule', 'FlowBurnBonusBps', 'u64')
+    FlowLockBonusBps = Item('SubtensorModule', 'FlowLockBonusBps', 'u64')
     FlowNetLast = Item('SubtensorModule', 'FlowNetLast', 'FixedU128')
     FlowNet = Item('SubtensorModule', 'FlowNet', 'i128')
     FlowUnmatured = Item('SubtensorModule', 'FlowUnmatured', 'Unmatured')

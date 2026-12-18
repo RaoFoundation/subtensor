@@ -184,6 +184,7 @@ export const storage = Object.freeze({
     FlowShortMinHold: ["SubtensorModule", "FlowShortMinHold"] as const,
     FlowPendingCoverBps: ["SubtensorModule", "FlowPendingCoverBps"] as const,
     FlowBurnBonusBps: ["SubtensorModule", "FlowBurnBonusBps"] as const,
+    FlowLockBonusBps: ["SubtensorModule", "FlowLockBonusBps"] as const,
     FlowNetLast: ["SubtensorModule", "FlowNetLast"] as const,
     FlowNet: ["SubtensorModule", "FlowNet"] as const,
     FlowUnmatured: ["SubtensorModule", "FlowUnmatured"] as const,
@@ -1101,6 +1102,7 @@ export const calls = Object.freeze({
   SubtensorModule: Object.freeze({
     add_collateral(netuid: number, hotkey: string | Uint8Array, alpha: bigint | number | string, limit_price: bigint | number | string): GeneratedCall { return ["SubtensorModule", "add_collateral", { "netuid": netuid, "hotkey": hotkey, "alpha": alpha, "limit_price": limit_price }] },
     add_stake(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string): GeneratedCall { return ["SubtensorModule", "add_stake", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked }] },
+    add_stake_and_lock(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string, limit_price: ScaleValue, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "add_stake_and_lock", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked, "limit_price": limit_price, "allow_partial": allow_partial }] },
     add_stake_burn(hotkey: string | Uint8Array, netuid: number, amount: bigint | number | string, limit: ScaleValue): GeneratedCall { return ["SubtensorModule", "add_stake_burn", { "hotkey": hotkey, "netuid": netuid, "amount": amount, "limit": limit }] },
     add_stake_limit(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string, limit_price: bigint | number | string, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "add_stake_limit", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked, "limit_price": limit_price, "allow_partial": allow_partial }] },
     announce_coldkey_swap(new_coldkey_hash: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "announce_coldkey_swap", { "new_coldkey_hash": new_coldkey_hash }] },
@@ -1337,6 +1339,7 @@ export const calls = Object.freeze({
     sudo_set_flow_cover_cap_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_cover_cap_bps", { "value": value }] },
     sudo_set_flow_decay_rate(blocks: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_decay_rate", { "blocks": blocks }] },
     sudo_set_flow_gate_temperature(value: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_flow_gate_temperature", { "value": value }] },
+    sudo_set_flow_lock_bonus_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_lock_bonus_bps", { "value": value }] },
     sudo_set_flow_maturity_rate(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_maturity_rate", { "value": value }] },
     sudo_set_flow_pending_cover_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_pending_cover_bps", { "value": value }] },
     sudo_set_flow_price_maturity_lambda(value: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_flow_price_maturity_lambda", { "value": value }] },
@@ -1742,6 +1745,17 @@ export const callDescriptors = [
       "hotkey",
       "netuid",
       "amount_staked"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "add_stake_and_lock",
+    "args": [
+      "hotkey",
+      "netuid",
+      "amount_staked",
+      "limit_price",
+      "allow_partial"
     ]
   },
   {
@@ -3617,6 +3631,13 @@ export const callDescriptors = [
   {
     "pallet": "AdminUtils",
     "function": "sudo_set_flow_gate_temperature",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_lock_bonus_bps",
     "args": [
       "value"
     ]

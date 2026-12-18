@@ -1337,6 +1337,20 @@ impl<T: Config> Pallet<T> {
         price_limit: TaoBalance,
         drop_fees: bool,
     ) -> Result<AlphaBalance, DispatchError> {
+        Self::stake_into_subnet_with_paid(hotkey, coldkey, netuid, tao, price_limit, drop_fees)
+            .map(|(_, alpha)| alpha)
+    }
+
+    /// Inner helper for `stake_into_subnet` returning `(tao_paid_in, alpha_out)`, where
+    /// `tao_paid_in` is the exact actual TAO swapped into the pool (matching `flow_buy`).
+    pub(crate) fn stake_into_subnet_with_paid(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        tao: TaoBalance,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> Result<(TaoBalance, AlphaBalance), DispatchError> {
         // Root stake is the claimant base for queued basket deposits: flush the hotkey's
         // pending dividend credits before the new stake lands, so it can't capture
         // flushable dividends earned before it arrived.
@@ -1438,7 +1452,10 @@ impl<T: Config> Pallet<T> {
             swap_result.fee_paid,
         );
 
-        Ok(swap_result.amount_paid_out.into())
+        Ok((
+            swap_result.amount_paid_in.into(),
+            swap_result.amount_paid_out.into(),
+        ))
     }
 
     /// Transfers stake between coldkeys and/or hotkey within one subnet without running it

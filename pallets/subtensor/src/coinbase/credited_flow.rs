@@ -67,7 +67,7 @@ fn scaled(value: u64, bps: u64) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-fn burn_bonus_rao(value: u64, bps: u64) -> i128 {
+fn bonus_rao(value: u64, bps: u64) -> i128 {
     if value == 0 || bps == 0 {
         return 0;
     }
@@ -292,8 +292,23 @@ impl<T: Config> Pallet<T> {
         Self::flow_registration(net, c.into());
     }
     pub(crate) fn flow_registration(net: NetUid, c: u64) {
-        let bonus = burn_bonus_rao(c, FlowBurnBonusBps::<T>::get());
+        let bonus = bonus_rao(c, FlowBurnBonusBps::<T>::get());
         Self::update_net(net, i128::from(c).saturating_add(bonus));
+    }
+    /// Immediate flow bonus for TAO atomically bought and locked via `add_stake_and_lock`.
+    /// Credits `bonus_rao(tao, FlowLockBonusBps)` to `FlowNet` only without touching `U.withheld`.
+    pub(crate) fn flow_lock_bonus(net: NetUid, tao: TaoBalance) {
+        if FlowStartBlock::<T>::get().is_none() || net.is_root() || tao.is_zero() {
+            return;
+        }
+        let bps = FlowLockBonusBps::<T>::get();
+        if bps == 0 {
+            return;
+        }
+        let bonus = bonus_rao(u64::from(tao), bps);
+        if bonus > 0 {
+            Self::update_net(net, bonus);
+        }
     }
     pub fn pending_short_covers(net: NetUid) -> u64 {
         let mut a = FlowUnmatured::<T>::get(net);
@@ -353,7 +368,7 @@ impl<T: Config> Pallet<T> {
         Self::edit_unmatured(net, |u| {
             u.retire_lifo(v_fp);
         });
-        let bonus = burn_bonus_rao(v, FlowBurnBonusBps::<T>::get());
+        let bonus = bonus_rao(v, FlowBurnBonusBps::<T>::get());
         if bonus > 0 {
             Self::update_net(net, bonus);
         }

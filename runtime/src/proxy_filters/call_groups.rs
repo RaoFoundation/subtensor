@@ -435,6 +435,7 @@ call_filter_group!(
     [
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake_limit),
+        RuntimeCall::SubtensorModule(SubtensorCall::add_stake_and_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_limit),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_full_limit),
@@ -884,6 +885,7 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_gate_temperature),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_price_maturity_lambda),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_price_gate_enabled),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_lock_bonus_bps),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_decay_rate),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_gate_exponent),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_flow_smoothing_factor),

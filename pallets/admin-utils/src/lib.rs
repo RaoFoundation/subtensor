@@ -707,6 +707,11 @@ pub mod pallet {
             /// Whether the price gate is enabled.
             enabled: bool,
         },
+        /// Changed the atomic add-stake-and-lock flow bonus in basis points.
+        FlowLockBonusBpsSet {
+            /// New setting.
+            value: u64,
+        },
     }
 
     // Errors inform users that something went wrong.
@@ -3119,6 +3124,16 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::PriceGateEnabled::<T>::put(enabled);
             Self::deposit_event(Event::PriceGateEnabledSet { enabled });
+            Ok(())
+        }
+
+        /// Set the bonus in basis points for TAO atomically bought and locked via `add_stake_and_lock`.
+        #[pallet::call_index(156)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_lock_bonus_bps())]
+        pub fn sudo_set_flow_lock_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowLockBonusBps::<T>::put(value);
+            Self::deposit_event(Event::FlowLockBonusBpsSet { value });
             Ok(())
         }
 

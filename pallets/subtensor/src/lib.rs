@@ -2807,6 +2807,16 @@ pub mod pallet {
     pub type FlowBurnBonusBps<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultFlowBurnBonusBps<T>>;
 
+    /// Bonus in basis points for TAO atomically bought and locked via `add_stake_and_lock`.
+    #[pallet::type_value]
+    pub fn DefaultFlowLockBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Bonus in basis points for TAO atomically bought and locked via `add_stake_and_lock`.
+    #[pallet::storage]
+    pub type FlowLockBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowLockBonusBps<T>>;
+
     /// Cumulative decay periods when the signed net was last written.
     #[pallet::storage]
     pub type FlowNetLast<T: Config> = StorageMap<_, Identity, NetUid, U64F64, ValueQuery>;

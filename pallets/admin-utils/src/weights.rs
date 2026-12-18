@@ -199,6 +199,9 @@ pub trait WeightInfo {
     fn sudo_set_price_gate_enabled() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }
+    fn sudo_set_flow_lock_bonus_bps() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
     // Same two writes as the rank setter plus the idempotence read.
     fn sudo_enable_flow_gate() -> Weight {
         Self::sudo_set_emission_bar_rank().saturating_add(RocksDbWeight::get().reads(1))

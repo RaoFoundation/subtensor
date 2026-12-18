@@ -227,6 +227,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'add_stake', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked})
 
     @staticmethod
+    def add_stake_and_lock(hotkey: 'AccountId32', netuid: 'NetUid', amount_staked: 'TaoBalance', limit_price: 'Any', allow_partial: 'bool') -> Call:
+        'Atomically stakes TAO onto `hotkey` on a non-root subnet (with optional price limit and partial fill) and locks 100% of the newly bought alpha under the existing conviction lock system, earning `FlowLockBonusBps` on the actual TAO swapped.'
+        return Call('SubtensorModule', 'add_stake_and_lock', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked, 'limit_price': limit_price, 'allow_partial': allow_partial})
+
+    @staticmethod
     def add_stake_burn(hotkey: 'AccountId32', netuid: 'NetUid', amount: 'TaoBalance', limit: 'Any') -> Call:
         'The extrinsic is a combination of add_stake(add_stake_limit) and burn_alpha. We buy alpha token first and immediately burn the acquired amount of alpha (aka Subnet buyback).'
         return Call('SubtensorModule', 'add_stake_burn', {'hotkey': hotkey, 'netuid': netuid, 'amount': amount, 'limit': limit})
@@ -1357,6 +1362,11 @@ class AdminUtils:
     def sudo_set_flow_gate_temperature(value: 'FixedU128') -> Call:
         'Set the flow gate temperature in ranks.'
         return Call('AdminUtils', 'sudo_set_flow_gate_temperature', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_lock_bonus_bps(value: 'u64') -> Call:
+        'Set the bonus in basis points for TAO atomically bought and locked via `add_stake_and_lock`.'
+        return Call('AdminUtils', 'sudo_set_flow_lock_bonus_bps', {'value': value})
 
     @staticmethod
     def sudo_set_flow_maturity_rate(value: 'u64') -> Call:

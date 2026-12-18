@@ -6395,6 +6395,14 @@ check_flow_parameter!(
     5_000,
     []
 );
+check_flow_parameter!(
+    sudo_set_flow_lock_bonus_bps,
+    FlowLockBonusBps,
+    FlowLockBonusBpsSet,
+    0,
+    5_000,
+    []
+);
 
 #[test]
 fn sudo_set_flow_gate_temperature() {
