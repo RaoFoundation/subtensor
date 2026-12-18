@@ -724,6 +724,14 @@ impl<B: BlockT + 'static, H: ExHashT> NetworkBackend<B, H> for Litep2pNetworkBac
 						NetworkServiceCommand::AddKnownAddress { peer, address } => {
 							let mut address: Multiaddr = address.into();
 
+							if !self.discovery.is_allowed_address(&address) {
+								log::trace!(
+									target: LOG_TARGET,
+									"ignoring non-global address {address} of {peer:?}",
+								);
+								continue
+							}
+
 							if !address.iter().any(|protocol| std::matches!(protocol, Protocol::P2p(_))) {
 								address.push(Protocol::P2p(litep2p::PeerId::from(peer).into()));
 							}
@@ -937,7 +945,12 @@ impl<B: BlockT + 'static, H: ExHashT> NetworkBackend<B, H> for Litep2pNetworkBac
 								// Consider also looking the addresses of providers up with `FIND_NODE`
 								// query, as it can yield more up to date addresses.
 								providers.iter().for_each(|p| {
-									self.litep2p.add_known_address(p.peer, p.addresses.clone().into_iter());
+									let addresses = p
+										.addresses
+										.iter()
+										.filter(|address| self.discovery.is_allowed_address(address))
+										.cloned();
+									self.litep2p.add_known_address(p.peer, addresses);
 								});
 
 								self.event_streams.send(Event::Dht(

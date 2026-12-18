@@ -239,6 +239,28 @@ where
 		}
 	}
 
+	fn on_request_failed(&mut self, peer_id: &PeerId, key: StrategyKey) {
+		// A request of a strategy that has already finished has nothing to release.
+		match key {
+			WarpSync::<B, Client>::STRATEGY_KEY =>
+				if let Some(warp) = &mut self.warp {
+					warp.on_request_failed(peer_id);
+				},
+			StateStrategy::<B>::STRATEGY_KEY =>
+				if let Some(state) = &mut self.state {
+					state.on_request_failed(peer_id);
+				},
+			ChainSync::<B, Client>::STRATEGY_KEY =>
+				if let Some(chain_sync) = &mut self.chain_sync {
+					chain_sync.on_request_failed(peer_id, key);
+				},
+			key => {
+				warn!(target: LOG_TARGET, "Unexpected failed request strategy key {key:?}");
+				debug_assert!(false);
+			},
+		}
+	}
+
 	fn on_blocks_processed(
 		&mut self,
 		imported: usize,
