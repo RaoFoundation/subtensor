@@ -79,7 +79,7 @@ export async function loadLiveCaps(
     rails.portal.escrowed?.().catch(() => BigInt(0)) as Promise<bigint>,
   ]);
 
-  const escrowUsedUsd = Number(escrowed) / 10 ** STABLE_DECIMALS;
+  const escrowUsedUsd = Number(escrowed) / 1e9;
   let blockReason: string | null = null;
   if (paused) blockReason = 'The bridge is paused.';
   else if (slots === ZERO)

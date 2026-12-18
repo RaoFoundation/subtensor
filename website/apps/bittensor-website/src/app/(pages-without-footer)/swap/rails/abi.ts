@@ -14,7 +14,9 @@ export const ERC20_ABI = [
 export const FAUCET_ABI = ['function mint(address to, uint256 amount)'];
 
 export const VAULT_ABI = [
-  `function deposit(uint256 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) returns (uint64)`,
+  `function deposit(address token, uint256 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) returns (uint64)`,
+  'function payoutOf(address to) view returns (address)',
+  'function setPayoutToken(address token)',
 ];
 
 export const TOKEN_ABI = [
@@ -42,16 +44,11 @@ export const PORTAL_ABI = [
   'function ceiling() view returns (tuple(uint64 escrowCap, uint64 perMessage, uint64 chainHourly, uint64 netuidHourly, uint64 basketHourly))',
   'function owed(address) view returns (uint256)',
   'function claim(address to) returns (uint256)',
-  `event OrderSent(uint64 indexed nonce, address indexed payer, uint8 source, uint16 sourceNetuid, uint64 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline, bytes32 messageId)`,
+  `event OrderSent(uint64 indexed nonce, address indexed payer, uint8 source, uint16 sourceNetuid, uint64 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline)`,
   'event Credited(uint64 indexed nonce, address indexed to, uint8 asset, uint16 netuid, uint64 amount, bool answersOrder, uint64 indexed order, bool refund)',
 ];
 
-/** The hub's precompile on Bittensor's EVM. */
-export const RAILS_ADDRESS = '0x0000000000000000000000000000000000000815';
-
-export const RAILS_ABI = [
-  'function quote(uint32 bridge, bytes order) view returns (bool ok, uint64 amountOut, string reason)',
-  'function receipt(uint32 bridge, uint64 nonce) view returns (uint8 status, uint64 amountOut, uint32 blockNumber)',
-  'function alphaRate(uint16 netuid) view returns (uint256)',
-  'function creditsOf(uint16 netuid, bytes32 service, uint64 chainId, address payer) view returns (uint64)',
-];
+/*
+ * The hub is read through its node: `RailsApi` and the pallet's storage (`hubApi.ts`).
+ * The portal and the vault count stablecoin in dollars with 9 decimals.
+ */

@@ -40,8 +40,9 @@ pub const FINALIZED_KEY: &[u8] = b"rails/finalized";
 /// bytes body)`.
 pub const ORDER_EVENT: &str = "OrderEncoded(uint64,bytes)";
 
-/// The most blocks of a chain that one run reads.
-const MAX_RANGE: u64 = 2_000;
+/// The most blocks of a chain that one run reads: the public endpoints of Base answer
+/// `eth_getLogs` for 200 blocks at most.
+const MAX_RANGE: u64 = 200;
 
 /// Where the node keeps the RPC endpoint of the chain with EIP-155 id `chain_id`.
 pub fn rpc_key(chain_id: u64) -> Vec<u8> {
@@ -72,6 +73,7 @@ pub fn run<T: Config>(_block: BlockNumberFor<T>) {
     if keys.is_empty() {
         return;
     }
+    log::debug!(target: "rails", "bridge keys: {:?}", keys.iter().map(|key| key.address).collect::<Vec<_>>());
     let mut lock =
         StorageLock::<Time>::with_deadline(b"rails/lock", Duration::from_millis(120_000));
     let Ok(_guard) = lock.try_lock() else {
@@ -98,7 +100,7 @@ fn submit<T: Config>(key: &LocalKey, attestation: Attestation) {
     };
     let extrinsic = T::create_bare(call.into());
     if SubmitTransaction::<T, Call<T>>::submit_transaction(extrinsic).is_err() {
-        log::debug!(target: "rails", "an attestation was not submitted");
+        log::warn!(target: "rails", "an attestation was not submitted");
     }
 }
 
@@ -121,10 +123,12 @@ fn finalized() -> Option<u32> {
 /// Signs the checkpoints of the hub's messages that wait for this key.
 fn sign_messages<T: Config>(key: &LocalKey) {
     let Some(final_block) = finalized() else {
+        log::info!(target: "rails", "no final block known yet");
         return;
     };
     for (bridge, nonce, record) in Outbox::<T>::iter() {
         if record.queued_at > final_block {
+            log::debug!(target: "rails", "message {nonce} of bridge {bridge} is not final yet");
             continue;
         }
         let set = Pallet::<T>::authority_set(record.epoch);
@@ -151,8 +155,10 @@ fn sign_messages<T: Config>(key: &LocalKey) {
             record.id,
         );
         let Some(signature) = sign(key, &digest) else {
+            log::warn!(target: "rails", "the bridge key {:?} could not sign", key.address);
             continue;
         };
+        log::info!(target: "rails", "signing message {nonce} of bridge {bridge}");
         submit::<T>(
             key,
             Attestation::Signature {
@@ -228,9 +234,10 @@ fn attest_orders<T: Config>(
     if from > safe {
         return;
     }
-    let to = safe.min(from.saturating_add(MAX_RANGE));
+    let to = safe.min(from.saturating_add(MAX_RANGE.saturating_sub(1)));
     let topic = H256(sp_io::hashing::keccak_256(ORDER_EVENT.as_bytes()));
     let Some(logs) = rpc.logs(portal, topic, from, to) else {
+        log::warn!(target: "rails", "bridge {bridge}: could not read the portal's orders in blocks {from}..={to}");
         return;
     };
     // Read again from the earliest order that the hub still waits for from this

@@ -75,6 +75,11 @@ export type RailsConfig = {
   /** The validator baskets whose token the page offers, by their ids. */
   baskets: number[];
   services: Service[];
+  /**
+   * The names of the hub's errors that a quote can give, by pallet index, in the order of
+   * the pallet's `Error` enum. Without them a refusal shows its indices.
+   */
+  errors?: Record<string, string[]>;
   /** Local mode only: a free mint of the test stablecoin, and an account that needs no wallet. */
   local: {faucet: boolean; testKey: `0x${string}` | null};
 };

@@ -46,6 +46,7 @@ interface IWards {
 ///   `CEILING_BASKET_HOURLY`: the portal's hard ceiling, in whole dollars.
 /// - `NAME_PREFIX`, `SYMBOL_PREFIX`: the deployment's label (see `Portal.Label`).
 /// - `OUTPUT`: where to write the addresses, under `deployments/`.
+/// - `PRIVATE_KEY`: the deployer's key, optional: else Foundry's own signer options.
 contract DeploySpoke is Script {
     struct Assets {
         address usdc;
@@ -58,7 +59,10 @@ contract DeploySpoke is Script {
 
     function run() external {
         _mainnet = block.chainid == 8453 || block.chainid == 1;
-        vm.startBroadcast();
+        // `PRIVATE_KEY` signs, if it is set: a key never needs to be on a command line.
+        uint256 key = vm.envOr("PRIVATE_KEY", uint256(0));
+        if (key == 0) vm.startBroadcast();
+        else vm.startBroadcast(key);
         (, address deployer,) = vm.readCallers();
         Assets memory assets = _assets();
         IAmlOracle[] memory oracles = _oracles();

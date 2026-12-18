@@ -10,14 +10,13 @@ import {
   FAUCET_ABI,
   INDEX_TOKEN_ABI,
   PORTAL_ABI,
-  RAILS_ABI,
-  RAILS_ADDRESS,
   TOKEN_ABI,
   VAULT_ABI,
 } from './abi';
 import {littleEndian, tusdBalanceKey} from './accounts';
 import {openHub, type Hub} from './hub';
-import {destinationOf, encodeOrder, type Source, type Target} from './orders';
+import {alphaRate, quoteOrder, receipt} from './hubApi';
+import {destinationOf, type Source, type Target} from './orders';
 import {RATE_SCALE, STABLE_SCALE, ZERO} from './units';
 
 /** A canonical token on the spoke. */
@@ -67,7 +66,6 @@ export type Rails = {
   hub: Hub;
   portal: Contract;
   stable: Contract;
-  hubRails: Contract;
 };
 
 const PORTAL = new Interface(PORTAL_ABI);
@@ -86,7 +84,6 @@ export function openRails(config: RailsConfig): Rails | null {
     hub,
     portal: new Contract(config.contracts.portal, PORTAL_ABI, spoke),
     stable: new Contract(config.contracts.stable, ERC20_ABI, spoke),
-    hubRails: new Contract(RAILS_ADDRESS, RAILS_ABI, hub),
   };
 }
 
@@ -132,7 +129,7 @@ export async function loadHolding(rails: Rails, token: Token, account: string): 
     // The live rate of an alpha token is on Bittensor. The token's own is what the hub
     // last reported, and a basket's token has that one only.
     token.kind === 'alpha'
-      ? (rails.hubRails.alphaRate(token.netuid) as Promise<bigint>).catch(() => ZERO)
+      ? alphaRate(rails.hub, token.netuid).catch(() => ZERO)
       : ZERO,
   ]);
   const rate = live > ZERO ? live : reported;
@@ -156,7 +153,12 @@ export async function creditsOf(
   service: string,
   account: string,
 ): Promise<bigint> {
-  return rails.hubRails.creditsOf(netuid, service, rails.config.spoke.chainId, account);
+  // The hub keeps no runtime API for this yet: the page shows none.
+  void rails;
+  void netuid;
+  void service;
+  void account;
+  return ZERO;
 }
 
 /** The least and the most of the stablecoin, in its own units, that one deposit can lock. */
@@ -168,8 +170,9 @@ export type DepositBounds = {least: bigint; most: bigint};
  * the stablecoin.
  */
 export async function depositBounds(rails: Rails, target: Target): Promise<DepositBounds> {
-  const [least, most] = await rails.portal.depositBounds(destinationOf(target));
-  return {least, most};
+  // The portal counts in dollars with 9 decimals; the page in the stablecoin's units.
+  const [least, most]: [bigint, bigint] = await rails.portal.depositBounds(destinationOf(target));
+  return {least: (least + STABLE_SCALE - BigInt(1)) / STABLE_SCALE, most: most / STABLE_SCALE};
 }
 
 /**
@@ -185,10 +188,10 @@ export async function quote(
   amount: bigint,
   target: Target,
 ): Promise<Quote> {
-  const [slots, bounds, [ok, amountOut, reason]] = await Promise.all([
+  const [slots, bounds, hubQuote] = await Promise.all([
     rails.portal.orderSlots() as Promise<bigint>,
     source.kind === 'stable' ? depositBounds(rails, target) : null,
-    rails.hubRails.quote(rails.config.hub.bridge, encodeOrder(source, amount, target)),
+    quoteOrder(rails.hub, rails.config.hub.bridge, source, amount, target, rails.config.errors),
   ]);
   if (slots === ZERO) return {ok: false, reason: 'NoOrderSlot'};
   if (bounds) {
@@ -196,7 +199,7 @@ export async function quote(
     if (amount < bounds.least * STABLE_SCALE) return {ok: false, reason: 'BelowMinimumDeposit'};
     if (amount > bounds.most * STABLE_SCALE) return {ok: false, reason: 'DepositLimit'};
   }
-  return ok ? {ok: true, amountOut} : {ok: false, reason};
+  return hubQuote;
 }
 
 /** The order that a transaction sent, from its receipt. */
@@ -235,7 +238,13 @@ export async function deposit(
 ): Promise<Sent> {
   const vault = new Contract(rails.config.contracts!.vault, VAULT_ABI, signer);
   // The deposit takes none of the chain's coin: the protocol pays the transport.
-  const sent = await vault.deposit(amount, destinationOf(target), minOut, deadline(ttlSeconds));
+  const sent = await vault.deposit(
+    rails.config.contracts!.stable,
+    amount,
+    destinationOf(target),
+    minOut,
+    deadline(ttlSeconds),
+  );
   const receipt = await sent.wait();
   return {nonce: orderOf(receipt.logs), hash: receipt.hash, block: receipt.blockNumber};
 }
@@ -261,7 +270,7 @@ export async function orderStatus(
   rails: Rails,
   nonce: bigint,
 ): Promise<{status: OrderStatus; amountOut: bigint}> {
-  const [status, amountOut] = await rails.hubRails.receipt(rails.config.hub.bridge, nonce);
+  const {status, amountOut} = await receipt(rails.hub, rails.config.hub.bridge, nonce);
   return {status: STATUSES[Number(status)] ?? 'pending', amountOut};
 }
 
@@ -297,7 +306,8 @@ export async function findAnswer(
  * payment arrives in parts.
  */
 export async function stableOwed(rails: Rails, account: string): Promise<bigint> {
-  return rails.portal.owed(account);
+  // The portal counts in dollars with 9 decimals.
+  return ((await rails.portal.owed(account)) as bigint) / STABLE_SCALE;
 }
 
 /** Has the vault release what it can now of what it owes the signer. */

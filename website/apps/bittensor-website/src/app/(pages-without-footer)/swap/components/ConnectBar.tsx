@@ -7,10 +7,24 @@ import {
   useDisconnect,
   useSwitchChain,
   useBalance,
+  useWriteContract,
   type Connector,
 } from 'wagmi';
 import type {RailsConfig} from '../config';
 import styles from '../page.module.css';
+
+const FAUCET = [
+  {
+    type: 'function',
+    name: 'mint',
+    stateMutability: 'nonpayable',
+    inputs: [
+      {name: 'to', type: 'address'},
+      {name: 'amount', type: 'uint256'},
+    ],
+    outputs: [],
+  },
+] as const;
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
@@ -129,6 +143,9 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
   const [open, setOpen] = useState(false);
   const wrong = isConnected && chain && chain.id !== config.spoke.chainId;
   const hasWc = Boolean(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID);
+  // A test deployment's stablecoin mints to anyone: the faucet asks for 1,000 of it.
+  const {writeContract, isPending: minting} = useWriteContract();
+  const faucet = config.local.faucet && config.contracts ? config.contracts.stable : null;
 
   useEffect(() => {
     if (isConnected) setOpen(false);
@@ -228,6 +245,23 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
               >
                 Explorer
               </a>
+            )}
+            {faucet && (
+              <button
+                type='button'
+                className={styles.ghost}
+                disabled={minting}
+                onClick={() =>
+                  writeContract({
+                    address: faucet,
+                    abi: FAUCET,
+                    functionName: 'mint',
+                    args: [address, BigInt(1_000_000_000)],
+                  })
+                }
+              >
+                {minting ? 'Minting…' : 'Get 1,000 test USDC'}
+              </button>
             )}
             <button type='button' className={styles.ghost} onClick={() => disconnect()}>
               Disconnect
