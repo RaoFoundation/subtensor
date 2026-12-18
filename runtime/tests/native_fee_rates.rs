@@ -3,12 +3,15 @@
 #![allow(clippy::expect_used)]
 
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
+use frame_support::traits::Hooks;
 use frame_support::weights::{Weight, WeightToFee};
 use node_subtensor_runtime::{
-    BlockWeights, BuildStorage, Runtime, RuntimeCall, RuntimeGenesisConfig, System,
-    TransactionPayment,
+    BlockWeights, BuildStorage, MaximumMultiplier, MinimumMultiplier, Runtime, RuntimeCall,
+    RuntimeGenesisConfig, System, TransactionPayment,
 };
-use subtensor_runtime_common::{AccountId, TaoBalance};
+use pallet_transaction_payment::{Multiplier, NextFeeMultiplier};
+use sp_runtime::FixedPointNumber;
+use subtensor_runtime_common::{AccountId, BlockNumber, TaoBalance};
 use subtensor_transaction_fee::{LinearLengthToFee, LinearWeightToFee};
 
 /// Rao per ref_time unit, in parts per billion (`LinearWeightToFee`).
@@ -90,5 +93,57 @@ fn plain_transfer_fee_matches_hand_arithmetic() {
         assert_eq!(quoted, TaoBalance::new(expected));
         // Roughly 0.00008 TAO: half the 0.000166 TAO a plain transfer cost on 466.
         assert!((70_000..=100_000).contains(&expected), "{expected} rao");
+    });
+}
+
+#[test]
+fn targeted_fee_adjustment_pins_threshold_step_and_bounds() {
+    new_test_ext().execute_with(|| {
+        let max_normal = BlockWeights::get()
+            .get(DispatchClass::Normal)
+            .max_total
+            .expect("normal max_total configured")
+            .ref_time();
+        let target = max_normal / 4; // 25% of Normal capacity, independent of TargetBlockFullness.
+        let min = Multiplier::saturating_from_rational(1, 5);
+        let max = Multiplier::saturating_from_integer(1);
+        assert_eq!(MinimumMultiplier::get(), min);
+        assert_eq!(MaximumMultiplier::get(), max);
+
+        let finalize = |block: BlockNumber, normal_ref_time: u64| {
+            System::set_block_consumed_resources(Weight::from_parts(normal_ref_time, 0), 0);
+            <TransactionPayment as Hooks<BlockNumber>>::on_finalize(block);
+            NextFeeMultiplier::<Runtime>::get()
+        };
+
+        // First empty block from 1.0x: 1 - (0.005 * 0.25 - 0.5 * (0.005 * 0.25)^2) = 0.99875078125.
+        let first_empty = finalize(1, 0);
+        assert_eq!(first_empty, Multiplier::from_inner(998_750_781_250_000_000));
+
+        // Exactly at 25% leaves the multiplier unchanged; 1 ps below drops, 1 ps above rises.
+        assert_eq!(finalize(2, target), first_empty);
+        assert!(finalize(3, target - 1) < first_empty);
+
+        // Floor clamps on empty blocks and rises strictly 1 ps above 25%.
+        NextFeeMultiplier::<Runtime>::put(min);
+        assert_eq!(finalize(4, 0), min);
+        assert!(finalize(5, target + 1) > min);
+
+        // Ceiling clamps at 1.0x even on 100%-full blocks.
+        NextFeeMultiplier::<Runtime>::put(max);
+        assert_eq!(finalize(6, max_normal), max);
+
+        // Heavy Mandatory/Operational load with zero Normal weight still decays the multiplier.
+        System::set_block_consumed_resources(Weight::zero(), 0);
+        System::register_extra_weight_unchecked(
+            Weight::from_parts(2_500_000_000_000, 0),
+            DispatchClass::Mandatory,
+        );
+        System::register_extra_weight_unchecked(
+            Weight::from_parts(500_000_000_000, 0),
+            DispatchClass::Operational,
+        );
+        <TransactionPayment as Hooks<BlockNumber>>::on_finalize(7);
+        assert_eq!(NextFeeMultiplier::<Runtime>::get(), first_empty);
     });
 }
