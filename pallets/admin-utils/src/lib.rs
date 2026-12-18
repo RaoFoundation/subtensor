@@ -823,6 +823,8 @@ pub mod pallet {
         PrecompileRegistry,
         /// Gamma precompile
         Gamma,
+        /// Personhood precompile
+        Personhood,
     }
 
     #[pallet::type_value]

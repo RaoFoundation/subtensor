@@ -144,6 +144,8 @@ where
         Some(PrecompileEnum::PrecompileRegistry)
     } else if at(2068) {
         Some(PrecompileEnum::Gamma)
+    } else if at(2070) {
+        Some(PrecompileEnum::Personhood)
     } else {
         None
     }

@@ -55,6 +55,12 @@ impl VariantCount for TestBalanceStatus {
     const VARIANT_COUNT: u32 = 1;
 }
 
+impl From<pallet_personhood::HoldReason> for TestBalanceStatus {
+    fn from(_: pallet_personhood::HoldReason) -> Self {
+        Self::Test
+    }
+}
+
 frame_support::construct_runtime!(
     pub enum Runtime {
         System: frame_system = 1,
@@ -73,6 +79,7 @@ frame_support::construct_runtime!(
         AdminUtils: pallet_admin_utils = 13,
         EVMChainId: pallet_evm_chain_id = 14,
         CommitmentsPallet: pallet_commitments = 16,
+        Personhood: pallet_personhood = 17,
     }
 );
 
@@ -89,6 +96,7 @@ parameter_types! {
         Perbill::from_percent(75),
     );
     pub const ExistentialDeposit: TaoBalance = TaoBalance::new(1);
+    pub const AttestationDeposit: TaoBalance = TaoBalance::new(1_000_000);
     pub const MinimumPeriod: u64 = 5;
     pub const PreimageMaxSize: u32 = 4096 * 1024;
     pub const PreimageBaseDeposit: TaoBalance = TaoBalance::new(1);
@@ -234,6 +242,13 @@ impl pallet_balances::Config for Runtime {
 }
 
 impl pallet_alpha_assets::Config for Runtime {}
+
+impl pallet_personhood::Config for Runtime {
+    type RuntimeHoldReason = TestBalanceStatus;
+    type Currency = Balances;
+    type AttestationDeposit = AttestationDeposit;
+    type WeightInfo = ();
+}
 
 #[derive_impl(pallet_timestamp::config_preludes::TestDefaultConfig)]
 impl pallet_timestamp::Config for Runtime {

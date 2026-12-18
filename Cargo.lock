@@ -9566,6 +9566,7 @@ dependencies = [
  "pallet-nomination-pools",
  "pallet-nomination-pools-runtime-api",
  "pallet-offences",
+ "pallet-personhood",
  "pallet-pq-keys",
  "pallet-preimage",
  "pallet-safe-mode",
@@ -11542,6 +11543,23 @@ dependencies = [
  "sp-io",
  "sp-runtime",
  "verifiable",
+]
+
+[[package]]
+name = "pallet-personhood"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "pallet-balances",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "subtensor-macros",
+ "subtensor-runtime-common",
 ]
 
 [[package]]
@@ -20182,6 +20200,7 @@ dependencies = [
  "pallet-evm-precompile-modexp",
  "pallet-evm-precompile-sha3fips",
  "pallet-evm-precompile-simple",
+ "pallet-personhood",
  "pallet-preimage",
  "pallet-scheduler",
  "pallet-shield",

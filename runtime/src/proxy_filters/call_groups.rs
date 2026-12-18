@@ -21,6 +21,7 @@ use pallet_hashed_accounts::Call as HashedAccountsCall;
 use pallet_lending::Call as LendingCall;
 use pallet_limit_orders::Call as LimitOrdersCall;
 use pallet_multisig::Call as MultisigCall;
+use pallet_personhood::Call as PersonhoodCall;
 use pallet_pq_keys::Call as PqKeysCall;
 use pallet_preimage::Call as PreimageCall;
 use pallet_safe_mode::Call as SafeModeCall;
@@ -269,6 +270,17 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::set_short_funding),
         RuntimeCall::Lending(LendingCall::set_short_yield_per_root_proportion),
         RuntimeCall::Lending(LendingCall::set_long_yield_per_root_proportion),
+    ]
+);
+
+// Proof-of-personhood attestations. Inventory-only in V1: callable directly, via `Any`
+// proxy, or via multisig, and excluded from restricted proxies and classical EC freeze.
+call_filter_group!(
+    PersonhoodCalls,
+    [
+        RuntimeCall::Personhood(PersonhoodCall::attest),
+        RuntimeCall::Personhood(PersonhoodCall::revoke),
+        RuntimeCall::Personhood(PersonhoodCall::unlink),
     ]
 );
 
@@ -1034,6 +1046,7 @@ type WholesalePalletCalls = (
     ContractsCalls,
     LendingCalls,
     LendingRootCalls,
+    PersonhoodCalls,
 );
 
 // Balances + pallet-subtensor, split by proxy membership.
