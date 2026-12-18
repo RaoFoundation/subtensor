@@ -294,6 +294,18 @@ contract LabelledTokensTest is Fixture {
         assertEq(chutes.symbol(), "TEST-CHUTES");
     }
 
+    function test_ARenamedAlphaTokenKeepsTheLabel() public {
+        AlphaToken chutes = registerToken(CHUTES, "Subnet 64", "SN64");
+        mailbox.deliver(
+            portal,
+            HUB_DOMAIN,
+            GATEWAY,
+            abi.encode(Wire.KIND_RENAME_TOKEN, hubNonce++, CHUTES, "Chutes")
+        );
+        assertEq(chutes.name(), "TEST unofficial Chutes");
+        assertEq(chutes.symbol(), "TEST-SN64");
+    }
+
     function test_ABasketTokenHasTheLabelBeforeTheHubsName() public {
         vm.expectEmit(address(portal));
         emit BasketTokenCreated(

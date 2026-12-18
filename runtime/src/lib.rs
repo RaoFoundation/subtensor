@@ -354,7 +354,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 512,
+    spec_version: 513,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -3571,6 +3571,12 @@ impl_runtime_apis! {
             direction: subtensor_runtime_common::rails::Direction,
         ) -> TusdBalance {
             Rails::basket_limit_available(chain, basket, direction)
+        }
+
+        fn markets(
+            bridge: subtensor_runtime_common::rails::BridgeId,
+        ) -> Vec<pallet_rails::MarketView> {
+            Rails::markets_of(bridge)
         }
     }
 

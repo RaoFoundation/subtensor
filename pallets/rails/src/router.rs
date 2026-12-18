@@ -563,6 +563,7 @@ impl<T: Config> Pallet<T> {
             Tokens::<T>::contains_key(bridge, SpokeAsset::Alpha(netuid)),
             Error::<T>::TokenNotRegistered
         );
+        ensure!(Self::takes_purchases(netuid), Error::<T>::MarketSalesOnly);
         let vault = Self::vault_account(netuid);
         let staked = T::Staking::staked(&vault, netuid).to_u64();
         Self::transfer_tao(&Self::hub_account(), &vault, tao)?;

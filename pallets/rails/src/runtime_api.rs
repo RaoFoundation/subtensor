@@ -81,6 +81,9 @@ sp_api::decl_runtime_apis! {
 
         /// What the hourly rate of `basket` on `chain` admits in `direction` now, in
         /// dollars with 9 decimals.
+        /// The alpha tokens listed on `bridge`, with what their markets take.
+        fn markets(bridge: BridgeId) -> Vec<crate::MarketView>;
+
         fn basket_limit_available(
             chain: OriginChain,
             basket: BasketId,

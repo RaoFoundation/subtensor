@@ -241,6 +241,8 @@ fn authorities<T: Config>(threshold: u32) -> Result<(), BenchmarkError> {
 /// the benchmarks' bridge. Each `index` is another subnet.
 fn market<T: Config>(gateway: &T::AccountId, index: u16) -> Result<NetUid, BenchmarkError> {
     let netuid = T::Staking::benchmark_subnet(index);
+    // A purchase still reads the subnet's pool against the rules, whatever the pool holds.
+    crate::MarketRulesOf::<T>::mutate(|rules| rules.min_pool_tao = TaoBalance::from(0u64));
     Pallet::<T>::open_market(admin::<T>()?, netuid, AlphaBalance::from(u64::MAX / 2))?;
     Pallet::<T>::list_market(admin::<T>()?, netuid, BRIDGE, wallet())?;
     flush::<T>(gateway)?;

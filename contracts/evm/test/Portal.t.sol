@@ -38,6 +38,7 @@ contract PortalTest is Fixture {
         bool refund
     );
     event TokenCreated(uint16 indexed netuid, address token, string name, string symbol);
+    event TokenRenamed(uint16 indexed netuid, string name);
     event RegistryMismatch(uint16 indexed netuid, address listed, address token);
     event StablePaid(address indexed to, uint256 amount, uint256 stillOwed);
 
@@ -355,6 +356,49 @@ contract PortalTest is Fixture {
         assertEq(portal.alphaTokens(CHUTES).balanceOf(alice), UNIT);
     }
 
+    function renameBody(uint64 nonce, uint16 netuid, string memory name)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return abi.encode(Wire.KIND_RENAME_TOKEN, nonce, netuid, name);
+    }
+
+    function test_ATokenTakesTheNameItsSubnetPublishes() public {
+        AlphaToken chutes = registerToken(CHUTES, "Subnet 64", "SN64");
+        uint64 nonce = hubNonce++;
+        vm.expectEmit(address(portal));
+        emit TokenRenamed(CHUTES, "Chutes");
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, renameBody(nonce, CHUTES, "Chutes"));
+        assertEq(chutes.name(), "Chutes");
+        // The symbol stays.
+        assertEq(chutes.symbol(), "SN64");
+        assertTrue(portal.processed(nonce));
+    }
+
+    function test_AnOlderNameThatArrivesLateIsIgnored() public {
+        AlphaToken chutes = registerToken(CHUTES, "Subnet 64", "SN64");
+        uint64 older = hubNonce++;
+        uint64 newer = hubNonce++;
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, renameBody(newer, CHUTES, "Chutes"));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, renameBody(older, CHUTES, "Old"));
+        assertEq(chutes.name(), "Chutes");
+        assertTrue(portal.processed(older));
+    }
+
+    function test_ANameForATokenThatIsNotThereYetWaits() public {
+        uint64 nonce = hubNonce++;
+        vm.expectRevert(abi.encodeWithSelector(Portal.NoSuchToken.selector, CHUTES));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, renameBody(nonce, CHUTES, "Chutes"));
+        assertFalse(portal.processed(nonce));
+    }
+
+    function test_OnlyThePortalRenamesAToken() public {
+        AlphaToken chutes = registerToken(CHUTES, "Chutes", "CHUTES");
+        vm.expectRevert();
+        chutes.rename("Mine");
+    }
+
     function test_ATokenIsCreatedOnce() public {
         registerToken(CHUTES, "Chutes", "CHUTES");
         vm.expectRevert(abi.encodeWithSelector(Portal.TokenExists.selector, CHUTES));
@@ -413,8 +457,8 @@ contract PortalTest is Fixture {
     }
 
     function test_AMessageThePortalDoesNotKnowIsRefused() public {
-        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 10));
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(10), uint64(0)));
+        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 11));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(11), uint64(0)));
         vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 0));
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(0), uint64(0)));
         vm.expectRevert(abi.encodeWithSelector(Portal.UnknownAsset.selector, 4));

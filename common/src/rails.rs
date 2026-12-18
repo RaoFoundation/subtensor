@@ -313,6 +313,16 @@ pub trait RailsStaking<AccountId> {
     /// The name in the identity the subnet published on chain, if it published one.
     fn subnet_name(netuid: NetUid) -> Option<Vec<u8>>;
 
+    /// The block in which the subnet that lives at `netuid` was registered.
+    fn subnet_registered_at(netuid: NetUid) -> u64;
+
+    /// The TAO and the alpha in the pool of `netuid`.
+    fn pool_reserves(netuid: NetUid) -> (TaoBalance, AlphaBalance);
+
+    /// One above the highest netuid that a subnet can have. A new subnet takes the lowest
+    /// netuid that is free, so the netuids of subnets stay below the limit of subnets.
+    fn netuid_bound() -> u16;
+
     /// Opens the index hotkey of `netuid`, owned by `vault`.
     fn open_index(netuid: NetUid, vault: &AccountId) -> DispatchResult;
 

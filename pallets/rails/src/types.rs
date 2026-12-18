@@ -279,6 +279,10 @@ pub enum Message {
     /// Starts the portal: until it receives this, it takes no order.
     #[codec(index = 8)]
     Start,
+    /// Give the alpha token of `netuid` this name: the subnet published a new one. The
+    /// symbol stays.
+    #[codec(index = 9)]
+    RenameToken { netuid: NetUid, name: TokenName },
 }
 
 /// A message waiting for the gateway to hand it to the transport.
@@ -625,4 +629,70 @@ pub struct OutboundRecord {
 pub struct MerkleTree {
     pub branch: [sp_core::H256; 32],
     pub count: u32,
+}
+
+/// The rules by which the hub opens the markets of subnets and lists their tokens by
+/// itself ([`crate::markets`]).
+#[freeze_struct("b3d069fb50b50187")]
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct MarketRules {
+    /// Whether the hub opens and lists markets by itself, and holds the purchases of a
+    /// subnet whose pool is too thin. Off: only the admin opens and lists.
+    pub automatic: bool,
+    /// The least age of a subnet, in blocks.
+    pub min_age: u64,
+    /// The least TAO in a subnet's pool. Below it a market takes sales only.
+    pub min_pool_tao: TaoBalance,
+    /// The cap of a market that the hub opens: this share of the alpha in the subnet's
+    /// pool when the market opens.
+    pub cap_share: Permill,
+    /// The most messages that the hub queues for the markets in one block, on all bridges
+    /// together: listings and new names.
+    pub per_block: u32,
+}
+
+impl Default for MarketRules {
+    /// Seven days of 12-second blocks, 1,000 TAO, a cap of a fifth of the pool's alpha,
+    /// two messages a block.
+    fn default() -> Self {
+        Self {
+            automatic: true,
+            min_age: 7 * 7_200,
+            min_pool_tao: TaoBalance::from(1_000_000_000_000u64),
+            cap_share: Permill::from_percent(20),
+            per_block: 2,
+        }
+    }
+}
+
+/// What a market of a subnet takes now.
+#[derive(
+    Clone, Copy, Decode, DecodeWithMemTracking, Encode, Eq, PartialEq, RuntimeDebug, TypeInfo,
+)]
+pub enum MarketStatus {
+    /// Purchases and sales.
+    Open,
+    /// Only sales: the subnet's pool is too thin, or the admin blocked the subnet.
+    SalesOnly,
+    /// The subnet is gone or was registered again: holders sell what the vault has left.
+    WindingDown,
+}
+
+/// A subnet's alpha token on a bridge, for clients ([`crate::runtime_api`]).
+#[derive(Clone, Decode, DecodeWithMemTracking, Encode, Eq, PartialEq, RuntimeDebug, TypeInfo)]
+pub struct MarketView {
+    pub netuid: NetUid,
+    pub token: TokenInfo,
+    pub status: MarketStatus,
 }

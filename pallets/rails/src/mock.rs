@@ -62,6 +62,10 @@ pub const UNIT: u64 = 1_000_000_000;
 pub const EXISTENTIAL_DEPOSIT: u64 = 500;
 pub const TWAP_PERIOD: u32 = 10;
 pub const MAX_OUTBOX: u32 = 8;
+/// The pool of a subnet whose pool a test did not set: deep enough for any market rule.
+pub const DEEP_POOL: (u64, u64) = (1_000_000 * UNIT, 2_000_000 * UNIT);
+/// The netuids that the mock's subnets can have.
+pub const NETUID_BOUND: u16 = 128;
 /// The hub's Hyperlane domain in the mock.
 pub const HUB_DOMAIN: u32 = 964;
 pub const RECEIPTS_KEPT: u64 = 4;
@@ -180,6 +184,12 @@ pub type Staked = StorageMap<
     frame_support::pallet_prelude::ValueQuery,
 >;
 /// The index hotkeys opened, with their owner.
+/// The block in which each subnet was registered. None: block 0.
+#[storage_alias]
+pub type RegisteredAt = StorageMap<MockStaking, Blake2_128Concat, NetUid, u64>;
+/// The TAO and the alpha in each subnet's pool. None: [`DEEP_POOL`].
+#[storage_alias]
+pub type Pools = StorageMap<MockStaking, Blake2_128Concat, NetUid, (u64, u64)>;
 #[storage_alias]
 pub type OpenedIndexes = StorageMap<MockStaking, Blake2_128Concat, NetUid, AccountId>;
 /// The services that take credits.
@@ -349,6 +359,19 @@ impl RailsStaking<AccountId> for MockStaking {
         Subnets::get(netuid)
             .map(|(.., name)| name)
             .filter(|name| !name.is_empty())
+    }
+
+    fn subnet_registered_at(netuid: NetUid) -> u64 {
+        RegisteredAt::get(netuid).unwrap_or_default()
+    }
+
+    fn pool_reserves(netuid: NetUid) -> (TaoBalance, AlphaBalance) {
+        let (tao, alpha) = Pools::get(netuid).unwrap_or(DEEP_POOL);
+        (TaoBalance::from(tao), AlphaBalance::from(alpha))
+    }
+
+    fn netuid_bound() -> u16 {
+        NETUID_BOUND
     }
 
     fn open_index(netuid: NetUid, vault: &AccountId) -> Result<(), DispatchError> {
@@ -759,6 +782,11 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
             (1_000 * UNIT).into()
         ));
         fund_tao(SUBNET_POOL, UNIT);
+        // The tests of the markets that the hub opens itself turn the rules on.
+        crate::MarketRulesOf::<Test>::put(crate::MarketRules {
+            automatic: false,
+            ..Default::default()
+        });
     });
     ext
 }

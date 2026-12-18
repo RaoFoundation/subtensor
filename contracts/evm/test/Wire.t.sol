@@ -39,6 +39,14 @@ contract WireHarness {
         return Wire.decodeLimits(body);
     }
 
+    function decodeRenameToken(bytes calldata body)
+        external
+        pure
+        returns (uint64, uint16, string memory)
+    {
+        return Wire.decodeRenameToken(body);
+    }
+
     function decodeNetuidLimit(bytes calldata body)
         external
         pure
@@ -82,6 +90,12 @@ contract WireTest is Test {
         hex"000000000000000000000000000000000000000000000000000000000000000b"
         hex"0000000000000000000000000000000000000000000000000000000000000040";
 
+    bytes internal constant RENAME_TOKEN = hex"000000000000000000000000000000000000000000000000000000000000000a"
+        hex"000000000000000000000000000000000000000000000000000000000000000b"
+        hex"0000000000000000000000000000000000000000000000000000000000000040"
+        hex"0000000000000000000000000000000000000000000000000000000000000080"
+        hex"0000000000000000000000000000000000000000000000000000000000000006"
+        hex"4368757465730000000000000000000000000000000000000000000000000000";
     bytes internal constant REGISTER_TOKEN = hex"0000000000000000000000000000000000000000000000000000000000000002"
         hex"0000000000000000000000000000000000000000000000000000000000000003"
         hex"0000000000000000000000000000000000000000000000000000000000000040"
@@ -241,6 +255,14 @@ contract WireTest is Test {
         flag[32 * 5 - 1] = 0x02;
         vm.expectRevert();
         wire.decodeNetuidLimit(flag);
+    }
+
+    function test_ARenameDecodesFromTheBytesTheHubWrites() public view {
+        assertEq(wire.kind(RENAME_TOKEN), Wire.KIND_RENAME_TOKEN);
+        (uint64 nonce, uint16 netuid, string memory name) = wire.decodeRenameToken(RENAME_TOKEN);
+        assertEq(nonce, 11);
+        assertEq(netuid, 64);
+        assertEq(name, "Chutes");
     }
 
     function test_ATokenRegistrationDecodesFromTheBytesTheHubWrites() public view {

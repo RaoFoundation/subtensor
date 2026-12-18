@@ -10,8 +10,36 @@ import {
   useWriteContract,
   type Connector,
 } from 'wagmi';
-import type {RailsConfig} from '../config';
+import {stablesOf, type RailsConfig} from '../config';
 import styles from '../page.module.css';
+
+const DRIP = [
+  {type: 'function', name: 'drip', stateMutability: 'nonpayable', inputs: [], outputs: []},
+] as const;
+
+/**
+ * The connectors that can work in this browser. A wallet extension that announces itself
+ * (EIP-6963) is a connector of its own; the generic one works only if the page has
+ * `window.ethereum`, and is left out when a wallet announced itself.
+ */
+function usable(connectors: readonly Connector[]): Connector[] {
+  const unique = connectors.filter(
+    (connector, index, all) => all.findIndex((c) => c.id === connector.id) === index,
+  );
+  const announced = unique.some((c) => c.type === 'injected' && c.id !== 'injected');
+  const hasEthereum =
+    typeof window !== 'undefined' && Boolean((window as {ethereum?: unknown}).ethereum);
+  return unique.filter((c) => c.id !== 'injected' || (hasEthereum && !announced));
+}
+
+/** What a failed connection means, in words a person can act on. */
+function connectProblem(error: Error): string {
+  if (/provider not found/i.test(error.message) || error.name === 'ProviderNotFoundError') {
+    return 'No wallet found in this browser. Install a wallet extension such as MetaMask, or open this page in your wallet app’s browser.';
+  }
+  if (/rejected|denied/i.test(error.message)) return 'The wallet declined the connection.';
+  return 'The wallet could not connect. Try again, or try another wallet.';
+}
 
 const FAUCET = [
   {
@@ -145,15 +173,13 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
   const hasWc = Boolean(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID);
   // A test deployment's stablecoin mints to anyone: the faucet asks for 1,000 of it.
   const {writeContract, isPending: minting} = useWriteContract();
-  const faucet = config.local.faucet && config.contracts ? config.contracts.stable : null;
+  const faucets = config.contracts ? stablesOf(config).filter((coin) => coin.faucet) : [];
 
   useEffect(() => {
     if (isConnected) setOpen(false);
   }, [isConnected]);
 
-  const uniqueConnectors = connectors.filter(
-    (connector, index, all) => all.findIndex((c) => c.id === connector.id) === index,
-  );
+  const uniqueConnectors = usable(connectors);
 
   if (!isConnected || !address) {
     return (
@@ -187,19 +213,29 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
                     {connector.name}
                   </button>
                 ))}
-                {!hasWc && (
-                  <p className={styles.note}>
-                    Set <code>NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID</code> for phone WalletConnect QR
-                    and deep links.
+                {uniqueConnectors.length === 0 && (
+                  <p className={styles.problem}>
+                    No wallet found in this browser. Install a wallet extension such as MetaMask, or
+                    open this page in your wallet app&rsquo;s browser.
                   </p>
                 )}
-                {error && <p className={styles.problem}>{error.message}</p>}
+                {!hasWc && uniqueConnectors.length > 0 && (
+                  <p className={styles.note}>
+                    Phone wallets by QR code are not set up for this page yet: use a browser
+                    extension or your wallet app&rsquo;s browser.
+                  </p>
+                )}
+                {error && <p className={styles.problem}>{connectProblem(error)}</p>}
               </div>
             </div>
           </div>
         )}
         <p className={styles.note}>
-          You need USDC on {config.spoke.name} plus a little ETH for gas. The bridge fee is zero.
+          You need{' '}
+          {stablesOf(config)
+            .map((coin) => coin.symbol)
+            .join(' or ') || 'USDC'}{' '}
+          on {config.spoke.name} plus a little ETH for gas. The bridge fee is zero.
         </p>
       </div>
     );
@@ -246,23 +282,30 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
                 Explorer
               </a>
             )}
-            {faucet && (
+            {faucets.map((coin) => (
               <button
+                key={coin.address}
                 type='button'
                 className={styles.ghost}
                 disabled={minting}
                 onClick={() =>
-                  writeContract({
-                    address: faucet,
-                    abi: FAUCET,
-                    functionName: 'mint',
-                    args: [address, BigInt(1_000_000_000)],
-                  })
+                  coin.faucet === 'mint'
+                    ? writeContract({
+                        address: coin.address,
+                        abi: FAUCET,
+                        functionName: 'mint',
+                        args: [address, BigInt(1_000) * BigInt(10) ** BigInt(coin.decimals)],
+                      })
+                    : writeContract({
+                        address: coin.faucet as `0x${string}`,
+                        abi: DRIP,
+                        functionName: 'drip',
+                      })
                 }
               >
-                {minting ? 'Minting…' : 'Get 1,000 test USDC'}
+                {minting ? 'Minting…' : `Get 1,000 test ${coin.symbol}`}
               </button>
-            )}
+            ))}
             <button type='button' className={styles.ghost} onClick={() => disconnect()}>
               Disconnect
             </button>

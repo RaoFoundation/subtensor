@@ -182,6 +182,7 @@ pub mod baskets;
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 pub mod limits;
+pub mod markets;
 #[cfg(test)]
 mod mock;
 pub mod offchain;
@@ -193,6 +194,8 @@ mod tests;
 mod tests_baskets;
 #[cfg(test)]
 mod tests_limits;
+#[cfg(test)]
+mod tests_markets;
 pub mod transport;
 pub mod types;
 pub mod weights;
@@ -626,6 +629,25 @@ pub mod pallet {
         ValueQuery,
     >;
 
+    /// The rules by which the hub opens and lists the markets of subnets by itself.
+    #[pallet::storage]
+    pub type MarketRulesOf<T> = StorageValue<_, MarketRules, ValueQuery>;
+
+    /// MAP ( netuid ) --> () | The subnets whose markets the hub neither opens nor sells:
+    /// their holders can still sell.
+    #[pallet::storage]
+    pub type MarketBlocklist<T> = StorageMap<_, Twox64Concat, NetUid, (), OptionQuery>;
+
+    /// The netuid that the walk of the markets looks at next.
+    #[pallet::storage]
+    pub type MarketWalk<T> = StorageValue<_, u16, ValueQuery>;
+
+    /// MAP ( bridge ) --> hash | The keccak hash of the creation code of the alpha token
+    /// that the portal of the bridge creates: with the portal's address it gives where
+    /// each token will be. The hub lists no market on a bridge by itself without it.
+    #[pallet::storage]
+    pub type AlphaTokenCode<T> = StorageMap<_, Twox64Concat, BridgeId, H256, OptionQuery>;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -706,8 +728,24 @@ pub mod pallet {
         },
         /// The cap on canonical TAO on a spoke was set.
         TaoCapSet { bridge: BridgeId, cap: TaoBalance },
-        /// A subnet's market was opened.
-        MarketOpened { netuid: NetUid, generation: u64 },
+        /// A subnet's market was opened, by the admin or by the hub itself.
+        MarketOpened {
+            netuid: NetUid,
+            generation: u64,
+            automatic: bool,
+        },
+        /// The alpha token of `netuid` on the spoke of `bridge` takes a new name.
+        TokenRenamed {
+            bridge: BridgeId,
+            netuid: NetUid,
+            name: TokenName,
+        },
+        /// The rules of the markets that the hub opens itself were set.
+        MarketRulesSet { rules: MarketRules },
+        /// The admin blocked or unblocked the market of a subnet.
+        MarketBlocked { netuid: NetUid, blocked: bool },
+        /// The hash of the creation code of the alpha tokens of a bridge's portal was set.
+        AlphaTokenCodeSet { bridge: BridgeId, code: H256 },
         /// The cap on a market's vault was set.
         MarketCapSet { netuid: NetUid, cap: AlphaBalance },
         /// The limits of `chain` were set. `version` counts the changes of the chain's
@@ -819,6 +857,9 @@ pub mod pallet {
         MarketExists,
         /// The market's subnet is gone: its token can be sold, not bought.
         MarketClosed,
+        /// The market takes sales only: its subnet's pool is too thin, or the admin
+        /// blocked it.
+        MarketSalesOnly,
         /// The market's subnet is being dissolved; its token can be sold once that is done.
         MarketSettling,
         /// The vault would hold more alpha than the market's cap.
@@ -948,7 +989,8 @@ pub mod pallet {
         /// Settles the orders that the threshold attested and that wait for an earlier
         /// one, as far as the block has room.
         fn on_idle(_n: BlockNumberFor<T>, remaining: Weight) -> Weight {
-            Self::settle_ready(remaining)
+            let settled = Self::settle_ready(remaining);
+            settled.saturating_add(Self::walk_markets(remaining.saturating_sub(settled)))
         }
 
         /// The bridge validator: watches the portals and signs the hub's messages. See
@@ -1088,24 +1130,7 @@ pub mod pallet {
             cap: AlphaBalance,
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
-            ensure!(
-                !Markets::<T>::contains_key(netuid),
-                Error::<T>::MarketExists
-            );
-            let SubnetStatus::Live { generation } = T::Staking::subnet_status(netuid) else {
-                return Err(Error::<T>::SubnetUnknown.into());
-            };
-            T::Staking::open_index(netuid, &Self::vault_account(netuid))?;
-            Markets::<T>::insert(
-                netuid,
-                Market {
-                    generation,
-                    shares: 0,
-                    cap,
-                },
-            );
-            Self::deposit_event(Event::MarketOpened { netuid, generation });
-            Ok(())
+            Self::do_open_market(netuid, cap, false)
         }
 
         /// Lists the alpha token of `netuid` on the spoke of `bridge`: enters it in the
@@ -1122,38 +1147,7 @@ pub mod pallet {
             address: H160,
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
-            ensure!(
-                Markets::<T>::contains_key(netuid),
-                Error::<T>::MarketUnknown
-            );
-            Self::ensure_bridge_enabled(bridge)?;
-            let asset = SpokeAsset::Alpha(netuid);
-            ensure!(
-                !Tokens::<T>::contains_key(bridge, asset),
-                Error::<T>::MarketExists
-            );
-            let (name, symbol) = Self::token_identity(netuid);
-            let token = TokenInfo {
-                address,
-                name: name.clone(),
-                symbol: symbol.clone(),
-            };
-            Tokens::<T>::insert(bridge, asset, token.clone());
-            Self::enqueue(
-                bridge,
-                Message::RegisterToken {
-                    netuid,
-                    token: address,
-                    name,
-                    symbol,
-                },
-            )?;
-            Self::deposit_event(Event::TokenRegistered {
-                bridge,
-                asset,
-                token,
-            });
-            Ok(())
+            Self::do_list_market(netuid, bridge, address)
         }
 
         /// Sets the most alpha the vault of `netuid` may hold after a purchase.
@@ -1700,6 +1694,55 @@ pub mod pallet {
             Self::ensure_bridge_known(bridge)?;
             BridgeMailbox::<T>::insert(bridge, mailbox);
             Self::deposit_event(Event::BridgeMailboxSet { bridge, mailbox });
+            Ok(())
+        }
+
+        /// Sets the rules by which the hub opens and lists the markets of subnets by
+        /// itself. Only the admin.
+        #[pallet::call_index(36)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_market_rules(origin: OriginFor<T>, rules: MarketRules) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            MarketRulesOf::<T>::put(rules);
+            Self::deposit_event(Event::MarketRulesSet { rules });
+            Ok(())
+        }
+
+        /// Blocks the market of `netuid`, or lets it be again. A blocked market takes no
+        /// purchase, and the hub does not open or list it by itself; holders can sell.
+        /// Only the admin.
+        #[pallet::call_index(37)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_market_blocked(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            blocked: bool,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            if blocked {
+                MarketBlocklist::<T>::insert(netuid, ());
+            } else {
+                MarketBlocklist::<T>::remove(netuid);
+            }
+            Self::deposit_event(Event::MarketBlocked { netuid, blocked });
+            Ok(())
+        }
+
+        /// Sets the keccak hash of the creation code of the alpha token that the portal of
+        /// `bridge` creates (`keccak256(type(AlphaToken).creationCode)`). With it the hub
+        /// knows where each token will be, and lists markets on the bridge by itself.
+        /// Only the admin.
+        #[pallet::call_index(38)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_alpha_token_code(
+            origin: OriginFor<T>,
+            bridge: BridgeId,
+            code: H256,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            Self::ensure_bridge_known(bridge)?;
+            AlphaTokenCode::<T>::insert(bridge, code);
+            Self::deposit_event(Event::AlphaTokenCodeSet { bridge, code });
             Ok(())
         }
     }

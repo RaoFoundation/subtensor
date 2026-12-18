@@ -13,6 +13,9 @@ export const ERC20_ABI = [
 /** The local test stablecoin lets anyone mint. */
 export const FAUCET_ABI = ['function mint(address to, uint256 amount)'];
 
+/** A test faucet contract: sends a fixed amount to the caller, once in a while. */
+export const DRIP_ABI = ['function drip()', 'function amount() view returns (uint256)'];
+
 export const VAULT_ABI = [
   `function deposit(address token, uint256 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) returns (uint64)`,
   'function payoutOf(address to) view returns (address)',

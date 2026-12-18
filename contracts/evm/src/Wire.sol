@@ -47,6 +47,8 @@ library Wire {
     uint8 internal constant KIND_VALIDATOR_SET = 8;
     /// @notice Starts the portal: until this message it takes no order.
     uint8 internal constant KIND_START = 9;
+    /// @notice The subnet of an alpha token published a new name: the token takes it.
+    uint8 internal constant KIND_RENAME_TOKEN = 10;
 
     /// @notice What a payer wants for what it pays.
     /// @param kind One of the `TO_` constants.
@@ -230,6 +232,16 @@ library Wire {
     {
         (, nonce, epoch, threshold, validators) =
             abi.decode(body, (uint8, uint64, uint32, uint32, address[]));
+    }
+
+    /// @notice A new name for the alpha token of `netuid`: the hub's sequence number of
+    /// the message, the netuid and the name. The symbol never changes.
+    function decodeRenameToken(bytes calldata body)
+        internal
+        pure
+        returns (uint64 nonce, uint16 netuid, string memory name)
+    {
+        (, nonce, netuid, name) = abi.decode(body, (uint8, uint64, uint16, string));
     }
 
     /// @notice The start of the portal: the hub's sequence number of the message.

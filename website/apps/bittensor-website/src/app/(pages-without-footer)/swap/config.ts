@@ -32,6 +32,18 @@ export type TrustAddresses = {
   ism?: Address;
 };
 
+/** A stablecoin that the vault takes and pays: USDC or USDS. */
+export type Stablecoin = {
+  address: Address;
+  symbol: string;
+  decimals: number;
+  /**
+   * A test deployment's free supply: `mint` if the token mints to anyone, or the address
+   * of a faucet contract whose `drip()` sends a fixed amount to the caller.
+   */
+  faucet?: 'mint' | Address;
+};
+
 export type RailsConfig = {
   mode: 'mainnet' | 'local' | 'test' | 'mock';
   /** Test / mock mode: what the page says about the deployment on every view. */
@@ -59,6 +71,11 @@ export type RailsConfig = {
   };
   /** The rails' contracts on the spoke. `null` until they are deployed. */
   contracts: {vault: Address; portal: Address; stable: Address} | null;
+  /**
+   * The stablecoins that the vault takes, the first the default. Without it: USDC at
+   * `contracts.stable`.
+   */
+  stables?: Stablecoin[];
   /** Governance / transport addresses for the trust panel. */
   trust: TrustAddresses | null;
   /** Pilot / mock caps in whole dollars (display and mock pre-flight). */
@@ -213,8 +230,11 @@ function givenConfig(mode: 'local' | 'test'): RailsConfig | null {
       signers: {...base.signers, ...given.signers},
       local: {...base.local, ...given.local},
     };
-  } catch {
-    return null;
+  } catch (cause) {
+    // A configuration that was given but does not parse must not fall back to another
+    // deployment: the page would send real funds to contracts that the operator did not
+    // mean. The build fails instead.
+    throw new Error(`NEXT_PUBLIC_RAILS_CONFIG is not valid JSON: ${String(cause)}`);
   }
 }
 
@@ -244,6 +264,20 @@ export const DEFAULT_SLIPPAGE_BPS = 100;
 
 /** Typical end-to-end time shown in the review screen and stepper. */
 export const TYPICAL_ETA_SECONDS = {min: 90, max: 180};
+
+/** The stablecoins of a deployment, the default first. */
+export function stablesOf(config: RailsConfig): Stablecoin[] {
+  if (config.stables && config.stables.length > 0) return config.stables;
+  if (!config.contracts) return [];
+  return [
+    {
+      address: config.contracts.stable,
+      symbol: 'USDC',
+      decimals: 6,
+      faucet: config.local.faucet ? 'mint' : undefined,
+    },
+  ];
+}
 
 export const isMockMode = (config: RailsConfig = railsConfig) => config.mode === 'mock';
 export const isTestDeployment = (config: RailsConfig = railsConfig) =>

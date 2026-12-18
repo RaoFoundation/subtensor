@@ -12,12 +12,16 @@ import {
   DEFAULT_SLIPPAGE_BPS,
   ORDER_TTL_SECONDS,
   type Address,
+  stablesOf,
   type RailsConfig,
   type Service,
+  type Stablecoin,
 } from './config';
 import {accountOf} from './rails/accounts';
 import {
   approve,
+  payoutOf,
+  setPayout,
   claim,
   creditsOf,
   deposit,
@@ -115,7 +119,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const mockPhase = mock?.getState().walletPhase ?? 'disconnected';
   const mockChainId = mock?.getState().chainId ?? config.spoke.chainId;
 
-  const [mode, setMode] = useState<Mode>('token');
+  const [mode, setMode] = useState<Mode>('tao');
   const [side, setSide] = useState<Side>('buy');
   const [netuid, setNetuid] = useState<number | null>(null);
   const [basketId, setBasketId] = useState<number | null>(null);
@@ -163,6 +167,14 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   }, [services, serviceAccount]);
 
   const token = chosenToken(mode, taoToken, alphaTokens, basketTokens, netuid, basketId);
+  // The stablecoin that a purchase pays with. The page counts all of them as dollars.
+  const coins = useMemo(() => stablesOf(config), [config]);
+  const [coinAddress, setCoinAddress] = useState<string | null>(null);
+  const coin: Stablecoin | null =
+    coins.find((c) => c.address === coinAddress) ?? coins[0] ?? null;
+  const stableSymbol = coin?.symbol ?? STABLE;
+  // The stablecoin that the vault pays this account in, as the vault has it.
+  const [payout, setPayoutState] = useState<string | null>(null);
   const service: Service | null = services.find((s) => s.account === serviceAccount) ?? null;
   const holding: Holding | null = token ? (holdings[token.address] ?? null) : null;
   const effectiveSide: Side = mode === 'credits' || mode === 'tusd' ? 'buy' : side;
@@ -179,8 +191,9 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         tusdAccount,
         tradeAccount,
         amountText,
+        stableSymbol,
       ),
-    [mode, effectiveSide, token, service, tusdAccount, tradeAccount, amountText],
+    [mode, effectiveSide, token, service, tusdAccount, tradeAccount, amountText, stableSymbol],
   );
 
   useEffect(() => {
@@ -282,7 +295,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         setTokens(loaded);
         if (account) {
           const [bal, stillOwed, ...held] = await Promise.all([
-            stableBalance(rails, account),
+            stableBalance(rails, account, coin ?? undefined),
             stableOwed(rails, account).catch(() => ZERO),
             ...loaded.map((t) => loadHolding(rails, t, account)),
             ...services.map((s) =>
@@ -291,6 +304,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           ]);
           setStable(bal);
           setOwed(stillOwed);
+          if (coins.length > 1) setPayoutState(await payoutOf(rails, account).catch(() => null));
           setHoldings(Object.fromEntries(loaded.map((t, i) => [t.address, held[i] as Holding])));
           const creditStart = loaded.length;
           setCredits(
@@ -320,7 +334,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
       if (err.code === 'RPC_DOWN') setRpcPill('RPC reconnecting…');
       else setAppError(err);
     }
-  }, [kind, mock, rails, account, trade, config, services, tusdAccount]);
+  }, [kind, mock, rails, account, trade, config, services, tusdAccount, coin, coins]);
 
   useEffect(() => {
     void refresh();
@@ -600,6 +614,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const typedMinimum = minimumText.trim() === '' ? null : parseAmount(minimumText, 9);
   const badMinimum = minimumText.trim() !== '' && typedMinimum === null;
   const ready = Boolean(mode === 'credits' ? service : mode === 'tusd' ? tusdAccount : token);
+  // A market that takes sales only can still be sold, not bought.
+  const salesOnly = mode === 'token' && side === 'buy' && Boolean(token?.salesOnly);
   const capBlocked = Boolean(caps?.blockReason && trade);
 
   const useMax = () => {
@@ -704,7 +720,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         if (trade.source.kind === 'stable') {
           setBusy('Approve in your wallet');
           const beforeApprove = await requireLiveWrite();
-          await approve(rails, beforeApprove.signer, trade.amountWallet);
+          await approve(rails, beforeApprove.signer, trade.amountWallet, coin ?? undefined);
           setBusy('Confirm in your wallet');
           // Re-read the *current* wagmi session after the await — not the captured one.
           const beforeDeposit = await requireLiveWrite();
@@ -716,6 +732,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
             target,
             minOut,
             ORDER_TTL_SECONDS,
+            coin ?? undefined,
           );
         } else if (token) {
           setBusy('Confirm in your wallet');
@@ -830,7 +847,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         </p>
         <h1 className={styles.title}>Bittensor, in the wallet you already have</h1>
         <p className={styles.lede}>
-          Pay with {STABLE} on {config.spoke.name}. Get TAO, a subnet&rsquo;s alpha token, a share of
+          Pay with {coins.map((c) => c.symbol).join(' or ') || STABLE} on {config.spoke.name}. Get TAO, a subnet&rsquo;s alpha token, a share of
           a validator basket or service credits. Browse markets without connecting — you only need a
           wallet to sign.
         </p>
@@ -886,8 +903,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 setMinimumText('');
               }}
               options={[
-                {value: 'token', label: 'Subnet'},
                 {value: 'tao', label: 'TAO'},
+                {value: 'token', label: 'Subnet'},
                 {value: 'basket', label: 'Basket'},
                 {value: 'credits', label: 'Credits'},
                 {value: 'tusd', label: 'tUSD'},
@@ -924,6 +941,27 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 tusd={tusdHeld}
               />
               <CapsMeter caps={caps} />
+              {kind === 'live' && rails && account && live.signer && coins.length > 1 && (
+                <label className={styles.field}>
+                  <span className={styles.label}>Payments to you arrive in</span>
+                  <Segmented
+                    value={
+                      coins.find((c) => c.address.toLowerCase() === payout?.toLowerCase())
+                        ?.address ?? coins[0].address
+                    }
+                    onChange={(next) => {
+                      const chosen = coins.find((c) => c.address === next);
+                      if (!chosen || !live.signer) return;
+                      setBusy('Confirm in your wallet');
+                      setPayout(rails, live.signer, chosen)
+                        .then(() => setPayoutState(chosen.address))
+                        .catch((c) => setAppError(toAppError(c)))
+                        .finally(() => setBusy(null));
+                    }}
+                    options={coins.map((c) => ({value: c.address, label: c.symbol}))}
+                  />
+                </label>
+              )}
               <hr className={styles.rule} />
               {mode !== 'credits' && mode !== 'tusd' && (
                 <Segmented
@@ -959,10 +997,20 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                     aria-describedby={capBlocked ? 'cap-reason' : undefined}
                   />
                   <span className={styles.unit}>
-                    {effectiveSide === 'buy' ? STABLE : (token?.symbol ?? '')}
+                    {effectiveSide === 'buy' ? stableSymbol : (token?.symbol ?? '')}
                   </span>
                 </span>
               </label>
+              {kind === 'live' && effectiveSide === 'buy' && coins.length > 1 && (
+                <Segmented
+                  value={coin?.address ?? ''}
+                  onChange={(next) => {
+                    setCoinAddress(next);
+                    setAmountText('');
+                  }}
+                  options={coins.map((c) => ({value: c.address, label: `Pay with ${c.symbol}`}))}
+                />
+              )}
               <QuoteBox
                 trade={trade}
                 quote={quote}
@@ -996,6 +1044,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                   exceeds ||
                   quote.state !== 'ready' ||
                   badMinimum ||
+                  salesOnly ||
                   Boolean(capBlocked)
                 }
               >
@@ -1004,6 +1053,12 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                     ? `Review ${actionLabel(mode, effectiveSide, token)}`
                     : 'Connect wallet to continue')}
               </button>
+              {salesOnly && (
+                <p className={styles.problem}>
+                  {token?.name} takes sales only now: its pool on Bittensor is too thin. You can
+                  still sell what you hold.
+                </p>
+              )}
               {!connected && (
                 <p className={styles.note}>
                   Quotes and caps work without a wallet. Connect only when you are ready to sign.
@@ -1311,6 +1366,7 @@ function ModeFields(props: {
           {alphaTokens.map((option) => (
             <option key={option.netuid} value={option.netuid}>
               {option.symbol} · {option.name} · subnet {option.netuid}
+              {option.salesOnly ? ' · sales only' : ''}
             </option>
           ))}
         </select>
@@ -1421,7 +1477,7 @@ function chosenToken(
   }
 }
 
-function routeTo(token: Token): string {
+function routeTo(token: Token, STABLE: string): string {
   switch (token.kind) {
     case 'tao':
       return `${STABLE} → tUSD → TAO`;
@@ -1436,7 +1492,7 @@ function routeTo(token: Token): string {
   }
 }
 
-function routeFrom(token: Token): string {
+function routeFrom(token: Token, STABLE: string): string {
   switch (token.kind) {
     case 'tao':
       return `TAO → tUSD → ${STABLE}`;
@@ -1459,6 +1515,7 @@ function describeTrade(
   tusdAccount: string | null,
   account: string,
   amountText: string,
+  STABLE: string,
 ): Trade | null {
   const paysStable = side === 'buy';
   const amount = parseAmount(amountText, paysStable ? STABLE_DECIMALS : 9);
@@ -1506,7 +1563,7 @@ function describeTrade(
       payUnit: token.symbol,
       receiveUnit: STABLE,
       receiveDigits: 2,
-      route: routeFrom(token),
+      route: routeFrom(token, STABLE),
       stays: null,
     };
   }
@@ -1517,7 +1574,7 @@ function describeTrade(
     payUnit: STABLE,
     receiveUnit: token.symbol,
     receiveDigits: 4,
-    route: routeTo(token),
+    route: routeTo(token, STABLE),
     stays: null,
   };
 }

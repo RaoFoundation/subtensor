@@ -34,6 +34,7 @@ abstract contract IndexToken is RailsToken {
     string private _symbol;
 
     event RateReported(uint256 rate);
+    event Renamed(string name);
 
     error AlreadyInitialized();
 
@@ -47,6 +48,13 @@ abstract contract IndexToken is RailsToken {
         _symbol = symbol_;
         rate = RATE_SCALE;
         rateUpdatedAt = block.timestamp;
+    }
+
+    /// @notice Gives the token a new name. Only the portal, when the hub reports that the
+    /// subnet published one. The symbol stays: wallets and explorers keep it.
+    function rename(string calldata name_) external onlyPortal {
+        _name = name_;
+        emit Renamed(name_);
     }
 
     function name() public view override returns (string memory) {

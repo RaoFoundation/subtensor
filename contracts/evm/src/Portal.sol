@@ -217,6 +217,8 @@ contract Portal is
     /// @notice The dollars frozen here, all recipients together. The vault keeps them: they
     /// count among the portal's liabilities, so no sweep of surplus takes them.
     uint256 public totalFrozen;
+    /// @dev The hub's number of the message that gave each alpha token its current name.
+    mapping(uint16 netuid => uint64) private _nameNonce;
 
     /// @notice The order `nonce` for the hub, as the hub decodes it.
     event OrderEncoded(uint64 indexed nonce, bytes body);
@@ -244,6 +246,7 @@ contract Portal is
         bool refund
     );
     event TokenCreated(uint16 indexed netuid, address token, string name, string symbol);
+    event TokenRenamed(uint16 indexed netuid, string name);
     event BasketTokenCreated(uint16 indexed basket, address token, string name, string symbol);
     /// @notice The hub's registry lists another address for a token than the one it has.
     event RegistryMismatch(uint16 indexed netuid, address listed, address token);
@@ -608,6 +611,9 @@ contract Portal is
             RailsIsm(interchainSecurityModule)
                 .setValidators(nonce + 1, epoch, threshold, validators);
             emit ValidatorsChanged(nonce, epoch, threshold);
+        } else if (kind == Wire.KIND_RENAME_TOKEN) {
+            (uint64 nonce, uint16 netuid, string memory name) = Wire.decodeRenameToken(body);
+            _renameToken(nonce, netuid, name);
         } else if (kind == Wire.KIND_START) {
             uint64 nonce = Wire.decodeStart(body);
             _markProcessed(nonce);
@@ -780,6 +786,20 @@ contract Portal is
             emit RegistryMismatch(register.netuid, register.token, address(token));
         }
         token.initialize(register.netuid, register.name, register.symbol);
+    }
+
+    /// @dev The hub's messages can arrive in another order than it made them: a token keeps
+    /// the name of the newest message. A name for a token that does not exist yet fails,
+    /// and the transport delivers it again after the token's creation.
+    function _renameToken(uint64 nonce, uint16 netuid, string memory name) private {
+        _markProcessed(nonce);
+        AlphaToken token = alphaTokens[netuid];
+        if (address(token) == address(0)) revert NoSuchToken(netuid);
+        if (nonce < _nameNonce[netuid]) return;
+        _nameNonce[netuid] = nonce;
+        name = string.concat(label.name, name);
+        emit TokenRenamed(netuid, name);
+        token.rename(name);
     }
 
     /// @dev Puts this deployment's label before the name and the symbol that the hub

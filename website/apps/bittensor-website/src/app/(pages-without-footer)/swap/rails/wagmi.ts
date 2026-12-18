@@ -7,7 +7,7 @@
 
 import {injected, walletConnect} from '@wagmi/connectors';
 import {http, fallback, type Transport, createConfig} from 'wagmi';
-import {base, localhost} from 'wagmi/chains';
+import {base, baseSepolia, localhost} from 'wagmi/chains';
 import type {RailsConfig} from '../config';
 
 function spokeTransport(config: RailsConfig): Transport {
@@ -24,6 +24,7 @@ function spokeTransport(config: RailsConfig): Transport {
 
 function spokeChain(config: RailsConfig) {
   if (config.spoke.chainId === 8453) return base;
+  if (config.spoke.chainId === 84532) return baseSepolia;
   return {
     ...localhost,
     id: config.spoke.chainId,

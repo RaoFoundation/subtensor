@@ -4,9 +4,10 @@
  */
 
 import {Contract, Interface, JsonRpcProvider, type Signer} from 'ethers';
-import type {RailsConfig} from '../config';
+import {stablesOf, type RailsConfig, type Stablecoin} from '../config';
 import {
   ERC20_ABI,
+  DRIP_ABI,
   FAUCET_ABI,
   INDEX_TOKEN_ABI,
   PORTAL_ABI,
@@ -15,7 +16,7 @@ import {
 } from './abi';
 import {littleEndian, tusdBalanceKey} from './accounts';
 import {openHub, type Hub} from './hub';
-import {alphaRate, quoteOrder, receipt} from './hubApi';
+import {alphaRate, markets, quoteOrder, receipt} from './hubApi';
 import {destinationOf, type Source, type Target} from './orders';
 import {RATE_SCALE, STABLE_SCALE, ZERO} from './units';
 
@@ -27,6 +28,8 @@ export type Token = {
   address: string;
   symbol: string;
   name: string;
+  /** An alpha token whose market takes sales only: its pool is thin, or it is blocked. */
+  salesOnly?: boolean;
 };
 
 /** What an account holds of a token. */
@@ -88,8 +91,9 @@ export function openRails(config: RailsConfig): Rails | null {
 }
 
 /**
- * Canonical TAO, the alpha token of every configured market and the token of every
- * configured basket that exist on the spoke.
+ * Canonical TAO first, then the alpha token of every market that the hub lists on this
+ * bridge and the portal has created, then the token of every configured basket. The
+ * `markets` setting, if it names any, keeps only those subnets, in its order.
  */
 export async function loadTokens(rails: Rails): Promise<Token[]> {
   const describe = async (kind: Token['kind'], netuid: number, address: string) => {
@@ -100,9 +104,17 @@ export async function loadTokens(rails: Rails): Promise<Token[]> {
   const existing = (kind: Token['kind'], id: number, address: string) =>
     /^0x0+$/.test(address) ? null : describe(kind, id, address);
   const tao = describe('tao', 0, await rails.portal.tao());
-  const alphas = rails.config.markets.map(async (netuid) =>
-    existing('alpha', netuid, await rails.portal.alphaTokens(netuid)),
-  );
+  const listed = await markets(rails.hub, rails.config.hub.bridge).catch(() => []);
+  const wanted = rails.config.markets;
+  const chosen = (
+    wanted.length > 0
+      ? wanted.flatMap((netuid) => listed.filter((market) => market.netuid === netuid))
+      : [...listed].sort((a, b) => a.netuid - b.netuid)
+  ).filter((market) => market.status !== 'windingDown');
+  const alphas = chosen.map(async (market) => {
+    const token = await existing('alpha', market.netuid, await rails.portal.alphaTokens(market.netuid));
+    return token && {...token, salesOnly: market.status === 'salesOnly'};
+  });
   const baskets = rails.config.baskets.map(async (basket) =>
     existing('basket', basket, await rails.portal.basketTokens(basket)),
   );
@@ -110,8 +122,37 @@ export async function loadTokens(rails: Rails): Promise<Token[]> {
   return tokens.filter((token): token is Token => token !== null);
 }
 
-export async function stableBalance(rails: Rails, account: string): Promise<bigint> {
-  return rails.stable.balanceOf(account);
+/**
+ * The page counts every stablecoin as dollars with 6 decimals: the vault takes USDC and
+ * USDS one for one. A coin with more decimals is scaled at the wallet.
+ */
+const coinScale = (coin: Stablecoin) => BigInt(10) ** BigInt(Math.max(0, coin.decimals - 6));
+
+/** The default stablecoin of the deployment. */
+export const defaultCoin = (rails: Rails): Stablecoin => stablesOf(rails.config)[0];
+
+/** What `account` holds of `coin`, as dollars with 6 decimals, rounded down. */
+export async function stableBalance(
+  rails: Rails,
+  account: string,
+  coin: Stablecoin = defaultCoin(rails),
+): Promise<bigint> {
+  const balance: bigint = await new Contract(coin.address, ERC20_ABI, rails.spoke).balanceOf(
+    account,
+  );
+  return balance / coinScale(coin);
+}
+
+/** The stablecoin that the vault pays `account` in. */
+export async function payoutOf(rails: Rails, account: string): Promise<string> {
+  const vault = new Contract(rails.config.contracts!.vault, VAULT_ABI, rails.spoke);
+  return String(await vault.payoutOf(account));
+}
+
+/** Has the vault pay the signer in `coin` from now on. */
+export async function setPayout(rails: Rails, signer: Signer, coin: Stablecoin): Promise<void> {
+  const vault = new Contract(rails.config.contracts!.vault, VAULT_ABI, signer);
+  await (await vault.setPayoutToken(coin.address)).wait();
 }
 
 export async function loadHolding(rails: Rails, token: Token, account: string): Promise<Holding> {
@@ -213,13 +254,22 @@ function orderOf(logs: readonly {topics: readonly string[]; data: string}[]): bi
 
 export type Sent = {nonce: bigint; hash: string; block: number};
 
-/** Lets the vault take `amount` of the signer's stablecoin, if it may not already. */
-export async function approve(rails: Rails, signer: Signer, amount: bigint): Promise<boolean> {
+/**
+ * Lets the vault take `amount` dollars (6 decimals) of the signer's `coin`, if it may not
+ * already.
+ */
+export async function approve(
+  rails: Rails,
+  signer: Signer,
+  amount: bigint,
+  coin: Stablecoin = defaultCoin(rails),
+): Promise<boolean> {
   const vault = rails.config.contracts!.vault;
-  const stable = rails.stable.connect(signer) as Contract;
+  const stable = new Contract(coin.address, ERC20_ABI, signer);
+  const units = amount * coinScale(coin);
   const allowance: bigint = await stable.allowance(await signer.getAddress(), vault);
-  if (allowance >= amount) return false;
-  await (await stable.approve(vault, amount)).wait();
+  if (allowance >= units) return false;
+  await (await stable.approve(vault, units)).wait();
   return true;
 }
 
@@ -227,7 +277,7 @@ function deadline(ttlSeconds: number): number {
   return Math.floor(Date.now() / 1000) + ttlSeconds;
 }
 
-/** Locks `amount` of the stablecoin (its own decimals) in the vault and orders `target`. */
+/** Locks `amount` dollars (6 decimals) of `coin` in the vault and orders `target`. */
 export async function deposit(
   rails: Rails,
   signer: Signer,
@@ -235,12 +285,13 @@ export async function deposit(
   target: Target,
   minOut: bigint,
   ttlSeconds: number,
+  coin: Stablecoin = defaultCoin(rails),
 ): Promise<Sent> {
   const vault = new Contract(rails.config.contracts!.vault, VAULT_ABI, signer);
   // The deposit takes none of the chain's coin: the protocol pays the transport.
   const sent = await vault.deposit(
-    rails.config.contracts!.stable,
-    amount,
+    coin.address,
+    amount * coinScale(coin),
     destinationOf(target),
     minOut,
     deadline(ttlSeconds),
@@ -316,10 +367,19 @@ export async function claim(rails: Rails, signer: Signer): Promise<void> {
   await (await portal.claim(await signer.getAddress())).wait();
 }
 
-/** Local mode: mints the test stablecoin to the signer. */
-export async function faucet(rails: Rails, signer: Signer, amount: bigint): Promise<void> {
-  const stable = new Contract(rails.config.contracts!.stable, FAUCET_ABI, signer);
-  await (await stable.mint(await signer.getAddress(), amount)).wait();
+/** A test deployment: gets the signer free `coin`, `amount` dollars if the coin mints. */
+export async function faucet(
+  rails: Rails,
+  signer: Signer,
+  amount: bigint,
+  coin: Stablecoin = defaultCoin(rails),
+): Promise<void> {
+  if (coin.faucet && coin.faucet !== 'mint') {
+    await (await new Contract(coin.faucet, DRIP_ABI, signer).drip()).wait();
+    return;
+  }
+  const stable = new Contract(coin.address, FAUCET_ABI, signer);
+  await (await stable.mint(await signer.getAddress(), amount * coinScale(coin))).wait();
 }
 
 /** The stablecoin's units as the hub counts them. */

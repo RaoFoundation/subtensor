@@ -60,6 +60,20 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
         SubnetIdentitiesV3::<T>::get(netuid).map(|identity| identity.subnet_name)
     }
 
+    fn subnet_registered_at(netuid: NetUid) -> u64 {
+        NetworkRegisteredAt::<T>::get(netuid)
+    }
+
+    fn pool_reserves(netuid: NetUid) -> (TaoBalance, AlphaBalance) {
+        (SubnetTAO::<T>::get(netuid), SubnetAlphaIn::<T>::get(netuid))
+    }
+
+    fn netuid_bound() -> u16 {
+        SubnetLimit::<T>::get()
+            .max(TotalNetworks::<T>::get())
+            .saturating_add(1)
+    }
+
     fn open_index(netuid: NetUid, vault: &T::AccountId) -> DispatchResult {
         Self::do_open_index(netuid, vault)
     }

@@ -71,6 +71,24 @@ fn finish_dissolution() {
 }
 
 #[test]
+fn the_hub_reads_a_subnets_age_and_pool() {
+    new_test_ext(1).execute_with(|| {
+        System::set_block_number(42);
+        let netuid = add_dynamic_network(&U256::from(OWNER_HOTKEY), &U256::from(OWNER_COLDKEY));
+        assert_eq!(Staking::subnet_registered_at(netuid), 42);
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(5_000u64));
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(9_000u64));
+        assert_eq!(
+            Staking::pool_reserves(netuid),
+            (TaoBalance::from(5_000u64), AlphaBalance::from(9_000u64))
+        );
+        // Every netuid of a subnet is below the bound.
+        assert!(u16::from(netuid) < <Staking as RailsStaking<U256>>::netuid_bound());
+        assert!(SubnetLimit::<Test>::get() < <Staking as RailsStaking<U256>>::netuid_bound());
+    });
+}
+
+#[test]
 fn subnet_status_follows_the_life_of_a_netuid() {
     new_test_ext(1).execute_with(|| {
         let status = <Staking as RailsStaking<U256>>::subnet_status;

@@ -102,6 +102,8 @@ pub const KIND_REGISTER_BASKET: u8 = 7;
 pub const KIND_VALIDATOR_SET: u8 = 8;
 /// The `kind` of a message that starts a portal.
 pub const KIND_START: u8 = 9;
+/// The `kind` of a message that gives an alpha token the name its subnet published.
+pub const KIND_RENAME_TOKEN: u8 = 10;
 
 const WORD: usize = 32;
 
@@ -447,6 +449,16 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .uint(outbound.nonce.into())
                 .0
         }
+        Message::RenameToken { netuid, name } => {
+            // Four words of head; the name follows.
+            Encoder::default()
+                .uint(KIND_RENAME_TOKEN.into())
+                .uint(outbound.nonce.into())
+                .uint(u16::from(*netuid).into())
+                .uint(WORD.saturating_mul(4) as u128)
+                .string(name)
+                .0
+        }
     }
 }
 
@@ -768,6 +780,25 @@ mod tests {
                 "0000000000000000000000000000000000000000000000000000000000000000",
                 "0000000000000000000000000000000000000000000000000f43fc2c04ee0000",
                 "0000000000000000000000000000000000000000000000000000000000000002",
+            )
+        );
+        let rename = Outbound {
+            bridge: 8453,
+            nonce: 11,
+            message: Message::RenameToken {
+                netuid: NetUid::from(64),
+                name: b"Chutes".to_vec().try_into().unwrap(),
+            },
+        };
+        assert_eq!(
+            hex::encode(encode_message(&rename)),
+            concat!(
+                "000000000000000000000000000000000000000000000000000000000000000a",
+                "000000000000000000000000000000000000000000000000000000000000000b",
+                "0000000000000000000000000000000000000000000000000000000000000040",
+                "0000000000000000000000000000000000000000000000000000000000000080",
+                "0000000000000000000000000000000000000000000000000000000000000006",
+                "4368757465730000000000000000000000000000000000000000000000000000",
             )
         );
         let register = Outbound {

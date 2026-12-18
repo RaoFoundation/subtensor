@@ -238,3 +238,54 @@ export async function receipt(hub: Hub, bridge: number, nonce: bigint): Promise<
     amountOut: outcome === 0 ? readUint(bytes, 5, 8) : ZERO,
   };
 }
+
+/** SCALE compact integer at `at`: its value and its length in bytes. */
+function readCompact(bytes: Uint8Array, at: number): [number, number] {
+  const mode = bytes[at] & 3;
+  if (mode === 0) return [bytes[at] >> 2, 1];
+  if (mode === 1) return [(bytes[at] | (bytes[at + 1] << 8)) >> 2, 2];
+  if (mode === 2) return [Number(readUint(bytes, at, 4) >> BigInt(2)), 4];
+  throw new Error('A list too long for the page.');
+}
+
+export type HubMarket = {
+  netuid: number;
+  token: string;
+  name: string;
+  symbol: string;
+  status: 'open' | 'salesOnly' | 'windingDown';
+};
+
+const MARKET_STATUSES: HubMarket['status'][] = ['open', 'salesOnly', 'windingDown'];
+
+/**
+ * `RailsApi.markets`: the alpha tokens listed on `bridge`, with what their markets take.
+ * `Vec<MarketView { netuid: u16, token: TokenInfo { address, name, symbol }, status }>`.
+ */
+export async function markets(hub: Hub, bridge: number): Promise<HubMarket[]> {
+  const args = new Writer().uint(bridge, 4).hex();
+  const bytes = getBytes((await hub.send('state_call', ['RailsApi_markets', args])) as string);
+  const decoder = new TextDecoder();
+  const [count, head] = readCompact(bytes, 0);
+  let at = head;
+  const text = () => {
+    const [length, size] = readCompact(bytes, at);
+    at += size;
+    const value = decoder.decode(bytes.slice(at, at + length));
+    at += length;
+    return value;
+  };
+  const list: HubMarket[] = [];
+  for (let i = 0; i < count; i++) {
+    const netuid = Number(readUint(bytes, at, 2));
+    at += 2;
+    const token = '0x' + Array.from(bytes.slice(at, at + 20), (b) => b.toString(16).padStart(2, '0')).join('');
+    at += 20;
+    const name = text();
+    const symbol = text();
+    const status = MARKET_STATUSES[bytes[at]] ?? 'windingDown';
+    at += 1;
+    list.push({netuid, token, name, symbol, status});
+  }
+  return list;
+}
