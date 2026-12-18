@@ -94,7 +94,35 @@ is bit-for-bit identical to release 508.
 * If all Stage-3 weighted shares underflow to zero, Stage-2 weights are restored
   (renormalized over enabled subnets) and `flow_gate_mult` is reported as `1`.
 
-## Why Stage 3 uses the square root of pool depth
+## Why pool size matters
+
+The flow gate rewards subnets that attract and retain TAO. A withdrawal
+of 100 TAO matters more to a pool holding 1,000 TAO than to one holding
+100,000. Ranking by raw TAO alone treats those withdrawals equally.
+Dividing by the full reserve gives very small pools a large advantage
+for modest inflows. The square root balances the amount of TAO retained
+with the size of the pool.
+
+**Ranking score = credited TAO ÷ √(current pool TAO)**
+
+Consider two subnets with the same credited flow of −100 TAO. With 1,000
+TAO in reserve, the score is −3.16. With 100,000 TAO, it is −0.32. The
+larger pool ranks higher. With +100 TAO of credited flow, the smaller pool
+ranks higher. A 100-fold difference in pool size changes the magnitude of
+the score tenfold.
+
+Only the order used by the flow gate changes. Credited TAO stays in TAO.
+The gate uses rank, and the price calculation and both gates still determine
+the final emission share. A higher rank alone does not guarantee a larger
+payout. Adjusting for size cannot establish genuine customer revenue,
+prevent all manipulation or solve inactivity.
+
+Retained stake, qualifying locks and demand for gamma can offset selling
+pressure. Stake earns credit as it matures. Standalone locks give no
+immediate credit. The atomic buy-and-lock bonus defaults to zero. Spending
+TAO on gamma counts once, with no extra credit for spending the gamma.
+
+### Comparing inflows
 
 Let `R` be signed credited TAO and `P` be the current `SubnetTAO` reserve
 used for matured pricing. Consider three eligible pools at the same block.
@@ -138,7 +166,9 @@ flow always scores zero, even in an empty pool. Lower netuid wins all ties.
 Only the order changes. Credited TAO and its counters, eligibility, price
 gate, maturity, bonuses, the `EmissionBarRank` midpoint and the default
 temperature of 50 stay unchanged. Activation defaults remain price gate
-on, maturity discount zero and flow gate off. The score selects a rank
+on, maturity discount zero and flow gate off. `FlowLockBonusBps`,
+`FlowBurnBonusBps` and `PoolLiquidityTaxBps` all default to zero.
+The score selects a rank
 and never enters the emission denominator directly.
 
 ## Subnet-level LIFO accounting

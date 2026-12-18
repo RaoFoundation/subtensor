@@ -15,15 +15,16 @@ const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const priceTotal = sum(priceWeights);
 const pct = (x: number) => (x > 0 && x < 0.0001 ? '<0.01%' : (100 * x).toFixed(2) + '%');
 const columns = [
-  ['rank', 'Flow rank', 'TAO / √reserve'],
+  ['rank', 'Flow rank', ''],
   ['id', 'Subnet', ''],
   ['flow', 'Credited TAO', ''],
+  ['score', 'Ranking score', 'TAO ÷ √pool TAO'],
   ['p', 'Moving price', 'TAO / alpha'],
   ['effective', 'Matured price', 'TAO / alpha'],
   ['pricePass', 'Price gate', 'Passed'],
   ['flowPass', 'Flow gate', 'Passed'],
-  ['price', 'Current %', 'Recorded'],
-  ['share', 'Proposed %', 'Emission'],
+  ['price', 'Recorded %', 'Emission'],
+  ['share', 'Replay %', 'Emission'],
 ] as const;
 type SortKey = (typeof columns)[number][0];
 
@@ -47,6 +48,14 @@ type FlowRow = {flow: number; reserve: number};
 function compareFlow(a: FlowRow, b: FlowRow) {
   const sign = Math.sign(a.flow);
   return Math.sign(b.flow) - sign || sign * (b.flow ** 2 * a.reserve - a.flow ** 2 * b.reserve);
+}
+// Display only. The ordering above uses the unrounded cross products.
+function rankingScore({flow, reserve}: FlowRow) {
+  if (flow === 0) return 0;
+  return reserve === 0 ? Math.sign(flow) * Infinity : flow / Math.sqrt(reserve);
+}
+function formatValue(value: number) {
+  return value.toLocaleString('en-US', {maximumSignificantDigits: 6});
 }
 function calculate(
   bonus: number[],
@@ -81,7 +90,14 @@ function calculate(
     const rank = r.effective > 0 ? i + 1 : 0;
     const pricePass = !priceGate ? 1 : rank ? 1 / (1 + (bar / r.effective) ** replay.exponent) : 0;
     const flowPass = !flowGate ? 1 : rank ? 1 / (1 + Math.exp((rank - midpoint) / temperature)) : 0;
-    return {...r, rank, pricePass, flowPass, weight: r.effective * pricePass * flowPass};
+    return {
+      ...r,
+      score: rankingScore(r),
+      rank,
+      pricePass,
+      flowPass,
+      weight: r.effective * pricePass * flowPass,
+    };
   });
   const total = sum(staged.map((r) => r.weight));
   return staged.map((r) => ({...r, share: total ? r.weight / total : 0}));
@@ -116,24 +132,39 @@ export function FlowGate() {
   const curve = ranked.map((r) => x(r.rank) + ',' + (100 - 100 * gate(r.rank))).join(' ');
   const visible = (
     all ? [...rows] : rows.filter((r) => ranks.includes(r.rank) || r.id === subnet)
-  ).sort((a, b) => (sort.ascending ? 1 : -1) * (a[sort.key] - b[sort.key]) || a.id - b.id);
+  ).sort((a, b) => {
+    const order = sort.key === 'score' ? compareFlow(b, a) : a[sort.key] - b[sort.key];
+    return (sort.ascending ? order : -order) || a.id - b.id;
+  });
   return (
     <figure className={s.panel}>
-      <figcaption>Flow gate · SN{current.id}</figcaption>
+      <figcaption>Illustrative replay · SN{current.id}</figcaption>
+      <p className={s.assumptions}>
+        December 17, 2026 · Block 9,743,586. The replay starts with both gates on, full maturity
+        discount, midpoint {midpoint}, temperature {initialT} and no bonuses.
+      </p>
       <div className={s.stats} aria-live='polite'>
         <div>
-          Current → proposed share
+          Recorded → replay share
           <strong>
             {pct(current.price)} <span aria-hidden='true'>→</span>{' '}
-            <b aria-label='Proposed'>{pct(current.share)}</b>
+            <b aria-label='Replay'>{pct(current.share)}</b>
           </strong>
         </div>
         <div>
-          Credited TAO
-          <strong>{current.flow.toLocaleString('en-US', {maximumFractionDigits: 1})}</strong>
+          Flow rank<strong>{rank ? '#' + rank : '—'}</strong>
         </div>
         <div>
-          Flow rank<strong>{rank ? '#' + rank : '—'}</strong>
+          Credited TAO
+          <strong>{formatValue(current.flow)}</strong>
+        </div>
+        <div>
+          Pool reserve (TAO)
+          <strong>{formatValue(current.reserve)}</strong>
+        </div>
+        <div>
+          Ranking score
+          <strong>{formatValue(current.score)}</strong>
         </div>
       </div>
       <div className={s.passes}>
@@ -225,7 +256,7 @@ export function FlowGate() {
       </div>
       <details className={s.settings}>
         <summary>
-          Price details &amp; scenarios
+          Price details &amp; hypothetical scenarios
           {bonus[0] ? ' · Burn +50%' : bonus[2] ? ' · Perpetual lock +50%' : ''}
         </summary>
         <div className={s.examples}>
@@ -302,7 +333,7 @@ export function FlowGate() {
       <div className={s.tableBox} ref={tableBox}>
         <table>
           <caption>
-            <span>Estimated shares · Dec 17, 2026</span>
+            <span>Illustrative replay · Dec 17, 2026</span>
           </caption>
           <thead>
             <tr>
@@ -334,7 +365,8 @@ export function FlowGate() {
                     SN{r.id}
                   </button>
                 </th>
-                <td>{r.flow.toFixed(1)}</td>
+                <td>{formatValue(r.flow)}</td>
+                <td>{formatValue(r.score)}</td>
                 <td>{r.p.toFixed(6)}</td>
                 <td>{r.effective.toFixed(6)}</td>
                 <td>{priceGate ? pct(r.pricePass) : 'Off'}</td>
@@ -352,9 +384,10 @@ export function FlowGate() {
       <details>
         <summary>Method and limitations</summary>
         <p>
-          The current column shows each subnet’s share of recorded TAO injection and excess TAO at
-          block 9,743,586. The proposed column estimates how the same 133 eligible subnets would
-          share that budget after collecting history. At upgrade the flow counters start at zero.
+          The recorded column shows each subnet’s share of recorded TAO injection and excess TAO at
+          block 9,743,586. The replay column estimates how the same 133 eligible subnets share that
+          budget with the selected settings. The replay uses historical estimates of credited flow.
+          V600 preserves existing counters.
         </p>
         <p>
           The replay uses TaoStats transactions and archived Finney state from block 7,036,201 or
@@ -370,9 +403,10 @@ export function FlowGate() {
         </p>
         <p>
           Historical pool prices approximate the TAO value of locks and burns. Fees, missing
-          transaction order and the timing of redemptions can shift ranks. Bonus examples apply the
-          selected rate throughout the replay. Gamma purchased with stake counts once through the
-          burn.
+          transaction order and the timing of redemptions can shift ranks. Bonus scenarios apply the
+          selected rate throughout the replay. The perpetual lock example is hypothetical. The
+          runtime awards a lock bonus only for buying and locking in one call when the bonus is
+          enabled. Gamma purchased with stake counts once through the burn.
         </p>
         <p>
           The model refreshes the price bar at the 48th-highest positive price, with exponent 3.

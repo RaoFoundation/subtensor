@@ -119,11 +119,10 @@ Emission share   = weight / sum of all eligible weights`}</pre>
             maturing there. Transfers within the same subnet leave its total unchanged.
           </p>
           <p>
-            <strong>Conviction.</strong> A lock limits how quickly the holder can leave. The gate
-            recognizes some of that commitment up front, up to the pending balance. At the proposed
-            settings, locking a fresh 100 TAO purchase credits about 68 TAO immediately. Even a
-            perpetual lock can enter the unlock schedule, so both lock types use that schedule for
-            their base credit. Only the remaining uncredited portion can accelerate.
+            <strong>Conviction.</strong> A lock limits how quickly the holder can leave. Locking
+            existing stake gives no immediate credit. Buying and locking in a single call earns a
+            bonus only when <code>FlowLockBonusBps</code> is positive. It defaults to zero. The
+            purchase still matures over time.
           </p>
           <p>
             <strong>Alpha burns and gamma.</strong> Burning purchased alpha removes the option to
