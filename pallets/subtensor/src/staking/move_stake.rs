@@ -484,7 +484,7 @@ impl<T: Config> Pallet<T> {
         };
 
         // Validate user input
-        Self::validate_stake_transition(
+        let prepared_swap = Self::validate_stake_transition_with_prepared(
             origin_coldkey,
             destination_coldkey,
             origin_hotkey,
@@ -513,7 +513,7 @@ impl<T: Config> Pallet<T> {
             // The unstaked TAO is credited straight to the destination coldkey. Routing it
             // through the origin coldkey would create and then drain (reap) a TAO-less
             // signer's account inside its own extrinsic.
-            let tao_unstaked = Self::unstake_from_subnet(
+            let tao_unstaked = Self::unstake_from_subnet_with_prepared(
                 origin_hotkey,
                 origin_coldkey,
                 destination_coldkey,
@@ -522,6 +522,7 @@ impl<T: Config> Pallet<T> {
                 T::SwapInterface::min_price(),
                 drop_fee_origin,
                 true,
+                prepared_swap,
             )?;
 
             // Stake the unstaked amount into the destination.
