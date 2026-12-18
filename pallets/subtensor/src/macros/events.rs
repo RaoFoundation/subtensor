@@ -1138,14 +1138,18 @@ mod events {
             /// New annual rate in bps (10_000 = 100%/yr).
             bps: u16,
         },
-        /// The per-block pool liquidity tax destroyed matched TAO and alpha from a subnet.
+        /// Aggregated pool liquidity tax summary emitted at subnet epoch or dissolution.
         PoolLiquidityTaxed {
             /// Subnet whose reserves were taxed.
             netuid: NetUid,
-            /// TAO removed from the pool via recycle_or_burn (and from total stake).
+            /// First block in the covered range where tax was applied.
+            start_block: u64,
+            /// Last block in the covered range (epoch or dissolution block).
+            end_block: u64,
+            /// Total TAO removed from the pool via recycle_or_burn (and from total stake).
             /// Field name kept for compat; numbers follow [`TaoRemovalMode`].
             tao_burned: TaoBalance,
-            /// Alpha burned from the pool reserve (left alpha issuance).
+            /// Total alpha recycled from the pool reserve (left alpha issuance).
             alpha_burned: AlphaBalance,
         },
         /// Root changed the EMA half-life of the measured alpha-staker yield.

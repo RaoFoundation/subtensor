@@ -48,7 +48,7 @@ use frame_support::{
 };
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
-use sp_runtime::DispatchError;
+use sp_runtime::{DispatchError, traits::SaturatedConversion};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
@@ -203,13 +203,14 @@ impl<T: Config> Pallet<T> {
 
     /// Short interest rate on `netuid` under `lending` and `short`: the utilisation-scaled
     /// rate every open short of the subnet accrues at (before per-position stretch).
-    /// `u` uses [`Self::short_cap_counted`] and the same share/pool as the open cap check.
+    /// `u` uses [`Self::short_utilisation_counted`] (excluding `pending_short_covers`) so
+    /// closed shorts never raise rates on open shorts.
     #[must_use]
     pub fn short_rate_bps(netuid: NetUid, lending: &LendingParams, short: &ShortParams) -> u32 {
         utilisation_scaled_rate_bps(
             Self::base_rate_bps(netuid, lending),
             lending.rate_cap_bps,
-            Self::short_cap_counted(netuid),
+            Self::short_utilisation_counted(netuid),
             Self::short_cap_pool_tao(netuid),
             short.max_short_share_bps,
         )
@@ -326,15 +327,24 @@ impl<T: Config> Pallet<T> {
         let _ = ShortClosedCountedThisBlock::<T>::clear(u32::MAX, None);
     }
 
-    /// The open-interest amount the cap counts for `netuid` now, before any new open: the
-    /// open shorts' protected opening principal plus their `L`, plus what shorts closed
-    /// earlier in this block counted. The open check and the public market view both read
-    /// this.
+    /// Open-interest principal used for utilisation-scaled short interest rates:
+    /// excludes `pending_short_covers` so closed shorts never raise rates on open shorts.
     #[must_use]
-    pub fn short_cap_counted(netuid: NetUid) -> u128 {
+    pub fn short_utilisation_counted(netuid: NetUid) -> u128 {
         u128::from(ShortCapPrincipalTotal::<T>::get(netuid))
             .saturating_add(u128::from(ShortLiftTotal::<T>::get(netuid)))
             .saturating_add(u128::from(ShortClosedCountedThisBlock::<T>::get(netuid)))
+    }
+
+    /// The open-interest amount the cap counts for `netuid` now, before any new open: the
+    /// open shorts' protected opening principal plus their `L`, plus pending short covers
+    /// (counted only for the open-interest cap, never for interest-rate utilisation), plus
+    /// what shorts closed earlier in this block counted.
+    #[must_use]
+    pub fn short_cap_counted(netuid: NetUid) -> u128 {
+        Self::short_utilisation_counted(netuid).saturating_add(u128::from(
+            pallet_subtensor::Pallet::<T>::pending_short_covers(netuid),
+        ))
     }
 
     /// The open-interest amount the cap counts for `netuid` with one more open:
@@ -418,6 +428,14 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Only a tracked opening debit can earn a maturing cover. No stake
+    /// position is created for the alpha burned or returned by the swap.
+    pub(crate) fn record_cover(netuid: NetUid, who: &T::AccountId, proceeds: u64, paid: u64) {
+        if let Some(opened) = crate::ShortFlowOpened::<T>::get(netuid, who) {
+            pallet_subtensor::Pallet::<T>::flow_cover(netuid, paid, proceeds, opened);
+        }
+    }
+
     /// Removes every record of a short that ended (a close by its holder or by the chain,
     /// a default or a dissolution settlement): the position, its scheduled charge, its
     /// expiry entry, the holder's entry and the count, and takes it off the subnet's books.
@@ -432,6 +450,7 @@ impl<T: Config> Pallet<T> {
     ) {
         Self::release_root_collateral(netuid, who);
         Positions::<T>::remove(netuid, who);
+        crate::ShortFlowOpened::<T>::remove(netuid, who);
         Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
@@ -908,6 +927,13 @@ impl<T: Config> Pallet<T> {
             seen,
         );
         Positions::<T>::insert(netuid, who, pos);
+        if pallet_subtensor::FlowNet::<T>::contains_key(netuid) {
+            crate::ShortFlowOpened::<T>::insert(
+                netuid,
+                who,
+                pallet_subtensor::Pallet::<T>::flow_clock(),
+            );
+        }
         Self::add_position_records(Side::Short, netuid, who, charge_by, now)?;
         if let Some(hotkey) = root_hotkey {
             Self::lock_root_collateral(netuid, who, hotkey, collateral)?;
@@ -986,12 +1012,45 @@ impl<T: Config> Pallet<T> {
             Error::<T>::DissolutionInProgress
         );
         let mut pos = Positions::<T>::get(netuid, who).ok_or(Error::<T>::NoPosition)?;
+        let opening_proceeds = pos.proceeds;
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, &lending);
-        let (interest, _flush_weight) =
+        let (mut interest, _flush_weight) =
             Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
+        // Only new positions agreed to the minimum term. Charge the
+        // unserved blocks at the base APR, never the squeeze premium.
+        if by == CloseBy::Holder && crate::ShortFlowOpened::<T>::contains_key(netuid, who) {
+            let age = now
+                .saturated_into::<u64>()
+                .saturating_sub(pos.opened_at.saturated_into::<u64>());
+            let remaining = pallet_subtensor::FlowShortMinHold::<T>::get().saturating_sub(age);
+            let rate_bps = Self::base_rate_bps(netuid, &lending).min(lending.rate_cap_bps);
+            let due = crate::math::mul_div_ceil(
+                u128::from(pos.opening_tao()),
+                u128::from(rate_bps).saturating_mul(u128::from(remaining)),
+                crate::math::RATE_DEN,
+            )
+            .and_then(|v| u64::try_from(v).ok())
+            .unwrap_or(u64::MAX);
+            if due > 0 {
+                let tao = if Self::is_root_backed(netuid, who) {
+                    Self::burn_root_interest(netuid, who, &mut pos, due).0
+                } else {
+                    Self::burn_short_interest(&custody, due)
+                };
+                ensure!(tao == due, Error::<T>::CloseInsolvent);
+                Self::write_down_books(netuid, who, &mut pos, &custody);
+                interest = interest.saturating_add(tao);
+                Self::deposit_event(Event::InterestCharged {
+                    who: who.clone(),
+                    netuid,
+                    tao,
+                    rate_bps,
+                });
+            }
+        }
         let formula =
             Self::buy_cost(netuid, pos.q, by.fee()).ok_or(Error::<T>::SlippageExceeded)?;
         // The rounded-up cost plus the safety margin. Custody that cannot pay the margin
@@ -1030,7 +1089,7 @@ impl<T: Config> Pallet<T> {
             ShortKind::Mint => pallet_subtensor::Pallet::<T>::lending_buy_and_burn_deposited,
             ShortKind::Lift => pallet_subtensor::Pallet::<T>::lending_buy_and_return_deposited,
         };
-        let bought = buy(
+        let (bought, paid_in) = buy(
             netuid,
             TaoBalance::from(cost),
             AlphaBalance::from(pos.q),
@@ -1038,6 +1097,7 @@ impl<T: Config> Pallet<T> {
         )?;
         // One swap. It must return at least `q`. Alpha above `q` stays in the pool.
         Self::ensure_buy_back_filled(pos.q, bought.to_u64())?;
+        Self::record_cover(netuid, who, opening_proceeds, paid_in.to_u64());
         if pos.kind == ShortKind::Lift {
             pallet_subtensor::Pallet::<T>::lending_deposit_tao(
                 netuid,

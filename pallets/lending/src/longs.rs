@@ -387,6 +387,7 @@ impl<T: Config> Pallet<T> {
             pallet_subtensor::Pallet::<T>::lending_sell(netuid, AlphaBalance::from(alpha))
         });
         let (sold, paid) = sale.map_or((0, 0), |(sold, paid)| (sold.to_u64(), paid.to_u64()));
+        pallet_subtensor::Pallet::<T>::flow_out(netuid, paid.into());
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,
             AlphaBalance::from(alpha.saturating_sub(sold)),
@@ -409,6 +410,7 @@ impl<T: Config> Pallet<T> {
         pos: &mut LongOf<T>,
         rates: &RateSums,
         long: &LongParams,
+        _buy: bool,
     ) -> LongInterest {
         let worth = Self::sale_value(netuid, pos.collateral);
         let rate_bps = pos.rate_bps(worth, Self::long_base_rate_bps(netuid), long.rate_cap_bps);
@@ -449,12 +451,14 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         hotkey: &T::AccountId,
         alpha: u64,
+        buy: bool,
     ) -> DispatchResult {
-        let taken_by = pallet_subtensor::Pallet::<T>::lending_return_stake(
+        let taken_by = pallet_subtensor::Pallet::<T>::lending_return_stake_for(
             netuid,
             who,
             hotkey,
             AlphaBalance::from(alpha),
+            buy,
         )?;
         if taken_by != *hotkey {
             Self::deposit_event(Event::CollateralReturnedToOwnerHotkey {
@@ -480,6 +484,7 @@ impl<T: Config> Pallet<T> {
     /// and the collateral it still held off the collateral total. Moves no funds and no
     /// alpha.
     pub(crate) fn retire_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
+        crate::LongFlowOpened::<T>::remove(netuid, who);
         LongPositions::<T>::remove(netuid, who);
         Self::drop_position_records(Side::Long, netuid, who, pos.charge_by, pos.opened_at);
         // The long no longer uses its hotkey: the hotkey leaves the holder's list of
@@ -513,7 +518,7 @@ impl<T: Config> Pallet<T> {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
-        Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded)?;
+        Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded, false)?;
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,
             AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),
@@ -562,8 +567,14 @@ impl<T: Config> Pallet<T> {
             return false;
         }
         let rates = Self::rate_sums(netuid, now, lending);
-        let interest =
-            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
+        let interest = Self::settle_long_interest(
+            netuid,
+            who,
+            &mut pos,
+            &rates,
+            &LongParamsStore::<T>::get(),
+            false,
+        );
         // A long with no collateral left defaults: nothing goes back to the holder, so
         // this default cannot fail. A long whose expiry was refused (`Self::expire_long`)
         // is tried again here.
@@ -625,6 +636,7 @@ impl<T: Config> Pallet<T> {
                 &mut pos,
                 &rates,
                 &LongParamsStore::<T>::get(),
+                false,
             );
             Self::default_long(netuid, who, &pos, &interest, DefaultCause::Expiry)
         });
@@ -696,6 +708,14 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(lifted_alpha),
         )?;
 
+        if pallet_subtensor::FlowNet::<T>::contains_key(netuid) {
+            pallet_subtensor::Pallet::<T>::flow_borrow_out(netuid, lifted_tao.into());
+            crate::LongFlowOpened::<T>::insert(
+                netuid,
+                who,
+                pallet_subtensor::Pallet::<T>::flow_clock(),
+            );
+        }
         let charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         let seen = Self::open_debt_index(netuid, now, &lending).rates;
         let pos = LongOf::<T> {
@@ -755,8 +775,14 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let rates = Self::rate_sums(netuid, now, &lending);
-        let interest =
-            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
+        let interest = Self::settle_long_interest(
+            netuid,
+            who,
+            &mut pos,
+            &rates,
+            &LongParamsStore::<T>::get(),
+            false,
+        );
         ensure!(
             CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
                 .to_u64()
@@ -770,8 +796,16 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha),
         )
         .map_err(|_| Error::<T>::InsufficientBalance)?;
+        if let Some(opened) = crate::LongFlowOpened::<T>::get(netuid, who) {
+            pallet_subtensor::Pallet::<T>::flow_borrow_repay(
+                netuid,
+                pos.lifted_tao,
+                pos.lifted_tao,
+                opened,
+            );
+        }
         // The collateral goes back to a stake the holder can use, or the close is refused.
-        Self::return_collateral(netuid, who, &pos.hotkey, pos.collateral)?;
+        Self::return_collateral(netuid, who, &pos.hotkey, pos.collateral, false)?;
         Self::retire_long(netuid, who, &pos);
         Self::deposit_event(Event::LongClosed {
             who: who.clone(),

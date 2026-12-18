@@ -683,6 +683,7 @@ impl<T: Config> Pallet<T> {
         ensure!(!out.amount_paid_out.is_zero(), Error::<T>::AmountTooLow);
 
         let fee_outflow = Self::settle_alpha_fee_to_author(netuid, out.fee_to_block_author)?;
+        Self::flow_sell(netuid, out.amount_paid_out);
         Self::record_protocol_outflow(netuid, out.amount_paid_out.saturating_add(fee_outflow));
         // Count TAO the fund received from the pool against its banked sell allowance.
         Self::record_basket_extraction(hotkey, netuid, out.amount_paid_out);
@@ -711,6 +712,7 @@ impl<T: Config> Pallet<T> {
 
         Self::settle_tao_fee_to_author(netuid, out.fee_to_block_author)?;
         // Same basis as `stake_into_subnet`: what entered the pool, fee excluded.
+        Self::flow_buy(netuid, out.amount_paid_in);
         Self::record_protocol_inflow(netuid, out.amount_paid_in);
         // Settle against the pre-buy holding, then grow live total before the credit so
         // newly bought alpha does not absorb past inflation.

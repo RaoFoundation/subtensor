@@ -513,6 +513,7 @@ fn test_destroy_alpha_in_out_stakes_settle_stakes_multi_block_total_issuance() {
             .reads(29)
             .saturating_add(<Test as frame_system::Config>::DbWeight::get().writes(8));
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         let mut last_key = status.last_key.clone();
         let mut completed = false;
         let mut iterations = 0u32;

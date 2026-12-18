@@ -139,6 +139,7 @@ fn test_transfer_tao_transfer_exactly_transferrable_succeeds() {
 #[test]
 fn test_transfer_tao_can_reap_origin_when_amount_brings_it_below_ed() {
     new_test_ext(1).execute_with(|| {
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         let origin = U256::from(1);
         let dest = U256::from(2);
 
@@ -410,6 +411,7 @@ fn test_total_issuance_subtensor_matches_balances_across_tao_operations() {
         )
         .into();
         let recycle_amount = max_preserving.min(1);
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         assert_ok!(SubtensorModule::recycle_tao(&a, recycle_amount.into()));
         assert_eq!(balances_total_issuance(), subtensor_total_issuance());
     });
@@ -489,6 +491,7 @@ fn test_transfer_tao_reaps_origin() {
         let subtensor_ti_before = subtensor_total_issuance();
         let balances_ti_before = balances_total_issuance();
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         assert_ok!(SubtensorModule::transfer_tao(&origin, &dest, amount));
 
         let subtensor_ti_after = subtensor_total_issuance();
@@ -515,6 +518,7 @@ fn test_withdraw_tao_as_credit_reaps_origin_and_updates_subtensor_total_issuance
         let subtensor_ti_before = subtensor_total_issuance();
         let balances_ti_before = balances_total_issuance();
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         let credit = SubtensorModule::withdraw_tao_as_credit(&origin, amount).unwrap();
 
         let subtensor_ti_after = subtensor_total_issuance();
@@ -542,6 +546,7 @@ fn test_order_swap_transfer_tao_reaps_origin_and_updates_subtensor_total_issuanc
         let subtensor_ti_before = subtensor_total_issuance();
         let balances_ti_before = balances_total_issuance();
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         assert_ok!(<SubtensorModule as OrderSwapInterface<U256>>::transfer_tao(
             &origin, &dest, amount
         ));

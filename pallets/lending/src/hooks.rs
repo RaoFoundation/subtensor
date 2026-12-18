@@ -58,6 +58,9 @@ impl<T: Config> Pallet<T> {
                     Self::rekey_root_collateral(netuid, old, new);
                     Self::write_down_books(netuid, new, &mut pos, &to);
                     Positions::<T>::insert(netuid, new, pos);
+                    if let Some(opened) = crate::ShortFlowOpened::<T>::take(netuid, old) {
+                        crate::ShortFlowOpened::<T>::insert(netuid, new, opened);
+                    }
                     (pos.charge_by, pos.opened_at)
                 }
                 Side::Long => {
@@ -65,6 +68,9 @@ impl<T: Config> Pallet<T> {
                         continue;
                     };
                     let moved = (pos.charge_by, pos.opened_at);
+                    if let Some(opened) = crate::LongFlowOpened::<T>::take(netuid, old) {
+                        crate::LongFlowOpened::<T>::insert(netuid, new, opened);
+                    }
                     LongPositions::<T>::insert(netuid, new, pos);
                     moved
                 }

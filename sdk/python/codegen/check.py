@@ -123,6 +123,7 @@ RAW_ONLY: dict[str, set[str]] = {
         # set_reject_locked_alpha are wrapped by lock intents)
         # alpha burn/recycle + buyback variants (add_stake_burn is wrapped)
         "burn_alpha",
+        "add_stake_and_lock",
         "recycle_alpha",
         "remove_stake_full_limit",
         # identity / metadata / misc (set_identity / set_subnet_identity /
@@ -255,6 +256,17 @@ RAW_ONLY: dict[str, set[str]] = {
         # emission gate tuning (v440/v441) — root-only, no semantic wrapper
         "sudo_set_emission_bar_quantile",
         "sudo_set_emission_bar_rank",
+        "sudo_enable_flow_gate",
+        "sudo_set_flow_maturity_rate",
+        "sudo_set_flow_cover_cap_bps",
+        "sudo_set_flow_short_min_hold",
+        "sudo_set_flow_pending_cover_bps",
+        "sudo_set_flow_burn_bonus_bps",
+        "sudo_set_flow_gate_temperature",
+        "sudo_set_flow_price_maturity_lambda",
+        "sudo_set_price_gate_enabled",
+        "sudo_set_flow_lock_bonus_bps",
+        "sudo_set_flow_decay_rate",
         "sudo_set_emission_gate_exponent",
         "sudo_set_evm_chain_id",
         "sudo_set_gamma_enabled",

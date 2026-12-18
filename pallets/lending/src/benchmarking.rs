@@ -122,6 +122,7 @@ fn long_holder<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
 /// opens.
 fn setup_chain<T: Config>() {
     migrations::initialize::<T>();
+    let _ = pallet_subtensor::Pallet::<T>::start_flow();
     <T as Config>::BenchmarkHelper::setup_block_author();
     IsShortingEnabled::<T>::put(true);
     IsLongingEnabled::<T>::put(true);

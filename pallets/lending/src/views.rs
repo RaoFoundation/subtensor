@@ -585,6 +585,7 @@ impl<T: Config> Pallet<T> {
                     &mut pos,
                     &rates,
                     &LongParamsStore::<T>::get(),
+                    false,
                 );
                 Ok(LongCloseQuote {
                     interest_burned: interest.burned,

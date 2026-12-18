@@ -341,10 +341,12 @@ impl<T: Config> Pallet<T> {
     ///   2. spend_tao in run_coinbase (distribute to subnets)
     ///   3. None should be left, so recycle_or_burn the remainder via recycle_or_burn_credit
     pub fn mint_tao(amount: BalanceOf<T>) -> CreditOf<T> {
-        // Cap against Subtensor TotalIssuance (not Balances alone): burn mode lowers
-        // Balances without lowering Subtensor TI, and must not open mint headroom toward
-        // the 21M hard limit.
-        let current_issuance = TotalIssuance::<T>::get();
+        // Cap against the higher of Subtensor TotalIssuance and Balances total issuance:
+        // burn mode lowers Balances without lowering Subtensor TI (so burns never open
+        // mint headroom), while Balances issuance still prevents exceeding the 21M cap
+        // if Balances is ever ahead of Subtensor TI.
+        let current_issuance =
+            TotalIssuance::<T>::get().max(<T as Config>::Currency::total_issuance());
 
         let remaining_issuance =
             TaoBalance::from(MAX_TAO_ISSUANCE).saturating_sub(current_issuance);

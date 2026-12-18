@@ -346,7 +346,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 508,
+    spec_version: 509,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -3035,7 +3035,7 @@ impl_runtime_apis! {
         }
     }
 
-    #[api_version(4)]
+    #[api_version(5)]
     impl subtensor_custom_rpc_runtime_api::SubnetInfoRuntimeApi<Block> for Runtime {
         fn get_subnet_info(netuid: NetUid) -> Option<SubnetInfo<AccountId32>> {
             SubtensorModule::get_subnet_info(netuid)
@@ -3067,6 +3067,26 @@ impl_runtime_apis! {
             SubtensorModule::get_subnet_hyperparams_v3(netuid)
         }
 
+        fn get_credited_flow(netuid: NetUid) -> (Option<u64>, bool, i128, u128, i128) {
+            let (n, u, r) = SubtensorModule::credited_flow(netuid);
+            (pallet_subtensor::FlowStartBlock::<Runtime>::get(), pallet_subtensor::FlowGateEnabled::<Runtime>::get(), n, u.to_bits(), r.to_bits())
+        }
+
+        fn get_all_credited_flow() -> Vec<(NetUid, i128, u128, i128, u16)> {
+            SubtensorModule::get_all_credited_flow()
+        }
+
+        fn get_emission_gate_info(netuid: NetUid) -> Option<pallet_subtensor::rpc_info::flow_info::EmissionGateInfo> {
+            SubtensorModule::get_emission_gate_info(netuid)
+        }
+
+        fn get_all_emission_gate_info() -> Vec<pallet_subtensor::rpc_info::flow_info::EmissionGateInfo> {
+            SubtensorModule::get_all_emission_gate_info()
+        }
+
+        fn get_flow_params() -> pallet_subtensor::rpc_info::flow_info::FlowParams {
+            SubtensorModule::get_flow_params()
+        }
         fn get_dynamic_info(netuid: NetUid) -> Option<DynamicInfo<AccountId32>> {
             SubtensorModule::get_dynamic_info(netuid)
         }

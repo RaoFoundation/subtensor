@@ -92,7 +92,7 @@ export const INTENT_CATALOG = [
         },
         "proxy_type": {
           "type": "string",
-          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
+          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
         },
         "delay": {
           "type": "integer",
@@ -1114,7 +1114,7 @@ export const INTENT_CATALOG = [
       "properties": {
         "proxy_type": {
           "type": "string",
-          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
+          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
         },
         "delay": {
           "type": "integer",
@@ -2791,6 +2791,81 @@ export const INTENT_CATALOG = [
       "required": [
         "netuid",
         "alpha"
+      ],
+      "additionalProperties": false
+    },
+    "mev_shield_default": true,
+    "mev_shield_required": false,
+    "all_amount_fields": [],
+    "defaults": {
+      "rate_tolerance": 0.05,
+      "collateral": null
+    },
+    "money_fields": [
+      "alpha",
+      "collateral"
+    ]
+  },
+  {
+    "name": "open_short_with_root_stake",
+    "summary": "Open a short whose collateral is a lock on your root stake.",
+    "description": "Open a short whose collateral is a lock on your root stake.\n\nSame economics as :class:`OpenShort`, except the collateral `C` is not taken from\nfree TAO: it locks `C` of your existing stake on root (netuid 0) on `hotkey_ss58`.\nThat stake stays staked and keeps earning root dividends; only the locked amount cannot\nbe unstaked, moved, transferred, or swapped. Sale proceeds stay in lending custody. The\nfree-TAO call `open_short` is unchanged.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_short_with_root_stake"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/open-short-with-root-stake",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose alpha the short borrows and sells."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral."
+        },
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Hotkey whose root stake is locked as collateral. The stake stays on root."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion."
+        }
+      },
+      "required": [
+        "netuid",
+        "alpha",
+        "hotkey_ss58"
       ],
       "additionalProperties": false
     },

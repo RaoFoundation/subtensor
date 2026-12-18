@@ -320,13 +320,19 @@ impl<T: Config> Pallet<T> {
             return (true, flush_weight);
         }
         let mut pos = pos;
+        let proceeds_before = pos.proceeds;
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
         let (_, mut flush_weight) =
             Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         if pos.collateral == 0 && pos.accrual.due > 0 {
-            flush_weight =
-                flush_weight.saturating_add(Self::default_short(netuid, who, &pos, &custody));
+            flush_weight = flush_weight.saturating_add(Self::default_short(
+                netuid,
+                who,
+                &pos,
+                &custody,
+                proceeds_before,
+            ));
             return (true, flush_weight);
         }
         pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
@@ -352,6 +358,7 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
+        proceeds_before: u64,
     ) -> Weight {
         // A root-backed short moves all of its locked stake into custody first: a default
         // spends all of its collateral. Stake that is no longer there is not collateral.
@@ -370,6 +377,8 @@ impl<T: Config> Pallet<T> {
         // removed. Buy-back already moves unspent custody TAO into the pool (`tao_to_pool`).
         let pool_tao_before = SubnetTAO::<T>::get(netuid).to_u64();
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);
+        // The default swap is fee-free and tao_spent excludes unspent custody.
+        Self::record_cover(netuid, who, proceeds_before, bought.tao_spent);
         let restored = SubnetTAO::<T>::get(netuid)
             .to_u64()
             .saturating_sub(pool_tao_before);

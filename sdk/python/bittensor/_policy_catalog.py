@@ -75,17 +75,18 @@ POLICY_CATALOG = json.loads(r"""
         "swap_basket",
         "swap_basket_many"
       ],
+      "ChildKeys": [
+        "set_children",
+        "set_childkey_take"
+      ],
       "Lending": [
         "open_short",
+        "open_short_with_root_stake",
         "close_short",
         "open_long",
         "close_long",
         "open_buy_long",
         "close_buy_long"
-      ],
-      "ChildKeys": [
-        "set_children",
-        "set_childkey_take"
       ],
       "Lock": [
         "lock_stake",
@@ -215,6 +216,7 @@ POLICY_CATALOG = json.loads(r"""
       "Lending.open_buy_long",
       "Lending.open_long",
       "Lending.open_short",
+      "Lending.open_short_with_root_stake",
       "Proxy.add_proxy",
       "Proxy.announce",
       "Proxy.create_protected_pure",

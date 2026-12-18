@@ -841,10 +841,9 @@ fn a_coldkey_swap_is_refused_at_the_request_and_reverts_when_it_is_carried_out()
         pallet_subtensor::ColdkeySwapDestinationReservations::<Runtime>::insert(carol(), alice());
         pallet_subtensor::ColdkeySwapReservedDestination::<Runtime>::insert(alice(), carol());
         // Bob's short was only needed for the signed-swap refusal above. Close it and wait
-        // one block so its L+P leaves the same-block hold. Alice alone uses ~199.8 TAO of
-        // L+P (L≈100.0e9 RAO, P≈99.8e9) against pool TAO 50_000e9 and a 1% limit of
-        // 500e9; Carol's Q=1000 lift then adds ~198.6e9 and stays under. Three concurrent
-        // Q=1000 lifts would need ~597e9 of L+P and would exceed the limit.
+        // one block so its L+P leaves the same-block hold. Genesis now initializes credited
+        // flow, so disable pending-cover OI accounting here to let Carol open on the next block.
+        pallet_subtensor::FlowPendingCoverBps::<Runtime>::put(0);
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(bob()),
             netuid,

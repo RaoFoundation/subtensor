@@ -23,7 +23,7 @@ to clear unshielded at an unbounded AMM price.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_collateral`](/code/pallets/subtensor/src/macros/dispatches.rs#L3066-L3082) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_collateral`](/code/pallets/subtensor/src/macros/dispatches.rs#L3103-L3119) |
 
 ## Parameters
 
@@ -77,7 +77,7 @@ result = sub.execute_tool("add_collateral", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.add_collateral` — [`pallets/subtensor/src/macros/dispatches.rs#L3069`](/code/pallets/subtensor/src/macros/dispatches.rs#L3066-L3082):
+`SubtensorModule.add_collateral` — [`pallets/subtensor/src/macros/dispatches.rs#L3106`](/code/pallets/subtensor/src/macros/dispatches.rs#L3103-L3119):
 
 ```rust
 #[pallet::call_index(144)]
@@ -99,6 +99,6 @@ pub fn add_collateral(
 }
 ```
 
-Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1780), [`do_add_collateral`](/code/pallets/subtensor/src/subnets/collateral.rs#L594), [`staking_hotkeys_walk_actual`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1719).
+Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1806), [`do_add_collateral`](/code/pallets/subtensor/src/subnets/collateral.rs#L603), [`staking_hotkeys_walk_actual`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1745).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

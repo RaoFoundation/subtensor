@@ -55,6 +55,8 @@ pub(super) fn seed_coldkey_swap_leases<T: Config>(
 }
 
 pub(super) fn seed_swap_reserves<T: Config>(netuid: NetUid) {
+    let _ = Pallet::<T>::start_flow();
+    Pallet::<T>::init_flow(netuid);
     let tao_reserve = TaoBalance::from(150_000_000_000_u64);
     let alpha_in = AlphaBalance::from(100_000_000_000_u64);
     set_reserves::<T>(netuid, tao_reserve, alpha_in);

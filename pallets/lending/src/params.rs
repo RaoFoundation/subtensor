@@ -1,8 +1,6 @@
-//! Root-settable parameters: launch values and bounds.
-//!
-//! Each setter replaces a whole group, so validation is all-or-nothing: `validate` passes only
-//! if every bound holds. Every setter applies at once: no change waits. Shorts and longs
-//! have independent APRs and rate caps; the charge interval and minimum size stay shared.
+//! Root selects the full unsigned range of each parameter. Position checks
+//! enforce reserve and payment constraints when the parameters are used.
+//! Each setter replaces its entire group immediately.
 //! Both sides use `min(cap, max(apr, subnet staker yield))`. The stored yield margin is
 //! retained for layout compatibility but no longer affects either rate.
 //!
@@ -20,11 +18,9 @@ use crate::{
     ShortParamsStore, ShortYieldPerRootProportion, math::RAO,
 };
 
-/// FILL-IN (Jacob, 2026-12-10): highest yield-per-root-proportion multiplier root can set.
-/// At `r = 1`, `y = MAX_YIELD_PER_ROOT_PROPORTION × 10,000` bps equals the max
-/// `rate_cap_bps` of 10,000,000. The yield math saturates, so a larger value would not
-/// wrap, but this keeps the floor from exceeding every side's rate cap.
-pub const MAX_YIELD_PER_ROOT_PROPORTION: u32 = 1_000;
+/// Solvency floor for `ShortParams::cover_bps` (100% = 10,000 bps, restored from release-508):
+/// guarantees custody holds at least `max(P, q * spot)` at open.
+pub const MIN_SHORT_COVER_BPS: u32 = 10_000;
 
 /// Default multiplier: today's hardcoded `YIELD_PER_ROOT_PROPORTION = 2`.
 pub const DEFAULT_YIELD_PER_ROOT_PROPORTION: u32 = 2;
@@ -40,18 +36,6 @@ pub const DEFAULT_YIELD_PER_ROOT_PROPORTION: u32 = 2;
 /// cap. So no hard bound is kept for shorts.
 pub const MAX_SHORT_SHARE_BPS: u32 = u32::MAX;
 
-/// The highest `max_long_share_bps` root can set: 900% of the pool TAO that is left.
-///
-/// FILL-IN 44. A hard safety bound. The cap of the longs is
-/// `lift total <= share * pool TAO after the lift`. A lift takes TAO and alpha out of the
-/// pool and does not move the price, and the holder keeps the TAO: nothing but the dump
-/// cover makes a lift dear, and root can turn the dump cover off. A share of `s` lets the
-/// longs lift `s / (1 + s)` of the pool: half of it at 10,000 bps, and with no bound all
-/// of it but one rao. A pool with less than the swap's minimum reserve trades for no one:
-/// no stake is sold, no short is closed. With this bound the pool keeps at least one
-/// tenth of the TAO, and of the alpha, it would hold with no long.
-pub const MAX_LONG_SHARE_BPS: u32 = 90_000;
-
 /// The highest maximum duration root can set, for shorts and for longs: no limit but the
 /// type. At 12 seconds a block it is about 1,630 years: the chain never ends a position.
 ///
@@ -63,22 +47,6 @@ pub const MAX_LONG_SHARE_BPS: u32 = 90_000;
 /// opens while the dump cover is on. An interest the pool could not pay is a refusal,
 /// never a wrong amount.
 pub const MAX_DURATION_BLOCKS: u32 = u32::MAX;
-
-/// Why a parameter group was refused (surfaced as `InvalidParams`): the field out of bounds.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct OutOfRange(pub &'static str);
-
-fn ensure_range<V: PartialOrd>(
-    field: &'static str,
-    value: V,
-    min: V,
-    max: V,
-) -> Result<(), OutOfRange> {
-    if value < min || value > max {
-        return Err(OutOfRange(field));
-    }
-    Ok(())
-}
 
 /// Short parameters (`set_short_params`).
 #[freeze_struct("32519b45a21f3e0b")]
@@ -108,25 +76,6 @@ impl Default for ShortParams {
     }
 }
 
-impl ShortParams {
-    /// Checks every bound of this group.
-    pub fn validate(&self) -> Result<(), OutOfRange> {
-        ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)?;
-        ensure_range(
-            "max_short_share_bps",
-            self.max_short_share_bps,
-            1,
-            MAX_SHORT_SHARE_BPS,
-        )?;
-        ensure_range(
-            "max_short_duration_blocks",
-            self.max_short_duration_blocks,
-            7_200,
-            MAX_DURATION_BLOCKS,
-        )
-    }
-}
-
 /// Long parameters (`set_long_params`).
 #[freeze_struct("d447ebac8d4d2ada")]
 #[derive(
@@ -147,7 +96,7 @@ pub struct LongParams {
     pub max_long_duration_blocks: u32,
     /// Base APR in bps for longs and buying longs, independent of shorts.
     pub apr_bps: u32,
-    /// Cap of the yearly rate of longs and buying longs in bps. At least `apr_bps`.
+    /// Cap of the yearly rate of longs and buying longs in bps.
     pub rate_cap_bps: u32,
 }
 
@@ -166,25 +115,6 @@ impl Default for LongParams {
 }
 
 impl LongParams {
-    /// Checks every bound of this group.
-    pub fn validate(&self) -> Result<(), OutOfRange> {
-        ensure_range("dump_cover_bps", self.dump_cover_bps, 0, 100_000)?;
-        ensure_range(
-            "max_long_share_bps",
-            self.max_long_share_bps,
-            1,
-            MAX_LONG_SHARE_BPS,
-        )?;
-        ensure_range(
-            "max_long_duration_blocks",
-            self.max_long_duration_blocks,
-            7_200,
-            MAX_DURATION_BLOCKS,
-        )?;
-        ensure_range("apr_bps", self.apr_bps, 1, 10_000)?;
-        ensure_range("rate_cap_bps", self.rate_cap_bps, self.apr_bps, 10_000_000)
-    }
-
     /// The long base rate from the long APR and cap and the subnet staker yield.
     #[must_use]
     pub fn base_rate_bps(&self, yield_bps: u32) -> u32 {
@@ -202,12 +132,12 @@ pub struct LendingParams {
     /// Minimum size of a position at its open, in rao TAO: `q * spot` at the start of the
     /// block for a short, the lifted TAO `L` for a long.
     pub min_notional: u64,
-    /// Base APR in bps. Positive: interest is what ends a stretched position.
+    /// Base APR in bps.
     pub apr_bps: u32,
     /// Deprecated margin over the subnet's staker yield. Retained for storage/API
     /// compatibility, but ignored by both sides' rate formulas.
     pub yield_margin_bps: u32,
-    /// Cap of the yearly rate in bps. At least `apr_bps`.
+    /// Cap of the yearly rate in bps.
     pub rate_cap_bps: u32,
     /// Blocks between a position's interest charges.
     pub charge_interval_blocks: u32,
@@ -226,21 +156,6 @@ impl Default for LendingParams {
 }
 
 impl LendingParams {
-    /// Checks every bound of this group. The cap's lower bound is the base APR of the same
-    /// group, so `apr <= base <= rate <= cap` holds for every position.
-    pub fn validate(&self) -> Result<(), OutOfRange> {
-        ensure_range("min_notional", self.min_notional, RAO / 10, 10_000 * RAO)?;
-        ensure_range("apr_bps", self.apr_bps, 1, 10_000)?;
-        ensure_range("yield_margin_bps", self.yield_margin_bps, 0, 10_000)?;
-        ensure_range("rate_cap_bps", self.rate_cap_bps, self.apr_bps, 10_000_000)?;
-        ensure_range(
-            "charge_interval_blocks",
-            self.charge_interval_blocks,
-            1,
-            7_200,
-        )
-    }
-
     /// The short base rate from the short APR and cap and the subnet staker yield:
     /// `min(cap, max(apr, yield))`.
     #[must_use]
@@ -250,51 +165,44 @@ impl LendingParams {
 }
 
 impl<T: Config> Pallet<T> {
-    /// `set_short_params`: validates and replaces the live group at once.
+    /// `set_short_params`: enforces the `cover_bps >= MIN_SHORT_COVER_BPS` floor and replaces the live group at once.
     pub(crate) fn do_set_short_params(new: ShortParams) -> DispatchResult {
-        ensure!(new.validate().is_ok(), Error::<T>::InvalidParams);
+        ensure!(
+            new.cover_bps >= MIN_SHORT_COVER_BPS,
+            Error::<T>::InvalidParams
+        );
         let old = ShortParamsStore::<T>::get();
         ShortParamsStore::<T>::put(new.clone());
         Self::deposit_event(Event::ShortParamsSet { old, new });
         Ok(())
     }
 
-    /// `set_long_params`: validates and replaces the live group at once.
+    /// `set_long_params`: replaces the live group at once.
     pub(crate) fn do_set_long_params(new: LongParams) -> DispatchResult {
-        ensure!(new.validate().is_ok(), Error::<T>::InvalidParams);
         let old = LongParamsStore::<T>::get();
         LongParamsStore::<T>::put(new.clone());
         Self::deposit_event(Event::LongParamsSet { old, new });
         Ok(())
     }
 
-    /// `set_lending_params`: validates and replaces the live group at once.
+    /// `set_lending_params`: replaces the live group at once.
     pub(crate) fn do_set_lending_params(new: LendingParams) -> DispatchResult {
-        ensure!(new.validate().is_ok(), Error::<T>::InvalidParams);
         let old = LendingParamsStore::<T>::get();
         LendingParamsStore::<T>::put(new.clone());
         Self::deposit_event(Event::LendingParamsSet { old, new });
         Ok(())
     }
 
-    /// `set_short_yield_per_root_proportion`: validates and replaces the short multiplier.
+    /// `set_short_yield_per_root_proportion`: replaces the short multiplier.
     pub(crate) fn do_set_short_yield_per_root_proportion(new: u32) -> DispatchResult {
-        ensure!(
-            new <= MAX_YIELD_PER_ROOT_PROPORTION,
-            Error::<T>::InvalidParams
-        );
         let old = ShortYieldPerRootProportion::<T>::get();
         ShortYieldPerRootProportion::<T>::put(new);
         Self::deposit_event(Event::ShortYieldPerRootProportionSet { old, new });
         Ok(())
     }
 
-    /// `set_long_yield_per_root_proportion`: validates and replaces the long multiplier.
+    /// `set_long_yield_per_root_proportion`: replaces the long multiplier.
     pub(crate) fn do_set_long_yield_per_root_proportion(new: u32) -> DispatchResult {
-        ensure!(
-            new <= MAX_YIELD_PER_ROOT_PROPORTION,
-            Error::<T>::InvalidParams
-        );
         let old = LongYieldPerRootProportion::<T>::get();
         LongYieldPerRootProportion::<T>::put(new);
         Self::deposit_event(Event::LongYieldPerRootProportionSet { old, new });
