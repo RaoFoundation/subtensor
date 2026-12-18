@@ -63,3 +63,33 @@ export function littleEndian(value: string | null): bigint {
   for (const byte of [...getBytes(value)].reverse()) total = total * BYTE + BigInt(byte);
   return total;
 }
+
+/**
+ * The storage key of the credits that the rails spent at `service` on `netuid` for
+ * `account` on the EVM chain `chainId`: the map `SubtensorModule.GammaSpentByPayer`. Its
+ * keys are the netuid as it is, then the service and the payer after 16 bytes of their
+ * Blake2 hashes. The payer is `Payer::Evm`: index 1, the chain id, the 20 bytes.
+ */
+const GAMMA_SPENT_BY_PAYER = '0x658faa385070e074c85bf6b568cf055504a5e0cdb41f32d3e31a61e72141e2f1';
+
+export function gammaSpentKey(
+  netuid: number,
+  service: string,
+  chainId: number,
+  account: string,
+): string {
+  const netuidBytes = Uint8Array.from([netuid & 0xff, (netuid >> 8) & 0xff]);
+  const serviceBytes = getBytes(service);
+  const chain = new Uint8Array(8);
+  let rest = BigInt(chainId);
+  for (let i = 0; i < 8; i++) {
+    chain[i] = Number(rest & BigInt(0xff));
+    rest >>= BigInt(8);
+  }
+  const payer = Uint8Array.from([1, ...chain, ...getBytes(account)]);
+  const hashed = (bytes: Uint8Array) =>
+    hexlify(blake2b(bytes, {dkLen: 16})).slice(2) + hexlify(bytes).slice(2);
+  return (
+    GAMMA_SPENT_BY_PAYER + hexlify(netuidBytes).slice(2) + hashed(serviceBytes) + hashed(payer)
+  );
+}

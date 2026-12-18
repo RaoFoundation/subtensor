@@ -431,11 +431,17 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 messageId: 'done',
                 signerQuorum: 'done',
                 hubSettlement: 'done',
-                returnMessage: 'done',
+                // What stays on Bittensor sends nothing back.
+                returnMessage: 'skipped',
                 payoutTx: 'skipped',
               },
               proofs: {
                 ...prev.proofs,
+                signerQuorum: {
+                  collected: config.signers.threshold,
+                  threshold: config.signers.threshold,
+                  stuck: false,
+                },
                 hubSettlement: {status: current.status, detail: 'Settled on hub'},
               },
             };
@@ -1444,11 +1450,13 @@ function ModeFields(props: {
           <p className={styles.problem}>That is not an address of an account on Bittensor.</p>
         )}
         <p className={styles.note}>
-          tUSD stays on Bittensor. Redeem later with{' '}
+          tUSD stays on Bittensor. To bring it back, the account that holds it signs{' '}
           <code>
-            btcli bridge exit --bridge {config.hub.bridge} --pay-with tusd --receive stable
-            --amount … --to-address {account ? short(account) : '0x…'}
-          </code>
+            rails.bridgeOut({config.hub.bridge}, Tusd, amount, Stable{'{'} to:{' '}
+            {account ? short(account) : '0x…'} {'}'}, minOut)
+          </code>{' '}
+          on Bittensor, for example in Polkadot.js.
+          
         </p>
       </>
     );
@@ -1803,8 +1811,8 @@ function Minimum({
       {tooMuch && (
         <p className={styles.note}>
           That is more than Bittensor would deliver now. The hub would undo the trade and return
-          what you paid — once signers process it and Base delivers the credit. Any USDC the vault
-          cannot release yet stays claimable.
+          what you paid — once signers process it and Base delivers the credit. Any stablecoin the
+          vault cannot release yet stays claimable.
         </p>
       )}
     </>
@@ -1876,8 +1884,8 @@ function QuoteBox({
           </p>
           <p className={styles.note}>
             The protocol pays to carry the order. If the hub settles past your minimum, it undoes
-            the trade and returns what you paid — after signer quorum and delivery to Base. USDC
-            the vault cannot release yet stays claimable.
+            the trade and returns what you paid — after signer quorum and delivery to Base. A
+            stablecoin payment the vault cannot release yet stays claimable.
           </p>
         </div>
       );

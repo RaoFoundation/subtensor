@@ -16,7 +16,7 @@ import {
   TOKEN_ABI,
   VAULT_ABI,
 } from './abi';
-import {littleEndian, tusdBalanceKey} from './accounts';
+import {gammaSpentKey, littleEndian, tusdBalanceKey} from './accounts';
 import {openHub, type Hub} from './hub';
 import {alphaRate, markets, quoteOrder, receipt} from './hubApi';
 import {destinationOf, type Source, type Target} from './orders';
@@ -356,12 +356,9 @@ export async function creditsOf(
   service: string,
   account: string,
 ): Promise<bigint> {
-  // The hub keeps no runtime API for this yet: the page shows none.
-  void rails;
-  void netuid;
-  void service;
-  void account;
-  return ZERO;
+  const key = gammaSpentKey(netuid, service, rails.config.spoke.chainId, account);
+  const value = await rails.hub.send('state_getStorage', [key]);
+  return littleEndian(typeof value === 'string' ? value : null);
 }
 
 /** The least and the most of the stablecoin, in its own units, that one deposit can lock. */
