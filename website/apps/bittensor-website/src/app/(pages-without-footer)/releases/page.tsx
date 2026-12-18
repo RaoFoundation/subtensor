@@ -27,7 +27,7 @@ const releases: Release[] = [
     date: 'Proposed',
     title: 'The Flow Gate',
     summary:
-      'Credited flow ranks subnets at the emission gate. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call.',
+      'The flow gate ranks subnets by credited TAO divided by the square root of their TAO reserve. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call.',
     href: '/releases/v509-upgrade',
   },
   {

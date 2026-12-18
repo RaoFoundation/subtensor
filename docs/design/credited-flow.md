@@ -69,9 +69,18 @@ maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
    `EmissionGateBar` untouched. Root toggles it via
    `AdminUtils.sudo_set_price_gate_enabled` (`call_index 155`).
 3. **Stage 3 — `maybe_gated_flow(flow)` (`FlowGateEnabled`, default `false`):**
-   Filters `!SubnetEmissionEnabled` ONLY at Stage-3 ranking (disabled subnets
-   take no rank slot and are zeroed at the end of Stage 3) and multiplies each
-   eligible subnet's Stage-2 weight `w_i` by the pure rank sigmoid:
+   Rank emission-eligible subnets with `SubnetEmissionEnabled` and positive
+   Stage-2 weight by `R / sqrt(SubnetTAO)`, highest first. Here `R` is signed
+   credited TAO and `SubnetTAO` is the current pool reserve used in Stage 1.
+   With zero reserve, positive flow scores positive infinity and negative
+   flow scores negative infinity. Zero flow always scores zero. Break all
+   ties by ascending netuid. Disabled subnets take no rank and receive zero.
+   Read-only views report these ranks even when the gate is off.
+
+   The runtime compares signs first, then compares squared magnitudes
+   multiplied by the opposite reserve, reversing the magnitude order for
+   negative flows. This changes only rank. The gate multiplies each eligible
+   subnet's Stage-2 weight `w_i` by the rank sigmoid:
    `final_i = w_i * g(r_i) / sum_j (w_j * g(r_j))`,
    `g(r) = 1 / (1 + exp((r - K) / T))`.
    When `false`, skips Stage 3 (multiplier `= 1`).

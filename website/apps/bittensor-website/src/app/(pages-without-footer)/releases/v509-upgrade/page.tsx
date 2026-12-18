@@ -62,10 +62,15 @@ export default function Page() {
             after the maturity adjustment.
           </p>
           <p>
-            <strong>3. Flow gate.</strong> Rank the subnets that still have weight by credited TAO,
-            highest first. At rank 48, half of the remaining weight passes. With temperature 50,
-            about 60% passes at rank 28 and 40% at rank 68. Lower temperatures sharpen the
-            transition. A subnet can rank well even with negative flow if others lose more TAO.
+            <strong>3. Flow gate.</strong> For each enabled subnet with positive weight, divide
+            signed credited TAO by the square root of its current TAO reserve. Higher scores rank
+            first. Ties go to the lower subnet ID. With an empty pool, positive flow ranks first,
+            negative flow ranks last and zero flow still scores zero.
+          </p>
+          <p>
+            At rank 48, half of the remaining weight passes. With temperature 50, about 60% passes
+            at rank 28 and 40% at rank 68. Lower temperatures sharpen the transition. For the same
+            outflow, the larger pool ranks higher.
           </p>
           <pre className={styles.code_block}>{`Pending fraction = min(pending TAO / pool TAO, 1)
 Matured price    = moving price × max(0, 1 − λ × pending fraction)

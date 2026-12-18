@@ -10,12 +10,12 @@ import s from './flow.module.css';
 const {rows: sample, midpoint, emissionRao: priceWeights} = replay;
 const count = sample.length;
 
-// SubnetTaoInEmission + SubnetExcessTao at replay.block, aligned with sample.
+// Only emissionRao uses SubnetTaoInEmission + SubnetExcessTao (recorded injections).
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const priceTotal = sum(priceWeights);
 const pct = (x: number) => (x > 0 && x < 0.0001 ? '<0.01%' : (100 * x).toFixed(2) + '%');
 const columns = [
-  ['rank', 'Rank', ''],
+  ['rank', 'Flow rank', 'TAO / √reserve'],
   ['id', 'Subnet', ''],
   ['flow', 'Credited TAO', ''],
   ['p', 'Moving price', 'TAO / alpha'],
@@ -41,6 +41,13 @@ function matureFraction(i: number) {
   const [pending, reserve] = replay.poolBalances[i];
   return reserve > 0 ? Math.max(0, 1 - (pending + pendingFunding(i)) / reserve) : 0;
 }
+// Compare signed flow / sqrt(SubnetTAO). Equal signs allow cross multiplication,
+// including ties at zero flow or at the same signed infinity for empty pools.
+type FlowRow = {flow: number; reserve: number};
+function compareFlow(a: FlowRow, b: FlowRow) {
+  const sign = Math.sign(a.flow);
+  return Math.sign(b.flow) - sign || sign * (b.flow ** 2 * a.reserve - a.flow ** 2 * b.reserve);
+}
 function calculate(
   bonus: number[],
   temperature: number,
@@ -55,12 +62,14 @@ function calculate(
       // Pending purchase TAO and the TAO reserve at the same block, in TAO.
       pendingSeed: pendingFunding(i),
       pendingBuys: replay.poolBalances[i][0],
+      reserve: replay.poolBalances[i][1],
       effective: matureOnly ? p * matureFraction(i) : p,
       flow: base + exposures.reduce((v, x, j) => v + (x * bonus[j]) / 100, 0),
       price: priceWeights[i] / priceTotal,
     }))
     .sort(
-      (a, b) => Number(b.effective > 0) - Number(a.effective > 0) || b.flow - a.flow || a.id - b.id,
+      (a, b) =>
+        Number(b.effective > 0) - Number(a.effective > 0) || compareFlow(a, b) || a.id - b.id,
     );
   // At a bar refresh, normalizing every price cancels in the ratio of bar to price.
   const prices = sorted
@@ -141,7 +150,7 @@ export function FlowGate() {
         <div className={s.plot}>
           <input
             type='range'
-            aria-label='Credited flow rank'
+            aria-label='Flow rank by credited TAO divided by the square root of the TAO reserve'
             aria-valuetext={
               'Rank ' + rank + ', SN' + current.id + ', ' + pct(gate(rank)) + ' of price weight'
             }
@@ -367,9 +376,9 @@ export function FlowGate() {
         </p>
         <p>
           The model refreshes the price bar at the 48th-highest positive price, with exponent 3.
-          Only subnets with remaining weight enter the flow ranking. A dash means no rank. Each gate
-          shows the percentage of weight it passes. Each emission column sums to 100% before
-          rounding.
+          Subnets with remaining weight rank by credited TAO divided by the square root of the same
+          TAO reserve used for matured price. A dash means no rank. Each gate shows the percentage
+          of weight it passes. Each emission column sums to 100% before rounding.
         </p>
       </details>
     </figure>
