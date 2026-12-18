@@ -38,20 +38,31 @@ struct BasketTradeOutcome {
     /// Escrow holding rows valued: the pre-trade sweep, plus the destination row when the
     /// trade opens it.
     holdings: u64,
-    /// Whether the trade recorded a new fund row for the single-hotkey claim guard
-    /// ([`Pallet::note_basket_rows_opened`]): one more read and write.
-    rows_opened_noted: bool,
 }
 
-/// Cached guarded valuation for a multi-leg rebalance. Only the origin and destination
-/// marks can change during one leg, so later legs do not need another full basket sweep.
+/// Cached price-band inputs shared by transaction validation and multi-leg execution.
+struct BasketPriceState {
+    max_slippage_bps: u16,
+    price_reference: BasketTradePriceReference,
+    moving_prices: Vec<(NetUid, U64F64)>,
+}
+
+/// Cached guarded valuation, invariant config, and deferred writes for a single trade or
+/// multi-leg rebalance. Only the origin and destination marks can change during one leg, so
+/// later legs do not need another full basket sweep or repeated invariant reads/scans.
 struct BasketTradeState {
     rows: Vec<(NetUid, u64)>,
     guarded_nav: u64,
-    max_slippage_bps: u16,
+    now: u64,
     refill_blocks: u64,
-    price_reference: BasketTradePriceReference,
-    moving_prices: Vec<(NetUid, U64F64)>,
+    price: BasketPriceState,
+    min_trade_tao: Option<u64>,
+    turnover_cap: Option<u64>,
+    trade_bucket: Option<(u64, u64)>,
+    liquidity_cap: Option<u64>,
+    available_subnets: Option<u64>,
+    concentration_cap: Option<u64>,
+    opened_new_rows: u64,
 }
 
 struct BasketTradeFailure {
@@ -189,7 +200,7 @@ impl<T: Config> Pallet<T> {
             return Err((failed_weight(), Error::<T>::NotEnoughStakeToWithdraw.into()));
         }
 
-        let outcome = with_transaction(|| {
+        let (outcome, rows_opened_noted) = with_transaction(|| {
             match Self::try_swap_basket(
                 &hotkey,
                 &escrow,
@@ -213,7 +224,7 @@ impl<T: Config> Pallet<T> {
             alpha_bought: outcome.alpha_bought.into(),
         });
 
-        let noted_weight = if outcome.rows_opened_noted {
+        let noted_weight = if rows_opened_noted {
             Self::basket_rows_opened_weight()
         } else {
             Weight::zero()
@@ -236,14 +247,21 @@ impl<T: Config> Pallet<T> {
         }
 
         let precheck = Self::swap_basket_precheck_weight();
-        for (index, (origin, destination, amount, _)) in legs.iter().enumerate() {
+        // Run all checks on leg 0 to preserve exact error precedence; once it passes, the
+        // trading/frozen/migration/ownership/root-membership invariants hold for later legs.
+        if let Some((origin, destination, amount, _)) = legs.first() {
             Self::check_swap_basket(&coldkey, &hotkey, *origin, *destination, amount.to_u64())
-                .map_err(|error| {
+                .map_err(|error| (precheck, error.into()))?;
+        }
+        for (index, (origin, destination, amount, _)) in legs.iter().enumerate().skip(1) {
+            Self::check_swap_basket_leg(*origin, *destination, amount.to_u64()).map_err(
+                |error| {
                     (
                         precheck.saturating_mul((index as u64).saturating_add(1)),
                         error.into(),
                     )
-                })?;
+                },
+            )?;
         }
 
         let (flush_work, _, completed) = Self::flush_basket_deposits_for_hotkey(&hotkey);
@@ -266,7 +284,7 @@ impl<T: Config> Pallet<T> {
         })?;
         let initial_rows = state.rows.len() as u64;
 
-        let outcomes = with_transaction(|| {
+        let (outcomes, noted) = with_transaction(|| {
             let mut outcomes = Vec::with_capacity(legs.len());
             for (index, (origin, destination, amount, min_amount_out)) in legs.iter().enumerate() {
                 match Self::try_swap_basket_with_state(
@@ -287,7 +305,12 @@ impl<T: Config> Pallet<T> {
                     }
                 }
             }
-            TransactionOutcome::Commit(Ok(outcomes))
+            let noted = if Self::flush_basket_trade_state(&hotkey, &state) {
+                state.opened_new_rows
+            } else {
+                0
+            };
+            TransactionOutcome::Commit(Ok((outcomes, noted)))
         })
         .map_err(|failure| {
             (
@@ -297,9 +320,7 @@ impl<T: Config> Pallet<T> {
             )
         })?;
 
-        let mut noted: u64 = 0;
         for (origin_netuid, destination_netuid, alpha_sold, outcome) in outcomes {
-            noted = noted.saturating_add(u64::from(outcome.rows_opened_noted));
             Self::deposit_event(Event::BasketSwapped {
                 hotkey: hotkey.clone(),
                 origin_netuid,
@@ -348,6 +369,28 @@ impl<T: Config> Pallet<T> {
             Self::is_hotkey_registered_on_network(NetUid::ROOT, hotkey),
             Error::<T>::HotKeyNotRegisteredInSubNet
         );
+        Self::check_swap_basket_subnet_and_amount(origin_netuid, destination_netuid, amount)
+    }
+
+    /// Per-leg preconditions for legs `1..` of `swap_basket_many`, after leg 0's
+    /// [`Self::check_swap_basket`] already validated all batch-invariant gates.
+    fn check_swap_basket_leg(
+        origin_netuid: NetUid,
+        destination_netuid: NetUid,
+        amount: u64,
+    ) -> Result<(), Error<T>> {
+        ensure!(
+            origin_netuid != destination_netuid,
+            Error::<T>::BasketSameSubnet
+        );
+        Self::check_swap_basket_subnet_and_amount(origin_netuid, destination_netuid, amount)
+    }
+
+    fn check_swap_basket_subnet_and_amount(
+        origin_netuid: NetUid,
+        destination_netuid: NetUid,
+        amount: u64,
+    ) -> Result<(), Error<T>> {
         ensure!(
             origin_netuid.is_root() || Self::if_subnet_exist(origin_netuid),
             Error::<T>::SubnetNotExists
@@ -391,11 +434,8 @@ impl<T: Config> Pallet<T> {
         amount: u64,
     ) -> Result<(), Error<T>> {
         ensure!(amount > 0, Error::<T>::AmountTooLow);
-        let state = BasketTradeState {
-            rows: Vec::new(),
-            guarded_nav: 0,
+        let price_state = BasketPriceState {
             max_slippage_bps: BasketTradeMaxSlippageBps::<T>::get(),
-            refill_blocks: BasketTradeRefillBlocks::<T>::get().max(1),
             price_reference: BasketTradePriceReferenceMode::<T>::get(),
             moving_prices: Vec::new(),
         };
@@ -403,7 +443,7 @@ impl<T: Config> Pallet<T> {
         let tao_mid = if origin_netuid.is_root() || SubnetMechanism::<T>::get(origin_netuid) != 1 {
             amount
         } else {
-            let floor = Self::basket_trade_price_limit(origin_netuid, Leg::Sell, &state)
+            let floor = Self::basket_trade_price_limit(origin_netuid, Leg::Sell, &price_state)
                 .map_err(|_| Error::<T>::SlippageTooHigh)?;
             let order = GetTaoForAlpha::<T>::with_amount(amount);
             let out = T::SwapInterface::swap(origin_netuid.into(), order, floor, false, true)
@@ -435,9 +475,9 @@ impl<T: Config> Pallet<T> {
         destination_netuid: NetUid,
         amount: u64,
         min_amount_out: u64,
-    ) -> Result<BasketTradeOutcome, DispatchError> {
+    ) -> Result<(BasketTradeOutcome, bool), DispatchError> {
         let mut state = Self::basket_trade_state(hotkey)?;
-        Self::try_swap_basket_with_state(
+        let outcome = Self::try_swap_basket_with_state(
             hotkey,
             escrow,
             origin_netuid,
@@ -445,7 +485,16 @@ impl<T: Config> Pallet<T> {
             amount,
             min_amount_out,
             &mut state,
-        )
+        )?;
+        let rows_opened_noted = Self::flush_basket_trade_state(hotkey, &state);
+        Ok((outcome, rows_opened_noted))
+    }
+
+    fn flush_basket_trade_state(hotkey: &T::AccountId, state: &BasketTradeState) -> bool {
+        if let Some(bucket) = state.trade_bucket {
+            BasketTradeBucket::<T>::insert(hotkey, bucket);
+        }
+        state.opened_new_rows > 0 && Self::note_basket_rows_opened(hotkey)
     }
 
     fn moving_price(netuid: NetUid, moving_prices: &[(NetUid, U64F64)]) -> U64F64 {
@@ -483,10 +532,20 @@ impl<T: Config> Pallet<T> {
         Ok(BasketTradeState {
             rows: guarded_before,
             guarded_nav,
-            max_slippage_bps: BasketTradeMaxSlippageBps::<T>::get(),
+            now: Self::get_current_block_as_u64(),
             refill_blocks: BasketTradeRefillBlocks::<T>::get().max(1),
-            price_reference: BasketTradePriceReferenceMode::<T>::get(),
-            moving_prices,
+            price: BasketPriceState {
+                max_slippage_bps: BasketTradeMaxSlippageBps::<T>::get(),
+                price_reference: BasketTradePriceReferenceMode::<T>::get(),
+                moving_prices,
+            },
+            min_trade_tao: None,
+            turnover_cap: None,
+            trade_bucket: None,
+            liquidity_cap: None,
+            available_subnets: None,
+            concentration_cap: None,
+            opened_new_rows: 0,
         })
     }
 
@@ -511,11 +570,11 @@ impl<T: Config> Pallet<T> {
         // Inflation-matched sell allowance is checked inside the sell (estimated) and
         // recorded from the actual TAO taken out of the pool.
         let tao_mid: u64 =
-            Self::sell_basket_leg(hotkey, escrow, origin_netuid, amount.into(), state)?;
-        ensure!(
-            tao_mid >= Self::minimum_basket_trade_tao(),
-            Error::<T>::AmountTooLow
-        );
+            Self::sell_basket_leg(hotkey, escrow, origin_netuid, amount.into(), &state.price)?;
+        let min_trade_tao = *state
+            .min_trade_tao
+            .get_or_insert_with(Self::minimum_basket_trade_tao);
+        ensure!(tao_mid >= min_trade_tao, Error::<T>::AmountTooLow);
 
         // --- 2. Turnover budget, charged on the TAO through the middle and sized from the
         // guarded (un-pumpable) NAV.
@@ -527,8 +586,13 @@ impl<T: Config> Pallet<T> {
         Self::transfer_tao_from_subnet(origin_netuid, &destination_account, tao_mid.into())?;
 
         // --- 4. Buy leg: TAO -> destination holding.
-        let alpha_bought =
-            Self::buy_basket_leg(hotkey, escrow, destination_netuid, tao_mid.into(), state)?;
+        let alpha_bought = Self::buy_basket_leg(
+            hotkey,
+            escrow,
+            destination_netuid,
+            tao_mid.into(),
+            &state.price,
+        )?;
 
         // --- 4a. Caller's floor on the credited amount (fees already settled in the leg).
         // The unit follows the destination: alpha, or rao of TAO for the root cash slot.
@@ -538,23 +602,41 @@ impl<T: Config> Pallet<T> {
         );
 
         // --- 4a'. A buy on a subnet the fund did not hold opens a row that a single-hotkey
-        // claim declared earlier in this transaction did not count. Record it so such a
-        // claim is refused. The root cash slot is exempt: every claim reserves it.
-        let rows_opened_noted = destination_is_new
-            && !destination_netuid.is_root()
-            && Self::note_basket_rows_opened(hotkey);
+        // claim declared earlier in this transaction did not count. Defer and deduplicate the
+        // storage write until the trade batch commits. The root cash slot is exempt: every
+        // claim reserves it.
+        if destination_is_new && !destination_netuid.is_root() {
+            state.opened_new_rows = state.opened_new_rows.saturating_add(1);
+        }
 
         // --- 4b. Liquidity rule: the fund may not hold more of the destination than
         // `BasketLiquidityCap` of the pool's alpha reserve, and may not *buy*
         // more than that share in one refill window (the standing holding resets
         // on unwind; the flow counter does not).
-        Self::ensure_within_liquidity_cap(hotkey, escrow, destination_netuid)?;
-        Self::consume_basket_liquidity_flow(
-            hotkey,
-            destination_netuid,
-            alpha_bought.to_u64(),
-            state,
-        )?;
+        let destination_held = if destination_netuid.is_root() {
+            None
+        } else {
+            let held = Self::get_stake_for_hotkey_and_coldkey_on_subnet(
+                hotkey,
+                escrow,
+                destination_netuid,
+            )
+            .to_u64();
+            let reserve = SubnetAlphaIn::<T>::get(destination_netuid).to_u64();
+            let cap = *state
+                .liquidity_cap
+                .get_or_insert_with(|| BasketLiquidityCap::<T>::get() as u64);
+            Self::ensure_within_liquidity_cap(held, reserve, cap)?;
+            Self::consume_basket_liquidity_flow(
+                hotkey,
+                destination_netuid,
+                alpha_bought.to_u64(),
+                reserve,
+                cap,
+                state,
+            )?;
+            Some(held)
+        };
 
         // --- 5. Shape rule on the post-trade fund. The trade moved only the origin and
         // destination pools (root is 1:1), so every other row's mark is unchanged and the
@@ -563,15 +645,21 @@ impl<T: Config> Pallet<T> {
         // the fund it is measured against is the guarded NAV, which a same-block pump of
         // any held pool cannot inflate.
         let (origin_exists, _, origin_after) =
-            Self::basket_holding_marks(hotkey, escrow, origin_netuid, state)?;
+            Self::basket_holding_marks(hotkey, escrow, origin_netuid, None, state)?;
         let (destination_exists, destination_value, destination_after) =
-            Self::basket_holding_marks(hotkey, escrow, destination_netuid, state)?;
+            Self::basket_holding_marks(
+                hotkey,
+                escrow,
+                destination_netuid,
+                destination_held,
+                state,
+            )?;
         let guarded_nav_after: u64 = guarded_nav_before
             .saturating_sub(guarded_origin_before)
             .saturating_sub(guarded_destination_before)
             .saturating_add(origin_after)
             .saturating_add(destination_after);
-        Self::ensure_within_concentration_cap(destination_value, guarded_nav_after)?;
+        Self::ensure_within_concentration_cap(destination_value, guarded_nav_after, state)?;
 
         state.set_guarded_value(origin_netuid, origin_after, origin_exists);
         state.set_guarded_value(destination_netuid, destination_after, destination_exists);
@@ -581,7 +669,6 @@ impl<T: Config> Pallet<T> {
             tao_mid,
             alpha_bought: alpha_bought.to_u64(),
             holdings: holdings_before.saturating_add(u64::from(destination_is_new)),
-            rows_opened_noted,
         })
     }
 
@@ -592,10 +679,12 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         escrow: &T::AccountId,
         netuid: NetUid,
+        held: Option<u64>,
         state: &BasketTradeState,
     ) -> Result<(bool, u64, u64), DispatchError> {
-        let held =
-            Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, netuid).to_u64();
+        let held = held.unwrap_or_else(|| {
+            Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, netuid).to_u64()
+        });
         let realizable = Self::try_realizable_tao_for_alpha(netuid, held)?.unwrap_or(0);
         Ok((
             held != 0,
@@ -607,7 +696,7 @@ impl<T: Config> Pallet<T> {
                     netuid,
                     held,
                     realizable,
-                    Self::moving_price(netuid, &state.moving_prices),
+                    Self::moving_price(netuid, &state.price.moving_prices),
                 )
             },
         ))
@@ -656,7 +745,7 @@ impl<T: Config> Pallet<T> {
         escrow: &T::AccountId,
         netuid: NetUid,
         alpha: AlphaBalance,
-        state: &BasketTradeState,
+        price_state: &BasketPriceState,
     ) -> Result<u64, DispatchError> {
         // Only alpha that really left the holding may be sold (or, on root, moved on): a
         // short debit would otherwise still be swapped for TAO in full, letting the fund sell
@@ -676,7 +765,7 @@ impl<T: Config> Pallet<T> {
         let alpha_removed =
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, netuid, alpha);
         ensure!(alpha_removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
-        let floor = Self::basket_trade_price_limit(netuid, Leg::Sell, state)?;
+        let floor = Self::basket_trade_price_limit(netuid, Leg::Sell, price_state)?;
         let out = Self::swap_alpha_for_tao(netuid, alpha, floor, false)?;
         let consumed = out.amount_paid_in.saturating_add(out.fee_paid);
         ensure!(consumed == alpha, Error::<T>::SlippageTooHigh);
@@ -698,13 +787,13 @@ impl<T: Config> Pallet<T> {
         escrow: &T::AccountId,
         netuid: NetUid,
         tao: TaoBalance,
-        state: &BasketTradeState,
+        price_state: &BasketPriceState,
     ) -> Result<AlphaBalance, DispatchError> {
         if netuid.is_root() {
             Self::credit_root_slot(hotkey, escrow, tao);
             return Ok(tao.to_u64().into());
         }
-        let ceiling = Self::basket_trade_price_limit(netuid, Leg::Buy, state)?;
+        let ceiling = Self::basket_trade_price_limit(netuid, Leg::Buy, price_state)?;
         let out = Self::swap_tao_for_alpha(netuid, tao, ceiling, false)?;
         let consumed = out.amount_paid_in.saturating_add(out.fee_paid);
         ensure!(consumed == tao, Error::<T>::SlippageTooHigh);
@@ -746,17 +835,17 @@ impl<T: Config> Pallet<T> {
     fn basket_trade_price_limit(
         netuid: NetUid,
         leg: Leg,
-        state: &BasketTradeState,
+        price_state: &BasketPriceState,
     ) -> Result<TaoBalance, DispatchError> {
         let spot: U64F64 = T::SwapInterface::current_alpha_price(netuid.into());
         ensure!(
             spot > U64F64::saturating_from_num(0),
             Error::<T>::SlippageTooHigh
         );
-        let reference = match state.price_reference {
+        let reference = match price_state.price_reference {
             BasketTradePriceReference::SpotOnly => spot,
             BasketTradePriceReference::StrictestEmaAndSpot => {
-                let slow = Self::moving_price(netuid, &state.moving_prices);
+                let slow = Self::moving_price(netuid, &price_state.moving_prices);
                 ensure!(
                     slow > U64F64::saturating_from_num(0),
                     Error::<T>::SlippageTooHigh
@@ -773,7 +862,7 @@ impl<T: Config> Pallet<T> {
                 }
             }
         };
-        let band = u64::from(state.max_slippage_bps);
+        let band = u64::from(price_state.max_slippage_bps);
         let bps = match leg {
             Leg::Buy => BPS_DENOMINATOR.saturating_add(band),
             Leg::Sell => BPS_DENOMINATOR.saturating_sub(band),
@@ -797,35 +886,40 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         buy: bool,
     ) -> Result<u64, DispatchError> {
-        let state = BasketTradeState {
-            rows: Vec::new(),
-            guarded_nav: 0,
+        let price_state = BasketPriceState {
             max_slippage_bps: BasketTradeMaxSlippageBps::<T>::get(),
-            refill_blocks: BasketTradeRefillBlocks::<T>::get().max(1),
             price_reference: BasketTradePriceReferenceMode::<T>::get(),
             moving_prices: Vec::new(),
         };
-        Self::basket_trade_price_limit(netuid, if buy { Leg::Buy } else { Leg::Sell }, &state)
+        Self::basket_trade_price_limit(netuid, if buy { Leg::Buy } else { Leg::Sell }, &price_state)
             .map(|limit| limit.to_u64())
     }
 
     /// Take `tao_mid` out of the fund's turnover bucket after refilling it for the blocks
     /// elapsed (capacity `nav_before × BasketDailyTurnoverCap / u16::MAX` with `nav_before`
     /// the guarded NAV, full refill over [`crate::BasketTradeRefillBlocks`]).
+    ///
+    /// Updates `state.trade_bucket` in memory; the caller flushes it once after all legs
+    /// succeed inside the transaction so rollback semantics remain unchanged.
     fn consume_basket_trade_budget(
         hotkey: &T::AccountId,
         nav_before: u64,
         tao_mid: u64,
-        state: &BasketTradeState,
+        state: &mut BasketTradeState,
     ) -> DispatchResult {
-        let now = Self::get_current_block_as_u64();
-        let budget = Self::basket_trade_budget_tao(nav_before);
-        let available =
-            Self::basket_trade_bucket_at_with_refill(hotkey, now, budget, state.refill_blocks);
+        let now = state.now;
+        let turnover_cap = *state
+            .turnover_cap
+            .get_or_insert_with(|| BasketDailyTurnoverCap::<T>::get() as u64);
+        let budget = Self::basket_trade_budget_tao_with_cap(nav_before, turnover_cap);
+        let bucket = state
+            .trade_bucket
+            .or_else(|| BasketTradeBucket::<T>::get(hotkey));
+        let available = Self::basket_trade_bucket_level(bucket, now, budget, state.refill_blocks);
         let remaining = available
             .checked_sub(tao_mid)
             .ok_or(Error::<T>::BasketTurnoverBudgetExceeded)?;
-        BasketTradeBucket::<T>::insert(hotkey, (remaining, now));
+        state.trade_bucket = Some((remaining, now));
         Ok(())
     }
 
@@ -860,16 +954,13 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         netuid: NetUid,
         alpha_bought: u64,
+        reserve: u64,
+        cap: u64,
         state: &BasketTradeState,
     ) -> DispatchResult {
-        if netuid.is_root() {
-            return Ok(());
-        }
-        let now = Self::get_current_block_as_u64();
+        let now = state.now;
         let used = Self::basket_liquidity_used_at(hotkey, netuid, now, state);
         let new_used = used.saturating_add(alpha_bought);
-        let reserve = SubnetAlphaIn::<T>::get(netuid).to_u64();
-        let cap = BasketLiquidityCap::<T>::get() as u64;
         ensure!(
             Self::share_within_cap(new_used, reserve, cap),
             Error::<T>::BasketLiquidityCapExceeded
@@ -883,18 +974,7 @@ impl<T: Config> Pallet<T> {
     /// slot with no pool and is exempt. Realizable value (the concentration cap's measure)
     /// is bounded by the pool's TAO reserve, so it cannot see a fund accumulating a thin
     /// pool's supply while counterparties sell into its price support; this rule can.
-    fn ensure_within_liquidity_cap(
-        hotkey: &T::AccountId,
-        escrow: &T::AccountId,
-        netuid: NetUid,
-    ) -> DispatchResult {
-        if netuid.is_root() {
-            return Ok(());
-        }
-        let held =
-            Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, netuid).to_u64();
-        let reserve = SubnetAlphaIn::<T>::get(netuid).to_u64();
-        let cap = BasketLiquidityCap::<T>::get() as u64;
+    fn ensure_within_liquidity_cap(held: u64, reserve: u64, cap: u64) -> DispatchResult {
         ensure!(
             Self::share_within_cap(held, reserve, cap),
             Error::<T>::BasketLiquidityCapExceeded
@@ -906,8 +986,15 @@ impl<T: Config> Pallet<T> {
     /// it is enforceable with `available` subnets, else `None`. A cap of 1/16 needs at least
     /// 16 destinations to be satisfiable, so the rule is skipped while the chain has fewer
     /// (young chains, tests).
+    #[cfg(test)]
     pub(crate) fn binding_basket_concentration_cap(available: u64) -> Option<u64> {
-        let cap = BasketConcentrationCap::<T>::get() as u64;
+        Self::binding_basket_concentration_cap_for(
+            available,
+            BasketConcentrationCap::<T>::get() as u64,
+        )
+    }
+
+    fn binding_basket_concentration_cap_for(available: u64, cap: u64) -> Option<u64> {
         let min_dests_for_cap = (u16::MAX as u64).div_ceil(cap.max(1));
         (available >= min_dests_for_cap).then_some(cap)
     }
@@ -921,9 +1008,18 @@ impl<T: Config> Pallet<T> {
 
     /// Post-trade concentration check: the destination holding's realizable value may not
     /// exceed [`crate::BasketConcentrationCap`] of the fund's guarded NAV.
-    fn ensure_within_concentration_cap(destination_value: u64, nav: u64) -> DispatchResult {
-        let available = Self::get_all_subnet_netuids().len() as u64;
-        if let Some(cap) = Self::binding_basket_concentration_cap(available) {
+    fn ensure_within_concentration_cap(
+        destination_value: u64,
+        nav: u64,
+        state: &mut BasketTradeState,
+    ) -> DispatchResult {
+        let available = *state
+            .available_subnets
+            .get_or_insert_with(|| Self::get_all_subnet_netuids().len() as u64);
+        let cap = *state
+            .concentration_cap
+            .get_or_insert_with(|| BasketConcentrationCap::<T>::get() as u64);
+        if let Some(cap) = Self::binding_basket_concentration_cap_for(available, cap) {
             ensure!(
                 Self::share_within_cap(destination_value, nav, cap),
                 Error::<T>::BasketConcentrationCapExceeded
