@@ -24,6 +24,10 @@ impl ShieldKeystore for MemoryShieldKeystore {
 		self.0.read().map_err(|_| TraitError::Unavailable)?.next_enc_key()
 	}
 
+	fn current_enc_key(&self) -> TraitResult<Vec<u8>> {
+		self.0.read().map_err(|_| TraitError::Unavailable)?.current_enc_key()
+	}
+
 	fn current_dec_key(&self) -> TraitResult<Vec<u8>> {
 		self.0.read().map_err(|_| TraitError::Unavailable)?.current_dec_key()
 	}
@@ -47,6 +51,10 @@ impl ShieldKeystoreInner {
 
 	fn next_enc_key(&self) -> TraitResult<Vec<u8>> {
 		Ok(self.next_pair.enc_key.as_bytes().to_vec())
+	}
+
+	fn current_enc_key(&self) -> TraitResult<Vec<u8>> {
+		Ok(self.current_pair.enc_key.as_bytes().to_vec())
 	}
 
 	fn current_dec_key(&self) -> TraitResult<Vec<u8>> {
@@ -99,6 +107,14 @@ mod tests {
 		ks.roll_for_next_slot().unwrap();
 		let after = ks.next_enc_key().unwrap();
 		assert_ne!(before, after);
+	}
+
+	#[test]
+	fn roll_makes_next_enc_key_current() {
+		let ks = MemoryShieldKeystore::new();
+		let next = ks.next_enc_key().unwrap();
+		ks.roll_for_next_slot().unwrap();
+		assert_eq!(ks.current_enc_key().unwrap(), next);
 	}
 
 	#[test]
