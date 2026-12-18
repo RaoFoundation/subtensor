@@ -3764,6 +3764,14 @@ pub mod pallet {
     pub type PoolLiquidityTaxBps<T> =
         StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;
 
+    /// MAP (netuid) --> (tao_burned, alpha_burned) | Accumulated matched pool
+    /// liquidity tax removals for `netuid` since its last epoch (or dissolution)
+    /// summary [`Event::PoolLiquidityTaxed`]. `OptionQuery` so subnets with no
+    /// un-flushed tax hold no storage row.
+    #[pallet::storage]
+    pub type PendingPoolLiquidityTax<T: Config> =
+        StorageMap<_, Identity, NetUid, (TaoBalance, AlphaBalance), OptionQuery>;
+
     /// Exact EMA half-life (blocks) for the measured alpha-staker yield used by lending
     /// shorts: blend weight `a = 1 − 2^(−elapsed/H)`. Default 50_400 = 7 days. Root sets
     /// it via `AdminUtils::sudo_set_staker_yield_half_life_blocks`.

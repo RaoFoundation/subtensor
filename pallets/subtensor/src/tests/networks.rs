@@ -718,6 +718,7 @@ fn dissolve_clears_all_per_subnet_storages() {
         PendingValidatorEmission::<Test>::insert(net, AlphaBalance::from(1));
         PendingRootAlphaDivs::<Test>::insert(net, AlphaBalance::from(1));
         PendingOwnerCut::<Test>::insert(net, AlphaBalance::from(1));
+        PendingPoolLiquidityTax::<Test>::insert(net, (TaoBalance::from(1), AlphaBalance::from(1)));
         MinerBurned::<Test>::insert(net, substrate_fixed::types::U96F32::from_num(1));
         MinerBurnedAutoBurn::<Test>::insert(net, 1u64);
         MinerBurnedAutoRecycle::<Test>::insert(net, 1u64);
@@ -913,6 +914,7 @@ fn dissolve_clears_all_per_subnet_storages() {
         assert!(!PendingValidatorEmission::<Test>::contains_key(net));
         assert!(!PendingRootAlphaDivs::<Test>::contains_key(net));
         assert!(!PendingOwnerCut::<Test>::contains_key(net));
+        assert!(!PendingPoolLiquidityTax::<Test>::contains_key(net));
         assert!(!MinerBurned::<Test>::contains_key(net));
         assert!(!MinerBurnedAutoBurn::<Test>::contains_key(net));
         assert!(!MinerBurnedAutoRecycle::<Test>::contains_key(net));

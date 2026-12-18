@@ -345,6 +345,7 @@ class SubtensorModule:
     LastTxBlockDelegateTake = Item('SubtensorModule', 'LastTxBlockDelegateTake', 'u64')
     StakeThreshold = Item('SubtensorModule', 'StakeThreshold', 'u64')
     PoolLiquidityTaxBps = Item('SubtensorModule', 'PoolLiquidityTaxBps', 'u16')
+    PendingPoolLiquidityTax = Item('SubtensorModule', 'PendingPoolLiquidityTax', '(TaoBalance, AlphaBalance)')
     StakerYieldHalfLifeBlocks = Item('SubtensorModule', 'StakerYieldHalfLifeBlocks', 'u64')
     SubnetStakerYieldEma = Item('SubtensorModule', 'SubnetStakerYieldEma', 'u64')
     SubnetStakerYieldStakePeak = Item('SubtensorModule', 'SubnetStakerYieldStakePeak', 'u64')

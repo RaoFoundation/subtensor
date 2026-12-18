@@ -596,6 +596,9 @@ impl<T: Config> Pallet<T> {
                 let owner_cut = PendingOwnerCut::<T>::get(netuid);
                 PendingOwnerCut::<T>::insert(netuid, AlphaBalance::ZERO);
 
+                // Flush accumulated pool liquidity tax removals once per epoch (even when bps == 0).
+                Self::flush_pending_pool_liquidity_tax(netuid);
+
                 // Save the emissions to distribute.
                 emissions_to_distribute.insert(
                     netuid,

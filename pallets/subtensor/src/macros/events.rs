@@ -1138,7 +1138,8 @@ mod events {
             /// New annual rate in bps (10_000 = 100%/yr).
             bps: u16,
         },
-        /// The per-block pool liquidity tax destroyed matched TAO and alpha from a subnet.
+        /// Summary of matched TAO and alpha destroyed by the pool liquidity tax for a subnet,
+        /// emitted when the subnet runs an epoch in coinbase or is dissolved/removed.
         PoolLiquidityTaxed {
             /// Subnet whose reserves were taxed.
             netuid: NetUid,
