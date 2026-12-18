@@ -13,7 +13,7 @@ data — running the metrics server is up to the caller.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.serve_prometheus`](/code/pallets/subtensor/src/macros/dispatches.rs#L762-L773) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.serve_prometheus`](/code/pallets/subtensor/src/macros/dispatches.rs#L764-L775) |
 
 ## Parameters
 
@@ -69,7 +69,7 @@ result = sub.execute_tool("serve_prometheus", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.serve_prometheus` — [`pallets/subtensor/src/macros/dispatches.rs#L764`](/code/pallets/subtensor/src/macros/dispatches.rs#L762-L773):
+`SubtensorModule.serve_prometheus` — [`pallets/subtensor/src/macros/dispatches.rs#L766`](/code/pallets/subtensor/src/macros/dispatches.rs#L764-L775):
 
 ```rust
 #[pallet::call_index(5)]
@@ -86,6 +86,6 @@ pub fn serve_prometheus(
 }
 ```
 
-Delegates to [`do_serve_prometheus`](/code/pallets/subtensor/src/subnets/serving.rs#L135).
+Delegates to [`do_serve_prometheus`](/code/pallets/subtensor/src/subnets/serving.rs#L143).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

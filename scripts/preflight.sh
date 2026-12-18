@@ -211,6 +211,8 @@ push_actor_check() {
 step "push actor gate regression tests" bash scripts/tests/test-push-actor.sh
 step "push actor is ${PREFLIGHT_PUSH_ACTOR:-unarbos}" push_actor_check
 
+step "PQ guest artifact and image-ID pins" tools/pq-migration-prover/check-guest-pins.sh
+
 step "git diff --check (whitespace)" git diff --check "$BASE"
 
 untracked_generated() {
@@ -225,15 +227,15 @@ step "no untracked generated files" untracked_generated
 
 fmt_check() { # CI also treats a rustfmt ICE that exits 0 as a failure
   local out status=0
-  out=$(cargo fmt --check --all 2>&1) || status=$?
-  out=$(grep -v "can't set \`imports_granularity" <<<"$out" || true) # harmless vendor/frontier noise
+  # Check all workspace members without descending into excluded vendored trees.
+  out=$(cargo fmt --check 2>&1) || status=$?
   grep -qiE "panicked at|internal compiler error" <<<"$out" && status=1
   [[ -z "$out" ]] || echo "$out"
   (( status == 0 )) && echo "rustfmt clean"
   return "$status"
 }
 if [[ $rust == true ]]; then
-  step "cargo fmt --check --all" fmt_check
+  step "cargo fmt --check" fmt_check
   step "rust CI path ownership" .github/scripts/test-rust-ci-paths.sh
   if need zepter "cargo install --locked zepter"; then
     step "zepter feature propagation" zepter run check
@@ -306,20 +308,24 @@ if [[ $rust == true ]]; then
   step "cargo clippy (default)" cargo clippy --workspace --all-targets -- -D warnings
   step "cargo clippy (all)" cargo clippy --workspace --all-targets --all-features -- -D warnings
   crates=()
+  crate_names=()
   if [[ $ALL == true ]] || changed '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
     step "cargo test --workspace --all-features" cargo test --workspace --all-features
   else
-    while IFS=$'\t' read -r name manifest; do
+    while IFS=$'\t' read -r name id manifest; do
       dir=${manifest%/Cargo.toml}
       dir=${dir#"$ROOT"/}
-      [[ "$dir" != "$ROOT" ]] && changed "^${dir}/" && crates+=(-p "$name")
-    done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name)\t\(.manifest_path)"')
+      if [[ "$dir" != "$ROOT" ]] && changed "^${dir}/"; then
+        crates+=(-p "$id")
+        crate_names+=("$name")
+      fi
+    done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name)\t\(.id)\t\(.manifest_path)"')
     if (( ${#crates[@]} > 0 )); then
       step "cargo test (changed crates)" cargo test --all-features "${crates[@]}"
     else
       skip "cargo test (changed crates)" "no workspace crate changed"
     fi
-    if changed '^(pallets|runtime)/' && [[ " ${crates[*]:-} " != *" node-subtensor-runtime "* ]]; then
+    if changed '^(pallets|runtime)/' && [[ " ${crate_names[*]:-} " != *" node-subtensor-runtime "* ]]; then
       step "runtime fee_baseline + claim_root_weight tests" \
         cargo test --all-features -p node-subtensor-runtime --test fee_baseline --test claim_root_weight
     fi
@@ -390,13 +396,25 @@ fetch_snapshot() {
   [[ -s $cache/mainnet.snap ]]
 }
 try_runtime_check() {
-  local mbm=() cache=${PREFLIGHT_CACHE_DIR:-$HOME/.cache/subtensor-preflight}
-  [[ -s "$TRY_RUNTIME_WASM" ]] || { echo "try-runtime wasm not found at $TRY_RUNTIME_WASM"; return 1; }
+  local mbm=() cache=${PREFLIGHT_CACHE_DIR:-$HOME/.cache/subtensor-preflight} wasm=$TRY_RUNTIME_WASM wasm_link=''
+  [[ -s "$wasm" ]] || { echo "try-runtime wasm not found at $wasm"; return 1; }
   [[ "$(grep -cE '^[[:space:]]*type MultiBlockMigrator[[:space:]]*=' runtime/src/lib.rs)" == 1 ]] ||
     { echo "expected exactly one MultiBlockMigrator definition"; return 1; }
   grep -qE '^[[:space:]]*type MultiBlockMigrator[[:space:]]*=[[:space:]]*\(\)[[:space:]]*;' runtime/src/lib.rs && mbm=(--disable-mbm-checks)
   fetch_snapshot || return 1
-  RUST_LOG=remote-ext=debug,runtime=debug try-runtime --runtime "$TRY_RUNTIME_WASM" on-runtime-upgrade \
+  # try-runtime-cli v0.10.1 lowercases --runtime, breaking case-sensitive paths
+  # with uppercase segments (e.g. ~/Desktop/...).
+  if [[ "$wasm" =~ [A-Z] ]]; then
+    if [[ "$wasm" == "$ROOT"/* && ! "${wasm#"$ROOT"/}" =~ [A-Z] ]]; then
+      wasm=${wasm#"$ROOT"/}
+    else
+      wasm_link="/tmp/try-runtime-wasm-$$.wasm"
+      ln -sf "$wasm" "$wasm_link"
+      trap 'rm -f "$wasm_link"' RETURN
+      wasm=$wasm_link
+    fi
+  fi
+  RUST_LOG=remote-ext=debug,runtime=debug try-runtime --runtime "$wasm" on-runtime-upgrade \
     --checks=all --blocktime 12000 --disable-spec-version-check --no-weight-warnings \
     ${mbm[@]:+"${mbm[@]}"} snap --path "$cache/mainnet.snap"
 }

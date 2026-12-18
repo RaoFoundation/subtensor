@@ -28,6 +28,10 @@ DESCRIPTIONS: dict[str, str] = {
         "storage, so nothing was dispatched. Check that the preimage referenced by the `call` "
         "field of the `Crowdloans` entry still exists in the preimage pallet."
     ),
+    "CallWeightExceeded": (
+        "The stored finalization call (including preimage lookup overhead) exceeds the static "
+        "weight budget allowed for `finalize`. Use a lighter finalization call."
+    ),
     "CannotEndInPast": (
         "The `end` block passed to `create` or `update_end` is not after the current block. "
         "Compare the `end` argument against the current block number; it must be strictly "
@@ -72,6 +76,10 @@ DESCRIPTIONS: dict[str, str] = {
         "The `deposit` argument to `create` is below the pallet's required minimum. Check the "
         "`MinimumDeposit` pallet constant and create the crowdloan with at least that initial "
         "deposit."
+    ),
+    "FinalizationCallNotAllowed": (
+        "A Crowdloan cannot finalize by burning TAO to register a hotkey. That cost comes "
+        "from the creator, so submit the registration separately."
     ),
     "FundsNotSettled": (
         "`finalize` ran the configured `call`, but the raised funds were still in the "

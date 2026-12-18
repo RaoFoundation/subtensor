@@ -253,16 +253,22 @@ jobs:
             "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"chain_getHeader\",\"params\":[\"$finalized_hash\"]}")
           number_hex=$(jq -er '.result.number' <<< "$header")
           finalized_number=$((16#${number_hex#0x}))
+          state_root=$(jq -er '.result.stateRoot' <<< "$header")
+          if [[ ! "$state_root" =~ ^0x[0-9a-f]{64}$ ]]; then
+            echo "::error::${{ matrix.network.name }} header at $finalized_hash returned invalid stateRoot: $state_root"
+            exit 1
+          fi
           runtime_version=$(rpc \
             "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"state_getRuntimeVersion\",\"params\":[\"$finalized_hash\"]}")
           spec_name=$(jq -er '.result.specName' <<< "$runtime_version")
           spec_version=$(jq -er '.result.specVersion' <<< "$runtime_version")
 
-          echo "finalized block: $finalized_number ($finalized_hash)"
+          echo "finalized block: $finalized_number ($finalized_hash, stateRoot=$state_root)"
           echo "runtime: $spec_name/$spec_version"
           {
             echo "block-hash=$finalized_hash"
             echo "block-number=$finalized_number"
+            echo "state-root=$state_root"
             echo "spec-name=$spec_name"
             echo "spec-version=$spec_version"
           } >> "$GITHUB_OUTPUT"
@@ -282,6 +288,7 @@ jobs:
           export RUST_LOG=remote-ext=debug
           snapshot="${{ matrix.network.name }}.snap"
           manifest="${{ matrix.network.name }}.manifest.json"
+          create_log="$RUNNER_TEMP/${{ matrix.network.name }}-create-snapshot.log"
           # The positional path must precede --uri because --uri is variadic.
           # Each client creates four remote-externalities value-fetch workers;
           # the archive endpoint is dedicated to this workload.
@@ -297,7 +304,25 @@ jobs:
           "$TRY_RUNTIME_BIN" create-snapshot \
             "$snapshot" \
             --uri "${rpc_uris[@]}" \
-            --at "${{ steps.source.outputs.block-hash }}"
+            --at "${{ steps.source.outputs.block-hash }}" \
+            2>&1 | tee "$create_log"
+
+          # Verify the snapshot's state trie root matches the finalized block
+          # header so a partial or truncated RPC scrape can never be published.
+          expected_state_root="${{ steps.source.outputs.state-root }}"
+          actual_state_root=$(
+            sed -nE 's/.*initialized state externalities with storage root (0x[0-9a-f]{64}) .*/\1/p' "$create_log" \
+              | tail -n 1
+          )
+          if [[ -z "$actual_state_root" ]]; then
+            echo "::error::${{ matrix.network.name }} snapshot log did not report a storage root; refusing to publish unverified snapshot"
+            exit 1
+          fi
+          if [[ "$actual_state_root" != "$expected_state_root" ]]; then
+            echo "::error::${{ matrix.network.name }} snapshot storage root $actual_state_root does not match block header stateRoot $expected_state_root"
+            exit 1
+          fi
+          echo "Verified snapshot storage root matches block header stateRoot: $actual_state_root"
 
           snapshot_size=$(stat -c '%s' "$snapshot")
           snapshot_sha=$(sha256sum "$snapshot" | awk '{print $1}')
@@ -307,6 +332,7 @@ jobs:
             --arg genesis "${{ matrix.network.genesis }}" \
             --arg block_hash "${{ steps.source.outputs.block-hash }}" \
             --argjson block_number "${{ steps.source.outputs.block-number }}" \
+            --arg state_root "$expected_state_root" \
             --arg spec_name "${{ steps.source.outputs.spec-name }}" \
             --argjson spec_version "${{ steps.source.outputs.spec-version }}" \
             --arg cli_version "$TRY_RUNTIME_VERSION" \
@@ -322,6 +348,7 @@ jobs:
                 genesis_hash: $genesis,
                 finalized_block_hash: $block_hash,
                 finalized_block_number: $block_number,
+                state_root: $state_root,
                 source_spec_name: $spec_name,
                 source_spec_version: $spec_version,
                 try_runtime_cli_version: $cli_version,

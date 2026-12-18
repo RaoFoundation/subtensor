@@ -248,6 +248,7 @@ impl pallet_shield::Config for Runtime {
     type FindAuthors = ();
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
+    type CarrierLocator = ();
     type WeightInfo = ();
 }
 
@@ -286,6 +287,17 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
     }
 }
 
+parameter_types! {
+    pub static MockEcFrozen: bool = false;
+    pub static MockPqAuthorized: bool = false;
+}
+
+impl crate::EcFreezePolicy for Runtime {
+    fn value_movement_frozen() -> bool {
+        MockEcFrozen::get() && !MockPqAuthorized::get()
+    }
+}
+
 impl pallet_evm::Config for Runtime {
     type BalanceConverter = SubtensorEvmBalanceConverter;
     type AccountProvider = pallet_evm::FrameSystemAccountProvider<Self>;
@@ -314,6 +326,7 @@ impl pallet_evm::Config for Runtime {
 }
 
 impl pallet_crowdloan::Config for Runtime {
+    type FinalizationCallFilter = frame_support::traits::Everything;
     type PalletId = CrowdloanPalletId;
     type Currency = Balances;
     type RuntimeCall = RuntimeCall;
@@ -408,7 +421,7 @@ impl pallet_admin_utils::RegistrationDepositInterface for MockRegistrationDeposi
 impl pallet_admin_utils::Config for Runtime {
     type Aura = ();
     type Grandpa = ();
-    type AuthorityId = test_crypto::Public;
+    type AuthorityId = subtensor_pq_consensus::PqAuthorityId;
     type MaxAuthorities = MaxAuthorities;
     type Balance = TaoBalance;
     type WeightInfo = ();
@@ -632,6 +645,7 @@ impl pallet_subtensor::Config for Runtime {
     type Yuma3On = InitialYuma3On;
     type Preimages = Preimage;
     type AlphaAssets = AlphaAssets;
+    type Lending = ();
     type InitialColdkeySwapAnnouncementDelay = InitialColdkeySwapAnnouncementDelay;
     type InitialColdkeySwapReannouncementDelay = InitialColdkeySwapReannouncementDelay;
     type InitialDissolveNetworkScheduleDuration = InitialDissolveNetworkScheduleDuration;
@@ -724,6 +738,24 @@ pub(crate) fn new_test_ext() -> sp_io::TestExternalities {
         .into();
     ext.execute_with(|| System::set_block_number(1));
     ext
+}
+
+pub(crate) struct DbWeightGuard(frame_support::weights::RuntimeDbWeight);
+impl Drop for DbWeightGuard {
+    fn drop(&mut self) {
+        TestDbWeight::set(self.0);
+    }
+}
+
+pub(crate) fn with_db_read_gas() -> (DbWeightGuard, u64) {
+    let prev = TestDbWeight::get();
+    TestDbWeight::set(frame_support::weights::RuntimeDbWeight {
+        read: 625 * WeightPerGas::get().ref_time(),
+        write: 0,
+    });
+    let gas = precompile_utils::prelude::RuntimeHelper::<Runtime>::db_read_gas_cost();
+    assert!(gas > 0);
+    (DbWeightGuard(prev), gas)
 }
 
 pub(crate) fn execute_precompile<PSet: PrecompileSet>(

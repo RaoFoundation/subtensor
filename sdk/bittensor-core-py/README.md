@@ -36,3 +36,31 @@ bindings only. Build a development wheel from the repo root:
 ```
 uvx maturin develop -m sdk/bittensor-core-py/Cargo.toml
 ```
+
+## PQ migration keys
+
+`PqMigrationKeypair.from_mnemonic(phrase, password=None)` and
+`from_mini_secret(bytes)` derive the runtime-compatible ML-DSA-65 key. `save`
+and `load` use the existing encrypted NaCl keyfile envelope; the file stores
+only the derived PQ seed, public key and original bound address. `signer(address)`
+returns a signer for the original `AccountId32` using wire signature version 3.
+Pass that 32-byte account as `account=` to `Runtime.pq_signature_payload`. The
+signed bytes are the fixed domain `bittensor/pq-keys/account-tx/v2`, the account,
+and the full SCALE encoding of `(call, extensions, implicit)`, in that order.
+
+Local receipt generation is **opt-in** via the `pq-prover` Cargo feature; published
+and default wheels enable only `ledger` (`default = ["ledger"]`). Build with local
+proving support from the repo root:
+
+```bash
+uvx maturin develop -m sdk/bittensor-core-py/Cargo.toml --features pq-prover
+```
+
+When built with `--features pq-prover`, the module exposes
+`migrate_proof(mini_secret, pq_public, key_alg, genesis_hash, classical_scheme=0)`
+(`key_alg`: `0` = P-384 rolling, `1` = ML-DSA-65; `classical_scheme`: `0` = Sr25519,
+`1` = Ed25519) along with the Ledger and EVM seed-proof entry points. The pinned guest
+ELFs under `sdk/bittensor-core/guests/*.elf` are checked-in reproducible artifacts, so
+rebuilding guests under `tools/pq-migration-prover` is only required to reproduce or
+modify them. All proving runs strictly in memory on the local CPU and performs no RPC
+or submission.

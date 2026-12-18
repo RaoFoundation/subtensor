@@ -3,9 +3,10 @@ use core::marker::PhantomData;
 use frame_support::ensure;
 use safe_math::*;
 use substrate_fixed::types::U64F64;
-use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token, TokenReserve};
+use subtensor_runtime_common::{AlphaBalance, TaoBalance, Token};
 
 use super::pallet::*;
+use crate::pallet::Balancer;
 
 pub(crate) const MAX_SWAP_INPUT_RESERVE_MULTIPLIER: u64 = 1_000;
 
@@ -16,25 +17,11 @@ where
     PaidIn: Token,
     PaidOut: Token,
 {
-    // Input parameters
-    netuid: NetUid,
-    drop_fees: bool,
-    requested_delta_in: PaidIn,
-    limit_price: U64F64,
-
-    // Intermediate calculations
-    target_price: U64F64,
+    alpha_reserve: AlphaBalance,
+    tao_reserve: TaoBalance,
+    balancer: Balancer,
+    fee_rate: u16,
     current_price: U64F64,
-
-    // Result values
-    delta_in: PaidIn,
-    /// Output for swapping the full `requested_delta_in`, computed once at construction.
-    /// `convert_deltas` runs a 256-bit bignum pow, by far the most expensive part of a
-    /// swap, so the full-fill execution reuses this instead of recomputing it.
-    requested_delta_out: PaidOut,
-    final_price: U64F64,
-    fee: PaidIn,
-
     _phantom: PhantomData<(T, PaidIn, PaidOut)>,
 }
 
@@ -45,106 +32,88 @@ where
     PaidOut: Token,
     Self: SwapStep<T, PaidIn, PaidOut>,
 {
-    /// Creates and initializes a new swap step
+    /// Creates a swap step from already-loaded pool state (zero storage reads).
     pub(crate) fn new(
-        netuid: NetUid,
-        amount_remaining: PaidIn,
-        limit_price: U64F64,
-        drop_fees: bool,
+        alpha_reserve: AlphaBalance,
+        tao_reserve: TaoBalance,
+        balancer: Balancer,
+        fee_rate: u16,
+        current_price: U64F64,
     ) -> Self {
-        let fee = Pallet::<T>::calculate_fee_amount(netuid, amount_remaining, drop_fees);
-        let requested_delta_in = amount_remaining.saturating_sub(fee);
-
-        // Full-fill output amount (one bignum pow), shared by the target-price
-        // computation here and the execution in `process_swap`.
-        let requested_delta_out = Self::convert_deltas(netuid, requested_delta_in);
-
-        // Target and current prices
-        let target_price = Self::price_target(netuid, requested_delta_in, requested_delta_out);
-        let current_price = Pallet::<T>::current_price(netuid);
-
         Self {
-            netuid,
-            drop_fees,
-            requested_delta_in,
-            limit_price,
-            target_price,
+            alpha_reserve,
+            tao_reserve,
+            balancer,
+            fee_rate,
             current_price,
-            delta_in: PaidIn::ZERO,
-            requested_delta_out,
-            final_price: target_price,
-            fee,
             _phantom: PhantomData,
         }
     }
 
-    /// Execute the swap step and return the result
-    pub(crate) fn execute(&mut self) -> Result<SwapStepResult<PaidIn, PaidOut>, Error<T>> {
-        self.determine_action();
-        self.process_swap()
-    }
-
-    /// Determine the appropriate action for this swap step
-    fn determine_action(&mut self) {
-        let mut recalculate_fee = false;
-
-        // Calculate the stopping price: The price at which we either reach the limit price,
-        // or exchange the full amount.
-        if Self::price_is_closer(&self.target_price, &self.limit_price) {
-            // Case 1. target_quantity is the lowest, execute in full
-            self.final_price = self.target_price;
-            self.delta_in = self.requested_delta_in;
+    /// Execute the swap step against the loaded pool state.
+    pub(crate) fn execute(
+        &self,
+        requested_delta_in: PaidIn,
+        mut fee: PaidIn,
+        limit_price: U64F64,
+        reserve_out: PaidOut,
+    ) -> Result<SwapStepResult<PaidIn, PaidOut>, Error<T>> {
+        // Full-fill output amount (one pow), shared by target-price check and full-fill execution.
+        let requested_delta_out = SwapStep::convert_deltas(self, requested_delta_in);
+        // On unequal-weight pools, `swap_out` conservatively leaves >= 1 rao even when the
+        // power underflows, so near-depletion (`remaining <= 1`) can understate `price_target`.
+        let target_price = if !self.balancer.is_equal_weight()
+            && requested_delta_out.saturating_add(PaidOut::from(1)) >= reserve_out
+        {
+            self.price_target(requested_delta_in, reserve_out)
         } else {
-            // Case 2. lim_quantity is the lowest
-            self.final_price = self.limit_price;
-            self.delta_in = Self::delta_in(self.netuid, self.current_price, self.limit_price);
-            recalculate_fee = true;
-        }
+            self.price_target(requested_delta_in, requested_delta_out)
+        };
+
+        let delta_in = if Self::price_is_closer(&target_price, &limit_price) {
+            requested_delta_in
+        } else {
+            self.delta_in(self.current_price, limit_price)
+                .min(requested_delta_in)
+        };
 
         log::trace!("\tCurrent Price    : {}", self.current_price);
-        log::trace!("\tTarget Price     : {}", self.target_price);
-        log::trace!("\tLimit Price      : {}", self.limit_price);
-        log::trace!("\tDelta In         : {}", self.delta_in);
+        log::trace!("\tTarget Price     : {}", target_price);
+        log::trace!("\tLimit Price      : {}", limit_price);
+        log::trace!("\tDelta In         : {}", delta_in);
 
-        // Because on step creation we calculate fee off the total amount, we might need to
-        // recalculate it in case if we hit the limit price.
-        if recalculate_fee {
+        // Recalculate fee if the swap was clamped by the limit price.
+        if delta_in < requested_delta_in {
             let u16_max = U64F64::saturating_from_num(u16::MAX);
-            let fee_rate = if self.drop_fees {
-                U64F64::saturating_from_num(0)
-            } else {
-                U64F64::saturating_from_num(FeeRate::<T>::get(self.netuid))
-            };
-            let delta_fixed = U64F64::saturating_from_num(self.delta_in);
-            self.fee = delta_fixed
+            let fee_rate = U64F64::saturating_from_num(self.fee_rate);
+            let delta_fixed = U64F64::saturating_from_num(delta_in);
+            fee = delta_fixed
                 .saturating_mul(fee_rate.safe_div(u16_max.saturating_sub(fee_rate)))
                 .saturating_to_num::<u64>()
                 .into();
         }
-    }
 
-    /// Process a single step of a swap
-    fn process_swap(&self) -> Result<SwapStepResult<PaidIn, PaidOut>, Error<T>> {
-        // Convert amounts, actual swap happens here. The full-fill case (limit price not
-        // hit) reuses the output computed at construction; only a limit-clamped partial
-        // fill pays for a second conversion.
-        let delta_out = if self.delta_in == self.requested_delta_in {
-            self.requested_delta_out
+        let (delta_out, fee_to_block_author) = if delta_in.is_zero() {
+            (PaidOut::ZERO, PaidIn::ZERO)
         } else {
-            Self::convert_deltas(self.netuid, self.delta_in)
+            let mut delta_out = if delta_in == requested_delta_in {
+                requested_delta_out
+            } else {
+                SwapStep::convert_deltas(self, delta_in)
+            };
+            // A finite Balancer swap mathematically leaves strictly positive output reserve;
+            // when fixed-point power underflows to 0, round output down in the pool's favor.
+            if delta_out >= reserve_out {
+                delta_out = reserve_out.saturating_sub(PaidOut::from(1));
+            }
+            ensure!(!delta_out.is_zero(), Error::<T>::ReservesTooLow);
+            (delta_out, fee)
         };
         log::trace!("\tDelta Out        : {delta_out}");
-        let mut fee_to_block_author = 0.into();
-        if !self.delta_in.is_zero() {
-            ensure!(!delta_out.is_zero(), Error::<T>::ReservesTooLow);
-
-            // 100% of swap fees to to block builder
-            fee_to_block_author = self.fee;
-        }
 
         Ok(SwapStepResult {
-            fee_paid: self.fee,
-            delta_in: self.delta_in,
+            fee_paid: fee,
+            delta_in,
             delta_out,
             fee_to_block_author,
         })
@@ -154,25 +123,22 @@ where
 impl<T: Config> SwapStep<T, TaoBalance, AlphaBalance>
     for BasicSwapStep<T, TaoBalance, AlphaBalance>
 {
-    fn delta_in(netuid: NetUid, price_curr: U64F64, price_target: U64F64) -> TaoBalance {
-        let tao_reserve = T::TaoReserve::reserve(netuid.into());
-        let balancer = SwapBalancer::<T>::get(netuid);
-        TaoBalance::from(balancer.calculate_quote_delta_in(
+    fn reserves(&self) -> (TaoBalance, AlphaBalance) {
+        (self.tao_reserve, self.alpha_reserve)
+    }
+
+    fn delta_in(&self, price_curr: U64F64, price_target: U64F64) -> TaoBalance {
+        TaoBalance::from(self.balancer.calculate_quote_delta_in(
             price_curr,
             price_target,
-            tao_reserve.into(),
+            self.tao_reserve.into(),
         ))
     }
 
-    fn price_target(netuid: NetUid, delta_in: TaoBalance, delta_out: AlphaBalance) -> U64F64 {
-        let tao_reserve = T::TaoReserve::reserve(netuid.into());
-        let alpha_reserve = T::AlphaReserve::reserve(netuid.into());
-        let balancer = SwapBalancer::<T>::get(netuid);
-        let dy = delta_in;
-        let dx = delta_out;
-        balancer.calculate_price(
-            u64::from(alpha_reserve.saturating_sub(dx)),
-            u64::from(tao_reserve.saturating_add(dy)),
+    fn price_target(&self, delta_in: TaoBalance, delta_out: AlphaBalance) -> U64F64 {
+        self.balancer.calculate_price(
+            u64::from(self.alpha_reserve.saturating_sub(delta_out)),
+            u64::from(self.tao_reserve.saturating_add(delta_in)),
         )
     }
 
@@ -180,43 +146,35 @@ impl<T: Config> SwapStep<T, TaoBalance, AlphaBalance>
         price1 <= price2
     }
 
-    fn convert_deltas(netuid: NetUid, delta_in: TaoBalance) -> AlphaBalance {
-        let alpha_reserve = T::AlphaReserve::reserve(netuid.into());
-        let tao_reserve = T::TaoReserve::reserve(netuid.into());
-        let balancer = SwapBalancer::<T>::get(netuid);
-        let e = balancer.exp_quote_base(tao_reserve.into(), delta_in.into());
-        let one = U64F64::from_num(1);
-        let alpha_reserve_fixed = U64F64::from_num(alpha_reserve);
-        AlphaBalance::from(
-            alpha_reserve_fixed
-                .saturating_mul(one.saturating_sub(e))
-                .saturating_to_num::<u64>(),
-        )
+    fn convert_deltas(&self, delta_in: TaoBalance) -> AlphaBalance {
+        AlphaBalance::from(self.balancer.swap_out(
+            self.tao_reserve.into(),
+            self.alpha_reserve.into(),
+            delta_in.into(),
+            false,
+        ))
     }
 }
 
 impl<T: Config> SwapStep<T, AlphaBalance, TaoBalance>
     for BasicSwapStep<T, AlphaBalance, TaoBalance>
 {
-    fn delta_in(netuid: NetUid, price_curr: U64F64, price_target: U64F64) -> AlphaBalance {
-        let alpha_reserve = T::AlphaReserve::reserve(netuid);
-        let balancer = SwapBalancer::<T>::get(netuid);
-        AlphaBalance::from(balancer.calculate_base_delta_in(
+    fn reserves(&self) -> (AlphaBalance, TaoBalance) {
+        (self.alpha_reserve, self.tao_reserve)
+    }
+
+    fn delta_in(&self, price_curr: U64F64, price_target: U64F64) -> AlphaBalance {
+        AlphaBalance::from(self.balancer.calculate_base_delta_in(
             price_curr,
             price_target,
-            alpha_reserve.into(),
+            self.alpha_reserve.into(),
         ))
     }
 
-    fn price_target(netuid: NetUid, delta_in: AlphaBalance, delta_out: TaoBalance) -> U64F64 {
-        let tao_reserve = T::TaoReserve::reserve(netuid.into());
-        let alpha_reserve = T::AlphaReserve::reserve(netuid.into());
-        let balancer = SwapBalancer::<T>::get(netuid);
-        let dx = delta_in;
-        let dy = delta_out;
-        balancer.calculate_price(
-            u64::from(alpha_reserve.saturating_add(dx)),
-            u64::from(tao_reserve.saturating_sub(dy)),
+    fn price_target(&self, delta_in: AlphaBalance, delta_out: TaoBalance) -> U64F64 {
+        self.balancer.calculate_price(
+            u64::from(self.alpha_reserve.saturating_add(delta_in)),
+            u64::from(self.tao_reserve.saturating_sub(delta_out)),
         )
     }
 
@@ -224,18 +182,13 @@ impl<T: Config> SwapStep<T, AlphaBalance, TaoBalance>
         price1 >= price2
     }
 
-    fn convert_deltas(netuid: NetUid, delta_in: AlphaBalance) -> TaoBalance {
-        let alpha_reserve = T::AlphaReserve::reserve(netuid.into());
-        let tao_reserve = T::TaoReserve::reserve(netuid.into());
-        let balancer = SwapBalancer::<T>::get(netuid);
-        let e = balancer.exp_base_quote(alpha_reserve.into(), delta_in.into());
-        let one = U64F64::from_num(1);
-        let tao_reserve_fixed = U64F64::from_num(u64::from(tao_reserve));
-        TaoBalance::from(
-            tao_reserve_fixed
-                .saturating_mul(one.saturating_sub(e))
-                .saturating_to_num::<u64>(),
-        )
+    fn convert_deltas(&self, delta_in: AlphaBalance) -> TaoBalance {
+        TaoBalance::from(self.balancer.swap_out(
+            self.alpha_reserve.into(),
+            self.tao_reserve.into(),
+            delta_in.into(),
+            true,
+        ))
     }
 }
 
@@ -245,13 +198,14 @@ where
     PaidIn: Token,
     PaidOut: Token,
 {
+    /// Return `(reserve_in, reserve_out)` from the loaded step state.
+    fn reserves(&self) -> (PaidIn, PaidOut);
+
     /// Get the input amount needed to reach the target price
-    fn delta_in(netuid: NetUid, price_curr: U64F64, price_target: U64F64) -> PaidIn;
+    fn delta_in(&self, price_curr: U64F64, price_target: U64F64) -> PaidIn;
 
     /// Get the target price based on the input amount and its precomputed output
-    /// (`delta_out` must be `Self::convert_deltas(netuid, delta_in)`; it is passed in so
-    /// the expensive conversion is computed once and shared with swap execution)
-    fn price_target(netuid: NetUid, delta_in: PaidIn, delta_out: PaidOut) -> U64F64;
+    fn price_target(&self, delta_in: PaidIn, delta_out: PaidOut) -> U64F64;
 
     /// Returns True if price1 is closer to the current price than price2
     ///    For buying:  price1 <= price2
@@ -259,10 +213,7 @@ where
     fn price_is_closer(price1: &U64F64, price2: &U64F64) -> bool;
 
     /// Convert input amount (delta_in) to output amount (delta_out)
-    ///
-    /// This is the core method of the swap that tells how much output token is given for an
-    /// amount of input token within one price tick.
-    fn convert_deltas(netuid: NetUid, delta_in: PaidIn) -> PaidOut;
+    fn convert_deltas(&self, delta_in: PaidIn) -> PaidOut;
 }
 
 #[derive(Debug, PartialEq)]

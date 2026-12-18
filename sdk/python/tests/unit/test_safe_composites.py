@@ -181,6 +181,16 @@ async def test_safe_mode_reaches_every_approval_stage(kind, timepoint, function)
     }
     if kind is not MultisigThreshold1:
         kwargs.update(threshold=2, timepoint=timepoint)
+    if kind is MultisigCancel:
+        kwargs["call_hash"] = "0x" + "11" * 32
+    if timepoint is not None and kind in (MultisigExecute, MultisigApprove):
+        from bittensor.intents.transfer import Transfer
+
+        account = substrate.multisig_account([ALICE, BOB], 2, account_mode="safe")
+        inner = await Transfer(BOB, 1).build(substrate, dev_wallet())
+        substrate.seed(
+            "Multisig", "Multisigs", [account.ss58_address, inner.call_hash], {"when": timepoint}
+        )
     built = await kind(**kwargs).build(substrate, dev_wallet())
     call = built.call if isinstance(built, BuiltCall) else built
     assert call.function == function
@@ -524,12 +534,17 @@ async def test_transport_builds_safe_call_and_excludes_signing_member(threshold)
 
 @pytest.mark.asyncio
 async def test_opening_extrinsic_recovery_keeps_safe_mode():
+    from bittensor._transport.contract import CallBytes
+
     inner = {
         "call_module": "System",
         "call_function": "remark",
         "call_args": [{"name": "remark", "value": "0x00"}],
     }
+    encoded = CallBytes(data=b"\x00\x00\x04\x00", spec_version=500)
+    compose = AsyncMock(return_value=encoded)
     client = SimpleNamespace(
+        _substrate=SimpleNamespace(compose=compose),
         block_info=AsyncMock(
             return_value=SimpleNamespace(
                 extrinsics=[
@@ -542,11 +557,14 @@ async def test_opening_extrinsic_recovery_keeps_safe_mode():
                     }
                 ]
             )
-        )
+        ),
     )
     spec = await helpers.fetch_call_from_timepoint(client, height=9, index=0)
     assert spec["account_mode"] == "safe"
     assert spec["target"] == "System.remark"
+    assert spec["call_data"] == "0x00000400"
+    assert spec["call_hash"] == helpers.hex_bytes(encoded.call_hash)
+    compose.assert_awaited_once_with(("System", "remark", {"remark": "0x00"}))
 
 
 def test_safe_pure_book_restore_keeps_mode(local_state):
@@ -713,7 +731,7 @@ async def test_reviewed_spec_is_enforced_by_multisig_payload_codec(
     monkeypatch, wrapper_version, signing_version, expected_result
 ):
     from bittensor._transport import interface
-    from bittensor._transport.contract import CallBytes
+    from bittensor._transport.contract import CallBytes, SignedExtrinsic
 
     wrapper = Mock(spec_version=wrapper_version)
     wrapper.call_hash.return_value = bytes(32)
@@ -721,10 +739,13 @@ async def test_reviewed_spec_is_enforced_by_multisig_payload_codec(
     signing = Mock(spec_version=signing_version)
     connection = interface.SubstrateConnection("ws://unused.invalid")
     connection._runtimes = SimpleNamespace(codec_at=AsyncMock(side_effect=[wrapper, signing]))
-    connection._nonces = SimpleNamespace(next_for=AsyncMock(return_value=0), release=Mock())
+    connection._nonces = SimpleNamespace(
+        reserve=AsyncMock(return_value=0), release=Mock(), track_mortal_submission=Mock()
+    )
     connection.query = AsyncMock(return_value=None)
     connection.genesis_hash = AsyncMock(return_value="0x" + "00" * 32)
-    sign = AsyncMock(return_value="test receipt")
+    signed = SignedExtrinsic(b"reviewed approval", "0x01")
+    sign = AsyncMock(return_value=signed)
     monkeypatch.setattr(interface, "_sign_and_assemble", sign)
 
     async def approve():
@@ -746,6 +767,6 @@ async def test_reviewed_spec_is_enforced_by_multisig_payload_codec(
                 dev_wallet().coldkey.ss58_address, 0, 1
             )
     else:
-        assert await approve() == "test receipt"
+        assert await approve() is signed
         assert sign.await_args.args[0].spec_version == 496
         connection._nonces.release.assert_not_called()

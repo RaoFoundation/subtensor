@@ -8,7 +8,7 @@ export RELEASE_NAME := "development"
 
 fmt:
   @echo "Running cargo fmt..."
-  cargo fmt --all
+  cargo fmt
 
 check:
   @echo "Running cargo check..."

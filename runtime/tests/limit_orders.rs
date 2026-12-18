@@ -453,6 +453,50 @@ fn limit_buy_order_executes_and_stakes_alpha() {
     });
 }
 
+// PROTECTED_REGRESSION: relayed limit orders must reject small-order makers before authorizing any spend; changes require explicit human approval.
+#[test]
+fn relayed_orders_reject_small_order_maker_without_spending_funds() {
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1u16);
+        let maker = AccountId::new([0; 32]);
+        let relayer = Sr25519Keyring::Charlie.to_account_id();
+        setup_subnet(netuid);
+        fund_account(&maker);
+
+        let order = VersionedOrder::V1(Order {
+            signer: maker,
+            hotkey: Sr25519Keyring::Bob.to_account_id(),
+            netuid,
+            order_type: OrderType::LimitBuy,
+            amount: min_default_stake().into(),
+            limit_price: u64::MAX,
+            expiry: u64::MAX,
+            fee_rate: Perbill::zero(),
+            fee_recipient: relayer.clone(),
+            relayer: None,
+            max_slippage: None,
+            chain_id: 0,
+            partial_fills_enabled: false,
+        });
+        let signature = sp_core::ed25519::Pair::from_seed(&[42; 32]).sign(b"unrelated message");
+        let orders = make_order_batch(vec![SignedOrder {
+            order,
+            signature: MultiSignature::Ed25519(signature).into(),
+            partial_fill: None,
+        }]);
+        let origin = RuntimeOrigin::signed(relayer);
+
+        assert_noop!(
+            LimitOrders::execute_orders(origin.clone(), orders.clone(), true),
+            pallet_limit_orders::Error::<Runtime>::OrderSignerFrozen
+        );
+        assert_noop!(
+            LimitOrders::execute_batched_orders(origin, netuid, orders),
+            pallet_limit_orders::Error::<Runtime>::OrderSignerFrozen
+        );
+    });
+}
+
 /// End-to-end: a LimitBuy order whose `signer` is an ed25519 account, signed with
 /// the `<Bytes>…</Bytes>`-wrapped order-hash payload (the Ledger / `signRaw`
 /// envelope), executes against the pool, is marked Fulfilled, and credits staked
@@ -2821,7 +2865,7 @@ fn render_order_readable(order: &Order<AccountId>) -> Vec<u8> {
     };
     let netuid: u16 = u16::from(order.netuid);
     format!(
-        "TAO.com order v1: {label} {amount} on subnet {netuid}, \
+        "Limit order v1: {label} {amount} on subnet {netuid}, \
 {price_word} {limit_price}, expiry {expiry}, hotkey {hotkey}, \
 fee {fee_rate} to {fee_recipient}, relayer {relayer}, \
 max slippage {max_slippage}, chain {chain_id}, \
@@ -2922,6 +2966,102 @@ fn execute_batched_orders_readable_signature_executes() {
             staked >= AlphaBalance::from(expected_alpha * 99 / 100)
                 && staked <= AlphaBalance::from(expected_alpha),
             "alice should hold approximately min_default_stake alpha after a readable-signed LimitBuy executes (got {staked:?})"
+        );
+    });
+}
+
+#[test]
+fn amm_fees_follow_the_sealing_author_across_immediate_rotations() {
+    use frame_support::traits::FindAuthor;
+    use node_subtensor_runtime::{AdminUtils, Aura, FindAuthorTruncated};
+    use sp_consensus_aura::AURA_ENGINE_ID;
+    use sp_runtime::{Digest, DigestItem};
+    use subtensor_pq_consensus::{
+        ConsensusSchemeId, POP_ACCOUNT_CONTEXT, PqAuthorityId, pop_message,
+    };
+
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1);
+        setup_dynamic_subnet(netuid);
+        let buyer = Sr25519Keyring::Alice.to_account_id();
+        let hotkey = Sr25519Keyring::Bob.to_account_id();
+        fund_account(&buyer);
+        SubtensorModule::create_account_if_non_existent(&buyer, &hotkey).unwrap();
+        let outgoing = AccountId::new([7; 32]);
+        let incoming = AccountId::new([8; 32]);
+        fund_account(&outgoing);
+        fund_account(&incoming);
+        let old_balance = SubtensorModule::get_coldkey_balance(&outgoing);
+        let new_balance = SubtensorModule::get_coldkey_balance(&incoming);
+        let old_author = PqAuthorityId::Legacy([1; 32]);
+        pallet_admin_utils::AuthorityAccount::<Runtime>::insert(&old_author, &outgoing);
+        Aura::change_authorities(vec![old_author].try_into().unwrap());
+
+        let initialize = |number: u32| {
+            let slot = u64::from(number);
+            System::initialize(
+                &number,
+                &Default::default(),
+                &Digest {
+                    logs: vec![DigestItem::PreRuntime(AURA_ENGINE_ID, slot.encode())],
+                },
+            );
+            Aura::on_initialize(number);
+        };
+        initialize(1);
+        let key_with_pop = |seed: [u8; 32]| {
+            let scheme = ConsensusSchemeId::MlDsa44;
+            let public = scheme.public_from_seed(&seed).unwrap();
+            let msg = pop_message(&incoming.encode(), &public);
+            let pop = scheme.sign(&seed, &msg, POP_ACCOUNT_CONTEXT, None).unwrap();
+            (
+                PqAuthorityId::new(scheme, public).unwrap(),
+                pop.try_into().unwrap(),
+            )
+        };
+        let (new_author, author_pop) = key_with_pop([2; 32]);
+        let (voter, voter_pop) = key_with_pop([4; 32]);
+        assert_ok!(AdminUtils::register_pq_authority(
+            RuntimeOrigin::root(),
+            incoming.clone(),
+            new_author.clone(),
+            author_pop,
+            voter,
+            voter_pop
+        ));
+        for roster in [
+            vec![new_author.clone(), PqAuthorityId::Legacy([3; 32])],
+            vec![new_author],
+        ] {
+            assert_ok!(AdminUtils::swap_authorities(
+                RuntimeOrigin::root(),
+                roster.try_into().unwrap()
+            ));
+        }
+        let stake = || {
+            SubtensorModule::add_stake(
+                RuntimeOrigin::signed(buyer.clone()),
+                hotkey.clone(),
+                netuid,
+                min_default_stake() * 3u64.into(),
+            )
+        };
+        assert_ok!(stake());
+        assert!(SubtensorModule::get_coldkey_balance(&outgoing) > old_balance);
+        assert_eq!(SubtensorModule::get_coldkey_balance(&incoming), new_balance);
+        assert_eq!(
+            FindAuthorTruncated::<Aura>::find_author([]),
+            Some(sp_core::H160::repeat_byte(7))
+        );
+        let paid = SubtensorModule::get_coldkey_balance(&outgoing);
+        System::finalize();
+        initialize(2);
+        assert_ok!(stake());
+        assert_eq!(SubtensorModule::get_coldkey_balance(&outgoing), paid);
+        assert!(SubtensorModule::get_coldkey_balance(&incoming) > new_balance);
+        assert_eq!(
+            FindAuthorTruncated::<Aura>::find_author([]),
+            Some(sp_core::H160::repeat_byte(8))
         );
     });
 }

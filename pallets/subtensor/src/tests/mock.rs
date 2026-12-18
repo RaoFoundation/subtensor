@@ -69,6 +69,7 @@ use sp_runtime::{
 use sp_std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
+    collections::btree_map::BTreeMap,
     sync::OnceLock,
 };
 use sp_tracing::tracing_subscriber;
@@ -194,6 +195,7 @@ impl pallet_shield::Config for Test {
     type FindAuthors = ();
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
+    type CarrierLocator = ();
     type WeightInfo = ();
 }
 
@@ -364,13 +366,14 @@ parameter_types! {
 
 parameter_types! {
     pub static ProtectedOwnerAccounts: Vec<U256> = Vec::new();
+    pub static BlockedEthereumAuthorities: Vec<sp_core::H160> = Vec::new();
 }
 
 pub struct MockHotkeyOwnerPolicy;
 impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
-    fn allows_owner(coldkey: &U256, hotkey: &U256) -> bool {
-        let protected = ProtectedOwnerAccounts::get();
-        !protected.contains(hotkey) || protected.contains(coldkey)
+    fn allows_owner(_coldkey: &U256, _hotkey: &U256) -> bool {
+        // Mirrors runtime: any coldkey may own any hotkey. Coldkey swaps stay gated.
+        true
     }
     fn allows_coldkey_swap(old: &U256, new: &U256) -> bool {
         let protected = ProtectedOwnerAccounts::get();
@@ -378,6 +381,17 @@ impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
     }
     fn weight() -> Weight {
         Weight::zero()
+    }
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_pq_evm_account(address: sp_core::H160) -> Option<U256> {
+        Some(U256::from_big_endian(address.as_bytes()))
+    }
+    #[cfg(feature = "runtime-benchmarks")]
+    fn allows_pq_evm_association(who: &U256, hotkey: &U256, address: sp_core::H160) -> bool {
+        who == hotkey && Some(*who) == Self::benchmark_pq_evm_account(address)
+    }
+    fn allows_ethereum_authority(address: &sp_core::H160) -> bool {
+        !BlockedEthereumAuthorities::get().contains(address)
     }
 }
 
@@ -460,6 +474,7 @@ impl crate::Config for Test {
     type MaxImmuneUidsPercentage = MaxImmuneUidsPercentage;
     type CommitmentsInterface = CommitmentsI;
     type AlphaAssets = AlphaAssets;
+    type Lending = MockLending;
     type EvmKeyAssociateRateLimit = EvmKeyAssociateRateLimit;
     type AuthorshipProvider = MockAuthorshipProvider;
     type SubtensorPalletId = SubtensorPalletId;
@@ -577,6 +592,9 @@ impl pallet_preimage::Config for Test {
 
 thread_local! {
     pub static PROXIES: RefCell<FakeProxier> = const { RefCell::new(FakeProxier(vec![])) };
+    /// Mock root stake locked by lending shorts: `(coldkey, hotkey) → rao`.
+    static MOCK_LENDING_ROOT_LOCK: RefCell<BTreeMap<(U256, U256), u64>> =
+        const { RefCell::new(BTreeMap::new()) };
     /// Deterministic op counters for basket-flush asymptotics tests.
     static BASKET_SWAP_OPS: Cell<u64> = const { Cell::new(0) };
     static BASKET_QUOTE_OPS: Cell<u64> = const { Cell::new(0) };
@@ -717,6 +735,77 @@ pub(crate) fn reference_deferred_claims() -> bool {
     REFERENCE_DEFERRED_CLAIMS.get()
 }
 
+/// Clears mock lending root-stake locks. Called from [`new_test_ext`].
+pub fn clear_mock_lending_root_locks() {
+    MOCK_LENDING_ROOT_LOCK.with_borrow_mut(|m| m.clear());
+}
+
+/// Sets the root stake that a mock lending short locks for `(coldkey, hotkey)`.
+pub fn set_mock_lending_root_lock(coldkey: U256, hotkey: U256, locked: u64) {
+    MOCK_LENDING_ROOT_LOCK.with_borrow_mut(|m| {
+        if locked == 0 {
+            m.remove(&(coldkey, hotkey));
+        } else {
+            m.insert((coldkey, hotkey), locked);
+        }
+    });
+}
+
+/// Test LendingInterface: default no-ops, with configurable root-stake locks.
+pub struct MockLending;
+
+impl crate::staking::lending::LendingInterface<U256> for MockLending {
+    fn coldkey_swap_destination_ok(_old: &U256, _new: &U256) -> bool {
+        true
+    }
+
+    fn coldkey_swap_admission_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn on_coldkey_swap(
+        _old: &U256,
+        _new: &U256,
+    ) -> Result<Weight, crate::staking::lending::DestinationHoldsLendingPositions> {
+        Ok(Weight::zero())
+    }
+
+    fn coldkey_swap_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
+        (Weight::zero(), 0)
+    }
+
+    fn on_trading_start(_netuid: NetUid) -> Weight {
+        Weight::zero()
+    }
+
+    fn uses_staking_hotkey(_coldkey: &U256, _hotkey: &U256) -> bool {
+        false
+    }
+
+    fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64) {
+        (alloc::collections::BTreeMap::new(), 0)
+    }
+
+    fn root_stake_locked(coldkey: &U256, hotkey: &U256) -> u64 {
+        MOCK_LENDING_ROOT_LOCK.with_borrow(|m| m.get(&(*coldkey, *hotkey)).copied().unwrap_or(0))
+    }
+
+    fn total_root_stake_locked(coldkey: &U256) -> u64 {
+        MOCK_LENDING_ROOT_LOCK.with_borrow(|m| {
+            m.iter()
+                .filter(|((ck, _), _)| ck == coldkey)
+                .map(|(_, locked)| *locked)
+                .fold(0u64, |acc, x| acc.saturating_add(x))
+        })
+    }
+
+    fn on_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256) {}
+}
+
 pub struct FakeProxier(pub Vec<(U256, U256)>);
 
 impl ProxyInterface<U256> for FakeProxier {
@@ -761,6 +850,7 @@ parameter_types! {
 }
 
 impl pallet_crowdloan::Config for Test {
+    type FinalizationCallFilter = frame_support::traits::Everything;
     type PalletId = CrowdloanPalletId;
     type Currency = Balances;
     type RuntimeCall = RuntimeCall;
@@ -932,6 +1022,8 @@ pub fn init_logs_for_tests() {
 // Build genesis storage according to the mock runtime.
 pub fn new_test_ext(block_number: BlockNumber) -> sp_io::TestExternalities {
     ProtectedOwnerAccounts::set(Vec::new());
+    BlockedEthereumAuthorities::set(Vec::new());
+    clear_mock_lending_root_locks();
     init_logs_for_tests();
     let t = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
@@ -946,6 +1038,9 @@ pub fn new_test_ext(block_number: BlockNumber) -> sp_io::TestExternalities {
         BasketClaimRowDustCapTao::<Test>::put(0);
         BasketClaimRowDustBps::<Test>::put(0);
         BasketClaimSliceDustTao::<Test>::put(0);
+        // Production default is 0 (off). Keep an explicit put so tests that
+        // mutate the rate leave a clear baseline for the next case.
+        PoolLiquidityTaxBps::<Test>::put(0);
     });
     ext
 }
@@ -1277,8 +1372,10 @@ pub fn setup_neuron_with_stake(netuid: NetUid, hotkey: U256, coldkey: U256, stak
 
 #[allow(dead_code)]
 pub fn wait_set_pending_children_cooldown(netuid: NetUid) {
-    let cooldown = DefaultPendingCooldown::<Test>::get();
-    step_block(cooldown as u16); // Wait for cooldown to pass
+    // Delay is min(PendingChildKeyCooldown, tempo); advance past the cool-down block.
+    let delay =
+        PendingChildKeyCooldown::<Test>::get().min(u64::from(SubtensorModule::get_tempo(netuid)));
+    step_block((delay as u16).saturating_add(1)); // Wait for cooldown to pass
     step_epochs(1, netuid); // Run next epoch
 }
 
@@ -1320,8 +1417,8 @@ pub fn mock_set_children_no_epochs(netuid: NetUid, parent: &U256, child_vec: &[(
     let backup_block = SubtensorModule::get_current_block_as_u64();
     PendingChildKeys::<Test>::insert(netuid, parent, (child_vec, 0));
     FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
-    let cooldown = PendingChildKeyCooldown::<Test>::get();
-    System::set_block_number(cooldown + 1);
+    // cool_down_block is 0; any block > 0 lets do_set_pending_children apply.
+    System::set_block_number(1);
     SubtensorModule::do_set_pending_children(netuid);
     System::set_block_number(backup_block);
 }

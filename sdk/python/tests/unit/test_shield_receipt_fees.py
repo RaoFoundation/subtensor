@@ -140,7 +140,7 @@ async def test_shield_receipt_totals_both_fees_without_changing_inner_outcome(
     monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=inner))
     monkeypatch.setattr(substrate, "finalized_block_number", AsyncMock(return_value=26))
     result = await client._executor._resolve_shielded_inner(
-        outer, "0xinner", 8, wait_for_finalization=True
+        outer, "0xinner", 34, wait_for_finalization=True
     )
     expected_fee = (
         inner_fee + outer_fee if inner_fee is not None and outer_fee is not None else None
@@ -166,7 +166,7 @@ async def test_expired_shield_inner_reports_only_the_paid_carrier_fee(monkeypatc
     outer = replace(success_result(26), fee=Balance.from_rao(350181), data={"shielded": True})
     monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
     monkeypatch.setattr(substrate, "finalized_block_number", AsyncMock(return_value=34))
-    result = await client._executor._resolve_shielded_inner(outer, "0xinner", 8)
+    result = await client._executor._resolve_shielded_inner(outer, "0xinner", 34)
     assert not result.success
     assert result.error.name == "ShieldInnerExpired"
     assert result.extrinsic_id == outer.extrinsic_id

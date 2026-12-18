@@ -34,6 +34,14 @@
 use frame_support::{traits::Get, weights::{Weight, constants::RocksDbWeight}};
 use core::marker::PhantomData;
 
+/// DB allowance until reference benchmarks include credited flow. A transfer
+/// touches two positions and the aggregate twice, two pairs of clocks, the
+/// lifecycle flags, lock mode and credit parameters. The stake availability
+/// check already supplies the denominator. Root has no flow position.
+pub(crate) fn flow_exit(db: frame_support::weights::RuntimeDbWeight) -> Weight {
+    db.reads_writes(22, 4)
+}
+
 /// Weight functions needed for `pallet_subtensor`.
 pub trait WeightInfo {
     // Reference CI replaces these fallback aliases before release.
@@ -53,6 +61,7 @@ pub trait WeightInfo {
     /// benchmarks replace this stand-in when measured: the call that schedules children.
     /// Measured or not, the step takes no less than its own bound.
     fn index_refresh_scan() -> Weight { Self::set_children(1) }
+    fn disassociate_hotkey() -> Weight { Self::try_associate_hotkey().saturating_add(RocksDbWeight::get().reads_writes(34, 1)) }
 
 	fn feed_tao_usd_price() -> Weight;
 	fn mint_gamma() -> Weight;
@@ -170,10 +179,17 @@ pub trait WeightInfo {
 	fn sudo_set_root_claim_threshold() -> Weight;
 	fn set_auto_parent_delegation_enabled() -> Weight;
 	fn add_stake_burn() -> Weight;
+	fn add_stake_and_lock() -> Weight {
+		Self::add_stake_limit()
+			.saturating_add(Self::lock_stake())
+			.saturating_add(RocksDbWeight::get().reads_writes(4, 2))
+	}
 	fn set_pending_childkey_cooldown() -> Weight;
 	fn lock_stake() -> Weight;
 	fn move_lock() -> Weight;
 	fn associate_evm_key() -> Weight;
+	/// Same association storage path, without the legacy ECDSA recovery.
+	fn associate_pq_evm_key() -> Weight { Self::associate_evm_key() }
 	fn trigger_epoch() -> Weight;
 	fn check_coldkey_swap_extension() -> Weight;
 	fn check_weights_extension() -> Weight;
@@ -1767,6 +1783,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(260_676_000, 10959)
 			.saturating_add(T::DbWeight::get().reads(29_u64))
 			.saturating_add(T::DbWeight::get().writes(12_u64))
+			.saturating_add(flow_exit(T::DbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::SubtokenEnabled` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubtokenEnabled` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -1840,6 +1857,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(532_688_000, 11008)
 			.saturating_add(T::DbWeight::get().reads(39_u64))
 			.saturating_add(T::DbWeight::get().writes(16_u64))
+			.saturating_add(flow_exit(T::DbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:2 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -1911,6 +1929,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(663_936_000, 11042)
 			.saturating_add(T::DbWeight::get().reads(38_u64))
 			.saturating_add(T::DbWeight::get().writes(16_u64))
+			.saturating_add(flow_exit(T::DbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:2 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -1998,6 +2017,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(704_280_000, 11645)
 			.saturating_add(T::DbWeight::get().reads(58_u64))
 			.saturating_add(T::DbWeight::get().writes(30_u64))
+			.saturating_add(flow_exit(T::DbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:2 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -2085,6 +2105,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(811_451_000, 14239)
 			.saturating_add(T::DbWeight::get().reads(62_u64))
 			.saturating_add(T::DbWeight::get().writes(28_u64))
+			.saturating_add(flow_exit(T::DbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -2140,6 +2161,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(313_389_000, 10798)
 			.saturating_add(T::DbWeight::get().reads(27_u64))
 			.saturating_add(T::DbWeight::get().writes(11_u64))
+			.saturating_add(T::DbWeight::get().reads(1))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -2197,6 +2219,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(326_846_000, 11029)
 			.saturating_add(T::DbWeight::get().reads(33_u64))
 			.saturating_add(T::DbWeight::get().writes(12_u64))
+			.saturating_add(flow_exit(T::DbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -2388,6 +2411,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(636_001_000, 11468)
 			.saturating_add(T::DbWeight::get().reads(58_u64))
 			.saturating_add(T::DbWeight::get().writes(30_u64))
+			.saturating_add(flow_exit(T::DbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -3002,6 +3026,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(682_200_000, 11042)
 			.saturating_add(T::DbWeight::get().reads(38_u64))
 			.saturating_add(T::DbWeight::get().writes(16_u64))
+			.saturating_add(flow_exit(T::DbWeight::get()))
 	}
 	/// Storage: `Crowdloan::CurrentCrowdloanId` (r:1 w:0)
 	/// Proof: `Crowdloan::CurrentCrowdloanId` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -6323,6 +6348,7 @@ impl WeightInfo for () {
 		Weight::from_parts(260_676_000, 10959)
 			.saturating_add(RocksDbWeight::get().reads(29_u64))
 			.saturating_add(RocksDbWeight::get().writes(12_u64))
+			.saturating_add(flow_exit(RocksDbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::SubtokenEnabled` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubtokenEnabled` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -6396,6 +6422,7 @@ impl WeightInfo for () {
 		Weight::from_parts(532_688_000, 11008)
 			.saturating_add(RocksDbWeight::get().reads(39_u64))
 			.saturating_add(RocksDbWeight::get().writes(16_u64))
+			.saturating_add(flow_exit(RocksDbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:2 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -6467,6 +6494,7 @@ impl WeightInfo for () {
 		Weight::from_parts(663_936_000, 11042)
 			.saturating_add(RocksDbWeight::get().reads(38_u64))
 			.saturating_add(RocksDbWeight::get().writes(16_u64))
+			.saturating_add(flow_exit(RocksDbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:2 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -6554,6 +6582,7 @@ impl WeightInfo for () {
 		Weight::from_parts(704_280_000, 11645)
 			.saturating_add(RocksDbWeight::get().reads(58_u64))
 			.saturating_add(RocksDbWeight::get().writes(30_u64))
+			.saturating_add(flow_exit(RocksDbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:2 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -6641,6 +6670,7 @@ impl WeightInfo for () {
 		Weight::from_parts(811_451_000, 14239)
 			.saturating_add(RocksDbWeight::get().reads(62_u64))
 			.saturating_add(RocksDbWeight::get().writes(28_u64))
+			.saturating_add(flow_exit(RocksDbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -6696,6 +6726,7 @@ impl WeightInfo for () {
 		Weight::from_parts(313_389_000, 10798)
 			.saturating_add(RocksDbWeight::get().reads(27_u64))
 			.saturating_add(RocksDbWeight::get().writes(11_u64))
+			.saturating_add(RocksDbWeight::get().reads(1))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -6753,6 +6784,7 @@ impl WeightInfo for () {
 		Weight::from_parts(326_846_000, 11029)
 			.saturating_add(RocksDbWeight::get().reads(33_u64))
 			.saturating_add(RocksDbWeight::get().writes(12_u64))
+			.saturating_add(flow_exit(RocksDbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -6944,6 +6976,7 @@ impl WeightInfo for () {
 		Weight::from_parts(636_001_000, 11468)
 			.saturating_add(RocksDbWeight::get().reads(58_u64))
 			.saturating_add(RocksDbWeight::get().writes(30_u64))
+			.saturating_add(flow_exit(RocksDbWeight::get()))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -7558,6 +7591,7 @@ impl WeightInfo for () {
 		Weight::from_parts(682_200_000, 11042)
 			.saturating_add(RocksDbWeight::get().reads(38_u64))
 			.saturating_add(RocksDbWeight::get().writes(16_u64))
+			.saturating_add(flow_exit(RocksDbWeight::get()))
 	}
 	/// Storage: `Crowdloan::CurrentCrowdloanId` (r:1 w:0)
 	/// Proof: `Crowdloan::CurrentCrowdloanId` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)

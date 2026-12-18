@@ -147,3 +147,16 @@ def test_declining_refill_preserves_requested_operation(monkeypatch):
         )
         is intent
     )
+
+
+def test_fund_unprotected_wallet_prints_error_and_exits_2(monkeypatch):
+    errors = []
+    monkeypatch.setattr(protected, "_get_protected_record", lambda *_a, **_k: None)
+    ctx = SimpleNamespace(
+        wallet_name="plain",
+        output=SimpleNamespace(error=lambda msg, **_kw: errors.append(msg)),
+    )
+    with pytest.raises(typer.Exit) as exc:
+        protected.run_fund(ctx, from_wallet="reserve")
+    assert exc.value.exit_code == 2
+    assert errors == ["wallet 'plain' does not control a local protected account"]

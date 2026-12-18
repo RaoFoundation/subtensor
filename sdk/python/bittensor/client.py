@@ -43,6 +43,7 @@ from .namespaces import (
     Hyperparameters,
     Identity,
     Leasing,
+    Lending,
     Locks,
     Neurons,
     Prices,
@@ -200,6 +201,7 @@ class Client:
         self.hyperparameters = Hyperparameters(self)
         self.identity = Identity(self)
         self.leasing = Leasing(self)
+        self.lending = Lending(self)
         self.locks = Locks(self)
         self.neurons = Neurons(self)
         self.prices = Prices(self)
@@ -215,17 +217,25 @@ class Client:
         return await self._substrate.block_hash(block) if block is not None else None
 
     async def query(
-        self, item: Descriptor, params: Optional[list] = None, *, block: Optional[int] = None
+        self,
+        item: Descriptor,
+        params: Optional[list] = None,
+        *,
+        block: Optional[int] = None,
+        block_hash: Optional[str] = None,
     ) -> Any:
         """Read a storage item, e.g. ``client.query(storage.SubtensorModule.Tempo, [netuid])``.
 
         A descriptor is just a ``(pallet, item)`` pair, so storage not yet in the
         generated catalog is reachable with a plain tuple:
         ``client.query(("SubtensorModule", "Tempo"), [netuid])``.
+        Pass a block number or an exact block hash to pin the read.
         """
-        return await self._substrate.query(
-            item[0], item[1], params, block_hash=await self._block_hash(block)
-        )
+        if block_hash is None:
+            block_hash = await self._block_hash(block)
+        elif block is not None:
+            raise ValueError("Specify only one of block and block_hash")
+        return await self._substrate.query(item[0], item[1], params, block_hash=block_hash)
 
     async def query_map(
         self, item: Descriptor, params: Optional[list] = None, *, block: Optional[int] = None
@@ -470,6 +480,7 @@ class Client:
         proxy_type: Optional[str] = None,
         shielded: bool | None = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        proxied_carrier: bool = False,
     ) -> IntentPreflight:
         """Preview effects, hard stops, and the selected route's total fee."""
         return await self._executor.preflight(
@@ -479,15 +490,31 @@ class Client:
             proxy_type=proxy_type,
             shielded=shielded,
             period=period,
+            proxied_carrier=proxied_carrier,
         )
 
     async def estimate_shielded_carrier_fee(
-        self, fee_payer: Any, call: Any, *, period: int = MEV_SHIELD_ERA_PERIOD
+        self,
+        fee_payer: Any,
+        call: Any,
+        *,
+        period: int = MEV_SHIELD_ERA_PERIOD,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
     ) -> Balance:
         """Quote a carrier without signing. Pass a public keypair for standard MS;
         a bare SS58 cannot identify its signing scheme and uses the classical fallback.
+        ``carrier_real`` quotes the proxied carrier that ``fee_payer`` signs as
+        the delegate (``submit_shielded(..., proxied_carrier=True)``).
         """
-        return await estimate_shielded_carrier_fee(self._substrate, fee_payer, call, period=period)
+        return await estimate_shielded_carrier_fee(
+            self._substrate,
+            fee_payer,
+            call,
+            period=period,
+            carrier_real=carrier_real,
+            carrier_proxy_type=carrier_proxy_type,
+        )
 
     async def plan(self, intent: Intent, wallet: WalletLike, **kwargs) -> Plan:
         """Preview an intent (fee, effects, warnings, policy) without submitting.
@@ -533,6 +560,8 @@ class Client:
         sets ``allow_raw_calls=True``. Pass ``signer="hotkey"`` for hotkey-signed
         extrinsics. Account registration defaults to Shield when available;
         ``shielded=False`` opts out and ``shielded=True`` requires encryption.
+        Burned neuron registration requires the shielded ``register_limit`` call
+        with an explicit limit in RAO.
         """
         return await self._executor.submit_call(call, wallet, **kwargs)
 
@@ -592,6 +621,11 @@ class Client:
         genesis hash. Pass the returned proof to submit_signature(), which
         rechecks finalized authority and runtime versions under normal policy.
         Existing hardware/extension apps require explicit support for this format.
+
+        Optional ``nonce`` and ``era_start``/``era_start_hash`` pin the request,
+        e.g. to prepare a Shield carrier at ``N`` and its inner extrinsic at
+        ``N + 1`` in one era. A nonce ahead of the current one is accepted only
+        for fixed-key accounts, and it is not reserved.
         """
         composed = call if hasattr(call, "data") else await self._substrate.compose(call)
         return await self._substrate.prepare_mldsa(composed, descriptor=descriptor, **kwargs)

@@ -15,7 +15,7 @@ take over the hotkey.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.try_associate_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L1716-L1724) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.try_associate_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L1732-L1740) |
 
 ## Parameters
 
@@ -62,7 +62,7 @@ result = sub.execute_tool("associate_hotkey", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.try_associate_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L1718`](/code/pallets/subtensor/src/macros/dispatches.rs#L1716-L1724):
+`SubtensorModule.try_associate_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L1734`](/code/pallets/subtensor/src/macros/dispatches.rs#L1732-L1740):
 
 ```rust
 #[pallet::call_index(91)]
@@ -76,6 +76,6 @@ pub fn try_associate_hotkey(origin: OriginFor<T>, hotkey: T::AccountId) -> Dispa
 }
 ```
 
-Delegates to [`do_try_associate_hotkey`](/code/pallets/subtensor/src/staking/account.rs#L4).
+Delegates to [`do_try_associate_hotkey`](/code/pallets/subtensor/src/staking/account.rs#L7).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

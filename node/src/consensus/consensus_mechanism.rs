@@ -16,7 +16,7 @@ use sp_blockchain::HeaderMetadata;
 use sp_consensus::Proposer;
 use sp_consensus::SyncOracle;
 use sp_consensus::{Environment, SelectChain};
-use sp_consensus_aura::sr25519::AuthorityId as AuraAuthorityId;
+use sp_consensus_aura::sr25519::AuthorityId as LegacyAuraAuthorityId;
 use sp_consensus_babe::BabeApi;
 use sp_consensus_slots::SlotDuration;
 use sp_inherents::CreateInherentDataProviders;
@@ -114,8 +114,12 @@ pub trait ConsensusMechanism {
             + HeaderMetadata<Block, Error = sp_blockchain::Error>
             + Send
             + Sync
+            + sc_client_api::ExecutorProvider<Block>
             + 'static,
-        C::Api: AuraApi<Block, AuraAuthorityId> + BabeApi<Block>,
+        C::Api: AuraApi<Block, LegacyAuraAuthorityId>
+            + BabeApi<Block>
+            + sp_api::ApiExt<Block>
+            + sc_consensus_aura::PqConsensusApi<Block>,
         SC: SelectChain<Block> + 'static,
         I: BlockImport<Block, Error = sp_consensus::Error> + Send + Sync + 'static,
         PF: Environment<Block, Error = Error> + Send + Sync + 'static,

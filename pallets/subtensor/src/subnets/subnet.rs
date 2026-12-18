@@ -475,6 +475,7 @@ impl<T: Config> Pallet<T> {
 
         // Core pool + ownership
         SubnetTAO::<T>::insert(netuid_to_register, total_pool_tao);
+        Self::record_initial_pool_funding(netuid_to_register, total_pool_tao);
         SubnetAlphaIn::<T>::insert(netuid_to_register, total_pool_alpha);
         SubnetGammaPrice::<T>::insert(netuid_to_register, median_subnet_alpha_price);
         SubnetOwner::<T>::insert(netuid_to_register, coldkey.clone());
@@ -491,7 +492,7 @@ impl<T: Config> Pallet<T> {
         {
             // The subnet account ID is guaranteed to have adequate balance for this
             // recycle because of transfer operation earlier. No need to check this result.
-            let _ = Self::recycle_tao(&subnet_account_id, tao_recycled_for_registration);
+            let _ = Self::recycle_or_burn_tao(&subnet_account_id, tao_recycled_for_registration);
             weight.saturating_accrue(db_weight.reads(2));
             weight.saturating_accrue(db_weight.writes(1));
         }
@@ -545,6 +546,7 @@ impl<T: Config> Pallet<T> {
 
         // --- 2. Set this network uid to alive.
         NetworksAdded::<T>::insert(netuid, true);
+        Self::init_flow(netuid);
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::Registered);
 
         // --- 3. Fill tempo memory item.
@@ -648,6 +650,9 @@ impl<T: Config> Pallet<T> {
         FirstEmissionBlockNumber::<T>::insert(netuid, next_block_number);
         SubtokenEnabled::<T>::insert(netuid, true);
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::Started);
+        // Seed lending's dissolution settle averages now that trading is active. A runtime
+        // without lending is a no-op. Existing snapshots are left alone.
+        let _ = T::Lending::on_trading_start(netuid);
         Self::deposit_event(Event::FirstEmissionBlockNumberSet(
             netuid,
             next_block_number,

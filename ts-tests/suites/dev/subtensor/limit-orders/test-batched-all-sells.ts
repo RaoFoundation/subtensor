@@ -85,7 +85,7 @@ describeSuite({
                 await context.createBlock([
                     await polkadotJs.tx.limitOrders
                         .executeBatchedOrders(netuid, [orderAlice, orderBob])
-                        .signAsync(alice),
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();

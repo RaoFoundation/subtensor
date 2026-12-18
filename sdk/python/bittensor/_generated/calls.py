@@ -23,13 +23,10 @@ BTreeSet = Any
 BasketTradePriceReference = Any
 BeaconConfigurationPayload = Any
 BoundedVec = Any
-BridgeRecipient = Any
-BridgeRoute = Any
-ChainLimits = Any
 CommitmentInfo = Any
 ConsensusMode = Any
 DerivedDescriptor = Any
-Destination = Any
+Descriptor = Any
 Determinism = Any
 EpochConsensus = Any
 EquivocationProof = Any
@@ -38,30 +35,35 @@ FixedU128 = Any
 GammaBalance = Any
 H160 = Any
 H256 = Any
+KeyCommitment = Any
+LendingParams = Any
+LongParams = Any
 MechId = Any
 MultiAddress = Any
-NativeAsset = Any
 NetUid = Any
-Order = Any
 OriginCaller = Any
-OriginChain = Any
 PerU16 = Any
 Percent = Any
 Permill = Any
 PositionId = Any
+PqAuthorityId = Any
+PqScheme = Any
 PrecompileEnum = Any
 ProxyType = Any
 PulsesPayload = Any
+RecoveryTarget = Any
 RecycleOrBurnEnum = Any
 RegistrationDescriptor = Any
 RuntimeCall = Any
-SpokeAsset = Any
-SwapCaps = Any
+SeedStatement = Any
+ShortKind = Any
+ShortParams = Any
+Slot = Any
 TaoBalance = Any
+TaoRemovalMode = Any
 TickIndex = Any
 Timepoint = Any
 TransactionV3 = Any
-TusdBalance = Any
 U256 = Any
 VersionedOrder = Any
 Void = Any
@@ -225,6 +227,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'add_stake', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked})
 
     @staticmethod
+    def add_stake_and_lock(hotkey: 'AccountId32', netuid: 'NetUid', amount_staked: 'TaoBalance', limit_price: 'Any', allow_partial: 'bool') -> Call:
+        'Atomically stakes TAO onto `hotkey` on a non-root subnet (with optional price limit and partial fill) and locks 100% of the newly bought alpha under the existing conviction lock system, earning `FlowLockBonusBps` on the actual TAO swapped.'
+        return Call('SubtensorModule', 'add_stake_and_lock', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked, 'limit_price': limit_price, 'allow_partial': allow_partial})
+
+    @staticmethod
     def add_stake_burn(hotkey: 'AccountId32', netuid: 'NetUid', amount: 'TaoBalance', limit: 'Any') -> Call:
         'The extrinsic is a combination of add_stake(add_stake_limit) and burn_alpha. We buy alpha token first and immediately burn the acquired amount of alpha (aka Subnet buyback).'
         return Call('SubtensorModule', 'add_stake_burn', {'hotkey': hotkey, 'netuid': netuid, 'amount': amount, 'limit': limit})
@@ -236,18 +243,23 @@ class SubtensorModule:
 
     @staticmethod
     def announce_coldkey_swap(new_coldkey_hash: 'H256') -> Call:
-        'Announces a coldkey swap using the BlakeTwo256 hash of the new coldkey.  Legacy commitment path: keeps the destination secret until `swap_coldkey_announced` reveals it. Does **not** validate or reserve the destination (that requires cleartext — use [`Self::announce_coldkey_swap_v2`]). Prefer V2 for merges into already-used destinations and for pre-fee admission checks.  It can be reannounced after a delay of `ColdkeySwapReannouncementDelay` following the first valid execution block of the original announcement.  The dispatch origin of this call must be the original coldkey that made the announcement.  * `new_coldkey_hash`: BlakeTwo256 hash of the destination coldkey.  The `ColdkeySwapAnnounced` event is emitted on successful announcement.'
+        'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
         return Call('SubtensorModule', 'announce_coldkey_swap', {'new_coldkey_hash': new_coldkey_hash})
 
     @staticmethod
     def announce_coldkey_swap_v2(new_coldkey: 'AccountId32') -> Call:
-        'Announces a coldkey swap with the cleartext destination account.  Validates the destination (and combined swap work) before charging the announcement fee, then exclusively reserves that account for the delay so a third party cannot register it as a hotkey. The on-chain announcement stores a BlakeTwo256 commitment to the destination and its policy-import eligibility at announcement time. Every call creates or renews that reservation, so every call pays the key-swap cost, including reannouncements.  Prefer this over [`Self::announce_coldkey_swap`] when merging into an already-used coldkey or when pre-fee refusal of bad destinations matters.  * `new_coldkey`: Destination coldkey (validated before any fee).'
+        'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
         return Call('SubtensorModule', 'announce_coldkey_swap_v2', {'new_coldkey': new_coldkey})
 
     @staticmethod
     def associate_evm_key(netuid: 'NetUid', evm_key: 'H160', block_number: 'u64', signature: 'Any') -> Call:
         'Attempts to associate a hotkey with an EVM key.  The signature will be checked to see if the recovered public key matches the `evm_key` provided.  The EVM key is expected to sign the message according to this formula to produce the signature: ```text keccak_256(hotkey ++ keccak_256(block_number)) ```  # Arguments * `origin`: The origin of the transaction, which must be signed by the `hotkey`. * `netuid`: The netuid that the `hotkey` belongs to. * `evm_key`: The EVM key to associate with the `hotkey`. * `block_number`: The block number used in the `signature`. * `signature`: A signed message by the `evm_key` containing the `hotkey` and the hashed `block_number`.  # Errors * `BadOrigin`: The transaction is not signed. * `SubnetNotExists`: The subnet identified by `netuid` does not exist. * `NonAssociatedColdKey`: The hotkey is not associated with a coldkey. * `HotKeyNotRegisteredInSubNet`: The hotkey is not registered on the subnet identified by `netuid`. * `EvmKeyAssociateRateLimitExceeded`: The association rate limit has not elapsed since the last association. * `InvalidIdentity`: The public key cannot be recovered from the signature. * `UnableToRecoverPublicKey`: The recovered public key cannot be parsed. * `InvalidRecoveredPublicKey`: The EVM key recovered from the signature does not match the given `evm_key`. * `EvmKeyAssociationLimitExceeded`: The EVM key is already associated with the maximum number of UIDs.  # Events May emit a `EvmKeyAssociated` event on success'
         return Call('SubtensorModule', 'associate_evm_key', {'netuid': netuid, 'evm_key': evm_key, 'block_number': block_number, 'signature': signature})
+
+    @staticmethod
+    def associate_pq_evm_key(netuid: 'NetUid', hotkey: 'AccountId32', evm_key: 'H160') -> Call:
+        "Associate a migrated H160 with its registered validator hotkey. The hotkey and the H160's mapped account must approve a two-of-two multisig. A shared hotkey and mapped account may sign directly."
+        return Call('SubtensorModule', 'associate_pq_evm_key', {'netuid': netuid, 'hotkey': hotkey, 'evm_key': evm_key})
 
     @staticmethod
     def batch_commit_weights(netuids: 'Any', commit_hashes: 'Any') -> Call:
@@ -343,6 +355,11 @@ class SubtensorModule:
     def disable_voting_power_tracking(netuid: 'NetUid') -> Call:
         'Schedules disabling of voting power tracking for a subnet.  This function can be called by the subnet owner or root. Voting power tracking will continue for 14 days (grace period) after this call, then automatically disable and clear all VotingPower entries for the subnet.  # Arguments * `origin`: The origin of the call, must be subnet owner or root. * `netuid`: The subnet to schedule disabling voting power tracking for.  # Errors * `SubnetNotExist`: If the subnet does not exist. * `NotSubnetOwner`: If the caller is not the subnet owner or root. * `VotingPowerTrackingNotEnabled`: If voting power tracking is not enabled.'
         return Call('SubtensorModule', 'disable_voting_power_tracking', {'netuid': netuid})
+
+    @staticmethod
+    def disassociate_hotkey(hotkey: 'AccountId32') -> Call:
+        'Releases a hotkey the signer owns so any coldkey can associate it. The reverse of `try_associate_hotkey`, refused while anything still refers to the hotkey: stake, a registration, children, take, a root fund or claim, an auto-stake route, swap lineage, voting power, a lease payout, a gamma deposit, a service, collateral or a lock.'
+        return Call('SubtensorModule', 'disassociate_hotkey', {'hotkey': hotkey})
 
     @staticmethod
     def dispute_coldkey_swap() -> Call:
@@ -466,7 +483,7 @@ class SubtensorModule:
 
     @staticmethod
     def reset_coldkey_swap_keep_locked(coldkey: 'AccountId32') -> Call:
-        'Reset a coldkey swap while retaining its recovery lock.  Clears the announcement and active dispute. The coldkey may announce again, dispute, execute the new swap, or submit an encrypted transaction, but cannot clear the announcement to unlock itself or make unrelated calls. Uses the existing dispute entry with block zero.  The dispatch origin of this call must be root.  * `coldkey`: The coldkey to reset the swap for while keeping it locked.'
+        'Reset a coldkey swap while retaining its recovery lock.  Clears the announcement and active dispute. New announcements are closed, so the coldkey can only submit encrypted transactions and remove its own proxy announcements until a full reset. Uses the existing dispute entry with block zero.  The dispatch origin of this call must be root.  * `coldkey`: The coldkey to reset the swap for while keeping it locked.'
         return Call('SubtensorModule', 'reset_coldkey_swap_keep_locked', {'coldkey': coldkey})
 
     @staticmethod
@@ -496,7 +513,7 @@ class SubtensorModule:
 
     @staticmethod
     def schedule_swap_coldkey(new_coldkey: 'AccountId32') -> Call:
-        'Schedules a coldkey swap operation to be executed at a future block.  # Note This function is deprecated; please migrate to `announce_coldkey_swap` / `coldkey_swap`.'
+        'Schedules a coldkey swap operation to be executed at a future block.  # Note This function is deprecated; please migrate to `swap_coldkey`.'
         return Call('SubtensorModule', 'schedule_swap_coldkey', {'new_coldkey': new_coldkey})
 
     @staticmethod
@@ -571,7 +588,7 @@ class SubtensorModule:
 
     @staticmethod
     def set_pending_childkey_cooldown(cooldown: 'u64') -> Call:
-        'Sets the pending childkey cooldown (in blocks). Root only.'
+        'Sets the pending childkey cooldown ceiling (in blocks). Root only.  Scheduling delay is `min(cooldown, subnet tempo)`. Values at or above tempo (including the default 7_200) yield a one-tempo activation delay; smaller values shorten it (0 disables the delay, used in tests).'
         return Call('SubtensorModule', 'set_pending_childkey_cooldown', {'cooldown': cooldown})
 
     @staticmethod
@@ -660,9 +677,9 @@ class SubtensorModule:
         return Call('SubtensorModule', 'swap_basket_many', {'hotkey': hotkey, 'legs': legs})
 
     @staticmethod
-    def swap_coldkey(old_coldkey: 'AccountId32', new_coldkey: 'AccountId32', swap_cost: 'TaoBalance') -> Call:
-        "Performs an arbitrary coldkey swap for any coldkey.  Only callable by root as it doesn't require an announcement and can be used to swap any coldkey."
-        return Call('SubtensorModule', 'swap_coldkey', {'old_coldkey': old_coldkey, 'new_coldkey': new_coldkey, 'swap_cost': swap_cost})
+    def swap_coldkey(destination_coldkey: 'AccountId32') -> Call:
+        "Swaps the signing coldkey to `destination_coldkey` after charging the key swap cost.  The required field name differs from the former Root-only call so legacy named arguments fail to encode instead of changing which coldkey is swapped.  Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.  The `ColdkeySwapped` event is emitted on successful swap."
+        return Call('SubtensorModule', 'swap_coldkey', {'destination_coldkey': destination_coldkey})
 
     @staticmethod
     def swap_coldkey_announced(new_coldkey: 'AccountId32') -> Call:
@@ -1062,9 +1079,49 @@ class AdminUtils:
     """Call builders for the AdminUtils pallet."""
 
     @staticmethod
+    def activate_pq_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', expected_authorities: 'BoundedVec') -> Call:
+        'Schedule the staged PQ authority set for delayed Aura and GRANDPA enactment, verifying an exact match against `expected_authorities` so neither a missing registration nor a leftover registration from an earlier rotation can slip in.'
+        return Call('AdminUtils', 'activate_pq_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'expected_authorities': expected_authorities})
+
+    @staticmethod
+    def cancel_pq_consensus_activation() -> Call:
+        'Cancel a pending non-forced PQ activation before Aura enacts or GRANDPA signals.'
+        return Call('AdminUtils', 'cancel_pq_consensus_activation', {})
+
+    @staticmethod
+    def clear_pq_authority_registrations() -> Call:
+        'Clear all staged PQ authority registrations without touching live authorities or accounts.'
+        return Call('AdminUtils', 'clear_pq_authority_registrations', {})
+
+    @staticmethod
+    def force_activate_pq_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', median_last_finalized: 'u32', expected_authorities: 'BoundedVec') -> Call:
+        'Schedule a forced PQ GRANDPA recovery alongside a coordinated Aura authority update, verifying an exact match against `expected_authorities`.'
+        return Call('AdminUtils', 'force_activate_pq_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'median_last_finalized': median_last_finalized, 'expected_authorities': expected_authorities})
+
+    @staticmethod
+    def register_pq_authority(account: 'AccountId32', aura: 'PqAuthorityId', aura_pop: 'BoundedVec', grandpa: 'PqAuthorityId', grandpa_pop: 'BoundedVec') -> Call:
+        'Stage a PQ authority pair and its economic account after real PoP checks.'
+        return Call('AdminUtils', 'register_pq_authority', {'account': account, 'aura': aura, 'aura_pop': aura_pop, 'grandpa': grandpa, 'grandpa_pop': grandpa_pop})
+
+    @staticmethod
+    def remove_pq_authority(aura: 'PqAuthorityId') -> Call:
+        'Remove a single staged PQ authority registration by Aura key without touching live accounts.'
+        return Call('AdminUtils', 'remove_pq_authority', {'aura': aura})
+
+    @staticmethod
     def schedule_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:
         'A public interface for `pallet_grandpa::Pallet::schedule_grandpa_change`.  Schedule a change in the authorities.  The change is applied at the end of the current block, so `in_blocks` must be 0. This keeps the authority set and its set ID consistent in every persisted block state.  If the `forced` parameter is defined, this indicates that the current set has been synchronously determined to be offline. The given block number indicates the median last finalized block number and it should be used as the canon block when starting the new grandpa voter.  No change should be signaled while any change is pending. Returns an error if a change is already pending.'
         return Call('AdminUtils', 'schedule_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
+
+    @staticmethod
+    def schedule_legacy_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:
+        'Execute a GRANDPA rotation encoded with the original Ed25519 authority list.'
+        return Call('AdminUtils', 'schedule_legacy_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
+
+    @staticmethod
+    def sudo_enable_flow_gate() -> Call:
+        'Cut over to credited flow, preserving the history collected since upgrade. Clear the cached price bar. Flow ranking uses K directly.'
+        return Call('AdminUtils', 'sudo_enable_flow_gate', {})
 
     @staticmethod
     def sudo_set_activity_cutoff(netuid: 'NetUid', activity_cutoff: 'u16') -> Call:
@@ -1287,6 +1344,51 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_evm_chain_id', {'chain_id': chain_id})
 
     @staticmethod
+    def sudo_set_flow_burn_bonus_bps(value: 'u64') -> Call:
+        'Set the bonus for gamma, registration burns, alpha burns and recycling in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_burn_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_cover_cap_bps(value: 'u64') -> Call:
+        'Set the scale of the surviving opening debit eligible for cover.'
+        return Call('AdminUtils', 'sudo_set_flow_cover_cap_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_decay_rate(blocks: 'u64') -> Call:
+        'Set the time constant for credited flow forgetting.'
+        return Call('AdminUtils', 'sudo_set_flow_decay_rate', {'blocks': blocks})
+
+    @staticmethod
+    def sudo_set_flow_gate_temperature(value: 'FixedU128') -> Call:
+        'Set the flow gate temperature in ranks.'
+        return Call('AdminUtils', 'sudo_set_flow_gate_temperature', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_lock_bonus_bps(value: 'u64') -> Call:
+        'Set the bonus in basis points for TAO atomically bought and locked via `add_stake_and_lock`.'
+        return Call('AdminUtils', 'sudo_set_flow_lock_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_maturity_rate(value: 'u64') -> Call:
+        'Set the liquid purchase maturity period in blocks.'
+        return Call('AdminUtils', 'sudo_set_flow_maturity_rate', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_pending_cover_bps(value: 'u64') -> Call:
+        'Set the weight of pending short covers against open interest.'
+        return Call('AdminUtils', 'sudo_set_flow_pending_cover_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_price_maturity_lambda(value: 'FixedU128') -> Call:
+        'Set the maturity discount strength on emission EMA prices (0 disables it).'
+        return Call('AdminUtils', 'sudo_set_flow_price_maturity_lambda', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_short_min_hold(value: 'u64') -> Call:
+        'Set the minimum interest duration in blocks on voluntary short close.'
+        return Call('AdminUtils', 'sudo_set_flow_short_min_hold', {'value': value})
+
+    @staticmethod
     def sudo_set_gamma_enabled(enabled: 'bool') -> Call:
         'Enables or disables gamma minting network-wide; a subnet also needs its own flag. Root-only.'
         return Call('AdminUtils', 'sudo_set_gamma_enabled', {'enabled': enabled})
@@ -1467,6 +1569,16 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_owner_immune_neuron_limit', {'netuid': netuid, 'immune_neurons': immune_neurons})
 
     @staticmethod
+    def sudo_set_pool_liquidity_tax_bps(bps: 'u16') -> Call:
+        "Sets the annual pool liquidity tax in basis points (default 0 = off). Applied each block to every non-root subnet's TAO and alpha reserves at a matched fraction so the pool price does not change. Root only. `bps` must be at most 5_000."
+        return Call('AdminUtils', 'sudo_set_pool_liquidity_tax_bps', {'bps': bps})
+
+    @staticmethod
+    def sudo_set_price_gate_enabled(enabled: 'bool') -> Call:
+        'Enable or disable the Stage-2 Hill price gate independently of the flow gate.'
+        return Call('AdminUtils', 'sudo_set_price_gate_enabled', {'enabled': enabled})
+
+    @staticmethod
     def sudo_set_rao_recycled(netuid: 'NetUid', rao_recycled: 'TaoBalance') -> Call:
         'The extrinsic sets the recycled RAO for a subnet. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the recycled RAO.'
         return Call('AdminUtils', 'sudo_set_rao_recycled', {'netuid': netuid, 'rao_recycled': rao_recycled})
@@ -1495,6 +1607,11 @@ class AdminUtils:
     def sudo_set_stake_threshold(min_stake: 'u64') -> Call:
         'The extrinsic sets the weights min stake. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the weights min stake.'
         return Call('AdminUtils', 'sudo_set_stake_threshold', {'min_stake': min_stake})
+
+    @staticmethod
+    def sudo_set_staker_yield_half_life_blocks(blocks: 'u64') -> Call:
+        'Sets the exact EMA half-life (blocks) of the measured alpha-staker yield used by lending shorts (`a = 1 − 2^(−tempo/H)`). Default 50_400 = 7 days. Must be at least 1.'
+        return Call('AdminUtils', 'sudo_set_staker_yield_half_life_blocks', {'blocks': blocks})
 
     @staticmethod
     def sudo_set_start_call_delay(delay: 'u64') -> Call:
@@ -1567,6 +1684,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_tao_flow_smoothing_factor', {'smoothing_factor': smoothing_factor})
 
     @staticmethod
+    def sudo_set_tao_removal_mode(mode: 'TaoRemovalMode') -> Call:
+        'Sets the global TAO removal mode for every recycle_or_burn site (fees, dust, swaps, lending custody, pool-tax TAO, root registration, leftover emission). - `Burn` (default): Balances issuance falls; Subtensor `TotalIssuance` does not. - `Recycle`: both fall (legacy re-mintable behaviour). Root only.'
+        return Call('AdminUtils', 'sudo_set_tao_removal_mode', {'mode': mode})
+
+    @staticmethod
     def sudo_set_tao_usd_price_oracle(oracle: 'Any') -> Call:
         'Sets the account that feeds the TAO/USD price; `None` removes it. The stored price is cleared, so the next feed is accepted as it is. Root-only.'
         return Call('AdminUtils', 'sudo_set_tao_usd_price_oracle', {'oracle': oracle})
@@ -1635,6 +1757,11 @@ class AdminUtils:
     def swap_authorities(new_authorities: 'BoundedVec') -> Call:
         'The extrinsic sets the new authorities for Aura consensus. It is only callable by the root account. The extrinsic will call the Aura pallet to change the authorities.'
         return Call('AdminUtils', 'swap_authorities', {'new_authorities': new_authorities})
+
+    @staticmethod
+    def swap_legacy_authorities(new_authorities: 'BoundedVec') -> Call:
+        'Execute an Aura rotation encoded before tagged consensus keys were introduced.'
+        return Call('AdminUtils', 'swap_legacy_authorities', {'new_authorities': new_authorities})
 
 
 class SafeMode:
@@ -2005,198 +2132,166 @@ class HashedAccounts:
         return Call('HashedAccounts', 'register_derived_sponsored', {'descriptor': descriptor, 'deposit_payer': deposit_payer})
 
 
-class Tusd:
-    """Call builders for the Tusd pallet."""
+class PqKeys:
+    """Call builders for the PqKeys pallet."""
 
     @staticmethod
-    def set_bridge(id: 'u32', route: 'BridgeRoute', mint_cap: 'TusdBalance', window_limit: 'TusdBalance', window_period: 'u32') -> Call:
-        'Registers bridge `id`, or changes its mint cap and mint window. A new bridge starts disabled. A changed bridge keeps what it has outstanding, what its window has consumed and whether it is enabled.  The route of a bridge is set once. What a bridge has outstanding is backed by the stablecoin in the vault of its portal, and what it still has to pay out is paid by that portal: another portal could pay neither. A new portal is a new bridge.'
-        return Call('Tusd', 'set_bridge', {'id': id, 'route': route, 'mint_cap': mint_cap, 'window_limit': window_limit, 'window_period': window_period})
+    def bind_h160_with_commitment(address: 'H160', commitment: 'KeyCommitment', eth_signature: 'Any') -> Call:
+        return Call('PqKeys', 'bind_h160_with_commitment', {'address': address, 'commitment': commitment, 'eth_signature': eth_signature})
 
     @staticmethod
-    def set_bridge_enabled(id: 'u32', enabled: 'bool') -> Call:
-        'Enables or disables bridge `id`. The pause origin may only disable.'
-        return Call('Tusd', 'set_bridge_enabled', {'id': id, 'enabled': enabled})
+    def bind_h160_with_ec_signature(address: 'H160', scheme: 'PqScheme', pq_public: 'BoundedVec', eth_signature: 'Any', pq_signature: 'BoundedVec') -> Call:
+        'Authorize an H160 using its Ethereum ECDSA key and the new ML-DSA key. Both signatures are checked in unsigned validation and again in dispatch.'
+        return Call('PqKeys', 'bind_h160_with_ec_signature', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'eth_signature': eth_signature, 'pq_signature': pq_signature})
 
     @staticmethod
-    def transfer(dest: 'MultiAddress', amount: 'TusdBalance') -> Call:
-        "Sends `amount` of the signer's tUSD to `dest`."
-        return Call('Tusd', 'transfer', {'dest': dest, 'amount': amount})
-
-
-class CanonicalPool:
-    """Call builders for the CanonicalPool pallet."""
+    def bind_sudo_pq_key(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
+        'Root-only binding of a PQ key (`MlDsa44`, `MlDsa65`, or `SlhDsaShake128s`) to the active `Sudo::Key` account, requiring a PQ possession signature.'
+        return Call('PqKeys', 'bind_sudo_pq_key', {'scheme': scheme, 'pq_public': pq_public, 'pq_signature': pq_signature})
 
     @staticmethod
-    def add_liquidity(max_tao: 'TaoBalance', max_tusd: 'TusdBalance', min_shares: 'u128') -> Call:
-        "Adds liquidity: takes at most `max_tao` and `max_tusd` from the signer in the pool's current ratio and mints shares, at least `min_shares` of them.  The first deposit sets the price. It must be within [`Config::MaxInitialPriceDeviation`] of the oracle's price, and it leaves [`math::MINIMUM_LIQUIDITY`] shares locked in the pool."
-        return Call('CanonicalPool', 'add_liquidity', {'max_tao': max_tao, 'max_tusd': max_tusd, 'min_shares': min_shares})
+    def bind_with_commitment(commitment: 'KeyCommitment') -> Call:
+        'Bind to an algorithm-tagged commitment before the EC freeze. The signed origin authorizes this account; no separate key-possession proof is required.'
+        return Call('PqKeys', 'bind_with_commitment', {'commitment': commitment})
 
     @staticmethod
-    def remove_liquidity(shares: 'u128', min_tao: 'TaoBalance', min_tusd: 'TusdBalance') -> Call:
-        "Removes liquidity: burns `shares` of the signer's and pays out their part of both reserves, at least `min_tao` and `min_tusd`. Open even while the pool is disabled."
-        return Call('CanonicalPool', 'remove_liquidity', {'shares': shares, 'min_tao': min_tao, 'min_tusd': min_tusd})
+    def bind_with_ec_signature(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
+        'Pre-freeze opt-in PQ key binding for custody and derived keys; unavailable after a freeze.'
+        return Call('PqKeys', 'bind_with_ec_signature', {'scheme': scheme, 'pq_public': pq_public, 'pq_signature': pq_signature})
 
     @staticmethod
-    def set_enabled(enabled: 'bool') -> Call:
-        'Enables or disables swaps and deposits. The pause origin may only disable.'
-        return Call('CanonicalPool', 'set_enabled', {'enabled': enabled})
+    def evm_call(source: 'H160', target: 'H160', input: 'Any', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Execute as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_call', {'source': source, 'target': target, 'input': input, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
 
     @staticmethod
-    def set_fee(fee: 'Permill') -> Call:
-        'Sets the swap fee, within [`MIN_FEE`] and [`MAX_FEE`].'
-        return Call('CanonicalPool', 'set_fee', {'fee': fee})
+    def evm_create(source: 'H160', init: 'Any', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Deploy a contract via CREATE as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_create', {'source': source, 'init': init, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
 
     @staticmethod
-    def set_swap_caps(caps: 'SwapCaps') -> Call:
-        'Sets the swap caps.'
-        return Call('CanonicalPool', 'set_swap_caps', {'caps': caps})
+    def evm_create2(source: 'H160', init: 'Any', salt: 'H256', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Deploy a contract via CREATE2 as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_create2', {'source': source, 'init': init, 'salt': salt, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
 
     @staticmethod
-    def swap_tao_for_tusd(amount_in: 'TaoBalance', min_out: 'TusdBalance') -> Call:
-        "Swaps `amount_in` of the signer's TAO for at least `min_out` tUSD."
-        return Call('CanonicalPool', 'swap_tao_for_tusd', {'amount_in': amount_in, 'min_out': min_out})
+    def governance_recover(target: 'RecoveryTarget', scheme: 'PqScheme', pq_public: 'BoundedVec') -> Call:
+        'Root-only emergency recovery that binds or replaces a PQ key without an owner proof.  Supports accounts that lost their seed after an EC freeze, Safes / EVM smart contracts (preserving non-EIP-7702 contract bytecode while clearing any EIP-7702 delegation), and `EvmAliases` / `HashedAccounts` accounts. Available regardless of `EcFrozen`.'
+        return Call('PqKeys', 'governance_recover', {'target': target, 'scheme': scheme, 'pq_public': pq_public})
 
     @staticmethod
-    def swap_tusd_for_tao(amount_in: 'TusdBalance', min_out: 'TaoBalance') -> Call:
-        "Swaps `amount_in` of the signer's tUSD for at least `min_out` TAO."
-        return Call('CanonicalPool', 'swap_tusd_for_tao', {'amount_in': amount_in, 'min_out': min_out})
-
-
-class Rails:
-    """Call builders for the Rails pallet."""
+    def migrate_h160_with_commitment(address: 'H160', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        return Call('PqKeys', 'migrate_h160_with_commitment', {'address': address, 'commitment': commitment, 'proof': proof})
 
     @staticmethod
-    def ack_outbound(bridge: 'u32', nonce: 'u64', paid: 'TaoBalance') -> Call:
-        "Takes message `nonce` of `bridge` out of the hub, and moves `paid`, what the transport charges the gateway for the message, from the bridge's account to the gateway. The message is the head of the bridge's queue, or a deferred one. Only the gateway may call this, in the transaction in which it pays the transport and hands it the message: if that fails, this is undone with it.  Fails if `paid` is more than the hub pays for a message of the bridge now ([`Pallet::message_limit`]). The bridge's account holds the reserve for every message that has not left, so a charge up to the reserve can always be paid."
-        return Call('Rails', 'ack_outbound', {'bridge': bridge, 'nonce': nonce, 'paid': paid})
+    def migrate_h160_with_proof(address: 'H160', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing EVM seed proof; active only during `EcFrozen`. Migrates the existing Ethereum H160 and its mapped account in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet.'
+        return Call('PqKeys', 'migrate_h160_with_proof', {'address': address, 'descriptor': descriptor, 'proof': proof})
 
     @staticmethod
-    def bridge_lock_gamma(hotkey: 'AccountId32', netuid: 'NetUid', dest_chain: 'OriginChain', recipient: 'BridgeRecipient', amount: 'GammaBalance') -> Call:
-        "Reserved for lock-and-mint, which is not in this version: always fails.  It will move `amount` of the signer's gamma at `hotkey` on `netuid` into the escrow of `dest_chain` ([`BridgeEscrow`]) and have the wrapped gamma minted to `recipient` there. The call keeps its index and its arguments until then, so that it can be switched on without a change that breaks callers."
-        return Call('Rails', 'bridge_lock_gamma', {'hotkey': hotkey, 'netuid': netuid, 'dest_chain': dest_chain, 'recipient': recipient, 'amount': amount})
+    def migrate_with_commitment(address: 'AccountId32', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        'Commit to any supported target through the mini-secret proof. Legacy calls are retained.'
+        return Call('PqKeys', 'migrate_with_commitment', {'address': address, 'commitment': commitment, 'proof': proof})
 
     @staticmethod
-    def bridge_out(bridge: 'u32', source: 'NativeAsset', amount: 'u64', destination: 'Destination', min_out: 'u64') -> Call:
-        "Pays `amount` of the signer's TAO or tUSD for `destination`, delivered on the spoke of `bridge`: the stablecoin, canonical TAO or an alpha token. Fails as a whole if it would deliver less than `min_out`. The signer also pays the bridge's [`MessageReserve`] in TAO into the bridge's account, for the message.  The weight is that of the heavier of two routes: a swap and a burn at the bridge, or a swap and a stake. Every other route does a part of one of them, but a purchase of a validator basket ([`Pallet::bridge_out_weight`])."
-        return Call('Rails', 'bridge_out', {'bridge': bridge, 'source': source, 'amount': amount, 'destination': destination, 'min_out': min_out})
+    def migrate_with_proof(address: 'AccountId32', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing mini-secret / SURI ownership proof; active only during `EcFrozen`. Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet. Pays no fee; `MaxMigrationsPerBlock` limits spam.'
+        return Call('PqKeys', 'migrate_with_proof', {'address': address, 'descriptor': descriptor, 'proof': proof})
 
     @staticmethod
-    def defer_outbound(bridge: 'u32', nonce: 'u64') -> Call:
-        'Defers message `nonce`, the head of the queue of `bridge`: takes it out of the line, so that the messages behind it can leave. The message stays in the hub with its reserve, and the gateway can send it at any time.  The gateway calls this for a message that is not paid for: the transport charges more for it than the hub and the caller pay. The admin may call it at any time. Anyone may call it for a message that has been at the head of its queue for [`Config::StaleAfter`] blocks: the gateway could not hand it over in that time, because the transport refuses it or because no keeper asked.'
-        return Call('Rails', 'defer_outbound', {'bridge': bridge, 'nonce': nonce})
+    def migrate_with_seed_commitment(address: 'AccountId32', statement: 'SeedStatement', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        return Call('PqKeys', 'migrate_with_seed_commitment', {'address': address, 'statement': statement, 'commitment': commitment, 'proof': proof})
 
     @staticmethod
-    def execute(domain: 'u32', sender: 'H256', order: 'Order') -> Call:
-        "Settles the order that the portal `sender` on transport domain `domain` sent. Only the gateway may call this.  Fails, and so leaves the order with the transport to deliver again, only if the hub is paused, the portal or its bridge is not live, or the order is out of sequence. An order that cannot be settled for any other reason is taken and refunded. The answer always has room: the order is below the bridge's order limit, so it used an order slot, and the hub set aside a place in the queue and a reserve when it gave the slot ([`OrderLimit`]). An order that is not below the limit used no slot: it is taken only if its answer has room all the same.  The weight is that of the heaviest route. Each of these benchmarks runs an order to its end, through the staking pallet where the route stakes, unstakes or spends, and every other route that the hub takes does a part of what one of them does. On top comes what the order's unstakes read of the vault's list of hotkeys ([`Pallet::unstake_walks`])."
-        return Call('Rails', 'execute', {'domain': domain, 'sender': sender, 'order': order})
+    def migrate_with_seed_proof(address: 'AccountId32', statement: 'SeedStatement', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing Ledger seed proof; active only during `EcFrozen`. Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet.'
+        return Call('PqKeys', 'migrate_with_seed_proof', {'address': address, 'statement': statement, 'descriptor': descriptor, 'proof': proof})
 
     @staticmethod
-    def fund_messages(bridge: 'u32', amount: 'TaoBalance') -> Call:
-        "Pays `amount` of the signer's TAO into the account of `bridge`, for the transport of messages to the bridge's spoke. Anyone may pay. The operator of a spoke pays in what the spoke's portal collected as answer fees. What is paid in is spent on messages and cannot be taken back."
-        return Call('Rails', 'fund_messages', {'bridge': bridge, 'amount': amount})
+    def set_ec_frozen(frozen: 'bool') -> Call:
+        'Enable or disable classical-key account authentication and EC-signed binding. Existing proof-based migrations remain available in either state.'
+        return Call('PqKeys', 'set_ec_frozen', {'frozen': frozen})
+
+
+class Lending:
+    """Call builders for the Lending pallet."""
 
     @staticmethod
-    def grant_slots(bridge: 'u32') -> Call:
-        "Sends the portal of `bridge` the bridge's order limit in a message of its own, after the hub raised the limit as far as it has room. Anyone may call this. The signer pays the bridge's [`MessageCeiling`] in TAO into the bridge's account: the most that the hub pays the transport for one message. So the message never costs the account more than it brought, however often someone asks for one.  The limit goes to a portal with the hub's payments. This is for a portal that is short of slots while no payment brings it the limit: at the start, after orders that needed no payment on the spoke, after the bridge's account was paid into, or while the payments that carry the limit do not arrive. The limit is a total, so a message that says it again gives the portal no slot twice.  Fails if no order slot of the bridge is out after that: the message would tell the portal nothing."
-        return Call('Rails', 'grant_slots', {'bridge': bridge})
+    def close_buy_long(netuid: 'NetUid') -> Call:
+        "Closes the caller's buying long: sells locked alpha to put the lifted TAO back into the pool and returns the rest to the caller's stake. No TAO is taken from the caller's free balance."
+        return Call('Lending', 'close_buy_long', {'netuid': netuid})
 
     @staticmethod
-    def harvest_basket(basket: 'u16', validator: 'AccountId32') -> Call:
-        "Claims what the stake of `basket` has earned at `validator`: its part of the validator's basket of subnet alpha is sold for TAO and staked at the validator. If the validator is not in the basket's list, as one that left it, that stake is unstaked to the basket's account, where it counts. Anyone may call this while the hub is not paused, and pays for the weight of the claim and of that unstake. What the basket holds more enters its index evenly over one basket period.  At a validator of the basket's list, a claim that would bring less than [`Config::MinHarvest`] fails with [`Error::HarvestTooSmall`] and changes nothing. A claim that the staking pallet does not carry out, because it is below the pallet's own least, uses up nothing: the harvest succeeds and brings nothing."
-        return Call('Rails', 'harvest_basket', {'basket': basket, 'validator': validator})
+    def close_long(netuid: 'NetUid') -> Call:
+        "Closes the caller's whole long on `netuid`: settles the accrued interest from the collateral, takes the lifted TAO from the caller, puts it and the lifted alpha back into the pool and returns what is left of the collateral to the caller's stake."
+        return Call('Lending', 'close_long', {'netuid': netuid})
 
     @staticmethod
-    def list_basket(basket: 'u16', bridge: 'u32', address: 'H160') -> Call:
-        "Lists the token of `basket` on the spoke of `bridge`: enters it in the registry at `address`, under the basket's name, and tells the spoke to create it. The portal creates the token at its own address for the basket (`Portal.basketTokenAddress`). If `address` is another, the portal reports the difference and [`Pallet::register_token`] corrects the registry. Only the admin."
-        return Call('Rails', 'list_basket', {'basket': basket, 'bridge': bridge, 'address': address})
+    def close_short(netuid: 'NetUid', max_tao_in: 'u64') -> Call:
+        "Closes the caller's whole short on `netuid`: settles the accrued interest, buys the minted alpha back for at most `max_tao_in`, burns it and refunds the rest of the custody."
+        return Call('Lending', 'close_short', {'netuid': netuid, 'max_tao_in': max_tao_in})
 
     @staticmethod
-    def list_market(netuid: 'NetUid', bridge: 'u32', address: 'H160') -> Call:
-        'Lists the alpha token of `netuid` on the spoke of `bridge`: enters it in the registry at `address`, under the name the subnet published on chain, and tells the spoke to create it. The portal creates the token at its own address for the subnet (`Portal.alphaTokenAddress`). If `address` is another, the portal reports the difference and [`Pallet::register_token`] corrects the registry.'
-        return Call('Rails', 'list_market', {'netuid': netuid, 'bridge': bridge, 'address': address})
+    def open_buy_long(netuid: 'NetUid', lifted_tao: 'u64', collateral_alpha: 'u64', hotkey: 'AccountId32', min_alpha_out: 'u64') -> Call:
+        "Opens a buying long: locks `collateral_alpha` of the caller's stake, lifts `lifted_tao` out of the pool and spends it buying alpha. The bought alpha is locked with the collateral. The caller does not receive the TAO. Refused if the buy returns less than `min_alpha_out`."
+        return Call('Lending', 'open_buy_long', {'netuid': netuid, 'lifted_tao': lifted_tao, 'collateral_alpha': collateral_alpha, 'hotkey': hotkey, 'min_alpha_out': min_alpha_out})
 
     @staticmethod
-    def open_basket(basket: 'u16', name: 'BoundedVec', symbol: 'BoundedVec', cap: 'TaoBalance', validators: 'BoundedVec') -> Call:
-        'Opens the validator basket `basket`: TAO staked on root at `validators`, by their weights and within their caps, and a token of `name` and `symbol` whose shares divide it. The basket may hold up to `cap` TAO. Only the admin.'
-        return Call('Rails', 'open_basket', {'basket': basket, 'name': name, 'symbol': symbol, 'cap': cap, 'validators': validators})
+    def open_long(netuid: 'NetUid', lifted_tao: 'u64', collateral_alpha: 'u64', hotkey: 'AccountId32') -> Call:
+        "Opens a long on `netuid`: locks `collateral_alpha` of the caller's stake on `hotkey`, lifts `lifted_tao` and the matching alpha out of the pool and pays the TAO to the caller. The collateral is fixed here: it is never topped up."
+        return Call('Lending', 'open_long', {'netuid': netuid, 'lifted_tao': lifted_tao, 'collateral_alpha': collateral_alpha, 'hotkey': hotkey})
 
     @staticmethod
-    def open_market(netuid: 'NetUid', cap: 'AlphaBalance') -> Call:
-        "Opens a market for the subnet at `netuid`: opens its index hotkey, owned by the market's vault, and lets the vault hold up to `cap` alpha."
-        return Call('Rails', 'open_market', {'netuid': netuid, 'cap': cap})
+    def open_short(netuid: 'NetUid', q: 'u64', collateral: 'u64', min_tao_out: 'u64') -> Call:
+        "Opens a short on `netuid`: mints `q` alpha, sells it into the pool for at least `min_tao_out` and locks the proceeds with `collateral` in the position's custody."
+        return Call('Lending', 'open_short', {'netuid': netuid, 'q': q, 'collateral': collateral, 'min_tao_out': min_tao_out})
 
     @staticmethod
-    def rebalance_basket(basket: 'u16') -> Call:
-        'Rebalances `basket`: puts the weights in force that have waited out their delay, and moves stake from the validators above their targets to those below. Anyone may call this, once in a basket period, while the hub is not paused. Fails as a whole if it would lose more of what it moves than the limit.'
-        return Call('Rails', 'rebalance_basket', {'basket': basket})
+    def open_short_with_root_stake(netuid: 'NetUid', q: 'u64', collateral: 'u64', min_tao_out: 'u64', hotkey: 'AccountId32') -> Call:
+        "Opens a short on `netuid` as `open_short` does, with `collateral` locked out of the caller's root stake on `hotkey` instead of paid from its free balance. The stake stays staked and keeps earning root dividends; only `collateral` of it is locked. Custody holds the proceeds (and a lift-funded short's lifted TAO) alone."
+        return Call('Lending', 'open_short_with_root_stake', {'netuid': netuid, 'q': q, 'collateral': collateral, 'min_tao_out': min_tao_out, 'hotkey': hotkey})
 
     @staticmethod
-    def register_token(bridge: 'u32', asset: 'SpokeAsset', address: 'H160') -> Call:
-        'Enters in the registry the contract that stands for the stablecoin or for canonical TAO on the spoke of `bridge`, or corrects the address of an alpha token. An alpha token enters through [`Pallet::list_market`], which also has the spoke create it; this call only changes the address the registry shows for it.'
-        return Call('Rails', 'register_token', {'bridge': bridge, 'asset': asset, 'address': address})
+    def set_is_buy_longing_enabled(enabled: 'bool') -> Call:
+        'Turns buying longs on or off. Open buying longs keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_buy_longing_enabled', {'enabled': enabled})
 
     @staticmethod
-    def send_bridge_limits(bridge: 'u32', netuid: 'Any') -> Call:
-        "Sends the portal of `bridge` the limits of its chain as they are now: the chain's limits, or with `netuid` the hourly rate of that subnet. Anyone may call this. As for a message of the order limit ([`Pallet::grant_slots`]), the signer pays the bridge's [`MessageCeiling`] in TAO into the bridge's account, so the message never costs the account more than it brought.  This is for a portal that does not have the hub's limits: a new portal, or one whose message was not queued or did not arrive. The message says the version of the limits as it is now, so a portal that has them already changes nothing."
-        return Call('Rails', 'send_bridge_limits', {'bridge': bridge, 'netuid': netuid})
+    def set_is_longing_enabled(enabled: 'bool') -> Call:
+        'Turns longing on or off: the one switch of `open_long`. Open longs keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_longing_enabled', {'enabled': enabled})
 
     @staticmethod
-    def set_basket_cap(basket: 'u16', cap: 'TaoBalance') -> Call:
-        'Sets the most TAO that `basket` may hold after a purchase. Only the admin.'
-        return Call('Rails', 'set_basket_cap', {'basket': basket, 'cap': cap})
+    def set_is_shorting_enabled(enabled: 'bool') -> Call:
+        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_shorting_enabled', {'enabled': enabled})
 
     @staticmethod
-    def set_basket_weights(basket: 'u16', validators: 'BoundedVec') -> Call:
-        'Sets the validators of `basket`, with their weights and caps. They come into force at the first rebalance that is at least [`Config::BasketWeightDelay`] blocks from now, and replace what the admin set before and is not in force yet. Every validator at which the basket has stake must be in the list: give it a weight of zero to have a rebalance move its stake to the others. A validator at which the basket has nothing can be left out: so the new hotkey of a validator takes the place of its old one. Only the admin.'
-        return Call('Rails', 'set_basket_weights', {'basket': basket, 'validators': validators})
+    def set_lending_params(params: 'LendingParams') -> Call:
+        'Replaces `LendingParams` at once.'
+        return Call('Lending', 'set_lending_params', {'params': params})
 
     @staticmethod
-    def set_bridge_limits(chain: 'OriginChain', limits: 'ChainLimits') -> Call:
-        "Sets the limits on what the bridges of `chain` carry, in dollars with 9 decimals: the escrow cap, the limit of one message, and the hourly rates of the chain and of each subnet ([`ChainLimits`]). Only the admin.  The limits hold on the hub from this block: a lower limit at once, and a window keeps what it has admitted. The hub also queues a message that takes the limits to every portal of the chain, so that each portal can refuse a deposit before it takes the funds. Where a portal's queue or account has no room for that message, the call does not fail: the limits must hold on the hub whatever the state of a queue. It reports the bridge ([`Event::BridgeLimitsNotSent`]), and anyone can have the limits sent later ([`Pallet::send_bridge_limits`])."
-        return Call('Rails', 'set_bridge_limits', {'chain': chain, 'limits': limits})
+    def set_long_params(params: 'LongParams') -> Call:
+        'Replaces `LongParams` at once.'
+        return Call('Lending', 'set_long_params', {'params': params})
 
     @staticmethod
-    def set_bridge_netuid_limit(chain: 'OriginChain', netuid: 'NetUid', hourly: 'Any') -> Call:
-        "Gives the subnet at `netuid` an hourly rate of its own on `chain`, for each direction, or with `None` the rate that the chain's limits give every subnet. Only the admin. As [`Pallet::set_bridge_limits`], it holds on the hub at once and goes to every portal of the chain in a message."
-        return Call('Rails', 'set_bridge_netuid_limit', {'chain': chain, 'netuid': netuid, 'hourly': hourly})
+    def set_long_yield_per_root_proportion(multiplier: 'u32') -> Call:
+        'Sets the long-side multiplier on root proportion for the long staker yield: `y_long = multiplier × root_proportion`. Default 2.'
+        return Call('Lending', 'set_long_yield_per_root_proportion', {'multiplier': multiplier})
 
     @staticmethod
-    def set_gateway(gateway: 'Any') -> Call:
-        "Sets the account of the gateway contract, or removes it. The account must hold the existential deposit already: the hub hands it only what it pays on to the transport. The TAO for messages is in the bridges' accounts, so a new gateway starts with all of it."
-        return Call('Rails', 'set_gateway', {'gateway': gateway})
+    def set_short_funding(kind: 'ShortKind') -> Call:
+        'Sets how new shorts are funded: lifted out of the pool or minted. Open shorts keep the kind they opened with.'
+        return Call('Lending', 'set_short_funding', {'kind': kind})
 
     @staticmethod
-    def set_guardian(guardian: 'Any') -> Call:
-        'Sets the account that may pause the rails, or removes it.'
-        return Call('Rails', 'set_guardian', {'guardian': guardian})
+    def set_short_params(params: 'ShortParams') -> Call:
+        'Replaces `ShortParams` at once.'
+        return Call('Lending', 'set_short_params', {'params': params})
 
     @staticmethod
-    def set_market_cap(netuid: 'NetUid', cap: 'AlphaBalance') -> Call:
-        'Sets the most alpha the vault of `netuid` may hold after a purchase.'
-        return Call('Rails', 'set_market_cap', {'netuid': netuid, 'cap': cap})
-
-    @staticmethod
-    def set_max_order_slots(bridge: 'u32', max: 'u32') -> Call:
-        "Sets the most order slots of `bridge` that are out at one time: the most orders that the bridge's portal can have on their way before an answer arrives. The hub keeps a place in the bridge's queue and a reserve for each, so set it well below the queue's size. Lowering it takes no slot back: the hub does not raise the bridge's order limit until fewer are out.  Fails unless `max` is below the places of the queue ([`Config::MaxOutbox`]). The slots that are out keep their places while the queue is empty. If they took every place, the hub could not queue the message that tells the portal its order limit again, and a portal that missed the limit would stay without slots."
-        return Call('Rails', 'set_max_order_slots', {'bridge': bridge, 'max': max})
-
-    @staticmethod
-    def set_message_reserve(bridge: 'u32', reserve: 'TaoBalance', ceiling: 'TaoBalance') -> Call:
-        "Sets what the hub pays the transport for one message to the spoke of `bridge`.  - `reserve`: what the hub sets aside for each message that has not left. Set it above what the transport charges. Zero is refused: the reserve is what bounds the messages that have not left, and what a message of the order limit costs the account that asks for it. - `ceiling`: the most the hub pays for one message, at least `reserve`. What a message costs above the reserve comes from what the bridge's account holds beyond the reserves of those messages. It is the bound on what a wrong price from the transport can take for one message.  A bridge takes no order before this is set. Fails if the bridge's account does not hold the new reserve for every message that has not left and every order slot that is out: pay in first ([`Pallet::fund_messages`])."
-        return Call('Rails', 'set_message_reserve', {'bridge': bridge, 'reserve': reserve, 'ceiling': ceiling})
-
-    @staticmethod
-    def set_paused(paused: 'bool') -> Call:
-        'Pauses or resumes the hub. The pause origin may only pause.'
-        return Call('Rails', 'set_paused', {'paused': paused})
-
-    @staticmethod
-    def set_tao_cap(bridge: 'u32', cap: 'TaoBalance') -> Call:
-        'Sets the most canonical TAO the spoke of `bridge` may have outstanding.'
-        return Call('Rails', 'set_tao_cap', {'bridge': bridge, 'cap': cap})
-
-    @staticmethod
-    def skip_order(bridge: 'u32', nonce: 'u64') -> Call:
-        'Passes over the next order of `bridge` without reading it, so that the orders behind it can settle. For an order that the gateway cannot decode: what its payer locked stays on the spoke and has to be returned by governance.'
-        return Call('Rails', 'skip_order', {'bridge': bridge, 'nonce': nonce})
+    def set_short_yield_per_root_proportion(multiplier: 'u32') -> Call:
+        'Sets the short-side multiplier on root proportion for the short staker yield: `y_short = multiplier × root_proportion`. Default 2.'
+        return Call('Lending', 'set_short_yield_per_root_proportion', {'multiplier': multiplier})

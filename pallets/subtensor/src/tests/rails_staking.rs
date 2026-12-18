@@ -637,14 +637,7 @@ fn no_coldkey_is_swapped_into_an_account_of_the_hub() {
         StakingHotkeys::<Test>::remove(source);
         let cost = SubtensorModule::get_key_swap_cost();
         add_balance_to_coldkey_account(&source, cost + ExistentialDeposit::get());
-        let balance = SubtensorModule::get_coldkey_balance(&source);
 
-        // An announcement that names the destination is refused before it costs anything.
-        assert_noop!(
-            SubtensorModule::announce_coldkey_swap_v2(RuntimeOrigin::signed(source), hub),
-            Error::<Test>::CannotUseSystemAccount
-        );
-        assert_eq!(SubtensorModule::get_coldkey_balance(&source), balance);
 
         // An announcement of the older kind names only a hash. The swap is refused when
         // it is carried out.

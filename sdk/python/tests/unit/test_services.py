@@ -2372,6 +2372,218 @@ def cli(request, monkeypatch, web) -> FakeWeb:
 
 
 class TestCli:
+    @pytest.mark.parametrize(
+        "issued",
+        [
+            {"api_key": "example-secret", "key_id": "one"},
+            {"accessKeyId": "example-id", "secret": "example-secret", "id": "one"},
+        ],
+    )
+    def test_key_aliases_use_the_signed_operations_inputs_and_response(self, cli, issued):
+        actions = {"create": "issueCredential", "list": "listCredentials", "revoke": "disableKey"}
+        cli.pages[DOC_URL]["keys"] = {role: {"operationId": name} for role, name in actions.items()}
+        metadata = [{"id": "one", "name": "ci"}]
+        name_schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+        issued_schema = {
+            "type": "object",
+            "properties": {key: {"type": "string"} for key in issued},
+            "required": list(issued),
+        }
+        cli.pages[SPEC_URL]["paths"] = {
+            "/credentials": {
+                "post": {
+                    "operationId": "issueCredential",
+                    "security": [{}, {"btauth": []}],
+                    "requestBody": {"content": {"application/json": {"schema": name_schema}}},
+                    "responses": {
+                        "201": {
+                            "description": "Issued credential",
+                            "content": {"application/json": {"schema": issued_schema}},
+                        }
+                    },
+                },
+                "get": {"operationId": "listCredentials"},
+            },
+            "/credentials/{id}/disable": {
+                "post": {
+                    "operationId": "disableKey",
+                    "parameters": [
+                        {"in": "path", "name": "id", "required": True, "schema": {"type": "string"}}
+                    ],
+                },
+            },
+        }
+        url = "https://svc.example/api/v1/credentials"
+        cli.pages[url] = Response(
+            201, {"content-type": "application/json"}, json.dumps(issued).encode()
+        )
+        cli.pages[url + "/one/disable"] = {"revoked": True}
+
+        def run(*args):
+            result = invoke("--json", "service", "key", "--netuid", "1", *args)
+            assert result.exit_code == 0, result.output
+            return json.loads(result.stdout)
+
+        shown = invoke("--json", "service", "show", "--netuid", "1", "--schemas")
+        assert json.loads(shown.stdout)["keys"] == actions
+        assert run("--help") == actions
+        help = run("create", "--help")
+        assert (help["id"], help["auth"]) == ("issueCredential", "hotkey")
+        assert run("create", "--name", "ci", "--dry-run")["signs"]
+        refused = invoke("service", "key", "create", "--netuid", "1", "--name", "ci", "--unsigned")
+        assert refused.exit_code == 2
+        assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
+        created = run("create", "--name", "ci")
+        assert created == {
+            "status": 201,
+            "content_type": "application/json",
+            "signed": wallet_hotkey(),
+            "body": issued,
+        }
+        assert json.loads(cli.sent[-1][3]) == {"name": "ci"}
+        assert caller(cli.sent[-1], load()).hotkey_ss58 == wallet_hotkey()
+        cli.pages[url] = metadata
+        assert run("list")["body"] == metadata
+        assert caller(cli.sent[-1], load()).hotkey_ss58 == wallet_hotkey()
+        assert run("revoke", "--id", "one")["body"] == {"revoked": True}
+        assert caller(cli.sent[-1], load()).hotkey_ss58 == wallet_hotkey()
+        cli.pages[DOC_URL]["keys"] = {"create": {"operationId": "issueCredential"}}
+        assert run() == {"create": "issueCredential"}
+
+    @pytest.mark.parametrize(
+        "pointer,action",
+        [
+            (None, "create"),
+            ("https://svc.example/keys", "create"),
+            ({"list": {"operationId": "listJobs"}}, "list"),
+            ({"create": {"operationId": "createJob"}}, "revoke"),
+            ({"create": {"operationId": "listModels"}}, "create"),  # unsigned
+            ({"create": {"operationId": "admin"}}, "create"),  # another credential
+            ({"create": {"operationId": "create-job"}}, "create"),  # CLI spelling
+            ({"create": {"operationId": "GET /unnamed"}}, "create"),  # synthesized id
+            ({"create": {"operationId": ["createJob"]}}, "create"),
+            ({"create": "createJob"}, "create"),
+            ({"create": {"operationId": "listJobs"}}, "create"),  # ambiguous across paths
+        ],
+    )
+    def test_unavailable_key_actions_do_not_send(self, cli, pointer, action):
+        # Only the top-level keys object advertises actions.
+        cli.pages[DOC_URL]["payments"][0]["keys"] = {"create": "createJob", "list": "listJobs"}
+        cli.pages[DOC_URL]["keys"] = pointer
+        cli.pages[SPEC_URL]["paths"]["/another"] = {"get": {"operationId": "listJobs"}}
+        result = invoke("--json", "service", "key", action, "--netuid", "1")
+        assert result.exit_code == 2 and "signed key operation" in result.stderr
+        assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
+
+    def test_key_discovery_distinguishes_missing_and_invalid_declarations(self, cli):
+        key = ("--json", "service", "key", "--netuid", "1")
+        show = ("service", "show", "--netuid", "1")
+        omitted = invoke(*key)
+        assert omitted.exit_code == 0 and json.loads(omitted.stdout) == {}
+        assert "key_errors" not in json.loads(invoke("--json", *show).stdout)
+
+        keys = {"create": {"operationId": "typo"}, "revoke": {"operationId": "admin"}}
+        cli.pages[DOC_URL]["keys"] = keys
+        reason = "keys.create.operationId 'typo' matches no operation in the loaded OpenAPI specs"
+        invalid = invoke(*key)
+        assert invalid.exit_code == 2 and json.loads(invalid.stderr)["error"] == reason
+        assert reason in json.loads(invoke(*key, "create").stderr)["error"]
+        assert "keys.create.operationId 'typo'" in invoke(*show).stdout
+
+        keys["create"]["operationId"] = "listJobs"
+        assert json.loads(invoke(*key).stdout) == {"create": "listJobs"}
+        reason = "keys.revoke.operationId 'admin' needs credentials other than btauth/1"
+        assert json.loads(invoke("--json", *show).stdout)["key_errors"] == {"revoke": reason}
+        assert reason in json.loads(invoke(*key, "revoke").stderr)["error"]
+        assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
+
+    def test_incomplete_discovery_rejects_key_operations(self, cli, monkeypatch):
+        second_spec_url = "https://svc.example/api/openapi-keys.json"
+        cli.pages[SPEC_URL]["paths"]["/keys"] = {"post": {"operationId": "issueKey"}}
+        cli.pages[second_spec_url] = spec(
+            paths={"/keys-alt": {"post": {"operationId": "issueKey"}}}
+        )
+        cli.pages[DOC_URL]["services"] = [
+            {"type": "openapi", "endpoint": SPEC_URL},
+            {"type": "openapi", "endpoint": second_spec_url},
+        ]
+        cli.pages[DOC_URL]["keys"] = {
+            "create": {"operationId": "issueKey"},
+            "list": {"operationId": "listJobs"},
+        }
+        key = ("--json", "service", "key", "--netuid", "1")
+        show = ("--json", "service", "show", "--netuid", "1")
+
+        # Both specs available: duplicate operationId is rejected as ambiguous.
+        ambiguous = invoke(*key)
+        assert ambiguous.exit_code == 2
+        assert "matches multiple operations" in json.loads(ambiguous.stderr)["error"]
+
+        # Second spec unavailable (HTTP 503): incomplete discovery must fail closed
+        # instead of silently enabling the surviving endpoint.
+        cli.pages[second_spec_url] = Response(503, {}, b"unavailable")
+        unavailable = invoke(*key)
+        assert unavailable.exit_code == 2
+        assert "incomplete" in json.loads(unavailable.stderr)["error"]
+        create_attempt = invoke(*key, "create")
+        assert create_attempt.exit_code == 2
+        assert "incomplete" in json.loads(create_attempt.stderr)["error"]
+        shown = json.loads(invoke(*show).stdout)
+        assert "keys" not in shown
+        assert "incomplete" in shown["key_errors"]["create"]
+        assert "incomplete" in shown["key_errors"]["list"]
+        assert all(url in (DOC_URL, SPEC_URL, second_spec_url) for _, url, _, _ in cli.sent)
+
+        # Single spec truncated by budget after loading issueKey must also reject key resolution.
+        cli.pages[DOC_URL]["services"] = [{"type": "openapi", "endpoint": SPEC_URL}]
+        cli.pages[SPEC_URL]["paths"] = {
+            "/keys": {"post": {"operationId": "issueKey"}},
+            **cli.pages[SPEC_URL]["paths"],
+            **{f"/extra-{i}": {"get": {"operationId": f"extra{i}"}} for i in range(20)},
+        }
+        monkeypatch.setattr(services, "RESOLVE_BUDGET", 40)
+        truncated = invoke(*key)
+        assert truncated.exit_code == 2
+        assert "incomplete" in json.loads(truncated.stderr)["error"]
+
+    def test_key_declarations_print_as_plain_text(self, cli):
+        cookie = {"in": "cookie", "name": "c", "required": True, "schema": {"type": "string"}}
+        cli.pages[SPEC_URL]["paths"]["/unnamed-cookie"] = {"get": {"parameters": [cookie]}}
+        key = ("--json", "service", "key", "--netuid", "1")
+        show = ("service", "show", "--netuid", "1")
+        cli.pages[DOC_URL]["keys"] = {"create": {"operationId": " \x1b "}}
+        blank = "keys.create.operationId must be a nonempty string"
+        assert json.loads(invoke(*key).stderr)["error"] == blank
+
+        hidden = "issue\x1b[2J\u202e"
+        cli.pages[SPEC_URL]["paths"]["/issue"] = {"post": {"operationId": hidden}}
+        cli.pages[DOC_URL]["keys"] = {
+            "create": {"operationId": hidden},
+            "revoke": {"operationId": "typo\x1b[2J"},
+        }
+        listed = invoke(*key)
+        assert json.loads(listed.stdout) == {"create": "issue[2J"}
+        shown = json.loads(invoke("--json", *show).stdout)
+        assert shown["keys"] == {"create": "issue[2J"}
+        assert "\x1b" not in shown["key_errors"]["revoke"]
+        assert "\x1b" not in invoke(*show).stdout
+        assert "\x1b" not in invoke(*key, "revoke").stderr
+
+    def test_key_help_uses_the_invoked_action_and_its_declared_inputs(self, cli):
+        cli.pages[SPEC_URL]["paths"]["/issue"] = {"post": {"operationId": "issue"}}
+        cli.pages[DOC_URL]["keys"] = {
+            "create": {"operationId": "issue"},
+            "revoke": {"operationId": "getJob"},
+        }
+        key = ("service", "key", "--netuid", "1")
+        help_text = invoke(*key, "create", "--help").stdout
+        assert "service key --netuid 1 create" in help_text
+        assert "[INPUTS]" not in help_text and "--inputs" not in help_text
+        missing = invoke("--json", *key, "revoke")
+        assert missing.exit_code == 2
+        hint = json.loads(missing.stderr)["help"]
+        assert "service key --netuid 1 revoke --help" in hint
+
     def test_show_reads_a_document_by_its_url_without_the_chain(self, web, monkeypatch, request):
         from bittensor.cli import context as cli_context
 

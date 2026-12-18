@@ -31,9 +31,16 @@ from rich.tree import Tree
 from .. import config as cfg
 from .._live import guard_rich_input, pause_live_display, reset_live_pause, set_live_pause
 from ..balance import Balance
+from ..error_descriptions.lending import LENDING_OP_GROUPS, LendingErrorGuide
 from ..error_map import DISPATCH_ERRORS, NAME_TO_CODE
 from ..intents import Plan
-from ..result import ChainError, ErrorCode, ExtrinsicResult
+from ..result import (
+    OUTCOME_UNKNOWN_HELP,
+    SHIELD_TIMING_ERRORS,
+    ChainError,
+    ErrorCode,
+    ExtrinsicResult,
+)
 from ..settings import (
     error_docs_url,
     explorer_account_url,
@@ -359,10 +366,22 @@ class Output:
         # many spaces so a bad answer's error stays inside the prompt's visual
         # block instead of breaking out to column 0 (see prompt_block()).
         self._prompt_indent = 0
+        # Optional machine-readable fields merged into JSON error payloads
+        # emitted inside a scoped operation (e.g. a newly generated PQ recovery
+        # phrase that must still be returned if an RPC call times out).
+        self._extra_error_data: dict[str, Any] = {}
+        self._extra_error_emitted = False
         # Local names for ss58 addresses seen this invocation (wallet names,
         # address-book contacts). Used to render "name (ss58)" in human output;
         # JSON output always carries the raw addresses.
         self.address_names: dict[str, str] = {}
+        # Global `--verbose` count. Diagnostics print technical detail lines
+        # (storage names, extrinsic arguments) only when it is at least 1.
+        self.verbosity = 0
+        # The command a chain error came from, when a command set it: ``op``
+        # (the chain call, e.g. ``open_short``) and ``netuid``. A lending
+        # error's next step uses it to name the exact command to run.
+        self.error_context: Optional[dict[str, Any]] = None
         # Address -> "hotkey" | "coldkey", for explorer hyperlinks: hotkeys
         # link to the validator page, coldkeys to the account page.
         self.address_kinds: dict[str, str] = {}
@@ -584,7 +603,7 @@ class Output:
                 self._out.print()
             self._out.print(Text(title, style=STYLE_SECTION))
             for row in rows:
-                key, value = str(row[0]), str(row[1])
+                key, value = str(row[0]), _single_line_text(str(row[1]))
                 dim = len(row) > 2 and row[2] == "dim"
                 line = Text("  ", overflow="ignore", no_wrap=True)
                 line.append(key.ljust(width), style=STYLE_KEY)
@@ -782,6 +801,19 @@ class Output:
         else:
             self._out.print(payload, soft_wrap=True)
 
+    @contextlib.contextmanager
+    def with_error_data(self, data: dict[str, Any]):
+        """Attach extra machine-readable fields to any JSON error emitted in this scope."""
+        previous = dict(self._extra_error_data)
+        previous_emitted = self._extra_error_emitted
+        self._extra_error_data = {**previous, **data}
+        self._extra_error_emitted = False
+        try:
+            yield
+        finally:
+            self._extra_error_data = previous
+            self._extra_error_emitted = previous_emitted
+
     def error(
         self,
         text: str,
@@ -803,6 +835,9 @@ class Output:
                 payload["help"] = help
             if see:
                 payload["see"] = see
+            if self._extra_error_data:
+                payload.update(self._extra_error_data)
+                self._extra_error_emitted = True
             payload.update(data or {})
             self._err.print_json(_json.dumps(payload))
             return
@@ -1074,7 +1109,7 @@ class Output:
             else:
                 line.append_text(
                     self._linked_text(
-                        str(value),
+                        _single_line_text(str(value)),
                         _value_style(label, value),
                         _address_kind_for_key(label),
                         link_urls=link_urls,
@@ -2678,16 +2713,29 @@ class Output:
         error: ChainError,
         *,
         explorer_url: Optional[str] = None,
+        help: Optional[str] = None,
     ) -> None:
         """Render a :class:`ChainError` with the same rustc diagnostic anatomy
         used for failed ``ExtrinsicResult``s (code bracket, name, description,
-        help, docs, explain tip)."""
+        help, docs, explain tip). ``help`` replaces the error's remediation."""
         message = error.message
+        context = self.error_context or {}
+        op = context.get("op")
+        guide = error.lending_guide(lending_call=op in LENDING_OP_GROUPS)
+        netuid, group = context.get("netuid"), LENDING_OP_GROUPS.get(op)
         if self.json_mode:
             payload = error.to_dict()
+            if guide:
+                payload["guide"] = guide.to_dict(netuid=netuid, group=group)
             if explorer_url:
                 payload["explorer_url"] = explorer_url
+            if self._extra_error_data:
+                payload.update(self._extra_error_data)
+                self._extra_error_emitted = True
             self._err.print_json(_json.dumps(payload))
+            return
+        if guide:
+            self._lending_error(error, guide, netuid, group, explorer_url)
             return
         header = Text()
         header.append("error", style=STYLE_ERROR)
@@ -2698,18 +2746,21 @@ class Output:
         body.style = STYLE_MESSAGE
         header.append_text(body)
         self._err.print(header)
-        if error.name:
+        known_name = error.name in NAME_TO_CODE or error.name in DISPATCH_ERRORS
+        if known_name:
             self._sub_diag("note", f"the chain rejected the call with `{error.name}`")
+        elif error.name:
+            self._sub_diag("note", f"error `{error.name}`")
         if error.description and error.description != message:
             self._sub_diag("note", error.description)
-        self._sub_diag("help", error.remediation)
+        self._sub_diag("help", help or error.remediation)
         if error.docs_url:
             self._sub_diag("see", error.docs_url)
         if explorer_url:
             self._sub_diag("see", explorer_url)
-        if error.name and (error.name in NAME_TO_CODE or error.name in DISPATCH_ERRORS):
+        if known_name:
             explain_target = error.name
-        elif error.code is not ErrorCode.UNKNOWN:
+        elif error.code is not ErrorCode.UNKNOWN and error.name not in SHIELD_TIMING_ERRORS:
             explain_target = error.code.value
         else:
             explain_target = None
@@ -2720,13 +2771,73 @@ class Output:
             tail.style = STYLE_HINT
             self._err.print(tail)
 
+    def _lending_error(
+        self,
+        error: ChainError,
+        guide: LendingErrorGuide,
+        netuid: Optional[int],
+        group: Optional[str],
+        explorer_url: Optional[str],
+    ) -> None:
+        """A failed lending call in plain words: the stable code and what
+        happened, why, and the command to run next. The chain's variant name
+        and semantic code follow on a note line; the technical description
+        (storage items, arguments) only with ``--verbose``."""
+        header = Text()
+        header.append(f"error[{guide.code}]:", style=STYLE_ERROR)
+        header.append(" ")
+        body = _prose(guide.what)
+        body.style = STYLE_MESSAGE
+        header.append_text(body)
+        self._err.print(self._prompt_indented(header))
+        self._guide_line("why", guide.why, STYLE_HINT)
+        self._guide_line("next", guide.next_step(netuid=netuid, group=group), STYLE_SECTION)
+        self._sub_diag("note", f"chain error `Lending.{guide.name}` (code `{error.code.value}`)")
+        if self.verbosity and error.description:
+            self._sub_diag("detail", error.description)
+        if error.docs_url:
+            self._sub_diag("see", error.docs_url)
+        if explorer_url:
+            self._sub_diag("see", explorer_url)
+        tail = _prose(f"for more information about this error, run `btcli explain {guide.code}`")
+        tail.style = STYLE_HINT
+        self._err.print(tail)
+
+    def _guide_line(self, label: str, text: str, label_style: str) -> None:
+        """A plain-language sub-diagnostic: a styled label and whole sentences
+        (no rustc lowercasing), so the next step reads as an instruction."""
+        # Without color the backticks stay, so a command reads exactly where it
+        # starts and ends (a sentence's period never looks like part of it).
+        plain = self._err.color_system is None or self._err.no_color
+        body = Text(text) if plain else _prose(text)
+        if self._prompt_indent:
+            line = Text()
+            line.append(f"{label}:".rjust(7), style=label_style)
+            line.append(" ")
+            line.append_text(body)
+            self._err.print(self._prompt_indented(line))
+            return
+        # Long sentences wrap under their first word (a hanging indent).
+        lines = body.wrap(self._err, max(20, self._err.width - 8))
+        for index, wrapped in enumerate(lines):
+            line = Text()
+            if index == 0:
+                line.append(f"{label}:".rjust(7), style=label_style)
+                line.append(" ")
+            else:
+                line.append(" " * 8)
+            wrapped.rstrip()
+            line.append_text(wrapped)
+            self._err.print(line, soft_wrap=True)
+
     def _print_failure(self, result: ExtrinsicResult) -> None:
         """Rustc diagnostic anatomy: ``error[code]:`` states what went wrong,
         ``note:`` adds the exact chain error, ``help:`` carries the fix, and the
         long-form explanation stays behind `btcli explain <code>`."""
         error = result.error
+        help = OUTCOME_UNKNOWN_HELP if result.data.get("submission_outcome_unknown") else None
         if error is not None:
-            self.chain_error(error, explorer_url=result.explorer_url)
+            self.chain_error(error, explorer_url=result.explorer_url, help=help)
             return
         message = result.message
         header = Text()
@@ -2737,6 +2848,8 @@ class Output:
         body.style = STYLE_MESSAGE
         header.append_text(body)
         self._err.print(header)
+        if help:
+            self._sub_diag("help", help)
         if result.explorer_url:
             self._sub_diag("see", result.explorer_url)
 
@@ -2802,12 +2915,27 @@ class Output:
         for index, match in enumerate(matches):
             if index:
                 self._out.print()
+            guide = match.get("guide")
             header = Text()
-            header.append(f"error[{match['code']}]", style=STYLE_ERROR)
+            header.append(f"error[{guide['code'] if guide else match['code']}]", style=STYLE_ERROR)
             header.append(": ")
             header.append(f"{match['pallet']}.{match['name']}")
+            if guide:
+                header.append(f" ({match['code']})", style=STYLE_HINT)
             self._out.print(header)
             self._out.print()
+            if guide:
+                # A Lending error: the plain guide first, then the technical text.
+                self._out.print(_prose(guide["what"]))
+                self._out.print()
+                self._out.print(_prose(guide["why"]))
+                self._out.print()
+                next_line = Text()
+                next_line.append("What to do next: ", style=STYLE_SECTION)
+                next_line.append_text(_prose(guide["next"]))
+                self._out.print(next_line)
+                self._out.print()
+                self._out.print(Text("Technical details:", style=STYLE_HINT))
             body = match.get("description") or match["docs"] or match["name"]
             self._out.print(_prose(_diagnostic(body)))
             self._out.print()

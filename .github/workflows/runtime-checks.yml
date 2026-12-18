@@ -496,6 +496,19 @@ jobs:
             exit 1
           fi
 
+  # Build the bittensor-core wheel once (cached by content) for every job that
+  # installs the Python SDK: sdk-checks, sdk-protected-e2e, clone-upgrade's
+  # drift check, and docs-website. The condition is the union of theirs; a
+  # consumer whose need skipped would itself skip.
+  bittensor-core-wheel:
+    name: bittensor-core wheel
+    needs: changes
+    if: >-
+      needs.changes.outputs.docs == 'true' ||
+      ((github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
+       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only))
+    uses: ./.github/workflows/bittensor-core-wheel.yml
+
   # Ruff, ty, pytest, and the codegen checks need no chain and no Rust
   # artifact; running them inside clone-upgrade serialized minutes of Python
   # checks behind a multi-GB chainspec genesis init. The docs drift gate that
@@ -503,54 +516,67 @@ jobs:
   # sdk/python/, the only input that can move the generated pages).
   sdk-checks:
     name: SDK offline checks
-    needs: changes
+    needs: [changes, bittensor-core-wheel]
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: [self-hosted, fireactions-turbo-8]
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      # A syncing `uv run` would replace the shared wheel with a source build.
+      UV_NO_SYNC: "1"
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bittensor-core-wheel
+          path: ${{ runner.temp }}/bittensor-core-wheel
 
       - name: Install uv
         run: |
           curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: SDK offline checks (same as just check)
         working-directory: sdk/python
         run: |
           python3 ../../.github/scripts/test_prepare_sdk_dist.py
-          uv sync --python 3.14 --locked --all-extras --dev
+          ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
           uv run btcli --version
           uv run ruff check .
           uv run ruff format --check .
           uv run ty check --exit-zero-on-warning bittensor
-          uv run pytest
+          uv run pytest -n auto --dist worksteal
           uv run python -m codegen.check --coverage
           uv run python -m codegen.check --names
           uv run python scripts/export_beta_baselines_rs.py --check
 
   sdk-protected-e2e:
     name: SDK protected-account E2E
-    needs: [changes, build-node-release]
+    needs: [changes, build-node-release, bittensor-core-wheel]
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: [self-hosted, fireactions-turbo-8]
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: node-subtensor-release-${{ github.sha }}
           path: target/release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bittensor-core-wheel
+          path: ${{ runner.temp }}/bittensor-core-wheel
+      # test_protected_cli.sh runs pytest with `uv run --no-sync`.
       - name: Install uv and SDK dependencies
-        working-directory: sdk/python
         run: |
           curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/uv" sync --python 3.14 --locked --all-extras --dev
+          PATH="$HOME/.local/bin:$PATH" .github/scripts/sync-sdk-with-core-wheel.sh \
+            "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
       - name: Test protected-account CLI on a disposable chain
         env:
           E2E_EVIDENCE_DIR: ${{ runner.temp }}/protected-cli-evidence
@@ -660,7 +686,7 @@ jobs:
   # run in parallel. A live scrape retains the combined sequential path.
   clone-upgrade:
     name: clone-upgrade (${{ matrix.phase }})
-    needs: [changes, clone-plan, build-node-release]
+    needs: [changes, clone-plan, build-node-release, bittensor-core-wheel]
     runs-on: [self-hosted, fireactions-turbo-8]
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true') &&
@@ -775,11 +801,22 @@ jobs:
         working-directory: clones/js-tests
         run: npm ci
 
+      # Only the remaining/combined phases run the SDK drift check.
+      - name: Download bittensor-core wheel
+        if: >-
+          matrix.phase != 'pristine' &&
+          (github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true')
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bittensor-core-wheel
+          path: ${{ runner.temp }}/bittensor-core-wheel
+
       - name: Run clone regression phase
         env:
           # The harness owns the phase lifecycle and cleanup. YAML only decides
           # which independent phase runs and whether SDK drift is relevant.
           RUN_SDK_DRIFT: ${{ github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true' }}
+          BITTENSOR_CORE_WHEEL_DIR: ${{ runner.temp }}/bittensor-core-wheel
         run: ./clones/scripts/run-clone-regression-phase.sh "${{ matrix.phase }}"
 
       - name: Dump clone node and harness logs
@@ -859,7 +896,6 @@ jobs:
       - name: Compare versions with the base
         id: versions
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -868,11 +904,13 @@ jobs:
           sdk=$(jq -er .sdk <<<"$head_json")
           core=$(jq -er .core <<<"$head_json")
           if [ "$EVENT_NAME" = pull_request ]; then
+            # The event can name an older base than the checked-out merge ref.
+            base_sha=$(git rev-parse HEAD^1)
             tmp=$(mktemp -d)
             trap 'rm -rf "$tmp"' EXIT
             for file in runtime/src/lib.rs sdk/python/pyproject.toml sdk/bittensor-core-py/pyproject.toml; do
               mkdir -p "$tmp/$(dirname "$file")"
-              git show "$BASE_SHA:$file" > "$tmp/$file"
+              git show "$base_sha:$file" > "$tmp/$file"
             done
             base_json=$(python3 .github/scripts/check-release-notes.py versions --root "$tmp")
 
@@ -942,24 +980,37 @@ jobs:
           dry-run: "true"
           status-context: announce/python-stable
 
+  # Required check: `!cancelled()` makes a failed wheel build fail this job
+  # instead of skipping it (a skipped required check satisfies protection).
   docs-website:
     name: Docs and website build
-    needs: changes
-    if: needs.changes.outputs.docs == 'true'
+    needs: [changes, bittensor-core-wheel]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs == 'true' }}
     runs-on: [self-hosted, fireactions-turbo-8]
     steps:
+      - name: Require the bittensor-core wheel
+        if: needs.bittensor-core-wheel.result != 'success'
+        run: |
+          echo "::error::bittensor-core wheel job result: ${{ needs.bittensor-core-wheel.result }}"
+          exit 1
+
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bittensor-core-wheel
+          path: ${{ runner.temp }}/bittensor-core-wheel
 
       - name: Install uv
         run: |
           curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Docs drift gate (generated tx/query/errors pages)
         working-directory: sdk/python
         run: |
-          uv sync --locked --all-extras --dev
-          uv run python ../../website/apps/bittensor-website/scripts/generate.py --check
+          ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel"
+          uv run --no-sync python ../../website/apps/bittensor-website/scripts/generate.py --check
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

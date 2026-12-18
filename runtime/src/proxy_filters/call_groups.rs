@@ -19,8 +19,10 @@ use pallet_ethereum::Call as EthereumCall;
 use pallet_evm::Call as EvmCall;
 use pallet_grandpa::Call as GrandpaCall;
 use pallet_hashed_accounts::Call as HashedAccountsCall;
+use pallet_lending::Call as LendingCall;
 use pallet_limit_orders::Call as LimitOrdersCall;
 use pallet_multisig::Call as MultisigCall;
+use pallet_pq_keys::Call as PqKeysCall;
 use pallet_preimage::Call as PreimageCall;
 use pallet_rails::Call as RailsCall;
 use pallet_safe_mode::Call as SafeModeCall;
@@ -127,6 +129,9 @@ call_filter_group!(
         RuntimeCall::EVM(EvmCall::create2),
         RuntimeCall::EVM(EvmCall::set_whitelist),
         RuntimeCall::EVM(EvmCall::disable_whitelist),
+        // For an identical hotkey and migrated H160 account, the signed origin authorizes
+        // both roles. Restricted hotkey delegates must not inherit the H160's approval.
+        RuntimeCall::SubtensorModule(SubtensorCall::associate_pq_evm_key),
     ]
 );
 
@@ -191,17 +196,31 @@ call_filter_group!(
     ]
 );
 
+// Inherent and root-only shield configuration. Inert for any signed delegate.
 call_filter_group!(
-    MevShieldCalls,
+    MevShieldAdminCalls,
     [
         RuntimeCall::MevShield(MevShieldCall::announce_next_key),
-        RuntimeCall::MevShield(MevShieldCall::submit_encrypted),
         RuntimeCall::MevShield(MevShieldCall::set_max_pending_extrinsics_number),
         RuntimeCall::MevShield(MevShieldCall::set_on_initialize_weight),
         RuntimeCall::MevShield(MevShieldCall::set_stored_extrinsic_lifetime),
         RuntimeCall::MevShield(MevShieldCall::set_max_extrinsic_weight),
     ]
 );
+
+// The encrypted-transaction carrier. Dispatched as the real it only emits an
+// event; the decrypted inner transaction is applied on its own, with its own
+// signature, fee and proxy check. Granted to every non-deprecated proxy type
+// that admits the recipient guards (see `mod.rs`), so that a delegate can carry
+// its shielded `Proxy::proxy` through `Proxy::proxy(real, submit_encrypted)`
+// and the real's `RealPaysFee` opt-in covers the carrier fee as well.
+call_filter_group!(
+    MevShieldSubmitCalls,
+    [RuntimeCall::MevShield(MevShieldCall::submit_encrypted)]
+);
+
+/// Every shield call except `store_encrypted`.
+pub(super) type MevShieldCalls = (MevShieldAdminCalls, MevShieldSubmitCalls);
 
 // Re-dispatches the decrypted inner call on a freshly built Signed origin
 // once a decryptor is wired. Keep it off every restricted proxy grant
@@ -219,6 +238,40 @@ call_filter_group!(
         RuntimeCall::LimitOrders(LimitOrdersCall::cancel_order),
         RuntimeCall::LimitOrders(LimitOrdersCall::set_pallet_status),
         RuntimeCall::LimitOrders(LimitOrdersCall::prune_linked_output),
+    ]
+);
+
+// Operating lending positions. These move the principal's TAO into position custody, open
+// short exposure, lock the principal's root stake as short collateral, or take the
+// principal's stake as collateral and pay lifted TAO to its free balance. Only `Any` and the explicit `Lending` grant reach them; broad proxies keep them
+// denied.
+call_filter_group!(
+    LendingCalls,
+    [
+        RuntimeCall::Lending(LendingCall::open_short),
+        RuntimeCall::Lending(LendingCall::open_short_with_root_stake),
+        RuntimeCall::Lending(LendingCall::close_short),
+        RuntimeCall::Lending(LendingCall::open_long),
+        RuntimeCall::Lending(LendingCall::close_long),
+        RuntimeCall::Lending(LendingCall::open_buy_long),
+        RuntimeCall::Lending(LendingCall::close_buy_long),
+    ]
+);
+
+// Lending's root calls. Inventory-only: every one needs `ensure_root`, and no restricted
+// proxy lists them.
+call_filter_group!(
+    LendingRootCalls,
+    [
+        RuntimeCall::Lending(LendingCall::set_is_shorting_enabled),
+        RuntimeCall::Lending(LendingCall::set_short_params),
+        RuntimeCall::Lending(LendingCall::set_lending_params),
+        RuntimeCall::Lending(LendingCall::set_is_longing_enabled),
+        RuntimeCall::Lending(LendingCall::set_long_params),
+        RuntimeCall::Lending(LendingCall::set_is_buy_longing_enabled),
+        RuntimeCall::Lending(LendingCall::set_short_funding),
+        RuntimeCall::Lending(LendingCall::set_short_yield_per_root_proportion),
+        RuntimeCall::Lending(LendingCall::set_long_yield_per_root_proportion),
     ]
 );
 
@@ -331,7 +384,6 @@ call_filter_group!(
     ]
 );
 
-#[cfg(test)]
 call_filter_group!(
     ProxyAnnouncementCalls,
     [RuntimeCall::Proxy(ProxyCall::announce),]
@@ -386,6 +438,7 @@ call_filter_group!(
     [
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake_limit),
+        RuntimeCall::SubtensorModule(SubtensorCall::add_stake_and_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_limit),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_full_limit),
@@ -480,6 +533,24 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::dispute_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap_keep_locked),
+        // Permanent PQ identity binding changes the account's signing authority,
+        // so it belongs to the same account-takeover surface as coldkey swaps.
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_proof),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_seed_proof),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_h160_with_proof),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_seed_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_h160_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::evm_call),
+        RuntimeCall::PqKeys(PqKeysCall::evm_create),
+        RuntimeCall::PqKeys(PqKeysCall::evm_create2),
+        RuntimeCall::PqKeys(PqKeysCall::set_ec_frozen),
+        RuntimeCall::PqKeys(PqKeysCall::governance_recover),
+        RuntimeCall::PqKeys(PqKeysCall::bind_sudo_pq_key),
         // Destination-authorized release of an announce reservation — same
         // coldkey-swap surface as the rest of this group.
         RuntimeCall::SubtensorModule(
@@ -652,10 +723,22 @@ call_filter_group!(
     ]
 );
 
+// Mechanism weight delegation grants a persistent independent weight-setting
+// authority that survives proxy revocation and bypasses `Proxy::add_proxy`'s
+// superset and delay checks. Keep it inventory-only (`ProxyType::Any` and direct
+// hotkey signing only).
+call_filter_group!(
+    MechWeightDelegateCalls,
+    [RuntimeCall::SubtensorModule(
+        SubtensorCall::set_mech_weight_delegate
+    ),]
+);
+
 // Residual pallet-subtensor calls that no proxy needs to grant on their own:
 // delegate-take, alpha preferences, childkey admin, account association,
 // tempo control, voting power, root-claim admin, and lease teardown.
-// Nothing here moves, locks or destroys value.
+// `terminate_lease` stays here for proxy compatibility. It moves lease funds,
+// so the EC freeze blocks it explicitly.
 call_filter_group!(
     SubtensorCommonCalls,
     [
@@ -676,7 +759,6 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::sudo_set_root_claim_threshold),
         RuntimeCall::SubtensorModule(SubtensorCall::enable_voting_power_tracking),
         RuntimeCall::SubtensorModule(SubtensorCall::disable_voting_power_tracking),
-        RuntimeCall::SubtensorModule(SubtensorCall::set_mech_weight_delegate),
         RuntimeCall::SubtensorModule(SubtensorCall::sudo_set_voting_power_ema_alpha),
     ]
 );
@@ -750,7 +832,15 @@ call_filter_group!(
     RootConfigCalls,
     [
         RuntimeCall::AdminUtils(AdminUtilsCall::swap_authorities),
+        RuntimeCall::AdminUtils(AdminUtilsCall::swap_legacy_authorities),
         RuntimeCall::AdminUtils(AdminUtilsCall::schedule_grandpa_change),
+        RuntimeCall::AdminUtils(AdminUtilsCall::schedule_legacy_grandpa_change),
+        RuntimeCall::AdminUtils(AdminUtilsCall::register_pq_authority),
+        RuntimeCall::AdminUtils(AdminUtilsCall::activate_pq_consensus),
+        RuntimeCall::AdminUtils(AdminUtilsCall::cancel_pq_consensus_activation),
+        RuntimeCall::AdminUtils(AdminUtilsCall::force_activate_pq_consensus),
+        RuntimeCall::AdminUtils(AdminUtilsCall::clear_pq_authority_registrations),
+        RuntimeCall::AdminUtils(AdminUtilsCall::remove_pq_authority),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_default_take),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tx_rate_limit),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_weights_set_rate_limit),
@@ -789,6 +879,17 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_flow_normalization_exponent),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_bar_quantile),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_bar_rank),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_enable_flow_gate),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_maturity_rate),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_cover_cap_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_short_min_hold),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_pending_cover_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_burn_bonus_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_gate_temperature),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_price_maturity_lambda),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_price_gate_enabled),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_lock_bonus_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_decay_rate),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_gate_exponent),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_flow_smoothing_factor),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_net_tao_flow_enabled),
@@ -813,16 +914,20 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_usd_price_oracle),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_gamma_enabled),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_subnet_gamma_emission_whitelisted),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_pool_liquidity_tax_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_staker_yield_half_life_blocks),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_removal_mode),
     ]
 );
 
-// Rotating a subnet's owner key — an ownership-takeover vector, deliberately
-// kept out of the Owner proxy.
+// Rotating a subnet owner key or releasing a hotkey changes who can control it.
+// Only an unrestricted proxy may exercise those powers.
 call_filter_group!(
     OwnerKeyCalls,
-    [RuntimeCall::AdminUtils(
-        AdminUtilsCall::sudo_set_sn_owner_hotkey
-    ),]
+    [
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_sn_owner_hotkey),
+        RuntimeCall::SubtensorModule(SubtensorCall::disassociate_hotkey),
+    ]
 );
 
 // The oracle's TAO/USD price feed, which every gamma mint reads. Kept off every
@@ -921,6 +1026,20 @@ call_filter_group!(SudoSetCodeCalls, [
         where nested(call) == RuntimeCall::System(SystemCall::set_code),
 ]);
 
+// Permanent PQ identity binding calls are denied for every proxy type
+// (including `ProxyType::Any`). Shared by both `proxy_type_filter` and
+// `proxy_filter_mode` so runtime API metadata stays in lockstep.
+call_filter_group!(
+    ProxyDeniedPqBindCalls,
+    [
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_sudo_pq_key),
+    ]
+);
+
 // Full inventory of every runtime call, used only by the coverage test that
 // checks it against `RuntimeCall` metadata. Nested in three blocks so the
 // flattened tuple stays within the `CallFilterMetadata` tuple-impl arity;
@@ -953,7 +1072,6 @@ pub(super) type InfraCommonCalls = (
     LimitOrdersCalls,
 );
 
-#[cfg(test)]
 pub(super) type AllCalls = (
     WholesalePalletCalls,
     SubtensorSplitCalls,
@@ -962,11 +1080,9 @@ pub(super) type AllCalls = (
 );
 
 // The canonical rails: no restricted proxy grants them.
-#[cfg(test)]
 type CanonicalRailsCalls = (TusdCalls, CanonicalPoolCalls, RailsCalls);
 
 // Pallets every granting proxy grants in full.
-#[cfg(test)]
 type WholesalePalletCalls = (
     InfraCommonCalls,
     ProxyAnnouncementCalls,
@@ -980,10 +1096,11 @@ type WholesalePalletCalls = (
     EvmCalls,
     CrowdloanCalls,
     ContractsCalls,
+    LendingCalls,
+    LendingRootCalls,
 );
 
 // Balances + pallet-subtensor, split by proxy membership.
-#[cfg(test)]
 type SubtensorSplitCalls = (
     BalanceTransferCalls,
     BalanceMaintenanceCalls,
@@ -1010,12 +1127,12 @@ type SubtensorSplitCalls = (
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,
+    MechWeightDelegateCalls,
     SubtensorCommonCalls,
     TaoUsdPriceFeedCalls,
 );
 
 // AdminUtils calls and deprecated owner-call shims, split for owner proxies.
-#[cfg(test)]
 type AdminUtilsSplitCalls = (SubnetManagementCalls, RootConfigCalls, OwnerKeyCalls);
 
 #[cfg(test)]

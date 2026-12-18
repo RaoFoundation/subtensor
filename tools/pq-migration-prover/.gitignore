@@ -1,0 +1,14 @@
+/target/
+/guest/target/
+!/guest/Cargo.lock
+/guest-mnemonic/target/
+!/guest-mnemonic/Cargo.lock
+/mnemonic-statement/target/
+/mnemonic-statement/Cargo.lock
+/Cargo.lock
+/statement/Cargo.lock
+/statement/target/
+/logs/
+/r0-mini-secret-succinct.borsh
+/verify-wasm/target/
+/verify-wasm/Cargo.lock

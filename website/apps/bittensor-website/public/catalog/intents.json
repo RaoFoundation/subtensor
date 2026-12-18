@@ -37,7 +37,7 @@
               ]
             }
           ],
-          "description": "Alpha of collateral to add, or ``all`` for every free (not already collateralized) alpha on the hotkey. Uses free stake first; only a shortfall is bought with TAO."
+          "description": "Alpha of collateral to add, or ``all`` for every free alpha on the hotkey (not already miner-collateralized and not pinned by a conviction lock). Uses free stake first; only a shortfall is bought with TAO."
         },
         "hotkey_ss58": {
           "type": "string",
@@ -62,79 +62,10 @@
         "pallet": "SubtensorModule",
         "call": "add_collateral",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3130,
-        "end_line": 3138,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3128-L3138",
+        "line": 3106,
+        "end_line": 3119,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3103-L3119",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
-      }
-    ]
-  },
-  {
-    "name": "add_pool_liquidity",
-    "summary": "Add TAO and tUSD to the canonical pool and receive its shares.",
-    "description": "Add TAO and tUSD to the canonical pool and receive its shares.\n\nTakes at most `amount_tao` and `amount_tusd` in the pool's current\nratio, so one of the two is usually not used in full. Shares earn the\npool's swap fees: they redeem a growing part of both reserves. The first\ndeposit sets the price and must be within 2% of the TAO/USD oracle price.\nFails rather than receiving fewer shares than the reserves now give, less\n`rate_tolerance`.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "CanonicalPool",
-        "add_liquidity"
-      ]
-    ],
-    "docs_url": "/docs/tx/add-pool-liquidity",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "amount_tao": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "string",
-              "pattern": "^\\d+(\\.\\d+)?$",
-              "description": "decimal string, for amounts too large for an exact float"
-            }
-          ],
-          "description": "The most TAO to add."
-        },
-        "amount_tusd": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "string",
-              "pattern": "^\\d+(\\.\\d+)?$",
-              "description": "decimal string, for amounts too large for an exact float"
-            }
-          ],
-          "description": "The most tUSD to add."
-        },
-        "rate_tolerance": {
-          "type": "number",
-          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
-        }
-      },
-      "required": [
-        "amount_tao",
-        "amount_tusd"
-      ],
-      "additionalProperties": false
-    },
-    "cli": "btcli tx add-pool-liquidity --amount-tao <amount> --amount-tusd <amount>",
-    "python_class": "AddPoolLiquidity",
-    "markdown_url": "/llms.mdx/docs/tx/add-pool-liquidity/content.md",
-    "sources": [
-      {
-        "pallet": "CanonicalPool",
-        "call": "add_liquidity",
-        "path": "pallets/canonical-pool/src/lib.rs",
-        "line": 335,
-        "end_line": 343,
-        "url": "/code/pallets/canonical-pool/src/lib.rs#L333-L343",
-        "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
       }
     ]
   },
@@ -161,7 +92,7 @@
         },
         "proxy_type": {
           "type": "string",
-          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
+          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
         },
         "delay": {
           "type": "integer",
@@ -185,9 +116,9 @@
         "pallet": "Proxy",
         "call": "add_proxy",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 338,
-        "end_line": 347,
-        "url": "/code/pallets/proxy/src/lib.rs#L336-L347",
+        "line": 347,
+        "end_line": 356,
+        "url": "/code/pallets/proxy/src/lib.rs#L345-L356",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -273,9 +204,9 @@
         "pallet": "SubtensorModule",
         "call": "add_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1527,
-        "end_line": 1544,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1523-L1544",
+        "line": 1541,
+        "end_line": 1558,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1537-L1558",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -349,55 +280,9 @@
         "pallet": "SubtensorModule",
         "call": "add_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1527,
-        "end_line": 1544,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1523-L1544",
-        "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
-      }
-    ]
-  },
-  {
-    "name": "announce_coldkey_swap",
-    "summary": "Announce (commit to) a coldkey swap; executable after the chain's delay.",
-    "description": "Announce (commit to) a coldkey swap; executable after the chain's delay.\n\nStep one of the two-step coldkey migration: publishes `new_coldkey_ss58`\n(validated before any fee \u2014 destination must not be a hotkey, must not\nhold active locks, and the combined swap work must fit one call) and\nstarts the chain's announcement delay. After the delay, run the\n`swap_coldkey_announced` intent to move EVERYTHING this coldkey owns\n(balance, stake, subnets) to the new key, merging with any assets the\ndestination already holds; check timing with the\n`coldkey_swap_announcement` read. Every announcement, including a\nre-announcement after the chain's reannouncement delay, charges the\nkey-swap cost (0.1 TAO, recycled). While an announcement is pending, the chain\nblocks every other signed extrinsic from this coldkey \u2014 only the\nswap-related calls and shielded (encrypted) submission go through \u2014 so the\naccount is operationally locked for the full delay. Before announcing, be\ncertain you control the new coldkey and have its mnemonic backed up. A\npending announcement can be cancelled with\n`clear_coldkey_swap_announcement`, and the legitimate holder can freeze\nan unauthorized one with `dispute_coldkey_swap`.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "SubtensorModule",
-        "announce_coldkey_swap_v2"
-      ]
-    ],
-    "docs_url": "/docs/tx/announce-coldkey-swap",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "new_coldkey_ss58": {
-          "type": "string",
-          "description": "Coldkey that will take over everything this coldkey owns once the swap executes; validated and reserved before the announcement fee is charged."
-        },
-        "hashed_descriptor": {
-          "type": "string",
-          "description": "Public descriptor hex for a remote hashed destination's registration."
-        }
-      },
-      "required": [
-        "new_coldkey_ss58"
-      ],
-      "additionalProperties": false
-    },
-    "cli": "btcli tx announce-coldkey-swap --new-coldkey <ss58|name>",
-    "python_class": "AnnounceColdkeySwap",
-    "markdown_url": "/llms.mdx/docs/tx/announce-coldkey-swap/content.md",
-    "sources": [
-      {
-        "pallet": "SubtensorModule",
-        "call": "announce_coldkey_swap_v2",
-        "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2504,
-        "end_line": 2547,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2499-L2547",
+        "line": 1541,
+        "end_line": 1558,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1537-L1558",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -442,9 +327,9 @@
         "pallet": "Proxy",
         "call": "announce",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 480,
-        "end_line": 522,
-        "url": "/code/pallets/proxy/src/lib.rs#L478-L522",
+        "line": 489,
+        "end_line": 531,
+        "url": "/code/pallets/proxy/src/lib.rs#L487-L531",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -499,9 +384,9 @@
         "pallet": "SubtensorModule",
         "call": "associate_evm_key",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1776,
-        "end_line": 1784,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1770-L1784",
+        "line": 1796,
+        "end_line": 1804,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1786-L1804",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -539,9 +424,9 @@
         "pallet": "SubtensorModule",
         "call": "try_associate_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1718,
-        "end_line": 1724,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1716-L1724",
+        "line": 1734,
+        "end_line": 1740,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1732-L1740",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -590,9 +475,9 @@
         "pallet": "LimitOrders",
         "call": "authorize_order",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 773,
-        "end_line": 797,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L770-L797",
+        "line": 794,
+        "end_line": 818,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L791-L818",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -632,107 +517,24 @@
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 363,
+        "end_line": 411,
+        "url": "/code/pallets/utility/src/lib.rs#L357-L411",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
-      }
-    ]
-  },
-  {
-    "name": "bridge_out",
-    "summary": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.",
-    "description": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.\n\nPays `amount` of `pay_with` (`tusd` or `tao`) and has the bridge\ndeliver `receive` to `to_address` on its chain: `stable` (the\nstablecoin the bridge locked, one for one against tUSD), `tao`\n(canonical TAO, one for one against TAO the hub reserves), `alpha` (the\nalpha token of `netuid`, a share of the stake the hub holds at the\nsubnet's index hotkey) or `basket` (the token of the validator basket\n`basket`, a share of TAO staked on root at the basket's validators). TAO\nand tUSD trade through the canonical pool on\nthe way when the route needs it. The payment settles in this extrinsic or\nfails as a whole; the asset arrives on the other chain once the bridge has\nrelayed the hub's message, usually within a minute. A bridge releases only\nthe stablecoin it brought in. Fails rather than delivering less than the\ncurrent quote less `rate_tolerance`. The coldkey also pays, in TAO and on\ntop of the amount, the bridge's reserve for one message: the most the hub\npays the transport for it. It goes into the bridge's account, and what the\ntransport does not charge stays there. A plan's `preview` holds the quote\nas `receive` and `minimum`, in units of the delivered asset, and the\nreserve as `message_reserve_tao`.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "Rails",
-        "bridge_out"
-      ]
-    ],
-    "docs_url": "/docs/tx/bridge-out",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "bridge": {
-          "type": "integer",
-          "description": "Id of the bridge: 8453 is Base."
-        },
-        "pay_with": {
-          "type": "string",
-          "description": "The asset paid: tusd or tao."
-        },
-        "amount": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "string",
-              "pattern": "^\\d+(\\.\\d+)?$",
-              "description": "decimal string, for amounts too large for an exact float"
-            }
-          ],
-          "description": "How much of it."
-        },
-        "receive": {
-          "type": "string",
-          "description": "What is delivered: stable, tao, alpha or basket."
-        },
-        "to_address": {
-          "type": "string",
-          "description": "0x address on the bridge's chain that receives it."
-        },
-        "netuid": {
-          "type": "integer",
-          "description": "Subnet of the alpha token, with --receive alpha."
-        },
-        "basket": {
-          "type": "integer",
-          "description": "Id of the validator basket, with --receive basket."
-        },
-        "rate_tolerance": {
-          "type": "number",
-          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
-        }
-      },
-      "required": [
-        "bridge",
-        "pay_with",
-        "amount",
-        "receive",
-        "to_address"
-      ],
-      "additionalProperties": false
-    },
-    "cli": "btcli tx bridge-out --bridge <int> --pay-with <value> --amount <amount> --receive <value> --to-address <value>",
-    "python_class": "BridgeOut",
-    "markdown_url": "/llms.mdx/docs/tx/bridge-out/content.md",
-    "sources": [
-      {
-        "pallet": "Rails",
-        "call": "bridge_out",
-        "path": "pallets/rails/src/lib.rs",
-        "line": 1063,
-        "end_line": 1087,
-        "url": "/code/pallets/rails/src/lib.rs#L1061-L1087",
-        "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       }
     ]
   },
   {
     "name": "burned_register",
     "summary": "Register a hotkey on a subnet by paying the registration cost.",
-    "description": "Register a hotkey on a subnet by paying the registration cost.\n\nPays the subnet's current floating registration cost from the signing\ncoldkey and assigns the hotkey a UID. When the subnet's collateral lock\nshare (p) is zero, the full cost is burned/recycled. When p > 0, the\n`(1 - p)` share is burned and the `p` share is staked to the hotkey and\nlocked as miner collateral (released only through earned emission). The\nexact TAO charge is only known at execution time, so a configured spend\ncap blocks this call until raised. Fails with\n`SubNetRegistrationDisabled` while the subnet's `registration_allowed`\ntoggle is off. On a full subnet, registering evicts the non-immune neuron\nwith the lowest emission (ties broken by older registration block, then\nlower UID), and the new UID can itself be evicted once its immunity\nperiod ends. Use `root_register` instead for the root network\n(netuid 0).",
+    "description": "Register a hotkey on a subnet by paying the registration cost.\n\nPays the subnet's current floating registration cost from the signing\ncoldkey and assigns the hotkey a UID. When the subnet's collateral lock\nshare (p) is zero, the full cost is burned/recycled. When p > 0, the\n`(1 - p)` share is burned and the `p` share is staked to the hotkey and\nlocked as miner collateral (released only through earned emission). The\ncall fails with `RegistrationPriceLimitExceeded` instead of paying a cost\nabove `max_burn_tao`; when that is omitted, the limit is the current cost\nplus `rate_tolerance` (5% by default). A configured spend cap blocks the\ncall unless `max_burn_tao` bounds it. Fails with\n`SubNetRegistrationDisabled` while the subnet's `registration_allowed`\ntoggle is off. On a full subnet, registering evicts the non-immune neuron\nwith the lowest emission (ties broken by older registration block, then\nlower UID), and the new UID can itself be evicted once its immunity\nperiod ends. Use `root_register` instead for the root network\n(netuid 0).",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
     "wraps": [
       [
         "SubtensorModule",
-        "burned_register"
+        "register_limit"
       ]
     ],
     "docs_url": "/docs/tx/burned-register",
@@ -746,6 +548,23 @@
         "hotkey_ss58": {
           "type": "string",
           "description": "Hotkey that receives the UID; defaults to the wallet's hotkey."
+        },
+        "max_burn_tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Maximum registration cost accepted, burn plus collateral requirement; the call fails rather than paying more. Defaults to the current cost plus `rate_tolerance`."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum cost rise accepted when `max_burn_tao` is omitted, as a fraction (0.05 = 5%). Ignored when `max_burn_tao` is given."
         }
       },
       "required": [
@@ -759,11 +578,11 @@
     "sources": [
       {
         "pallet": "SubtensorModule",
-        "call": "burned_register",
+        "call": "register_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 854,
-        "end_line": 860,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L852-L860",
+        "line": 2831,
+        "end_line": 2838,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2829-L2838",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -812,9 +631,9 @@
         "pallet": "LimitOrders",
         "call": "cancel_order",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 690,
-        "end_line": 714,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L688-L714",
+        "line": 711,
+        "end_line": 735,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L709-L735",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -855,9 +674,9 @@
         "pallet": "SubtensorModule",
         "call": "claim_root",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2127,
-        "end_line": 2173,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2123-L2173",
+        "line": 2168,
+        "end_line": 2214,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2164-L2214",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -897,9 +716,9 @@
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2218,
-        "end_line": 2262,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2214-L2262",
+        "line": 2259,
+        "end_line": 2303,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2255-L2303",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -907,7 +726,7 @@
   {
     "name": "clear_coldkey_swap_announcement",
     "summary": "Cancel a pending coldkey swap announcement (after the reannouncement delay).",
-    "description": "Cancel a pending coldkey swap announcement (after the reannouncement delay).\n\nWithdraws this coldkey's own pending swap announcement so the swap can no\nlonger be executed \u2014 use it if you announced to the wrong key or changed\nyour mind. Only clearable once the current block reaches the swap's\nexecute block plus the reannouncement delay \u2014 i.e. roughly the\nannouncement delay (~5 days) PLUS the reannouncement delay (~1 day) after\nannouncing \u2014 so it cannot be used to rapidly cycle announcements. Nothing\nmoves; a fresh `announce_coldkey_swap` can be made afterwards. If the\nannouncement was made by an attacker, `dispute_coldkey_swap` is the\nright call instead.",
+    "description": "Cancel a pending coldkey swap announcement (after the reannouncement delay).\n\nWithdraws this coldkey's own pending swap announcement so the swap can no\nlonger be executed \u2014 use it if you announced to the wrong key or changed\nyour mind. Only clearable once the current block reaches the swap's\nexecute block plus the reannouncement delay \u2014 i.e. roughly the\nannouncement delay (~5 days) PLUS the reannouncement delay (~1 day) after\nannouncing \u2014 so it cannot be used to rapidly cycle announcements. Nothing\nmoves; use `swap_coldkey` for a new swap, since announcements are closed. If the\nannouncement was made by an attacker, `dispute_coldkey_swap` is the\nright call instead.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -932,10 +751,52 @@
         "pallet": "SubtensorModule",
         "call": "clear_coldkey_swap_announcement",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2813,
-        "end_line": 2830,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2807-L2830",
+        "line": 2788,
+        "end_line": 2805,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2782-L2805",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "close_buy_long",
+    "summary": "Close your buying long on a subnet: the locked alpha repays the TAO, and you get the rest.",
+    "description": "Close your buying long on a subnet: the locked alpha repays the TAO, and you get the rest.\n\nCloses the whole buying long; there is no partial close. The chain settles\nthe accrued interest by selling a part of the locked alpha, sells more of it\nto put the borrowed TAO back into the pool, puts back the alpha it took out\nof the pool at the open, and returns what is left of the locked alpha to\nyour stake on the hotkey it came from. Both sales pay no swap fee.\n\nThe close takes no TAO from the free balance. It fails with\n`CloseInsolvent` when the locked alpha does not sell for the borrowed TAO;\nsuch a buying long stays open until the price rises enough, or until it\ndefaults. The `quote_close_buy_long` read gives the amounts now. A plan's\n`preview` holds `interest_tao`, `interest_alpha_sold`, `repay_tao`,\n`repay_alpha_sold` and `collateral_returned_alpha` as exact decimal\nstrings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "close_buy_long"
+      ]
+    ],
+    "docs_url": "/docs/tx/close-buy-long",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet of the buying long to close."
+        }
+      },
+      "required": [
+        "netuid"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx close-buy-long --netuid <int>",
+    "python_class": "CloseBuyLong",
+    "markdown_url": "/llms.mdx/docs/tx/close-buy-long/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "close_buy_long",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1080,
+        "end_line": 1083,
+        "url": "/code/pallets/lending/src/lib.rs#L1078-L1083",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
   },
@@ -979,10 +840,98 @@
         "pallet": "SubtensorModule",
         "call": "close_gamma_deposit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3251,
-        "end_line": 3257,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3249-L3257",
+        "line": 3232,
+        "end_line": 3238,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3230-L3238",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "close_long",
+    "summary": "Close your long on a subnet: repay the borrowed TAO and get the collateral back.",
+    "description": "Close your long on a subnet: repay the borrowed TAO and get the collateral back.\n\nCloses the whole long; there is no partial close. The chain settles the\naccrued interest by selling a part of the collateral, takes the borrowed TAO\nfrom the coldkey's free balance, puts it and the alpha it was taken out with\nback into the pool, and returns what is left of the collateral to your stake\non the hotkey it came from.\n\nHave the borrowed TAO as free balance: the close fails with\n`InsufficientBalance` without it. The free balance pays the borrowed TAO\nonly, never interest: the interest is paid by the sale of collateral,\nwhatever that sale pays.\nThe `quote_close_long` read gives the amounts now. A plan's `preview`\nholds `interest_tao`, `interest_alpha_sold`, `repay_tao` and\n`collateral_returned_alpha` as exact decimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "close_long"
+      ]
+    ],
+    "docs_url": "/docs/tx/close-long",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet of the long to close."
+        }
+      },
+      "required": [
+        "netuid"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx close-long --netuid <int>",
+    "python_class": "CloseLong",
+    "markdown_url": "/llms.mdx/docs/tx/close-long/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "close_long",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 997,
+        "end_line": 1000,
+        "url": "/code/pallets/lending/src/lib.rs#L995-L1000",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "close_short",
+    "summary": "Close your short on a subnet: buy the alpha back and get the rest of the locked TAO.",
+    "description": "Close your short on a subnet: buy the alpha back and get the rest of the locked TAO.\n\nCloses the whole short; there is no partial close. The chain settles the\naccrued interest from the collateral, buys the owed alpha back from the pool\nwith the locked TAO (the proceeds first, then the collateral), burns it, and\nrefunds what is left to the coldkey's free balance. The close is paid from\nthe locked TAO only: it never takes TAO from the free balance. Interest\nthe collateral cannot pay is forgiven at the close.\n\nThe close fails rather than paying more for the buy-back than the quote plus\n`rate_tolerance`. It fails with `CloseInsolvent` when the locked TAO\ncannot pay the buy-back; such a short stays open until the price falls\nenough for a close, or until its collateral runs out and it defaults. The\n`quote_close_short` read gives the cost and the refund now. That cost is\nwhat the close pays: the pool formula rounded up, plus the safety margin.\nThe quote and the close are the same numbers. A plan's\n`preview` holds `interest_tao`, `buyback_cost_tao`, `max_tao_in` and\n`refund_tao` as exact decimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "close_short"
+      ]
+    ],
+    "docs_url": "/docs/tx/close-short",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet of the short to close."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum buy-back TAO is the quoted cost \u00d7 (1 + this fraction). The default is 0.05: quoted cost \u00d7 1.05 (5% above the quote). Set --rate-tolerance to override the default. The close fails with `SlippageExceeded` instead of paying more."
+        }
+      },
+      "required": [
+        "netuid"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx close-short --netuid <int>",
+    "python_class": "CloseShort",
+    "markdown_url": "/llms.mdx/docs/tx/close-short/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "close_short",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 966,
+        "end_line": 973,
+        "url": "/code/pallets/lending/src/lib.rs#L964-L973",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
   },
@@ -1047,9 +996,9 @@
         "pallet": "SubtensorModule",
         "call": "commit_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3405,
-        "end_line": 3413,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3403-L3413",
+        "line": 3386,
+        "end_line": 3394,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3384-L3394",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1127,18 +1076,18 @@
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2069,
-        "end_line": 2085,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2067-L2085",
+        "line": 2110,
+        "end_line": 2126,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2108-L2126",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3443,
-        "end_line": 3461,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3441-L3461",
+        "line": 3424,
+        "end_line": 3442,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3422-L3442",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1198,9 +1147,9 @@
         "pallet": "Crowdloan",
         "call": "contribute",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 442,
-        "end_line": 538,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L440-L538",
+        "line": 494,
+        "end_line": 590,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L492-L590",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -1208,7 +1157,7 @@
   {
     "name": "create_crowdloan",
     "summary": "Open a crowdloan raising up to `cap_tao` by `end` block.",
-    "description": "Open a crowdloan raising up to `cap_tao` by `end` block.\n\nLocks `deposit_tao` from the creator (it counts toward the raise and\ncomes back when the loan is dissolved) and opens the loan for\ncontributions until `end`. Provide exactly one of `target_ss58` (the\naddress that receives the raised funds on finalize) or `call` (an inner\nintent, `{\"op\": ..., ...args}`, dispatched with the creator's origin on\nfinalize) \u2014 supplying both or neither is rejected. If the cap is reached\nthe creator finalizes with `finalize_crowdloan`. Passing `end` only\nstops new contributions \u2014 nothing is refunded automatically: the creator\nreturns contributions with `refund_crowdloan` (contributors may also\n`withdraw_crowdloan` themselves) and then `dissolve_crowdloan` to\nrecover the deposit.",
+    "description": "Open a crowdloan raising up to `cap_tao` by `end` block.\n\nLocks `deposit_tao` from the creator (it counts toward the raise and\ncomes back when the loan is dissolved) and opens the loan for\ncontributions until `end`. Provide exactly one of `target_ss58` (the\naddress that receives the raised funds on finalize) or `call` (an inner\nintent, `{\"op\": ..., ...args}`, dispatched with the creator's origin on\nfinalize) \u2014 supplying both or neither is rejected. Submit burned hotkey\nregistration separately from the crowdloan. If the cap is reached\nthe creator finalizes with `finalize_crowdloan`. Passing `end` only\nstops new contributions \u2014 nothing is refunded automatically: the creator\nreturns contributions with `refund_crowdloan` (contributors may also\n`withdraw_crowdloan` themselves) and then `dissolve_crowdloan` to\nrecover the deposit.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -1290,9 +1239,9 @@
         "pallet": "Crowdloan",
         "call": "create",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 343,
-        "end_line": 427,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L333-L427",
+        "line": 361,
+        "end_line": 479,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L354-L479",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -1324,7 +1273,7 @@
       "properties": {
         "proxy_type": {
           "type": "string",
-          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
+          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
         },
         "delay": {
           "type": "integer",
@@ -1350,27 +1299,27 @@
         "pallet": "Proxy",
         "call": "create_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 403,
-        "end_line": 415,
-        "url": "/code/pallets/proxy/src/lib.rs#L401-L415",
+        "line": 412,
+        "end_line": 424,
+        "url": "/code/pallets/proxy/src/lib.rs#L410-L424",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       },
       {
         "pallet": "Proxy",
         "call": "create_protected_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 779,
-        "end_line": 791,
-        "url": "/code/pallets/proxy/src/lib.rs#L776-L791",
+        "line": 792,
+        "end_line": 804,
+        "url": "/code/pallets/proxy/src/lib.rs#L789-L804",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       },
       {
         "pallet": "Proxy",
         "call": "create_safe_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 800,
-        "end_line": 808,
-        "url": "/code/pallets/proxy/src/lib.rs#L797-L808",
+        "line": 813,
+        "end_line": 821,
+        "url": "/code/pallets/proxy/src/lib.rs#L810-L821",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -1498,9 +1447,49 @@
         "pallet": "SubtensorModule",
         "call": "deposit_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3298,
-        "end_line": 3306,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3296-L3306",
+        "line": 3279,
+        "end_line": 3287,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3277-L3287",
+        "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "disassociate_hotkey",
+    "summary": "Release a hotkey owned by the signing coldkey so any coldkey can associate it.",
+    "description": "Release a hotkey owned by the signing coldkey so any coldkey can associate it.\n\nThe reverse of `AssociateHotkey`. The chain refuses while anything still\nrefers to the hotkey: stake, a registration, children, take, a root fund or\nclaim, an auto-stake route, swap lineage, voting power, a lease payout, a\ngamma deposit, a service, collateral or a lock.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "SubtensorModule",
+        "disassociate_hotkey"
+      ]
+    ],
+    "docs_url": "/docs/tx/disassociate-hotkey",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Hotkey to release from the signing coldkey."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx disassociate-hotkey",
+    "python_class": "DisassociateHotkey",
+    "markdown_url": "/llms.mdx/docs/tx/disassociate-hotkey/content.md",
+    "sources": [
+      {
+        "pallet": "SubtensorModule",
+        "call": "disassociate_hotkey",
+        "path": "pallets/subtensor/src/macros/dispatches.rs",
+        "line": 3450,
+        "end_line": 3453,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3448-L3453",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1533,9 +1522,9 @@
         "pallet": "SubtensorModule",
         "call": "dispute_coldkey_swap",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2641,
-        "end_line": 2659,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2639-L2659",
+        "line": 2594,
+        "end_line": 2612,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2592-L2612",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1575,9 +1564,9 @@
         "pallet": "Crowdloan",
         "call": "dissolve",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 781,
-        "end_line": 823,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L779-L823",
+        "line": 864,
+        "end_line": 909,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L862-L909",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -1671,9 +1660,9 @@
         "pallet": "LimitOrders",
         "call": "execute_batched_orders",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 668,
-        "end_line": 681,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L666-L681",
+        "line": 689,
+        "end_line": 702,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L687-L702",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -1717,9 +1706,9 @@
         "pallet": "LimitOrders",
         "call": "execute_orders",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 616,
-        "end_line": 641,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L614-L641",
+        "line": 637,
+        "end_line": 662,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L635-L662",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -1794,9 +1783,9 @@
         "pallet": "Proxy",
         "call": "proxy_announced",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 601,
-        "end_line": 631,
-        "url": "/code/pallets/proxy/src/lib.rs#L591-L631",
+        "line": 610,
+        "end_line": 644,
+        "url": "/code/pallets/proxy/src/lib.rs#L600-L644",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -1836,9 +1825,9 @@
         "pallet": "Crowdloan",
         "call": "finalize",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 615,
-        "end_line": 692,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L613-L692",
+        "line": 667,
+        "end_line": 775,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L665-L775",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -2007,18 +1996,18 @@
         "pallet": "Proxy",
         "call": "kill_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 435,
-        "end_line": 461,
-        "url": "/code/pallets/proxy/src/lib.rs#L433-L461",
+        "line": 444,
+        "end_line": 470,
+        "url": "/code/pallets/proxy/src/lib.rs#L442-L470",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       },
       {
         "pallet": "Proxy",
         "call": "kill_safe_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 817,
-        "end_line": 839,
-        "url": "/code/pallets/proxy/src/lib.rs#L814-L839",
+        "line": 830,
+        "end_line": 852,
+        "url": "/code/pallets/proxy/src/lib.rs#L827-L852",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -2082,9 +2071,9 @@
         "pallet": "SubtensorModule",
         "call": "lock_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2904,
-        "end_line": 2912,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2902-L2912",
+        "line": 2879,
+        "end_line": 2887,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2877-L2887",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2160,9 +2149,9 @@
         "pallet": "SubtensorModule",
         "call": "mint_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3188,
-        "end_line": 3204,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3186-L3204",
+        "line": 3169,
+        "end_line": 3185,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3167-L3185",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2249,9 +2238,9 @@
         "pallet": "SubtensorModule",
         "call": "mint_gamma_with_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3212,
-        "end_line": 3230,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3210-L3230",
+        "line": 3193,
+        "end_line": 3211,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3191-L3211",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2321,9 +2310,9 @@
         "pallet": "SubtensorModule",
         "call": "move_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3238,
-        "end_line": 3246,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3236-L3246",
+        "line": 3219,
+        "end_line": 3227,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3217-L3227",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2368,9 +2357,9 @@
         "pallet": "SubtensorModule",
         "call": "move_lock",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2928,
-        "end_line": 2935,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2926-L2935",
+        "line": 2903,
+        "end_line": 2910,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2901-L2910",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2469,36 +2458,36 @@
         "pallet": "SubtensorModule",
         "call": "move_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1361,
-        "end_line": 1382,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1354-L1382",
+        "line": 1367,
+        "end_line": 1388,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1360-L1388",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "move_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1681,
-        "end_line": 1706,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1674-L1706",
+        "line": 1697,
+        "end_line": 1722,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1690-L1722",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2218,
-        "end_line": 2262,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2214-L2262",
+        "line": 2259,
+        "end_line": 2303,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2255-L2303",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 363,
+        "end_line": 411,
+        "url": "/code/pallets/utility/src/lib.rs#L357-L411",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -2593,36 +2582,36 @@
         "pallet": "SubtensorModule",
         "call": "move_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1361,
-        "end_line": 1382,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1354-L1382",
+        "line": 1367,
+        "end_line": 1388,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1360-L1388",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "swap_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1470,
-        "end_line": 1489,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1463-L1489",
+        "line": 1484,
+        "end_line": 1503,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1477-L1503",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "swap_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1641,
-        "end_line": 1664,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1634-L1664",
+        "line": 1657,
+        "end_line": 1680,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1650-L1680",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 363,
+        "end_line": 411,
+        "url": "/code/pallets/utility/src/lib.rs#L357-L411",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -2675,6 +2664,18 @@
         "timepoint": {
           "type": "object",
           "description": "Block height and extrinsic index of the approval that opened the operation, as a JSON object {\"height\": ..., \"index\": ...}. Omit on the first approval; required on every later one (read it with the multisig query)."
+        },
+        "call_data": {
+          "type": "string",
+          "description": "Original prepared SCALE call bytes from multisig_call_data; reuse for every later approval."
+        },
+        "call_hash": {
+          "type": "string",
+          "description": "Original prepared call hash; reject any change before signing."
+        },
+        "call_spec_version": {
+          "type": "integer",
+          "description": "Runtime spec version used to prepare the original call bytes."
         }
       },
       "required": [
@@ -2691,7 +2692,7 @@
   {
     "name": "multisig_cancel",
     "summary": "Cancel an ongoing multisig operation (only the original depositor may).",
-    "description": "Cancel an ongoing multisig operation (only the original depositor may).\n\nAbandons a pending operation before it collects enough approvals: the\nstored approvals are discarded and the deposit reserved at opening is\nreturned. Only the signatory who opened the operation (and paid the\ndeposit) may cancel it. The threshold, signatory set, call, and opening\n`timepoint` must all match the pending operation exactly.",
+    "description": "Cancel an ongoing multisig operation (only the original depositor may).\n\nAbandons a pending operation before it collects enough approvals: the\nstored approvals are discarded and the deposit reserved at opening is\nreturned. Only the signatory who opened the operation (and paid the\ndeposit) may cancel it. The threshold, signatory set, original call hash,\nand opening `timepoint` must all match the pending operation exactly.\nThe original `call` is retained for display, never rebuilt. Pass its\ncommitted `call_hash` or let the SDK find it by the opening timepoint.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -2717,28 +2718,31 @@
           "type": "array",
           "description": "The other members of the multisig (every signatory except the signer), as a JSON list of addresses. The same set must be given on every approval; order does not matter (sorted automatically)."
         },
+        "timepoint": {
+          "type": "object",
+          "description": "Block height and extrinsic index of the approval that opened the operation, as a JSON object {\"height\": ..., \"index\": ...}. Required \u2014 it identifies which pending operation to cancel."
+        },
         "call": {
           "type": "object",
-          "description": "The inner call to dispatch from the multisig account, as a JSON object {\"op\": <intent name>, ...args}. All approvals must describe the identical call \u2014 it is matched by hash. Its arguments must be fully explicit, since it runs as the multisig account, not the signer's wallet."
+          "description": "Original intent, retained for display only; never rebuilt to cancel."
         },
         "account_mode": {
           "type": "string",
           "description": "Account derivation mode: legacy or safe; must match every approval."
         },
-        "timepoint": {
-          "type": "object",
-          "description": "Block height and extrinsic index of the approval that opened the operation, as a JSON object {\"height\": ..., \"index\": ...}. Required \u2014 it identifies which pending operation to cancel."
+        "call_hash": {
+          "type": "string",
+          "description": "Original committed 32-byte call hash as 0x-prefixed hex. When omitted, find the pending operation by its opening timepoint; never rebuild the inner call."
         }
       },
       "required": [
         "threshold",
         "other_signatories",
-        "call",
         "timepoint"
       ],
       "additionalProperties": false
     },
-    "cli": "btcli tx multisig-cancel --threshold <int> --other-signatories <a,b,c> --call '<json>' --timepoint '<json>'",
+    "cli": "btcli tx multisig-cancel --threshold <int> --other-signatories <a,b,c> --timepoint '<json>'",
     "python_class": "MultisigCancel",
     "markdown_url": "/llms.mdx/docs/tx/multisig-cancel/content.md"
   },
@@ -2782,6 +2786,18 @@
         "timepoint": {
           "type": "object",
           "description": "Block height and extrinsic index of the approval that opened the operation, as a JSON object {\"height\": ..., \"index\": ...}. Omit on the first approval; required on every later one (read it with the multisig query)."
+        },
+        "call_data": {
+          "type": "string",
+          "description": "Original prepared SCALE call bytes from multisig_call_data; reuse for every later approval."
+        },
+        "call_hash": {
+          "type": "string",
+          "description": "Original prepared call hash; reject any change before signing."
+        },
+        "call_spec_version": {
+          "type": "integer",
+          "description": "Runtime spec version used to prepare the original call bytes."
         }
       },
       "required": [
@@ -2838,6 +2854,337 @@
     "cli": "btcli tx multisig-threshold-1 --other-signatories <a,b,c> --call '<json>'",
     "python_class": "MultisigThreshold1",
     "markdown_url": "/llms.mdx/docs/tx/multisig-threshold-1/content.md"
+  },
+  {
+    "name": "open_buy_long",
+    "summary": "Open a buying long on a subnet. Pass the alpha to lock, or the TAO to borrow.",
+    "description": "Open a buying long on a subnet. Pass the alpha to lock, or the TAO to borrow.\n\nA buying long is a long on the alpha price with borrowed TAO. The chain\nlocks alpha from the stake on `hotkey`, takes TAO out of the pool as a\nborrow does, and spends that TAO at once on alpha from the same pool. The\nbought alpha is locked with your alpha. You never receive the TAO. The buy\npays the normal swap fee.\n\n`--alpha` locks that alpha and borrows the most TAO the cover allows, and\nno more than the lift cap. `--tao` borrows that TAO and locks the alpha\n`quote_open_buy_long` says the cover needs. Pass one of the two, not\nboth. The cover counts the alpha you lock and the alpha the chain takes out\nof the pool with the TAO. The bought alpha does not count towards it.\n\n`rate_tolerance` says how far the pool may move between the quote and the\nopen. The open fails with `SlippageExceeded` rather than buying less alpha\nthan the quote less `rate_tolerance`. The command keeps the same cushion\non the collateral, as a borrow does: with `--tao` it locks\n`ceil(least * (1 + rate_tolerance))`, and with `--alpha` it borrows the\nmost TAO that `alpha / (1 + rate_tolerance)` covers. Pass `--collateral`\nwith `--tao` to lock your own amount; the command then adds no cushion.\n\nInterest accrues in every block on the borrowed TAO and is charged on a\nfixed interval. The chain pays it by selling a part of the locked alpha,\nwith no swap fee, and burns the TAO. `close_buy_long` sells locked alpha\nto put the borrowed TAO back into the pool and returns the rest of the\nalpha to your stake. A buying long gains alpha when the price rises and\nloses alpha when it falls. A buying long whose locked alpha a charge uses\nup defaults, and a buying long that is still open after the longest\nduration (7 days at launch) defaults too: the pool keeps the alpha that pays\nthe borrowed TAO and the rest goes back to your stake.\n\nA coldkey holds at most one buying long on a subnet, next to at most one\nborrow and one short. A plan's `preview` holds `borrowed_tao`,\n`collateral_alpha`, `bought_alpha` and `min_alpha_out` as exact\ndecimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_buy_long"
+      ]
+    ],
+    "docs_url": "/docs/tx/open-buy-long",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose alpha the long buys."
+        },
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Hotkey whose stake the alpha is taken from and returned to."
+        },
+        "tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO to borrow. The chain spends it on alpha and locks that alpha. The command locks the least alpha the cover needs now, plus the cushion of --rate-tolerance. Pass this or --alpha, not both."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha covers with the cushion of --rate-tolerance to spare, within the lift cap, and buys alpha with it. Pass this or --tao, not both."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of buying more than this below the quote. It is also the cushion on the collateral: with --tao the command locks this much more alpha than the cover needs now, and with --alpha it borrows the most TAO that the alpha covers with this much to spare."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit it and the command locks the least alpha the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. Not with --alpha, which already names the alpha to lock."
+        }
+      },
+      "required": [
+        "netuid",
+        "hotkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx open-buy-long --netuid <int> --hotkey <ss58|name>",
+    "python_class": "OpenBuyLong",
+    "markdown_url": "/llms.mdx/docs/tx/open-buy-long/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "open_buy_long",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1056,
+        "end_line": 1073,
+        "url": "/code/pallets/lending/src/lib.rs#L1054-L1073",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "open_long",
+    "summary": "Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow.",
+    "description": "Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow.\n\n`--alpha` locks that alpha from the stake on `hotkey` and borrows the\nmost TAO the cover allows, and no more than the lift cap (the borrowed TAO\nof the subnet's longs may be at most the configured share of the pool TAO\nafter the lift). `--tao` borrows that TAO and locks the alpha\n`quote_open_long` says the cover needs. Pass one of the two, not both.\nThe chain takes alpha out of the pool with the TAO, in the pool's own\nratio, so the price does not move. The long owes the TAO back:\n`close_long` repays it and returns the collateral to the same stake.\n\nThe pool can move between the quote and the open, and the cover moves with\nit. So the command keeps a cushion of `rate_tolerance` on the collateral.\nWith `--tao` it locks `ceil(least * (1 + rate_tolerance))`, where\n`least` is the least alpha the cover needs now. With `--alpha` it\nborrows the most TAO that `alpha / (1 + rate_tolerance)` covers, and\nlocks all of the alpha. A move that raises the cover by no more than the\ntolerance does not fail the open; a larger move fails it with\n`CoverageNotMet`. Pass `--collateral` with `--tao` to lock your own\namount; the command then adds no cushion.\n\nThe collateral is fixed at the open: there is no top-up. While it is locked\nit is not stake and earns no emission.\n\nInterest accrues in every block and is charged on a fixed interval. The\nchain pays it by selling a part of the collateral, with no swap fee, and\nburns the TAO. Interest is never taken from the free balance. A long\nwhose collateral a charge uses up defaults, and a long that is still\nopen after the longest duration (7 days at launch) defaults too: the pool\nkeeps the collateral that pays what the long owes, you keep the borrowed\nTAO, and the rest of the collateral goes back to your stake. Close it\nyourself before that if you want the collateral back.\n\nA coldkey holds at most one long on a subnet. A plan's `preview` holds\n`borrowed_tao` and `collateral_alpha` as exact decimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_long"
+      ]
+    ],
+    "docs_url": "/docs/tx/open-long",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose pool the long borrows TAO from."
+        },
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Hotkey whose stake the collateral is taken from and returned to."
+        },
+        "tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO to borrow. The pool pays it to the free balance. The command locks the least alpha the cover needs now, plus the cushion of --rate-tolerance. Pass this or --alpha, not both."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha covers with the cushion of --rate-tolerance to spare, within the lift cap. Pass this or --tao, not both."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Cushion on the collateral, as a fraction (0.05 = 5%). With --tao the command locks this much more alpha than the cover needs now. With --alpha it borrows the most TAO that the alpha covers with this much to spare. A move of the pool that raises the cover by no more than this does not fail the open."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit it and the command locks the least alpha the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. Not with --alpha, which already names the alpha to lock."
+        }
+      },
+      "required": [
+        "netuid",
+        "hotkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx open-long --netuid <int> --hotkey <ss58|name>",
+    "python_class": "OpenLong",
+    "markdown_url": "/llms.mdx/docs/tx/open-long/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "open_long",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 980,
+        "end_line": 989,
+        "url": "/code/pallets/lending/src/lib.rs#L978-L989",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "open_short",
+    "summary": "Open a short on a subnet's alpha: name the alpha to sell.",
+    "description": "Open a short on a subnet's alpha: name the alpha to sell.\n\nThe chain mints `alpha` and sells it into the subnet pool. The TAO the\nsale pays (the proceeds) is locked with your TAO collateral. The short owes\nthe alpha back: `close_short` buys it back with the locked TAO and refunds\nthe rest. The short gains when the alpha price falls and loses when it\nrises.\n\nThe collateral and the proceeds together must reach the cover, a multiple\nof the short's size at the price at the start of the block of the open (4\ntimes at launch). The collateral is fixed at the open: there is no top-up.\n\nThe command reads `quote_open_short` and fills in the collateral. The\npool can move between the quote and the open, so it does not lock the bare\nminimum of the quote. It locks `ceil(cover * (1 + rate_tolerance)) -\nmin_tao_out`: enough to meet the cover when the price is up to\n`rate_tolerance` above the quote and the sale pays as little as the price\nbound allows. A move inside the tolerance does not fail the open. A larger\nmove does: with `SlippageExceeded` when the sale pays too little, and\nwith `CoverageNotMet` when the price rose too far. Pass `collateral` to\nlock your own amount; the command then adds no cushion.\n\nInterest accrues in every block and is charged on a fixed interval. It is\ntaken from the collateral and burned as TAO: it leaves the total supply of\nTAO, and the pool is not touched. This does not lower the alpha the short\nowes. A short\nwhose collateral cannot pay a charge defaults: the chain buys the alpha\nback with the proceeds, as far as they reach, and the position ends. A\ndefault refunds nothing: TAO the buy-back does not spend goes into the\npool. Close a short that is in profit before its collateral runs out. A\nshort that is still open after the longest duration (7 days at launch) is\nclosed by the chain, in full and with no price bound, at a random block of\nthe next day: no one knows the block ahead of time. If the locked TAO cannot\npay for the whole buy-back, the short stays open and pays the highest rate,\nand the chain tries the close again at each interest charge until the close\ngoes through or the short defaults. Close it yourself before the 7 days end\nif you want your own price limit.\n\nA coldkey holds at most one short on a subnet. The open fails rather than\nselling for less than the quote less `rate_tolerance`. A plan's\n`preview` holds `proceeds_tao`, `min_tao_out`, `cover_tao`,\n`min_collateral_tao` (the least collateral on the pool as it is now) and\n`collateral_tao` (what the open locks) as exact decimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_short"
+      ]
+    ],
+    "docs_url": "/docs/tx/open-short",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose alpha the short borrows and sells."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion."
+        }
+      },
+      "required": [
+        "netuid",
+        "alpha"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx open-short --netuid <int> --alpha <amount>",
+    "python_class": "OpenShort",
+    "markdown_url": "/llms.mdx/docs/tx/open-short/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "open_short",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 950,
+        "end_line": 959,
+        "url": "/code/pallets/lending/src/lib.rs#L948-L959",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "open_short_with_root_stake",
+    "summary": "Open a short whose collateral is a lock on your root stake.",
+    "description": "Open a short whose collateral is a lock on your root stake.\n\nSame economics as :class:`OpenShort`, except the collateral `C` is not taken from\nfree TAO: it locks `C` of your existing stake on root (netuid 0) on `hotkey_ss58`.\nThat stake stays staked and keeps earning root dividends; only the locked amount cannot\nbe unstaked, moved, transferred, or swapped. Sale proceeds stay in lending custody. The\nfree-TAO call `open_short` is unchanged.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_short_with_root_stake"
+      ]
+    ],
+    "docs_url": "/docs/tx/open-short-with-root-stake",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose alpha the short borrows and sells."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral."
+        },
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Hotkey whose root stake is locked as collateral. The stake stays on root."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion."
+        }
+      },
+      "required": [
+        "netuid",
+        "alpha",
+        "hotkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx open-short-with-root-stake --netuid <int> --alpha <amount> --hotkey <ss58|name>",
+    "python_class": "OpenShortWithRootStake",
+    "markdown_url": "/llms.mdx/docs/tx/open-short-with-root-stake/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "open_short_with_root_stake",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1137,
+        "end_line": 1147,
+        "url": "/code/pallets/lending/src/lib.rs#L1135-L1147",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
   },
   {
     "name": "pow_register",
@@ -2912,9 +3259,9 @@
         "pallet": "SubtensorModule",
         "call": "pow_register",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 867,
-        "end_line": 876,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L865-L876",
+        "line": 869,
+        "end_line": 878,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L867-L878",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2954,9 +3301,9 @@
         "pallet": "Crowdloan",
         "call": "refund",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 706,
-        "end_line": 768,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L704-L768",
+        "line": 789,
+        "end_line": 851,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L787-L851",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -3000,9 +3347,9 @@
         "pallet": "SubtensorModule",
         "call": "register_leased_network",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1880,
-        "end_line": 1886,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1878-L1886",
+        "line": 1921,
+        "end_line": 1927,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1919-L1927",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3040,9 +3387,9 @@
         "pallet": "SubtensorModule",
         "call": "register_network",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1064,
-        "end_line": 1066,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1062-L1066",
+        "line": 1071,
+        "end_line": 1073,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1069-L1073",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3087,9 +3434,9 @@
         "pallet": "Proxy",
         "call": "reject_announcement",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 566,
-        "end_line": 578,
-        "url": "/code/pallets/proxy/src/lib.rs#L561-L578",
+        "line": 575,
+        "end_line": 587,
+        "url": "/code/pallets/proxy/src/lib.rs#L570-L587",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -3122,58 +3469,43 @@
         "pallet": "SubtensorModule",
         "call": "release_own_coldkey_swap_destination_reservation",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2842,
-        "end_line": 2848,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2838-L2848",
+        "line": 2817,
+        "end_line": 2823,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2813-L2823",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
   },
   {
-    "name": "remove_pool_liquidity",
-    "summary": "Redeem shares of the canonical pool for TAO and tUSD.",
-    "description": "Redeem shares of the canonical pool for TAO and tUSD.\n\nBurns `shares` (`all` for every share you hold) and pays their part of\nboth reserves, which includes the swap fees the pool earned since you\nadded. Open even while the pool is disabled. Fails rather than receiving\nless of either asset than the reserves now give, less `rate_tolerance`.",
+    "name": "remark",
+    "summary": "Record a text remark on chain from the coldkey.",
+    "description": "Record a text remark on chain from the coldkey.\n\nThe text is sent as its UTF-8 bytes in a `System.remark_with_event`\nextrinsic. The call changes no state, but the block keeps the extrinsic and\na `System.Remarked` event with the dispatching account (the proxied\naccount when sent through a proxy) and the blake2-256 hash of the text, so\nanyone can check that the account sent that text at that block. This works\nfor every key type the wallet signs with, including post-quantum coldkeys.\nA proxy needs an `Any`, `NonCritical`, `NonTransfer` or\n`NonFungible` grant to send it; narrower proxy types such as `Owner`\ndo not allow remarks.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
     "wraps": [
       [
-        "CanonicalPool",
-        "remove_liquidity"
+        "System",
+        "remark_with_event"
       ]
     ],
-    "docs_url": "/docs/tx/remove-pool-liquidity",
+    "docs_url": "/docs/tx/remark",
     "input_schema": {
       "type": "object",
       "properties": {
-        "shares": {
+        "remark": {
           "type": "string",
-          "description": "Shares to redeem, a whole number, or all."
-        },
-        "rate_tolerance": {
-          "type": "number",
-          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
+          "description": "Text to record on chain."
         }
       },
       "required": [
-        "shares"
+        "remark"
       ],
       "additionalProperties": false
     },
-    "cli": "btcli tx remove-pool-liquidity --shares <value>",
-    "python_class": "RemovePoolLiquidity",
-    "markdown_url": "/llms.mdx/docs/tx/remove-pool-liquidity/content.md",
-    "sources": [
-      {
-        "pallet": "CanonicalPool",
-        "call": "remove_liquidity",
-        "path": "pallets/canonical-pool/src/lib.rs",
-        "line": 349,
-        "end_line": 357,
-        "url": "/code/pallets/canonical-pool/src/lib.rs#L347-L357",
-        "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-      }
-    ]
+    "cli": "btcli tx remark --remark <value>",
+    "python_class": "Remark",
+    "markdown_url": "/llms.mdx/docs/tx/remark/content.md"
   },
   {
     "name": "remove_proxies",
@@ -3208,9 +3540,9 @@
         "pallet": "Proxy",
         "call": "remove_proxies",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 377,
-        "end_line": 381,
-        "url": "/code/pallets/proxy/src/lib.rs#L375-L381",
+        "line": 386,
+        "end_line": 390,
+        "url": "/code/pallets/proxy/src/lib.rs#L384-L390",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -3258,9 +3590,9 @@
         "pallet": "Proxy",
         "call": "remove_proxy",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 358,
-        "end_line": 367,
-        "url": "/code/pallets/proxy/src/lib.rs#L356-L367",
+        "line": 367,
+        "end_line": 376,
+        "url": "/code/pallets/proxy/src/lib.rs#L365-L376",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -3305,9 +3637,9 @@
         "pallet": "Proxy",
         "call": "remove_announcement",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 539,
-        "end_line": 549,
-        "url": "/code/pallets/proxy/src/lib.rs#L534-L549",
+        "line": 548,
+        "end_line": 558,
+        "url": "/code/pallets/proxy/src/lib.rs#L543-L558",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -3396,36 +3728,36 @@
         "pallet": "SubtensorModule",
         "call": "remove_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 604,
-        "end_line": 616,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L597-L616",
+        "line": 605,
+        "end_line": 618,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L597-L618",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "remove_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1585,
-        "end_line": 1606,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1578-L1606",
+        "line": 1600,
+        "end_line": 1622,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1592-L1622",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2218,
-        "end_line": 2262,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2214-L2262",
+        "line": 2259,
+        "end_line": 2303,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2255-L2303",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 363,
+        "end_line": 411,
+        "url": "/code/pallets/utility/src/lib.rs#L357-L411",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -3515,36 +3847,36 @@
         "pallet": "SubtensorModule",
         "call": "remove_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1585,
-        "end_line": 1606,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1578-L1606",
+        "line": 1600,
+        "end_line": 1622,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1592-L1622",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "remove_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 604,
-        "end_line": 616,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L597-L616",
+        "line": 605,
+        "end_line": 618,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L597-L618",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2218,
-        "end_line": 2262,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2214-L2262",
+        "line": 2259,
+        "end_line": 2303,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2255-L2303",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 363,
+        "end_line": 411,
+        "url": "/code/pallets/utility/src/lib.rs#L357-L411",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -3584,9 +3916,9 @@
         "pallet": "SubtensorModule",
         "call": "serve_axon",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 656,
-        "end_line": 679,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L654-L679",
+        "line": 658,
+        "end_line": 681,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L656-L681",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3688,9 +4020,9 @@
         "pallet": "SubtensorModule",
         "call": "reveal_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3418,
-        "end_line": 3438,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3416-L3438",
+        "line": 3399,
+        "end_line": 3419,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3397-L3419",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3728,9 +4060,9 @@
         "pallet": "SubtensorModule",
         "call": "root_register",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 841,
-        "end_line": 849,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L839-L849",
+        "line": 843,
+        "end_line": 851,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L841-L851",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3788,9 +4120,9 @@
         "pallet": "SubtensorModule",
         "call": "serve_axon",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 656,
-        "end_line": 679,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L654-L679",
+        "line": 658,
+        "end_line": 681,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L656-L681",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3853,9 +4185,9 @@
         "pallet": "SubtensorModule",
         "call": "serve_axon_tls",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 722,
-        "end_line": 746,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L720-L746",
+        "line": 724,
+        "end_line": 748,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L722-L748",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3909,9 +4241,9 @@
         "pallet": "SubtensorModule",
         "call": "serve_prometheus",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 764,
-        "end_line": 773,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L762-L773",
+        "line": 766,
+        "end_line": 775,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L764-L775",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3955,10 +4287,56 @@
         "pallet": "SubtensorModule",
         "call": "set_coldkey_auto_stake_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1993,
-        "end_line": 2043,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1991-L2043",
+        "line": 2034,
+        "end_line": 2084,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2032-L2084",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_buy_longing_enabled",
+    "summary": "Allow or stop the opening of buying longs (root only).",
+    "description": "Allow or stop the opening of buying longs (root only).\n\nSets the `IsBuyLongingEnabled` switch, which is off at launch. It is a\nswitch of its own: borrows (`set_longing_enabled`) and shorts\n(`set_shorting_enabled`) have theirs. The switch stops new buying longs\nonly: open ones still close, pay interest, default, expire and settle while\nit is off. Verify the effect afterwards with the `lending_params` read\n(`buy_longing_enabled`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_is_buy_longing_enabled"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-buy-longing-enabled",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "True to let buying longs open, false to stop new buying longs."
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-buy-longing-enabled --enabled/--no-enabled",
+    "python_class": "SetBuyLongingEnabled",
+    "markdown_url": "/llms.mdx/docs/tx/set-buy-longing-enabled/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_is_buy_longing_enabled",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1089,
+        "end_line": 1094,
+        "url": "/code/pallets/lending/src/lib.rs#L1087-L1094",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
   },
@@ -4034,9 +4412,9 @@
         "pallet": "Commitments",
         "call": "set_commitment_to",
         "path": "pallets/commitments/src/lib.rs",
-        "line": 683,
-        "end_line": 742,
-        "url": "/code/pallets/commitments/src/lib.rs#L675-L742",
+        "line": 640,
+        "end_line": 699,
+        "url": "/code/pallets/commitments/src/lib.rs#L632-L699",
         "raw_url": "/code/raw/pallets/commitments/src/lib.rs"
       }
     ]
@@ -4089,9 +4467,9 @@
         "pallet": "SubtensorModule",
         "call": "set_childkey_take",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 987,
-        "end_line": 997,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L985-L997",
+        "line": 994,
+        "end_line": 1004,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L992-L1004",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4140,9 +4518,9 @@
         "pallet": "SubtensorModule",
         "call": "set_children",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1140,
-        "end_line": 1148,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1138-L1148",
+        "line": 1147,
+        "end_line": 1155,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1145-L1155",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4221,45 +4599,45 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3175,
-        "end_line": 3186,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3173-L3186",
+        "line": 3920,
+        "end_line": 3931,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3918-L3931",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_min",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3191,
-        "end_line": 3204,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3189-L3204",
+        "line": 3936,
+        "end_line": 3949,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3934-L3949",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_max",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3209,
-        "end_line": 3222,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3207-L3222",
+        "line": 3954,
+        "end_line": 3967,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3952-L3967",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3227,
-        "end_line": 3242,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3225-L3242",
+        "line": 3972,
+        "end_line": 3987,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3970-L3987",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3247,
-        "end_line": 3259,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3245-L3259",
+        "line": 3992,
+        "end_line": 4004,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3990-L4004",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -4312,9 +4690,9 @@
         "pallet": "Crowdloan",
         "call": "set_max_contribution",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 953,
-        "end_line": 985,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L951-L985",
+        "line": 1039,
+        "end_line": 1071,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L1037-L1071",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -4376,9 +4754,9 @@
         "pallet": "SubtensorModule",
         "call": "set_gamma_deposit_daily_spend_cap",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3267,
-        "end_line": 3274,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3265-L3274",
+        "line": 3248,
+        "end_line": 3255,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3246-L3255",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4560,297 +4938,297 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_epoch_consensus",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1603,
-        "end_line": 1625,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1598-L1625",
+        "line": 2171,
+        "end_line": 2193,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2166-L2193",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_tempo",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1280,
-        "end_line": 1284,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1269-L1284",
+        "line": 1848,
+        "end_line": 1852,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1837-L1852",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_immunity_period",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 646,
-        "end_line": 672,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L644-L672",
+        "line": 1214,
+        "end_line": 1240,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1212-L1240",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_allowed_weights",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 679,
-        "end_line": 705,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L677-L705",
+        "line": 1247,
+        "end_line": 1273,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1245-L1273",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_weights_version_key",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 531,
-        "end_line": 559,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L529-L559",
+        "line": 1099,
+        "end_line": 1127,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1097-L1127",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_activity_cutoff_factor",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 855,
-        "end_line": 869,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L853-L869",
+        "line": 1423,
+        "end_line": 1437,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1421-L1437",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 990,
-        "end_line": 1022,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L988-L1022",
+        "line": 1558,
+        "end_line": 1590,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1556-L1590",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1029,
-        "end_line": 1061,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1027-L1061",
+        "line": 1597,
+        "end_line": 1629,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1595-L1629",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_moving_average",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1145,
-        "end_line": 1177,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1143-L1177",
+        "line": 1713,
+        "end_line": 1745,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1711-L1745",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_penalty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1184,
-        "end_line": 1208,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1182-L1208",
+        "line": 1752,
+        "end_line": 1776,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1750-L1776",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_serving_rate_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 430,
-        "end_line": 449,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L428-L449",
+        "line": 998,
+        "end_line": 1017,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L996-L1017",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_interval",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1677,
-        "end_line": 1704,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1675-L1704",
+        "line": 2245,
+        "end_line": 2272,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2243-L2272",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 712,
-        "end_line": 759,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L710-L759",
+        "line": 1280,
+        "end_line": 1327,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1278-L1327",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2551,
-        "end_line": 2589,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2549-L2589",
+        "line": 3288,
+        "end_line": 3326,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3286-L3326",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2509,
-        "end_line": 2545,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2507-L2545",
+        "line": 3246,
+        "end_line": 3282,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3244-L3282",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_lock_share",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2665,
-        "end_line": 2698,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2663-L2698",
+        "line": 3402,
+        "end_line": 3435,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3400-L3435",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_drain_ratio",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2708,
-        "end_line": 2747,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2706-L2747",
+        "line": 3445,
+        "end_line": 3484,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3443-L3484",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_adjustment_alpha",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 615,
-        "end_line": 639,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L613-L639",
+        "line": 1183,
+        "end_line": 1207,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1181-L1207",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_rho",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 782,
-        "end_line": 802,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L780-L802",
+        "line": 1350,
+        "end_line": 1370,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1348-L1370",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_difficulty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 498,
-        "end_line": 524,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L496-L524",
+        "line": 1066,
+        "end_line": 1092,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1064-L1092",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_sigmoid_steepness",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1931,
-        "end_line": 1963,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1929-L1963",
+        "line": 2570,
+        "end_line": 2602,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2568-L2602",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_childkey_take_per_subnet",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1448,
-        "end_line": 1480,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1446-L1480",
+        "line": 2016,
+        "end_line": 2048,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2014-L2048",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_immune_neuron_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2117,
-        "end_line": 2135,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2115-L2135",
+        "line": 2756,
+        "end_line": 2774,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2754-L2774",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_values",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1549,
-        "end_line": 1572,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1547-L1572",
+        "line": 2117,
+        "end_line": 2140,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2115-L2140",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1487,
-        "end_line": 1512,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1485-L1512",
+        "line": 2055,
+        "end_line": 2080,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2053-L2080",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_liquid_alpha_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1525,
-        "end_line": 1544,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1523-L1544",
+        "line": 2093,
+        "end_line": 2112,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2091-L2112",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 876,
-        "end_line": 918,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L874-L918",
+        "line": 1444,
+        "end_line": 1486,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1442-L1486",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_pow_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 925,
-        "end_line": 956,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L923-L956",
+        "line": 1493,
+        "end_line": 1524,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1491-L1524",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2981,
-        "end_line": 3007,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2979-L3007",
+        "line": 3718,
+        "end_line": 3744,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3716-L3744",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_yuma3_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1976,
-        "end_line": 1997,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1974-L1997",
+        "line": 2615,
+        "end_line": 2636,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2613-L2636",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_reset_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2010,
-        "end_line": 2031,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2008-L2031",
+        "line": 2649,
+        "end_line": 2670,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2647-L2670",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_toggle_transfer",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1769,
-        "end_line": 1789,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1767-L1789",
+        "line": 2408,
+        "end_line": 2428,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2406-L2428",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_cut_auto_lock_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2609,
-        "end_line": 2627,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2607-L2627",
+        "line": 3346,
+        "end_line": 3364,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3344-L3364",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -4914,10 +5292,231 @@
         "pallet": "SubtensorModule",
         "call": "set_identity",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1181,
-        "end_line": 1201,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1179-L1201",
+        "line": 1187,
+        "end_line": 1207,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1185-L1207",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_lending_params",
+    "summary": "Set the shared size/charge and independent short-interest parameters (root only).",
+    "description": "Set the shared size/charge and independent short-interest parameters (root only).\n\nChanges the smallest position, the short APR and rate cap, the stored yield\nmargin and the interval of interest charges. Walk-away and buying longs use\nthe independent APR and rate cap in `set_long_params`. The stored yield\nmargin is retained for compatibility but is ignored by both rate formulas.\n\nPass the parameters to change; the others keep the value in force. Every\nchange is live at once, also a change that raises a rate: open shorts pay\nthe new rate from the next block. The plan warns when a change raises a\nshort rate.\n\nVerify the effect afterwards with the `lending_params` read (`lending`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_lending_params"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-lending-params",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "min_notional_tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Smallest position, in TAO: a short's size at the spot price, a long's borrowed TAO. From 0.1 to 10,000. Omit to keep the value in force."
+        },
+        "apr_bps": {
+          "type": "integer",
+          "description": "Short base yearly rate in bps (1,800 = 18%). The base is the larger of this and the subnet's alpha staking yield, capped by rate_cap_bps. From 1 to 10,000. Omit to keep the value in force."
+        },
+        "yield_margin_bps": {
+          "type": "integer",
+          "description": "Stored yield margin in bps (500 = 5 points). Retained for compatibility but ignored: neither the short nor the long base rate includes it. From 0 to 10,000. Omit to keep the value in force."
+        },
+        "rate_cap_bps": {
+          "type": "integer",
+          "description": "Highest yearly short rate in bps (20,000 = 200%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
+        },
+        "charge_interval_blocks": {
+          "type": "integer",
+          "description": "Blocks of a charge window: a position pays interest once in each, at a random block (1,800 = 6 hours). From 1 to 7,200. Omit to keep the value in force."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-lending-params",
+    "python_class": "SetLendingParams",
+    "markdown_url": "/llms.mdx/docs/tx/set-lending-params/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_lending_params",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1025,
+        "end_line": 1028,
+        "url": "/code/pallets/lending/src/lib.rs#L1023-L1028",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_long_params",
+    "summary": "Set the parameters of longs (root only).",
+    "description": "Set the parameters of longs (root only).\n\nChanges the scale of the cover, the cap on borrowed TAO, the longest\nduration and the independent interest rate of walk-away and buying longs.\nPass the parameters to change; the others keep the value in force. The\nchange is live at once. The cover and the lift cap are checked only when a\nlong opens, so they do not touch open longs. A higher APR or rate cap is\npaid by open longs from the next block. The duration is read when the chain\nends a long: a shorter one makes older longs default at once.\n\nVerify the effect afterwards with the `lending_params` read (`long`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_long_params"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-long-params",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "dump_cover_bps": {
+          "type": "integer",
+          "description": "Scale of a long's cover in bps (10,000 = 1 times). 0 turns the cover check off. From 0 to 100,000. Omit to keep the value in force."
+        },
+        "max_long_share_bps": {
+          "type": "integer",
+          "description": "Cap in bps: the TAO a subnet's longs borrow may be at most this share of the TAO its pool has left (100 = 1%). It can be above 10,000 (100%); at the largest value the pool keeps a tenth of its TAO. From 1 to 90,000. Omit to keep the value in force."
+        },
+        "max_long_duration_blocks": {
+          "type": "integer",
+          "description": "Blocks after which a long defaults, at a random block of the next day (50,400 = 7 days). A long must lock alpha for the interest of all these blocks at the highest rate, so a longer duration needs more collateral. At the largest value, in practice, no long opens while the cover check is on. From 7,200 to 4,294,967,295. Omit to keep the value in force."
+        },
+        "apr_bps": {
+          "type": "integer",
+          "description": "Independent long base yearly rate in bps (1,800 = 18%). The base is the larger of this and the subnet's alpha staking yield, capped by rate_cap_bps. From 1 to 10,000. Omit to keep the value in force."
+        },
+        "rate_cap_bps": {
+          "type": "integer",
+          "description": "Highest yearly long rate in bps (20,000 = 200%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-long-params",
+    "python_class": "SetLongParams",
+    "markdown_url": "/llms.mdx/docs/tx/set-long-params/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_long_params",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1045,
+        "end_line": 1048,
+        "url": "/code/pallets/lending/src/lib.rs#L1043-L1048",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_long_yield_per_root_proportion",
+    "summary": "Set the long-side multiplier on root proportion for staker yield (root only).",
+    "description": "Set the long-side multiplier on root proportion for staker yield (root only).\n\nLong base rate is `min(long_cap, max(long_apr, X_long \u00d7 root_proportion))`.\nDefault is 2 (today's hardcoded constant). Verify afterwards with the\n`lending_params` read (`long_yield_per_root_proportion`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_long_yield_per_root_proportion"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-long-yield-per-root-proportion",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "multiplier": {
+          "type": "integer",
+          "description": "Long yield multiplier on root proportion. From 0 to 1,000."
+        }
+      },
+      "required": [
+        "multiplier"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-long-yield-per-root-proportion --multiplier <int>",
+    "python_class": "SetLongYieldPerRootProportion",
+    "markdown_url": "/llms.mdx/docs/tx/set-long-yield-per-root-proportion/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_long_yield_per_root_proportion",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1123,
+        "end_line": 1129,
+        "url": "/code/pallets/lending/src/lib.rs#L1121-L1129",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_longing_enabled",
+    "summary": "Allow or stop the opening of longs (root only).",
+    "description": "Allow or stop the opening of longs (root only).\n\nSets the `IsLongingEnabled` switch, which is off at launch. It is the\nswitch of the borrow (`btcli lending borrow`); buying longs have their own\n(`set_buy_longing_enabled`). The switch\nstops new longs only: open longs still close, pay interest, default, expire\nand settle while it is off. Verify the effect afterwards with the\n`lending_params` read (`longing_enabled`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_is_longing_enabled"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-longing-enabled",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "True to let longs open, false to stop new longs."
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-longing-enabled --enabled/--no-enabled",
+    "python_class": "SetLongingEnabled",
+    "markdown_url": "/llms.mdx/docs/tx/set-longing-enabled/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_is_longing_enabled",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1035,
+        "end_line": 1040,
+        "url": "/code/pallets/lending/src/lib.rs#L1033-L1040",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
   },
@@ -4964,9 +5563,9 @@
         "pallet": "SubtensorModule",
         "call": "set_mech_weight_delegate",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3366,
-        "end_line": 3373,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3364-L3373",
+        "line": 3347,
+        "end_line": 3354,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3345-L3354",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5011,9 +5610,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_mechanism_count",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2178,
-        "end_line": 2198,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2175-L2198",
+        "line": 2817,
+        "end_line": 2837,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2814-L2837",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5071,9 +5670,9 @@
         "pallet": "SubtensorModule",
         "call": "set_min_collateral",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3165,
-        "end_line": 3172,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3163-L3172",
+        "line": 3146,
+        "end_line": 3153,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3144-L3153",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5118,9 +5717,9 @@
         "pallet": "SubtensorModule",
         "call": "set_perpetual_lock",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2944,
-        "end_line": 2951,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2942-L2951",
+        "line": 2919,
+        "end_line": 2926,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2917-L2926",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5160,9 +5759,9 @@
         "pallet": "SubtensorModule",
         "call": "set_reject_locked_alpha",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2999,
-        "end_line": 3004,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2997-L3004",
+        "line": 2974,
+        "end_line": 2979,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2972-L2979",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5202,9 +5801,9 @@
         "pallet": "SubtensorModule",
         "call": "set_reject_staking_hotkey_growth",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3010,
-        "end_line": 3026,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3008-L3026",
+        "line": 2985,
+        "end_line": 3001,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2983-L3001",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5257,9 +5856,9 @@
         "pallet": "SubtensorModule",
         "call": "sudo_set_root_claim_threshold",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2410,
-        "end_line": 2429,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2408-L2429",
+        "line": 2451,
+        "end_line": 2470,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2449-L2470",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5308,10 +5907,200 @@
         "pallet": "SubtensorModule",
         "call": "set_service",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3354,
-        "end_line": 3361,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3352-L3361",
+        "line": 3335,
+        "end_line": 3342,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3333-L3342",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_short_funding",
+    "summary": "Choose how new shorts are funded (root only).",
+    "description": "Choose how new shorts are funded (root only).\n\nSets the `ShortFunding` switch, which is `lift` at launch. A `lift`\nshort takes its alpha and the matching TAO out of the subnet pool and puts\nboth back when it closes, so it creates no alpha. A `mint` short creates\nits alpha and burns it when it closes. Open shorts keep the kind they opened\nwith. Verify the effect afterwards with the `lending_params` read\n(`short_funding`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_short_funding"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-short-funding",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "lift (out of the pool, the default) or mint (newly created alpha)."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-short-funding --kind <value>",
+    "python_class": "SetShortFunding",
+    "markdown_url": "/llms.mdx/docs/tx/set-short-funding/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_short_funding",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1100,
+        "end_line": 1105,
+        "url": "/code/pallets/lending/src/lib.rs#L1098-L1105",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_short_params",
+    "summary": "Set the parameters of shorts (root only).",
+    "description": "Set the parameters of shorts (root only).\n\nChanges the cover multiple, the open-interest cap and the longest duration\nof shorts. Pass the parameters to change; the others keep the value in\nforce. The change is live at once. The cover and the cap are checked only\nwhen a short opens, so they do not touch open shorts. The duration is read\nwhen the chain ends a short: a shorter one makes the chain close older\nshorts at once.\n\nVerify the effect afterwards with the `lending_params` read (`short`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_short_params"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-short-params",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "cover_bps": {
+          "type": "integer",
+          "description": "Cover multiple in bps: a short opens only when its collateral and proceeds reach this multiple of its size (40,000 = 4 times). From 10,000 to 100,000. Omit to keep the value in force."
+        },
+        "max_short_share_bps": {
+          "type": "integer",
+          "description": "Open-interest cap in bps: the proceeds of a subnet's shorts may be at most this share of the TAO its pool has left (100 = 1%). It can be above 10,000 (100%); the largest value is no cap. From 1 to 4,294,967,295. Omit to keep the value in force."
+        },
+        "max_short_duration_blocks": {
+          "type": "integer",
+          "description": "Blocks after which the chain closes a short, at a random block of the next day (50,400 = 7 days). The largest value is never. From 7,200 to 4,294,967,295. Omit to keep the value in force."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-short-params",
+    "python_class": "SetShortParams",
+    "markdown_url": "/llms.mdx/docs/tx/set-short-params/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_short_params",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1017,
+        "end_line": 1020,
+        "url": "/code/pallets/lending/src/lib.rs#L1015-L1020",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_short_yield_per_root_proportion",
+    "summary": "Set the short-side multiplier on root proportion for staker yield (root only).",
+    "description": "Set the short-side multiplier on root proportion for staker yield (root only).\n\nShort base rate is `min(short_cap, max(short_apr, X_short \u00d7 root_proportion))`.\nDefault is 2 (today's hardcoded constant). Verify afterwards with the\n`lending_params` read (`short_yield_per_root_proportion`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_short_yield_per_root_proportion"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-short-yield-per-root-proportion",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "multiplier": {
+          "type": "integer",
+          "description": "Short yield multiplier on root proportion. From 0 to 1,000."
+        }
+      },
+      "required": [
+        "multiplier"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-short-yield-per-root-proportion --multiplier <int>",
+    "python_class": "SetShortYieldPerRootProportion",
+    "markdown_url": "/llms.mdx/docs/tx/set-short-yield-per-root-proportion/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_short_yield_per_root_proportion",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1111,
+        "end_line": 1117,
+        "url": "/code/pallets/lending/src/lib.rs#L1109-L1117",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_shorting_enabled",
+    "summary": "Allow or stop the opening of shorts (root only).",
+    "description": "Allow or stop the opening of shorts (root only).\n\nSets the `IsShortingEnabled` switch, which is off at launch. The switch\nstops new shorts only: open shorts still close, pay interest, default,\nexpire and settle while it is off. Verify the effect afterwards with the\n`lending_params` read (`shorting_enabled`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_is_shorting_enabled"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-shorting-enabled",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "True to let shorts open, false to stop new shorts."
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-shorting-enabled --enabled/--no-enabled",
+    "python_class": "SetShortingEnabled",
+    "markdown_url": "/llms.mdx/docs/tx/set-shorting-enabled/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_is_shorting_enabled",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1007,
+        "end_line": 1012,
+        "url": "/code/pallets/lending/src/lib.rs#L1005-L1012",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
   },
@@ -5362,9 +6151,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2637,
-        "end_line": 2655,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2635-L2655",
+        "line": 3374,
+        "end_line": 3392,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3372-L3392",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5409,7 +6198,7 @@
               "string"
             ]
           },
-          "description": "New share for each slot, pairwise with `slots`: a 0..1 fraction (0.41), a percentage (\"41%\"), or raw u64 parts of 2^64-1. Rules: burn + recycle <= 33%; owner <= 33% (>= 18% on lease-created subnets); validator <= 50% and above root's baseline share of emission, which is paid off the top of the validator slot (see `btcli subnets emission show`); miner >= 33%; all five and the subnet's gamma shares sum to exactly 1."
+          "description": "New share for each slot, pairwise with `slots`: a 0..1 fraction (0.41), a percentage (\"41%\"), or raw u64 parts of 2^64-1. Rules: burn and recycle may be any share; owner <= 33% (>= 18% on lease-created subnets); validator <= 50% and above root's baseline share of emission, which is paid off the top of the validator slot (see `btcli subnets emission show`); miner may be any share; all five and the subnet's gamma shares sum to exactly 1."
         },
         "renormalize": {
           "type": "boolean",
@@ -5435,9 +6224,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_weights_v2",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3052,
-        "end_line": 3072,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3046-L3072",
+        "line": 3789,
+        "end_line": 3809,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3783-L3809",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5486,9 +6275,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_emission_whitelisted",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3079,
-        "end_line": 3100,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3076-L3100",
+        "line": 3824,
+        "end_line": 3845,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3813-L3845",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5561,9 +6350,9 @@
         "pallet": "SubtensorModule",
         "call": "set_subnet_identity",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1216,
-        "end_line": 1240,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1214-L1240",
+        "line": 1222,
+        "end_line": 1246,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1220-L1246",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5717,27 +6506,27 @@
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2069,
-        "end_line": 2085,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2067-L2085",
+        "line": 2110,
+        "end_line": 2126,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2108-L2126",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "set_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3378,
-        "end_line": 3400,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3376-L3400",
+        "line": 3359,
+        "end_line": 3381,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3357-L3381",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3443,
-        "end_line": 3461,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3441-L3461",
+        "line": 3424,
+        "end_line": 3442,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3422-L3442",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5796,9 +6585,9 @@
         "pallet": "SubtensorModule",
         "call": "spend_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3283,
-        "end_line": 3290,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3281-L3290",
+        "line": 3264,
+        "end_line": 3271,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3262-L3271",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5864,9 +6653,9 @@
         "pallet": "SubtensorModule",
         "call": "add_stake_burn",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2793,
-        "end_line": 2801,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2791-L2801",
+        "line": 2745,
+        "end_line": 2753,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2743-L2753",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5926,9 +6715,9 @@
         "pallet": "SubtensorModule",
         "call": "stake_into_basket",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2303,
-        "end_line": 2312,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2296-L2312",
+        "line": 2344,
+        "end_line": 2353,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2337-L2353",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5968,9 +6757,9 @@
         "pallet": "SubtensorModule",
         "call": "start_call",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1736,
-        "end_line": 1739,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1734-L1739",
+        "line": 1752,
+        "end_line": 1755,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1750-L1755",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6053,9 +6842,9 @@
         "pallet": "SubtensorModule",
         "call": "swap_basket",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2359,
-        "end_line": 2378,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2353-L2378",
+        "line": 2400,
+        "end_line": 2419,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2394-L2419",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6103,9 +6892,55 @@
         "pallet": "SubtensorModule",
         "call": "swap_basket_many",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2391,
-        "end_line": 2400,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2389-L2400",
+        "line": 2432,
+        "end_line": 2441,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2430-L2441",
+        "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "swap_coldkey",
+    "summary": "Swap this coldkey to a new coldkey, immediately.",
+    "description": "Swap this coldkey to a new coldkey, immediately.\n\nMoves the signing coldkey's transferable TAO, stake, locks, subnet\nownership, and hotkeys to `new_coldkey_ss58`, merging with any assets\nthe destination already holds. Reserved TAO, such as proxy deposits, and\nproxy grants stay with the old coldkey. The destination must differ from the\nsigning coldkey, must not be a hotkey, must not hold active locks or keep a\ndifferent lock mode on a subnet where the signing coldkey holds a lock, and\nthe combined swap work must fit one call.\nOnly a completed swap is charged the key-swap cost (0.1 TAO, recycled).\nIrreversible once included. Before swapping, be certain you control the\nnew coldkey and have its mnemonic backed up.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "SubtensorModule",
+        "swap_coldkey"
+      ]
+    ],
+    "docs_url": "/docs/tx/swap-coldkey",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "new_coldkey_ss58": {
+          "type": "string",
+          "description": "Coldkey receiving everything this coldkey owns."
+        },
+        "hashed_descriptor": {
+          "type": "string",
+          "description": "Public descriptor hex for a remote hashed destination's registration."
+        }
+      },
+      "required": [
+        "new_coldkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx swap-coldkey --new-coldkey <ss58|name>",
+    "python_class": "SwapColdkey",
+    "markdown_url": "/llms.mdx/docs/tx/swap-coldkey/content.md",
+    "sources": [
+      {
+        "pallet": "SubtensorModule",
+        "call": "swap_coldkey",
+        "path": "pallets/subtensor/src/macros/dispatches.rs",
+        "line": 943,
+        "end_line": 968,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L941-L968",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6113,7 +6948,7 @@
   {
     "name": "swap_coldkey_announced",
     "summary": "Execute a previously announced coldkey swap (after the delay has passed).",
-    "description": "Execute a previously announced coldkey swap (after the delay has passed).\n\nStep two of the two-step migration: confirms the new coldkey and moves\neverything the signing coldkey owns \u2014 balance, stake, and subnet ownership\n\u2014 to it (merging with any assets already on the destination). Irreversible\nonce included. The revealed key must hash to exactly what\n`announce_coldkey_swap` committed to, and the call fails if the\nannouncement delay has not elapsed, no announcement exists, or the swap\nis frozen by a dispute. After it succeeds, the old coldkey is empty; all\nfuture operations sign with the new coldkey.",
+    "description": "Execute a previously announced coldkey swap (after the delay has passed).\n\nFinishes a swap announced before announcements closed: confirms the new\ncoldkey and moves everything the signing coldkey owns \u2014 balance, stake, and subnet ownership\n\u2014 to it (merging with any assets already on the destination). Irreversible\nonce included. The revealed key must hash to exactly what\nthe announcement committed to, and the call fails if the\nannouncement delay has not elapsed, no announcement exists, or the swap\nis frozen by a dispute. After it succeeds, the old coldkey is empty; all\nfuture operations sign with the new coldkey.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -6145,9 +6980,9 @@
         "pallet": "SubtensorModule",
         "call": "swap_coldkey_announced",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2559,
-        "end_line": 2630,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2557-L2630",
+        "line": 2512,
+        "end_line": 2583,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2510-L2583",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6195,83 +7030,10 @@
         "pallet": "SubtensorModule",
         "call": "swap_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 894,
-        "end_line": 901,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L888-L901",
+        "line": 896,
+        "end_line": 903,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L890-L903",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
-      }
-    ]
-  },
-  {
-    "name": "swap_pool",
-    "summary": "Swap between tUSD and TAO in the canonical pool.",
-    "description": "Swap between tUSD and TAO in the canonical pool.\n\nSells `amount` of `sell` (`tusd` or `tao`) for the other asset at\nthe pool's price, less its fee, which stays in the pool for its liquidity\nproviders. Fails rather than receiving less than the current quote less\n`rate_tolerance`. The pool caps one swap at a fraction of its depth and\nrate-limits each direction, so a large amount may need several swaps. A\nplan's `preview` holds the quote as `receive` and `minimum`.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "CanonicalPool",
-        "swap_tusd_for_tao"
-      ],
-      [
-        "CanonicalPool",
-        "swap_tao_for_tusd"
-      ]
-    ],
-    "docs_url": "/docs/tx/swap-pool",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "sell": {
-          "type": "string",
-          "description": "The asset sold: tusd or tao."
-        },
-        "amount": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "string",
-              "pattern": "^\\d+(\\.\\d+)?$",
-              "description": "decimal string, for amounts too large for an exact float"
-            }
-          ],
-          "description": "How much of the sold asset."
-        },
-        "rate_tolerance": {
-          "type": "number",
-          "description": "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
-        }
-      },
-      "required": [
-        "sell",
-        "amount"
-      ],
-      "additionalProperties": false
-    },
-    "cli": "btcli tx swap-pool --sell <value> --amount <amount>",
-    "python_class": "SwapPool",
-    "markdown_url": "/llms.mdx/docs/tx/swap-pool/content.md",
-    "sources": [
-      {
-        "pallet": "CanonicalPool",
-        "call": "swap_tusd_for_tao",
-        "path": "pallets/canonical-pool/src/lib.rs",
-        "line": 362,
-        "end_line": 369,
-        "url": "/code/pallets/canonical-pool/src/lib.rs#L360-L369",
-        "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-      },
-      {
-        "pallet": "CanonicalPool",
-        "call": "swap_tao_for_tusd",
-        "path": "pallets/canonical-pool/src/lib.rs",
-        "line": 374,
-        "end_line": 381,
-        "url": "/code/pallets/canonical-pool/src/lib.rs#L372-L381",
-        "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
       }
     ]
   },
@@ -6352,18 +7114,18 @@
         "pallet": "SubtensorModule",
         "call": "swap_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1470,
-        "end_line": 1489,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1463-L1489",
+        "line": 1484,
+        "end_line": 1503,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1477-L1503",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "swap_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1641,
-        "end_line": 1664,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1634-L1664",
+        "line": 1657,
+        "end_line": 1680,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1650-L1680",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6407,9 +7169,9 @@
         "pallet": "SubtensorModule",
         "call": "terminate_lease",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1903,
-        "end_line": 1909,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1901-L1909",
+        "line": 1944,
+        "end_line": 1950,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1942-L1950",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6582,9 +7344,9 @@
         "pallet": "SubtensorModule",
         "call": "transfer_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3330,
-        "end_line": 3346,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3328-L3346",
+        "line": 3311,
+        "end_line": 3327,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3309-L3327",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6667,75 +7429,19 @@
         "pallet": "SubtensorModule",
         "call": "transfer_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1417,
-        "end_line": 1438,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1410-L1438",
+        "line": 1424,
+        "end_line": 1452,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1416-L1452",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "transfer_stake_and_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3067,
-        "end_line": 3090,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3060-L3090",
+        "line": 3042,
+        "end_line": 3065,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3035-L3065",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
-      }
-    ]
-  },
-  {
-    "name": "transfer_tusd",
-    "summary": "Transfer tUSD from the coldkey to a destination address.",
-    "description": "Transfer tUSD from the coldkey to a destination address.\n\ntUSD is the chain's dollar: bridges mint it one for one against a\nstablecoin they lock on another chain. A transfer is irreversible. An\naccount holds no tUSD or at least 0.01, so a transfer that would leave less\nthan that on either side fails: send the whole balance instead.",
-    "signer": "coldkey",
-    "origin": "signed",
-    "verify": null,
-    "wraps": [
-      [
-        "Tusd",
-        "transfer"
-      ]
-    ],
-    "docs_url": "/docs/tx/transfer-tusd",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "dest_ss58": {
-          "type": "string",
-          "description": "Destination account that receives the tUSD."
-        },
-        "amount_tusd": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "string",
-              "pattern": "^\\d+(\\.\\d+)?$",
-              "description": "decimal string, for amounts too large for an exact float"
-            }
-          ],
-          "description": "tUSD sent."
-        }
-      },
-      "required": [
-        "dest_ss58",
-        "amount_tusd"
-      ],
-      "additionalProperties": false
-    },
-    "cli": "btcli tx transfer-tusd --dest <ss58|name> --amount-tusd <amount>",
-    "python_class": "TransferTusd",
-    "markdown_url": "/llms.mdx/docs/tx/transfer-tusd/content.md",
-    "sources": [
-      {
-        "pallet": "Tusd",
-        "call": "transfer",
-        "path": "pallets/tusd/src/lib.rs",
-        "line": 215,
-        "end_line": 223,
-        "url": "/code/pallets/tusd/src/lib.rs#L213-L223",
-        "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
       }
     ]
   },
@@ -6779,9 +7485,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_null_uids_batch",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2263,
-        "end_line": 2287,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2261-L2287",
+        "line": 2902,
+        "end_line": 2926,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2900-L2926",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6826,9 +7532,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_to_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2236,
-        "end_line": 2256,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2230-L2256",
+        "line": 2875,
+        "end_line": 2895,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2869-L2895",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6880,27 +7586,27 @@
         "pallet": "SubtensorModule",
         "call": "unstake_all",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1278,
-        "end_line": 1291,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1276-L1291",
+        "line": 1284,
+        "end_line": 1297,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1282-L1297",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2218,
-        "end_line": 2262,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2214-L2262",
+        "line": 2259,
+        "end_line": 2303,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2255-L2303",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 363,
+        "end_line": 411,
+        "url": "/code/pallets/utility/src/lib.rs#L357-L411",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -6940,9 +7646,9 @@
         "pallet": "SubtensorModule",
         "call": "unstake_all_alpha",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1318,
-        "end_line": 1335,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1316-L1335",
+        "line": 1324,
+        "end_line": 1341,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1322-L1341",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6996,9 +7702,9 @@
         "pallet": "Crowdloan",
         "call": "update_cap",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 916,
-        "end_line": 941,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L914-L941",
+        "line": 1002,
+        "end_line": 1027,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L1000-L1027",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -7043,9 +7749,9 @@
         "pallet": "Crowdloan",
         "call": "update_end",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 881,
-        "end_line": 905,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L879-L905",
+        "line": 967,
+        "end_line": 991,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L965-L991",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -7099,9 +7805,9 @@
         "pallet": "Crowdloan",
         "call": "update_min_contribution",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 837,
-        "end_line": 870,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L835-L870",
+        "line": 923,
+        "end_line": 956,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L921-L956",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -7146,9 +7852,9 @@
         "pallet": "SubtensorModule",
         "call": "update_symbol",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1928,
-        "end_line": 1943,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1926-L1943",
+        "line": 1969,
+        "end_line": 1984,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1967-L1984",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -7188,9 +7894,9 @@
         "pallet": "Crowdloan",
         "call": "withdraw",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 550,
-        "end_line": 594,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L548-L594",
+        "line": 602,
+        "end_line": 646,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L600-L646",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -7255,9 +7961,9 @@
         "pallet": "SubtensorModule",
         "call": "withdraw_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3313,
-        "end_line": 3320,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3311-L3320",
+        "line": 3294,
+        "end_line": 3301,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3292-L3301",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]

@@ -15,7 +15,7 @@ registration, permit, stake, rate-limit, and weight rules.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_mech_weight_delegate`](/code/pallets/subtensor/src/macros/dispatches.rs#L3364-L3373) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_mech_weight_delegate`](/code/pallets/subtensor/src/macros/dispatches.rs#L3345-L3354) |
 
 ## Verify
 
@@ -75,11 +75,11 @@ result = sub.execute_tool("set_mech_weight_delegate", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.set_mech_weight_delegate` — [`pallets/subtensor/src/macros/dispatches.rs#L3366`](/code/pallets/subtensor/src/macros/dispatches.rs#L3364-L3373):
+`SubtensorModule.set_mech_weight_delegate` — [`pallets/subtensor/src/macros/dispatches.rs#L3347`](/code/pallets/subtensor/src/macros/dispatches.rs#L3345-L3354):
 
 ```rust
 #[pallet::call_index(170)]
-#[pallet::weight(T::DbWeight::get().reads_writes(5, 2))]
+#[pallet::weight(T::DbWeight::get().reads_writes(5, 2).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()))]
 pub fn set_mech_weight_delegate(
     origin: OriginFor<T>,
     netuid: NetUid,

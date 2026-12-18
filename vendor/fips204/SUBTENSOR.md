@@ -32,6 +32,15 @@ Local cryptographic changes:
 - Signing and key generation are unchanged upstream algorithms and are intended
   for SDK/test callers, not on-chain execution. Unused signing code is removed
   from the runtime by normal dead-code elimination.
+- Backported upstream `integritychain/fips204` 0.5.1 security fixes
+  (`b8fe6709`, GHSA-qm6h-6xvj-x26r & GHSA-76g4-mq38-7mcv): `inv_ntt` now
+  reduces every input coefficient via `partial_reduce32` before the unreduced
+  butterfly sums so `i32` sums cannot overflow on crafted verification inputs;
+  `partial_reduce32`, `full_reduce32`, `center_mod`, `infinity_norm`,
+  `decompose`, `make_hint`, and signing steps 20/21/26 use branch-free masked
+  and wrapping arithmetic; `into_bytes` and `private_to_public_key` center
+  coefficients with `center_mod`; and the `partial_reduce64b` unit test checks
+  `partial_reduce64` rather than comparing against itself.
 
 The native account primitives add byte-format and external pure-mode tests.
 NIST fixtures are a recorded ML-DSA-65 subset of ACVP revision

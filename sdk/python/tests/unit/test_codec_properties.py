@@ -8,7 +8,7 @@ roundtrip invariants hold across the whole input space.
 from __future__ import annotations
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from bittensor._transport import codec as codec_mod
@@ -72,6 +72,21 @@ def test_nested_call_roundtrip(value: int, remark: bytes):
     inner_decoded = decoded["call_args"][0]["value"]
     assert inner_decoded["call_module"] == "System"
     assert inner_decoded["call_function"] == "remark"
+
+
+@requires_golden
+@settings(max_examples=50)
+@given(remark=st.binary(max_size=64) | st.text(max_size=32).map(str.encode))
+@example(remark=b"0xdeadbeef")
+@example(remark=b"0xhello")
+@example(remark=b"0x")
+def test_decoded_bytes_recompose_to_the_same_call(remark: bytes):
+    """A decoded call recomposes byte-identically, as multisig approvals replay it."""
+    c = codec()
+    data = c.call_data(c.compose_call("System", "remark_with_event", {"remark": remark}))
+    decoded = c.decode_call(data)
+    args = {a["name"]: a["value"] for a in decoded["call_args"]}
+    assert c.call_data(c.compose_call("System", "remark_with_event", args)) == data
 
 
 @requires_golden

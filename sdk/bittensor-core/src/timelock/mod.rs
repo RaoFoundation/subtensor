@@ -172,7 +172,7 @@ pub fn generate_commit_v2(
 
     let target_ingest_blk = first_reveal_blk.saturating_add(SECURITY_BLOCK_OFFSET);
     let blocks_until_ingest = target_ingest_blk.saturating_sub(state.current_block);
-    let secs_until_ingest = blocks_until_ingest as f64 * block_time;
+    let secs_until_ingest = blocks_to_secs(blocks_until_ingest, block_time)?;
 
     let now_secs = now_unix()?.as_secs_f64();
 
@@ -204,8 +204,10 @@ pub fn encrypt_commitment(
     let serialized_data = data.encode();
 
     let now = now_unix()?.as_secs();
-    let reveal_round = ((now - GENESIS_TIME)
-        + (blocks_until_reveal as f64 * block_time).round() as u64)
+    let delay = blocks_to_secs(blocks_until_reveal, block_time)?.round() as u64;
+    let reveal_round = (now - GENESIS_TIME)
+        .checked_add(delay)
+        .ok_or_else(|| tl_err("reveal time overflows u64"))?
         / DRAND_PERIOD;
 
     let ct_bytes = encrypt_and_compress(&serialized_data, reveal_round)?;
@@ -220,9 +222,25 @@ pub fn encrypt_n_blocks(
     block_time: f64,
 ) -> Result<(Vec<u8>, u64), CoreError> {
     let now = now_unix()?.as_secs_f64();
-    let reveal_timestamp = (n_blocks as f64 * block_time + now).ceil() as u64 - GENESIS_TIME;
+    let reveal_timestamp =
+        (blocks_to_secs(n_blocks, block_time)? + now).ceil() as u64 - GENESIS_TIME;
     let reveal_round = reveal_timestamp / DRAND_PERIOD;
     encrypt_at_round(data, reveal_round)
+}
+
+/// Seconds until `blocks` blocks pass, for a positive finite `block_time`
+/// whose total delay fits in u64 seconds.
+fn blocks_to_secs(blocks: u64, block_time: f64) -> Result<f64, CoreError> {
+    let secs = blocks as f64 * block_time;
+    // NaN fails both comparisons.
+    if block_time > 0.0 && secs < u64::MAX as f64 {
+        Ok(secs)
+    } else {
+        Err(tl_err(format!(
+            "block_time must be positive and finite with a delay that fits in u64 seconds; \
+             got {blocks} blocks of {block_time:?}s"
+        )))
+    }
 }
 
 /// Encrypt binary data to a specific drand reveal round, wrapped in the
@@ -374,6 +392,15 @@ mod tests {
         let (encrypted, round) = encrypt_commitment(data, 10, 12.0).expect("Encryption failed");
         assert!(!encrypted.is_empty());
         assert!(round > 0);
+    }
+
+    #[test]
+    fn out_of_range_reveal_times_are_errors() {
+        assert!(encrypt_commitment("data", u64::MAX, 12.0).is_err());
+        for block_time in [0.0, -12.0, f64::NAN, f64::INFINITY] {
+            assert!(encrypt_commitment("data", 10, block_time).is_err());
+            assert!(encrypt_n_blocks(b"data", 10, block_time).is_err());
+        }
     }
 
     #[test]

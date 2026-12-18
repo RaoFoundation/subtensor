@@ -79,6 +79,7 @@ impl Config for Test {
     type MaxSignatories = ConstU32<3>;
     type WeightInfo = ();
     type SafeDerivationWeight = ();
+    type AccountPolicy = ();
     type BlockNumberProvider = frame_system::Pallet<Test>;
 }
 

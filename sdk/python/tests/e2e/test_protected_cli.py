@@ -145,8 +145,6 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
         for call in (
             bt.calls.AdminUtils.sudo_set_admin_freeze_window(window=0),
             bt.calls.AdminUtils.sudo_set_tx_rate_limit(tx_rate_limit=0),
-            bt.calls.AdminUtils.sudo_set_coldkey_swap_announcement_delay(duration=2),
-            bt.calls.AdminUtils.sudo_set_coldkey_swap_reannouncement_delay(duration=0),
             bt.calls.AdminUtils.sudo_set_nominator_min_required_stake(min_stake=1),
             bt.calls.AdminUtils.sudo_set_network_registration_allowed(
                 netuid=0, registration_allowed=True
@@ -196,13 +194,6 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
         await run.cli(controller, "proxy", "protect", "--delay", "4b", *signatories)
         shown = await run.cli(controller, "proxy", "show")
         pure = shown["protected"]["protected_ss58"]
-        swap = await client.read("coldkey_swap_announcement", coldkey_ss58=controller_address)
-        assert swap is not None
-        await run.wait(client, swap["execute_block"])
-        await run.cli(controller, "wallet", "swap-coldkey", "--new-coldkey", pure, *signatories)
-        assert (
-            await client.read("coldkey_swap_announcement", coldkey_ss58=controller_address) is None
-        )
         assert (
             await client.read("stake", coldkey_ss58=pure, hotkey_ss58=hot, netuid=0)
         ).rao == migrated_stake
@@ -210,6 +201,24 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
             await client.read("stake", coldkey_ss58=controller_address, hotkey_ss58=hot, netuid=0)
         ).rao == 0
         before_funding = await run.cli(controller, "proxy", "show")
+        if not before_funding["controller_funding"]["low"]:
+            # Post-dispatch fee refunds return to the original fee payer. Set up
+            # the low-balance case explicitly if the refund covered the warning budget.
+            funding = before_funding["controller_funding"]
+            balance = min(funding["warning_rao"] - 1, funding["existential_deposit_rao"])
+            result = await client.submit_call(
+                bt.calls.Sudo.sudo(
+                    call=await client.compose(
+                        bt.calls.Balances.force_set_balance(
+                            who=controller_address, new_free=balance
+                        )
+                    )
+                ),
+                dev_wallet(),
+                shielded=False,
+            )
+            assert result.success, result.to_dict()
+            before_funding = await run.cli(controller, "proxy", "show")
         assert before_funding["controller_funding"]["low"]
         await run.cli(controller, "proxy", "fund", "--from-wallet", "reserve")
         shown = await run.cli(controller, "proxy", "show")

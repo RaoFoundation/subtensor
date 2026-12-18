@@ -29,8 +29,10 @@ from ..client import Client
 from ..extension.client import BridgeError
 from ..intents.base import Intent
 from ..intents.registration import (
+    BurnedRegister,
     ClaimRootWithHotkey,
     _registration_split_suffix,
+    needs_explicit_burn_limit,
     neuron_registration_split,
 )
 from ..intents.staking import _root_claimable_rao
@@ -38,6 +40,7 @@ from ..ledger import LedgerError, LedgerSigner
 from ..receiving import is_receiving_address, parse_recipient, receiving_address
 from ..result import (
     REMEDIATION,
+    SHIELD_TIMING_ERRORS,
     BittensorError,
     ChainError,
     ErrorCode,
@@ -47,6 +50,7 @@ from ..result import (
     RpcPolicyError,
 )
 from ..settings import error_docs_url
+from ..shielding import ensure_shield_fallback_allowed
 from ..signing import public_view, resolve_signer
 from ..vault import VaultSigner
 from ..wallets import is_bittensor_address
@@ -149,9 +153,17 @@ _ALPHA_FEE_OPS = frozenset(
 )
 
 
-def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str]) -> bool:
-    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee."""
-    if proxy_for not in (None, "self"):
+def _is_lending_intent(intent) -> bool:
+    """Whether the intent dispatches a `Lending` pallet call."""
+    return any(pallet == "Lending" for pallet, _call in getattr(intent, "wraps", ()))
+
+
+def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str], account_registration: bool) -> bool:
+    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee.
+
+    Registering an account batches the call, and a batch pays in TAO.
+    """
+    if proxy_for not in (None, "self") or account_registration:
         return False
     if getattr(intent, "claim", False):
         return False
@@ -250,6 +262,9 @@ class AppContext:
     # The sentinel ``self`` bypasses that default.
     proxy_for: Optional[str] = None
     force_proxy_type: Optional[str] = None
+    # --proxied-carrier: wrap the MEV-shield carrier in Proxy.proxy for the
+    # dispatch proxy too, so the real's RealPaysFee opt-in covers its fee.
+    proxied_carrier: bool = False
     # Whether --wallet/-w (or BT_WALLET) was passed explicitly, as opposed to
     # wallet_name being the config/built-in default. Wallet-scoped commands use
     # this to decide whether the target wallet still needs confirming.
@@ -339,7 +354,7 @@ class AppContext:
 
     def wallet_address(self, public) -> str:
         """Display/share complete receiving information using public metadata only."""
-        if public.crypto_type not in wallets.REGISTERED_CRYPTO_TYPES:
+        if not wallets.is_hashed_account_key(public):
             return public.ss58_address
         return receiving_address(public)
 
@@ -460,16 +475,16 @@ class AppContext:
         return bool(default), False
 
     async def _prepare_two_stage_signer(self, signer) -> None:
-        """Tell the user a shielded submit needs two approvals (~90 seconds).
+        """Tell the user a shielded submit needs two approvals, each within ~20 s.
 
-        The executor sets ``two_stage`` and calls Vault ``warm_up`` as a
+        The executor sets ``shield_stage`` and calls Vault ``warm_up`` as a
         fallback. Warming Vault here too starts the camera before compose,
         so the 8-block era does not begin while the page is still opening.
         """
         if self.uses_vault_signer():
             self.output.message(
-                "MEV-shielded vault signing: two scans, ~90 seconds total — "
-                "have the phone unlocked with Vault's scanner open"
+                "MEV-shielded vault signing: two scans, each within ~20 seconds of "
+                "its QR — have the phone unlocked with Vault's scanner open"
             )
             warm_up = getattr(signer, "warm_up", None)
             if callable(warm_up):
@@ -477,14 +492,15 @@ class AppContext:
             return
         if self.uses_extension_signer():
             self.output.message(
-                "MEV-shielded extension signing: two approvals, ~90 seconds total — "
-                "have the extension unlocked"
+                "MEV-shielded extension signing: two approvals, each within "
+                "~20 seconds — have the extension unlocked"
             )
             return
         if self.uses_ledger_signer():
             self.output.message(
-                "MEV-shielded Ledger signing: two approvals on the device, "
-                "~90 seconds total — keep the Polkadot app open"
+                "MEV-shielded Ledger signing: two approvals on the device, each "
+                "within ~20 seconds; the second follows shortly — keep the "
+                "Polkadot app open"
             )
 
     def ledger_signer(self):
@@ -721,9 +737,18 @@ class AppContext:
 
     def signer(self, role: str = "coldkey"):
         """Signing handle with configured password sources (macOS dialog, Keychain, file)."""
+        from ..pq_migration import PqMigrationSigner, is_pq_wallet
         from ..signing import WalletSigner
 
         wallet = self.wallet()
+        if is_pq_wallet(wallet, role):
+            return PqMigrationSigner(
+                wallet,
+                role=role,
+                password_file=self.wallet_password_file,
+                macos_prompt=self.macos_password,
+                keychain=self.keychain_password,
+            )
         if not (self.macos_password or self.keychain_password or self.wallet_password_file):
             return wallet
         return WalletSigner(
@@ -905,13 +930,7 @@ class AppContext:
         parts = ms_helpers.split_signatory_refs(raw)
         if not parts:
             raise ValueError("need at least one signatory")
-        resolved: list[str] = []
-        for part in parts:
-            address = self.resolve_account("coldkey_ss58", part)
-            if not address:
-                raise ValueError(f"cannot resolve {part!r}")
-            resolved.append(address)
-        return list(dict.fromkeys(resolved))
+        return ms_helpers.resolve_native_signatories(self, parts)
 
     def _register_local_names(self, wallet) -> None:
         """Teach the renderer the local names for addresses it may print: the
@@ -987,7 +1006,14 @@ class AppContext:
         members = len(getattr(intent, "other_signatories", ())) + 1
         return self.multisig_wallet_name, threshold, members
 
-    def _confirm_facts(self, intent, *, proxy_for: Optional[str], shield: bool) -> list:
+    def _confirm_facts(
+        self,
+        intent,
+        *,
+        proxy_for: Optional[str],
+        shield: bool,
+        proxied_carrier: bool = False,
+    ) -> list:
         """Routing facts shown under the final confirmation question."""
         facts: list[tuple[str, str]] = []
         route = self._multisig_route(intent)
@@ -1003,6 +1029,8 @@ class AppContext:
         if proxy_for:
             facts.append(("proxy for", proxy_for))
         facts.append(("mev shield", "on" if shield else "off — no protection"))
+        if shield and proxied_carrier:
+            facts.append(("shield carrier", f"via proxy for {proxy_for}"))
         return facts
 
     def _transaction_card(
@@ -1197,6 +1225,7 @@ class AppContext:
         user_set_proxy = (
             proxy_for is not None or self.proxy_for is not None or cfg.get("proxy_for") == "self"
         )
+        requested_proxy = self.proxy_for if proxy_for is None else proxy_for
         proxy_for = self.resolve_dispatch_proxy(proxy_for)
         if not user_set_proxy and proxy_for is None:
             # Inline import: cli.protected imports AppContext from this module.
@@ -1251,8 +1280,38 @@ class AppContext:
                 help="pass --proxy-for <account>, or drop --force-proxy-type",
             )
             raise typer.Exit(2)
+        proxied_carrier = self.proxied_carrier
+        if proxied_carrier and proxy_for is None:
+            self.output.error(
+                "--proxied-carrier requires --proxy-for",
+                help="pass --proxy-for <account>, or drop --proxied-carrier",
+            )
+            raise typer.Exit(2)
+
+        if needs_explicit_burn_limit(intent) and (
+            intent.op != "burned_register" or cfg.get_multisig(self.wallet_name) is not None
+        ):
+            self.output.error(
+                "this burned registration requires an explicit maximum cost",
+                help="use --max-burn with subnets register, --max-burn-tao with "
+                "tx burned-register, or max_burn_tao in the inner call; all co-signers "
+                "must use the same amount",
+            )
+            raise typer.Exit(2)
+
+        burned_registration_split = None
+        if isinstance(intent, BurnedRegister) and (not self.dry_run or intent.max_burn_tao is None):
+            burned_registration_split = self.run(
+                lambda client: neuron_registration_split(client._substrate, intent.netuid)
+            )
+            burn, lock = burned_registration_split
+            intent = intent.pin_limit(burn + lock)
 
         rounds_plan = self._plan_signatory_rounds(intent)
+        if proxied_carrier and (
+            rounds_plan is not None or getattr(intent, "op", None) in ms_helpers._MULTISIG_OPS
+        ):
+            self._refuse_multisig_proxied_carrier()
         if rounds_plan is not None:
             # Each round re-enters submit; the command's display context
             # (summary, note, context stage) must survive into every round's
@@ -1297,6 +1356,8 @@ class AppContext:
             # and survives the rewrite.
             semantic_question = summary or unwrapped_intent.summary()
             summary = None
+            if proxied_carrier:
+                self._refuse_multisig_proxied_carrier()
         if (
             self.signatory_wallet
             and self.multisig_wallet_name is None
@@ -1325,6 +1386,8 @@ class AppContext:
         wallet = self.wallet()
         self._register_local_names(wallet)
         options = {"proxy_for": proxy_for, "proxy_type": force_proxy_type}
+        if proxied_carrier:
+            options["proxied_carrier"] = True
         approved_registration_quotes: set[tuple[str, str, int]] = set()
 
         def approve_registration(quote):
@@ -1406,7 +1469,7 @@ class AppContext:
             async def _neuron_reg_preview(client):
                 return await neuron_registration_split(client._substrate, netuid)
 
-            burn, lock = self.run(_neuron_reg_preview)
+            burn, lock = burned_registration_split or self.run(_neuron_reg_preview)
             summary += f" — {_registration_split_suffix(burn, lock)}"
             recycled = semantic_intent.op == "root_register"
             neuron_reg_cost = f"{burn} {'recycled' if recycled else 'burned'}"
@@ -1485,7 +1548,17 @@ class AppContext:
 
                 async def _shield_fee_warning(client):
                     return await self._shield_outer_fee_shortfall(
-                        client, plan.signer_address, call=plan.call, intent=intent, wallet=wallet
+                        client,
+                        plan.signer_address,
+                        call=plan.call,
+                        intent=intent,
+                        wallet=wallet,
+                        proxy_for=proxy_for,
+                        proxy_type=force_proxy_type,
+                        account_registration=await contains_account_registration(
+                            client._substrate, plan.call
+                        ),
+                        proxied_carrier=proxied_carrier,
                     )
 
                 shortfall = self.run(_shield_fee_warning)
@@ -1523,6 +1596,11 @@ class AppContext:
                     shielded=False,
                 )
             except Exception as error:
+                # A lending quote the chain refuses is the error the call would
+                # fail with: stop before the review and the signature, and print
+                # it as the guided lending error rather than a preflight warning.
+                if isinstance(error, ChainError) and _is_lending_intent(semantic_intent):
+                    raise
                 # Optional fee previews may fail, but an unknown recipient
                 # setup cost must not fall through to unlocking a wallet.
                 from ..hashed import has_receiving_setup_inputs
@@ -1542,6 +1620,10 @@ class AppContext:
             finally:
                 if self.uses_extension_signer() and hasattr(preview_wallet, "close"):
                     await preview_wallet.close()
+            if preview.chain_error is not None and _is_lending_intent(semantic_intent):
+                # The chain refused the lending quote: print that error, before
+                # the review and the signature.
+                raise preview.chain_error
             warnings = list(preview.warnings)
             if semantic_intent.op in ("claim_root", "claim_root_with_hotkey"):
                 effects = list(preview.effects)
@@ -1615,25 +1697,22 @@ class AppContext:
                         wallet=wallet,
                         proxy_for=proxy_for,
                         proxy_type=force_proxy_type,
+                        account_registration=account_registration,
+                        proxied_carrier=proxied_carrier,
                     )
 
                 shortfall = self.run(_shield_fee_preflight)
                 if shortfall is not None:
-                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for)
+                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for, account_registration)
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         self.output.error(
-                            "MEV-shielded submission needs free TAO for the outer carrier fee",
-                            help=(
-                                f"{semantic_intent.op} cannot submit unshielded"
-                                if semantic_intent.mev_shield_required
-                                else (
-                                    "pass --no-mev-shield to submit unshielded "
-                                    "(alpha fees work on the bare call), or fund the "
-                                    "signing account with free TAO"
-                                    if alpha_eligible
-                                    else "fund the signing account with free TAO "
-                                    "(this call cannot pay transaction fees in alpha)"
-                                )
+                            shortfall,
+                            help=self._shield_shortfall_help(
+                                shortfall,
+                                semantic_op=semantic_intent.op,
+                                mev_shield_required=semantic_intent.mev_shield_required,
+                                alpha_eligible=alpha_eligible,
+                                proxy_for=proxy_for,
                             ),
                         )
                         raise typer.Exit(2)
@@ -1654,6 +1733,7 @@ class AppContext:
                     proxy_for=proxy_for,
                     proxy_type=force_proxy_type,
                     shielded=True,
+                    proxied_carrier=proxied_carrier,
                 )
 
             shield_preview = self.run(_shielded_preview)
@@ -1697,6 +1777,10 @@ class AppContext:
             # are skipped under --yes, and the card renders in every human
             # session.
             card_extras.append(("cost", neuron_reg_cost))
+        if isinstance(semantic_intent, BurnedRegister) and semantic_intent.max_burn_tao is not None:
+            card_extras.append(
+                ("maximum registration cost", f"{semantic_intent.max_burn_tao.decimal:,.9f} TAO")
+            )
 
         if self.uses_extension_signer():
             # Preflight selected the account and closed only its signer handle.
@@ -1756,7 +1840,12 @@ class AppContext:
                     )
                 self.output.confirm_block(
                     f"{question}?",
-                    self._confirm_facts(intent, proxy_for=proxy_for, shield=shield),
+                    self._confirm_facts(
+                        intent,
+                        proxy_for=proxy_for,
+                        shield=shield,
+                        proxied_carrier=proxied_carrier,
+                    ),
                 )
                 self.confirm("sign and submit?", indent=4)
 
@@ -1792,26 +1881,46 @@ class AppContext:
                 coldkeypub=wallet.coldkeypub,
                 hotkey=hotkey,
             )
-        elif (
-            intent.signer == "hotkey"
-            and not self.uses_external_signer()
-            and not (self.macos_password or self.keychain_password or self.wallet_password_file)
-            and _hotkey_encrypted(wallet)
-        ):
-            # Same hazard for encrypted hotkeys: the lazy unlock at first
-            # signature would prompt underneath the submission spinner. Unlock
-            # now, while the terminal still belongs to prompts.
-            hotkey_pair = wallet.get_hotkey()
-            try:
-                coldkeypub = wallet.coldkeypub
-            except FileNotFoundError:
-                coldkeypub = None  # hotkey-only wallet; intents needing it fail on use
-            local_signer = SimpleNamespace(
-                _wallet=wallet,
-                coldkey=None,
-                coldkeypub=coldkeypub,
-                hotkey=hotkey_pair,
-            )
+        elif intent.signer == "hotkey" and not self.uses_external_signer():
+            from ..pq_migration import PqMigrationSigner, is_pq_wallet
+
+            if is_pq_wallet(wallet, "hotkey"):
+                hotkey_pair = PqMigrationSigner(
+                    wallet,
+                    role="hotkey",
+                    password_file=self.wallet_password_file,
+                    macos_prompt=self.macos_password,
+                    keychain=self.keychain_password,
+                )
+                hotkey_pair._unlock()
+                try:
+                    coldkeypub = wallet.coldkeypub
+                except FileNotFoundError:
+                    coldkeypub = None
+                local_signer = SimpleNamespace(
+                    _wallet=wallet,
+                    coldkey=None,
+                    coldkeypub=coldkeypub,
+                    hotkey=hotkey_pair,
+                    hotkeypub=wallet.hotkeypub,
+                )
+            elif not (
+                self.macos_password or self.keychain_password or self.wallet_password_file
+            ) and _hotkey_encrypted(wallet):
+                # Same hazard for encrypted hotkeys: the lazy unlock at first
+                # signature would prompt underneath the submission spinner. Unlock
+                # now, while the terminal still belongs to prompts.
+                hotkey_pair = wallet.get_hotkey()
+                try:
+                    coldkeypub = wallet.coldkeypub
+                except FileNotFoundError:
+                    coldkeypub = None  # hotkey-only wallet; intents needing it fail on use
+                local_signer = SimpleNamespace(
+                    _wallet=wallet,
+                    coldkey=None,
+                    coldkeypub=coldkeypub,
+                    hotkey=hotkey_pair,
+                )
 
         def activity_update(_text: str, _announce: bool = False) -> None:
             pass
@@ -1842,8 +1951,11 @@ class AppContext:
                     False,
                 )
 
+        use_shield = shield
+        signed_with = None
+
         async def _execute(client):
-            use_shield = shield
+            nonlocal use_shield, signed_with
             if use_shield and await client.read("mev_shield_next_key") is None:
                 # The MevShield pallet isn't active here (e.g. localnet). A
                 # forced / required shield must fail loudly; the built-in
@@ -1858,11 +1970,12 @@ class AppContext:
                             else "pass --no-mev-shield to submit unshielded"
                         )
                     )
+                await ensure_shield_fallback_allowed(client._substrate)
                 self.output.message(
                     "[dim]MEV shield is not active on this network — submitting unshielded[/dim]"
                 )
                 use_shield = False
-            signer = local_signer or await self.resolve_signing_wallet(intent.signer)
+            signer = signed_with = local_signer or await self.resolve_signing_wallet(intent.signer)
             # Registered accounts sign only from finalized authority. Return a
             # finalized receipt so the next ordinary CLI command can safely use
             # the next rotating key generation.
@@ -1879,27 +1992,29 @@ class AppContext:
                     fee_payer = None
                 shortfall = (
                     await self._shield_outer_fee_shortfall(
-                        client, fee_payer, intent=intent, wallet=signer, **options
+                        client,
+                        fee_payer,
+                        intent=intent,
+                        wallet=signer,
+                        account_registration=account_registration,
+                        **options,
                     )
                     if fee_payer is not None
                     else None
                 )
                 if shortfall is not None:
-                    alpha_eligible = _can_pay_fee_in_alpha(intent, options.get("proxy_for"))
+                    alpha_eligible = _can_pay_fee_in_alpha(
+                        intent, options.get("proxy_for"), account_registration
+                    )
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         raise BittensorError(
-                            "MEV-shielded submission needs free TAO for the outer "
-                            "carrier fee; "
-                            + (
-                                f"{semantic_intent.op} cannot submit unshielded"
-                                if semantic_intent.mev_shield_required
-                                else (
-                                    "pass --no-mev-shield to submit unshielded "
-                                    "(alpha fees work on the bare call)"
-                                    if alpha_eligible
-                                    else "fund the signing account with free TAO "
-                                    "(this call cannot pay transaction fees in alpha)"
-                                )
+                            f"{shortfall}; "
+                            + self._shield_shortfall_help(
+                                shortfall,
+                                semantic_op=semantic_intent.op,
+                                mev_shield_required=semantic_intent.mev_shield_required,
+                                alpha_eligible=alpha_eligible,
+                                proxy_for=options.get("proxy_for"),
                             )
                         )
                     self.output.message(
@@ -2072,15 +2187,28 @@ class AppContext:
             else self.output.result(result, summary)
         )
         if not rendered:
-            if shield and result.data.get("shielded") is not True:
-                # The failure happened at (or before) the encrypted pool
-                # submission. Outer carrier fees need free TAO; alpha fees only
-                # apply to the bare call.
+            if (
+                use_shield
+                and result.data.get("shielded") is not True
+                and result.error is not None
+                and result.error.name == "Payment"
+                and _can_pay_fee_in_alpha(intent, options.get("proxy_for"), account_registration)
+            ):
+                # The encrypted pool submission could not pay its carrier fee.
+                # Outer carrier fees need free TAO; alpha fees only apply to the
+                # bare call.
                 self.output.message(
                     "[dim]the submission was MEV-shielded; the outer carrier needs "
                     "free TAO (alpha fees only work unshielded) — retry with "
                     "--no-mev-shield[/dim]"
                 )
+            if (
+                use_shield
+                and result.error is not None
+                and result.error.name in SHIELD_TIMING_ERRORS
+                and not semantic_intent.mev_shield_required
+            ):
+                self.output.message("[dim]retry with --no-mev-shield to submit in the clear[/dim]")
             raise typer.Exit(1)
         if intent.verify:
             # The paired read that confirms the effect actually landed.
@@ -2088,14 +2216,31 @@ class AppContext:
                 f"[dim]verify: `btcli query {intent.verify.replace('_', '-')} ...`[/dim]"
             )
         if result.success:
-            self._maybe_offer_root_claim(intent, validate_signer=validate_signer)
+            self._maybe_offer_root_claim(
+                intent,
+                origin=proxy_for,
+                signer=signed_with,
+                proxy_for=requested_proxy,
+                validate_signer=validate_signer,
+            )
         return result
 
     def _maybe_offer_root_claim(
-        self, intent, *, validate_signer: Optional[Callable[[Any], None]] = None
+        self,
+        intent,
+        *,
+        origin: Optional[str] = None,
+        signer: Any = None,
+        proxy_for: Optional[str] = None,
+        validate_signer: Optional[Callable[[Any], None]] = None,
     ) -> None:
         """After unstaking root principal (`btcli stake remove` on netuid 0),
         offer ``btcli root claim`` if yield is still owed.
+
+        The entitlement is read for the account the unstake dispatched as:
+        ``origin`` (the proxied account) or else the ``signer`` that signed it.
+        ``proxy_for`` is the caller's dispatch choice, passed on unchanged so
+        the claim routes the same way as the unstake.
 
         ``--claim`` already redeemed the basket in the same batch. ``--yes`` and
         non-interactive sessions print the leftover-yield hint and stop — they
@@ -2114,10 +2259,8 @@ class AppContext:
 
         async def _payout(client):
             try:
-                resolved = self.wallet()
-                if validate_signer is not None:
-                    validate_signer(resolved)
-                owner = public_view(resolved, "coldkey").ss58_address
+                owner = origin or public_view(signer, "coldkey").ss58_address
+                owner = parse_recipient(owner).account
             except Exception:
                 return 0
             rao = await _root_claimable_rao(client._substrate, owner, hotkey)
@@ -2128,7 +2271,8 @@ class AppContext:
             return
         amount = Balance.from_rao(rao)
         hint = (
-            f"{amount} remains claimable via `btcli root claim --hotkey {hotkey}` "
+            f"{amount} remains claimable via `btcli root claim --hotkey {hotkey}"
+            f"{f' --proxy-for {proxy_for}' if proxy_for else ''}` "
             "(unstaking root principal does not claim basket yield). "
             "A claim pays this validator's whole entitlement, not a slice of the unstake."
         )
@@ -2141,9 +2285,45 @@ class AppContext:
         if self.output.confirm(
             f"{amount} remains claimable. Claim this validator's whole basket entitlement now?"
         ):
-            self.submit(ClaimRootWithHotkey(hotkey_ss58=hotkey), validate_signer=validate_signer)
+            self.submit(
+                ClaimRootWithHotkey(hotkey_ss58=hotkey),
+                proxy_for=proxy_for,
+                validate_signer=validate_signer,
+            )
         else:
             self.output.message(hint)
+
+    def _refuse_multisig_proxied_carrier(self) -> None:
+        """A multisig member signs the carrier, but the multisig is the proxy."""
+        self.output.error(
+            "--proxied-carrier cannot apply to a multisig approval",
+            help="the multisig, not the member signing the carrier, is the registered "
+            "proxy; drop --proxied-carrier",
+        )
+        raise typer.Exit(2)
+
+    @staticmethod
+    def _shield_shortfall_help(
+        shortfall: str,
+        *,
+        semantic_op: str,
+        mev_shield_required: bool,
+        alpha_eligible: bool,
+        proxy_for: Optional[str],
+    ) -> str:
+        if mev_shield_required:
+            return f"{semantic_op} cannot submit unshielded"
+        payer = (
+            proxy_for
+            if proxy_for and shortfall.startswith(f"free TAO of {proxy_for}")
+            else "the signing account"
+        )
+        if alpha_eligible:
+            return (
+                "pass --no-mev-shield to submit unshielded "
+                f"(alpha fees work on the bare call), or fund {payer} with free TAO"
+            )
+        return f"fund {payer} with free TAO (this call cannot pay transaction fees in alpha)"
 
     def _plan_signatory_rounds(self, intent):
         """Multi-approval plan when ``--signatory`` was repeated for a saved multisig.
@@ -2251,7 +2431,7 @@ class AppContext:
                 self.wallet_name = preset
                 self.wallet_given = True
                 self.multisig_wallet_name = None
-                self.signatory_wallet = ss58
+                self.signatory_wallet = name if backend == "wallet" else ss58
                 self.signer_backend = None if backend == "wallet" else backend
                 self.signer_address = (
                     None if backend == "wallet" else name if backend == "vault" else ss58
@@ -2321,14 +2501,34 @@ class AppContext:
         wallet=None,
         proxy_for=None,
         proxy_type=None,
+        account_registration: bool,
+        proxied_carrier=False,
     ) -> Optional[str]:
         """Warning text when free TAO cannot cover a MevShield carrier fee.
 
         Returns ``None`` when the payer looks able to cover it (or the check
         cannot run). The outer ``submit_encrypted`` call has no netuid, so the
         fee pallet cannot fall back to alpha — unlike bare ``remove_stake``.
+        With ``proxied_carrier`` the carrier is quoted with its ``Proxy.proxy``
+        wrapper, and checked against ``proxy_for`` when its RealPaysFee
+        opt-in for the signer makes it the payer.
         """
-        alpha_eligible = intent is None or _can_pay_fee_in_alpha(intent, proxy_for)
+        alpha_eligible = intent is None or _can_pay_fee_in_alpha(
+            intent, proxy_for, account_registration
+        )
+        carrier = (
+            {"carrier_real": proxy_for, "carrier_proxy_type": proxy_type}
+            if proxied_carrier and proxy_for is not None
+            else {}
+        )
+        signer_ss58 = fee_payer_ss58
+        if carrier:
+            from ..shielding import shield_carrier_fee_payer
+
+            fee_payer_ss58 = await shield_carrier_fee_payer(
+                client._substrate, real=proxy_for, delegate=signer_ss58
+            )
+        whose = "free TAO" if fee_payer_ss58 == signer_ss58 else f"free TAO of {fee_payer_ss58}"
         try:
             free = await client.balances.get(fee_payer_ss58)
             if call is None:
@@ -2337,9 +2537,9 @@ class AppContext:
             fee_public = (
                 public_view(wallet, intent.signer)
                 if wallet is not None and intent is not None
-                else fee_payer_ss58
+                else signer_ss58
             )
-            fee = await client.estimate_shielded_carrier_fee(fee_public, call)
+            fee = await client.estimate_shielded_carrier_fee(fee_public, call, **carrier)
         except Exception:
             # Best-effort: if we only know free is zero, that is enough to warn.
             try:
@@ -2350,23 +2550,23 @@ class AppContext:
                 return None
             if alpha_eligible:
                 return (
-                    "free TAO cannot cover the MEV-shield outer carrier fee; alpha "
+                    f"{whose} cannot cover the MEV-shield outer carrier fee; alpha "
                     "fees only apply to the unshielded call — use --no-mev-shield"
                 )
             return (
-                "free TAO cannot cover the MEV-shield outer carrier fee "
+                f"{whose} cannot cover the MEV-shield outer carrier fee "
                 "(this call cannot pay transaction fees in alpha)"
             )
         if free.rao >= fee.rao:
             return None
         if alpha_eligible:
             return (
-                f"free TAO ({free}) cannot cover the MEV-shield outer carrier fee "
+                f"{whose} ({free}) cannot cover the MEV-shield outer carrier fee "
                 f"(~{fee}); alpha fees only apply to the unshielded call — use "
                 "--no-mev-shield"
             )
         return (
-            f"free TAO ({free}) cannot cover the MEV-shield outer carrier fee "
+            f"{whose} ({free}) cannot cover the MEV-shield outer carrier fee "
             f"(~{fee}); this call cannot pay transaction fees in alpha"
         )
 
@@ -2388,6 +2588,18 @@ class AppContext:
         except ValueError as error:
             self.output.error(str(error))
             raise typer.Exit(1)
+        from ..pq_migration import PqMigrationSigner, is_pq_wallet
+
+        if is_pq_wallet(wallet):
+            signer = PqMigrationSigner(
+                wallet,
+                password=password,
+                password_file=self.wallet_password_file,
+                macos_prompt=self.macos_password,
+                keychain=self.keychain_password,
+            )
+            signer._unlock()
+            return signer
         prompted = password is None and sys.stdin.isatty()
         for attempts_left in (2, 1, 0):
             try:
@@ -2531,31 +2743,31 @@ class AppContext:
                 )
             else:
                 self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except BridgeError as error:
             self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except LedgerError as error:
             self.output.error(
                 str(error),
                 help="check the device is connected, unlocked, and the Polkadot app is open",
             )
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except RuntimeError as error:
             if "different loop" in str(error).lower():
                 self.output.error("extension bridge connection lost", help="retry the command")
-                raise typer.Exit(1)
+                raise typer.Exit(1) from error
             raise
         except TypeError as error:
             self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except (ConnectionError, TimeoutError, OSError) as error:
             detail = str(error).strip() or "the connection timed out without a response"
             self.output.error(f"could not reach {self.network}: {detail}")
-            raise typer.Exit(1)
-        except KeyboardInterrupt:
+            raise typer.Exit(1) from error
+        except KeyboardInterrupt as error:
             self.output.message("aborted.")
-            raise typer.Exit(130)
+            raise typer.Exit(130) from error
 
     def confirm(self, prompt: str, *, indent: int = 2) -> None:
         """Gate a state-changing action. ``--yes`` skips it; a non-interactive

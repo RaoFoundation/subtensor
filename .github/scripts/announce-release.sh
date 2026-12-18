@@ -153,10 +153,12 @@ if [ "$current" = "success" ]; then
   exit 0
 fi
 
+# flags 4 is Discord's SUPPRESS_EMBEDS. The post carries several links; without
+# it Discord unfurls a large preview card under the message. Links stay clickable.
 jq -n \
   --arg username "RaoFoundation" \
   --rawfile content "$workdir/message.txt" \
-  '{username: $username, content: $content, allowed_mentions: {parse: []}}' >"$workdir/payload.json"
+  '{username: $username, content: $content, allowed_mentions: {parse: []}, flags: 4}' >"$workdir/payload.json"
 
 code=$(curl -sS --max-time 20 -o "$workdir/discord.txt" -w '%{http_code}' \
   -H "Content-Type: application/json" \

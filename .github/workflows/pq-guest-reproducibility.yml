@@ -1,0 +1,30 @@
+name: PQ guest reproducibility
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pq-guest-reproducibility.yml
+      - tools/pq-migration-prover/**
+      - sdk/bittensor-core/guests/**
+      - pallets/pq-keys/src/risc0.rs
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pq-guest-reproducibility.yml
+      - tools/pq-migration-prover/**
+      - sdk/bittensor-core/guests/**
+      - pallets/pq-keys/src/risc0.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    name: rebuild PQ guests and compare canonical bytes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/rust-setup
+      - name: Rebuild every guest in the pinned Docker builder
+        run: tools/pq-migration-prover/reproducible-build.sh verify --all

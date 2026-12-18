@@ -21,7 +21,7 @@ use frame_support::storage::{TransactionOutcome, with_transaction};
 use safe_math::FixedExt;
 use sp_runtime::traits::CheckedAdd;
 use substrate_fixed::types::U64F64;
-use subtensor_runtime_common::{AuthorshipInfo, NetUid};
+use subtensor_runtime_common::NetUid;
 use subtensor_swap_interface::SwapHandler;
 
 use super::*;
@@ -159,7 +159,9 @@ impl<T: Config> Pallet<T> {
     ) -> AlphaBalance {
         let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid);
         let collateral = Self::get_miner_collateral_locked(netuid, hotkey, coldkey);
-        let position_free = stake.saturating_sub(collateral);
+        let position_free = stake
+            .saturating_sub(collateral)
+            .saturating_sub(Self::lending_root_lock_for_pair(coldkey, hotkey, netuid));
         position_free.min(Self::available_to_unstake(coldkey, netuid))
     }
 
@@ -176,7 +178,9 @@ impl<T: Config> Pallet<T> {
     ) -> Result<(), Error<T>> {
         let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid);
         let collateral = Self::get_miner_collateral_locked(netuid, hotkey, coldkey);
-        let removable = stake.saturating_sub(collateral);
+        let removable = stake
+            .saturating_sub(collateral)
+            .saturating_sub(Self::lending_root_lock_for_pair(coldkey, hotkey, netuid));
         ensure!(amount <= removable, Error::<T>::StakeUnavailable);
         Ok(())
     }
@@ -200,7 +204,9 @@ impl<T: Config> Pallet<T> {
     ) -> Result<(), Error<T>> {
         let total = Self::total_coldkey_alpha_on_subnet(coldkey, netuid);
         let collateral = Self::total_miner_collateral_for_coldkey(coldkey, netuid);
-        let transferable = total.saturating_sub(collateral);
+        let transferable = total
+            .saturating_sub(collateral)
+            .saturating_sub(Self::lending_root_lock_for_coldkey(coldkey, netuid));
         ensure!(amount <= transferable, Error::<T>::StakeUnavailable);
         Ok(())
     }
@@ -329,21 +335,13 @@ impl<T: Config> Pallet<T> {
         );
 
         // Fee to block author (same as `stake_into_subnet`).
-        let maybe_block_author_coldkey = T::AuthorshipProvider::author();
-        if let Some(block_author_coldkey) = maybe_block_author_coldkey {
-            Self::transfer_tao_from_subnet(
-                netuid,
-                &block_author_coldkey,
-                swap_result.fee_to_block_author.into(),
-            )?;
-        } else if let Some(subnet_account_id) = Self::get_subnet_account_id(netuid) {
-            let _ = Self::burn_tao(&subnet_account_id, swap_result.fee_to_block_author.into());
-        }
+        Self::settle_tao_fee_to_author(netuid, swap_result.fee_to_block_author.into())?;
 
         Self::record_tao_inflow(netuid, swap_result.amount_paid_in.into());
 
         let total_alpha: AlphaBalance = swap_result.amount_paid_out.into();
         if total_alpha.is_zero() {
+            Self::flow_registration(netuid, swap_result.amount_paid_in.into());
             // Dust: payment already settled via the single swap; nothing to
             // stake or remove from AlphaOut.
             if resnapshot_drain {
@@ -357,6 +355,8 @@ impl<T: Config> Pallet<T> {
         let burn_w = u64::from(burned_share) as u128;
         let lock_w = u64::from(collateral_topup) as u128;
         let total_w = burn_w.saturating_add(lock_w).max(1);
+        let paid = u64::from(swap_result.amount_paid_in);
+        let collateral_paid = Self::mul_div_u64(paid, lock_w as u64, total_w as u64);
         let lock_alpha = if lock_w == 0 {
             AlphaBalance::ZERO
         } else if burn_w == 0 {
@@ -369,6 +369,12 @@ impl<T: Config> Pallet<T> {
                     .unwrap_or(0) as u64,
             )
         };
+        if lock_alpha.is_zero() {
+            Self::flow_registration(netuid, paid);
+        } else {
+            Self::flow_registration(netuid, paid.saturating_sub(collateral_paid));
+            Self::flow_buy(netuid, collateral_paid.into());
+        }
         let burn_alpha = total_alpha.saturating_sub(lock_alpha);
 
         if !burn_alpha.is_zero() {
@@ -618,9 +624,7 @@ impl<T: Config> Pallet<T> {
         );
         ensure!(!alpha.is_zero(), Error::<T>::AmountTooLow);
 
-        let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &coldkey, netuid);
-        let already_locked = Self::get_miner_collateral_locked(netuid, &hotkey, &coldkey);
-        let free_alpha = stake.saturating_sub(already_locked);
+        let free_alpha = Self::available_to_unstake_from_hotkey(&coldkey, &hotkey, netuid);
         let from_stake = free_alpha.min(alpha);
         let shortfall_alpha = alpha.saturating_sub(from_stake);
 
@@ -655,15 +659,6 @@ impl<T: Config> Pallet<T> {
                 let mut added = AlphaBalance::ZERO;
 
                 if !from_stake.is_zero() {
-                    // Re-check coverage inside the transaction: stake may have
-                    // moved since the preflight read.
-                    let stake_now =
-                        Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &coldkey, netuid);
-                    let locked_now = Self::get_miner_collateral_locked(netuid, &hotkey, &coldkey);
-                    ensure!(
-                        stake_now.saturating_sub(locked_now) >= from_stake,
-                        Error::<T>::StakeUnavailable
-                    );
                     Self::credit_miner_collateral(netuid, &hotkey, &coldkey, from_stake, false)?;
                     added = added.saturating_add(from_stake);
                 }

@@ -53,6 +53,10 @@ on:
         description: "Post a live or Python announcement whose commit status is not success. Leave this off for a PyPI retry."
         type: boolean
         default: false
+      tweet:
+        description: "Post the release thread to X after the confirmed mainnet upgrade (requires release environment approval)."
+        type: boolean
+        default: false
 
 env:
   MAINNET_HTTP: https://entrypoint-finney.opentensor.ai:443
@@ -675,6 +679,123 @@ jobs:
           # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
           # upload limit (the generated docs tree alone is >30k files).
           npx --yes vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+
+  tweet-preview:
+    name: Preview release thread before approval
+    needs: [check, release]
+    # No environment: publish the exact artifact for review before approval.
+    if: >-
+      always() &&
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.tweet == true &&
+      inputs.announce_dry_run != true &&
+      needs.check.outputs.sha != '' &&
+      (
+        (needs.release.result == 'success' &&
+         needs.release.outputs.finalized == 'true') ||
+        (needs.check.outputs.release_needed == 'false' &&
+         needs.release.result == 'skipped')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Render the finalized release thread and HTML preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPEC: ${{ needs.check.outputs.spec_version }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -euo pipefail
+          .github/release-tweet/render-release-thread.sh "$SPEC" "$SHA"
+          python3 .github/release-tweet/render-preview.py \
+            --tweets tweets.json --output preview.html \
+            --title "Bittensor runtime v${SPEC} thread preview"
+          {
+            echo '## X thread preview'
+            echo
+            echo 'Review this exact thread before approving the **release** environment in **Post release thread to X**.'
+            echo
+            echo "Run page: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Artifact: release-tweet-preview-v${SPEC} (download from the run page, then open preview.html)."
+            echo
+            # Indented code blocks show the literal payload, so Markdown cannot hide text or link targets.
+            jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the exact thread for approval and posting
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tweet-preview-v${{ needs.check.outputs.spec_version }}
+          path: |
+            preview.html
+            tweets.json
+          if-no-files-found: error
+
+  tweet-thread:
+    name: Post release thread to X
+    needs: [check, release, tweet-preview]
+    if: needs.tweet-preview.result == 'success'
+    # One live posting job per release at a time: the Worker's KV progress record has no compare-and-set.
+    concurrency:
+      group: release-tweet-v${{ needs.check.outputs.spec_version }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Revalidate finalized runtime
+        env:
+          EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
+          EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
+        run: .github/scripts/mainnet-finalized-runtime.sh
+      - name: Download the approved preview thread
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tweet-preview-v${{ needs.check.outputs.spec_version }}
+          path: preview
+      - name: Verify the approved preview artifact
+        env:
+          SPEC: ${{ needs.check.outputs.spec_version }}
+        run: |
+          set -euo pipefail
+          test -s preview/preview.html
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' preview/tweets.json
+          python3 .github/release-tweet/render-preview.py \
+            --tweets preview/tweets.json --output verified-preview.html \
+            --title "Bittensor runtime v${SPEC} thread preview"
+          cmp preview/preview.html verified-preview.html
+          cp preview/tweets.json tweets.json
+          jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Send the thread to the release Worker
+        env:
+          WORKER_URL: ${{ vars.RELEASE_TWEET_WORKER_URL }}
+          VERSION: ${{ needs.check.outputs.spec_version }}
+        run: |
+          set -euo pipefail
+          .github/release-tweet/require-worker-origin.sh
+          response=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=bittensor-release-tweet")
+          token=$(jq -er '.value' <<<"$response")
+          echo "::add-mask::$token"
+          jq -n --rawfile tweets tweets.json --arg key "v${VERSION}" \
+            '{tweets: ($tweets | fromjson), key: $key}' > request.json
+          status=$(curl -sS -o response.json -w '%{http_code}' \
+            -X POST "$WORKER_URL/thread" \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            --data @request.json)
+          cat response.json
+          [[ "$status" =~ ^2[0-9][0-9]$ ]] || { echo "::error::Worker returned HTTP $status"; exit 1; }
 
   announce-runtime:
     name: Announce live runtime upgrade

@@ -123,9 +123,7 @@ where
 					InvalidTransaction::Custom(TransactionValidationError::InvalidSignature as u8),
 				)?;
 
-				if !T::AddressMapping::is_ethereum_authority_allowed(origin) {
-					return Err(InvalidTransaction::BadSigner.into());
-				}
+				T::AddressMapping::ensure_ethereum_authority_allowed(origin)?;
 				Ok(origin)
 			};
 
@@ -538,9 +536,7 @@ impl<T: Config> Pallet<T> {
 		transaction: &Transaction,
 	) -> TransactionValidity {
 		Self::check_authorization_list(transaction)?;
-		if !T::AddressMapping::is_ethereum_authority_allowed(origin) {
-			return Err(InvalidTransaction::BadSigner.into());
-		}
+		T::AddressMapping::ensure_ethereum_authority_allowed(origin)?;
 
 		let transaction_data: TransactionData = transaction.into();
 		let transaction_nonce = transaction_data.nonce;
@@ -968,9 +964,7 @@ impl<T: Config> Pallet<T> {
 		transaction: &Transaction,
 	) -> Result<(), TransactionValidityError> {
 		Self::check_authorization_list(transaction)?;
-		if !T::AddressMapping::is_ethereum_authority_allowed(origin) {
-			return Err(InvalidTransaction::BadSigner.into());
-		}
+		T::AddressMapping::ensure_ethereum_authority_allowed(origin)?;
 
 		let transaction_data: TransactionData = transaction.into();
 		let (weight_limit, proof_size_base_cost) = Self::transaction_weight(&transaction_data);
@@ -1023,9 +1017,7 @@ impl<T: Config> Pallet<T> {
 		if let Transaction::EIP7702(transaction) = transaction {
 			for item in &transaction.authorization_list {
 				if let Ok(authority) = item.authorizing_address() {
-					if !T::AddressMapping::is_ethereum_authority_allowed(authority) {
-						return Err(InvalidTransaction::BadSigner.into());
-					}
+					T::AddressMapping::ensure_ethereum_delegation_allowed(authority)?;
 				}
 			}
 		}

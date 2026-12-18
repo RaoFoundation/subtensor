@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import bittensor_core as _backend
 
+from bittensor._policy import evaluate_policy
+from bittensor._policy_catalog import POLICY_CATALOG
+
 BACKEND = "bittensor_core"
 
 CRYPTO_ED25519 = _backend.CRYPTO_ED25519
@@ -27,93 +30,94 @@ except AttributeError as error:
         "This SDK requires the matching bittensor-core build with post-quantum account support; "
         "rebuild or upgrade bittensor-core together with bittensor."
     ) from error
-CLASSICAL_HASHED_CRYPTO_TYPES = (CRYPTO_HASHED, CRYPTO_HASHED_ED25519)
-MLDSA_CRYPTO_TYPES = (CRYPTO_MLDSA65, CRYPTO_MLDSA65_FIXED)
-FALCON512_CRYPTO_TYPES = (CRYPTO_FALCON512, CRYPTO_FALCON512_HASHED)
-FALCON1024_CRYPTO_TYPES = (CRYPTO_FALCON1024, CRYPTO_FALCON1024_HASHED)
-FALCON_CRYPTO_TYPES = (*FALCON512_CRYPTO_TYPES, *FALCON1024_CRYPTO_TYPES)
-PQ_CRYPTO_TYPES = (*MLDSA_CRYPTO_TYPES, *FALCON_CRYPTO_TYPES)
-FIXED_PQ_CRYPTO_TYPES = (CRYPTO_MLDSA65_FIXED, CRYPTO_FALCON512, CRYPTO_FALCON1024)
-HASHED_CRYPTO_TYPES = (
-    *CLASSICAL_HASHED_CRYPTO_TYPES,
-    CRYPTO_MLDSA65,
-    CRYPTO_FALCON512_HASHED,
-    CRYPTO_FALCON1024_HASHED,
-)
-# Legacy name for the variable-proof wire family; use requires_registration()
-# for lifecycle decisions because fixed PQ keys have no authority registry.
-REGISTERED_CRYPTO_TYPES = (*CLASSICAL_HASHED_CRYPTO_TYPES, *PQ_CRYPTO_TYPES)
-PQ_PROFILES = {
-    CRYPTO_MLDSA65: 4,
-    CRYPTO_MLDSA65_FIXED: 5,
-    CRYPTO_FALCON512_HASHED: 6,
-    CRYPTO_FALCON512: 7,
-    CRYPTO_FALCON1024_HASHED: 8,
-    CRYPTO_FALCON1024: 9,
+_PROFILES = {
+    profile["crypto_type"]: profile for profile in POLICY_CATALOG["transaction"]["profiles"]
 }
+CLASSICAL_HASHED_CRYPTO_TYPES = tuple(
+    code for code, profile in _PROFILES.items() if profile["hashed"]
+)
+MLDSA_CRYPTO_TYPES = tuple(code for code, profile in _PROFILES.items() if profile["mldsa"])
+FALCON512_CRYPTO_TYPES = tuple(
+    code for code, profile in _PROFILES.items() if profile["scheme"] == "Falcon512"
+)
+FALCON1024_CRYPTO_TYPES = tuple(
+    code for code, profile in _PROFILES.items() if profile["scheme"] == "Falcon1024"
+)
+FALCON_CRYPTO_TYPES = tuple(code for code, profile in _PROFILES.items() if profile["falcon"])
+PQ_CRYPTO_TYPES = tuple(code for code, profile in _PROFILES.items() if profile["pq"])
+FIXED_PQ_CRYPTO_TYPES = tuple(code for code, profile in _PROFILES.items() if profile["fixed_pq"])
+HASHED_CRYPTO_TYPES = tuple(code for code, profile in _PROFILES.items() if profile["rotating"])
+REGISTERED_CRYPTO_TYPES = tuple(code for code, profile in _PROFILES.items() if profile["protected"])
+PQ_PROFILES = {code: profile["profile"] for code, profile in _PROFILES.items() if profile["pq"]}
 
 
 def pq_lengths(crypto_type: int) -> tuple[int, int]:
-    """Canonical public-key and signature byte lengths; never infer from input."""
-    if crypto_type in MLDSA_CRYPTO_TYPES:
-        return 1952, 3309
-    if crypto_type in FALCON512_CRYPTO_TYPES:
-        return 897, 666
-    if crypto_type in FALCON1024_CRYPTO_TYPES:
-        return 1793, 1280
-    raise ValueError("unsupported post-quantum signing scheme")
+    profile = _PROFILES.get(crypto_type)
+    if not profile or profile["lengths"] is None:
+        raise ValueError("unsupported post-quantum signing scheme")
+    return tuple(profile["lengths"])
 
 
 def is_stateless_pq_descriptor(descriptor: bytes) -> bool:
-    return len(descriptor) == 66 and descriptor[0] == 2 and descriptor[1] in (5, 7, 9)
+    return evaluate_policy("transaction.fixed_descriptor", {"descriptor": bytes(descriptor)})
 
 
 def is_stateless_pq(keypair) -> bool:
-    return getattr(keypair, "crypto_type", None) in FIXED_PQ_CRYPTO_TYPES
+    return getattr(
+        keypair, "crypto_type", None
+    ) in FIXED_PQ_CRYPTO_TYPES and not _is_pq_migration_keypair(keypair)
 
 
 def is_stateless_mldsa_descriptor(descriptor: bytes) -> bool:
-    """Fixed MS authenticates its key without an authority registry."""
-    return len(descriptor) == 66 and descriptor[:2] == b"\x02\x05"
+    return evaluate_policy(
+        "transaction.fixed_descriptor", {"descriptor": bytes(descriptor), "mldsa_only": True}
+    )
 
 
 def is_stateless_mldsa(keypair) -> bool:
-    return getattr(keypair, "crypto_type", None) == CRYPTO_MLDSA65_FIXED
+    return is_stateless_pq(keypair) and keypair.crypto_type == CRYPTO_MLDSA65_FIXED
+
+
+def _is_pq_migration_keypair(keypair) -> bool:
+    """Check ``is_pq_migration`` without invoking custom ``__getattr__`` hooks."""
+    cls_attr = getattr(type(keypair), "is_pq_migration", None)
+    if cls_attr is not None:
+        return bool(
+            cls_attr.__get__(keypair, type(keypair)) if hasattr(cls_attr, "__get__") else cls_attr
+        )
+    try:
+        inst_dict = object.__getattribute__(keypair, "__dict__")
+    except AttributeError:
+        return False
+    return bool(inst_dict.get("is_pq_migration", False))
+
+
+def is_hashed_account_key(keypair) -> bool:
+    """Whether ``keypair`` belongs to the hashed/registered-account family.
+
+    PQ migration signers reuse wire signature variants 4 (P-384 rolling) and 6
+    (SLH-DSA), which overlap ``CRYPTO_HASHED`` (4) and ``CRYPTO_HASHED_ED25519``
+    (6). Exclude ``is_pq_migration`` explicitly so migration signers never enter
+    hashed-account code paths.
+    """
+    return (
+        not _is_pq_migration_keypair(keypair)
+        and getattr(keypair, "crypto_type", None) in REGISTERED_CRYPTO_TYPES
+    )
 
 
 def requires_registration(keypair) -> bool:
     """Only rotating hashed accounts require authority registration."""
-    return getattr(keypair, "crypto_type", None) in HASHED_CRYPTO_TYPES
+    return (
+        not _is_pq_migration_keypair(keypair)
+        and getattr(keypair, "crypto_type", None) in HASHED_CRYPTO_TYPES
+    )
 
 
 def account_crypto_type(crypto_type: int, account_type: str | None = None) -> int:
-    """Compose account mode and signing scheme; None preserves legacy key codes."""
-    for fixed, hashed in (
-        (CRYPTO_MLDSA65_FIXED, CRYPTO_MLDSA65),
-        (CRYPTO_FALCON512, CRYPTO_FALCON512_HASHED),
-        (CRYPTO_FALCON1024, CRYPTO_FALCON1024_HASHED),
-    ):
-        if crypto_type not in (fixed, hashed):
-            continue
-        if account_type is None:
-            return crypto_type
-        if account_type == "hashed":
-            return hashed
-        if account_type == "standard":
-            return fixed
-        raise ValueError("account type must be standard or hashed")
-    if account_type is None and crypto_type in (0, 1, 4, 6):
-        return crypto_type
-    modes = {
-        "standard": {0: 0, 1: 1, 4: 1, 6: 0},
-        "hashed": {0: 6, 1: 4, 4: 4, 6: 6},
-    }
-    try:
-        return modes[account_type][crypto_type]
-    except KeyError:
-        raise ValueError(
-            "account type must be standard or hashed with a supported signing scheme"
-        ) from None
+    return evaluate_policy(
+        "transaction.account_type", {"crypto_type": crypto_type, "mode": account_type}
+    )
 
 
 Keypair = _backend.Keypair
@@ -187,14 +191,36 @@ def encode_hashed_receiving_address(descriptor: bytes) -> str:
 
 
 def verify_hashed_authorization(
-    proof: bytes, payload: bytes, descriptor: bytes, generation: int, expected_commitment: bytes
+    proof: bytes,
+    payload: bytes,
+    descriptor: bytes,
+    generation: int,
+    expected_commitment: bytes,
+    account: bytes | None = None,
 ) -> bool:
-    """Verify an SR/ED rotating proof against independently trusted authority."""
-    return bool(
-        _backend.verify_hashed_authorization(
-            proof, payload, descriptor, generation, expected_commitment
+    """Verify an SR/ED rotating proof against independently trusted authority.
+
+    Pass ``account`` (32-byte permanent ``AccountId32``) when verifying signatures
+    produced by an in-place migrated wallet whose permanent account differs from
+    ``account_id(descriptor)``.
+    """
+    if account is None:
+        return bool(
+            _backend.verify_hashed_authorization(
+                proof, payload, descriptor, generation, expected_commitment
+            )
         )
-    )
+    try:
+        return bool(
+            _backend.verify_hashed_authorization(
+                proof, payload, descriptor, generation, expected_commitment, account
+            )
+        )
+    except TypeError as error:
+        raise RuntimeError(
+            "verifying an in-place migrated hashed authorization with an explicit `account` "
+            "requires a newer `bittensor-core` native extension"
+        ) from error
 
 
 def verify_mldsa_authorization(
@@ -206,3 +232,86 @@ def verify_mldsa_authorization(
             proof, payload, descriptor, generation, expected_commitment
         )
     )
+
+
+_CURVE25519_P = (1 << 255) - 19
+_CURVE25519_SQRT_M1 = pow(2, (_CURVE25519_P - 1) // 4, _CURVE25519_P)
+_CURVE25519_D = (-121665 * pow(121666, _CURVE25519_P - 2, _CURVE25519_P)) % _CURVE25519_P
+
+
+def _curve25519_sqrt_ratio_i(u: int, v: int) -> tuple[bool, int]:
+    p = _CURVE25519_P
+    u %= p
+    v %= p
+    v3 = (v * v * v) % p
+    v7 = (v3 * v3 * v) % p
+    r = (u * v3 * pow((u * v7) % p, (p - 5) // 8, p)) % p
+    check = (v * r * r) % p
+    correct = check == u
+    flipped = check == (-u) % p
+    flipped_i = check == ((-u) * _CURVE25519_SQRT_M1) % p
+    if flipped or flipped_i:
+        r = (r * _CURVE25519_SQRT_M1) % p
+    if r & 1:
+        r = (-r) % p
+    return (correct or flipped), r
+
+
+def _decompresses_edwards_y(account: bytes) -> bool:
+    p = _CURVE25519_P
+    y = (int.from_bytes(account, "little") & ((1 << 255) - 1)) % p
+    yy = (y * y) % p
+    ok, _r = _curve25519_sqrt_ratio_i((yy - 1) % p, (_CURVE25519_D * yy + 1) % p)
+    return ok
+
+
+def _decompresses_ristretto(account: bytes) -> bool:
+    p = _CURVE25519_P
+    s = int.from_bytes(account, "little")
+    if s >= p or (s & 1) != 0:
+        return False
+    ss = (s * s) % p
+    u1 = (1 - ss) % p
+    u2 = (1 + ss) % p
+    u2_sqr = (u2 * u2) % p
+    v = ((-_CURVE25519_D) * u1 * u1 - u2_sqr) % p
+    ok, invsqrt = _curve25519_sqrt_ratio_i(1, (v * u2_sqr) % p)
+    if not ok:
+        return False
+    dx = (invsqrt * u2) % p
+    dy = (invsqrt * dx * v) % p
+    x = (2 * s * dx) % p
+    if x & 1:
+        x = (-x) % p
+    y = (u1 * dy) % p
+    t = (x * y) % p
+    return (t & 1) == 0 and y != 0
+
+
+def rejects_legacy_public_keys(account: bytes) -> bool:
+    """Return True iff 32-byte ``account`` is off both Ed25519 (ZIP-215) and Ristretto255."""
+    raw = bytes(account)
+    if len(raw) != 32:
+        raise ValueError("account ID must be exactly 32 bytes")
+    native = getattr(_backend, "rejects_legacy_public_keys", None)
+    if native is not None:
+        return bool(native(raw))
+    return (not _decompresses_edwards_y(raw)) and (not _decompresses_ristretto(raw))
+
+
+def is_off_curve(keypair_or_account) -> bool:
+    """Return True iff the keypair or 32-byte/SS58 account is off Ed25519 and Ristretto255."""
+    if isinstance(keypair_or_account, (bytes, bytearray, memoryview)):
+        raw = bytes(keypair_or_account)
+    elif isinstance(keypair_or_account, str):
+        raw = bytes(ss58_decode(keypair_or_account))
+    else:
+        pk = getattr(keypair_or_account, "public_key", None)
+        if pk is not None:
+            raw = bytes(pk)
+        else:
+            ss58 = getattr(keypair_or_account, "ss58_address", None)
+            if not isinstance(ss58, str):
+                return False
+            raw = bytes(ss58_decode(ss58))
+    return len(raw) == 32 and rejects_legacy_public_keys(raw)

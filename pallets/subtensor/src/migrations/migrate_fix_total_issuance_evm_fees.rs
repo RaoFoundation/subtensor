@@ -26,16 +26,28 @@ pub fn migrate_fix_total_issuance_evm_fees<T: Config>() -> Weight {
         String::from_utf8_lossy(&migration_name)
     );
 
-    // All migration instances reset Subtensor TotalIssuance to the authoritative
-    // Balances pallet total issuance.
+    // After burn/recycle accounting is live, Subtensor TI must stay
+    // Balances + TotalTaoBurned + IssuanceAccountingGap — never force equality
+    // with Balances alone (that would erase burned TAO from the emission schedule).
     let balances_total_issuance = <T as Config>::Currency::total_issuance();
     let subtensor_total_issuance_before = TotalIssuance::<T>::get();
-    TotalIssuance::<T>::put(balances_total_issuance);
-    weight = weight.saturating_add(T::DbWeight::get().reads_writes(2, 1));
+    let target = if HasMigrationRun::<T>::get(b"migrate_tao_removal_accounting".to_vec()) {
+        let burned = TotalTaoBurned::<T>::get();
+        let gap = IssuanceAccountingGap::<T>::get();
+        let balances_i = i128::from(u64::from(balances_total_issuance));
+        let burned_i = i128::from(u64::from(burned));
+        let expected = balances_i.saturating_add(burned_i).saturating_add(gap);
+        TaoBalance::from(expected.max(0) as u64)
+    } else {
+        balances_total_issuance
+    };
+    TotalIssuance::<T>::put(target);
+    weight = weight.saturating_add(T::DbWeight::get().reads_writes(4, 1));
 
     log::info!(
-        "Subtensor TotalIssuance fixed for EVM fees issue: previous: {}, new: {}",
+        "Subtensor TotalIssuance reconciled: previous: {}, new: {} (balances={})",
         subtensor_total_issuance_before,
+        target,
         balances_total_issuance
     );
 

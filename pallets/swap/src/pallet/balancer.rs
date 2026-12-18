@@ -41,14 +41,40 @@
 
 use codec::{Decode, Encode, MaxEncodedLen};
 use frame_support::pallet_prelude::*;
-use safe_bigmath::*;
-use safe_math::*;
+use safe_math::FixedExt;
 use sp_arithmetic::Perquintill;
 use sp_core::U256;
 use sp_runtime::Saturating;
-use sp_std::ops::Neg;
 use substrate_fixed::types::U64F64;
 use subtensor_macros::freeze_struct;
+
+/// Fractional bits for internal fixed-point `U256` exponentiation (`Q96`, ~28.9 decimal digits).
+const Q_BITS: u32 = 96;
+/// `1.0` in `Q96`.
+const ONE_Q96: u128 = 1u128 << Q_BITS;
+/// `round(ln(2) * 2^96)`.
+const LN2_Q96: u128 = 0xb172_17f7_d1cf_79ab_c9e3_b398;
+/// `round(sqrt(2) * 2^96)`.
+const SQRT2_Q96: u128 = 0x1_6a09_e667_f3bc_c908_b2fb_1367;
+/// `0.5` in `Perquintill` parts.
+const HALF_ACCURACY: u64 = ACCURACY / 2;
+/// Exclusive upper bound for `Q96` values whose integer part fits in `u64` (`2^(64 + 96)`).
+const MAX_Q96_EXCLUSIVE: U256 = U256([0, 0, 1u64 << 32, 0]);
+/// Upper bound on `|pow_ratio_q96 - exact|` in `Q96` units across valid weights `[0.01, 0.99]`
+/// and results up to `u64::MAX / ACCURACY` (`~18.45`). Rounding `e_q96` up by `2^17 = 131_072`
+/// ULPs keeps rounding in the pool's favor (`<= 1` rao conservative slack), so `swap_out` does
+/// not overpay and `try_get_base_needed_for_quote` does not under-floor.
+const POW_ERR_Q96: u128 = 1u128 << 17;
+
+#[inline]
+fn u256_shl(v: U256, shift: u32) -> U256 {
+    core::ops::Shl::shl(v, shift)
+}
+
+#[inline]
+fn u256_shr(v: U256, shift: u32) -> U256 {
+    core::ops::Shr::shr(v, shift)
+}
 
 /// Balancer implements all high complexity math for swap operations such as:
 ///   - Swapping x for y, which includes limit orders
@@ -117,6 +143,10 @@ impl Balancer {
         ONE.saturating_sub(self.quote)
     }
 
+    pub(crate) fn is_equal_weight(&self) -> bool {
+        self.quote.deconstruct() == HALF_ACCURACY
+    }
+
     /// Sets quote currency weight in the balancer.
     /// Because sum of weights is always 1.0, there is no need to
     /// store base currency weight
@@ -129,73 +159,232 @@ impl Balancer {
         }
     }
 
+    /// Computes `|ln(num / den)|` in `Q96` and whether `num < den` (negative sign).
+    /// Reduces `hi / lo` to `m in [sqrt(1/2), sqrt(2)]` and evaluates `2 * atanh((m - 1)/(m + 1))`.
+    fn ln_ratio_q96(num: u128, den: u128) -> (bool, U256) {
+        if num == den {
+            return (false, U256::zero());
+        }
+        let (neg, hi, lo) = if num < den {
+            (true, den, num)
+        } else {
+            (false, num, den)
+        };
+
+        let hb = 128u32.saturating_sub(hi.leading_zeros());
+        let lb = 128u32.saturating_sub(lo.leading_zeros());
+        let mut k = hb.saturating_sub(lb);
+        if hi < lo.wrapping_shl(k) {
+            k = k.saturating_sub(1);
+        }
+
+        let num_u = U256::from(hi);
+        let mut den_u = u256_shl(U256::from(lo), k);
+        if u256_shl(num_u, Q_BITS) > den_u.saturating_mul(U256::from(SQRT2_Q96)) {
+            den_u = u256_shl(den_u, 1);
+            k = k.saturating_add(1);
+        }
+
+        let (u_neg, diff) = if num_u >= den_u {
+            (false, num_u.saturating_sub(den_u))
+        } else {
+            (true, den_u.saturating_sub(num_u))
+        };
+        let u = u256_shl(diff, Q_BITS)
+            .checked_div(num_u.saturating_add(den_u))
+            .unwrap_or_else(U256::zero);
+        let u2 = u256_shr(u.saturating_mul(u), Q_BITS);
+
+        let mut term = u;
+        let mut sum = u;
+        let mut denom = 3u64;
+        while !term.is_zero() {
+            term = u256_shr(term.saturating_mul(u2), Q_BITS);
+            let add = term
+                .checked_div(U256::from(denom))
+                .unwrap_or_else(U256::zero);
+            if add.is_zero() {
+                break;
+            }
+            sum = sum.saturating_add(add);
+            denom = denom.saturating_add(2);
+        }
+        let ln_m = u256_shl(sum, 1);
+        let k_ln2 = U256::from(k).saturating_mul(U256::from(LN2_Q96));
+        let ln_abs = if u_neg {
+            k_ln2.saturating_sub(ln_m)
+        } else {
+            k_ln2.saturating_add(ln_m)
+        };
+        (neg, ln_abs)
+    }
+
+    /// Computes `exp(-z)` if `neg` else `exp(+z)` in `Q96`, returning `None` if `>= 2^64`.
+    fn exp_q96(neg: bool, z: U256) -> Option<U256> {
+        let ln2 = U256::from(LN2_Q96);
+        if neg {
+            if z >= ln2.saturating_mul(U256::from(Q_BITS.saturating_add(2))) {
+                return Some(U256::zero());
+            }
+        } else if z >= ln2.saturating_mul(U256::from(64u32)) {
+            return None;
+        }
+
+        let mut k = u32::try_from(z.checked_div(ln2).unwrap_or_else(U256::zero)).unwrap_or(0);
+        let rem = z.saturating_sub(ln2.saturating_mul(U256::from(k)));
+        let (r_neg, r) = if rem > u256_shr(ln2, 1) {
+            k = k.saturating_add(1);
+            (!neg, ln2.saturating_sub(rem))
+        } else {
+            (neg, rem)
+        };
+
+        // Halve 4 times so `|r_s| <= ln(2) / 32 < 0.0217`, converging in <= 13 terms.
+        let r_s = u256_shr(r, 4);
+        let one = U256::from(ONE_Q96);
+        let mut val = one;
+        let mut term = one;
+        for n in 1u64..=32 {
+            term = u256_shr(term.saturating_mul(r_s), Q_BITS)
+                .checked_div(U256::from(n))
+                .unwrap_or_else(U256::zero);
+            if term.is_zero() {
+                break;
+            }
+            if r_neg && (n & 1) == 1 {
+                val = val.saturating_sub(term);
+            } else {
+                val = val.saturating_add(term);
+            }
+        }
+        for _ in 0..4 {
+            val = u256_shr(val.saturating_mul(val), Q_BITS);
+        }
+
+        if neg {
+            Some(u256_shr(val, k))
+        } else {
+            let shifted = u256_shl(val, k);
+            (shifted < MAX_Q96_EXCLUSIVE).then_some(shifted)
+        }
+    }
+
+    /// Computes `(num / den)^(exp_num / exp_den)` in `Q96` (`U256`, 96 fractional bits).
+    /// Returns `None` if `den == 0`, `exp_den == 0`, or the result does not fit in `U64F64`.
+    fn pow_ratio_q96(num: u128, den: u128, exp_num: u64, exp_den: u64) -> Option<U256> {
+        if den == 0 || exp_den == 0 {
+            return None;
+        }
+        if num == 0 {
+            return Some(U256::zero());
+        }
+        if num == den || exp_num == 0 {
+            return Some(U256::from(ONE_Q96));
+        }
+        if exp_num == exp_den {
+            let q = u256_shl(U256::from(num), Q_BITS).checked_div(U256::from(den))?;
+            return (q < MAX_Q96_EXCLUSIVE).then_some(q);
+        }
+
+        let (neg, ln_abs) = Self::ln_ratio_q96(num, den);
+        let z = ln_abs
+            .saturating_mul(U256::from(exp_num))
+            .checked_div(U256::from(exp_den))?;
+        Self::exp_q96(neg, z)
+    }
+
+    /// Converts a `Q96` value to `1e18`-scaled `u64`, returning `None` if it exceeds `u64::MAX`.
+    fn q96_to_e18(q96: U256) -> Option<u64> {
+        let e18 = u256_shr(q96.saturating_mul(U256::from(ACCURACY)), Q_BITS);
+        u64::try_from(e18).ok()
+    }
+
+    /// [`Self::try_exp_scaled`], or zero when the power does not fit. Callers that must
+    /// not treat that overflow as a real zero use [`Self::try_exp_scaled`].
+    fn exp_scaled(&self, x: u64, dx: i128, base_quote: bool) -> U64F64 {
+        self.try_exp_scaled(x, dx, base_quote)
+            .unwrap_or(U64F64::saturating_from_num(0))
+    }
+
     /// If base_quote is true, calculate (x / (x + ∆x))^(weight_base / weight_quote),
-    /// otherwise, calculate (x / (x + ∆x))^(weight_quote / weight_base)
+    /// otherwise, calculate (x / (x + ∆x))^(weight_quote / weight_base).
     ///
-    /// Here we use SafeInt from bigmath crate for high-precision exponentiation,
-    /// which exposes the function pow_ratio_scaled.
+    /// `None` when the power does not fit in the fixed-point result. A reserve of zero
+    /// (`x + ∆x == 0`) is `Some(0)`, not an overflow.
     ///
     /// Note: ∆x may be negative
-    fn exp_scaled(&self, x: u64, dx: i128, base_quote: bool) -> U64F64 {
-        let x_plus_dx = if dx >= 0 {
-            x.saturating_add(dx as u64)
+    fn try_exp_scaled(&self, x: u64, dx: i128, base_quote: bool) -> Option<U64F64> {
+        if dx == 0 {
+            return Some(U64F64::saturating_from_num(1));
+        }
+        let x_plus_dx: u128 = if dx > 0 {
+            u128::from(x).saturating_add(dx.unsigned_abs())
         } else {
-            x.saturating_sub(dx.neg() as u64)
+            u128::from(x).saturating_sub(dx.unsigned_abs())
         };
 
         if x_plus_dx == 0 {
-            return U64F64::saturating_from_num(0);
+            return Some(U64F64::saturating_from_num(0));
         }
-        let w1: u128 = self.get_base_weight().deconstruct() as u128;
-        let w2: u128 = self.get_quote_weight().deconstruct() as u128;
+        let w1 = self.get_base_weight().deconstruct();
+        let w2 = self.get_quote_weight().deconstruct();
+        let (exp_num, exp_den) = if base_quote { (w1, w2) } else { (w2, w1) };
 
-        let precision = 256;
-        let x_safe = SafeInt::from(x);
-        let w1_safe = SafeInt::from(w1);
-        let w2_safe = SafeInt::from(w2);
-        let perquintill_scale = SafeInt::from(ACCURACY as u128);
-        let denominator = SafeInt::from(x_plus_dx);
-        log::debug!("x = {:?}", x);
-        log::debug!("dx = {:?}", dx);
-        log::debug!("x_safe = {:?}", x_safe);
-        log::debug!("denominator = {:?}", denominator);
-        log::debug!("w1_safe = {:?}", w1_safe);
-        log::debug!("w2_safe = {:?}", w2_safe);
-        log::debug!("precision = {:?}", precision);
-        log::debug!("perquintill_scale = {:?}", perquintill_scale);
-
-        let maybe_result_safe_int = if base_quote {
-            SafeInt::pow_ratio_scaled(
-                &x_safe,
-                &denominator,
-                &w1_safe,
-                &w2_safe,
-                precision,
-                &perquintill_scale,
-            )
+        let q96 = Self::pow_ratio_q96(u128::from(x), x_plus_dx, exp_num, exp_den)?;
+        Self::q96_to_e18(q96)?;
+        let result =
+            U64F64::from_bits(u128::try_from(u256_shr(q96, Q_BITS.saturating_sub(64))).ok()?);
+        Some(if dx >= 0 {
+            result.min(U64F64::from_num(1))
         } else {
-            SafeInt::pow_ratio_scaled(
-                &x_safe,
-                &denominator,
-                &w2_safe,
-                &w1_safe,
-                precision,
-                &perquintill_scale,
-            )
-        };
+            result
+        })
+    }
 
-        if let Some(result_safe_int) = maybe_result_safe_int
-            && let Some(result_u64) = result_safe_int.to_u64()
-        {
-            let result = U64F64::saturating_from_num(result_u64)
-                .safe_div(U64F64::saturating_from_num(ACCURACY));
-            return if dx >= 0 {
-                result.min(U64F64::from_num(1))
-            } else {
-                result
-            };
+    /// Computes `reserve_out * (1 - (reserve_in / (reserve_in + delta_in))^exp)` truncated to `u64`.
+    /// Uses exact `u128` constant-product floor arithmetic when `w_base == w_quote == 0.5`.
+    /// Otherwise evaluates `Q96` and rounds the power up by [`POW_ERR_Q96`] so rounding favors the
+    /// pool (the pool keeps at most 1 rao of dust): `exact_floor.saturating_sub(1) <= out <= exact_floor`,
+    /// preserving the pool invariant unconditionally.
+    pub(crate) fn swap_out(
+        &self,
+        reserve_in: u64,
+        reserve_out: u64,
+        delta_in: u64,
+        base_quote: bool,
+    ) -> u64 {
+        if delta_in == 0 || reserve_out == 0 {
+            return 0;
         }
-        U64F64::saturating_from_num(0)
+        if reserve_in == 0 {
+            return reserve_out;
+        }
+        if self.is_equal_weight() {
+            let num = u128::from(reserve_out).saturating_mul(u128::from(delta_in));
+            let den = u128::from(reserve_in).saturating_add(u128::from(delta_in));
+            return num
+                .checked_div(den)
+                .and_then(|q| u64::try_from(q).ok())
+                .unwrap_or(0);
+        }
+        let w2 = self.get_quote_weight().deconstruct();
+        let w1 = self.get_base_weight().deconstruct();
+        let (exp_num, exp_den) = if base_quote { (w1, w2) } else { (w2, w1) };
+        let one = U256::from(ONE_Q96);
+        let e_q96 = Self::pow_ratio_q96(
+            u128::from(reserve_in),
+            u128::from(reserve_in).saturating_add(u128::from(delta_in)),
+            exp_num,
+            exp_den,
+        )
+        .unwrap_or_else(U256::zero)
+        .saturating_add(U256::from(POW_ERR_Q96))
+        .min(one);
+        u64::try_from(u256_shr(
+            U256::from(reserve_out).saturating_mul(one.saturating_sub(e_q96)),
+            Q_BITS,
+        ))
+        .unwrap_or(reserve_out)
     }
 
     /// Calculates exponent of (x / (x + ∆x)) ^ (w_base/w_quote)
@@ -212,12 +401,32 @@ impl Balancer {
         self.exp_scaled(y, dy as i128, false)
     }
 
+    /// [`Self::exp_base_quote`], or `None` when the power does not fit. A caller that must
+    /// not read that overflow as a real zero uses this form.
+    pub fn try_exp_base_quote(&self, x: u64, dx: u64) -> Option<U64F64> {
+        self.try_exp_scaled(x, dx as i128, true)
+    }
+
+    /// [`Self::exp_quote_base`], or `None` when the power does not fit. A caller that must
+    /// not read that overflow as a real zero uses this form.
+    pub fn try_exp_quote_base(&self, y: u64, dy: u64) -> Option<U64F64> {
+        self.try_exp_scaled(y, dy as i128, false)
+    }
+
     /// Calculates price as (w1/w2) * (y/x), where
     ///   - w1 is base weight
     ///   - w2 is quote weight
     ///   - x is base reserve
     ///   - y is quote reserve
     pub fn calculate_price(&self, x: u64, y: u64) -> U64F64 {
+        if x == 0 {
+            return if y == 0 {
+                U64F64::from_num(0)
+            } else {
+                U64F64::from_bits(u128::MAX)
+            };
+        }
+
         let w2_fixed = U64F64::saturating_from_num(self.get_quote_weight().deconstruct());
         let w1_fixed = U64F64::saturating_from_num(self.get_base_weight().deconstruct());
         let x_fixed = U64F64::saturating_from_num(x);
@@ -294,8 +503,42 @@ impl Balancer {
         self.set_quote_weight(new_reserve_weight)
     }
 
-    /// Calculates quote delta needed to reach the price up when byuing
-    /// This method is needed for limit orders.
+    fn delta_in_for_price(
+        high_price: U64F64,
+        low_price: U64F64,
+        weight: Perquintill,
+        reserve: u64,
+    ) -> u64 {
+        let low_bits = low_price.to_bits();
+        let high_bits = high_price.to_bits();
+        if reserve == 0 || low_bits == 0 || high_bits <= low_bits {
+            return 0;
+        }
+        let e18 = if weight.deconstruct() == HALF_ACCURACY {
+            // Exact floor(sqrt(high / low) * 10^18), capped at u64::MAX to match
+            // the 18-decimal exponent range.
+            // Max product: u128::MAX * 10^36 < 3.5e74 < U256::MAX (~1.15e77).
+            const E36: u128 = 1_000_000_000_000_000_000_000_000_000_000_000_000;
+            let ratio_e36 = U256::from(high_bits)
+                .saturating_mul(U256::from(E36))
+                .checked_div(U256::from(low_bits))
+                .unwrap_or_default();
+            u64::try_from(ratio_e36.integer_sqrt()).unwrap_or(u64::MAX)
+        } else {
+            Self::pow_ratio_q96(high_bits, low_bits, weight.deconstruct(), ACCURACY)
+                .and_then(Self::q96_to_e18)
+                .unwrap_or(u64::MAX)
+        };
+        let exp_bits = u128::from(e18)
+            .wrapping_shl(64)
+            .checked_div(u128::from(ACCURACY))
+            .unwrap_or(0);
+        U64F64::saturating_from_num(reserve)
+            .saturating_mul(U64F64::from_bits(exp_bits).saturating_sub(U64F64::from_num(1)))
+            .saturating_to_num::<u64>()
+    }
+
+    /// Calculates quote delta needed to reach the price up when buying.
     ///
     /// Formula is:
     ///   ∆y = y * ((price_new / price)^weight_base - 1)
@@ -306,41 +549,10 @@ impl Balancer {
         target_price: U64F64,
         reserve: u64,
     ) -> u64 {
-        let base_numerator: u128 = target_price.to_bits();
-        let base_denominator: u128 = current_price.to_bits();
-        let w1_fixed: u128 = self.get_base_weight().deconstruct() as u128;
-        let scale: u128 = 10u128.pow(18);
-
-        let maybe_exp_result = SafeInt::pow_ratio_scaled(
-            &SafeInt::from(base_numerator),
-            &SafeInt::from(base_denominator),
-            &SafeInt::from(w1_fixed),
-            &SafeInt::from(ACCURACY),
-            1024,
-            &SafeInt::from(scale),
-        );
-
-        if let Some(exp_result_safe_int) = maybe_exp_result {
-            let reserve_fixed = U64F64::saturating_from_num(reserve);
-            let one = U64F64::saturating_from_num(1);
-            let scale_fixed = U64F64::saturating_from_num(scale);
-            let exp_result_fixed = if let Some(exp_result_u64) = exp_result_safe_int.to_u64() {
-                U64F64::saturating_from_num(exp_result_u64)
-            } else if u64::MAX < exp_result_safe_int {
-                U64F64::saturating_from_num(u64::MAX)
-            } else {
-                U64F64::saturating_from_num(0)
-            };
-            reserve_fixed
-                .saturating_mul(exp_result_fixed.safe_div(scale_fixed).saturating_sub(one))
-                .saturating_to_num::<u64>()
-        } else {
-            0u64
-        }
+        Self::delta_in_for_price(target_price, current_price, self.get_base_weight(), reserve)
     }
 
-    /// Calculates base delta needed to reach the price down when selling
-    /// This method is needed for limit orders.
+    /// Calculates base delta needed to reach the price down when selling.
     ///
     /// Formula is:
     ///   ∆x = x * ((price / price_new)^weight_quote - 1)
@@ -351,53 +563,63 @@ impl Balancer {
         target_price: U64F64,
         reserve: u64,
     ) -> u64 {
-        let base_numerator: u128 = current_price.to_bits();
-        let base_denominator: u128 = target_price.to_bits();
-        let w2_fixed: u128 = self.get_quote_weight().deconstruct() as u128;
-        let scale: u128 = 10u128.pow(18);
-
-        let maybe_exp_result = SafeInt::pow_ratio_scaled(
-            &SafeInt::from(base_numerator),
-            &SafeInt::from(base_denominator),
-            &SafeInt::from(w2_fixed),
-            &SafeInt::from(ACCURACY),
-            1024,
-            &SafeInt::from(scale),
-        );
-
-        if let Some(exp_result_safe_int) = maybe_exp_result {
-            let one = U64F64::saturating_from_num(1);
-            let scale_fixed = U64F64::saturating_from_num(scale);
-            let reserve_fixed = U64F64::saturating_from_num(reserve);
-            let exp_result_fixed = if let Some(exp_result_u64) = exp_result_safe_int.to_u64() {
-                U64F64::saturating_from_num(exp_result_u64)
-            } else if u64::MAX < exp_result_safe_int {
-                U64F64::saturating_from_num(u64::MAX)
-            } else {
-                U64F64::saturating_from_num(0)
-            };
-            reserve_fixed
-                .saturating_mul(exp_result_fixed.safe_div(scale_fixed).saturating_sub(one))
-                .saturating_to_num::<u64>()
-        } else {
-            0u64
-        }
+        Self::delta_in_for_price(
+            current_price,
+            target_price,
+            self.get_quote_weight(),
+            reserve,
+        )
     }
 
-    /// Calculates amount of Alpha that needs to be sold to get a given amount of TAO
+    /// [`Self::try_get_base_needed_for_quote`], or zero when the power does not fit.
+    /// Callers that must not treat that overflow as a real zero use the try form.
     pub fn get_base_needed_for_quote(
         &self,
         tao_reserve: u64,
         alpha_reserve: u64,
         delta_tao: u64,
     ) -> u64 {
-        let e = self.exp_scaled(tao_reserve, (delta_tao as i128).neg(), false);
-        let one = U64F64::from_num(1);
-        let alpha_reserve_fixed = U64F64::from_num(alpha_reserve);
-        // e > 1 in this case
-        alpha_reserve_fixed
-            .saturating_mul(e.saturating_sub(one))
-            .saturating_to_num::<u64>()
+        self.try_get_base_needed_for_quote(tao_reserve, alpha_reserve, delta_tao)
+            .unwrap_or(0)
+    }
+
+    /// The alpha that needs to be sold to get `delta_tao` out of the pool.
+    /// `None` when the power does not fit. A result of `Some(0)` is a real zero.
+    /// Uses exact `u128` floor when `w_base == w_quote == 0.5`; otherwise rounds the `Q96` power
+    /// up by [`POW_ERR_Q96`] so rounding favors the pool (`exact_floor <= needed <= exact_floor + 1`),
+    /// ensuring callers that add 1 rao always reach at least `ceil(exact)`.
+    pub fn try_get_base_needed_for_quote(
+        &self,
+        tao_reserve: u64,
+        alpha_reserve: u64,
+        delta_tao: u64,
+    ) -> Option<u64> {
+        if delta_tao == 0 || delta_tao >= tao_reserve {
+            return Some(0);
+        }
+        let remaining = tao_reserve.saturating_sub(delta_tao);
+        if self.is_equal_weight() {
+            let scaled = u128::from(tao_reserve)
+                .saturating_mul(u128::from(ACCURACY))
+                .checked_div(u128::from(remaining))?;
+            if scaled > u128::from(u64::MAX) {
+                return None;
+            }
+            let num = u128::from(alpha_reserve).saturating_mul(u128::from(delta_tao));
+            let den = u128::from(remaining);
+            return u64::try_from(num.checked_div(den)?).ok();
+        }
+        let w2 = self.get_quote_weight().deconstruct();
+        let w1 = self.get_base_weight().deconstruct();
+        let e_q96 = Self::pow_ratio_q96(u128::from(tao_reserve), u128::from(remaining), w2, w1)?;
+        Self::q96_to_e18(e_q96)?;
+        let one = U256::from(ONE_Q96);
+        let e_upper = e_q96.saturating_add(U256::from(POW_ERR_Q96));
+        let delta = u256_shr(
+            U256::from(alpha_reserve).saturating_mul(e_upper.saturating_sub(one)),
+            Q_BITS,
+        );
+        u64::try_from(delta).ok()
     }
 }
 
@@ -573,40 +795,20 @@ mod tests {
     }
 
     #[test]
-    fn test_safe_bigmath_pow_ratio_internal_paths_do_not_panic() {
-        let base_num = SafeInt::from(999_999_937u64);
-        let base_den = SafeInt::from(1_000_000_003u64);
-        let scale = SafeInt::from(1_000_000u64);
+    fn test_pow_ratio_q96_internal_paths_do_not_panic() {
+        let base_num = 999_999_937u128;
+        let base_den = 1_000_000_003u128;
         let cases = [
-            // Exact integer/root path with exponent values at the safe-bigmath threshold.
-            (
-                SafeInt::from(1024u32),
-                SafeInt::one(),
-                "exact max numerator",
-            ),
-            (
-                SafeInt::from(999u32),
-                SafeInt::from(1024u32),
-                "exact root denominator",
-            ),
-            // One step over the threshold forces the fixed-point ln/exp fallback path.
-            (SafeInt::from(1025u32), SafeInt::one(), "fallback numerator"),
-            (
-                SafeInt::from(999u32),
-                SafeInt::from(1025u32),
-                "fallback denominator",
-            ),
-            // GCD reduction should route this back to the exact path.
-            (
-                SafeInt::from(2048u32),
-                SafeInt::from(4096u32),
-                "gcd reduced",
-            ),
+            (1024u64, 1u64, "power-of-two numerator"),
+            (999u64, 1024u64, "power-of-two denominator"),
+            (1025u64, 1u64, "large integer exponent"),
+            (999u64, 1025u64, "fractional exponent near 1"),
+            (2048u64, 4096u64, "reducible fraction"),
         ];
 
         for (exp_num, exp_den, label) in cases {
             let result = assert_no_panic(label, || {
-                SafeInt::pow_ratio_scaled(&base_num, &base_den, &exp_num, &exp_den, 64, &scale)
+                Balancer::pow_ratio_q96(base_num, base_den, exp_num, exp_den)
             });
             assert!(result.is_some(), "{label} should produce a result");
         }
@@ -668,32 +870,16 @@ mod tests {
 
     #[test]
     fn test_perquintill_power() {
-        const PRECISION: u32 = 4096;
-        const PERQUINTILL: u128 = ACCURACY as u128;
+        let x = 21_000_000_000_000_000u128;
+        let delta = 7_000_000_000_000_000u128;
+        let w1 = 600_000_000_000_000_000u64;
+        let w2 = 400_000_000_000_000_000u64;
+        assert_eq!(w1 + w2, ACCURACY);
 
-        let x = SafeInt::from(21_000_000_000_000_000u64);
-        let delta = SafeInt::from(7_000_000_000_000_000u64);
-        let w1 = SafeInt::from(600_000_000_000_000_000u128);
-        let w2 = SafeInt::from(400_000_000_000_000_000u128);
-        let denominator = &x + &delta;
-        assert_eq!(w1.clone() + w2.clone(), SafeInt::from(PERQUINTILL));
-
-        let perquintill_result = SafeInt::pow_ratio_scaled(
-            &x,
-            &denominator,
-            &w1,
-            &w2,
-            PRECISION,
-            &SafeInt::from(PERQUINTILL),
-        )
-        .expect("perquintill integer result");
-
-        assert_eq!(
-            perquintill_result,
-            SafeInt::from(649_519_052_838_328_985u128)
-        );
-        let readable = safe_bigmath::SafeDec::<18>::from_raw(perquintill_result);
-        assert_eq!(format!("{}", readable), "0.649519052838328985");
+        let q96 = Balancer::pow_ratio_q96(x, x + delta, w1, w2).expect("q96 result");
+        let perquintill_result =
+            u64::try_from((q96 * U256::from(ACCURACY)) >> Q_BITS).expect("fits u64");
+        assert_eq!(perquintill_result, 649_519_052_838_328_985u64);
     }
 
     /// Validate realistic values that can be calculated with f64 precision
@@ -1347,5 +1533,187 @@ mod tests {
             * ((tao_reserve as f64 / ((tao_reserve - tao_delta) as f64)).powf(0.25 / 0.75) - 1.0);
 
         assert_eq!(dx, dx_expected as u64,);
+    }
+
+    #[test]
+    fn test_calculate_price_zero_base_reserve_returns_max_or_zero() {
+        let bal = Balancer::default();
+        assert_eq!(bal.calculate_price(0, 0), U64F64::from_num(0));
+        assert_eq!(bal.calculate_price(0, 1), U64F64::from_bits(u128::MAX));
+        assert_eq!(
+            bal.calculate_price(0, 1_000_000_000),
+            U64F64::from_bits(u128::MAX)
+        );
+        assert_eq!(bal.calculate_price(1, 0), U64F64::from_num(0));
+    }
+
+    #[test]
+    fn test_balancer_large_negative_exponent_underflows_cleanly_to_zero() {
+        // w1/w2 = 99 with dx = 1000 * x gives exponent argument 99 * ln(1/1001) ~= -684.
+        let bal = Balancer::new(MIN_WEIGHT).unwrap();
+        let x = 1_000_000_000_u64;
+        assert_eq!(bal.exp_base_quote(x, x * 1_000), U64F64::from_num(0));
+        // Conservative upper bound on the power keeps at least 1 rao of reserve in the pool.
+        assert_eq!(bal.swap_out(x, x, x * 1_000, true), x - 1);
+    }
+
+    #[test]
+    fn test_balancer_exponent_ceiling_parity() {
+        // Values above `u64::MAX / ACCURACY` clamp in limit deltas and return `None` in try forms.
+        let bal = Balancer::new(Perquintill::from_rational(20u128, 100u128)).unwrap();
+        let dy = bal.calculate_quote_delta_in(
+            U64F64::from_num(1),
+            U64F64::from_num(100),
+            1_000_000_000_u64,
+        );
+        assert_abs_diff_eq!(dy, 17_446_744_073u64, epsilon = 2);
+
+        let skewed = Balancer::new(Perquintill::from_rational(80u128, 100u128)).unwrap();
+        assert!(
+            skewed
+                .try_get_base_needed_for_quote(3_000_000_000, 1_000_000_000, 2_000_000_000)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_balancer_exact_rational_invariant_and_floor() {
+        use rand::rngs::StdRng;
+        use rand::{Rng, SeedableRng};
+        use sp_core::U512;
+
+        fn pow_u512(base: u128, exp: u32) -> U512 {
+            (0..exp).fold(U512::one(), |acc, _| acc * U512::from(base))
+        }
+
+        // Exact-Perquintill weight pairs where w_base / w_quote = p / q and p + q <= 5,
+        // so x^p * y^q fits in U512 for reserves up to MAX_SUPPLY (2.1e16).
+        const CASES: [(u32, u32); 7] = [(1, 1), (1, 3), (3, 1), (1, 4), (4, 1), (2, 3), (3, 2)];
+        const MAX_SUPPLY: u64 = 21_000_000_000_000_000;
+        const IMBALANCED: [(u64, u64, u64, u64); 4] = [
+            (10, MAX_SUPPLY, 10_000, MAX_SUPPLY),
+            (MAX_SUPPLY, 10, MAX_SUPPLY, 10_000),
+            (1_000, MAX_SUPPLY, 1_000_000, 100),
+            (MAX_SUPPLY, 1_000, 100, 1_000_000),
+        ];
+        let mut rng = StdRng::seed_from_u64(0x5A17_BA1A_CE20);
+
+        // Deterministic boundary regressions for conservative pool-favorable Q96 rounding:
+        // 1. Exact integer payout boundary: quote=0.25 (w1/w2=3), 1000 * (1 - (9/10)^3) = 271.
+        //    Rounding the power up yields 270 (1 rao conservative, pool invariant preserved).
+        let bal_25 = Balancer::new(Perquintill::from_rational(1u64, 4u64)).unwrap();
+        assert_eq!(bal_25.swap_out(9, 1_000, 1, true), 270);
+        // 2. Fractional-exponent exact integer payout boundary: quote=0.4 (w1/w2=3/2),
+        //    1000 * (1 - (81/100)^(3/2)) = 271 -> 270.
+        let bal_40 = Balancer::new(Perquintill::from_rational(2u64, 5u64)).unwrap();
+        assert_eq!(bal_40.swap_out(81, 1_000, 19, true), 270);
+        // 3. Adversarial near-integer boundaries where unguarded Q96 under-approximated the power
+        //    and overpaid by 1 rao, violating (x + dx)^3 * (y - out) >= x^3 * y.
+        assert_eq!(
+            bal_25.swap_out(81_002, 88_700_976_533_735, 633, true),
+            2_047_411_251_741
+        );
+        assert_eq!(
+            bal_25.swap_out(666_666_667, 113_793_007_946_462, 333_333_340, true),
+            80_076_561_804_980
+        );
+        // 4. Inverse quote never under-floors exact boundaries or adversarial near-integers.
+        assert_eq!(bal_25.try_get_base_needed_for_quote(1_000, 9, 271), Some(1));
+        assert_eq!(
+            bal_25.try_get_base_needed_for_quote(681_222, 52_929_683_210_569, 114_731),
+            Some(3_355_987_407_496)
+        );
+        let bal_75 = Balancer::new(Perquintill::from_rational(3u64, 4u64)).unwrap();
+        assert_eq!(bal_75.try_get_base_needed_for_quote(10, 729, 1), Some(271));
+        assert_eq!(
+            bal_75.try_get_base_needed_for_quote(385_003, 195_555_700_458_699, 172_372),
+            Some(965_312_930_927_536)
+        );
+
+        for (p, q) in CASES {
+            let bal = Balancer::new(Perquintill::from_rational(q as u64, (p + q) as u64)).unwrap();
+            for trial in 0..(IMBALANCED.len() + 500) {
+                let (x, y, dx, dy) = if let Some(&case) = IMBALANCED.get(trial) {
+                    case
+                } else {
+                    let res_range = if trial < IMBALANCED.len() + 20 {
+                        10..=1_000
+                    } else {
+                        10_000..=MAX_SUPPLY
+                    };
+                    let (x, y) = (rng.gen_range(res_range.clone()), rng.gen_range(res_range));
+                    let dx = if trial < IMBALANCED.len() + 50 {
+                        rng.gen_range(1..=100)
+                    } else {
+                        rng.gen_range(1..=x.saturating_mul(1_000).min(MAX_SUPPLY))
+                    };
+                    let dy = if trial < IMBALANCED.len() + 50 {
+                        rng.gen_range(1..=100)
+                    } else {
+                        rng.gen_range(1..=y.saturating_mul(1_000).min(MAX_SUPPLY))
+                    };
+                    (x, y, dx, dy)
+                };
+                let inv = pow_u512(x as u128, p) * pow_u512(y as u128, q);
+
+                // Forward b->q: raw swap_out always leaves strictly positive reserve and preserves
+                // the exact rational invariant (zero overpayment). Exact floor on w2 == 0.5 (p == q),
+                // and within 1 rao conservative floor on Q96 (p != q).
+                let out_bq = bal.swap_out(x, y, dx, true);
+                assert!(out_bq < y);
+                let xp = pow_u512(x as u128 + dx as u128, p);
+                assert!(xp * pow_u512((y - out_bq) as u128, q) >= inv);
+                if p == q {
+                    assert!(xp * pow_u512((y - out_bq - 1) as u128, q) < inv);
+                } else if out_bq + 2 <= y {
+                    assert!(xp * pow_u512((y - out_bq - 2) as u128, q) < inv);
+                }
+
+                let out_qb = bal.swap_out(y, x, dy, false);
+                assert!(out_qb < x);
+                let yq = pow_u512(y as u128 + dy as u128, q);
+                assert!(pow_u512((x - out_qb) as u128, p) * yq >= inv);
+                if p == q {
+                    assert!(pow_u512((x - out_qb - 1) as u128, p) * yq < inv);
+                } else if out_qb + 2 <= x {
+                    assert!(pow_u512((x - out_qb - 2) as u128, p) * yq < inv);
+                }
+
+                // Inverse quote: exact floor on w2 == 0.5, and [exact_floor, exact_floor + 1]
+                // on Q96 (never under-floors).
+                let delta_tao = rng.gen_range(1..y);
+                let y_rem = (y - delta_tao) as u128;
+                let y_rem_q = pow_u512(y_rem, q);
+                match bal.try_get_base_needed_for_quote(y, x, delta_tao) {
+                    Some(needed) => {
+                        let x_in = x as u128 + needed as u128;
+                        assert!(pow_u512(x_in + 1, p) * y_rem_q > inv);
+                        if p == q {
+                            assert!(pow_u512(x_in, p) * y_rem_q <= inv);
+                        } else if needed > 0 {
+                            assert!(pow_u512(x_in - 1, p) * y_rem_q <= inv);
+                        }
+                    }
+                    None => {
+                        let cap_exceeded = pow_u512(y as u128, q) * pow_u512(ACCURACY as u128, p)
+                            > y_rem_q * pow_u512(u64::MAX as u128, p);
+                        let u64_exceeded =
+                            pow_u512(x as u128 + u64::MAX as u128, p) * y_rem_q < inv;
+                        assert!(cap_exceeded || u64_exceeded);
+                    }
+                }
+            }
+        }
+        // Adversarial round-trip regression at MIN_WEIGHT within MAX_SUPPLY where unguarded Q96
+        // overpaid by 1 rao on the forward leg, allowing a +1 rao round-trip profit.
+        let min_bal = Balancer::new(MIN_WEIGHT).unwrap();
+        let (rt_x, rt_y, rt_dx) = (
+            6_841_149_765_341_281_u64,
+            21_000_000_000_000_000_u64,
+            3_158_850_234_658_719_u64,
+        );
+        let rt_out = min_bal.swap_out(rt_x, rt_y, rt_dx, true);
+        assert_eq!(rt_out, rt_y - 2);
+        assert!(min_bal.swap_out(rt_y - rt_out, rt_x + rt_dx, rt_out, false) <= rt_dx);
     }
 }

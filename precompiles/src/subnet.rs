@@ -484,7 +484,11 @@ where
 
     #[precompile::public("getActivityCutoffFactor(uint16)")]
     #[precompile::view]
-    fn get_activity_cutoff_factor(_: &mut impl PrecompileHandle, netuid: u16) -> EvmResult<u32> {
+    fn get_activity_cutoff_factor(
+        handle: &mut impl PrecompileHandle,
+        netuid: u16,
+    ) -> EvmResult<u32> {
+        handle.record_db_reads::<R>(1)?;
         Ok(pallet_subtensor::ActivityCutoffFactorMilli::<R>::get(
             NetUid::from(netuid),
         ))
@@ -1566,7 +1570,7 @@ mod tests {
     use crate::PrecompileExt;
     use crate::mock::{
         AccountId, Runtime, addr_from_index, assert_static_call, execute_precompile,
-        mapped_account, new_test_ext, precompiles, selector_u32,
+        mapped_account, new_test_ext, precompiles, selector_u32, with_db_read_gas,
     };
     use pallet_evm::ExitError;
     use precompile_utils::solidity::encode_with_selector;
@@ -2921,6 +2925,35 @@ mod tests {
                 )
                 .with_static_call(true)
                 .execute_returns((false, 0u16));
+        });
+    }
+
+    #[test]
+    fn get_activity_cutoff_factor_charges_db_read_gas() {
+        let (_guard, db_read) = with_db_read_gas();
+        new_test_ext().execute_with(|| {
+            pallet_subtensor::ActivityCutoffFactorMilli::<Runtime>::insert(
+                NetUid::from(TEST_NETUID_U16),
+                1_500u32,
+            );
+            let set = precompiles::<SubnetPrecompile<Runtime>>();
+            let (caller, addr) = (
+                addr_from_index(0x5012),
+                addr_from_index(SubnetPrecompile::<Runtime>::INDEX),
+            );
+            let input = encode_with_selector(
+                selector_u32("getActivityCutoffFactor(uint16)"),
+                (TEST_NETUID_U16,),
+            );
+            set.prepare_test(caller, addr, input.clone())
+                .with_static_call(true)
+                .with_target_gas(Some(db_read.saturating_sub(1)))
+                .execute_error(ExitError::OutOfGas);
+            set.prepare_test(caller, addr, input)
+                .with_static_call(true)
+                .with_target_gas(Some(db_read))
+                .expect_cost(db_read)
+                .execute_returns(1_500u32);
         });
     }
 }

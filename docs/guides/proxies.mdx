@@ -44,6 +44,10 @@ account*. Bookkeeping is paid with reserved deposits (returned on removal),
 not fees. `--proxy-for` is a tx-global: it is on every mutation command,
 including `btcli stake add` and `btcli wallet transfer`. MEV shield wraps
 the already-proxied call — the two compose; they do not replace each other.
+Add `--proxied-carrier` (SDK: `proxied_carrier=True`) to send the shield's
+outer carrier through the proxy as well, so a real account that
+[pays its delegate's fees](#letting-the-real-account-pay-fees) pays for both
+transactions.
 
 ### Proxy types
 
@@ -85,6 +89,12 @@ Prefer the narrowest type that covers the job:
   does not manage stake; `Staking` already includes both calls.
 * **BasketTrading** — `swap_basket` and `swap_basket_many` only: rebalance a
   root validator's basket without being able to deposit, withdraw, or claim.
+* **Lending** — open and close lending positions only (`open_short`,
+  `open_short_with_root_stake`, `close_short`, `open_long`, `close_long`,
+  `open_buy_long`, `close_buy_long`). A Lending delegate can lock the
+  principal's root stake as short collateral and put that stake at risk. It
+  cannot transfer free balances, stake or unstake outside that collateral lock,
+  or call lending root admin.
 * **Validate** — run a validator *hotkey* from an operations key:
   every weights call (`set_weights`, `commit_weights`, `reveal_weights`,
   their mechanism, timelocked, CRv3 and batch variants), `serve_axon`,
@@ -106,6 +116,13 @@ Prefer the narrowest type that covers the job:
 
 `Triumvirate`, `Senate`, `Governance`, `RootWeights` and `GammaSpend` are
 deprecated on the current runtime — they deny all calls.
+
+Every other type except `Validate` and `Weights` also admits
+`MevShield.submit_encrypted`, so a delegate can send a
+[proxied shield carrier](/docs/concepts/advanced#proxied-carriers) for
+its real account. The carrier only emits an event when it dispatches. The
+decrypted call inside it is checked against the delegation's type like any
+other proxied call.
 
 ## Prerequisites
 
@@ -156,7 +173,7 @@ btcli proxy add --delegate ops --proxy-type Staking -w safe --ledger
 
 After the first grant, a `NonTransfer` proxy can add and remove the account's
 other proxies except `Any`, `NonCritical`, `Transfer`, `SmallTransfer`,
-`BasketTrading`, `GammaSpend`, `SubnetLeaseBeneficiary` and
+`BasketTrading`, `Lending`, `GammaSpend`, `SubnetLeaseBeneficiary` and
 `SudoUncheckedSetCode` — so the primary coldkey is only ever needed once (see
 [the recommended architecture](#a-recommended-architecture) below).
 
@@ -375,8 +392,8 @@ perspective:
    for that).
 2. **Manager proxy** (`NonTransfer`, `delay > 0`) creates, removes, and
    monitors all other proxies except `Any`, `NonCritical`, `Transfer`,
-   `SmallTransfer`, `BasketTrading`, `GammaSpend`, `SubnetLeaseBeneficiary` and
-   `SudoUncheckedSetCode`, and rejects hostile
+   `SmallTransfer`, `BasketTrading`, `Lending`, `GammaSpend`,
+   `SubnetLeaseBeneficiary` and `SudoUncheckedSetCode`, and rejects hostile
    announcements. It cannot transfer funds even if leaked, and its own actions
    are announced and delayed — visible before they bite.
 3. **Scoped daily proxies** (`Staking`, `Registration`, `ChildKeys`, ...,
@@ -399,8 +416,7 @@ hyperparameters — exactly the kind of authority that should never live in a
 single key on an operational machine. The layering:
 
 * Make the owner account a [multisig](/docs/guides/multisig) from
-  registration (or migrate an existing owner to one via the announced
-  coldkey swap — see
+  registration (or migrate an existing owner to one via a coldkey swap — see
   [that guide](/docs/guides/multisig#migrate-an-existing-account-to-a-multisig);
   a plain transfer moves TAO but *not* subnet ownership).
 * From the owner, grant a dedicated operations key the narrow **Owner** proxy
@@ -466,6 +482,59 @@ Batch several validators outside the proxy
 (`Utility.batch([Proxy.proxy(real_a, call), Proxy.proxy(real_b, call)])`),
 since neither type admits `Utility` calls.
 
+## Letting the real account pay fees
+
+By default the delegate pays the transaction fee for every call it signs,
+proxied or not. The real account can take that over for one delegate with
+[`Proxy.set_real_pays_fee`](/code/pallets/proxy/src/lib.rs#L736-L772). The
+delegation must already exist, and removing it clears the opt-in. No intent
+wraps the call, so the real account submits it raw:
+
+```bash
+btcli call Proxy.set_real_pays_fee \
+  --args '{"delegate": "5F...ops", "pays_fee": true}' -w safe
+```
+
+```python
+from bittensor.wallet import Wallet
+
+safe = Wallet(name="safe")
+
+async with bt.Subtensor("test") as client:
+    result = await client.submit_call(
+        bt.calls.Proxy.set_real_pays_fee(delegate="5F...ops", pays_fee=True),
+        safe,
+    )
+```
+
+Pass `"pays_fee": false` to hand fees back to the delegate. From then on the
+real account pays for the `Proxy.proxy` calls `ops` signs for it.
+MEV-shielded submissions have a second transaction, the carrier. Send it
+through the proxy too and the real account pays for that as well:
+
+```bash
+btcli stake add --hotkey 5F...validator --netuid 1 --amount-tao 25 \
+  -w ops --proxy-for safe --proxied-carrier
+```
+
+```python
+ops = Wallet(name="ops")
+
+async with bt.Subtensor("test") as client:
+    intent = bt.AddStake(hotkey_ss58="5F...validator", netuid=1, amount_tao=25)
+    result = await client.submit_shielded(
+        intent, ops, proxy_for="5F...safe", proxied_carrier=True
+    )
+```
+
+The `--dry-run` preview and `client.plan(...)` effects name the account
+that pays the carrier. See
+[Proxied carriers](/docs/concepts/advanced#proxied-carriers) for the limits:
+one `Proxy.proxy` level, a zero-delay delegation, no multisig approvals, and
+neither the `Validate` nor the `Weights` type. The SDK's pre-submit check
+still prices the inner call's fee against the delegate, so keep a little
+TAO on it either way.
+
 ## Deposits and limits
 
 * Adding a proxy reserves **0.06 TAO base + 0.033 TAO per delegation** from
@@ -473,8 +542,9 @@ since neither type admits `Utility` calls.
   account.
 * Announcements reserve **0.036 TAO base + 0.068 TAO each** from the
   delegate; at most **75 pending** per delegate.
-* The delegate pays ordinary transaction fees on proxied calls, so keep a
-  little TAO on it.
+* The delegate pays ordinary transaction fees on proxied calls unless the
+  real account [opts in to paying them](#letting-the-real-account-pay-fees),
+  so keep a little TAO on it.
 
 ## Troubleshooting
 

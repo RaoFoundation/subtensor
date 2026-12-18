@@ -1,0 +1,14 @@
+{
+  "kind": "runtime",
+  "spec_version": 502,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v502-upgrade/page.tsx",
+  "public_path": "/releases/v502-upgrade",
+  "audiences": [
+    "node operators",
+    "validators",
+    "order relayers",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V502 raises the runtime spec version from 501 to 502 (transaction_version 3). It is a hardening release covering transaction validation, staking, swaps, crowdloans, commitments, and EVM precompile and chain extension metering, and it caches EVM block context during execution. It includes no storage migrations. Refresh runtime metadata and rebuild pending signing payloads after activation."
+}

@@ -149,25 +149,6 @@ impl ConvictionModel {
         self.individual_lock_dirty = true;
     }
 
-    pub fn set_rolled_individual_lock(
-        &mut self,
-        lock: LockState,
-        now: u64,
-        unlock_rate: u64,
-        maturity_rate: u64,
-    ) {
-        self.individual_lock = Self::roll_forward_lock(
-            lock,
-            now,
-            unlock_rate,
-            maturity_rate,
-            self.owner_lock,
-            self.perpetual_lock,
-        )
-        .0;
-        self.individual_lock_dirty = true;
-    }
-
     pub fn roll_forward(&mut self, now: u64, unlock_rate: u64, maturity_rate: u64) {
         let mut rolled_individual_lock = Self::roll_forward_lock_without_dust_cleanup(
             self.individual_lock.clone(),
@@ -230,36 +211,6 @@ impl ConvictionModel {
         let (aggregate, aggregate_dirty) = self.aggregate_mut();
         *aggregate = Self::reduce_lock(aggregate, locked_mass, conviction);
         *aggregate_dirty = true;
-    }
-
-    pub fn force_reduce_individual(&mut self, amount: AlphaBalance, now: u64) {
-        let rolled = self.individual_lock.clone();
-        let new_locked_mass = rolled.locked_mass.saturating_sub(amount);
-        let locked_mass_diff = rolled.locked_mass.saturating_sub(new_locked_mass);
-
-        let conviction_diff = if new_locked_mass.is_zero() {
-            self.individual_lock = LockState {
-                locked_mass: AlphaBalance::ZERO,
-                conviction: U64F64::saturating_from_num(0),
-                last_update: now,
-            };
-            rolled.conviction
-        } else {
-            let removed_proportion = U64F64::saturating_from_num(u64::from(amount))
-                .safe_div(U64F64::saturating_from_num(u64::from(rolled.locked_mass)));
-            let new_conviction = rolled
-                .conviction
-                .saturating_mul(U64F64::saturating_from_num(1).saturating_sub(removed_proportion));
-            self.individual_lock = LockState {
-                locked_mass: new_locked_mass,
-                conviction: new_conviction,
-                last_update: now,
-            };
-            rolled.conviction.saturating_sub(new_conviction)
-        };
-        self.individual_lock_dirty = true;
-
-        self.reduce_aggregate(locked_mass_diff, conviction_diff);
     }
 
     fn aggregate_mut(&mut self) -> (&mut LockState, &mut bool) {
@@ -697,7 +648,8 @@ impl<T: Config> Pallet<T> {
     /// collateral is also subtracted here as a coldkey-wide residual; call sites
     /// that know the origin hotkey must additionally call
     /// `ensure_hotkey_covers_collateral` so the bond cannot be covered by free
-    /// stake on a sibling hotkey.
+    /// stake on a sibling hotkey. On root, the root stake that lending shorts lock
+    /// as collateral is taken off as well.
     pub fn stake_availability(
         coldkey: &T::AccountId,
         netuid: NetUid,
@@ -705,8 +657,34 @@ impl<T: Config> Pallet<T> {
         let total = Self::total_coldkey_alpha_on_subnet(coldkey, netuid);
         let locked = Self::get_current_locked(coldkey, netuid);
         let collateral = Self::total_miner_collateral_for_coldkey(coldkey, netuid);
-        let available = total.saturating_sub(locked).saturating_sub(collateral);
+        let available = total
+            .saturating_sub(locked)
+            .saturating_sub(collateral)
+            .saturating_sub(Self::lending_root_lock_for_coldkey(coldkey, netuid));
         (total, locked, available)
+    }
+
+    /// The root stake of `coldkey` that lending shorts lock, on root; zero elsewhere.
+    pub fn lending_root_lock_for_coldkey(coldkey: &T::AccountId, netuid: NetUid) -> AlphaBalance {
+        if netuid.is_root() {
+            AlphaBalance::from(T::Lending::total_root_stake_locked(coldkey))
+        } else {
+            AlphaBalance::ZERO
+        }
+    }
+
+    /// The root stake of `(coldkey, hotkey)` that lending shorts lock, on root; zero
+    /// elsewhere.
+    pub fn lending_root_lock_for_pair(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        netuid: NetUid,
+    ) -> AlphaBalance {
+        if netuid.is_root() {
+            AlphaBalance::from(T::Lending::root_stake_locked(coldkey, hotkey))
+        } else {
+            AlphaBalance::ZERO
+        }
     }
 
     /// Alpha the coldkey can still unstake on this subnet right now.
@@ -735,6 +713,15 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         amount: AlphaBalance,
     ) -> dispatch::DispatchResult {
+        Self::lock_stake_inner(coldkey, netuid, hotkey, amount, true)
+    }
+    fn lock_stake_inner(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+        amount: AlphaBalance,
+        _user_purchase: bool,
+    ) -> dispatch::DispatchResult {
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
         ensure!(!amount.is_zero(), Error::<T>::AmountTooLow);
         ensure!(
@@ -742,7 +729,9 @@ impl<T: Config> Pallet<T> {
             Error::<T>::HotKeyAccountNotExists
         );
 
-        let total = Self::total_coldkey_alpha_on_subnet(coldkey, netuid);
+        let lockable = Self::total_coldkey_alpha_on_subnet(coldkey, netuid)
+            .saturating_sub(Self::total_miner_collateral_for_coldkey(coldkey, netuid))
+            .saturating_sub(Self::lending_root_lock_for_coldkey(coldkey, netuid));
         let now = Self::get_current_block_as_u64();
 
         let mut model = match Self::read_conviction_model(coldkey, netuid, now) {
@@ -754,43 +743,35 @@ impl<T: Config> Pallet<T> {
         };
         model.roll_forward(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
 
-        if model.individual_lock().locked_mass.is_zero()
-            && model.individual_lock().conviction == U64F64::saturating_from_num(0)
-        {
-            ensure!(total >= amount, Error::<T>::InsufficientStakeForLock);
+        let before = model.individual_lock().clone();
+        let new_locked_mass = u64::from(before.locked_mass)
+            .checked_add(u64::from(amount))
+            .map(AlphaBalance::from)
+            .ok_or(Error::<T>::InsufficientStakeForLock)?;
+        ensure!(
+            new_locked_mass >= AlphaBalance::from(LOCK_STATE_ZERO_THRESHOLD),
+            Error::<T>::AmountTooLow
+        );
+        ensure!(
+            lockable >= new_locked_mass,
+            Error::<T>::InsufficientStakeForLock
+        );
 
-            model.set_rolled_individual_lock(
-                LockState {
-                    locked_mass: amount,
-                    conviction: U64F64::saturating_from_num(0),
-                    last_update: now,
-                },
-                now,
-                UnlockRate::<T>::get(),
-                MaturityRate::<T>::get(),
-            );
+        let conviction_delta = if model.owner_lock {
+            U64F64::saturating_from_num(u64::from(amount))
         } else {
-            let mut lock = model.individual_lock().clone();
-            lock.locked_mass = lock.locked_mass.saturating_add(amount);
-            ensure!(
-                total >= lock.locked_mass,
-                Error::<T>::InsufficientStakeForLock
-            );
-            model.set_rolled_individual_lock(
-                lock,
-                now,
-                UnlockRate::<T>::get(),
-                MaturityRate::<T>::get(),
-            );
-        }
-
-        model.roll_forward_aggregate(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
-        model.add_to_aggregate(&LockState {
-            locked_mass: amount,
-            conviction: U64F64::saturating_from_num(0),
+            U64F64::saturating_from_num(0)
+        };
+        model.set_individual_lock(LockState {
+            locked_mass: new_locked_mass,
+            conviction: before.conviction.saturating_add(conviction_delta),
             last_update: now,
         });
-        model.roll_forward_aggregate(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
+        model.add_to_aggregate(&LockState {
+            locked_mass: amount,
+            conviction: conviction_delta,
+            last_update: now,
+        });
         Self::save_conviction_model(coldkey, netuid, hotkey, model);
 
         Self::deposit_event(Event::StakeLocked {
@@ -801,18 +782,6 @@ impl<T: Config> Pallet<T> {
         });
 
         Ok(())
-    }
-
-    /// Reduces the coldkey lock by a specified alpha amount and the coldkey conviction
-    /// proportionally.
-    pub fn force_reduce_lock(coldkey: &T::AccountId, netuid: NetUid, amount: AlphaBalance) {
-        let now = Self::get_current_block_as_u64();
-        if let Some((hotkey, mut model)) = Self::read_conviction_model(coldkey, netuid, now) {
-            model.roll_forward(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
-            model.roll_forward_aggregate(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
-            model.force_reduce_individual(amount, now);
-            Self::save_conviction_model(coldkey, netuid, &hotkey, model);
-        }
     }
 
     /// Rolls the lock forward to now and persists it if the locked mass is zero. This is used when we want to
@@ -1204,48 +1173,6 @@ impl<T: Config> Pallet<T> {
         // `MAX_COLDKEY_SWAP_DEST_LOCKS` rows and the first excess row fails
         // closed inside the declared weight (Auditor fid:9792420a).
         Self::ensure_no_active_locks_with_limit(coldkey, crate::MAX_COLDKEY_SWAP_DEST_LOCKS)
-    }
-
-    pub(crate) fn ensure_coldkey_swap_lock_modes_compatible(
-        source: &T::AccountId,
-        destination: &T::AccountId,
-    ) -> Result<(), Error<T>> {
-        if DecayingLock::<T>::iter_key_prefix(destination)
-            .next()
-            .is_none()
-        {
-            return Ok(());
-        }
-        let now = Self::get_current_block_as_u64();
-        let unlock_rate = UnlockRate::<T>::get();
-        let maturity_rate = MaturityRate::<T>::get();
-        let dissolving = Self::coldkey_swap_dissolving_subnets();
-        for netuid in Self::get_all_subnet_netuids() {
-            if dissolving.contains(&netuid) {
-                continue;
-            }
-            let Some(destination_decays) = DecayingLock::<T>::get(destination, netuid) else {
-                continue;
-            };
-            let source_perpetual = Self::is_perpetual_lock(source, netuid);
-            if destination_decays != source_perpetual {
-                continue;
-            }
-            let mut locks = Lock::<T>::iter_prefix((source, netuid));
-            if let Some((hotkey, lock)) = locks.next() {
-                let (rolled, _) = ConvictionModel::roll_forward_lock(
-                    lock,
-                    now,
-                    unlock_rate,
-                    maturity_rate,
-                    Self::is_subnet_owner_hotkey(netuid, &hotkey),
-                    source_perpetual,
-                );
-                ensure!(rolled.is_zero(), Error::<T>::AccountRejectsLockedAlpha);
-                ensure!(locks.next().is_none(), Error::<T>::ColdkeySwapTooHeavy);
-            }
-        }
-        Ok(())
     }
 
     fn coldkey_swap_dissolving_subnets() -> BTreeSet<NetUid> {
@@ -1720,6 +1647,10 @@ impl<T: Config> Pallet<T> {
                     Self::is_perpetual_lock(coldkey, netuid),
                 )
                 .0;
+                ensure!(
+                    removed.is_zero() || removed.locked_mass.is_zero() || !lock.is_zero(),
+                    Error::<T>::AmountTooLow
+                );
 
                 Lock::<T>::remove((coldkey.clone(), netuid, origin_hotkey.clone()));
                 Self::maybe_remove_locking_coldkey(&origin_hotkey, netuid, coldkey);
@@ -1766,7 +1697,7 @@ impl<T: Config> Pallet<T> {
 
         // Ignore the result. It may only fail if amount is zero, which is OK to ignore because nothing
         // needs to happen in that case
-        let _ = Self::do_lock_stake(&subnet_owner_coldkey, netuid, &lock_hotkey, amount);
+        let _ = Self::lock_stake_inner(&subnet_owner_coldkey, netuid, &lock_hotkey, amount, false);
     }
 
     /// When locked stake is transfered, the lock should follow the stake
@@ -1795,32 +1726,12 @@ impl<T: Config> Pallet<T> {
             None,
             false,
         )
+        .map(|_| ())
     }
 
-    /// Transfer a lease's lock after subnet ownership has moved away from its synthetic
-    /// coldkey. The owner transition has already rolled the aggregate buckets, so
-    /// roll the source lock under its actual current role. The beneficiary consents to receive
-    /// locked alpha by signing `terminate_lease`, so the account-level unsolicited-transfer
-    /// preference does not apply to this protocol hand-over.
-    pub(crate) fn transfer_former_owner_lock_with_consent(
-        origin_coldkey: &T::AccountId,
-        destination_coldkey: &T::AccountId,
-        destination_hotkey: &T::AccountId,
-        netuid: NetUid,
-        amount: AlphaBalance,
-    ) -> DispatchResult {
-        Self::transfer_lock_with_policy(
-            origin_coldkey,
-            destination_coldkey,
-            destination_hotkey,
-            netuid,
-            amount,
-            None,
-            true,
-        )
-    }
-
-    fn transfer_lock_with_policy(
+    /// Return the pre-transfer total so flow attribution needs no third walk.
+    /// Lease beneficiaries consent to locked alpha by signing terminate_lease.
+    pub(super) fn transfer_lock_with_policy(
         origin_coldkey: &T::AccountId,
         destination_coldkey: &T::AccountId,
         destination_hotkey: &T::AccountId,
@@ -1828,12 +1739,12 @@ impl<T: Config> Pallet<T> {
         amount: AlphaBalance,
         source_owner_lock: Option<bool>,
         destination_consented_to_locked_alpha: bool,
-    ) -> DispatchResult {
+    ) -> Result<AlphaBalance, DispatchError> {
         let now = Self::get_current_block_as_u64();
 
         // If no actual transfer happens, this is ok
         if origin_coldkey == destination_coldkey || amount.is_zero() {
-            return Ok(());
+            return Ok(AlphaBalance::ZERO);
         }
 
         // Defense in depth: reserved swap destinations cannot receive locks from
@@ -1851,7 +1762,7 @@ impl<T: Config> Pallet<T> {
         // Read the locks for source and destination coldkey (if exist) and roll forward
         let Some((source_hotkey, _)) = Lock::<T>::iter_prefix((origin_coldkey, netuid)).next()
         else {
-            return Ok(());
+            return Ok(total_alpha);
         };
         let source_owner_lock = source_owner_lock
             .unwrap_or_else(|| Self::is_subnet_owner_hotkey(netuid, &source_hotkey));
@@ -1886,8 +1797,16 @@ impl<T: Config> Pallet<T> {
                 last_update: now,
             });
 
-        // Calculate available stake by subtracting locked_mass from total alpha.
-        let unavailable = source_lock.locked_mass;
+        // Exclude locked mass, bonded miner collateral, and lending root-stake short
+        // collateral from transferable free stake (same set as stake_availability /
+        // do_lock_stake / ensure_transfer_respects_collateral). Omitting the short lock
+        // would treat short-locked root as free and leave the conviction lock behind
+        // while unlocked stake moves to the destination.
+        let collateral = Self::total_miner_collateral_for_coldkey(origin_coldkey, netuid);
+        let unavailable = source_lock
+            .locked_mass
+            .saturating_add(collateral)
+            .saturating_add(Self::lending_root_lock_for_coldkey(origin_coldkey, netuid));
         let available_stake = total_alpha.saturating_sub(unavailable);
 
         // Reduce remaining_to_transfer by min(remaining_to_transfer, available stake)
@@ -1948,6 +1867,7 @@ impl<T: Config> Pallet<T> {
             Self::ensure_can_receive_locked_alpha(destination_coldkey, locked_transfer)?;
         }
 
+        let source_emptied = source_lock.locked_mass.is_zero();
         source_lock = ConvictionModel::roll_forward_lock(
             source_lock,
             now,
@@ -1966,6 +1886,15 @@ impl<T: Config> Pallet<T> {
             Self::is_perpetual_lock(destination_coldkey, netuid),
         )
         .0;
+
+        if !destination_consented_to_locked_alpha && !locked_transfer.is_zero() {
+            let min_mass = AlphaBalance::from(LOCK_STATE_ZERO_THRESHOLD);
+            ensure!(
+                destination_lock.locked_mass >= min_mass
+                    && (source_emptied || source_lock.locked_mass >= min_mass),
+                Error::<T>::AmountTooLow
+            );
+        }
 
         // Upsert updated locks (only once per this fn) even if there were no updates because
         // of roll-forward
@@ -1997,7 +1926,7 @@ impl<T: Config> Pallet<T> {
             );
         }
 
-        Ok(())
+        Ok(total_alpha)
     }
 
     /// Removes `Lock` entries for `netuid`, resuming from `LastKeptRawKey` when weight is limited.

@@ -6,7 +6,15 @@ description: Compare ML-DSA-65, Falcon-512, and Falcon-1024 wallets, and create,
 Bittensor supports five signing schemes: Sr25519, Ed25519, ML-DSA-65,
 Falcon-512, and Falcon-1024. Each supports a **standard** account with a fixed
 signing key or a **hashed** account with rotating signing keys. Existing standard
-Sr25519 and Ed25519 wallets keep their addresses and require no migration.
+Sr25519 and Ed25519 wallets keep their permanent SS58 addresses and continue to
+work normally; via `pallet-pq-keys`, both Sr25519 and ordinary Substrate Ed25519
+wallets support pre-freeze PQ binding (ML-DSA-65, SLH-DSA-SHAKE-128s, ML-DSA-44,
+or rolling P-384 commitments) as well as post-freeze (`EcFrozen`) zero-knowledge
+in-place migration to `pallet-hashed-accounts` V1 rotating Sr25519 or Ed25519
+wallets without changing their permanent account addresses.
+
+To upgrade an existing wallet in place instead of creating a new one, see
+[Post-quantum Bittensor](/docs/guides/post-quantum).
 
 ML-DSA-65 and both Falcon variants provide post-quantum signatures in either
 account mode. Hashing and rotation do not make Sr25519 or Ed25519 signatures
@@ -360,7 +368,8 @@ pass the finalized generation as `hashed_generation` to `wallets.sign_message`,
 or select it with `key.at_generation(generation)`.
 
 Standard and hashed ML-DSA/Falcon wallets do not support arbitrary message
-signing or HTTP authentication. Their transaction signing remains available,
+signing or HTTP authentication, and `btcli wallet verify` rejects their schemes
+as unsupported. Their transaction signing remains available,
 and they approve limit orders through a normal signed `authorize_order` call.
 
 For ordinary and hashed Sr25519/Ed25519 HTTP signatures, configure trusted sender

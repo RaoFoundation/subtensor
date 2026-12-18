@@ -9,7 +9,7 @@ that dispatches any registry read).
 
 from typing import Any, Optional
 from .balance import Balance
-from .metagraph import Metagraph, NeuronCommitment
+from .metagraph import CommitmentEncoding, Metagraph, NeuronCommitment
 from .reads.delegation import DelegateInfo, DelegatedStake
 from .reads.identity import ChannelCommitment, Commitment
 from .reads.neurons import Neuron
@@ -47,8 +47,8 @@ class Balances(_ReadNamespace):
         destination: True or False for V2, None for a legacy announcement. The hash,
         snapshot and dispute state are read at the same block.
         `recovery_locked` is true after root `reset_coldkey_swap_keep_locked` (stored
-        dispute block 0): the coldkey can only make swap calls until a successful swap or
-        a full reset, even when no announcement is pending.
+        dispute block 0): new announcements are closed, so the coldkey stays locked until
+        root fully resets it.
         """
 
     async def multisig(self, account_ss58: str, call_hash: str, *, block: Optional[int] = None) -> Optional[dict]:
@@ -199,9 +199,8 @@ class Epochs(_ReadNamespace):
     async def blocks_since_last_step(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
         """Blocks since the subnet's last epoch step ran."""
 
-    async def blocks_since_last_update(self, netuid: int, uid: int, *, block: Optional[int] = None) -> Optional[int]:
-        """Blocks since a neuron last set or committed weights on a subnet
-        (mechanism 0), or None.
+    async def blocks_since_last_update(self, netuid: int, uid: int, mechid: int = 0, *, block: Optional[int] = None) -> Optional[int]:
+        """Blocks since a neuron last set or committed weights on a subnet mechanism, or None.
 
         On commit-reveal subnets LastUpdate is bumped at commit time, not when
         the weights are revealed and applied. None means the subnet has no
@@ -343,7 +342,7 @@ class Identity(_ReadNamespace):
     async def commitment(self, netuid: int, hotkey_ss58: str, *, block: Optional[int] = None) -> Optional[Commitment]:
         """The commitment a hotkey has published on a subnet, or None."""
 
-    async def commitments(self, netuid: int, *, block: Optional[int] = None) -> list[dict]:
+    async def commitments(self, netuid: int, revealed_encoding: str = 'raw', *, block: Optional[int] = None) -> list[dict]:
         """Every commitment on a subnet, newest first: hotkey, uid, content, block, age, reveal state.
 
         One row per hotkey that has (or had) a commitment — including sealed
@@ -387,6 +386,211 @@ class Leasing(_ReadNamespace):
 
     async def leases(self, *, block: Optional[int] = None) -> list[dict]:
         """Every subnet lease on the network."""
+
+class Lending(_ReadNamespace):
+    """Lending: the switches and parameters, markets, shorts, longs, and quotes."""
+
+    async def buy_long_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
+        """The buying long a coldkey holds on a subnet, or None.
+
+        A coldkey holds at most one buying long on a subnet. `amount_tao` is the TAO
+        the pool lent and the open spent on alpha; the close puts it back by a sale
+        of locked alpha. `collateral_alpha` is the alpha locked: the alpha taken
+        from the stake on `hotkey` and the alpha the open bought, less the alpha
+        sold for interest. `collateral_value_tao` is what the pool would pay for it
+        now. `lifted_alpha` is the alpha taken out of the pool with the TAO, which
+        the close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`,
+        `charge_by`, `ends_from` and `ends_by` are block numbers. The next interest
+        charge is at a random block, at the latest `charge_by`. A buying long that
+        is not closed before `ends_from` defaults at a random block from there to
+        `ends_by`.
+        """
+
+    async def buy_long_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
+        """Every buying long a coldkey holds. Each is as `buy_long_position` gives it."""
+
+    async def lending_market(self, netuid: int, *, block: Optional[int] = None) -> Optional[dict]:
+        """A subnet's lending market: its pool, what is borrowed, the room left, and the rates.
+
+        None when the subnet does not exist. Positions open only on non-root,
+        dynamic-mechanism subnets that are not dissolving. `in_emission_set` reports
+        whether the chain emits to the subnet; it is not an admission requirement.
+
+        - `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.
+        - `staker_yield_bps`: the short-side yearly yield as lending reads it, in bps:
+          `X_short × root_proportion` (default `X_short = 2`).
+        - `long_staker_yield_bps`: the long-side yearly yield, in bps:
+          `X_long × root_proportion` (default `X_long = 2`).
+        - Shorts: `short_base_rate_bps` (the yearly util-scaled short rate before
+          per-position stretch: floor base scaled linearly by open-interest
+          utilisation of the short cap up to `rate_cap_bps`), `short_alpha_owed`
+          (the alpha the open shorts owe), `short_proceeds_tao` (the TAO their sales
+          paid), `short_room_tao` (the most proceeds one more short can add under the
+          cap) and `residual_alpha` (minted alpha that defaulted shorts did not buy
+          back).
+        - Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs
+          borrowed) and `long_room_tao` (the most TAO one more long can borrow under
+          the cap).
+        """
+
+    async def lending_params(self, *, block: Optional[int] = None) -> dict:
+        """Whether shorts and longs may open, and every lending parameter in force.
+
+        `shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`
+        (buying longs) are the three root switches. A switch stops new opens only:
+        open positions still close, pay interest and expire. `short_funding` is how
+        new shorts are funded: `lift` (out of the pool, the default) or `mint`. Open
+        shorts keep the kind they opened with.
+
+        The parameter groups, with rates and shares in basis points (bps; 10,000 bps
+        are 100%) and durations in blocks:
+
+        - `short`: `cover_bps` (the collateral and the proceeds of a short must reach
+          this multiple of its size), `max_short_share_bps` (the proceeds of a
+          subnet's shorts may be at most this share of its pool TAO) and
+          `max_short_duration_blocks` (a short expires after it).
+        - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
+          check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
+          most this share of its pool TAO), `max_long_duration_blocks`, `apr_bps`
+          (the base yearly rate) and `rate_cap_bps` (no long rate is above it).
+          Borrows and buying longs share this group.
+        - `lending`: `min_notional_tao` (the smallest position) and
+          `charge_interval_blocks` (the blocks between two interest charges) are
+          shared. `apr_bps` and `rate_cap_bps` are the independent short settings.
+          `yield_margin_bps` is retained for compatibility but ignored by both sides.
+          Each side's base is its APR or that side's staker yield
+          (`X × root_proportion`), whichever is higher, capped by that side's cap.
+          `short_yield_per_root_proportion` and `long_yield_per_root_proportion` are
+          the sudo-settable multipliers `X_short` and `X_long` (default 2).
+          A change of a parameter is live at once.
+        """
+
+    async def long_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
+        """The long a coldkey holds on a subnet, or None.
+
+        A coldkey holds at most one long on a subnet. `amount_tao` is the TAO the long
+        borrowed; the close repays it. `collateral_alpha` is the alpha locked from the
+        stake on `hotkey`; interest is paid by sales of it, so it falls, and the close
+        returns the rest to that stake. `collateral_value_tao` is what the pool would
+        pay for the collateral now. `lifted_alpha` is the alpha taken out of the pool
+        with the TAO, which the close puts back. `rate_bps` is its yearly rate now, in
+        bps. `opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers.
+        The next interest charge is at a random block, at the latest `charge_by`. A
+        long that is not closed before `ends_from` defaults at a random block from
+        there to `ends_by`.
+        """
+
+    async def long_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
+        """Every long a coldkey holds, on every subnet. Each is as `long_position` gives it."""
+
+    async def quote_close_buy_long(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
+        """What closing a coldkey's buying long would do now.
+
+        `interest_tao` is the interest the close settles first, and
+        `interest_alpha_sold` is the locked alpha it would sell to pay it.
+        `repay_tao` is the borrowed TAO the close puts back into the pool, and
+        `repay_alpha_sold` is the locked alpha it would sell for it. No TAO is taken
+        from the free balance. `collateral_returned_alpha` is the alpha that goes to
+        the holder's stake. `lifted_alpha` is the alpha the close puts back into the
+        pool.
+
+        Raises the chain error that stops the close, such as `NoPosition`, or
+        `CloseInsolvent` when the locked alpha does not sell for the borrowed TAO.
+        """
+
+    async def quote_close_long(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
+        """What closing a coldkey's long would do now.
+
+        `interest_tao` is the interest the close settles first, and
+        `interest_alpha_sold` is the collateral it would sell to pay it. `repay_tao`
+        is the borrowed TAO the close takes from the holder's free balance.
+        `collateral_returned_alpha` is the collateral that goes back to the holder's
+        stake. `lifted_alpha` is the alpha the close puts back into the pool.
+
+        Raises the chain error that stops the close, such as `NoPosition`. A close
+        of a long is never stopped by its interest.
+        """
+
+    async def quote_close_short(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
+        """What closing a coldkey's short would do now.
+
+        `interest_tao` is the interest the close settles first, from the collateral;
+        it is burned.
+        `buyback_cost_tao` is what buying the owed alpha back would cost.
+        `refund_tao` is what the holder would get back: the collateral and the
+        proceeds, less the interest and the cost.
+
+        Raises the chain error that stops the close, such as `NoPosition` or
+        `CloseInsolvent` (the position cannot pay for the buy-back).
+        """
+
+    async def quote_open_buy_long(self, netuid: int, amount_tao: float, collateral_alpha: float = 0.0, *, block: Optional[int] = None) -> dict:
+        """What a buying long that borrows `amount_tao` would do now.
+
+        `bought_alpha` is the alpha the borrowed TAO would buy from the pool, swap
+        fee included; the open locks it with the collateral. `lifted_alpha` is the
+        alpha the chain takes out of the pool with the TAO. `required_alpha` is what
+        the collateral and the lifted alpha together must reach (the cover): 0 when
+        the cover check is off, None when no collateral covers this amount. The
+        bought alpha does not count towards the cover. `min_collateral_alpha` is a
+        collateral that meets the cover now (None when none does). `covered` says
+        whether `collateral_alpha` meets it.
+
+        Raises the chain error that stops the open, such as `BuyLongingDisabled`,
+        `SubnetNotInEmission`, `BelowMinNotional` or `LongInterestCapExceeded`.
+        """
+
+    async def quote_open_long(self, netuid: int, amount_tao: float, collateral_alpha: float = 0.0, *, block: Optional[int] = None) -> dict:
+        """What a long that borrows `amount_tao` would do now, and the collateral it needs.
+
+        `lifted_alpha` is the alpha the chain takes out of the pool with the TAO, so
+        that the price does not move. `required_alpha` is what the collateral and the
+        lifted alpha together must reach (the cover): 0 when the cover check is off,
+        None when no collateral covers this amount. `min_collateral_alpha` is a
+        collateral that meets the cover now (None when none does). `covered` says
+        whether `collateral_alpha` meets it. The cover moves with the pool, so lock
+        more than the minimum.
+
+        Raises the chain error that stops the open, such as `LongingDisabled`,
+        `SubnetNotInEmission`, `BelowMinNotional` or `LongInterestCapExceeded`.
+        """
+
+    async def quote_open_short(self, netuid: int, amount_alpha: float, *, block: Optional[int] = None) -> dict:
+        """What a short of `amount_alpha` would do now, and the collateral it needs.
+
+        `proceeds_tao` is the TAO the sale of the alpha would pay. `debt_value_tao` is
+        the alpha at the spot price before the sale. `cover_tao` is what the
+        collateral and the proceeds together must reach, and `min_collateral_tao` is
+        the least collateral that meets it now. The cover moves with the price, so
+        lock more than the minimum.
+
+        Raises the chain error that stops the open, such as `ShortingDisabled`,
+        `SubnetNotInEmission`, `BelowMinNotional` or `ShortInterestCapExceeded`.
+        """
+
+    async def short_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
+        """The short a coldkey holds on a subnet, or None.
+
+        A coldkey holds at most one short on a subnet. `kind` is `lift` (the alpha it
+        sold was lifted out of the pool with `lifted_tao` of TAO, which custody holds
+        for the pool and every end returns) or `mint` (the alpha was minted).
+        `amount_alpha` is the alpha the short owes. `proceeds_tao` (the TAO its sale
+        paid) and `collateral_tao` are locked in the `custody` account; interest is
+        taken from the collateral, so it falls. The interest is burned as TAO; it does
+        not touch the pool and does not lower `amount_alpha`. `debt_value_tao` is the
+        alpha owed at the spot price now. `rate_bps` is its yearly rate now, in bps.
+        `opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers. The next
+        interest charge is at a random block, at the latest `charge_by`; no one knows
+        the block ahead of time. The chain does not end the short before `ends_from`.
+        From that block to `ends_by`, at a random block, the chain closes the short in
+        full with no price bound, if the locked TAO can pay for the whole buy-back. If
+        it cannot, the short is force-settled in that same block as a default: interest
+        is charged, the locked TAO buys back what it can, the rest of the alpha is
+        written off, and the position is removed.
+        """
+
+    async def short_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
+        """Every short a coldkey holds, on every subnet. Each is as `short_position` gives it."""
 
 class Locks(_ReadNamespace):
     """Stake locks and conviction."""
@@ -859,16 +1063,18 @@ class Subnets(_ReadNamespace):
     async def commit_reveal_enabled(self, netuid: int, block: Optional[int] = None) -> bool:
         """Whether commit-reveal weights are enabled on a subnet."""
 
-    async def metagraph(self, netuid: int, block: Optional[int] = None, *, commitments: bool = True) -> Optional[Metagraph]:
+    async def metagraph(self, netuid: int, block: Optional[int] = None, *, commitments: bool = True, revealed_encoding: CommitmentEncoding = 'raw') -> Optional[Metagraph]:
         """The typed metagraph for a subnet, or None when it does not exist.
 
         Every neuron with stakes, scores, axon endpoint, identity, and (unless
         ``commitments=False``) its on-chain commitment with timelock/decryption
         status. See :class:`Metagraph`. (This shadows the registry's raw
         ``metagraph`` read, which stays reachable via ``client.read("metagraph")``.)
+        Set ``revealed_encoding="scale"`` only for known legacy SCALE payloads;
+        the default preserves raw revealed plaintext.
         """
 
-    async def commitments(self, netuid: int, block: Optional[int] = None) -> dict[str, NeuronCommitment]:
+    async def commitments(self, netuid: int, block: Optional[int] = None, *, revealed_encoding: CommitmentEncoding = 'raw') -> dict[str, NeuronCommitment]:
         """Every commitment on a subnet, keyed by hotkey, newest first.
 
         The bulk view a subnet owner polls: each entry carries the hotkey, its
@@ -877,6 +1083,8 @@ class Subnets(_ReadNamespace):
         ``.age_blocks``), and its reveal state (``.is_revealed`` / ``.status``
         / ``.reveals_at``), plus the chain-decrypted history (``.revealed``).
         Much cheaper than ``metagraph()`` when commitments are all you need.
+        Set ``revealed_encoding="scale"`` only for known legacy SCALE payloads;
+        the default preserves raw revealed plaintext.
         """
 
     async def info(self, netuid: int, block: Optional[int] = None) -> SubnetInfo:

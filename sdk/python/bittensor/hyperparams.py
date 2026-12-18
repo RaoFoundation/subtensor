@@ -15,9 +15,11 @@ fraction for normalized parameters, a TAO amount for rao parameters.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Optional, Union
 
 from ._generated import storage as st
+from ._policy import evaluate_policy
 from .settings import BLOCKTIME, RAO_PER_TAO, TAO_SYMBOL, U16_MAX
 
 U64_MAX = 2**64 - 1
@@ -619,13 +621,16 @@ def proportion_to_raw(
     value: Union[int, float, str],
     denominator: int,
     label: str = "proportion",
+    *,
+    round_down: bool = False,
 ) -> int:
     """Convert a normalized-proportion input to its raw fixed-point integer.
 
     The same convention as :func:`to_raw`'s fraction kinds, reusable for values
     that aren't hyperparameters (takes, child proportions, emission splits):
     an integer is the raw on-chain value (bounded by ``denominator``); a float
-    or a string with a decimal point is the human 0..1 fraction.
+    or a string with a decimal point is the human 0..1 fraction. ``round_down``
+    truncates, so shares whose decimals sum to 1 never sum past ``denominator``.
     """
     if isinstance(value, bool):
         raise ValueError(f"{label} takes a 0..1 fraction or a raw integer, not a boolean")
@@ -652,10 +657,13 @@ def proportion_to_raw(
             f"a fractional {label} must be within 0..1 (e.g. 0.18); got {value}. "
             f"Pass a plain integer for the raw 0..{denominator} form."
         )
-    try:
-        return round(value * denominator)
-    except OverflowError:
-        raise ValueError(f"{label} value is out of range") from None
+    scaled = _decimal(value) * denominator
+    return int(scaled) if round_down else round(scaled)
+
+
+def _decimal(value: float) -> Fraction:
+    # The float's shortest form is the decimal the caller wrote: 0.1, not 0.1000000000000000055.
+    return Fraction(str(value))
 
 
 # Codec width inferred from the storage value's type identity when the hand
@@ -755,52 +763,27 @@ def to_raw(name: str, value: Union[int, float, str, bool]) -> int:
     fixed128. Booleans accept only true/false or 0/1.
     """
     kind = kind_of(name)
-    try:
-        return _to_raw_unchecked(name, kind, value)
-    except OverflowError:
-        raise ValueError(f"{name} value is out of range") from None
+    return _to_raw_unchecked(name, kind, value)
 
 
 def _to_raw_unchecked(name: str, kind: str, value: Union[int, float, str, bool]) -> int:
-    if isinstance(value, bool):
-        if kind != "bool":
-            raise ValueError(f"{name} takes {value_forms(name)}; got a boolean")
-        return int(value)
-    if isinstance(value, str):
-        text = value.strip().lower().removeprefix("+")
-        if kind == "bool":
-            if text in _TRUE:
-                return 1
-            if text in _FALSE:
-                return 0
-            raise ValueError(f"{name} takes {value_forms(name)}; got {value!r}")
-        try:
-            value = float(text) if ("." in text or "e" in text) else int(text)
-        except ValueError:
-            raise ValueError(f"{name} takes {value_forms(name)}; got {value!r}") from None
-    if kind == "bool":
-        if isinstance(value, int) and value in (0, 1):
-            return value
-        raise ValueError(f"{name} takes {value_forms(name)}; got {value!r}")
-    denominator = _FRACTION_DENOMINATOR.get(kind)
-    if isinstance(value, int):
-        return _check_raw(name, value)
-    # A float is the human form.
-    if denominator is not None:
-        if not 0.0 <= value <= 1.0:
-            raise ValueError(
-                f"{name} is a normalized fraction: pass 0..1 (e.g. 0.5), or the "
-                f"raw integer 0..{denominator} without a decimal point"
-            )
-        return _check_raw(name, round(value * denominator))
-    if kind == "rao":
-        if value < 0:
-            raise ValueError(f"{name} cannot be negative")
-        return _check_raw(name, round(value * RAO_PER_TAO))
-    if kind == "fixed128":
-        if value < 0:
-            raise ValueError(f"{name} cannot be negative")
-        return _check_raw(name, round(value * FIXED128_ONE))
-    if value.is_integer():
-        return _check_raw(name, int(value))
-    raise ValueError(f"{name} takes {value_forms(name)}; got {value!r}")
+    minimum, maximum = raw_bounds(name)
+    human = isinstance(value, float) or (
+        isinstance(value, str) and ("." in value or "e" in value.lower())
+    )
+    try:
+        result = evaluate_policy(
+            "validation.hyperparameter",
+            {
+                "name": name,
+                "kind": kind,
+                "value": value,
+                "minimum": minimum,
+                "maximum": maximum,
+                "human": human,
+                "aliases": False,
+            },
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError(str(error)) from None
+    return int(result)

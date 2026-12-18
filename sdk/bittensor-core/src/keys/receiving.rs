@@ -6,7 +6,6 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use codec::Decode;
-use sp_core::crypto::{AccountId32, Ss58AddressFormat, Ss58Codec};
 use sp_core::hashing::blake2_256;
 use subtensor_hashed::Descriptor;
 
@@ -99,7 +98,7 @@ impl Keypair {
     /// Return the ordinary SS58 address for fixed ML-DSA, or the receiving
     /// descriptor for a registered account, without exposing a signing key.
     pub fn hashed_receiving_address(&self) -> Result<String, CoreError> {
-        if is_fixed_pq_crypto(self.crypto_type()) {
+        if self.migrated_account_id().is_some() || is_fixed_pq_crypto(self.crypto_type()) {
             return Ok(self.ss58_address());
         }
         encode_hashed_receiving_address(&self.authorization_descriptor()?)
@@ -120,11 +119,9 @@ fn mldsa_checksum(descriptor: &[u8]) -> [u8; CHECKSUM_LEN] {
 pub fn encode_mldsa_receiving_address(descriptor: &[u8]) -> Result<String, CoreError> {
     let parsed = subtensor_hashed::mldsa::Descriptor::from_bytes(descriptor)
         .map_err(|_| crypto_err("invalid post-quantum receiving descriptor"))?;
-    if parsed.is_stateless() {
-        return Ok(
-            AccountId32::new(subtensor_hashed::mldsa::account_id(&parsed))
-                .to_ss58check_with_version(Ss58AddressFormat::custom(super::DEFAULT_SS58_FORMAT)),
-        );
+    let acct = subtensor_hashed::mldsa::account_id(&parsed);
+    if parsed.is_stateless() && subtensor_hashed::mldsa::rejects_legacy_public_keys(&acct) {
+        return Ok(super::ss58_from_public(acct, super::DEFAULT_SS58_FORMAT));
     }
     let mut body = descriptor.to_vec();
     body.extend_from_slice(&mldsa_checksum(descriptor));
@@ -153,7 +150,8 @@ pub fn decode_mldsa_receiving_address(address: &str) -> Result<Vec<u8>, CoreErro
     }
     let parsed = subtensor_hashed::mldsa::Descriptor::from_bytes(descriptor)
         .map_err(|_| crypto_err("invalid post-quantum receiving descriptor"))?;
-    if parsed.is_stateless() {
+    let acct = subtensor_hashed::mldsa::account_id(&parsed);
+    if parsed.is_stateless() && subtensor_hashed::mldsa::rejects_legacy_public_keys(&acct) {
         return Err(crypto_err("unsupported post-quantum receiving descriptor"));
     }
     Ok(descriptor.to_vec())
@@ -164,6 +162,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use codec::Encode;
+    use sp_core::crypto::{AccountId32, Ss58Codec};
     use subtensor_hashed::{account_id, Scheme, VERSION};
 
     use super::*;
@@ -224,6 +223,27 @@ mod tests {
             public.ss58_address()
         );
         assert_ne!(public.ss58_address(), key.ss58_address());
+    }
+
+    // PROTECTED_REGRESSION: receiving funds after migration must credit the preserved AccountId; changes require explicit human approval.
+    #[test]
+    fn migrated_receiving_address_preserves_the_funded_account() {
+        let account = [7; 32];
+        let migrated =
+            Keypair::from_migrated_seed(&[17; 32], account, CRYPTO_HASHED, DEFAULT_SS58_FORMAT)
+                .unwrap();
+        let original = Keypair::from_hashed_descriptor(
+            &migrated.authorization_descriptor().unwrap(),
+            DEFAULT_SS58_FORMAT,
+        )
+        .unwrap();
+        assert_ne!(original.public_key_bytes(), account);
+        for key in [migrated.public_only().unwrap(), migrated] {
+            assert_eq!(
+                AccountId32::from_ss58check(&key.hashed_receiving_address().unwrap()).unwrap(),
+                AccountId32::new(account)
+            );
+        }
     }
 
     #[test]

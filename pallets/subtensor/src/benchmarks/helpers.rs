@@ -59,6 +59,8 @@ pub(super) fn seed_coldkey_swap_leases<T: Config>(
 }
 
 pub(super) fn seed_swap_reserves<T: Config>(netuid: NetUid) {
+    let _ = Pallet::<T>::start_flow();
+    Pallet::<T>::init_flow(netuid);
     let tao_reserve = TaoBalance::from(150_000_000_000_u64);
     let alpha_in = AlphaBalance::from(100_000_000_000_u64);
     set_reserves::<T>(netuid, tao_reserve, alpha_in);
@@ -806,7 +808,7 @@ pub(super) fn setup_null_epoch_benchmark<T: Config>(
         );
     }
 
-    let (stakes, _, _) = Subtensor::<T>::get_null_stake_weights_for_network(netuid);
+    let (stakes, _, _) = Subtensor::<T>::get_stake_weights_for_network(netuid);
     let winner = Subtensor::<T>::null_validator_winner(&stakes).unwrap() as u16;
     let winner_hotkey = ring(winner, 0);
     ValidatorPermit::<T>::insert(netuid, (0..n).map(|uid| uid == winner).collect::<Vec<_>>());

@@ -94,9 +94,7 @@ impl Descriptor {
             return Err("Invalid ML-DSA descriptor length".into());
         }
         let descriptor = Self::decode(&mut &bytes[..])?;
-        if !descriptor.is_supported()
-            || (descriptor.is_stateless() && !rejects_legacy_public_keys(&account_id(&descriptor)))
-        {
+        if !descriptor.is_supported() {
             return Err("Unsupported ML-DSA descriptor".into());
         }
         Ok(descriptor)
@@ -126,7 +124,10 @@ impl Header {
     /// This does not consult account storage, and never accepts a legacy curve
     /// public key as a registration-free account. Generation is reserved at zero;
     /// transaction nonce, era and chain binding remain in the signed payload.
-    pub fn is_valid_stateless(&self) -> bool {
+    /// True iff this fixed ML-DSA header binds a valid non-zero public key to
+    /// `self.account` at generation 0 (regardless of whether the derived account ID
+    /// is on-curve or off-curve).
+    pub fn is_valid_fixed_binding(&self) -> bool {
         if self.version != VERSION || self.algorithm != FIXED_ALGORITHM || self.generation != 0 {
             return false;
         }
@@ -139,7 +140,10 @@ impl Header {
         current != [0; COMMITMENT_LEN]
             && self.next_commitment == current
             && self.account == account_id(&descriptor)
-            && rejects_legacy_public_keys(&self.account)
+    }
+
+    pub fn is_valid_stateless(&self) -> bool {
+        self.is_valid_fixed_binding() && rejects_legacy_public_keys(&self.account)
     }
 
     /// SDK signing. `payload` is the full encoded `(call, extension, implicit)`
@@ -152,7 +156,7 @@ impl Header {
         randomness: &[u8; 32],
     ) -> Result<SignerAddress, &'static str> {
         if !self.is_supported()
-            || (self.algorithm == FIXED_ALGORITHM && !self.is_valid_stateless())
+            || (self.algorithm == FIXED_ALGORITHM && !self.is_valid_fixed_binding())
             || payload.len() > MAX_PAYLOAD_LEN
         {
             return Err("Unsupported ML-DSA signing header or payload size");
@@ -248,6 +252,40 @@ impl SignerAddress {
         self.verify_encoded(&RawPayload(payload))
     }
 
+    /// Verify already encoded payload bytes allowing explicitly registered (or Sudo)
+    /// on-curve fixed ML-DSA bindings in addition to stateless off-curve bindings.
+    pub fn verify_fixed_binding(&self, payload: &[u8]) -> bool {
+        let header = self.header();
+        if !header.is_supported()
+            || (header.algorithm == FIXED_ALGORITHM && !header.is_valid_fixed_binding())
+        {
+            return false;
+        }
+        self.verify_signature_with_header(&header, &RawPayload(payload))
+    }
+
+    fn verify_signature_with_header(&self, header: &Header, payload: &impl Encode) -> bool {
+        let Some(mu) = header.representative(payload) else {
+            return false;
+        };
+        let Ok(public_key) = ml_dsa_65::PublicKey::try_from_bytes(self.public_key) else {
+            return false;
+        };
+        public_key.verify_mu(&mu, &self.signature)
+    }
+
+    /// Stream the full canonical tuple through pure ML-DSA verification after the
+    /// caller has already validated header binding and on-curve/off-curve registration policy.
+    pub fn verify_signature_encoded(&self, payload: &impl Encode) -> bool {
+        let header = self.header();
+        if !header.is_supported()
+            || (header.algorithm == FIXED_ALGORITHM && !header.is_valid_fixed_binding())
+        {
+            return false;
+        }
+        self.verify_signature_with_header(&header, payload)
+    }
+
     /// Stream the full canonical tuple through pure ML-DSA verification.
     /// The caller must perform state/fee/resource admission before invoking it.
     pub fn verify_encoded(&self, payload: &impl Encode) -> bool {
@@ -257,13 +295,7 @@ impl SignerAddress {
         {
             return false;
         }
-        let Some(mu) = header.representative(payload) else {
-            return false;
-        };
-        let Ok(public_key) = ml_dsa_65::PublicKey::try_from_bytes(self.public_key) else {
-            return false;
-        };
-        public_key.verify_mu(&mu, &self.signature)
+        self.verify_signature_with_header(&header, payload)
     }
 }
 
@@ -297,6 +329,16 @@ pub fn account_id(descriptor: &Descriptor) -> [u8; 32] {
     sp_core::hashing::blake2_256(&encoded)
 }
 
+/// True iff `account` decompresses as an Edwards25519 (Ed25519) public key under ZIP-215.
+pub fn is_valid_edwards_public(account: &[u8; 32]) -> bool {
+    CompressedEdwardsY(*account).decompress().is_some()
+}
+
+/// True iff `account` decompresses as a Ristretto255 (Sr25519) public key.
+pub fn is_valid_ristretto_public(account: &[u8; 32]) -> bool {
+    CompressedRistretto(*account).decompress().is_some()
+}
+
 /// True only when neither existing raw-key signature scheme can authorize the
 /// account. Ed25519 uses the permissive ZIP-215 point decoder: a noncanonical
 /// encoding alone is NOT sufficient. ECDSA identities are hashes of public keys
@@ -305,8 +347,7 @@ pub fn account_id(descriptor: &Descriptor) -> [u8; 32] {
 /// This is an encoding property, not an account-type discriminator: existing
 /// ECDSA, multisig and proxy account hashes can satisfy it as well.
 pub fn rejects_legacy_public_keys(account: &[u8; 32]) -> bool {
-    CompressedEdwardsY(*account).decompress().is_none()
-        && CompressedRistretto(*account).decompress().is_none()
+    !is_valid_edwards_public(account) && !is_valid_ristretto_public(account)
 }
 
 /// Derive the exact FIPS 204 public key from an independently derived key seed.

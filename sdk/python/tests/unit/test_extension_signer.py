@@ -26,7 +26,7 @@ def test_account_crypto_type_rejects_unsupported(account_type: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_two_stage_labels_shielded_payloads() -> None:
+async def test_shield_stage_labels_payloads() -> None:
     bridge = Mock()
     bridge.sign_extrinsic_payload = AsyncMock(return_value={"signature": "0x00"})
     signer = ExtensionSigner(
@@ -35,11 +35,11 @@ async def test_two_stage_labels_shielded_payloads() -> None:
         public_key=b"\x00" * 32,
         crypto_type=CRYPTO_SR25519,
     )
-    signer.two_stage = True
     payload = {"method": "0x01"}
 
-    await signer.sign_extrinsic_payload(payload)
-    await signer.sign_extrinsic_payload(payload)
+    for stage in (1, 2):
+        signer.shield_stage = stage
+        await signer.sign_extrinsic_payload(payload)
 
     first, second = bridge.sign_extrinsic_payload.await_args_list
     assert first.kwargs["stage"] == "approve 1 of 2 — the shielded transaction"

@@ -31,6 +31,10 @@ substrate-fixed.workspace = true
 pallet-evm-chain-id.workspace = true
 pallet-drand.workspace = true
 sp-consensus-grandpa.workspace = true
+sp-consensus-aura.workspace = true
+sp-consensus-slots.workspace = true
+sp-core.workspace = true
+subtensor-pq-consensus.workspace = true
 subtensor-swap-interface.workspace = true
 subtensor-runtime-common.workspace = true
 
@@ -42,7 +46,7 @@ sp-consensus-aura.workspace = true
 pallet-alpha-assets.workspace = true
 pallet-balances = { workspace = true, features = ["std"] }
 pallet-scheduler.workspace = true
-pallet-grandpa.workspace = true
+pallet-grandpa = { workspace = true, default-features = false, features = ["std"] }
 sp-std.workspace = true
 pallet-subtensor-swap.workspace = true
 pallet-crowdloan.workspace = true
@@ -70,6 +74,8 @@ std = [
 	"scale-info/std",
 	"sp-consensus-aura/std",
 	"sp-consensus-grandpa/std",
+	"sp-consensus-slots/std",
+	"subtensor-pq-consensus/std",
 	"sp-core/std",
 	"sp-io/std",
 	"sp-runtime/std",

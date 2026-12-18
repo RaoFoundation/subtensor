@@ -34,6 +34,20 @@ parameter_types! {
     pub static Enabled: bool = true;
     pub static RejectRegistration: bool = false;
     pub static RejectSponsorship: bool = false;
+    pub static ExternalPqAccounts: alloc::vec::Vec<AccountId32> = alloc::vec::Vec::new();
+}
+
+pub struct TestExternalPqAuthority;
+impl frame_support::traits::Contains<AccountId32> for TestExternalPqAuthority {
+    fn contains(account: &AccountId32) -> bool {
+        ExternalPqAccounts::get().contains(account)
+    }
+}
+
+impl ExternalAuthority for TestExternalPqAuthority {
+    fn pq_query_weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
 }
 
 pub struct RegistrationGuard;
@@ -115,6 +129,7 @@ impl Config for Test {
     type MlDsaRegistrationDeposit = ConstU64<10>;
     type DerivedRegistrationDeposit = ConstU64<10>;
     type Enabled = Enabled;
+    type ExternalPqAuthority = TestExternalPqAuthority;
     type OnRegister = RegistrationGuard;
     type WeightInfo = ();
 }
@@ -123,6 +138,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     Enabled::set(true);
     RejectRegistration::set(false);
     RejectSponsorship::set(false);
+    ExternalPqAccounts::set(alloc::vec::Vec::new());
     let mut storage = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
         .unwrap();
@@ -615,4 +631,52 @@ fn unified_registration_uses_original_call_indices_and_scheme_weights() {
         mldsa_check.get_dispatch_info().call_weight,
         <() as WeightInfo>::check_registered_mldsa65()
     );
+}
+
+#[test]
+fn migrate_classical_in_place_binds_arbitrary_account_and_rotates() {
+    new_test_ext().execute_with(|| {
+        let (pair0, descriptor, derived_account) = fixture();
+        let permanent = AccountId32::new([0xab; 32]);
+        assert_ne!(permanent, derived_account);
+
+        // Migrate permanent account in place without deposit or EvmAliases mutation.
+        assert_ok!(HashedAccounts::migrate_classical_in_place(
+            &permanent, descriptor
+        ));
+        assert!(HashedAccounts::is_registered(&permanent));
+        assert!(HashedAccounts::is_protected(&permanent));
+        assert_eq!(System::sufficients(&permanent), 1);
+        assert!(!EvmAliases::<Test>::contains_key(
+            HashedAccounts::evm_alias(&permanent)
+        ));
+
+        // Duplicate migration is rejected.
+        assert_noop!(
+            HashedAccounts::migrate_classical_in_place(&permanent, descriptor),
+            Error::<Test>::AuthenticationKindConflict
+        );
+
+        // Authorization and generation rotation work on the permanent account even when
+        // Enabled == false via DisabledPauseOnly override.
+        let pub0 = pair0.public().0;
+        let pub1 = sp_core::sr25519::Pair::from_seed(&[3; 32]).public().0;
+        let next1 = subtensor_hashed::key_commitment(Scheme::Sr25519, &pub1);
+        Enabled::set(false);
+        let validated = HashedAccounts::check_authorization_with_mode(
+            &permanent,
+            Scheme::Sr25519,
+            &pub0,
+            0,
+            next1,
+            SudoOverrideMode::DisabledPauseOnly,
+        )
+        .unwrap();
+        assert_ok!(HashedAccounts::advance_with_mode(
+            &validated,
+            SudoOverrideMode::DisabledPauseOnly,
+        ));
+        assert_eq!(Accounts::<Test>::get(&permanent).unwrap().generation, 1);
+        assert_eq!(Accounts::<Test>::get(&permanent).unwrap().commitment, next1);
+    });
 }

@@ -13,9 +13,9 @@ use sc_consensus::BoxJustificationImport;
 use sc_consensus::ImportResult;
 use sc_consensus::Verifier;
 use sc_consensus::{BasicQueue, DefaultImportQueue};
-use sc_consensus_aura::AuraVerifier;
 use sc_consensus_aura::CheckForEquivocation;
 use sc_consensus_aura::CompatibilityMode;
+use sc_consensus_aura::{AuraVerifier, PqAuraPair as AuraAuthorityPair, PqConsensusApi};
 use sc_consensus_babe::BabeBlockImport;
 use sc_consensus_babe::BabeLink;
 use sc_consensus_babe::BabeVerifier;
@@ -31,9 +31,7 @@ use sp_blockchain::HeaderBackend;
 use sp_blockchain::HeaderMetadata;
 use sp_consensus::SelectChain;
 use sp_consensus::error::Error as ConsensusError;
-use sp_consensus_aura::AuraApi;
-use sp_consensus_aura::sr25519::AuthorityId as AuraAuthorityId;
-use sp_consensus_aura::sr25519::AuthorityPair as AuraAuthorityPair;
+use sp_consensus_aura::{AuraApi, sr25519::AuthorityId as LegacyAuraAuthorityId};
 use sp_consensus_babe::BABE_ENGINE_ID;
 use sp_consensus_babe::BabeApi;
 use sp_consensus_babe::BabeConfiguration;
@@ -148,8 +146,16 @@ impl<B: BlockT, C, CIDP, N, SC> HybridVerifier<B, C, CIDP, N, SC>
 where
     CIDP: CreateInherentDataProviders<B, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
-    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
+    C: ProvideRuntimeApi<B>
+        + Send
+        + Sync
+        + sc_client_api::backend::AuxStore
+        + sc_client_api::ExecutorProvider<B>,
+    C::Api: BlockBuilderApi<B>
+        + BabeApi<B>
+        + AuraApi<B, LegacyAuraAuthorityId>
+        + ApiExt<B>
+        + PqConsensusApi<B>,
     C: HeaderBackend<B> + HeaderMetadata<B, Error = sp_blockchain::Error>,
     SC: SelectChain<B> + 'static,
 {
@@ -195,8 +201,16 @@ where
 #[async_trait::async_trait]
 impl<B: BlockT, C, CIDP, SC> Verifier<B> for HybridVerifier<B, C, CIDP, NumberFor<B>, SC>
 where
-    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
+    C: ProvideRuntimeApi<B>
+        + Send
+        + Sync
+        + sc_client_api::backend::AuxStore
+        + sc_client_api::ExecutorProvider<B>,
+    C::Api: BlockBuilderApi<B>
+        + BabeApi<B>
+        + AuraApi<B, LegacyAuraAuthorityId>
+        + ApiExt<B>
+        + PqConsensusApi<B>,
     C: HeaderBackend<B> + HeaderMetadata<B, Error = sp_blockchain::Error>,
     CIDP: CreateInherentDataProviders<B, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
@@ -251,7 +265,11 @@ pub fn import_queue<B, I, C, S, CIDP, SC>(
 ) -> Result<DefaultImportQueue<B>, sp_consensus::Error>
 where
     B: BlockT,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
+    C::Api: BlockBuilderApi<B>
+        + BabeApi<B>
+        + AuraApi<B, LegacyAuraAuthorityId>
+        + ApiExt<B>
+        + PqConsensusApi<B>,
     C: 'static
         + ProvideRuntimeApi<B>
         + BlockOf
@@ -260,7 +278,8 @@ where
         + AuxStore
         + UsageProvider<B>
         + HeaderBackend<B>
-        + HeaderMetadata<B, Error = sp_blockchain::Error>,
+        + HeaderMetadata<B, Error = sp_blockchain::Error>
+        + sc_client_api::ExecutorProvider<B>,
     I: BlockImport<B, Error = ConsensusError> + Send + Sync + 'static,
     S: sp_core::traits::SpawnEssentialNamed,
     CIDP: CreateInherentDataProviders<B, ()> + Sync + Send + Clone + 'static,

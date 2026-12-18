@@ -1,7 +1,7 @@
 use super::*;
 
 use sp_runtime::PerU16;
-use sp_std::collections::{btree_map::BTreeMap, btree_set::BTreeSet};
+use sp_std::collections::btree_map::BTreeMap;
 use subtensor_runtime_common::NetUid;
 
 /// Maximum stored delegation fan-in per child on each subnet, including inert edges.
@@ -167,6 +167,18 @@ impl<T: Config> PCRelations<T> {
 }
 
 impl<T: Config> Pallet<T> {
+    /// Returns `true` if any pending child in `children` was disassociated at or after
+    /// `scheduled_at`, invalidating this pending delegation.
+    pub(crate) fn pending_children_invalidated_by_disassociation(
+        children: &[(u64, T::AccountId)],
+        scheduled_at: u64,
+    ) -> bool {
+        children.iter().any(|(_, child)| {
+            HotkeyDisassociatedAt::<T>::get(child)
+                .is_some_and(|released_at| released_at >= scheduled_at)
+        })
+    }
+
     /// Set childkeys vector making sure there are no empty vectors in the state
     fn set_childkeys(parent: T::AccountId, netuid: NetUid, childkey_vec: Vec<(u64, T::AccountId)>) {
         if childkey_vec.is_empty() {
@@ -319,42 +331,24 @@ impl<T: Config> Pallet<T> {
         Self::set_childkeys(pivot.clone(), netuid, new_children_vec.clone());
         weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 1));
 
-        // Build quick-lookup sets for diffing
-        let prev_children_set: BTreeSet<T::AccountId> =
-            prev_children_vec.iter().map(|(_, c)| c.clone()).collect();
-        let new_children_set: BTreeSet<T::AccountId> = new_children_map.keys().cloned().collect();
+        let prev_children_map: BTreeMap<T::AccountId, u64> =
+            prev_children_vec.into_iter().map(|(p, c)| (c, p)).collect();
 
-        // Added children = new / prev
-        for added in new_children_set
-            .iter()
-            .filter(|c| !prev_children_set.contains(*c))
-        {
-            let p = match new_children_map.get(added) {
-                Some(p) => *p,
-                None => return Err(Error::<T>::ChildParentInconsistency.into()),
-            };
-            let mut pk = ParentKeys::<T>::get(added.clone(), netuid);
-            PCRelations::<T>::upsert_edge(&mut pk, p, &pivot);
-            Self::set_parentkeys(added.clone(), netuid, pk);
-            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
-        }
-
-        // Updated children = intersection where proportion changed
-        for common in new_children_set.intersection(&prev_children_set) {
-            let new_p = match new_children_map.get(common) {
-                Some(p) => *p,
-                None => return Err(Error::<T>::ChildParentInconsistency.into()),
-            };
-            let mut pk = ParentKeys::<T>::get(common.clone(), netuid);
+        // Added or updated children (skip unchanged proportions)
+        for (child, &new_p) in new_children_map {
+            if prev_children_map.get(child) == Some(&new_p) {
+                continue;
+            }
+            let mut pk = ParentKeys::<T>::get(child.clone(), netuid);
             PCRelations::<T>::upsert_edge(&mut pk, new_p, &pivot);
-            Self::set_parentkeys(common.clone(), netuid, pk);
+            Self::set_parentkeys(child.clone(), netuid, pk);
             weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
         }
 
-        // Removed children = prev \ new  => remove (pivot) from ParentKeys(child)
-        for removed in prev_children_set
-            .iter()
-            .filter(|c| !new_children_set.contains(*c))
+        // Removed children = prev \ new => remove (pivot) from ParentKeys(child)
+        for removed in prev_children_map
+            .keys()
+            .filter(|c| !new_children_map.contains_key(*c))
         {
             let mut pk = ParentKeys::<T>::get(removed.clone(), netuid);
             PCRelations::<T>::remove_edge(&mut pk, &pivot);
@@ -371,45 +365,29 @@ impl<T: Config> Pallet<T> {
             .map(|(p, pr)| (*pr, p.clone()))
             .collect();
 
-        let prev_parents_vec = ParentKeys::<T>::get(&pivot, netuid);
-
         // Overwrite pivot's parents vector
-        Self::set_parentkeys(pivot.clone(), netuid, new_parents_vec.clone());
+        Self::set_parentkeys(pivot.clone(), netuid, new_parents_vec);
 
-        let prev_parents_set: BTreeSet<T::AccountId> =
-            prev_parents_vec.into_iter().map(|(_, p)| p).collect();
-        let new_parents_set: BTreeSet<T::AccountId> = new_parents_map.keys().cloned().collect();
+        let prev_parents_map: BTreeMap<T::AccountId, u64> = previous_parents
+            .into_iter()
+            .map(|(pr, p)| (p, pr))
+            .collect();
 
-        // Added parents = new / prev  => ensure ChildKeys(parent) has (p, pivot)
-        for added in new_parents_set
-            .iter()
-            .filter(|p| !prev_parents_set.contains(*p))
-        {
-            let p_val = match new_parents_map.get(added) {
-                Some(p) => *p,
-                None => return Err(Error::<T>::ChildParentInconsistency.into()),
-            };
-            let mut ck = ChildKeys::<T>::get(added.clone(), netuid);
-            PCRelations::<T>::upsert_edge(&mut ck, p_val, &pivot);
-            Self::set_childkeys(added.clone(), netuid, ck);
+        // Added or updated parents (skip unchanged proportions)
+        for (parent, &new_p) in new_parents_map {
+            if prev_parents_map.get(parent) == Some(&new_p) {
+                continue;
+            }
+            let mut ck = ChildKeys::<T>::get(parent.clone(), netuid);
+            PCRelations::<T>::upsert_edge(&mut ck, new_p, &pivot);
+            Self::set_childkeys(parent.clone(), netuid, ck);
             weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
         }
 
-        // Updated parents = intersection where proportion changed
-        for common in new_parents_set.intersection(&prev_parents_set) {
-            let new_p = new_parents_map
-                .get(common)
-                .ok_or(Error::<T>::ChildParentInconsistency)?;
-            let mut ck = ChildKeys::<T>::get(common.clone(), netuid);
-            PCRelations::<T>::upsert_edge(&mut ck, *new_p, &pivot);
-            Self::set_childkeys(common.clone(), netuid, ck);
-            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
-        }
-
-        // Removed parents = prev \ new  => remove (pivot) from ChildKeys(parent)
-        for removed in prev_parents_set
-            .iter()
-            .filter(|p| !new_parents_set.contains(*p))
+        // Removed parents = prev \ new => remove (pivot) from ChildKeys(parent)
+        for removed in prev_parents_map
+            .keys()
+            .filter(|p| !new_parents_map.contains_key(*p))
         {
             let mut ck = ChildKeys::<T>::get(removed.clone(), netuid);
             PCRelations::<T>::remove_edge(&mut ck, &pivot);
@@ -449,20 +427,12 @@ impl<T: Config> Pallet<T> {
         for (parent, _) in relations.parents().iter() {
             let mut ck = ChildKeys::<T>::get(parent.clone(), netuid);
             PCRelations::<T>::remove_edge(&mut ck, old_hotkey);
-            ChildKeys::<T>::insert(parent.clone(), netuid, ck);
+            Self::set_childkeys(parent.clone(), netuid, ck);
             weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
         }
         //    2c) Clear direct maps of old_hotkey
-        ChildKeys::<T>::insert(
-            old_hotkey.clone(),
-            netuid,
-            Vec::<(u64, T::AccountId)>::new(),
-        );
-        Self::set_parentkeys(
-            old_hotkey.clone(),
-            netuid,
-            Vec::<(u64, T::AccountId)>::new(),
-        );
+        ChildKeys::<T>::remove(old_hotkey, netuid);
+        ParentKeys::<T>::remove(old_hotkey, netuid);
         weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 2));
 
         // 3) Rebind pivot to new_hotkey (validate no self-loop with existing maps)
@@ -472,11 +442,37 @@ impl<T: Config> Pallet<T> {
         // Fail if consistency breaks
         if PendingChildKeys::<T>::contains_key(netuid, old_hotkey) {
             let (children, cool_down_block) = PendingChildKeys::<T>::get(netuid, old_hotkey);
-            relations.ensure_pending_consistency(&children)?;
+            let scheduled_at =
+                TransactionType::SetChildren.last_block_on_subnet::<T>(old_hotkey, netuid);
+            let children_reads = children.len() as u64;
+            if Self::pending_children_invalidated_by_disassociation(&children, scheduled_at) {
+                // Drop already-invalidated pending delegations rather than moving them onto
+                // `new_hotkey`, which may carry a newer `SetChildren` timestamp.
+                PendingChildKeys::<T>::remove(netuid, old_hotkey);
+                weight.saturating_accrue(
+                    T::DbWeight::get().reads_writes(2u64.saturating_add(children_reads), 1),
+                );
+            } else {
+                relations.ensure_pending_consistency(&children)?;
 
-            PendingChildKeys::<T>::remove(netuid, old_hotkey);
-            PendingChildKeys::<T>::insert(netuid, new_hotkey, (children, cool_down_block));
-            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 2));
+                PendingChildKeys::<T>::remove(netuid, old_hotkey);
+                PendingChildKeys::<T>::insert(netuid, new_hotkey, (children, cool_down_block));
+                // Carry the `SetChildren` schedule block onto `new_hotkey` so valid pending
+                // delegations are not misread as scheduled at block 0 and dropped at activation.
+                let new_last =
+                    TransactionType::SetChildren.last_block_on_subnet::<T>(new_hotkey, netuid);
+                if scheduled_at > new_last {
+                    TransactionType::SetChildren.set_last_block_on_subnet::<T>(
+                        new_hotkey,
+                        netuid,
+                        scheduled_at,
+                    );
+                    weight.saturating_accrue(T::DbWeight::get().writes(1));
+                }
+                weight.saturating_accrue(
+                    T::DbWeight::get().reads_writes(3u64.saturating_add(children_reads), 2),
+                );
+            }
         }
 
         // 5) Persist relations under the new pivot (diffs vs existing state at new_hotkey)
@@ -520,15 +516,6 @@ impl<T: Config> Pallet<T> {
             "do_set_children( coldkey:{coldkey:?} hotkey:{netuid:?} netuid:{hotkey:?} children:{children:?} )"
         );
 
-        // Ensure the hotkey passes the rate limit.
-        ensure!(
-            TransactionType::SetChildren.passes_rate_limit_on_subnet::<T>(
-                &hotkey, // Specific to a hotkey.
-                netuid,  // Specific to a subnet.
-            ),
-            Error::<T>::TxRateLimitExceeded
-        );
-
         // Check that this delegation is not on the root network. Child hotkeys are not valid on root.
         ensure!(
             !netuid.is_root(),
@@ -543,6 +530,8 @@ impl<T: Config> Pallet<T> {
             Self::coldkey_owns_hotkey(&coldkey, &hotkey),
             Error::<T>::NonAssociatedColdKey
         );
+
+        ensure!(children.len() <= 5, Error::<T>::TooManyChildren);
 
         // Ensure there are no duplicates in the list of children.
         let mut unique_children = Vec::new();
@@ -572,12 +561,12 @@ impl<T: Config> Pallet<T> {
         let relations = Self::load_child_parent_relations(&hotkey, netuid)?;
         relations.ensure_pending_consistency(&children)?;
 
-        // Check that the parent key has at least the minimum own stake
-        // if children vector is not empty
-        // (checking with check_weights_min_stake wouldn't work because it considers
-        // grandparent stake in this case)
+        // Clearing requires an existing live or pending relation when below the stake threshold.
+        let has_existing_children = !ChildKeys::<T>::get(&hotkey, netuid).is_empty()
+            || PendingChildKeys::<T>::contains_key(netuid, &hotkey);
         ensure!(
-            children.is_empty() || Self::hotkey_meets_childkey_threshold(&hotkey, netuid),
+            (children.is_empty() && has_existing_children)
+                || Self::hotkey_meets_childkey_threshold(&hotkey, netuid),
             Error::<T>::NotEnoughStakeToSetChildkeys
         );
 
@@ -601,9 +590,12 @@ impl<T: Config> Pallet<T> {
             return Ok(());
         }
 
-        // Calculate cool-down block
-        let cooldown_block =
-            Self::get_current_block_as_u64().saturating_add(PendingChildKeyCooldown::<T>::get());
+        // Activation delay is one subnet tempo. The legacy global
+        // `PendingChildKeyCooldown` may shorten (not lengthen) that delay when
+        // root sets it below the subnet tempo (e.g. 0 in tests / zombienet).
+        // On mainnet the stored value is typically 7_200, so `min` yields tempo.
+        let delay = PendingChildKeyCooldown::<T>::get().min(u64::from(Self::get_tempo(netuid)));
+        let cooldown_block = Self::get_current_block_as_u64().saturating_add(delay);
 
         // Insert or update PendingChildKeys
         PendingChildKeys::<T>::insert(netuid, hotkey.clone(), (children.clone(), cooldown_block));
@@ -647,7 +639,7 @@ impl<T: Config> Pallet<T> {
     pub fn do_set_pending_children(netuid: NetUid) {
         let current_block = Self::get_current_block_as_u64();
 
-        // If the childkey cools down before the subnet start call + PendingChildKeyCooldown:
+        // If the childkey cools down before the subnet start call + one tempo:
         //   - If Start call happened: Normal track
         //   - If Start call didn't happen: Apply immediately
         // TODO: This check may be removed after all ck are applied after the runtime upgrade
@@ -658,10 +650,15 @@ impl<T: Config> Pallet<T> {
 
         PendingChildKeys::<T>::iter_prefix(netuid).for_each(
             |(hotkey, (children, cool_down_block))| {
-                if (cool_down_block < current_block) || !start_call_occured {
-                    // The stake gate checked at scheduling must still hold when the relation
-                    // goes live; stake moved off the parent during the cooldown voids it.
-                    if children.is_empty()
+                if (cool_down_block <= current_block) || !start_call_occured {
+                    let scheduled_at =
+                        TransactionType::SetChildren.last_block_on_subnet::<T>(&hotkey, netuid);
+                    if Self::pending_children_invalidated_by_disassociation(&children, scheduled_at)
+                    {
+                        log::debug!(
+                            "Dropping pending children of {hotkey:?} on {netuid:?}: a pending child was disassociated after scheduling"
+                        );
+                    } else if children.is_empty()
                         || Self::hotkey_meets_childkey_threshold(&hotkey, netuid)
                     {
                         Self::persist_pending_chidren_ok(netuid, &hotkey, &children);

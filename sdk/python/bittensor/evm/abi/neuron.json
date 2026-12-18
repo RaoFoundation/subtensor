@@ -722,6 +722,19 @@
     "inputs": [
       {
         "internalType": "bytes32",
+        "name": "newColdkey",
+        "type": "bytes32"
+      }
+    ],
+    "name": "swapColdkey",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
         "name": "hotkey",
         "type": "bytes32"
       },

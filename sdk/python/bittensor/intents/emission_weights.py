@@ -32,6 +32,7 @@ from ..reads.subnets import (
     gamma_emission_targets,
     root_preservation_inputs,
 )
+from ._shared import metadata
 from .base import Intent, IntentPreflight
 from .registry import register
 
@@ -42,11 +43,11 @@ SLOTS_HELP = (
 )
 VALUES_HELP = (
     "New share for each slot, pairwise with `slots`: a 0..1 fraction (0.41), a percentage "
-    '("41%"), or raw u64 parts of 2^64-1. Rules: burn + recycle <= 33%; owner <= 33% '
-    "(>= 18% on lease-created subnets); validator <= 50% and above root's baseline "
-    "share of emission, which is paid off the top of the validator slot (see `btcli "
-    "subnets emission show`); miner >= 33%; all five and the subnet's gamma shares sum to "
-    "exactly 1."
+    '("41%"), or raw u64 parts of 2^64-1. Rules: burn and recycle may be any share; '
+    "owner <= 33% (>= 18% on lease-created subnets); validator <= 50% and above root's "
+    "baseline share of emission, which is paid off the top of the validator slot (see "
+    "`btcli subnets emission show`); miner may be any share; all five and the subnet's "
+    "gamma shares sum to exactly 1."
 )
 RENORMALIZE_HELP = (
     "Keep the named slots as given and rescale the other slots proportionally so the "
@@ -365,3 +366,6 @@ class SetSubnetEmissionWeights(Intent):
 
     def touches_netuids(self) -> list[int]:
         return [self.netuid, *sorted(set(self.gamma) - {self.netuid})]
+
+    def affects_all_subnets(self) -> bool:
+        return metadata(self)["affects_all_subnets"]

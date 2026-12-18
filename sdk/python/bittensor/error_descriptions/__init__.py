@@ -22,9 +22,11 @@ from .ethereum import DESCRIPTIONS as _ETHEREUM
 from .evm import DESCRIPTIONS as _EVM
 from .grandpa import DESCRIPTIONS as _GRANDPA
 from .hashed_accounts import DESCRIPTIONS as _HASHED_ACCOUNTS
+from .lending import DESCRIPTIONS as _LENDING
 from .limit_orders import DESCRIPTIONS as _LIMIT_ORDERS
 from .mev_shield import DESCRIPTIONS as _MEV_SHIELD
 from .multisig import DESCRIPTIONS as _MULTISIG
+from .pq_keys import DESCRIPTIONS as _PQ_KEYS
 from .preimage import DESCRIPTIONS as _PREIMAGE
 from .proxy import DESCRIPTIONS as _PROXY
 from .rails import DESCRIPTIONS as _RAILS
@@ -48,9 +50,11 @@ for _part in (
     _ETHEREUM,
     _GRANDPA,
     _HASHED_ACCOUNTS,
+    _LENDING,
     _LIMIT_ORDERS,
     _MEV_SHIELD,
     _MULTISIG,
+    _PQ_KEYS,
     _PREIMAGE,
     _PROXY,
     _RAILS,

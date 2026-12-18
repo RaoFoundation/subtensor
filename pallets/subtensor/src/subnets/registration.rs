@@ -225,6 +225,14 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn register_neuron(netuid: NetUid, hotkey: &T::AccountId) -> Result<u16, DispatchError> {
+        Self::register_neuron_with_prune(netuid, hotkey, None)
+    }
+
+    fn register_neuron_with_prune(
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+        precomputed_prune: Option<u16>,
+    ) -> Result<u16, DispatchError> {
         let block_number: u64 = Self::get_current_block_as_u64();
         let current_subnetwork_n: u16 = Self::get_subnetwork_n(netuid);
 
@@ -238,7 +246,7 @@ impl<T: Config> Pallet<T> {
 
             Ok(neuron_uid)
         } else {
-            match Self::get_neuron_to_prune(netuid) {
+            match precomputed_prune.or_else(|| Self::get_neuron_to_prune(netuid)) {
                 Some(uid_to_replace) => {
                     ensure!(
                         Self::replace_neuron(netuid, uid_to_replace, hotkey, block_number),
@@ -285,43 +293,64 @@ impl<T: Config> Pallet<T> {
         let coldkey = ensure_signed(origin)?;
         log::debug!("do_register( coldkey:{coldkey:?} netuid:{netuid:?} hotkey:{hotkey:?} )");
 
-        let (burned_share, collateral_topup) = Self::check_registration(&coldkey, netuid, &hotkey)
-            .map_err(|refusal| match refusal {
-                RegistrationRefusal::BeforePruneSearch(error) => {
-                    Self::fail_with_weight(error, Self::registration_precheck_weight())
-                }
-                // The prune search walks the owner's hotkeys and every uid; it is the
-                // benchmarked registration's own scan, so its refusal keeps the declaration.
-                RegistrationRefusal::AfterPruneSearch(error) => error.into(),
-            })?;
+        // A contract or precompile can dispatch a call that creation cannot inspect.
+        ensure!(
+            !subtensor_runtime_common::crowdloan_context::is_finalizing(),
+            Self::fail_with_weight(
+                pallet_crowdloan::Error::<T>::FinalizationCallNotAllowed,
+                Self::registration_precheck_weight(),
+            )
+        );
 
-        Self::execute_registration(&coldkey, netuid, &hotkey, burned_share, collateral_topup)?;
+        let (burned_share, collateral_topup, prune_uid) = Self::check_registration(
+            &coldkey, netuid, &hotkey,
+        )
+        .map_err(|refusal| match refusal {
+            RegistrationRefusal::BeforePruneSearch(error) => {
+                Self::fail_with_weight(error, Self::registration_precheck_weight())
+            }
+            // The prune search walks the owner's hotkeys and every uid; it is the
+            // benchmarked registration's own scan, so its refusal keeps the declaration.
+            RegistrationRefusal::AfterPruneSearch(error) => error.into(),
+        })?;
+
+        Self::execute_registration(
+            &coldkey,
+            netuid,
+            &hotkey,
+            burned_share,
+            collateral_topup,
+            prune_uid,
+        )?;
         Ok(().into())
     }
 
     /// Steps 2-7 of a registration: every check before the payment, none of which can
-    /// fail after a swap ran. Returns the burned share and collateral top-up to charge.
+    /// fail after a swap ran. Returns the burned share, collateral top-up, and any
+    /// precomputed prune candidate when the subnet is already at capacity.
     fn check_registration(
         coldkey: &T::AccountId,
         netuid: NetUid,
         hotkey: &T::AccountId,
-    ) -> Result<(TaoBalance, TaoBalance), RegistrationRefusal> {
-        let charges = Self::check_registration_inner(coldkey, netuid, hotkey)
-            .map_err(RegistrationRefusal::BeforePruneSearch)?;
+    ) -> Result<(TaoBalance, TaoBalance, Option<u16>), RegistrationRefusal> {
+        let (burned_share, collateral_topup) =
+            Self::check_registration_inner(coldkey, netuid, hotkey)
+                .map_err(RegistrationRefusal::BeforePruneSearch)?;
         // 7) capacity check + prune candidate if full
+        let max_n = Self::get_max_allowed_uids(netuid);
         ensure!(
-            Self::get_max_allowed_uids(netuid) != 0,
+            max_n != 0,
             RegistrationRefusal::BeforePruneSearch(Error::<T>::NoNeuronIdAvailable.into())
         );
         let current_n = Self::get_subnetwork_n(netuid);
-        let max_n = Self::get_max_allowed_uids(netuid);
-        if current_n >= max_n {
-            ensure!(
-                Self::get_neuron_to_prune(netuid).is_some(),
+        let prune_uid = if current_n >= max_n {
+            Some(Self::get_neuron_to_prune(netuid).ok_or_else(|| {
                 RegistrationRefusal::AfterPruneSearch(Error::<T>::NoNeuronIdAvailable.into())
-            );
-        }
-        Ok(charges)
+            })?)
+        } else {
+            None
+        };
+        Ok((burned_share, collateral_topup, prune_uid))
     }
 
     /// Steps 2-6 of a registration: the fixed-cost reads and the account pairing.
@@ -397,12 +426,13 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         burned_share: TaoBalance,
         collateral_topup: TaoBalance,
+        prune_uid: Option<u16>,
     ) -> DispatchResult {
         with_transaction(|| {
             let result = (|| -> Result<u16, DispatchError> {
                 Self::pay_registration(netuid, hotkey, coldkey, burned_share, collateral_topup)?;
 
-                let neuron_uid = Self::register_neuron(netuid, hotkey)?;
+                let neuron_uid = Self::register_neuron_with_prune(netuid, hotkey, prune_uid)?;
 
                 Self::bump_registration_price_after_registration(netuid);
                 RegistrationsThisBlock::<T>::mutate(netuid, |val| val.saturating_inc());
@@ -531,31 +561,35 @@ impl<T: Config> Pallet<T> {
         real_hash
     }
 
-    fn get_immune_owner_hotkeys(netuid: NetUid, coldkey: &T::AccountId) -> Vec<T::AccountId> {
-        Self::get_immune_owner_tuples(netuid, coldkey)
-            .into_iter()
-            .map(|(_, hk)| hk)
-            .collect()
-    }
-
     pub fn get_immune_owner_uids(netuid: NetUid, coldkey: &T::AccountId) -> Vec<u16> {
-        Self::get_immune_owner_tuples(netuid, coldkey)
+        let uid_keys: Vec<(u16, T::AccountId)> = (0..Self::get_subnetwork_n(netuid))
+            .filter_map(|uid| Some((uid, Keys::<T>::try_get(netuid, uid).ok()?)))
+            .collect();
+        Self::immune_owner_tuples_from_keys(netuid, coldkey, &uid_keys)
             .into_iter()
             .map(|(uid, _)| uid)
             .collect()
     }
 
-    fn get_immune_owner_tuples(netuid: NetUid, coldkey: &T::AccountId) -> Vec<(u16, T::AccountId)> {
+    fn immune_owner_tuples_from_keys(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        uid_keys: &[(u16, T::AccountId)],
+    ) -> Vec<(u16, T::AccountId)> {
         // Walk this subnet's bounded UID population rather than the owner's
         // lifetime ownership index, which may contain arbitrarily many keys
         // registered elsewhere. Owner is the authoritative association.
-        let mut triples: Vec<(u64, u16, T::AccountId)> = (0..Self::get_subnetwork_n(netuid))
-            .filter_map(|uid| {
-                let hotkey = Keys::<T>::try_get(netuid, uid).ok()?;
-                if Owner::<T>::try_get(&hotkey).ok().as_ref() != Some(coldkey) {
+        let mut triples: Vec<(u64, u16, T::AccountId)> = uid_keys
+            .iter()
+            .filter_map(|(uid, hotkey)| {
+                if Owner::<T>::try_get(hotkey).ok().as_ref() != Some(coldkey) {
                     return None;
                 }
-                Some((BlockAtRegistration::<T>::get(netuid, uid), uid, hotkey))
+                Some((
+                    BlockAtRegistration::<T>::get(netuid, uid),
+                    *uid,
+                    hotkey.clone(),
+                ))
             })
             .collect();
 
@@ -595,12 +629,18 @@ impl<T: Config> Pallet<T> {
             return None;
         }
 
+        let uid_keys: Vec<(u16, T::AccountId)> = (0..n)
+            .filter_map(|uid| Some((uid, Keys::<T>::try_get(netuid, uid).ok()?)))
+            .collect();
         let owner_ck = SubnetOwner::<T>::get(netuid);
         let immortal_hotkeys: sp_std::collections::btree_set::BTreeSet<_> =
-            Self::get_immune_owner_hotkeys(netuid, &owner_ck)
+            Self::immune_owner_tuples_from_keys(netuid, &owner_ck, &uid_keys)
                 .into_iter()
+                .map(|(_, hk)| hk)
                 .collect();
         let emissions: Vec<AlphaBalance> = Emission::<T>::get(netuid);
+        let current_block = Self::get_current_block_as_u64();
+        let immunity_period = u64::from(Self::get_immunity_period(netuid));
 
         // Single pass:
         // - count current non‑immortal & non‑immune UIDs,
@@ -611,23 +651,18 @@ impl<T: Config> Pallet<T> {
         let mut best_non_immune: Option<(AlphaBalance, u64, u16)> = None;
         let mut best_immune: Option<(AlphaBalance, u64, u16)> = None;
 
-        for uid in 0..n {
-            let hk = match Self::get_hotkey_for_net_and_uid(netuid, uid) {
-                Ok(h) => h,
-                Err(_) => continue,
-            };
-
+        for (uid, hk) in uid_keys {
             // Skip owner‑immortal hotkeys entirely.
             if immortal_hotkeys.contains(&hk) {
                 continue;
             }
 
-            let is_immune = Self::get_neuron_is_immune(netuid, uid);
+            let reg_block = Self::get_neuron_block_at_registration(netuid, uid);
+            let is_immune = current_block.saturating_sub(reg_block) < immunity_period;
             let emission = emissions
-                .get(uid as usize)
+                .get(usize::from(uid))
                 .cloned()
                 .unwrap_or(AlphaBalance::ZERO);
-            let reg_block = Self::get_neuron_block_at_registration(netuid, uid);
 
             // Helper to decide if (e, b, u) beats the current best.
             let consider = |best: &mut Option<(AlphaBalance, u64, u16)>| match best {
@@ -819,10 +854,18 @@ impl<T: Config> Pallet<T> {
     ///   where `f ^ BurnHalfLife = 1/2`.
     /// * Burn uses [`MinBurn`, `MaxBurn`]; PoW uses [`MinDifficulty`, `MaxDifficulty`].
     ///
+    #[cfg(test)]
     pub fn update_registration_prices_for_networks() {
+        Self::update_registration_prices_for(&Self::get_all_subnet_netuids());
+    }
+
+    pub(crate) fn update_registration_prices_for(netuids: &[NetUid]) {
         let current_block: u64 = Self::get_current_block_as_u64();
 
-        for (netuid, _) in NetworksAdded::<T>::iter() {
+        // Reset per-block registrations counter for the new block.
+        let _ = RegistrationsThisBlock::<T>::clear(u32::MAX, None);
+
+        for &netuid in netuids {
             // --- 1) Apply continuous per-block decay.
             let burn_u64: u64 = Self::get_burn(netuid).into();
             let min_burn_u64: u64 = Self::get_min_burn(netuid).into();
@@ -850,10 +893,7 @@ impl<T: Config> Pallet<T> {
                 Self::set_burn(netuid, TaoBalance::from(new_burn_u64));
             }
 
-            // --- 2) Reset per-block registrations counter for the new block.
-            Self::set_registrations_this_block(netuid, 0);
-
-            // --- 3) Root keeps interval-based admission, so reset that counter once per
+            // --- 2) Root keeps interval-based admission, so reset that counter once per
             // root tempo. Root never runs an epoch, so its `LastEpochBlock` anchor does not
             // advance and `should_run_epoch` cannot be used here: it would reset the counter
             // every block and leave the interval cap inert. A zero tempo resets every block.

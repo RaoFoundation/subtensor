@@ -21,6 +21,7 @@
     "multisig",
     "proxies",
     "protected-accounts",
+    "post-quantum",
     "wallet-crypto-types",
     "signed-requests",
     "extension-signing",

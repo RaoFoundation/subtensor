@@ -163,6 +163,12 @@ def test_to_raw_overflow_becomes_value_error():
         hp.to_raw("burn_increase_mult", "1e10000")
 
 
+def test_full_u64_fraction_is_exact():
+    assert hp.to_raw("adjustment_alpha", 1.0) == hp.U64_MAX
+    assert hp.to_raw("adjustment_alpha", "1.0") == hp.U64_MAX
+    assert hp.proportion_to_raw(1.0, hp.U64_MAX, "child proportion") == hp.U64_MAX
+
+
 def test_to_raw_human_forms_unchanged():
     assert hp.to_raw("kappa", 0.5) == round(0.5 * U16_MAX)
     assert hp.to_raw("kappa", "0.5") == round(0.5 * U16_MAX)

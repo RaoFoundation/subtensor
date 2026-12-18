@@ -1,0 +1,158 @@
+---
+title: "Release 509 credited flow"
+description: "Subnet-level LIFO credited flow, composable 3-stage emission gate, and read-only runtime APIs."
+---
+
+# Credited flow
+
+At the release-509 upgrade (`spec_version = 509`) — and on fresh genesis chains —
+`start_flow()` records the block in `FlowStartBlock`, initializes every live
+non-root subnet at `FlowNet = 0` and `FlowUnmatured = 0` (no seeding from
+historical trades or positions), snapshots each pre-upgrade subnet's aged
+`SubnetLocked` from `NetworkRegisteredAt` once into `SubnetInitialFunding`, and
+sets `FlowGateEnabled = false`. Registration initializes the same counters.
+Dissolution removes totals and initial funding before netuid reuse. Re-running
+the upgrade leaves history and activation unchanged.
+
+Only a root dispatch of `AdminUtils.sudo_enable_flow_gate` enables Stage 3.
+It clears the cached price bar once, preserving all flow history. There is no
+timer or automatic activation.
+
+## Reading a subnet
+
+`SubnetInfoRuntimeApi` (`#[api_version(5)]`) exposes four read-only queries (all
+also exposed via JSON-RPC `subnetInfo_*`):
+
+* `get_credited_flow(netuid)` / `subnetInfo_getCreditedFlow(netuid, at?)` →
+  `(Option<u64>, bool, i128, u128, i128)`: start block, `FlowGateEnabled`,
+  decayed net RAO, unmatured RAO (`U64F64` bits), and signed credited RAO
+  (`I96F32` bits).
+* `get_all_credited_flow()` / `subnetInfo_getAllCreditedFlow(at?)` →
+  `Vec<(NetUid, i128, u128, i128, u16)>`: batch `(netuid, N, U_bits, R_bits, flow_rank)`
+  for every active non-root subnet; assigns 1-based `flow_rank` to the exact
+  same emission-eligible, `SubnetEmissionEnabled == true`, positive Stage-2
+  weight set that live Stage 3 ranks (and `0` for unranked subnets).
+* `get_emission_gate_info(netuid)` / `get_all_emission_gate_info()` →
+  `Option<EmissionGateInfo>` / `Vec<EmissionGateInfo>`: pure read-only per-stage
+  inspection of all 3 pipeline stages (`raw_price`, `unmatured_u`,
+  `initial_funding_u`, `effective_price`, `price_gate_mult`, `flow_rank`,
+  `flow_gate_mult`, `final_weight`), sharing `evaluate_emission_gate` with
+  `get_shares` without mutating `EmissionGateBar`.
+* `get_flow_params()` / `subnetInfo_getFlowParams(at?)` → `FlowParams`:
+  single-call snapshot of all live flow and gate knobs.
+
+All views project lazily without writing. Raw `FlowNet`, `FlowUnmatured`, and
+`SubnetInitialFunding` store subnet-level state at their last touch (there is
+no per-wallet `FlowPosition` map). A missing net has zero values.
+
+## Emission gate (composable 3-stage pipeline)
+
+Emission shares are computed by a composable 3-stage multiplicative pipeline
+where each stage is independently root-toggleable:
+
+```text
+maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
+```
+
+1. **Stage 1 — `maybe_matured(price)` (`FlowPriceMaturityLambda`, default `0` = off):**
+   Runs over all `subnets_to_emit_to`. When nonzero, discounts each subnet's EMA
+   price output before normalization:
+   `p_eff_i = p_i * max(0, 1 - lambda * min(U_i, tau_i) / tau_i)`,
+   where `tau_i = SubnetTAO(i)` and `U_i = FlowUnmatured(i).withheld + pending_initial_funding(i)`.
+   `SubnetMovingPrice` and `root_sell_flag`'s raw moving-price sum are untouched.
+   When `lambda == 0` and `FlowGateEnabled == false`, returns via the fast path
+   before reading any flow, funding, or reserve storage.
+2. **Stage 2 — `maybe_gated_price(p_eff)` (`PriceGateEnabled`, default `true`):**
+   Runs over all `subnets_to_emit_to`. When `true`, runs the release-508 Hill
+   price gate (`EmissionBarRank`, `EmissionBarQuantile`, `EmissionGateExponent`)
+   on Stage-1 shares. When `false`, skips it (multiplier `= 1`) and leaves
+   `EmissionGateBar` untouched. Root toggles it via
+   `AdminUtils.sudo_set_price_gate_enabled` (`call_index 155`).
+3. **Stage 3 — `maybe_gated_flow(flow)` (`FlowGateEnabled`, default `false`):**
+   Filters `!SubnetEmissionEnabled` ONLY at Stage-3 ranking (disabled subnets
+   take no rank slot and are zeroed at the end of Stage 3) and multiplies each
+   eligible subnet's Stage-2 weight `w_i` by the pure rank sigmoid:
+   `final_i = w_i * g(r_i) / sum_j (w_j * g(r_j))`,
+   `g(r) = 1 / (1 + exp((r - K) / T))`.
+   When `false`, skips Stage 3 (multiplier `= 1`).
+
+The upgrade default `(lambda = 0, PriceGateEnabled = true, FlowGateEnabled = false)`
+is bit-for-bit identical to release 508.
+
+* Default `T = 50` ranks (`U64F64::from_num(50)`, slope `-1 / (4T) = -0.005000`).
+  At `K = 48`: `g(1) = 0.719100`, `g(32) = 0.579324`, `g(48) = 0.500000`,
+  `g(64) = 0.420676`, `g(96) = 0.276878`, `g(132) = 0.157095`. Earlier
+  release-508 Hill-slope calibrations on block 9,731,873 gave `T = 24.594224`
+  (literal 508 over 135 positive shares) and `T = 9.067716` (132 enabled only).
+* If all Stage-3 weighted shares underflow to zero, Stage-2 weights are restored
+  (renormalized over enabled subnets) and `flow_gate_mult` is reported as `1`.
+
+## Subnet-level LIFO accounting
+
+`FlowNet` (`N`) is the signed net in RAO and `FlowUnmatured` (`U`) holds pure
+subnet-level `(last, withheld, covers, new_covers)`. Both RPC and gate use
+`R = N − U`. For a fresh purchase `A`, `d = exp(−t / τd)` (`τd = 432,000`
+blocks = 60d) and `m = exp(−t / τm)` (`τm = 216,000` blocks = 30d):
+`N = A d`, `U = A d m`, `R = A d (1 − m)`.
+
+Each rate change checkpoints the old integrated clock in `FlowDecayCheckpoint`
+or `FlowMaturityCheckpoint`. Signed decay uses a widened product and rounds
+toward zero to whole RAO.
+
+| Source | Up-front credit | Unmatured `U` & bonus |
+| --- | --- | --- |
+| Stake buy, root basket buy, or bonded registration collateral | 0% (`DeltaR = 0`) | `N += c`, `U.withheld += c`; ramps on `FlowMaturityRate`. |
+| Sell, unstake, block-author alpha-fee swap, or cross-subnet swap | Immediate debit `N -= c` | Subnet-level LIFO: retires `min(U.withheld, c)` from `U.withheld`. |
+| Conviction locks (standalone `lock_stake`) | No flow event | Pure subnet-level `U`; locking pre-existing stake does not accelerate `U` or earn a bonus. |
+| Atomic buy-and-lock (`add_stake_and_lock`, `call_index 180`) | Normal `flow_buy` + `bonus_rao(tao_spent, FlowLockBonusBps)` in `FlowNet` | Locks 100% of newly acquired `alpha_out` under the existing conviction lock system (decaying or perpetual). Bonus applies strictly to actual `tao_spent` (after fees/partial fill) without touching `U.withheld`. Fully transactional: lock failure reverts the buy. |
+| Gamma direct mint or target buy of emission conversion | Irreversible alpha burn, 100% of actual TAO fill | `N += c + scaled(c, FlowBurnBonusBps)` immediately; `U` unchanged. Source leg debits `flow_out`. |
+| Alpha burn, mint gamma from stake, recycle, or terminal basket write-off | Valued at current realizable TAO `v = lending_sim_sell(net, alpha)` | Retires `min(U.withheld, v)` LIFO and credits `scaled(v, FlowBurnBonusBps)` immediately into `FlowNet`. |
+| Registration burn | 100% of burned TAO | `N += c + scaled(c, FlowBurnBonusBps)` immediately. |
+| Buy long (open, close, default) | Pool-financed, zero principal flow | Interest sales debit `flow_out`. |
+| Cash borrow long | Lift debits `FlowNet` by `-L` only (`flow_borrow_out`, `U` unchanged) | Repayment (`flow_borrow_repay`) credits `FlowNet` directly by `min(paid, decayed_cap)` without adding to `U`. |
+| Mint or Lift short | Open debits `FlowNet` by `-proceeds` only (`flow_borrow_out`, `U` unchanged) | Close/default (`flow_cover`) adds `+C` to `N` and `+C` to `U.covers` under the decayed cap. |
+| Transfers, coldkey swaps, lending collateral custody | No flow event | Subnet-level `U` is unaffected; coldkey swap still moves `ShortFlowOpened` / `LongFlowOpened`. |
+| Subnet registration / dissolution | Starts at `0`; `SubnetInitialFunding` records price-only seed | Cleared on dissolution and before netuid reuse. |
+
+### Covers and short churn
+
+For a tracked opening debit `B`, `C = min(payment, B × d since open × FlowCoverCapBps / 10,000)`.
+* **Shorts (`flow_cover`):** adds `+C` to `N` and `+C` to `U.covers` (buy-like,
+  closing leaves `R` unchanged). Pending short covers count toward the short
+  open-interest cap (`short_cap_counted`) from the following block, never toward
+  `short_rate_bps` utilisation. A tracked voluntary close pays base APR on
+  opening principal for the unserved part of `FlowShortMinHold`; both voluntary
+  close and `default_short` snapshot `pos.proceeds` before interest write-downs.
+* **Cash borrow longs (`flow_borrow_repay`):** credits `FlowNet` directly by `C`
+  without adding to `U`, and `open_long` debits `FlowNet` without shrinking `U`.
+
+### Root parameters
+
+All indices are local to `AdminUtils` unless marked `Lending`.
+
+| Storage | Default | Mathematical limit | Index | Extrinsic |
+| --- | ---: | --- | ---: | --- |
+| FlowNormExponent (legacy) | 1 | U64F64 | 82 | sudo_set_tao_flow_normalization_exponent |
+| EmissionBarQuantile | 0.61 | U64F64 | 100 | sudo_set_emission_bar_quantile |
+| EmissionGateExponent | 3 | U64F64 | 101 | sudo_set_emission_gate_exponent |
+| EmissionBarRank | 32 | u16 | 102 | sudo_set_emission_bar_rank |
+| FlowGateEnabled | false | enable once | 143 | sudo_enable_flow_gate |
+| FlowDecayRate | 432,000 | nonzero u64 | 144 | sudo_set_flow_decay_rate |
+| FlowMaturityRate | 216,000 | nonzero u64 | 145 | sudo_set_flow_maturity_rate |
+| FlowCoverCapBps | 10,000 | u64 | 148 | sudo_set_flow_cover_cap_bps |
+| FlowShortMinHold | 50,400 | u64 | 149 | sudo_set_flow_short_min_hold |
+| FlowPendingCoverBps | 10,000 | u64 | 150 | sudo_set_flow_pending_cover_bps |
+| FlowBurnBonusBps | 0 | u64 | 151 | sudo_set_flow_burn_bonus_bps |
+| FlowGateTemperature | 50 ranks | nonzero U64F64 | 153 | sudo_set_flow_gate_temperature |
+| FlowPriceMaturityLambda | 0 (dormant) | U64F64 | 154 | sudo_set_flow_price_maturity_lambda |
+| PriceGateEnabled | true (508 parity) | bool | 155 | sudo_set_price_gate_enabled |
+| FlowLockBonusBps | 0 | u64 | 156 | sudo_set_flow_lock_bonus_bps |
+| ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | `cover_bps >= 10,000`; `u32` for rest | Lending 11 | set_short_params |
+| LendingParamsStore.min_notional, apr_bps, yield_margin_bps, rate_cap_bps, charge_interval_blocks | 10 billion RAO / 1,800 / 500 / 20,000 / 1,800 | u64 then u32 each | Lending 12 | set_lending_params |
+| LongParamsStore.dump_cover_bps, max_long_share_bps, max_long_duration_blocks, apr_bps, rate_cap_bps | 10,000 / 100 / 50,400 / 1,800 / 20,000 | u32 each | Lending 15 | set_long_params |
+| ShortYieldPerRootProportion | 2 | u32 | Lending 18 | set_short_yield_per_root_proportion |
+| LongYieldPerRootProportion | 2 | u32 | Lending 19 | set_long_yield_per_root_proportion |
+
+The conviction defaults are `934,866` blocks for `UnlockRate` and `934,866` for
+`MaturityRate` (matching `main` and release 508; mainnet already stores
+`311,622` on-chain for `MaturityRate`).

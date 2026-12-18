@@ -73,6 +73,7 @@ COVERED_PALLETS = (
     "Tusd",
     "CanonicalPool",
     "Rails",
+    "Lending",
 )
 
 RAW_ONLY: dict[str, set[str]] = {
@@ -129,6 +130,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "check_derived",
     },
     "SubtensorModule": {
+        # Both the mapped H160 wallet and its hotkey approve this call via Multisig.
+        "associate_pq_evm_key",
         # sudo/admin/root-origin operations — deliberately not agent-executable
         "sudo_set_max_childkey_take",
         "sudo_set_min_childkey_take",
@@ -146,24 +149,25 @@ RAW_ONLY: dict[str, set[str]] = {
         "batch_set_weights",
         "batch_commit_weights",
         "batch_reveal_weights",
-        # PoW registration — out of scope by design
+        # Legacy uncapped registrations; BurnedRegister sends register_limit.
         "register",
-        # coldkey swap: V2 announce/execute/clear/dispute/release are wrapped by
-        # intents; these remain raw — legacy hash announce, deprecated schedule,
-        # or root-only (reset, arbitrary swap)
+        "burned_register",
+        # coldkey swap: swap/execute/clear/dispute/release are wrapped by
+        # intents; these remain raw — the closed announce calls, deprecated
+        # schedule, or root-only reset
         "announce_coldkey_swap",
+        "announce_coldkey_swap_v2",
         "reset_coldkey_swap",
         "reset_coldkey_swap_keep_locked",
         "schedule_swap_coldkey",
-        "swap_coldkey",
         "swap_hotkey_v2",
         # locks / liquidity-adjacent (lock_stake, move_lock, set_perpetual_lock,
         # set_reject_locked_alpha are wrapped by lock intents)
         # alpha burn/recycle + buyback variants (add_stake_burn is wrapped)
         "burn_alpha",
+        "add_stake_and_lock",
         "recycle_alpha",
         "remove_stake_full_limit",
-        "register_limit",
         # identity / metadata / misc (set_identity / set_subnet_identity /
         # update_symbol are wrapped)
         "register_network_with_identity",
@@ -270,6 +274,13 @@ RAW_ONLY: dict[str, set[str]] = {
         # Enumerated explicitly (not computed) so a newly added unwrapped call is
         # flagged as missing and requires a deliberate wrap-or-raw-only decision.
         "schedule_grandpa_change",
+        "schedule_legacy_grandpa_change",
+        "register_pq_authority",
+        "activate_pq_consensus",
+        "cancel_pq_consensus_activation",
+        "force_activate_pq_consensus",
+        "clear_pq_authority_registrations",
+        "remove_pq_authority",
         # legacy absolute-blocks cutoff — superseded by the owner-settable
         # `sudo_set_activity_cutoff_factor` (per-mille of tempo), which the
         # SetHyperparameter intent wraps as `activity_cutoff_factor`
@@ -287,6 +298,17 @@ RAW_ONLY: dict[str, set[str]] = {
         # emission gate tuning (v440/v441) — root-only, no semantic wrapper
         "sudo_set_emission_bar_quantile",
         "sudo_set_emission_bar_rank",
+        "sudo_enable_flow_gate",
+        "sudo_set_flow_maturity_rate",
+        "sudo_set_flow_cover_cap_bps",
+        "sudo_set_flow_short_min_hold",
+        "sudo_set_flow_pending_cover_bps",
+        "sudo_set_flow_burn_bonus_bps",
+        "sudo_set_flow_gate_temperature",
+        "sudo_set_flow_price_maturity_lambda",
+        "sudo_set_price_gate_enabled",
+        "sudo_set_flow_lock_bonus_bps",
+        "sudo_set_flow_decay_rate",
         "sudo_set_emission_gate_exponent",
         "sudo_set_evm_chain_id",
         "sudo_set_gamma_enabled",
@@ -314,6 +336,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_owner_hparam_rate_limit",
         "sudo_set_rao_recycled",
         "sudo_set_recycle_or_burn",
+        # global burn-vs-recycle switch for TAO removals — root-only
+        "sudo_set_tao_removal_mode",
         # basket concentration cap (swap_basket guardrail) — root-only, no semantic wrapper
         "sudo_set_basket_concentration_cap",
         # validator basket trading gates and budget — root-only governance toggles
@@ -330,7 +354,11 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_basket_claim_dust",
         "sudo_set_sn_owner_hotkey",
         "sudo_set_stake_threshold",
+        # measured alpha-staker yield EMA half-life for lending shorts — root-only
+        "sudo_set_staker_yield_half_life_blocks",
         "sudo_set_start_call_delay",
+        # annual matched SubnetTAO/SubnetAlphaIn burn — root-only
+        "sudo_set_pool_liquidity_tax_bps",
         # superseded by v2, which the SetSubnetEmissionWeights intent sends
         "sudo_set_subnet_emission_weights",
         # global owner-update interval for the emission weight vector — root-only
@@ -353,6 +381,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_weights_set_rate_limit",
         "sudo_toggle_evm_precompile",
         "swap_authorities",
+        "swap_legacy_authorities",
     },
     "Contracts": {
         # ink/WASM contract execution — use Ethereum tooling or the raw-call
@@ -418,9 +447,10 @@ def check_coverage() -> int:
     return 0
 
 
-# u8 codes from common/src/transaction_error.rs (CustomTransactionError).
+# u8 codes from common/src/transaction_error.rs (CustomTransactionError: 0..=27, 255)
+# and runtime/src/evm_origin.rs (InvalidTransaction::Custom(220 | 221)).
 # Keep in lockstep when Rust adds/removes variants.
-_RUST_CUSTOM_TRANSACTION_CODES = frozenset(range(28)) | {255}
+_RUST_CUSTOM_TRANSACTION_CODES = frozenset(range(28)) | {220, 221, 255}
 
 
 def check_names() -> int:

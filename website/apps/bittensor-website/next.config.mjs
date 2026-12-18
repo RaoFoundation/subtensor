@@ -48,6 +48,9 @@ const isRailsTest = railsEnv === 'test' || railsEnv === 'mock';
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // The Cursor browser reaches this dev server as 127.0.0.1. Without this,
+  // Next blocks the page scripts and the release page stays a blank white screen.
+  allowedDevOrigins: ['127.0.0.1', 'localhost'],
 
   async headers() {
     const security = [

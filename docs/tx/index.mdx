@@ -28,14 +28,6 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`transfer`](/docs/tx/transfer) | coldkey | signed account (pallet role may apply) | Transfer TAO from the coldkey to a destination address. |
 | [`transfer-all`](/docs/tx/transfer-all) | coldkey | signed account (pallet role may apply) | Transfer the entire transferable balance to a destination address. |
 
-## CanonicalPool
-
-| Operation | Signer | Origin | Summary |
-| --- | --- | --- | --- |
-| [`add-pool-liquidity`](/docs/tx/add-pool-liquidity) | coldkey | signed account (pallet role may apply) | Add TAO and tUSD to the canonical pool and receive its shares. |
-| [`remove-pool-liquidity`](/docs/tx/remove-pool-liquidity) | coldkey | signed account (pallet role may apply) | Redeem shares of the canonical pool for TAO and tUSD. |
-| [`swap-pool`](/docs/tx/swap-pool) | coldkey | signed account (pallet role may apply) | Swap between tUSD and TAO in the canonical pool. |
-
 ## Commitments
 
 | Operation | Signer | Origin | Summary |
@@ -62,6 +54,27 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | Operation | Signer | Origin | Summary |
 | --- | --- | --- | --- |
 | [`evm-withdraw`](/docs/tx/evm-withdraw) | coldkey | signed account (pallet role may apply) | Claim TAO deposited to the coldkey's truncated EVM mirror. |
+
+## Lending
+
+| Operation | Signer | Origin | Summary |
+| --- | --- | --- | --- |
+| [`close-buy-long`](/docs/tx/close-buy-long) | coldkey | signed account (pallet role may apply) | Close your buying long on a subnet: the locked alpha repays the TAO, and you get the rest. |
+| [`close-long`](/docs/tx/close-long) | coldkey | signed account (pallet role may apply) | Close your long on a subnet: repay the borrowed TAO and get the collateral back. |
+| [`close-short`](/docs/tx/close-short) | coldkey | signed account (pallet role may apply) | Close your short on a subnet: buy the alpha back and get the rest of the locked TAO. |
+| [`open-buy-long`](/docs/tx/open-buy-long) | coldkey | signed account (pallet role may apply) | Open a buying long on a subnet. Pass the alpha to lock, or the TAO to borrow. |
+| [`open-long`](/docs/tx/open-long) | coldkey | signed account (pallet role may apply) | Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow. |
+| [`open-short`](/docs/tx/open-short) | coldkey | signed account (pallet role may apply) | Open a short on a subnet's alpha: name the alpha to sell. |
+| [`open-short-with-root-stake`](/docs/tx/open-short-with-root-stake) | coldkey | signed account (pallet role may apply) | Open a short whose collateral is a lock on your root stake. |
+| [`set-buy-longing-enabled`](/docs/tx/set-buy-longing-enabled) | coldkey | root (chain sudo) | Allow or stop the opening of buying longs (root only). |
+| [`set-lending-params`](/docs/tx/set-lending-params) | coldkey | root (chain sudo) | Set the shared size/charge and independent short-interest parameters (root only). |
+| [`set-long-params`](/docs/tx/set-long-params) | coldkey | root (chain sudo) | Set the parameters of longs (root only). |
+| [`set-long-yield-per-root-proportion`](/docs/tx/set-long-yield-per-root-proportion) | coldkey | root (chain sudo) | Set the long-side multiplier on root proportion for staker yield (root only). |
+| [`set-longing-enabled`](/docs/tx/set-longing-enabled) | coldkey | root (chain sudo) | Allow or stop the opening of longs (root only). |
+| [`set-short-funding`](/docs/tx/set-short-funding) | coldkey | root (chain sudo) | Choose how new shorts are funded (root only). |
+| [`set-short-params`](/docs/tx/set-short-params) | coldkey | root (chain sudo) | Set the parameters of shorts (root only). |
+| [`set-short-yield-per-root-proportion`](/docs/tx/set-short-yield-per-root-proportion) | coldkey | root (chain sudo) | Set the short-side multiplier on root proportion for staker yield (root only). |
+| [`set-shorting-enabled`](/docs/tx/set-shorting-enabled) | coldkey | root (chain sudo) | Allow or stop the opening of shorts (root only). |
 
 ## LimitOrders
 
@@ -95,12 +108,6 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`remove-proxy`](/docs/tx/remove-proxy) | coldkey | signed account (pallet role may apply) | Revoke one proxy delegation. |
 | [`remove-proxy-announcement`](/docs/tx/remove-proxy-announcement) | coldkey | signed account (pallet role may apply) | Cancel one of your own pending proxy announcements (delegate path). |
 
-## Rails
-
-| Operation | Signer | Origin | Summary |
-| --- | --- | --- | --- |
-| [`bridge-out`](/docs/tx/bridge-out) | coldkey | signed account (pallet role may apply) | Pay TAO or tUSD on Bittensor for an asset delivered on another chain. |
-
 ## SubtensorModule
 
 | Operation | Signer | Origin | Summary |
@@ -108,7 +115,6 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`add-collateral`](/docs/tx/add-collateral) | coldkey | signed account (pallet role may apply) | Lock additional miner collateral on your own hotkey. |
 | [`add-stake`](/docs/tx/add-stake) | coldkey | signed account (pallet role may apply) | Stake TAO from the coldkey onto a hotkey. |
 | [`add-stake-limit`](/docs/tx/add-stake-limit) | coldkey | signed account (pallet role may apply) | Stake TAO with a limit price (slippage protection). |
-| [`announce-coldkey-swap`](/docs/tx/announce-coldkey-swap) | coldkey | signed account (pallet role may apply) | Announce (commit to) a coldkey swap; executable after the chain's delay. |
 | [`associate-evm-key`](/docs/tx/associate-evm-key) | hotkey | signed account (pallet role may apply) | Associate an EVM key with a hotkey on a subnet. |
 | [`associate-hotkey`](/docs/tx/associate-hotkey) | coldkey | signed account (pallet role may apply) | Associate a hotkey with the signing coldkey. |
 | [`burned-register`](/docs/tx/burned-register) | coldkey | signed account (pallet role may apply) | Register a hotkey on a subnet by paying the registration cost. |
@@ -120,6 +126,7 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`commit-weights`](/docs/tx/commit-weights) | hotkey | signed account (pallet role may apply) | Timelock-encrypt and commit weights, forcing the commit-reveal path. |
 | [`decrease-take`](/docs/tx/decrease-take) | coldkey | signed account (pallet role may apply) | Decrease the delegate take of a hotkey. |
 | [`deposit-gamma`](/docs/tx/deposit-gamma) | coldkey | signed account (pallet role may apply) | Move gamma from your balance on a subnet to your deposit at a hotkey. |
+| [`disassociate-hotkey`](/docs/tx/disassociate-hotkey) | coldkey | signed account (pallet role may apply) | Release a hotkey owned by the signing coldkey so any coldkey can associate it. |
 | [`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) | coldkey | signed account (pallet role may apply) | Freeze this coldkey entirely until root resolves the dispute. |
 | [`increase-take`](/docs/tx/increase-take) | coldkey | signed account (pallet role may apply) | Increase the delegate take of a hotkey. |
 | [`lock-stake`](/docs/tx/lock-stake) | coldkey | signed account (pallet role may apply) | Lock alpha stake on a subnet, building conviction toward a hotkey. |
@@ -162,6 +169,7 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`start-call`](/docs/tx/start-call) | coldkey | subnet owner | Activate a subnet (subtoken trading, epochs) as its owner. |
 | [`swap-basket`](/docs/tx/swap-basket) | coldkey | signed account (pallet role may apply) | Rebalance a root validator's basket: sell one holding to buy another. |
 | [`swap-basket-many`](/docs/tx/swap-basket-many) | coldkey | signed account (pallet role may apply) | Atomically execute up to 128 legs of one validator basket rebalance. |
+| [`swap-coldkey`](/docs/tx/swap-coldkey) | coldkey | signed account (pallet role may apply) | Swap this coldkey to a new coldkey, immediately. |
 | [`swap-coldkey-announced`](/docs/tx/swap-coldkey-announced) | coldkey | signed account (pallet role may apply) | Execute a previously announced coldkey swap (after the delay has passed). |
 | [`swap-hotkey`](/docs/tx/swap-hotkey) | coldkey | signed account (pallet role may apply) | Swap a hotkey for a new one (all subnets, or one netuid). |
 | [`swap-stake`](/docs/tx/swap-stake) | coldkey | signed account (pallet role may apply) | Swap stake on one hotkey between two subnets. |
@@ -173,11 +181,11 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`update-symbol`](/docs/tx/update-symbol) | coldkey | subnet owner | Update a subnet's symbol (from the chain's fixed catalog). |
 | [`withdraw-gamma`](/docs/tx/withdraw-gamma) | coldkey | signed account (pallet role may apply) | Move gamma from your deposit at a hotkey to your balance on its subnet. |
 
-## Tusd
+## System
 
 | Operation | Signer | Origin | Summary |
 | --- | --- | --- | --- |
-| [`transfer-tusd`](/docs/tx/transfer-tusd) | coldkey | signed account (pallet role may apply) | Transfer tUSD from the coldkey to a destination address. |
+| [`remark`](/docs/tx/remark) | coldkey | signed account (pallet role may apply) | Record a text remark on chain from the coldkey. |
 
 ## Utility
 

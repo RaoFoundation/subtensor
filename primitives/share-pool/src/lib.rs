@@ -534,10 +534,9 @@ where
     }
 
     pub fn try_get_value(&self, key: &K) -> Result<u64, ()> {
-        match self.state_ops.try_get_share(key) {
-            Ok(_) => Ok(self.get_value(key)),
-            Err(i) => Err(i),
-        }
+        self.state_ops
+            .try_get_share(key)
+            .map(|share| self.get_value_from_shares(share))
     }
 
     /// Update the total shared value.
@@ -1291,6 +1290,8 @@ mod tests {
         let result2 = share_pool.get_value(&2);
         assert_eq!(result1, 30);
         assert_eq!(result2, 70);
+        assert_eq!(share_pool.try_get_value(&1), Ok(30));
+        assert_eq!(share_pool.try_get_value(&99), Err(()));
     }
 
     // cargo test --package share-pool --lib -- tests::test_get_value_is_capped_at_shared_value --exact

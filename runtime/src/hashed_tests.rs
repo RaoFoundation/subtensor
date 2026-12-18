@@ -46,6 +46,7 @@ fn extra(nonce: u32) -> TxExtension {
             pallet_shield::CheckShieldedTxValidity::new(),
             pallet_subtensor::SubtensorTransactionExtension::new(),
             pallet_drand::drand_priority::DrandPriority::new(),
+            pallet_pq_keys::CheckPqBinding::new(),
         ),
         frame_metadata_hash_extension::CheckMetadataHash::new(false),
     )
@@ -1737,4 +1738,117 @@ mod composable_accounts {
             );
         });
     }
+
+    #[test]
+    fn v1_checks_length_weight_and_registration_before_hashing_or_verifying() {
+        ext().execute_with(|| {
+            setup();
+            // Build a V1 extrinsic with a corrupted signature so signature verification
+            // would return `BadProof` if reached.
+            let mut bad_sig = signed(call(), 0, &pair(10));
+            let UncheckedExtrinsic::Legacy(ref mut legacy) = bad_sig;
+            let sp_runtime::generic::Preamble::Signed(_, sig, _) = &mut legacy.0.preamble else {
+                panic!("expected signed V1 extrinsic");
+            };
+            *sig = Signature::Sr25519(sr25519::Signature::from_raw([0xff; 64]));
+
+            // 1. Overweight authorization fails with ExhaustsResources BEFORE signature.verify (not BadProof).
+            hashed_auth::TestVerificationWeight::set(Weight::MAX);
+            assert_eq!(
+                bad_sig.clone().check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::ExhaustsResources.into())
+            );
+            hashed_auth::TestVerificationWeight::set(Weight::zero());
+
+            // 2. Oversized call exceeding the class-independent BlockLength ceiling fails with
+            //    ExhaustsResources BEFORE signing_hash without calling get_dispatch_info().
+            let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
+                .max
+                .get(frame_support::dispatch::DispatchClass::Mandatory)
+                as usize;
+            let mut oversized = bad_sig.clone();
+            let UncheckedExtrinsic::Legacy(ref mut legacy) = oversized;
+            legacy.0.function = RuntimeCall::System(SystemCall::remark {
+                remark: vec![0u8; max_len],
+            });
+            assert_eq!(
+                oversized.check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::ExhaustsResources.into())
+            );
+
+            // 3. Disabled protocol fails with BadProof even on a validly signed V1 transaction.
+            let valid = signed(call(), 0, &pair(10));
+            pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+            assert_eq!(
+                valid.clone().check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::BadProof.into())
+            );
+            pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+            assert!(valid.clone().check(&ChainContext::default()).is_ok());
+
+            // 4. Unregistered account fails `check_authorization` with BadProof before verifying.
+            pallet_hashed_accounts::Accounts::<Runtime>::remove(account());
+            assert_eq!(
+                valid.check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::BadProof.into())
+            );
+        });
+    }
+}
+
+#[test]
+fn bare_inherents_and_unvalidated_bare_calls_are_rejected_by_construction() {
+    use frame_support::traits::fungible::Mutate;
+    use sp_runtime::transaction_validity::{TransactionValidityError, UnknownTransaction};
+
+    ext().execute_with(|| {
+        System::initialize(&1, &H256::zero(), &sp_runtime::Digest::default());
+        let pair = sr25519::Pair::from_seed(&[7u8; 32]);
+        let who: AccountId = pair.public().into();
+        assert!(Balances::mint_into(&who, TaoBalance::new(10_000_000_000u64)).is_ok());
+
+        let announce = UncheckedExtrinsic::new_bare(RuntimeCall::MevShield(
+            pallet_shield::Call::announce_next_key { enc_key: None },
+        ));
+        let swap_bare = UncheckedExtrinsic::new_bare(RuntimeCall::SubtensorModule(
+            pallet_subtensor::Call::swap_coldkey {
+                destination_coldkey: AccountId::new([2u8; 32]),
+            },
+        ));
+        let batch_bare = UncheckedExtrinsic::new_bare(RuntimeCall::Utility(
+            pallet_subtensor_utility::Call::batch { calls: vec![] },
+        ));
+        let signed_remark = legacy(
+            &pair,
+            RuntimeCall::System(SystemCall::remark { remark: vec![] }),
+        );
+
+        assert!(!hashed_extrinsic::is_unshieldable_tx(&announce));
+        assert!(!hashed_extrinsic::is_unshieldable_tx(&swap_bare));
+        assert!(!hashed_extrinsic::is_unshieldable_tx(&batch_bare));
+        assert!(hashed_extrinsic::is_unshieldable_tx(&signed_remark));
+
+        assert_eq!(
+            Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(RuntimeCall::Timestamp(
+                pallet_timestamp::Call::set { now: 0 }
+            ))),
+            Ok(Ok(()))
+        );
+        assert_eq!(Executive::apply_extrinsic(signed_remark), Ok(Ok(())));
+
+        for bare in [swap_bare, batch_bare] {
+            assert_eq!(
+                Executive::apply_extrinsic(bare),
+                Err(TransactionValidityError::Unknown(
+                    UnknownTransaction::NoUnsignedValidator
+                ))
+            );
+        }
+        assert_eq!(
+            Executive::apply_extrinsic(announce),
+            Err(TransactionValidityError::Invalid(
+                InvalidTransaction::BadMandatory
+            ))
+        );
+    });
 }

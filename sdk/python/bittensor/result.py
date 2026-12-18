@@ -9,11 +9,13 @@ a human sentence.
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ._generated.errors import ERRORS
 from .error_descriptions import DESCRIPTIONS as _DESCRIPTIONS
+from .error_descriptions.lending import LendingErrorGuide, lending_guide
 from .error_map import CUSTOM_TRANSACTION_ERRORS as _CUSTOM_TRANSACTION_ERRORS
 from .error_map import DISPATCH_ERRORS as _DISPATCH_ERRORS
 from .error_map import INVALID_TRANSACTION_ERRORS as _INVALID_TRANSACTION_ERRORS
@@ -44,6 +46,8 @@ _WATCH_STATUS_NAMES = {
 
 class BittensorError(Exception):
     """Base class for all SDK errors."""
+
+    submission_not_broadcast: bool = False
 
 
 class ConnectionNotReady(BittensorError):
@@ -303,20 +307,65 @@ _SUBSTRING_FALLBACK: tuple[tuple[str, ErrorCode], ...] = (
     ("invalid transaction", ErrorCode.INVALID_ARGUMENT),
 )
 
+# Help for a failure whose transaction may still land: the error's own retry
+# advice would invite a duplicate.
+OUTCOME_UNKNOWN_HELP = (
+    "the outcome is unknown and the transaction may still land; check the account "
+    "or an explorer before resubmitting"
+)
+
 # Remediation overrides keyed by the exact chain error name; more specific
 # than the per-code defaults above.
+SHIELD_TIMING_ERRORS = frozenset(
+    {
+        "ShieldKeyExpired",
+        "ShieldInnerExpiredBeforeBroadcast",
+        "ShieldInnerExpired",
+    }
+)
+
 _NAME_HELP_OVERRIDES: dict[str, str] = {
+    "UnboundH160": (
+        "bind the H160 to its PQ key with `btcli evm bind`, or use a PQ wallet linked "
+        "to the bound H160"
+    ),
+    "InvalidEthereumSignature": (
+        "sign the exact genesis-bound EIP-191 binding message with the secp256k1 key "
+        "for this H160; `btcli evm bind` constructs it"
+    ),
+    "IncompatibleEvmMapping": (
+        "this H160 uses a protected native alias mapping; use its existing native "
+        "authorization or an ordinary unaliased H160"
+    ),
+    "MigrationNotActive": (
+        "emergency V1 rotating ZK migration only opens after Sudo enables "
+        "PqKeys.EcFrozen; before a freeze, use pre-freeze opt-in binding or standard wallets"
+    ),
+    "InvalidRotatingDescriptor": (
+        "supply a valid V1 HashedAccounts rotating descriptor (sr25519 or ed25519 with a "
+        "non-zero 32-byte initial commitment)"
+    ),
+    "SudoKeyUnset": "configure an active Sudo account on chain before calling bind_sudo_pq_key",
+    "ShieldKeyExpired": "submit again and approve the encrypted carrier sooner",
+    "ShieldInnerExpiredBeforeBroadcast": "submit again and approve both Shield requests promptly",
+    "ShieldInnerExpired": ("the carrier paid its fee; submit again to retry the inner transaction"),
     "SlippageTooHigh": (
         "the price moved past the slippage-protection limit (stake trades and gamma "
         "mints are protected by default with a 5% tolerance); retry, raise the tolerance "
         "(`--rate-tolerance 0.1` / rate_tolerance=0.1), or, for stake trades, disable "
         "protection entirely (`--no-slippage-protection` / slippage_protection=False)"
     ),
+    "RegistrationPriceLimitExceeded": (
+        "the current registration cost exceeds the limit (burned registration is protected "
+        "by default with a 5% tolerance); check `btcli subnets burn-cost <n>`, then retry, "
+        "raise the limit (`btcli subnets register --max-burn`, `btcli tx burned-register "
+        "--max-burn-tao` / max_burn_tao, or `--rate-tolerance` / rate_tolerance when no "
+        "maximum is given), or wait for the cost to decay"
+    ),
     "ColdkeySwapAnnounced": (
-        "this coldkey has a pending swap announcement that blocks transfers "
-        "and most other calls; check with `btcli wallet swap-check`, then "
-        "finish with `btcli wallet swap-coldkey` or clear via "
-        "`btcli tx clear-coldkey-swap-announcement`; a gamma transfer that would open a "
+        "check `btcli wallet swap-check` for a pending swap or a recovery lock. "
+        "A recovery lock without an announcement requires a root reset. "
+        "A gamma transfer that would open a "
         "deposit for a receiver with such a swap fails the same way: send to its balance or an "
         "open deposit"
     ),
@@ -336,21 +385,20 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
     ),
     "ColdkeySwapTooEarly": (
         "the announcement delay has not elapsed yet; check remaining blocks with "
-        "`btcli wallet swap-check` and retry `btcli wallet swap-coldkey` later"
+        "`btcli wallet swap-check` and retry `btcli tx swap-coldkey-announced` later"
     ),
     "ColdkeySwapAnnouncementNotFound": (
-        "announce first with `btcli wallet announce-coldkey-swap`, then execute "
-        "with `btcli wallet swap-coldkey` after the delay"
+        "there is no pending announcement for this operation; use "
+        "`btcli wallet swap-check` to check the account's swap and recovery-lock status"
     ),
     "AnnouncedColdkeyHashDoesNotMatch": (
-        "the new coldkey does not match the hash from `btcli wallet announce-coldkey-swap`; "
+        "the new coldkey does not match the hash announced earlier; "
         "use the same new coldkey you announced"
     ),
     "Payment": (
         "fund the signing account with free TAO for fees (and tip); check with "
         "`btcli wallet balance`. MEV-shielded submissions cannot take the outer "
-        "carrier fee in alpha — retry with `--no-mev-shield` if you only hold "
-        "staked alpha"
+        "carrier fee in alpha"
     ),
     "Future": (
         "the nonce is too high; wait for pending extrinsics or resubmit with "
@@ -552,11 +600,15 @@ class ChainError(BittensorError):
         message: str,
         name: Optional[str] = None,
         code: Optional[ErrorCode] = None,
+        pallet: Optional[str] = None,
     ):
         super().__init__(message)
         self.message = message
         self.name = name
         self.code = code or classify_error(message, name)
+        # The pallet that declared the error, when the decoder knew it (module
+        # errors decoded from a dispatch payload). None otherwise.
+        self.pallet = pallet
 
     @property
     def remediation(self) -> str:
@@ -583,6 +635,13 @@ class ChainError(BittensorError):
             return _DISPATCH_ERRORS[self.name][1]
         return None
 
+    def lending_guide(self, *, lending_call: bool = False) -> Optional[LendingErrorGuide]:
+        """The plain-language guide of a `Lending` pallet error (stable `LEND-E###`
+        code, what happened, why, what to do next), or None for any other error.
+        ``lending_call`` says the failed call was a lending call, which settles
+        names other pallets share (`InsufficientBalance`, `Overflow`)."""
+        return lending_guide(self.name, pallet=self.pallet, lending_call=lending_call)
+
     def to_dict(self) -> dict[str, Any]:
         payload = {
             "message": self.message,
@@ -592,6 +651,8 @@ class ChainError(BittensorError):
         }
         if self.description:
             payload["description"] = self.description
+        if guide := self.lending_guide():
+            payload["guide"] = guide.to_dict()
         if docs_url := self.docs_url:
             payload["docs_url"] = docs_url
         return payload
@@ -601,6 +662,8 @@ class ChainError(BittensorError):
         """The most specific docs page for this failure: the exact chain
         error's page when the name is classified, the semantic code's page
         otherwise, None when nothing more specific than unknown is known."""
+        if self.name in SHIELD_TIMING_ERRORS:
+            return None
         if self.name and self.name in _NAME_TO_CODE:
             return chain_error_docs_url(self.name)
         if self.code is not ErrorCode.UNKNOWN:
@@ -698,7 +761,7 @@ def chain_error_from_dispatch(err: Any) -> ChainError:
             error_index = int(raw or 0)
         info = ERRORS.get((pallet_index, error_index))
         if info:
-            return ChainError(info.docs or info.name, info.name)
+            return ChainError(info.docs or info.name, info.name, pallet=info.pallet)
         return ChainError(f"module error {pallet_index}/{error_index}")
     if isinstance(err, dict):
         for wrapper in (
@@ -769,6 +832,12 @@ class ExtrinsicResult:
     events: list = field(default_factory=list)
     error: Optional[ChainError] = None
     data: dict[str, Any] = field(default_factory=dict)
+    _finish_shield_receipt: Callable[[], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _record_shield_inner: Callable[[int, str, bool], Awaitable[None]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def raise_for_failure(self) -> "ExtrinsicResult":
         """Raise the underlying ChainError if the extrinsic did not succeed."""
@@ -788,6 +857,8 @@ class ExtrinsicResult:
             payload["fee_tao"] = self.fee.tao
         if self.error is not None:
             payload["error"] = self.error.to_dict()
+            if self.data.get("submission_outcome_unknown"):
+                payload["error"]["remediation"] = OUTCOME_UNKNOWN_HELP
         if self.data:
             payload["data"] = self.data
         return payload

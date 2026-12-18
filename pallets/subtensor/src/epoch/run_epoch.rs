@@ -142,19 +142,15 @@ impl<T: Config> Pallet<T> {
         });
 
         if Self::get_epoch_consensus(netuid) == EpochConsensus::Yuma {
-            let bonds: Vec<Vec<(u16, u16)>> = terms_sorted
-                .iter()
-                .cloned()
-                .map(|t| t.bond.clone())
-                .collect::<sp_std::vec::Vec<_>>();
-
-            bonds
-                .into_iter()
-                .enumerate()
-                .for_each(|(uid_usize, bond_vec)| {
-                    let uid: u16 = uid_usize.try_into().unwrap_or_default();
-                    Bonds::<T>::insert(netuid_index, uid, bond_vec);
-                });
+            let existing: BTreeSet<u16> = Bonds::<T>::iter_key_prefix(netuid_index).collect();
+            for (uid_usize, terms) in terms_sorted.iter().enumerate() {
+                let uid: u16 = uid_usize.try_into().unwrap_or_default();
+                if !terms.bond.is_empty() {
+                    Bonds::<T>::insert(netuid_index, uid, &terms.bond);
+                } else if existing.contains(&uid) {
+                    Bonds::<T>::remove(netuid_index, uid);
+                }
+            }
         }
     }
 
@@ -743,11 +739,7 @@ impl<T: Config> Pallet<T> {
         // Access network stake as normalized vector.
         let is_null = Self::get_epoch_consensus(netuid) == EpochConsensus::Null;
         let (total_stake, _alpha_stake, _tao_stake): (Vec<I64F64>, Vec<I64F64>, Vec<I64F64>) =
-            if is_null {
-                Self::get_null_stake_weights_for_network(netuid)
-            } else {
-                Self::get_stake_weights_for_network(netuid)
-            };
+            Self::get_stake_weights_for_network(netuid);
 
         // Get the minimum stake required.
         let min_stake = Self::get_stake_threshold();
@@ -1598,18 +1590,115 @@ impl<T: Config> Pallet<T> {
                     .iter()
                     .any(|&c| c != I32F32::saturating_from_num(0))
             {
-                let alphas =
-                    Self::compute_liquid_alpha_values_sparse(netuid, weights, bonds, &selected);
-                log::trace!("alphas: {:?}", &alphas);
-
-                // Compute the Exponential Moving Average (EMA) of bonds using the provided clamped alpha values.
-                return mat_ema_alpha_sparse(weights, bonds, &alphas);
+                return Self::compute_liquid_alpha_bonds_sparse(netuid, weights, bonds, &selected);
             }
         }
 
         // Liquid Alpha is disabled or the selected consensus is empty/all-zero.
         let alpha: I32F32 = Self::compute_disabled_liquid_alpha(netuid);
         mat_ema_sparse(weights, bonds, alpha)
+    }
+
+    fn compute_liquid_alpha_bonds_sparse(
+        netuid: NetUid,
+        weights: &[Vec<(u16, I32F32)>],
+        bonds: &[Vec<(u16, I32F32)>],
+        consensus: &[I32F32],
+    ) -> Vec<Vec<(u16, I32F32)>> {
+        if weights.len() != bonds.len() {
+            log::error!(
+                "math error: compute_liquid_alpha_values: weights and bonds have different lengths: {:?} != {:?}",
+                weights.len(),
+                bonds.len()
+            );
+            return weights.to_vec();
+        }
+
+        let alpha_sigmoid_steepness = Self::get_alpha_sigmoid_steepness(netuid);
+        let (alpha_low, alpha_high) = Self::get_alpha_values_32(netuid);
+        let zero = I32F32::saturating_from_num(0.0);
+        let one = I32F32::saturating_from_num(1.0);
+        // `Weights` stores submission order (possibly unsorted); match the legacy cursor's
+        // running-max semantics on unsorted rows without dense N×N work.
+        let is_strictly_sorted = |row: &[(u16, I32F32)]| {
+            row.windows(2)
+                .all(|w| matches!(w, [(a, _), (b, _)] if a < b))
+        };
+        let prefix_max = |row: &[(u16, I32F32)]| -> Vec<(u16, I32F32)> {
+            let mut out = Vec::with_capacity(row.len());
+            for &(j, val) in row {
+                if out.last().is_none_or(|&(prev, _)| j > prev) {
+                    out.push((j, val));
+                }
+            }
+            out
+        };
+        let lookup = |sorted: &[(u16, I32F32)], j: u16| -> I32F32 {
+            sorted
+                .binary_search_by_key(&j, |&(col, _)| col)
+                .ok()
+                .and_then(|idx| sorted.get(idx))
+                .map_or(zero, |&(_, v)| v)
+        };
+
+        let mut result: Vec<Vec<(u16, I32F32)>> = Vec::with_capacity(weights.len());
+        for (w_row, b_row) in weights.iter().zip(bonds.iter()) {
+            if w_row.is_empty() {
+                result.push(Vec::new());
+                continue;
+            }
+            let w_sorted = is_strictly_sorted(w_row);
+            let b_sorted = is_strictly_sorted(b_row);
+            let w_prefix = (!w_sorted).then(|| prefix_max(w_row));
+            let b_prefix = (!b_sorted).then(|| prefix_max(b_row));
+
+            let mut out_row = Vec::with_capacity(w_row.len());
+            let mut b_idx = 0usize;
+            for &(j, new_val) in w_row {
+                let Some(&consensus_val) = consensus.get(usize::from(j)) else {
+                    continue;
+                };
+                let (weight_for_alpha, bond_for_alpha, old_val) = if w_sorted && b_sorted {
+                    while b_row.get(b_idx).is_some_and(|&(col, _)| col < j) {
+                        b_idx = b_idx.saturating_add(1);
+                    }
+                    let old_val = b_row
+                        .get(b_idx)
+                        .filter(|&&(col, _)| col == j)
+                        .map_or(zero, |&(_, v)| v);
+                    (new_val, old_val, old_val)
+                } else {
+                    let w_alpha = w_prefix.as_deref().map_or(new_val, |p| lookup(p, j));
+                    let b_alpha = lookup(b_prefix.as_deref().unwrap_or(b_row), j);
+                    let old_val = if b_sorted {
+                        b_alpha
+                    } else {
+                        b_row
+                            .iter()
+                            .rev()
+                            .find(|&&(col, _)| col == j)
+                            .map_or(zero, |&(_, v)| v)
+                    };
+                    (w_alpha, b_alpha, old_val)
+                };
+                let alpha = Self::alpha_sigmoid(
+                    consensus_val,
+                    weight_for_alpha,
+                    bond_for_alpha,
+                    alpha_low,
+                    alpha_high,
+                    alpha_sigmoid_steepness,
+                );
+                let decayed = one.saturating_sub(alpha).saturating_mul(old_val);
+                let inc = alpha.saturating_mul(new_val).max(zero);
+                let val = decayed.saturating_add(inc).min(one);
+                if val > zero {
+                    out_row.push((j, val));
+                }
+            }
+            result.push(out_row);
+        }
+        result
     }
 
     pub(crate) fn compute_consensus_for_liquid_alpha(
@@ -1847,38 +1936,54 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    pub fn do_reset_bonds(
-        netuid_index: NetUidStorageIndex,
-        account_id: &T::AccountId,
-    ) -> Result<(), DispatchError> {
-        let (netuid, _) = Self::get_netuid_and_subid(netuid_index).unwrap_or_default();
+    /// Worst-case weight of resetting one hotkey's bonds across all mechanisms of a Yuma subnet.
+    pub fn reset_bonds_weight() -> Weight {
+        let max_rows = u64::from(Self::epoch_uid_budget(EpochConsensus::Yuma));
+        // Reads: BondsResetOn, SubnetEpochConsensus, Uids, MechanismCountCurrent, SubnetworkN,
+        // plus at most one Bonds lookup per (mechanism, uid) within the Yuma UID budget.
+        // Writes: at most one per row.
+        T::DbWeight::get().reads_writes(5u64.saturating_add(max_rows), max_rows)
+    }
 
-        // check bonds reset enabled for this subnet
-        let bonds_reset_enabled: bool = Self::get_bonds_reset(netuid);
-        if !bonds_reset_enabled {
-            return Ok(());
+    /// Removes `account_id`'s bonds on a Yuma subnet with bonds reset enabled and returns
+    /// the weight consumed, at most [`Self::reset_bonds_weight`].
+    pub fn reset_bonds_for_subnet(netuid: NetUid, account_id: &T::AccountId) -> Weight {
+        let db = T::DbWeight::get();
+        if !Self::get_bonds_reset(netuid)
+            || Self::get_epoch_consensus(netuid) != EpochConsensus::Yuma
+        {
+            return db.reads(2);
         }
-
-        if let Ok(uid) = Self::get_uid_for_net_and_hotkey(netuid, account_id) {
-            for (i, bonds_vec) in Bonds::<T>::iter_prefix(netuid_index) {
-                Bonds::<T>::insert(
-                    netuid_index,
-                    i,
-                    bonds_vec
-                        .clone()
-                        .iter()
-                        .filter(|(j, _)| *j != uid)
-                        .collect::<Vec<&(u16, u16)>>(),
-                );
-            }
-            log::debug!("Reset bonds for {account_id:?}, netuid {netuid:?}");
-        } else {
+        let Ok(uid) = Self::get_uid_for_net_and_hotkey(netuid, account_id) else {
             log::warn!(
                 "Uid not found for {account_id:?}, netuid {netuid:?} - skipping bonds reset"
             );
+            return db.reads(3);
+        };
+        let n = Self::get_subnetwork_n(netuid);
+        let mechanism_count = u8::from(Self::get_current_mechanism_count(netuid));
+        let mut reads = 5u64;
+        let mut writes = 0u64;
+        for mecid in 0..mechanism_count {
+            let netuid_index = Self::get_mechanism_storage_index(netuid, mecid.into());
+            for i in 0..n {
+                reads = reads.saturating_add(1);
+                if let Ok(mut bonds_vec) = Bonds::<T>::try_get(netuid_index, i) {
+                    let before = bonds_vec.len();
+                    bonds_vec.retain(|(j, _)| *j != uid);
+                    if bonds_vec.len() != before {
+                        writes = writes.saturating_add(1);
+                        if bonds_vec.is_empty() {
+                            Bonds::<T>::remove(netuid_index, i);
+                        } else {
+                            Bonds::<T>::insert(netuid_index, i, bonds_vec);
+                        }
+                    }
+                }
+            }
         }
-
-        Ok(())
+        log::debug!("Reset bonds for {account_id:?}, netuid {netuid:?}");
+        db.reads_writes(reads, writes)
     }
 
     /// This function ensures major assumptions made by epoch function:

@@ -128,10 +128,11 @@ where
     <T as pallet_balances::Config>::Balance: Into<TaoBalance> + Copy,
 {
     fn on_nonzero_unbalanced(imbalance: BalancesImbalanceOf<T>) {
-        let amount = imbalance.peek().into();
-        pallet_subtensor::TotalIssuance::<T>::mutate(|total| {
-            *total = total.saturating_sub(amount);
-        });
+        // Imbalance drop already lowers Balances issuance; route Subtensor TI +
+        // counters through the global burn/recycle switch (counted once). Alpha fee
+        // path must not also call this — it already goes through recycle_or_burn_tao.
+        let amount: TaoBalance = imbalance.peek().into();
+        pallet_subtensor::Pallet::<T>::note_tao_removal(amount);
         drop(imbalance);
     }
 }
@@ -208,7 +209,7 @@ where
         tao_amount: TaoBalance,
     ) -> Result<(AlphaBalance, TaoBalance, NetUid), TransactionValidityError> {
         if alpha_vec.len() != 1 {
-            return Ok((0.into(), 0.into(), NetUid::ROOT));
+            return Err(InvalidTransaction::Payment.into());
         }
 
         if let Some((hotkey, netuid)) = alpha_vec.first() {
@@ -251,7 +252,7 @@ where
                         true,
                     ) {
                         Ok(tao_amount) => {
-                            match pallet_subtensor::Pallet::<T>::recycle_tao(
+                            match pallet_subtensor::Pallet::<T>::recycle_or_burn_tao(
                                 &subnet_account,
                                 tao_amount,
                             ) {
@@ -269,7 +270,7 @@ where
                 InvalidTransaction::Payment.into()
             })
         } else {
-            Ok((0.into(), 0.into(), NetUid::ROOT))
+            Err(InvalidTransaction::Payment.into())
         }
     }
 
@@ -331,9 +332,70 @@ pub struct SubtensorTxFeeHandler<F, OU>(PhantomData<(F, OU)>);
 
 pub struct SubtensorEvmFeeHandler<F, OU>(PhantomData<(F, OU)>);
 
+enum AlphaFeeTarget<'a, AccountId> {
+    Single(&'a AccountId, NetUid),
+    AllForHotkey(&'a AccountId),
+}
+
 /// This implementation contains the list of calls that require paying transaction
 /// fees in Alpha
 impl<F, OU> SubtensorTxFeeHandler<F, OU> {
+    fn alpha_fee_target<T>(call: &CallOf<T>) -> Option<AlphaFeeTarget<'_, AccountIdOf<T>>>
+    where
+        T: frame_system::Config + pallet_subtensor::Config,
+        CallOf<T>: IsSubType<pallet_subtensor::Call<T>>,
+    {
+        match call.is_sub_type() {
+            Some(SubtensorCall::remove_stake { hotkey, netuid, .. })
+            | Some(SubtensorCall::remove_stake_limit { hotkey, netuid, .. })
+            | Some(SubtensorCall::remove_stake_full_limit { hotkey, netuid, .. })
+            | Some(SubtensorCall::recycle_alpha { hotkey, netuid, .. })
+            | Some(SubtensorCall::burn_alpha { hotkey, netuid, .. }) => {
+                Some(AlphaFeeTarget::Single(hotkey, *netuid))
+            }
+            Some(SubtensorCall::unstake_all { hotkey, .. })
+            | Some(SubtensorCall::unstake_all_alpha { hotkey, .. }) => {
+                Some(AlphaFeeTarget::AllForHotkey(hotkey))
+            }
+            Some(SubtensorCall::move_stake {
+                origin_hotkey,
+                origin_netuid,
+                ..
+            })
+            | Some(SubtensorCall::move_stake_limit {
+                origin_hotkey,
+                origin_netuid,
+                ..
+            })
+            | Some(SubtensorCall::transfer_stake_and_hotkey {
+                origin_hotkey,
+                origin_netuid,
+                ..
+            }) => Some(AlphaFeeTarget::Single(origin_hotkey, *origin_netuid)),
+            Some(SubtensorCall::transfer_stake {
+                hotkey,
+                origin_netuid,
+                ..
+            })
+            | Some(SubtensorCall::swap_stake {
+                hotkey,
+                origin_netuid,
+                ..
+            })
+            | Some(SubtensorCall::swap_stake_limit {
+                hotkey,
+                origin_netuid,
+                ..
+            }) => Some(AlphaFeeTarget::Single(hotkey, *origin_netuid)),
+            Some(SubtensorCall::swap_hotkey { hotkey, netuid, .. })
+            | Some(SubtensorCall::swap_hotkey_v2 { hotkey, netuid, .. }) => match netuid {
+                Some(netuid) => Some(AlphaFeeTarget::Single(hotkey, *netuid)),
+                None => Some(AlphaFeeTarget::AllForHotkey(hotkey)),
+            },
+            _ => None,
+        }
+    }
+
     /// Returns Vec<(hotkey, netuid)> if the given call should pay fees in Alpha instead of TAO.
     /// The vector represents all subnets where this hotkey has any alpha stake. Fees will be
     /// distributed evenly between subnets in case of multiple subnets.
@@ -343,108 +405,18 @@ impl<F, OU> SubtensorTxFeeHandler<F, OU> {
         CallOf<T>: IsSubType<pallet_subtensor::Call<T>>,
         OU: AlphaFeeHandler<T>,
     {
-        let mut alpha_vec: Vec<(AccountIdOf<T>, NetUid)> = Vec::new();
-
-        // Otherwise, switch to Alpha for the extrinsics that assume converting Alpha
-        // to TAO
-        // TODO: Populate the list
-        match call.is_sub_type() {
-            Some(SubtensorCall::remove_stake { hotkey, netuid, .. }) => {
-                alpha_vec.push((hotkey.clone(), *netuid))
+        match Self::alpha_fee_target::<T>(call) {
+            Some(AlphaFeeTarget::Single(hotkey, netuid)) => {
+                sp_std::vec![(hotkey.clone(), netuid)]
             }
-            Some(SubtensorCall::remove_stake_limit { hotkey, netuid, .. }) => {
-                alpha_vec.push((hotkey.clone(), *netuid))
-            }
-            Some(SubtensorCall::remove_stake_full_limit { hotkey, netuid, .. }) => {
-                alpha_vec.push((hotkey.clone(), *netuid))
-            }
-            Some(SubtensorCall::unstake_all { hotkey, .. }) => {
-                let netuids = OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey);
-                netuids
+            Some(AlphaFeeTarget::AllForHotkey(hotkey)) => {
+                OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey)
                     .into_iter()
-                    .for_each(|netuid| alpha_vec.push((hotkey.clone(), netuid)));
+                    .map(|netuid| (hotkey.clone(), netuid))
+                    .collect()
             }
-            Some(SubtensorCall::unstake_all_alpha { hotkey, .. }) => {
-                let netuids = OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey);
-                netuids
-                    .into_iter()
-                    .for_each(|netuid| alpha_vec.push((hotkey.clone(), netuid)));
-            }
-            Some(SubtensorCall::move_stake {
-                origin_hotkey,
-                destination_hotkey: _,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((origin_hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::move_stake_limit {
-                origin_hotkey,
-                destination_hotkey: _,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((origin_hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::transfer_stake {
-                destination_coldkey: _,
-                hotkey,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::transfer_stake_and_hotkey {
-                destination_coldkey: _,
-                origin_hotkey,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((origin_hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::swap_stake {
-                hotkey,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::swap_stake_limit {
-                hotkey,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::swap_hotkey {
-                hotkey,
-                new_hotkey: _,
-                netuid,
-            }) => match netuid {
-                Some(netuid) => alpha_vec.push((hotkey.clone(), *netuid)),
-                None => {
-                    let netuids = OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey);
-                    netuids
-                        .into_iter()
-                        .for_each(|netuid| alpha_vec.push((hotkey.clone(), netuid)));
-                }
-            },
-            Some(SubtensorCall::swap_hotkey_v2 {
-                hotkey,
-                new_hotkey: _,
-                netuid,
-                keep_stake: _,
-            }) => match netuid {
-                Some(netuid) => alpha_vec.push((hotkey.clone(), *netuid)),
-                None => {
-                    let netuids = OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey);
-                    netuids
-                        .into_iter()
-                        .for_each(|netuid| alpha_vec.push((hotkey.clone(), netuid)));
-                }
-            },
-            Some(SubtensorCall::recycle_alpha {
-                hotkey,
-                amount: _,
-                netuid,
-            }) => alpha_vec.push((hotkey.clone(), *netuid)),
-            Some(SubtensorCall::burn_alpha {
-                hotkey,
-                amount: _,
-                netuid,
-            }) => alpha_vec.push((hotkey.clone(), *netuid)),
-            _ => {}
+            None => Vec::new(),
         }
-
-        alpha_vec
     }
 }
 
@@ -478,7 +450,10 @@ where
             frame_support::traits::tokens::Preservation::Preserve,
             frame_support::traits::tokens::Fortitude::Polite,
         ) {
-            Ok(imbalance) => Ok(Some(WithdrawnFee::Tao(imbalance))),
+            Ok(imbalance) => {
+                pallet_subtensor::Pallet::<T>::begin_coldkey_swap_fee_refund(who, false);
+                Ok(Some(WithdrawnFee::Tao(imbalance)))
+            }
             Err(_) => {
                 let alpha_vec = Self::fees_in_alpha::<T>(who, call);
                 if !alpha_vec.is_empty() {
@@ -535,14 +510,17 @@ where
                 WithdrawnFee::Tao(paid) => {
                     // Calculate how much refund we should return
                     let refund_amount = paid.peek().saturating_sub(corrected_fee);
-                    // refund to the account that paid the fees if it exists. otherwise, don't refund
-                    // anything.
-                    let refund_imbalance = if F::total_balance(who) > F::Balance::zero() {
-                        F::deposit(who, refund_amount, Precision::BestEffort)
-                            .unwrap_or_else(|_| Debt::<T::AccountId, F>::zero())
-                    } else {
-                        Debt::<T::AccountId, F>::zero()
-                    };
+                    let recipient =
+                        pallet_subtensor::Pallet::<T>::take_coldkey_swap_fee_refund_target(false)
+                            .unwrap_or_else(|| who.clone());
+                    // A successful swap moves the fee refund along with the free balance.
+                    let refund_imbalance =
+                        if recipient != *who || F::total_balance(who) > F::Balance::zero() {
+                            F::deposit(&recipient, refund_amount, Precision::BestEffort)
+                                .unwrap_or_else(|_| Debt::<T::AccountId, F>::zero())
+                        } else {
+                            Debt::<T::AccountId, F>::zero()
+                        };
                     // merge the imbalance caused by paying the fees and refunding parts of it again.
                     let adjusted_paid: Credit<T::AccountId, F> =
                         paid.offset(refund_imbalance).same().map_err(|_| {
@@ -616,6 +594,7 @@ where
         )
         .map_err(|_| pallet_evm::Error::<T>::BalanceLow)?;
 
+        pallet_subtensor::Pallet::<T>::begin_coldkey_swap_fee_refund(&account_id, true);
         Ok(Some(imbalance))
     }
 
@@ -626,14 +605,17 @@ where
         already_withdrawn: Self::LiquidityInfo,
     ) -> Self::LiquidityInfo {
         if let Some(paid) = already_withdrawn {
-            let account_id =
-                <T::AddressMapping as AddressMapping<T::AccountId>>::into_account_id(*who);
+            let recipient =
+                pallet_subtensor::Pallet::<T>::take_coldkey_swap_fee_refund_target(true)
+                    .unwrap_or_else(|| {
+                        <T::AddressMapping as AddressMapping<T::AccountId>>::into_account_id(*who)
+                    });
             let corrected_fee_sub = T::BalanceConverter::into_substrate_balance(corrected_fee)
                 .unwrap_or_else(|| 0u64.into());
             let refund_amount = paid
                 .peek()
                 .saturating_sub(TaoBalance::from(corrected_fee_sub.into_u64_saturating()).into());
-            let refund_imbalance = F::deposit(&account_id, refund_amount, Precision::BestEffort)
+            let refund_imbalance = F::deposit(&recipient, refund_amount, Precision::BestEffort)
                 .unwrap_or_else(|_| Debt::<T::AccountId, F>::zero());
             let adjusted_paid = paid
                 .offset(refund_imbalance)

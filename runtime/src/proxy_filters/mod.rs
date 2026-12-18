@@ -15,7 +15,7 @@ use crate::RuntimeCall;
 //
 // Each proxy type's permission set is an *additive* union of whole call groups
 // from `call_groups`. A call a proxy does not list is denied. `Any` allows
-// everything; the deprecated proxies allow nothing.
+// everything except permanent PQ binding calls; the deprecated proxies allow nothing.
 //
 // `Contains` for a tuple is logical OR (any member matches), so these aliases
 // read as "allow if the call is in any of these groups".
@@ -74,11 +74,65 @@ type ValidateAllowed = (WeightCalls, NeuronServingCalls, CommitmentCalls);
 /// owner-key rotation, deferred order approvals, protected-account creation,
 /// crediting gamma to a coldkey's balance or deposit, lifting a gamma
 /// deposit's daily spend cap, or listing a service, basket trading (which
-/// needs the explicit `BasketTrading` grant) and gamma spending (only `Any`).
+/// needs the explicit `BasketTrading` grant), lending positions (which need
+/// the explicit `Lending` grant) and gamma spending (only `Any`).
 /// Sudo is excluded because a sudo-key principal would otherwise hand the
 /// delegate root, including forced transfers.
 /// `SudoCalls` and `TaoUsdPriceFeedCalls` are inventory-only: no restricted
 /// proxy grants them.
+///
+/// During `EcFrozen`, classical signers may use these groups except for
+/// `terminate_lease`, which `FrozenEcAllowedCalls` rejects before this check.
+/// Fund-neutral calls remain available: weight setting, subnet owner and
+/// root hyperparameters, serving, child keys, takes, identity, deposit-free
+/// commitments and POW registration. Utility batches and `Proxy::proxy` are
+/// allowed only when every inner call is; every other wrapper (Multisig, Sudo,
+/// Scheduler, `dispatch_as`, MEV Shield) stays frozen.
+type FrozenEcInnerAllowed = (
+    WeightCalls,
+    AdminAll,
+    SubnetIdentityCalls,
+    SubnetActivationCalls,
+    ChildKeyCalls,
+    NeuronServingCalls,
+    SubtensorCommonCalls,
+    PowRegistrationCalls,
+    CommitmentCalls,
+);
+
+/// Bound on wrapper nesting the freeze filter will look through.
+const FROZEN_EC_MAX_DEPTH: u32 = 4;
+
+pub struct FrozenEcAllowedCalls;
+
+impl FrozenEcAllowedCalls {
+    fn allowed(call: &RuntimeCall, depth: u32) -> bool {
+        use pallet_subtensor::Call as SubtensorCall;
+        use pallet_subtensor_proxy::Call as ProxyCall;
+        use pallet_subtensor_utility::Call as UtilityCall;
+        if depth > FROZEN_EC_MAX_DEPTH {
+            return false;
+        }
+        match call {
+            RuntimeCall::Utility(UtilityCall::batch { calls })
+            | RuntimeCall::Utility(UtilityCall::batch_all { calls })
+            | RuntimeCall::Utility(UtilityCall::force_batch { calls }) => {
+                calls.iter().all(|inner| Self::allowed(inner, depth + 1))
+            }
+            RuntimeCall::Proxy(ProxyCall::proxy { call, .. }) => Self::allowed(call, depth + 1),
+            // Termination settles dividends and transfers subnet ownership and residual stake.
+            RuntimeCall::SubtensorModule(SubtensorCall::terminate_lease { .. }) => false,
+            other => FrozenEcInnerAllowed::contains(other),
+        }
+    }
+}
+
+impl Contains<RuntimeCall> for FrozenEcAllowedCalls {
+    fn contains(call: &RuntimeCall) -> bool {
+        Self::allowed(call, 0)
+    }
+}
+
 type NonTransferAllowed = (
     InfraCommonCalls,
     AdminAll,
@@ -123,7 +177,8 @@ type NonFungibleAllowed = (
 /// wrappers (they re-dispatch a caller-supplied call as the real coldkey),
 /// Multisig wrappers, `store_encrypted`, owner-key rotation, deferred order approvals,
 /// protected-account creation, basket trading (which needs the explicit
-/// `BasketTrading` grant) or gamma spending (only `Any`). EVM execution can
+/// `BasketTrading` grant), lending positions (which need the explicit
+/// `Lending` grant) or gamma spending (only `Any`). EVM execution can
 /// reconstruct an unrestricted native origin through precompiles, so it requires
 /// full authority even when the requested target is an ordinary contract.
 type NonCriticalAllowed = (
@@ -157,8 +212,17 @@ fn supports_recipient_guards(proxy_type: &ProxyType) -> bool {
     !proxy_type.is_deprecated() && !matches!(proxy_type, ProxyType::Validate | ProxyType::Weights)
 }
 
+/// Calls added to every proxy type that `supports_recipient_guards`: the recipient
+/// guards, and the shield carrier so a delegate can submit a shielded transaction
+/// for the real (`Proxy::proxy(real, submit_encrypted)`). Neither spends the real's
+/// funds beyond the fee, which `RealPaysFee` already governs.
+type UniversalGrantCalls = (RecipientGuardCalls, MevShieldSubmitCalls);
+
 pub(crate) fn proxy_type_filter(proxy_type: &ProxyType, call: &RuntimeCall) -> bool {
-    if supports_recipient_guards(proxy_type) && RecipientGuardCalls::contains(call) {
+    if ProxyDeniedPqBindCalls::contains(call) {
+        return false;
+    }
+    if supports_recipient_guards(proxy_type) && UniversalGrantCalls::contains(call) {
         return true;
     }
     match proxy_type {
@@ -179,6 +243,7 @@ pub(crate) fn proxy_type_filter(proxy_type: &ProxyType, call: &RuntimeCall) -> b
         ProxyType::Validate => ValidateAllowed::contains(call),
         ProxyType::Weights => WeightsAllowed::contains(call),
         ProxyType::Lock => LockAllowed::contains(call),
+        ProxyType::Lending => LendingCalls::contains(call),
         ProxyType::SudoUncheckedSetCode => SudoSetCodeCalls::contains(call),
         ProxyType::Triumvirate
         | ProxyType::Senate
@@ -238,7 +303,7 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
 /// The filter mode (allow-all or an explicit allowlist) for one proxy type.
 fn proxy_filter_mode(proxy_type: ProxyType) -> FilterMode {
     let mut mode = match proxy_type {
-        ProxyType::Any => FilterMode::AllowAll,
+        ProxyType::Any => FilterMode::Allow(AllCalls::call_infos()),
         ProxyType::Owner => FilterMode::Allow(OwnerAllowed::call_infos()),
         ProxyType::NonCritical => FilterMode::Allow(NonCriticalAllowed::call_infos()),
         ProxyType::NonTransfer => FilterMode::Allow(NonTransferAllowed::call_infos()),
@@ -255,6 +320,7 @@ fn proxy_filter_mode(proxy_type: ProxyType) -> FilterMode {
         ProxyType::Validate => FilterMode::Allow(ValidateAllowed::call_infos()),
         ProxyType::Weights => FilterMode::Allow(WeightsAllowed::call_infos()),
         ProxyType::Lock => FilterMode::Allow(LockAllowed::call_infos()),
+        ProxyType::Lending => FilterMode::Allow(LendingCalls::call_infos()),
         ProxyType::SudoUncheckedSetCode => FilterMode::Allow(SudoSetCodeCalls::call_infos()),
         ProxyType::Triumvirate
         | ProxyType::Senate
@@ -265,13 +331,70 @@ fn proxy_filter_mode(proxy_type: ProxyType) -> FilterMode {
     if supports_recipient_guards(&proxy_type)
         && let FilterMode::Allow(ref mut calls) = mode
     {
-        for call in RecipientGuardCalls::call_infos() {
+        for call in UniversalGrantCalls::call_infos() {
             if !calls.contains(&call) {
                 calls.push(call);
             }
         }
     }
+    let denied = ProxyDeniedPqBindCalls::call_infos();
+    if let FilterMode::Allow(ref mut calls) = mode {
+        calls.retain(|call| !denied.contains(call));
+    }
     mode
+}
+
+/// Crowdloan finalization must not store or dispatch permanent PQ binding calls
+/// (including nested inside wrappers), preventing an EVM caller from half-binding
+/// its mapped backing account without writing H160 bindings (#37).
+pub fn crowdloan_finalization_call_allowed(call: &RuntimeCall) -> bool {
+    crowdloan_finalization_call_allowed_depth(call, 0)
+}
+
+fn crowdloan_finalization_call_allowed_depth(call: &RuntimeCall, depth: u8) -> bool {
+    if depth >= 8 || ProxyDeniedPqBindCalls::contains(call) {
+        return false;
+    }
+    match call {
+        RuntimeCall::Utility(
+            pallet_subtensor_utility::Call::batch { calls }
+            | pallet_subtensor_utility::Call::batch_all { calls }
+            | pallet_subtensor_utility::Call::force_batch { calls },
+        ) => calls
+            .iter()
+            .all(|inner| crowdloan_finalization_call_allowed_depth(inner, depth.saturating_add(1))),
+        RuntimeCall::Utility(
+            pallet_subtensor_utility::Call::as_derivative { call, .. }
+            | pallet_subtensor_utility::Call::as_safe_derivative { call, .. }
+            | pallet_subtensor_utility::Call::as_protected_derivative { call, .. }
+            | pallet_subtensor_utility::Call::with_weight { call, .. }
+            | pallet_subtensor_utility::Call::dispatch_as { call, .. }
+            | pallet_subtensor_utility::Call::dispatch_as_fallible { call, .. },
+        ) => crowdloan_finalization_call_allowed_depth(call, depth.saturating_add(1)),
+        RuntimeCall::Utility(pallet_subtensor_utility::Call::if_else { main, fallback }) => {
+            crowdloan_finalization_call_allowed_depth(main, depth.saturating_add(1))
+                && crowdloan_finalization_call_allowed_depth(fallback, depth.saturating_add(1))
+        }
+        RuntimeCall::Proxy(
+            pallet_subtensor_proxy::Call::proxy { call, .. }
+            | pallet_subtensor_proxy::Call::proxy_announced { call, .. },
+        ) => crowdloan_finalization_call_allowed_depth(call, depth.saturating_add(1)),
+        RuntimeCall::Multisig(
+            pallet_multisig::Call::as_multi { call, .. }
+            | pallet_multisig::Call::as_multi_threshold_1 { call, .. }
+            | pallet_multisig::Call::as_multi_safe { call, .. }
+            | pallet_multisig::Call::as_multi_threshold_1_safe { call, .. },
+        ) => crowdloan_finalization_call_allowed_depth(call, depth.saturating_add(1)),
+        RuntimeCall::Sudo(
+            pallet_sudo::Call::sudo { call }
+            | pallet_sudo::Call::sudo_unchecked_weight { call, .. }
+            | pallet_sudo::Call::sudo_as { call, .. },
+        ) => crowdloan_finalization_call_allowed_depth(call, depth.saturating_add(1)),
+        RuntimeCall::Crowdloan(pallet_crowdloan::Call::create {
+            call: Some(inner), ..
+        }) => crowdloan_finalization_call_allowed_depth(inner, depth.saturating_add(1)),
+        _ => true,
+    }
 }
 
 /// Every proxy type with its on-chain index and deprecation flag.
@@ -370,6 +493,7 @@ mod tests {
                 "HashedAccounts::check_registered",
                 "HashedAccounts::check_derived",
                 "Utility::batch_all",
+                "MevShield::submit_encrypted",
             ])
             .map(str::to_string)
             .collect()
@@ -381,9 +505,72 @@ mod tests {
             .collect()
     }
 
+    /// Every proxy type that admits the recipient guards can carry a shielded
+    /// transaction for its real (`Proxy::proxy(real, submit_encrypted)`), so the
+    /// real's `RealPaysFee` opt-in can cover the carrier fee. The hotkey grants and
+    /// deprecated types cannot, and `store_encrypted` stays reachable only by `Any`.
+    #[test]
+    fn shield_carrier_is_granted_to_every_guarded_proxy_type() {
+        use frame_support::pallet_prelude::BoundedVec;
+
+        let submit = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+            ciphertext: BoundedVec::truncate_from(vec![0xAA; 64]),
+        });
+        let store = RuntimeCall::MevShield(pallet_shield::Call::store_encrypted {
+            encrypted_call: BoundedVec::truncate_from(vec![0xAA; 64]),
+        });
+        for proxy_type in all_proxy_types() {
+            let granted = supports_recipient_guards(&proxy_type);
+            assert_eq!(
+                proxy_type.filter(&submit),
+                granted,
+                "{proxy_type:?} submit_encrypted"
+            );
+            assert_eq!(
+                allowed_calls(proxy_type).contains("MevShield::submit_encrypted"),
+                granted,
+                "{proxy_type:?} advertised submit_encrypted"
+            );
+            assert_eq!(
+                proxy_type.filter(&store),
+                proxy_type == ProxyType::Any,
+                "{proxy_type:?} store_encrypted"
+            );
+        }
+        assert!(!ProxyType::Validate.filter(&submit));
+        assert!(!ProxyType::Weights.filter(&submit));
+        assert!(ProxyType::SmallTransfer.filter(&submit));
+        assert!(ProxyType::Staking.filter(&submit));
+    }
+
+    #[test]
+    fn migrated_h160_association_requires_full_proxy_authority() {
+        let call = RuntimeCall::SubtensorModule(pallet_subtensor::Call::associate_pq_evm_key {
+            netuid: 1.into(),
+            hotkey: crate::AccountId::new([1; 32]),
+            evm_key: sp_core::H160::repeat_byte(2),
+        });
+        for proxy_type in all_proxy_types() {
+            let permitted = proxy_type == ProxyType::Any;
+            assert_eq!(
+                proxy_type_filter(&proxy_type, &call),
+                permitted,
+                "{proxy_type:?}"
+            );
+            assert_eq!(
+                allowed_calls(proxy_type).contains("SubtensorModule::associate_pq_evm_key"),
+                permitted,
+                "{proxy_type:?}",
+            );
+        }
+    }
+
     #[test]
     fn any_allows_everything_and_deprecated_allow_nothing() {
-        assert_eq!(allowed_calls(ProxyType::Any), all_runtime_calls());
+        assert_eq!(
+            allowed_calls(ProxyType::Any),
+            &all_runtime_calls() - &group_calls::<ProxyDeniedPqBindCalls>()
+        );
         for deprecated in [
             ProxyType::Triumvirate,
             ProxyType::Senate,
@@ -392,6 +579,141 @@ mod tests {
             ProxyType::GammaSpend,
         ] {
             assert!(allowed_calls(deprecated).is_empty());
+        }
+    }
+
+    #[test]
+    fn proxy_filter_api_matches_dispatch_filter_for_all_pq_keys_calls() {
+        use pallet_pq_keys::{
+            Call as PqCall, KeyAlg, KeyCommitment, PqScheme, RecoveryTarget, SeedStatement,
+        };
+        let account = subtensor_runtime_common::AccountId::new([0; 32]);
+        let commitment = KeyCommitment {
+            alg: KeyAlg::MlDsa65,
+            hash: Default::default(),
+        };
+        let descriptor = subtensor_hashed::Descriptor {
+            version: subtensor_hashed::VERSION,
+            scheme: subtensor_hashed::Scheme::Sr25519,
+            initial_commitment: [1; 32],
+        };
+        let pq_calls = [
+            RuntimeCall::PqKeys(PqCall::migrate_with_proof {
+                address: account.clone(),
+                descriptor,
+                proof: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::bind_with_ec_signature {
+                scheme: PqScheme::MlDsa65,
+                pq_public: Default::default(),
+                pq_signature: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::set_ec_frozen { frozen: true }),
+            RuntimeCall::PqKeys(PqCall::migrate_with_seed_proof {
+                address: account.clone(),
+                statement: SeedStatement::LedgerEd25519Bip32,
+                descriptor,
+                proof: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::migrate_h160_with_proof {
+                address: Default::default(),
+                descriptor,
+                proof: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::bind_h160_with_ec_signature {
+                address: Default::default(),
+                scheme: PqScheme::MlDsa65,
+                pq_public: Default::default(),
+                eth_signature: [0; 65],
+                pq_signature: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::evm_call {
+                source: Default::default(),
+                target: Default::default(),
+                input: Default::default(),
+                value: Default::default(),
+                gas_limit: 21_000,
+                max_fee_per_gas: Default::default(),
+                max_priority_fee_per_gas: None,
+                access_list: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::migrate_with_commitment {
+                address: account.clone(),
+                commitment,
+                proof: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::bind_with_commitment { commitment }),
+            RuntimeCall::PqKeys(PqCall::migrate_with_seed_commitment {
+                address: account,
+                statement: SeedStatement::LedgerEd25519Bip32,
+                commitment,
+                proof: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::migrate_h160_with_commitment {
+                address: Default::default(),
+                commitment,
+                proof: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::bind_h160_with_commitment {
+                address: Default::default(),
+                commitment,
+                eth_signature: [0; 65],
+            }),
+            RuntimeCall::PqKeys(PqCall::evm_create {
+                source: Default::default(),
+                init: Default::default(),
+                value: Default::default(),
+                gas_limit: 21_000,
+                max_fee_per_gas: Default::default(),
+                max_priority_fee_per_gas: None,
+                access_list: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::evm_create2 {
+                source: Default::default(),
+                init: Default::default(),
+                salt: Default::default(),
+                value: Default::default(),
+                gas_limit: 21_000,
+                max_fee_per_gas: Default::default(),
+                max_priority_fee_per_gas: None,
+                access_list: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::governance_recover {
+                target: RecoveryTarget::Native(subtensor_runtime_common::AccountId::new([0; 32])),
+                scheme: PqScheme::MlDsa65,
+                pq_public: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::bind_sudo_pq_key {
+                scheme: PqScheme::MlDsa44,
+                pq_public: Default::default(),
+                pq_signature: Default::default(),
+            }),
+        ];
+        for proxy_type in all_proxy_types() {
+            let filters = get_proxy_filters(Some(vec![proxy_type as u8]));
+            let [info] = filters.as_slice() else {
+                panic!(
+                    "expected one proxy filter for {proxy_type:?}, got {}",
+                    filters.len()
+                );
+            };
+            for call in &pq_calls {
+                let metadata = call.get_call_metadata();
+                let advertised = match &info.filter_mode {
+                    FilterMode::AllowAll => true,
+                    FilterMode::Allow(allowed) => allowed.iter().any(|entry| {
+                        entry.pallet_name == metadata.pallet_name.as_bytes()
+                            && entry.call_name == metadata.function_name.as_bytes()
+                    }),
+                };
+                assert_eq!(
+                    advertised,
+                    proxy_type.filter(call),
+                    "{proxy_type:?}: {}::{} API metadata diverged from dispatch filter",
+                    metadata.pallet_name,
+                    metadata.function_name
+                );
+            }
         }
     }
 
@@ -423,9 +745,11 @@ mod tests {
                 HashedAccountsCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
+                MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonTransfer),
             &all_runtime_calls() - &denied
@@ -460,9 +784,11 @@ mod tests {
                 HashedAccountsCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
+                MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonFungible),
             &all_runtime_calls() - &denied
@@ -764,9 +1090,11 @@ mod tests {
                 HashedAccountsCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
+                MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonCritical),
             &all_runtime_calls() - &denied
@@ -997,7 +1325,7 @@ mod tests {
         // Exactly subnet identity plus the owner-settable management config.
         let expected =
             &group_calls::<SubnetIdentityCalls>() | &group_calls::<SubnetManagementCalls>();
-        assert_eq!(owner, &expected | &group_calls::<RecipientGuardCalls>());
+        assert_eq!(owner, &expected | &group_calls::<UniversalGrantCalls>());
     }
 
     #[test]
@@ -1045,6 +1373,7 @@ mod tests {
                 "SubtensorModule::add_collateral",
                 "SubtensorModule::add_stake",
                 "SubtensorModule::add_stake_limit",
+                "SubtensorModule::add_stake_and_lock",
                 "SubtensorModule::remove_stake",
                 "SubtensorModule::remove_stake_limit",
                 "SubtensorModule::remove_stake_full_limit",
@@ -1211,7 +1540,8 @@ mod tests {
             )>();
         // `SubtensorCommonCalls` still holds take changes, identity, and the
         // coldkey-side association calls; none of them belong to a hotkey grant.
-        let forbidden = &forbidden | &group_calls::<SubtensorCommonCalls>();
+        let forbidden =
+            &forbidden | &group_calls::<(SubtensorCommonCalls, MechWeightDelegateCalls)>();
 
         for proxy_type in [ProxyType::Validate, ProxyType::Weights] {
             let leaked = allowed_calls(proxy_type)
@@ -1532,7 +1862,7 @@ mod tests {
         assert!(
             small
                 .iter()
-                .filter(|info| !RecipientGuardCalls::call_infos().contains(info))
+                .filter(|info| !UniversalGrantCalls::call_infos().contains(info))
                 .all(|info| matches!(info.constraint, Some(CallConstraint::ParamLessThan { .. })))
         );
 
@@ -1665,6 +1995,7 @@ mod tests {
             ProxyType::Validate,
             ProxyType::Weights,
             ProxyType::Lock,
+            ProxyType::Lending,
         ] {
             assert!(
                 !proxy_type_filter(&narrow, &swap_basket),
@@ -1739,6 +2070,151 @@ mod tests {
         ));
     }
 
+    /// `Lending` admits only the seven open/close position calls, never root
+    /// lending admin calls, transfers, staking, or anything else. Only `Any`
+    /// and `Lending` itself are supersets; broad proxies keep the group denied.
+    #[test]
+    fn lending_proxy_grants_exactly_lending_calls() {
+        use frame_system::Call as SystemCall;
+        use pallet_balances::Call as BalancesCall;
+        use pallet_lending::Call as LendingCall;
+        use pallet_subtensor::Call as SubtensorCall;
+        use subtensor_runtime_common::{AccountId, NetUid, TaoBalance};
+
+        let hotkey = AccountId::new([7u8; 32]);
+        let netuid = NetUid::from(1);
+        let open_short = RuntimeCall::Lending(LendingCall::open_short {
+            netuid,
+            q: 1,
+            collateral: 1,
+            min_tao_out: 0,
+        });
+        let open_short_with_root_stake =
+            RuntimeCall::Lending(LendingCall::open_short_with_root_stake {
+                netuid,
+                q: 1,
+                collateral: 1,
+                min_tao_out: 0,
+                hotkey: hotkey.clone(),
+            });
+        let close_short = RuntimeCall::Lending(LendingCall::close_short {
+            netuid,
+            max_tao_in: 1,
+        });
+        let open_long = RuntimeCall::Lending(LendingCall::open_long {
+            netuid,
+            lifted_tao: 1,
+            collateral_alpha: 1,
+            hotkey: hotkey.clone(),
+        });
+        let close_long = RuntimeCall::Lending(LendingCall::close_long { netuid });
+        let open_buy_long = RuntimeCall::Lending(LendingCall::open_buy_long {
+            netuid,
+            lifted_tao: 1,
+            collateral_alpha: 1,
+            hotkey: hotkey.clone(),
+            min_alpha_out: 0,
+        });
+        let close_buy_long = RuntimeCall::Lending(LendingCall::close_buy_long { netuid });
+        let set_is_shorting_enabled =
+            RuntimeCall::Lending(LendingCall::set_is_shorting_enabled { enabled: true });
+        let transfer = RuntimeCall::Balances(BalancesCall::transfer_keep_alive {
+            dest: hotkey.clone().into(),
+            value: TaoBalance::from(1),
+        });
+        let add_stake = RuntimeCall::SubtensorModule(SubtensorCall::add_stake {
+            hotkey: hotkey.clone(),
+            netuid,
+            amount_staked: TaoBalance::from(1),
+        });
+        let claim = RuntimeCall::SubtensorModule(SubtensorCall::claim_root_with_hotkey {
+            hotkey: hotkey.clone(),
+        });
+        let remark = RuntimeCall::System(SystemCall::remark { remark: vec![] });
+
+        let allowed = [
+            &open_short,
+            &open_short_with_root_stake,
+            &close_short,
+            &open_long,
+            &close_long,
+            &open_buy_long,
+            &close_buy_long,
+        ];
+        for call in allowed {
+            assert!(
+                proxy_type_filter(&ProxyType::Lending, call),
+                "Lending must admit {call:?}"
+            );
+            assert!(proxy_type_filter(&ProxyType::Any, call));
+        }
+        for denied in [
+            &set_is_shorting_enabled,
+            &transfer,
+            &add_stake,
+            &claim,
+            &remark,
+        ] {
+            assert!(
+                !proxy_type_filter(&ProxyType::Lending, denied),
+                "Lending must deny {denied:?}"
+            );
+        }
+
+        for narrow in [
+            ProxyType::Owner,
+            ProxyType::Staking,
+            ProxyType::Registration,
+            ProxyType::Transfer,
+            ProxyType::SmallTransfer,
+            ProxyType::RootClaim,
+            ProxyType::ChildKeys,
+            ProxyType::SwapHotkey,
+            ProxyType::SubnetLeaseBeneficiary,
+            ProxyType::SudoUncheckedSetCode,
+            ProxyType::RootWeights,
+            ProxyType::BasketTrading,
+            ProxyType::Validate,
+            ProxyType::Weights,
+            ProxyType::Lock,
+            ProxyType::GammaSpend,
+        ] {
+            for call in allowed {
+                assert!(
+                    !proxy_type_filter(&narrow, call),
+                    "{narrow:?} must not admit {call:?}"
+                );
+            }
+        }
+
+        for broad in [
+            ProxyType::NonTransfer,
+            ProxyType::NonCritical,
+            ProxyType::NonFungible,
+        ] {
+            for call in allowed {
+                assert!(
+                    !proxy_type_filter(&broad, call),
+                    "{broad:?} must not admit {call:?}"
+                );
+            }
+            assert!(!allowed_calls(broad).contains("Lending::open_short"));
+            assert!(!allowed_calls(broad).contains("Lending::open_short_with_root_stake"));
+            assert!(!allowed_calls(broad).contains("Lending::set_is_shorting_enabled"));
+        }
+
+        let supersets = all_proxy_types()
+            .into_iter()
+            .filter(|proxy_type| proxy_type.is_superset(&ProxyType::Lending))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            supersets,
+            [ProxyType::Any, ProxyType::Lending]
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        );
+    }
+
     #[test]
     fn sudo_unchecked_set_code_only_matches_set_code() {
         use alloc::boxed::Box;
@@ -1808,5 +2284,221 @@ mod pow_proxy_tests {
         assert!(ProxyType::NonCritical.filter(&pow));
         assert!(!ProxyType::NonCritical.filter(&legacy));
         assert!(!ProxyType::Staking.filter(&pow));
+    }
+
+    // PROTECTED_REGRESSION: permanent PQ bindings are excluded from every proxy type; changes require explicit human approval.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn all_proxy_types_exclude_permanent_key_binding_calls() {
+        use pallet_pq_keys::{Call, KeyAlg, KeyCommitment, PqScheme};
+        let commitment = KeyCommitment {
+            alg: KeyAlg::MlDsa65,
+            hash: Default::default(),
+        };
+        let calls = [
+            RuntimeCall::PqKeys(Call::bind_with_ec_signature {
+                scheme: PqScheme::MlDsa65,
+                pq_public: Default::default(),
+                pq_signature: Default::default(),
+            }),
+            RuntimeCall::PqKeys(Call::bind_with_commitment { commitment }),
+            RuntimeCall::PqKeys(Call::bind_h160_with_ec_signature {
+                address: Default::default(),
+                scheme: PqScheme::MlDsa65,
+                pq_public: Default::default(),
+                eth_signature: [0; 65],
+                pq_signature: Default::default(),
+            }),
+            RuntimeCall::PqKeys(Call::bind_h160_with_commitment {
+                address: Default::default(),
+                commitment,
+                eth_signature: [0; 65],
+            }),
+        ];
+        for call in calls {
+            for value in 0..=u8::from(ProxyType::Lending) {
+                let proxy_type = ProxyType::try_from(value).expect("known proxy type");
+                assert!(!proxy_type.filter(&call), "{proxy_type:?} allowed {call:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn restricted_proxies_cannot_set_mech_weight_delegate() {
+        let delegate = AccountId::new([9; 32]);
+        let call = RuntimeCall::SubtensorModule(Call::set_mech_weight_delegate {
+            netuid: NetUid::from(1),
+            mecid: subtensor_runtime_common::MechId::MAIN,
+            delegate: Some(delegate),
+        });
+        assert!(ProxyType::Any.filter(&call));
+        for restricted in [
+            ProxyType::NonTransfer,
+            ProxyType::NonFungible,
+            ProxyType::NonCritical,
+            ProxyType::Validate,
+            ProxyType::Weights,
+        ] {
+            assert!(
+                !restricted.filter(&call),
+                "{restricted:?} must not dispatch set_mech_weight_delegate"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod frozen_ec_tests {
+    use super::*;
+    use crate::{Runtime, RuntimeOrigin};
+    use frame_support::dispatch::DispatchInfo;
+    use pallet_subtensor::Call as SubtensorCall;
+    use sp_core::H256;
+    use sp_runtime::{
+        AccountId32, BuildStorage, MultiAddress,
+        traits::{TransactionExtension, TxBaseImplication},
+        transaction_validity::{InvalidTransaction, TransactionSource},
+    };
+    use subtensor_runtime_common::{NetUid, TaoBalance};
+
+    fn who() -> AccountId32 {
+        AccountId32::new([7; 32])
+    }
+
+    /// Runs the real `CheckPqBinding` classical-signer check while `EcFrozen` is set.
+    fn frozen_classical_validate(call: &RuntimeCall) -> bool {
+        let mut ext: sp_io::TestExternalities = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap()
+            .into();
+        ext.execute_with(|| {
+            pallet_pq_keys::EcFrozen::<Runtime>::put(true);
+            match pallet_pq_keys::CheckPqBinding::<Runtime>::new().validate(
+                RuntimeOrigin::signed(who()),
+                call,
+                &DispatchInfo::default(),
+                0,
+                (),
+                &TxBaseImplication(()),
+                TransactionSource::External,
+            ) {
+                Ok(_) => true,
+                Err(e) => {
+                    assert_eq!(e, InvalidTransaction::Call.into());
+                    false
+                }
+            }
+        })
+    }
+
+    fn set_weights() -> RuntimeCall {
+        RuntimeCall::SubtensorModule(SubtensorCall::set_weights {
+            netuid: NetUid::from(1),
+            dests: vec![0],
+            weights: vec![1],
+            version_key: 0,
+        })
+    }
+    fn commit_weights() -> RuntimeCall {
+        RuntimeCall::SubtensorModule(SubtensorCall::commit_weights {
+            netuid: NetUid::from(1),
+            commit_hash: H256::zero(),
+        })
+    }
+    fn reveal_weights() -> RuntimeCall {
+        RuntimeCall::SubtensorModule(SubtensorCall::reveal_weights {
+            netuid: NetUid::from(1),
+            uids: vec![0],
+            values: vec![1],
+            salt: vec![0],
+            version_key: 0,
+        })
+    }
+    fn subnet_hparam() -> RuntimeCall {
+        RuntimeCall::AdminUtils(pallet_admin_utils::Call::sudo_set_immunity_period {
+            netuid: NetUid::from(1),
+            immunity_period: 10,
+        })
+    }
+    fn transfer() -> RuntimeCall {
+        RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+            dest: MultiAddress::Id(AccountId32::new([8; 32])),
+            value: 1u64.into(),
+        })
+    }
+    fn add_stake() -> RuntimeCall {
+        RuntimeCall::SubtensorModule(SubtensorCall::add_stake {
+            hotkey: AccountId32::new([9; 32]),
+            netuid: NetUid::from(1),
+            amount_staked: TaoBalance::new(1),
+        })
+    }
+    fn batch(calls: Vec<RuntimeCall>) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_subtensor_utility::Call::batch_all { calls })
+    }
+
+    #[test]
+    fn freeze_keeps_weight_setting_and_hparams_for_classical_keys() {
+        for call in [
+            set_weights(),
+            commit_weights(),
+            reveal_weights(),
+            subnet_hparam(),
+            batch(vec![commit_weights(), reveal_weights(), set_weights()]),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::force_batch {
+                calls: vec![set_weights(), subnet_hparam()],
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                real: MultiAddress::Id(AccountId32::new([10; 32])),
+                force_proxy_type: None,
+                call: Box::new(set_weights()),
+            }),
+        ] {
+            assert!(FrozenEcAllowedCalls::contains(&call), "{call:?}");
+            assert!(frozen_classical_validate(&call), "{call:?}");
+        }
+    }
+
+    #[test]
+    fn freeze_blocks_classical_lease_termination_including_wrapped() {
+        let terminate = RuntimeCall::SubtensorModule(SubtensorCall::terminate_lease {
+            lease_id: 1,
+            hotkey: AccountId32::new([9; 32]),
+        });
+        for call in [
+            terminate.clone(),
+            batch(vec![set_weights(), terminate.clone()]),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                real: MultiAddress::Id(AccountId32::new([10; 32])),
+                force_proxy_type: None,
+                call: Box::new(terminate),
+            }),
+        ] {
+            assert!(!FrozenEcAllowedCalls::contains(&call), "{call:?}");
+            assert!(!frozen_classical_validate(&call), "{call:?}");
+        }
+    }
+
+    #[test]
+    fn freeze_still_blocks_classical_fund_movement_including_wrapped() {
+        for call in [
+            transfer(),
+            add_stake(),
+            batch(vec![set_weights(), transfer()]),
+            batch(vec![batch(vec![add_stake()])]),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                real: MultiAddress::Id(AccountId32::new([10; 32])),
+                force_proxy_type: None,
+                call: Box::new(transfer()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::as_derivative {
+                index: 0,
+                call: Box::new(transfer()),
+            }),
+        ] {
+            assert!(!FrozenEcAllowedCalls::contains(&call), "{call:?}");
+            assert!(!frozen_classical_validate(&call), "{call:?}");
+        }
     }
 }

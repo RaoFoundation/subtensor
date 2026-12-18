@@ -111,7 +111,7 @@ impl<T: Config> Pallet<T> {
         };
         T::DbWeight::get()
             .reads(basket_rows.saturating_add(20))
-            .saturating_add(Self::hotkey_owner_policy_weight())
+            .saturating_add(Self::hotkey_owner_policy_weight().saturating_mul(2))
     }
 
     /// Read and merge the old hotkey's V1/V2 stake rows once. V2 keeps the
@@ -212,6 +212,7 @@ impl<T: Config> Pallet<T> {
         keep_stake: bool,
     ) -> Result<Weight, DispatchError> {
         let coldkey = coldkey.clone();
+        Self::ensure_hotkey_owner_policy(&coldkey, old_hotkey)?;
         Self::ensure_hotkey_owner_policy(&coldkey, new_hotkey)?;
         if let Some(netuid) = netuid {
             ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
@@ -227,7 +228,7 @@ impl<T: Config> Pallet<T> {
         // ownership check above reads Owner twice.
         let mut weight = T::DbWeight::get()
             .reads(2)
-            .saturating_add(Self::hotkey_owner_policy_weight());
+            .saturating_add(Self::hotkey_owner_policy_weight().saturating_mul(2));
 
         // 4. If the new hotkey already exists globally, ensure the coldkey owns it
         weight.saturating_accrue(T::DbWeight::get().reads(1));
@@ -252,15 +253,22 @@ impl<T: Config> Pallet<T> {
         // 5.1 Bonded actors may rename (`keep_stake=false` migrates collateral
         // with the UID; lineage maps track the alias). `keep_stake` would leave
         // the lock on the old hotkey while the UID moves — reject that split.
+        // The same split for a short's root-stake collateral: stake (and its
+        // lending lock) would stay on the old hotkey while the identity moves.
         if keep_stake {
             ensure!(
                 !Self::has_miner_collateral(old_hotkey, &coldkey, netuid),
                 Error::<T>::KeepStakeBlockedByCollateral
             );
+            ensure!(
+                T::Lending::root_stake_locked(&coldkey, old_hotkey) == 0,
+                Error::<T>::KeepStakeBlockedByCollateral
+            );
             weight.saturating_accrue(match netuid {
-                Some(_) => T::DbWeight::get().reads(1),
+                Some(_) => T::DbWeight::get().reads(2),
                 None => T::DbWeight::get()
-                    .reads(Self::get_all_subnet_netuids().len().saturating_mul(1) as u64),
+                    .reads(Self::get_all_subnet_netuids().len().saturating_mul(1) as u64)
+                    .saturating_add(T::DbWeight::get().reads(1)),
             });
         }
 
@@ -296,26 +304,31 @@ impl<T: Config> Pallet<T> {
             // leftovers against zero stake under the retired key.
             Self::ensure_beta_basket_seed_idle()?;
             ensure!(
-                !BasketRate::<T>::contains_key(new_hotkey)
-                    && DeferredBasketRates::<T>::iter_prefix(new_hotkey).next().is_none()
-                    && DeferredBasketDebts::<T>::iter_prefix(new_hotkey).next().is_none()
-                    && DeferredBasketConversions::<T>::iter_prefix((new_hotkey,)).next().is_none()
-                    && !DeferredBasketCashRate::<T>::contains_key(new_hotkey)
-                    && !DeferredBasketCashReserve::<T>::contains_key(new_hotkey)
-                    && DeferredBasketCashClaimed::<T>::iter_prefix(new_hotkey).next().is_none()
-                    && BasketShares::<T>::get(new_hotkey) == 0
-                    && Self::get_stake_for_hotkey_on_subnet(new_hotkey, NetUid::ROOT).is_zero()
-                    // Legacy claim state (drained by `migrate_seed_beta_basket`) must also be
-                    // clean: a residual watermark would be seeded into the basket fund and
-                    // inflate the merged claim total (GHSA-2026-010).
-                    && RootClaimable::<T>::get(new_hotkey).is_empty()
-                    && RootClaimed::<T>::iter_prefix((NetUid::ROOT, new_hotkey))
-                        .next()
-                        .is_none(),
+                Self::hotkey_is_clean_on_root(new_hotkey),
                 Error::<T>::NewHotKeyNotCleanForRootSwap
             );
         }
         Ok(weight)
+    }
+
+    /// Whether `hotkey` holds no root stake, basket fund or claim state of its own.
+    pub(crate) fn hotkey_is_clean_on_root(hotkey: &T::AccountId) -> bool {
+        !BasketRate::<T>::contains_key(hotkey)
+            && DeferredBasketRates::<T>::iter_prefix(hotkey).next().is_none()
+            && DeferredBasketDebts::<T>::iter_prefix(hotkey).next().is_none()
+            && DeferredBasketConversions::<T>::iter_prefix((hotkey,)).next().is_none()
+            && !DeferredBasketCashRate::<T>::contains_key(hotkey)
+            && !DeferredBasketCashReserve::<T>::contains_key(hotkey)
+            && DeferredBasketCashClaimed::<T>::iter_prefix(hotkey).next().is_none()
+            && BasketShares::<T>::get(hotkey) == 0
+            && Self::get_stake_for_hotkey_on_subnet(hotkey, NetUid::ROOT).is_zero()
+            // Legacy claim state (drained by `migrate_seed_beta_basket`) must also be
+            // clean: a residual watermark would be seeded into the basket fund and
+            // inflate the merged claim total (GHSA-2026-010).
+            && RootClaimable::<T>::get(hotkey).is_empty()
+            && RootClaimed::<T>::iter_prefix((NetUid::ROOT, hotkey))
+                .next()
+                .is_none()
     }
 
     /// The stake scan and the transactional body of a hotkey swap, after
@@ -522,7 +535,7 @@ impl<T: Config> Pallet<T> {
                 );
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(3, 0));
 
-                Self::recycle_tao(&coldkey, swap_cost.into())?;
+                Self::recycle_or_burn_tao(&coldkey, swap_cost.into())?;
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 2));
 
                 Self::perform_hotkey_swap_on_all_subnets_prepared(
@@ -628,6 +641,9 @@ impl<T: Config> Pallet<T> {
         weight: &mut Weight,
         keep_stake: bool,
     ) -> DispatchResult {
+        Self::ensure_hotkey_owner_policy(coldkey, old_hotkey)?;
+        Self::ensure_hotkey_owner_policy(coldkey, new_hotkey)?;
+        weight.saturating_accrue(Self::hotkey_owner_policy_weight().saturating_mul(2));
         let prepared_stake = if keep_stake {
             None
         } else {
@@ -652,12 +668,10 @@ impl<T: Config> Pallet<T> {
         keep_stake: bool,
         prepared_stake: Option<&PreparedHotkeyStake<T::AccountId>>,
     ) -> DispatchResult {
-        Self::ensure_hotkey_owner_policy(coldkey, new_hotkey)?;
         ensure!(
             !Self::is_system_hotkey(new_hotkey),
             Error::<T>::CannotUseSystemAccount
         );
-        weight.saturating_accrue(Self::hotkey_owner_policy_weight());
         // 2. Swap the stake locks
         let (reads, writes) = Self::swap_hotkey_locks(old_hotkey, new_hotkey);
         weight.saturating_accrue(T::DbWeight::get().reads_writes(reads, writes));
@@ -740,7 +754,13 @@ impl<T: Config> Pallet<T> {
                     let mut staking_hotkeys = StakingHotkeys::<T>::get(coldkey);
                     weight.saturating_accrue(T::DbWeight::get().reads(1));
                     if staking_hotkeys.contains(old_hotkey) {
-                        staking_hotkeys.retain(|hk| *hk != *old_hotkey && *hk != *new_hotkey);
+                        // The old hotkey stays listed while an open long of the coldkey
+                        // uses it: the long does not follow the swap.
+                        let used_by_a_long = T::Lending::uses_staking_hotkey(coldkey, old_hotkey);
+                        weight.saturating_accrue(T::DbWeight::get().reads(1));
+                        staking_hotkeys.retain(|hk| {
+                            (*hk != *old_hotkey || used_by_a_long) && *hk != *new_hotkey
+                        });
                         if !staking_hotkeys.contains(new_hotkey) {
                             staking_hotkeys.push(new_hotkey.clone());
                         }
@@ -765,13 +785,12 @@ impl<T: Config> Pallet<T> {
         keep_stake: bool,
         prepared_stake: Option<&PreparedHotkeyStake<T::AccountId>>,
     ) -> DispatchResultWithPostInfo {
-        Self::ensure_hotkey_owner_policy(coldkey, new_hotkey)?;
         // 1. Ensure coldkey not swap hotkey too frequently on this subnet.
         // Mirror the all-subnets path: only enforce when a prior swap was recorded.
         // A first swap (default 0) must not be gated by chain age / interval size —
         // otherwise young clones and fresh coldkeys fail with
         // `HotKeySwapOnSubnetIntervalNotPassed` whenever `interval >= block`.
-        let mut weight: Weight = init_weight.saturating_add(Self::hotkey_owner_policy_weight());
+        let mut weight = init_weight;
         let block: u64 = Self::get_current_block_as_u64();
         let hotkey_swap_interval = T::HotkeySwapOnSubnetInterval::get();
         let last_hotkey_swap_block = LastHotkeySwapOnNetuid::<T>::get(netuid, coldkey);
@@ -810,7 +829,7 @@ impl<T: Config> Pallet<T> {
         );
 
         // 5. Remove the swap cost from the coldkey's account + Recycle the tokens
-        Self::recycle_tao(coldkey, swap_cost)?;
+        Self::recycle_or_burn_tao(coldkey, swap_cost)?;
         weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 
         // 7. Swap owner.
@@ -1119,21 +1138,48 @@ impl<T: Config> Pallet<T> {
         // 6. Swap PendingChildKeys.
         Self::parent_child_swap_hotkey(old_hotkey, new_hotkey, netuid, weight)?;
 
-        // Also check for others with our hotkey as a child
+        // Also check for others with our hotkey as a child.
+        // Drop any pending entry already invalidated by a disassociation rather than
+        // rewriting `old_hotkey` to `new_hotkey` (which would bypass `HotkeyDisassociatedAt`).
+        let mut stale_parents = Vec::new();
+        let mut updated_pending = Vec::new();
         for (hotkey, (children, cool_down_block)) in PendingChildKeys::<T>::iter_prefix(netuid) {
             weight.saturating_accrue(T::DbWeight::get().reads(1));
 
-            if let Some(potential_idx) =
-                children.iter().position(|(_, child)| *child == *old_hotkey)
-            {
-                let mut new_children = children.clone();
-                let entry_to_remove = new_children.remove(potential_idx);
-                new_children.push((entry_to_remove.0, new_hotkey.clone())); // Keep the proportion.
-
-                PendingChildKeys::<T>::remove(netuid, hotkey.clone());
-                PendingChildKeys::<T>::insert(netuid, hotkey, (new_children, cool_down_block));
-                weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 2));
+            if children.iter().any(|(_, child)| *child == *old_hotkey) {
+                let scheduled_at =
+                    TransactionType::SetChildren.last_block_on_subnet::<T>(&hotkey, netuid);
+                let children_reads = children.len() as u64;
+                weight.saturating_accrue(
+                    T::DbWeight::get().reads(1u64.saturating_add(children_reads)),
+                );
+                if Self::pending_children_invalidated_by_disassociation(&children, scheduled_at) {
+                    stale_parents.push(hotkey);
+                } else {
+                    let mut moved_props = Vec::new();
+                    let mut new_children = Vec::with_capacity(children.len());
+                    for (prop, child) in children {
+                        if child == *old_hotkey {
+                            moved_props.push(prop);
+                        } else {
+                            new_children.push((prop, child));
+                        }
+                    }
+                    for prop in moved_props {
+                        new_children.push((prop, new_hotkey.clone())); // Keep the proportion.
+                    }
+                    updated_pending.push((hotkey, new_children, cool_down_block));
+                }
             }
+        }
+        for hotkey in stale_parents {
+            PendingChildKeys::<T>::remove(netuid, hotkey);
+            weight.saturating_accrue(T::DbWeight::get().writes(1));
+        }
+        for (hotkey, new_children, cool_down_block) in updated_pending {
+            PendingChildKeys::<T>::remove(netuid, hotkey.clone());
+            PendingChildKeys::<T>::insert(netuid, hotkey, (new_children, cool_down_block));
+            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 2));
         }
 
         // 6.4 Swap AutoStakeDestination
@@ -1287,6 +1333,10 @@ impl<T: Config> Pallet<T> {
                 if netuid == NetUid::ROOT {
                     Self::migrate_root_stake_age(coldkey, old_hotkey, coldkey, new_hotkey);
                     weight.saturating_accrue(T::DbWeight::get().reads_writes(2, 2));
+                    // Lending locks on this root stake move with it, before the old
+                    // hotkey's listing is re-checked.
+                    T::Lending::on_hotkey_swap(coldkey, old_hotkey, new_hotkey);
+                    weight.saturating_accrue(T::DbWeight::get().reads_writes(3, 2));
                 }
 
                 Self::maybe_remove_staking_hotkey(old_hotkey, coldkey);

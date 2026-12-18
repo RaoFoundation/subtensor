@@ -1,0 +1,4 @@
+# Vendored upstream Polkadot SDK sources retain upstream whitespace verbatim.
+vendor/polkadot-sdk/** -whitespace
+# Upstream banner line (`======= Violation of rule:`) trips git's default 7-char conflict-marker check.
+vendor/polkadot-sdk/.gitlab/ensure-deps.sh conflict-marker-size=99

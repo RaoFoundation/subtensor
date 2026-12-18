@@ -207,7 +207,9 @@ fn test_rejects_multi_subnet_alpha_fee_deduction() {
                 &alpha_vec,
                 1.into(),
             ),
-            Ok((0.into(), 0.into(), NetUid::ROOT))
+            Err(TransactionValidityError::Invalid(
+                InvalidTransaction::Payment
+            ))
         );
 
         let alpha_after_0 = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
@@ -470,14 +472,12 @@ fn test_remove_stake_fees_alpha() {
             balances_issuance_before - Balances::total_issuance(),
             recycled_tao
         );
+        // Default Burn mode: Subtensor TI unchanged; burned counter tracks the fee once.
         assert_eq!(
-            subtensor_issuance_before - SubtensorModule::get_total_issuance(),
-            recycled_tao
+            SubtensorModule::get_total_issuance(),
+            subtensor_issuance_before
         );
-        assert_eq!(
-            Balances::total_issuance(),
-            SubtensorModule::get_total_issuance()
-        );
+        assert!(SubtensorModule::issuance_accounting_holds());
         let tao_event = events
             .iter()
             .position(|event_record| {
@@ -1089,6 +1089,7 @@ fn test_failed_alpha_fee_is_refunded_to_actual_weight() {
         );
         let tao_before = Balances::free_balance(sn.coldkey);
         let issuance_before = pallet_subtensor::TotalIssuance::<Test>::get();
+        let balances_issuance_before = Balances::total_issuance();
         // A limit price the pool cannot meet fails the sell at dispatch (`SlippageTooHigh`)
         // while validation still passes.
         let call = RuntimeCall::SubtensorModule(pallet_subtensor::Call::remove_stake_limit {
@@ -1158,11 +1159,17 @@ fn test_failed_alpha_fee_is_refunded_to_actual_weight() {
             refund > full_refund * 9.into() / 10.into(),
             "{refund:?} vs {full_refund:?}"
         );
-        // Issuance: the sale recycled `declared`, the refund re-issued `declared - actual`.
+        // Burn mode: destroy `declared` without lowering Subtensor TI, then mint the
+        // unused refund back. Net Balances drop = actual_fee; Subtensor TI rises by refund.
         assert_eq!(
-            issuance_before - pallet_subtensor::TotalIssuance::<Test>::get(),
+            balances_issuance_before - Balances::total_issuance(),
             actual_fee
         );
+        assert_eq!(
+            pallet_subtensor::TotalIssuance::<Test>::get(),
+            issuance_before.saturating_add(refund)
+        );
+        assert!(SubtensorModule::issuance_accounting_holds());
         // The event reports the net TAO charge.
         let (event_alpha, event_tao) = System::events()
             .into_iter()
@@ -2254,14 +2261,12 @@ fn test_alpha_fee_only_from_free_stake_above_collateral() {
             balances_issuance_before - Balances::total_issuance(),
             tao_out
         );
+        // Default Burn mode: Subtensor TI unchanged; fee counted once in TotalTaoBurned.
         assert_eq!(
-            subtensor_issuance_before - SubtensorModule::get_total_issuance(),
-            tao_out
+            SubtensorModule::get_total_issuance(),
+            subtensor_issuance_before
         );
-        assert_eq!(
-            Balances::total_issuance(),
-            SubtensorModule::get_total_issuance()
-        );
+        assert!(SubtensorModule::issuance_accounting_holds());
 
         let alpha_after = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
             &hotkey,

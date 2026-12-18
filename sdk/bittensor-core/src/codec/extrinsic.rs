@@ -10,13 +10,14 @@ use scale_info::{form::PortableForm, TypeDef, Variant};
 use sp_core::hashing::blake2_256;
 
 use crate::codec::decode::{compact_u128, Cursor};
-use crate::codec::encode::compact;
+use crate::codec::encode::{calculated_period, compact};
 use crate::codec::value::Value;
 use crate::error::CoreError;
 use crate::keys::{is_hashed_crypto, ss58_from_public};
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, SignedExtensionInfo};
 
 /// Everything one signature payload / signed extrinsic needs beyond the call.
+#[derive(Debug, Clone)]
 pub struct TxParams {
     /// `"00"` (immortal) or `{"period": N, "phase": P}` / `{"period": N,
     /// "current": M}` — the shapes the SDK has always fed the codec.
@@ -28,6 +29,29 @@ pub struct TxParams {
     pub era_block_hash: [u8; 32],
     /// RFC-0078 metadata digest; flips `CheckMetadataHash` to Enabled.
     pub metadata_hash: Option<[u8; 32]>,
+}
+
+/// Polkadot-compatible JSON payload for extension/browser signers. Each
+/// signed-extension field is encoded through the runtime metadata type that
+/// also drives [`Runtime::signature_payload`], so the display payload and the
+/// bytes Rust assembles for the final extrinsic cannot drift.
+#[derive(Debug, Clone)]
+pub struct SignerPayload {
+    pub address: String,
+    pub block_hash: String,
+    pub block_number: String,
+    pub era: String,
+    pub genesis_hash: String,
+    pub method: String,
+    pub nonce: String,
+    pub signed_extensions: Vec<String>,
+    pub spec_version: String,
+    pub tip: String,
+    pub transaction_version: String,
+    pub version: u8,
+    pub asset_id: Option<String>,
+    pub metadata_hash: Option<String>,
+    pub mode: Option<u8>,
 }
 
 /// The signature payload is ``call ++ extra ++ additional``: each signed
@@ -62,6 +86,161 @@ enum Slot {
 }
 
 impl Runtime {
+    fn ensure_payload_params_supported(&self, params: &TxParams) -> Result<(), CoreError> {
+        if params.metadata_hash.is_some()
+            && !self
+                .extrinsic
+                .signed_extensions
+                .iter()
+                .any(|e| e.identifier == "CheckMetadataHash")
+        {
+            return Err(CoreError::Codec(
+                "this runtime does not declare CheckMetadataHash".into(),
+            ));
+        }
+        if params.tip_asset_id.is_some()
+            && !self
+                .extrinsic
+                .signed_extensions
+                .iter()
+                .any(|e| e.identifier == "ChargeAssetTxPayment")
+        {
+            return Err(CoreError::Codec(
+                "this runtime does not declare ChargeAssetTxPayment".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn hex_prefixed(data: &[u8]) -> String {
+        format!("0x{}", hex::encode(data))
+    }
+
+    fn u32_hex(value: u32) -> String {
+        format!("0x{value:08x}")
+    }
+
+    fn record_u64_field(value: &Value, name: &str) -> Option<u64> {
+        match value {
+            Value::Dict(entries) => entries.iter().find_map(|(k, v)| match (k, v) {
+                (Value::Str(key), Value::Int(i)) if key == name => u64::try_from(*i).ok(),
+                (Value::Str(key), Value::Uint(u)) if key == name => u64::try_from(*u).ok(),
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
+
+    fn signer_payload_block_number(era: &Value) -> Result<String, CoreError> {
+        let current = Self::record_u64_field(era, "current").unwrap_or(0);
+        let current = u32::try_from(current)
+            .map_err(|_| CoreError::Codec("mortal era current block does not fit u32".into()))?;
+        Ok(Self::u32_hex(current))
+    }
+
+    fn signed_extension(&self, identifier: &str) -> Option<&SignedExtensionInfo> {
+        self.extrinsic
+            .signed_extensions
+            .iter()
+            .find(|e| e.identifier == identifier)
+    }
+
+    fn named_field_type(
+        &self,
+        composite_ty: u32,
+        field_name: &str,
+    ) -> Result<Option<u32>, CoreError> {
+        let TypeDef::Composite(composite) = &self.resolve(composite_ty)?.type_def else {
+            return Ok(None);
+        };
+        if !composite.fields.iter().any(|field| field.name.is_some()) {
+            return Ok(None);
+        }
+        composite
+            .fields
+            .iter()
+            .find(|field| field.name.as_deref() == Some(field_name))
+            .map(|field| Ok(Some(field.ty.id)))
+            .unwrap_or_else(|| {
+                Err(CoreError::Codec(format!(
+                    "signed extension field {field_name:?} is not present in metadata type {composite_ty}"
+                )))
+            })
+    }
+
+    fn extension_field_type(
+        &self,
+        extension: &SignedExtensionInfo,
+        field_name: &str,
+    ) -> Result<u32, CoreError> {
+        self.named_field_type(extension.ty, field_name)?
+            .map_or(Ok(extension.ty), Ok)
+    }
+
+    fn encode_value_hex(&self, ty: u32, value: &Value) -> Result<String, CoreError> {
+        let mut out = Vec::new();
+        self.encode_id(ty, value, &mut out)?;
+        Ok(Self::hex_prefixed(&out))
+    }
+
+    fn encode_extension_field_hex(
+        &self,
+        extension: &SignedExtensionInfo,
+        field_name: &str,
+        value: &Value,
+    ) -> Result<String, CoreError> {
+        let ty = self.extension_field_type(extension, field_name)?;
+        self.encode_value_hex(ty, value)
+    }
+
+    fn signer_payload_nonce(&self, params: &TxParams) -> String {
+        let nonce = if self.signed_extension("CheckNonce").is_some() {
+            params.nonce
+        } else {
+            0
+        };
+        format!("0x{nonce:08x}")
+    }
+
+    fn signer_payload_tip(&self, params: &TxParams) -> String {
+        let tip = if self.signed_extension("ChargeTransactionPayment").is_some()
+            || self.signed_extension("ChargeAssetTxPayment").is_some()
+        {
+            params.tip
+        } else {
+            0
+        };
+        format!("0x{tip:032x}")
+    }
+
+    fn signer_payload_asset_id(&self, params: &TxParams) -> Result<Option<String>, CoreError> {
+        let Some(id) = params.tip_asset_id else {
+            return Ok(None);
+        };
+        let Some(extension) = self.signed_extension("ChargeAssetTxPayment") else {
+            return Ok(None);
+        };
+        self.encode_extension_field_hex(extension, "asset_id", &Value::Uint(id))
+            .map(Some)
+    }
+
+    fn signer_payload_mode(&self, params: &TxParams) -> Result<Option<u8>, CoreError> {
+        let Some(extension) = self.signed_extension("CheckMetadataHash") else {
+            return Ok(None);
+        };
+        let ty = self.extension_field_type(extension, "mode")?;
+        let value = self.payload_field_value("mode", ty, params)?;
+        let mut out = Vec::new();
+        self.encode_id(ty, &value, &mut out)?;
+        match out.as_slice() {
+            [mode] => Ok(Some(*mode)),
+            _ => Err(CoreError::Codec(format!(
+                "CheckMetadataHash mode encoded to {} bytes, expected one byte",
+                out.len()
+            ))),
+        }
+    }
+
     /// The fixed byte length a signature variant carries, when it wraps a
     /// single `[u8; N]` (the MultiSignature shape). `None` for variants whose
     /// payload is not a fixed byte array, where a length check does not apply.
@@ -219,23 +398,68 @@ impl Runtime {
         &self,
         params: &TxParams,
     ) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
-        if params.metadata_hash.is_some()
-            && !self
-                .extrinsic
-                .signed_extensions
-                .iter()
-                .any(|e| e.identifier == "CheckMetadataHash")
-        {
-            return Err(CoreError::Codec(
-                "this runtime does not declare CheckMetadataHash".into(),
-            ));
-        }
+        self.ensure_payload_params_supported(params)?;
         Ok((
             self.encode_payload_section(Slot::Extrinsic, params)?,
             self.encode_payload_section(Slot::AdditionalSigned, params)?,
         ))
     }
 
+    /// PQ migration signatures always use the complete encoding, without the
+    /// legacy Substrate 256-byte shortening rule.
+    pub fn pq_signature_payload(
+        &self,
+        account: &[u8; 32],
+        call_data: &[u8],
+        params: &TxParams,
+    ) -> Result<Vec<u8>, CoreError> {
+        let (extra, additional) = self.signature_payload_parts(params)?;
+        let mut data = subtensor_hashed::MIGRATED_TX_DOMAIN.to_vec();
+        data.extend_from_slice(account);
+        data.extend_from_slice(call_data);
+        data.extend_from_slice(&extra);
+        data.extend_from_slice(&additional);
+        Ok(data)
+    }
+
+    /// Build the structured signer payload expected by browser/extension
+    /// signers. Numeric JSON fields use big-endian hexadecimal quantities;
+    /// era and other encoded fields retain their SCALE representation.
+    pub fn signer_payload(
+        &self,
+        address: &str,
+        call_data: &[u8],
+        params: &TxParams,
+    ) -> Result<SignerPayload, CoreError> {
+        self.ensure_payload_params_supported(params)?;
+        let mut era = Vec::new();
+        self.encode_era_value(&params.era, &mut era)?;
+        Ok(SignerPayload {
+            address: address.into(),
+            block_hash: Self::hex_prefixed(&params.era_block_hash),
+            block_number: Self::signer_payload_block_number(&params.era)?,
+            era: Self::hex_prefixed(&era),
+            genesis_hash: Self::hex_prefixed(&params.genesis_hash),
+            method: Self::hex_prefixed(call_data),
+            nonce: self.signer_payload_nonce(params),
+            signed_extensions: self
+                .extrinsic
+                .signed_extensions
+                .iter()
+                .map(|extension| extension.identifier.clone())
+                .collect(),
+            spec_version: Self::u32_hex(self.spec_version),
+            tip: self.signer_payload_tip(params),
+            transaction_version: Self::u32_hex(self.transaction_version),
+            version: self.extrinsic.version,
+            asset_id: self.signer_payload_asset_id(params)?,
+            metadata_hash: params.metadata_hash.map(|hash| Self::hex_prefixed(&hash)),
+            mode: self.signer_payload_mode(params)?,
+        })
+    }
+
+    /// Assemble the full signed extrinsic; returns `(bytes, hash)`.
+    ///
     /// The exact bytes a signer signs for the given raw call. Payloads longer
     /// than 256 bytes are blake2b-256 hashed, per the Substrate convention.
     pub fn signature_payload(
@@ -253,11 +477,135 @@ impl Runtime {
         Ok(data)
     }
 
+    /// Assemble a signed-v4 extrinsic carrying
+    /// `SubtensorSignature::PqMlDsa65 { signer, sig }`.
+    pub fn encode_pq_migration_extrinsic(
+        &self,
+        call_data: &[u8],
+        signature: &crate::keys::PqMigrationSignature,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        self.encode_signed_extrinsic(
+            call_data,
+            signature.signer,
+            &signature.sig,
+            crate::keys::PQ_MIGRATION_SIGNATURE_VERSION,
+            params,
+        )
+    }
+
+    /// Assemble a commitment-signature extrinsic. Unlike the legacy crypto-type
+    /// selector, these values are wire variants 3, 4, 5 and 7 of SubtensorSignature.
+    pub fn encode_pq_commitment_extrinsic(
+        &self,
+        call_data: &[u8],
+        public_key: [u8; 32],
+        signature: &[u8],
+        signature_version: u8,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        if !matches!(signature_version, 3..=5 | 7) {
+            return Err(CoreError::Codec(
+                "PQ commitment signature variant must be 3, 4, 5 or 7".into(),
+            ));
+        }
+        self.encode_signed_extrinsic_inner(
+            call_data,
+            public_key,
+            signature,
+            signature_version,
+            false,
+            params,
+        )
+    }
+
+    /// Assemble a rolling P-384 signed extrinsic. The variant carries the current
+    /// compressed key, raw r||s signature, and the signed next commitment.
+    pub fn encode_p384_rolling_extrinsic(
+        &self,
+        call_data: &[u8],
+        public_key: [u8; 32],
+        signature: &crate::keys::P384RollingSignature,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        let mut encoded = signature.pubkey.to_vec();
+        encoded.extend_from_slice(&signature.sig);
+        encoded.extend_from_slice(&signature.next);
+        self.encode_pq_commitment_extrinsic(call_data, public_key, &encoded, 4, params)
+    }
+
+    /// Assemble a rolling P-384 transition signed extrinsic (runtime variant 7).
+    /// Transitions the on-chain commitment to `(next_alg, next_hash)` atomically.
+    pub fn encode_p384_transition_extrinsic(
+        &self,
+        call_data: &[u8],
+        public_key: [u8; 32],
+        signature: &crate::keys::P384TransitionSignature,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        let mut encoded = Vec::with_capacity(49 + 96 + 1 + 32);
+        encoded.extend_from_slice(&signature.pubkey);
+        encoded.extend_from_slice(&signature.sig);
+        encoded.push(signature.next_alg);
+        encoded.extend_from_slice(&signature.next_hash);
+        self.encode_pq_commitment_extrinsic(
+            call_data,
+            public_key,
+            &encoded,
+            crate::keys::P384_TRANSITION_SIGNATURE_VERSION,
+            params,
+        )
+    }
+
+    /// Assemble an SLH-DSA-SHAKE-128s migration signature (runtime variant 6).
+    pub fn encode_slh_pq_migration_extrinsic(
+        &self,
+        call_data: &[u8],
+        signer: [u8; 32],
+        sig: &[u8],
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        if sig.len() != crate::keys::PQ_SLH_SIGNATURE_LEN {
+            return Err(CoreError::Codec(
+                "SLH-DSA-SHAKE-128s migration signature must be 7856 bytes".into(),
+            ));
+        }
+        self.encode_signed_extrinsic_inner(
+            call_data,
+            signer,
+            sig,
+            crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION,
+            false,
+            params,
+        )
+    }
+
+    /// Assemble an ML-DSA-44 migration/sudo signature (runtime variant 8).
+    pub fn encode_ml_dsa_44_pq_migration_extrinsic(
+        &self,
+        call_data: &[u8],
+        signature: &crate::keys::MlDsa44PqMigrationSignature,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        if signature.sig.len() != crate::keys::PQ_ML_DSA_44_SIGNATURE_LEN {
+            return Err(CoreError::Codec(
+                "ML-DSA-44 migration signature must be 2420 bytes".into(),
+            ));
+        }
+        self.encode_signed_extrinsic_inner(
+            call_data,
+            signature.signer,
+            &signature.sig,
+            crate::keys::PQ_ML_DSA_44_SIGNATURE_VERSION,
+            false,
+            params,
+        )
+    }
+
     /// Assemble the full signed extrinsic; returns `(bytes, hash)`.
     ///
     /// The metadata-hash *mode* must match what the payload was signed with
-    /// (the digest itself is implied data and never travels in the
-    /// extrinsic — set `params.metadata_hash` accordingly).
+    /// (the digest itself is implied data and never travels in the extrinsic).
     pub fn encode_signed_extrinsic(
         &self,
         call_data: &[u8],
@@ -266,7 +614,27 @@ impl Runtime {
         signature_version: u8,
         params: &TxParams,
     ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
-        let pq = if crate::keys::is_pq_crypto(signature_version) {
+        self.encode_signed_extrinsic_inner(
+            call_data,
+            public_key,
+            signature,
+            signature_version,
+            true,
+            params,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_signed_extrinsic_inner(
+        &self,
+        call_data: &[u8],
+        public_key: [u8; 32],
+        signature: &[u8],
+        signature_version: u8,
+        legacy_crypto_selector: bool,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        let pq = if legacy_crypto_selector && crate::keys::is_pq_crypto(signature_version) {
             let (account, profile, encoded) = if crate::keys::is_falcon_crypto(signature_version) {
                 let address = subtensor_hashed::falcon::SignerAddress::from_bytes(signature)
                     .map_err(|_| {
@@ -295,7 +663,7 @@ impl Runtime {
         } else {
             None
         };
-        let proof = if is_hashed_crypto(signature_version) {
+        let proof = if legacy_crypto_selector && is_hashed_crypto(signature_version) {
             if signature.len() != 136 {
                 return Err(CoreError::Codec(
                     "hashed authorization proof must be 136 bytes".into(),
@@ -387,9 +755,19 @@ impl Runtime {
                     }
                 }
                 body.push(signature_version);
+                if matches!(
+                    signature_version,
+                    crate::keys::PQ_MIGRATION_SIGNATURE_VERSION
+                        | crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION
+                        | crate::keys::PQ_ML_DSA_44_SIGNATURE_VERSION
+                ) {
+                    body.extend_from_slice(&public_key);
+                    crate::codec::encode::compact(signature.len() as u128, &mut body)?;
+                }
             }
         }
         body.extend_from_slice(signature);
+
         body.extend_from_slice(&self.encode_payload_section(Slot::Extrinsic, params)?);
         body.extend_from_slice(call_data);
 
@@ -556,7 +934,7 @@ impl Runtime {
 
 /// The block at which a mortal era starts (cyscale's `Era.birth`).
 pub fn era_birth(period: u64, current: u64) -> u64 {
-    let calculated = period.next_power_of_two().clamp(4, 1 << 16);
+    let calculated = calculated_period(period);
     let quantize_factor = (calculated >> 12).max(1);
     let phase = (current % calculated) / quantize_factor * quantize_factor;
     (current.max(phase) - phase) / calculated * calculated + phase
@@ -741,6 +1119,412 @@ pub(crate) mod hashed_tests {
             era_block_hash: [8; 32],
             metadata_hash: None,
         }
+    }
+
+    fn runtime_with_pq_signature_variants() -> Runtime {
+        let mut runtime = runtime(true);
+        let bytes32 = runtime
+            .types
+            .types
+            .iter()
+            .find_map(|ty| match &ty.ty.type_def {
+                TypeDef::Array(array) if array.len == 32 => Some(ty.id),
+                _ => None,
+            })
+            .unwrap();
+        let u8_id = runtime
+            .types
+            .types
+            .iter()
+            .find_map(|ty| match &ty.ty.type_def {
+                TypeDef::Primitive(scale_info::TypeDefPrimitive::U8) => Some(ty.id),
+                _ => None,
+            })
+            .unwrap();
+        let byte_sequence = runtime
+            .types
+            .types
+            .iter()
+            .find_map(|ty| match &ty.ty.type_def {
+                TypeDef::Sequence(sequence)
+                    if matches!(
+                        runtime.types.resolve(sequence.type_param.id),
+                        Some(element)
+                            if matches!(
+                                element.type_def,
+                                TypeDef::Primitive(scale_info::TypeDefPrimitive::U8)
+                            )
+                    ) =>
+                {
+                    Some(ty.id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let signature_id = runtime.extrinsic.signature_type.unwrap();
+        let mut signature = runtime.types.resolve(signature_id).unwrap().clone();
+        let TypeDef::Variant(variants) = &mut signature.type_def else {
+            panic!("signature enum");
+        };
+        let mut variant = variants.variants[0].clone();
+        variant.name = "PqMlDsa65".into();
+        variant.index = crate::keys::PQ_MIGRATION_SIGNATURE_VERSION;
+        variant.fields = vec![
+            scale_info::Field {
+                name: Some("signer".into()),
+                ty: bytes32.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("sig".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+        ];
+        variants.variants.push(variant.clone());
+        variant.name = "P384Rolling".into();
+        variant.index = 4;
+        variant.fields = vec![
+            scale_info::Field {
+                name: Some("pubkey".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("sig".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("next".into()),
+                ty: bytes32.into(),
+                type_name: None,
+                docs: vec![],
+            },
+        ];
+        variants.variants.push(variant.clone());
+        variant.name = "PqMlDsa65Reveal".into();
+        variant.index = 5;
+        variant.fields = vec![
+            scale_info::Field {
+                name: Some("signer".into()),
+                ty: bytes32.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("pubkey".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("sig".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+        ];
+        variants.variants.push(variant.clone());
+        variant.name = "PqSlhDsaShake128s".into();
+        variant.index = crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION;
+        variant.fields = vec![
+            scale_info::Field {
+                name: Some("signer".into()),
+                ty: bytes32.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("sig".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+        ];
+        variants.variants.push(variant.clone());
+        variant.name = "P384RollingTransition".into();
+        variant.index = crate::keys::P384_TRANSITION_SIGNATURE_VERSION;
+        variant.fields = vec![
+            scale_info::Field {
+                name: Some("pubkey".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("sig".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("next_alg".into()),
+                ty: u8_id.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("next_hash".into()),
+                ty: bytes32.into(),
+                type_name: None,
+                docs: vec![],
+            },
+        ];
+        variants.variants.push(variant);
+        let id = runtime.types.types.len() as u32;
+        runtime
+            .types
+            .types
+            .push(scale_info::PortableType { id, ty: signature });
+        runtime.extrinsic.signature_type = Some(id);
+        runtime
+    }
+
+    #[test]
+    fn pq_migration_v4_encodes_bound_signer_and_full_payload() {
+        let runtime = runtime_with_pq_signature_variants();
+        let call = runtime
+            .compose_call(
+                "System",
+                "remark",
+                &Value::record(vec![("remark".into(), Value::Bytes(vec![7; 300]))]),
+            )
+            .unwrap();
+        let params = params();
+        let payload = runtime
+            .pq_signature_payload(&[9; 32], &call, &params)
+            .unwrap();
+        assert!(payload.len() > 256);
+        assert_ne!(payload, runtime.signature_payload(&call, &params).unwrap());
+        let key = crate::keys::PqMigrationKeypair::from_mini_secret(&[5; 32]).unwrap();
+        let signed = key
+            .sign_for_address_with_randomness([9; 32], &payload, &[3; 32])
+            .unwrap();
+        let (encoded, _) = runtime
+            .encode_pq_migration_extrinsic(&call, &signed, &params)
+            .unwrap();
+        assert!(crate::keys::verify_pq_transaction(
+            key.public_key(),
+            &payload,
+            &signed.sig,
+        ));
+        let mut body = Cursor::new(&encoded);
+        let _ = compact_u128(&mut body).unwrap();
+        assert_eq!(body.byte().unwrap(), 0x84);
+        assert_eq!(body.byte().unwrap(), 0); // MultiAddress::Id
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            body.byte().unwrap(),
+            crate::keys::PQ_MIGRATION_SIGNATURE_VERSION
+        );
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            compact_u128(&mut body).unwrap(),
+            crate::keys::PQ_SIGNATURE_LEN as u128
+        );
+        assert_eq!(
+            body.take(crate::keys::PQ_SIGNATURE_LEN).unwrap(),
+            signed.sig
+        );
+        assert!(encoded.ends_with(&call));
+    }
+
+    #[test]
+    fn pq_commitment_variants_encode_fields_and_exact_extrinsic_lengths() {
+        let runtime = runtime_with_pq_signature_variants();
+        let call = runtime
+            .compose_call(
+                "System",
+                "remark",
+                &Value::record(vec![("remark".into(), Value::Bytes(vec![7; 300]))]),
+            )
+            .unwrap();
+        let params = params();
+        let rolling_key = crate::keys::P384RollingKeypair::from_seed(&[1; 32], 0);
+        let payload = runtime
+            .pq_signature_payload(&[9; 32], &call, &params)
+            .unwrap();
+        assert!(payload.len() > 256);
+        let rolling = rolling_key.sign_next(&[1; 32], &payload).unwrap();
+        let (encoded, _) = runtime
+            .encode_p384_rolling_extrinsic(&call, [9; 32], &rolling, &params)
+            .unwrap();
+        let mut body = Cursor::new(&encoded);
+        let body_len = compact_u128(&mut body).unwrap();
+        assert_eq!(body.byte().unwrap(), 0x84);
+        assert_eq!(body.byte().unwrap(), 0);
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(body.byte().unwrap(), 4);
+        assert_eq!(body.take(49).unwrap(), rolling.pubkey);
+        assert_eq!(body.take(96).unwrap(), rolling.sig);
+        assert_eq!(body.take(32).unwrap(), rolling.next);
+        assert_eq!(
+            body.remaining(),
+            body_len as usize - 1 - 1 - 32 - 1 - 49 - 96 - 32
+        );
+        assert!(crate::keys::verify_p384_rolling_signature(
+            &rolling.pubkey,
+            &rolling.sig,
+            &payload,
+            &rolling.next,
+        ));
+        println!(
+            "P-384 actual encoded System.remark extrinsic: {} bytes; body: {body_len} bytes",
+            encoded.len()
+        );
+        let (rolling_encoded, _) = runtime
+            .encode_p384_rolling_extrinsic(&call, [9; 32], &rolling, &params)
+            .unwrap();
+        assert_eq!(rolling_encoded, encoded);
+        let transition_hash = [0xabu8; 32];
+        let transition = rolling_key
+            .sign_transition(&payload, crate::keys::KEY_ALG_ML_DSA_65, transition_hash)
+            .unwrap();
+        let (transition_encoded, _) = runtime
+            .encode_p384_transition_extrinsic(&call, [9; 32], &transition, &params)
+            .unwrap();
+        let mut tbody = Cursor::new(&transition_encoded);
+        let _ = compact_u128(&mut tbody).unwrap();
+        assert_eq!(tbody.byte().unwrap(), 0x84);
+        assert_eq!(tbody.byte().unwrap(), 0);
+        assert_eq!(tbody.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            tbody.byte().unwrap(),
+            crate::keys::P384_TRANSITION_SIGNATURE_VERSION
+        );
+        assert_eq!(tbody.take(49).unwrap(), transition.pubkey);
+        assert_eq!(tbody.take(96).unwrap(), transition.sig);
+        assert_eq!(tbody.byte().unwrap(), crate::keys::KEY_ALG_ML_DSA_65);
+        assert_eq!(tbody.take(32).unwrap(), transition_hash);
+        assert!(crate::keys::verify_p384_transition_signature(
+            &transition.pubkey,
+            &transition.sig,
+            &payload,
+            transition.next_alg,
+            &transition.next_hash,
+        ));
+        let signed = crate::keys::PqMigrationKeypair::from_mini_secret(&[5; 32])
+            .unwrap()
+            .sign_for_address([9; 32], &payload)
+            .unwrap();
+        let (ordinary_ml, _) = runtime
+            .encode_pq_commitment_extrinsic(&call, [9; 32], &signed.encode(), 3, &params)
+            .unwrap();
+        println!(
+            "ML-DSA bound actual encoded extrinsic: {} bytes",
+            ordinary_ml.len()
+        );
+        let sr = <sp_core::sr25519::Pair as sp_core::Pair>::from_seed_slice(&[6; 32]).unwrap();
+        let sr_sig = sp_core::Pair::sign(&sr, &payload);
+        let (ordinary_sr, _) = runtime
+            .encode_signed_extrinsic(&call, [9; 32], sr_sig.as_ref(), 1, &params)
+            .unwrap();
+        let mut sr_body = Cursor::new(&ordinary_sr);
+        let sr_body_len = compact_u128(&mut sr_body).unwrap();
+        println!(
+            "sr25519 actual encoded extrinsic: {} bytes; body: {sr_body_len}; address+version+signature: 98; extensions+length: {}; call: {}",
+            ordinary_sr.len(),
+            ordinary_sr.len() - 98 - call.len(),
+            call.len()
+        );
+        assert_eq!(ordinary_sr.len() + 113, rolling_encoded.len());
+        println!("P-384 signature+variant delta over sr25519: 113 bytes");
+
+        let mut compact_rolling = rolling.pubkey.to_vec();
+        compact_rolling.extend_from_slice(&rolling.sig);
+        compact_rolling.extend_from_slice(&[0; 4]);
+        let (compact_encoded, _) = runtime
+            .encode_pq_commitment_extrinsic(&call, [9; 32], &compact_rolling, 4, &params)
+            .unwrap();
+        assert_eq!(compact_encoded.len(), ordinary_sr.len() + 85);
+
+        let ml_key = crate::keys::PqMigrationKeypair::from_mini_secret(&[5; 32]).unwrap();
+        let reveal = ml_key
+            .sign_for_address_with_commitment_reveal([9; 32], &payload)
+            .unwrap();
+        let (encoded, _) = runtime
+            .encode_pq_commitment_extrinsic(&call, [9; 32], &reveal, 5, &params)
+            .unwrap();
+        let mut body = Cursor::new(&encoded);
+        let body_len = compact_u128(&mut body).unwrap();
+        assert_eq!(body.byte().unwrap(), 0x84);
+        assert_eq!(body.byte().unwrap(), 0);
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(body.byte().unwrap(), 5);
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            compact_u128(&mut body).unwrap(),
+            crate::keys::PQ_PUBLIC_KEY_LEN as u128
+        );
+        assert_eq!(
+            body.take(crate::keys::PQ_PUBLIC_KEY_LEN).unwrap(),
+            ml_key.public_key().as_slice()
+        );
+        assert_eq!(
+            compact_u128(&mut body).unwrap(),
+            crate::keys::PQ_SIGNATURE_LEN as u128
+        );
+        assert_eq!(
+            body.take(crate::keys::PQ_SIGNATURE_LEN).unwrap(),
+            &reveal[reveal.len() - crate::keys::PQ_SIGNATURE_LEN..]
+        );
+        assert!(encoded.ends_with(&call));
+        assert_eq!(
+            body.remaining(),
+            body_len as usize
+                - 1
+                - 1
+                - 32
+                - 1
+                - 32
+                - 2
+                - crate::keys::PQ_PUBLIC_KEY_LEN
+                - 2
+                - crate::keys::PQ_SIGNATURE_LEN
+        );
+        println!(
+            "ML-DSA reveal actual encoded System.remark extrinsic: {} bytes; body: {body_len} bytes",
+            encoded.len()
+        );
+    }
+
+    #[test]
+    fn slh_pq_migration_v6_uses_variant_six_and_bounded_signature() {
+        let runtime = runtime_with_pq_signature_variants();
+        let call = runtime
+            .compose_call(
+                "System",
+                "remark",
+                &Value::record(vec![("remark".into(), Value::Bytes(vec![7; 300]))]),
+            )
+            .unwrap();
+        let params = params();
+        let payload = runtime
+            .pq_signature_payload(&[9; 32], &call, &params)
+            .unwrap();
+        let key = crate::keys::SlhPqMigrationKeypair::from_mini_secret(&[5; 32]);
+        let signed = key.sign_for_address([9; 32], &payload).unwrap();
+        let (encoded, _) = runtime
+            .encode_slh_pq_migration_extrinsic(&call, signed.signer, &signed.sig, &params)
+            .unwrap();
+        let mut body = Cursor::new(&encoded);
+        let _ = compact_u128(&mut body).unwrap();
+        assert_eq!(body.byte().unwrap(), 0x84);
+        assert_eq!(body.byte().unwrap(), 0);
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            body.byte().unwrap(),
+            crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION
+        );
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(compact_u128(&mut body).unwrap(), 7856);
+        assert_eq!(body.take(7856).unwrap(), signed.sig);
+        assert!(encoded.ends_with(&call));
     }
 
     #[test]

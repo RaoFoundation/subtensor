@@ -631,12 +631,16 @@ mod pallet_benchmarks {
         let new_coldkey: T::AccountId = account("new_coldkey", 0, 0);
         let new_coldkey_hash: T::Hash = <T as frame_system::Config>::Hashing::hash_of(&new_coldkey);
 
-        let ed = <T as pallet_balances::Config>::ExistentialDeposit::get();
-        let swap_cost = Subtensor::<T>::get_key_swap_cost();
-        add_balance_to_coldkey_account::<T>(&coldkey, swap_cost + ed);
-
-        #[extrinsic_call]
-        _(RawOrigin::Signed(coldkey), new_coldkey_hash);
+        #[block]
+        {
+            assert!(
+                Subtensor::<T>::announce_coldkey_swap(
+                    RawOrigin::Signed(coldkey).into(),
+                    new_coldkey_hash
+                )
+                .is_err()
+            );
+        }
     }
 
     #[benchmark]
@@ -644,12 +648,16 @@ mod pallet_benchmarks {
         let coldkey: T::AccountId = account("old_coldkey", 0, 0);
         let new_coldkey: T::AccountId = account("new_coldkey", 0, 0);
 
-        let ed = <T as pallet_balances::Config>::ExistentialDeposit::get();
-        let swap_cost = Subtensor::<T>::get_key_swap_cost();
-        add_balance_to_coldkey_account::<T>(&coldkey, swap_cost + ed);
-
-        #[extrinsic_call]
-        _(RawOrigin::Signed(coldkey), new_coldkey);
+        #[block]
+        {
+            assert!(
+                Subtensor::<T>::announce_coldkey_swap_v2(
+                    RawOrigin::Signed(coldkey).into(),
+                    new_coldkey
+                )
+                .is_err()
+            );
+        }
     }
 
     #[benchmark]
@@ -772,12 +780,7 @@ mod pallet_benchmarks {
         helpers::seed_coldkey_swap_leases::<T>(netuid, &old_coldkey, &new_coldkey);
 
         #[extrinsic_call]
-        _(
-            RawOrigin::Root,
-            old_coldkey.clone(),
-            new_coldkey.clone(),
-            swap_cost,
-        );
+        _(RawOrigin::Signed(old_coldkey.clone()), new_coldkey);
 
         assert!(!ColdkeySwapDisputes::<T>::contains_key(&old_coldkey));
     }
@@ -2139,6 +2142,18 @@ mod pallet_benchmarks {
     }
 
     #[benchmark]
+    fn disassociate_hotkey() {
+        let coldkey: T::AccountId = whitelisted_caller();
+        let hot: T::AccountId = account("A", 0, 1);
+        assert_ok!(Subtensor::<T>::do_try_associate_hotkey(&coldkey, &hot));
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(coldkey.clone()), hot.clone());
+
+        assert!(!Owner::<T>::contains_key(&hot));
+    }
+
+    #[benchmark]
     fn try_associate_hotkey() {
         let coldkey: T::AccountId = whitelisted_caller();
         let hot: T::AccountId = account("A", 0, 1);
@@ -2513,9 +2528,10 @@ mod pallet_benchmarks {
         SubnetMechanism::<T>::insert(netuid, 1);
         SubnetworkN::<T>::insert(netuid, 1);
         Subtensor::<T>::set_tao_weight(u64::MAX);
+        let reserve_tao = TaoBalance::from(100_000_000_000_000_u64);
         set_reserves::<T>(
             netuid,
-            TaoBalance::from(100_000_000_000_000_u64),
+            reserve_tao,
             AlphaBalance::from(100_000_000_000_000_u64),
         );
         RootClaimableThreshold::<T>::insert(NetUid::ROOT, I96F32::from_num(0));
@@ -2536,6 +2552,7 @@ mod pallet_benchmarks {
                 netuid,
                 holding_alpha,
             );
+            Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding_alpha.to_u64());
             BasketShares::<T>::insert(&hotkey, 1_u64);
             BasketRate::<T>::insert(&hotkey, I96F32::from_num(1));
             SubnetAlphaOut::<T>::mutate(netuid, |alpha| {
@@ -2544,6 +2561,8 @@ mod pallet_benchmarks {
             Subtensor::<T>::enqueue_basket_deposit(&hotkey, netuid, 1_000u64.into());
             assert_ok!(Subtensor::<T>::snapshot_deferred_dividends(&hotkey));
         }
+        // Accrue unlock after live holdings exist so claim sells can clear.
+        Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
         SubnetFastMovingPrice::<T>::insert(netuid, U64F64::from_num(2));
 
         let subnets = sp_std::collections::btree_set::BTreeSet::from([NetUid::ROOT]);
@@ -2670,6 +2689,8 @@ mod pallet_benchmarks {
                 Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
                     &hotkey, &escrow, netuid, holding,
                 );
+                Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding.to_u64());
+                Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
             }
         }
 
@@ -2740,6 +2761,8 @@ mod pallet_benchmarks {
                 Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
                     &hotkey, &escrow, netuid, holding,
                 );
+                Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding.to_u64());
+                Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
             }
         }
 
@@ -2787,6 +2810,50 @@ mod pallet_benchmarks {
 
         #[extrinsic_call]
         _(RawOrigin::Signed(coldkey.clone()), hotkey, true);
+    }
+
+    #[benchmark]
+    fn add_stake_and_lock() {
+        let netuid = NetUid::from(1);
+        let tempo: u16 = 1;
+        let seed: u32 = 1;
+
+        Subtensor::<T>::init_new_network(netuid, tempo);
+        SubtokenEnabled::<T>::insert(netuid, true);
+        Subtensor::<T>::set_burn(netuid, benchmark_registration_burn());
+        Subtensor::<T>::set_network_registration_allowed(netuid, true);
+        Subtensor::<T>::set_max_allowed_uids(netuid, 4096);
+        let _ = Subtensor::<T>::start_flow();
+        FlowLockBonusBps::<T>::put(5_000);
+
+        let coldkey: T::AccountId = account("Test", 0, seed);
+        let hotkey: T::AccountId = account("Alice", 0, seed);
+        SubnetOwner::<T>::set(netuid, coldkey.clone());
+
+        let balance_update = TaoBalance::from(900_000_000_000_u64);
+        let limit = TaoBalance::from(6_000_000_000_u64);
+        let amount = TaoBalance::from(44_000_000_000_u64);
+        add_balance_to_coldkey_account::<T>(&coldkey.clone(), balance_update);
+
+        let tao_reserve = TaoBalance::from(150_000_000_000_u64);
+        let alpha_in = AlphaBalance::from(100_000_000_000_u64);
+        set_reserves::<T>(netuid, tao_reserve, alpha_in);
+
+        assert_ok!(Subtensor::<T>::burned_register(
+            RawOrigin::Signed(coldkey.clone()).into(),
+            netuid,
+            hotkey.clone()
+        ));
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(coldkey.clone()),
+            hotkey.clone(),
+            netuid,
+            amount,
+            Some(limit),
+            false,
+        );
     }
 
     #[benchmark]
@@ -2954,6 +3021,49 @@ mod pallet_benchmarks {
             Lock::<T>::iter_prefix((coldkey, netuid))
                 .any(|(locked_hotkey, _)| locked_hotkey == hotkey_dest)
         );
+    }
+
+    #[benchmark]
+    fn associate_pq_evm_key() -> Result<(), BenchmarkError> {
+        let netuid = NetUid::from(1);
+        let evm_key = H160::repeat_byte(7);
+        let hotkey = T::HotkeyOwnerPolicy::benchmark_pq_evm_account(evm_key)
+            .ok_or(BenchmarkError::Stop("missing PQ H160 benchmark binding"))?;
+        let coldkey: T::AccountId = account("coldkey", 0, 0);
+        let uid = 0u16;
+        NetworksAdded::<T>::insert(netuid, true);
+        Owner::<T>::insert(&hotkey, coldkey);
+        Uids::<T>::insert(netuid, &hotkey, uid);
+        let now = T::EvmKeyAssociateRateLimit::get().saturating_add(1);
+        let block: BlockNumberFor<T> = now
+            .try_into()
+            .map_err(|_| BenchmarkError::Stop("block out of range"))?;
+        frame_system::Pallet::<T>::set_block_number(block);
+        // Exercise removal from the previous reverse index as well as insertion into the next.
+        let old_key = H160::repeat_byte(6);
+        Subtensor::<T>::set_associated_evm_address(netuid, uid, old_key, 0);
+        for other_uid in 1..MAX_ASSOCIATED_UIDS_PER_EVM_ADDRESS as u16 {
+            Subtensor::<T>::set_associated_evm_address(netuid, other_uid, old_key, 0);
+            AssociatedUidsByEvmAddress::<T>::mutate(netuid, evm_key, |bucket| {
+                bucket
+                    .try_push((other_uid, 0))
+                    .expect("bounded by the index limit");
+            });
+        }
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(hotkey.clone()),
+            netuid,
+            hotkey.clone(),
+            evm_key,
+        );
+
+        assert_eq!(
+            AssociatedEvmAddress::<T>::get(netuid, uid),
+            Some((evm_key, now))
+        );
+        Ok(())
     }
 
     #[benchmark]
@@ -3171,16 +3281,22 @@ mod pallet_benchmarks {
     #[benchmark]
     fn check_evm_key_association_extension() {
         let netuid = NetUid::from(1);
+        let coldkey: T::AccountId = account("coldkey", 0, 1);
         let hotkey: T::AccountId = account("hotkey", 0, 1);
         let block_number = T::EvmKeyAssociateRateLimit::get().saturating_add(1);
+        let evm_secret_key = benchmark_evm_secret_key();
+        let evm_key = evm_key_from_secret_key(&evm_secret_key);
+        let signature =
+            signature_for_associate_evm_key::<T>(&hotkey, block_number, &evm_secret_key);
         let call = Call::<T>::associate_evm_key {
             netuid,
-            evm_key: H160::zero(),
+            evm_key,
             block_number,
-            signature: ecdsa::Signature::from_raw([0_u8; 65]),
+            signature,
         };
 
         setup_extension_neuron::<T>(netuid, &hotkey);
+        Owner::<T>::insert(&hotkey, &coldkey);
         set_benchmark_block_number::<T>(block_number);
 
         #[block]

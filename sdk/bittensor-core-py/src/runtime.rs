@@ -526,9 +526,47 @@ impl PyRuntime {
             era_block_hash: [0; 32],
             metadata_hash: metadata_hash_enabled.then_some([0; 32]),
         };
+        let result = self.inner.encode_signed_extrinsic(
+            call_data,
+            h256_arg("public_key", public_key)?,
+            signature,
+            signature_version,
+            &params,
+        );
+        let (data, hash) = result.map_err(to_py_err)?;
+        Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
+    }
+
+    /// Encode a SubtensorSignature commitment variant (3, 4, 5 or 7). This is
+    /// distinct from legacy crypto types, whose hashed selector 4 is not the
+    /// rolling wire variant.
+    #[pyo3(signature = (call_data, *, public_key, signature, signature_version, era, nonce, tip=0, tip_asset_id=None, metadata_hash_enabled=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn encode_pq_commitment_extrinsic<'py>(
+        &self,
+        py: Python<'py>,
+        call_data: &[u8],
+        public_key: &[u8],
+        signature: &[u8],
+        signature_version: u8,
+        era: &Bound<'py, PyAny>,
+        nonce: u64,
+        tip: u128,
+        tip_asset_id: Option<u128>,
+        metadata_hash_enabled: bool,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let params = TxParams {
+            era: py_to_value(era)?,
+            nonce,
+            tip,
+            tip_asset_id,
+            genesis_hash: [0; 32],
+            era_block_hash: [0; 32],
+            metadata_hash: metadata_hash_enabled.then_some([0; 32]),
+        };
         let (data, hash) = self
             .inner
-            .encode_signed_extrinsic(
+            .encode_pq_commitment_extrinsic(
                 call_data,
                 h256_arg("public_key", public_key)?,
                 signature,
@@ -537,6 +575,130 @@ impl PyRuntime {
             )
             .map_err(to_py_err)?;
         Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
+    }
+
+    /// Encode a raw SLH migration signature as runtime signature variant 6.
+    #[pyo3(signature = (call_data, *, public_key, signature, signature_version, era, nonce, tip=0, tip_asset_id=None, metadata_hash_enabled=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn encode_slh_pq_migration_extrinsic<'py>(
+        &self,
+        py: Python<'py>,
+        call_data: &[u8],
+        public_key: &[u8],
+        signature: &[u8],
+        signature_version: u8,
+        era: &Bound<'py, PyAny>,
+        nonce: u64,
+        tip: u128,
+        tip_asset_id: Option<u128>,
+        metadata_hash_enabled: bool,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        if signature_version != bittensor_core::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "SLH migration signature must use runtime variant 6",
+            ));
+        }
+        let params = TxParams {
+            era: py_to_value(era)?,
+            nonce,
+            tip,
+            tip_asset_id,
+            genesis_hash: [0; 32],
+            era_block_hash: [0; 32],
+            metadata_hash: metadata_hash_enabled.then_some([0; 32]),
+        };
+        let (data, hash) = self
+            .inner
+            .encode_slh_pq_migration_extrinsic(
+                call_data,
+                h256_arg("public_key", public_key)?,
+                signature,
+                &params,
+            )
+            .map_err(to_py_err)?;
+        Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
+    }
+
+    /// Encode a raw ML-DSA-44 migration/sudo signature as runtime signature variant 8.
+    #[pyo3(signature = (call_data, *, public_key, signature, signature_version, era, nonce, tip=0, tip_asset_id=None, metadata_hash_enabled=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn encode_ml_dsa_44_pq_migration_extrinsic<'py>(
+        &self,
+        py: Python<'py>,
+        call_data: &[u8],
+        public_key: &[u8],
+        signature: &[u8],
+        signature_version: u8,
+        era: &Bound<'py, PyAny>,
+        nonce: u64,
+        tip: u128,
+        tip_asset_id: Option<u128>,
+        metadata_hash_enabled: bool,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        if signature_version != bittensor_core::keys::PQ_ML_DSA_44_SIGNATURE_VERSION {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "ML-DSA-44 migration signature must use runtime variant 8",
+            ));
+        }
+        let params = TxParams {
+            era: py_to_value(era)?,
+            nonce,
+            tip,
+            tip_asset_id,
+            genesis_hash: [0; 32],
+            era_block_hash: [0; 32],
+            metadata_hash: metadata_hash_enabled.then_some([0; 32]),
+        };
+        let sig_bytes: [u8; bittensor_core::keys::PQ_ML_DSA_44_SIGNATURE_LEN] =
+            signature.try_into().map_err(|_| {
+                pyo3::exceptions::PyValueError::new_err(
+                    "ML-DSA-44 migration signature must be 2420 bytes",
+                )
+            })?;
+        let sig = bittensor_core::keys::MlDsa44PqMigrationSignature {
+            signer: h256_arg("public_key", public_key)?,
+            sig: sig_bytes,
+        };
+        let (data, hash) = self
+            .inner
+            .encode_ml_dsa_44_pq_migration_extrinsic(call_data, &sig, &params)
+            .map_err(to_py_err)?;
+        Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
+    }
+
+    /// Full PQ transaction payload; unlike legacy signatures this is never
+    /// shortened with blake2_256, including payloads over 256 bytes.
+    #[pyo3(signature = (call_data, *, account, era, nonce, tip, tip_asset_id, genesis_hash, era_block_hash, metadata_hash=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn pq_signature_payload<'py>(
+        &self,
+        py: Python<'py>,
+        call_data: &[u8],
+        account: &[u8],
+        era: &Bound<'py, PyAny>,
+        nonce: u64,
+        tip: u128,
+        tip_asset_id: Option<u128>,
+        genesis_hash: &[u8],
+        era_block_hash: &[u8],
+        metadata_hash: Option<&[u8]>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let params = TxParams {
+            era: py_to_value(era)?,
+            nonce,
+            tip,
+            tip_asset_id,
+            genesis_hash: h256_arg("genesis_hash", genesis_hash)?,
+            era_block_hash: h256_arg("era_block_hash", era_block_hash)?,
+            metadata_hash: metadata_hash
+                .map(|value| h256_arg("metadata_hash", value))
+                .transpose()?,
+        };
+        let payload = self
+            .inner
+            .pq_signature_payload(&h256_arg("account", account)?, call_data, &params)
+            .map_err(to_py_err)?;
+        Ok(PyBytes::new(py, &payload))
     }
 
     /// Decode one raw extrinsic into its plain value dict.

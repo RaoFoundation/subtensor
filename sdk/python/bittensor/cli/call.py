@@ -55,12 +55,21 @@ import typer
 
 from .. import calls
 from ..executor import nest_origin_wrappers
-from ..shielding import ACCOUNT_REGISTRATION_CALLS, contains_account_registration
+from ..fee_filters import _arg_value
+from ..receiving import parse_recipient
+from ..shielding import (
+    ACCOUNT_REGISTRATION_CALLS,
+    UNCAPPED_BURNED_REGISTRATION_CALLS,
+    burned_registration_requires_shield,
+    ensure_shield_fallback_allowed,
+    iter_dispatch_calls,
+)
+from ..sp_core import ss58_decode
 from . import multisig_helpers as ms_helpers
 from .call_names import resolve_builder_params
 from .context import ctx_of
 from .globals import with_tx_globals
-from .prompt import replay_command
+from .prompt import interactive, replay_command
 
 _MAX_SHOWN = 80  # truncate long param values (e.g. a wasm blob) in dry-run output
 
@@ -78,6 +87,8 @@ def _shield_policy_for_target(target: str) -> tuple[bool, bool]:
     from ..intents import REGISTRY
 
     pair = (pallet, function)
+    if pair in UNCAPPED_BURNED_REGISTRATION_CALLS:
+        return True, True
     default = pair in ACCOUNT_REGISTRATION_CALLS
     for cls in REGISTRY.values():
         if pair not in cls.wraps:
@@ -215,6 +226,9 @@ def call(
         help="Other signers only: wallet names, address-book names, or ss58 "
         "(comma/space-separated); your -w wallet coldkey is added.",
     ),
+    confirm_destination: Optional[str] = typer.Option(
+        None, "--confirm-destination", help="Independently confirm a coldkey-swap destination."
+    ),
     expected_call_hash: Optional[str] = typer.Option(
         None,
         "--expected-call-hash",
@@ -265,6 +279,8 @@ def call(
     force_proxy_type = app_ctx.force_proxy_type
     if force_proxy_type is not None and proxy_for is None:
         raise typer.BadParameter("requires --proxy-for", param_hint="--force-proxy-type")
+    if app_ctx.proxied_carrier and proxy_for is None:
+        raise typer.BadParameter("requires --proxy-for", param_hint="--proxied-carrier")
     threshold, sigs, preset, _signatory_refs = _resolve_multisig(
         app_ctx,
         multisig_name=multisig,
@@ -278,12 +294,54 @@ def call(
     account_mode = getattr(app_ctx, "multisig_account_mode", "legacy")
     builder = _resolve_builder(target)
     params = resolve_builder_params(app_ctx, target, _load_params(args, args_file))
+    coldkey_swap = ("SubtensorModule", "swap_coldkey")
     shield_default, shield_required = _shield_policy_for_target(target)
 
-    async def _registration_default(client):
-        return await contains_account_registration(client._substrate, builder(**params))
+    def confirm_swap(destination):
+        confirmation = confirm_destination
+        if confirmation is None and interactive(app_ctx):
+            app_ctx.output.message(f"This irreversible swap moves ownership to {destination}.")
+            confirmation = typer.prompt("Retype the destination address", err=True)
+        try:
+            confirmed = (
+                isinstance(destination, str)
+                and confirmation is not None
+                and (
+                    ss58_decode(parse_recipient(confirmation.strip()).account)
+                    == ss58_decode(parse_recipient(destination).account)
+                )
+            )
+        except ValueError:
+            confirmed = False
+        if not confirmed:
+            raise typer.BadParameter(
+                "pass the full matching coldkey swap address", param_hint="--confirm-destination"
+            )
 
-    shield_default = shield_default or app_ctx.run(_registration_default)
+    direct_swap = target == ".".join(coldkey_swap)
+    if direct_swap and not app_ctx.dry_run:
+        confirm_swap(params.get("destination_coldkey"))
+
+    async def _inspect(client):
+        registration = False
+        destinations = []
+        raw_call = builder(**params)
+        async for pair, decoded in iter_dispatch_calls(client._substrate, raw_call):
+            registration |= pair in ACCOUNT_REGISTRATION_CALLS
+            if pair == coldkey_swap:
+                destinations.append(_arg_value(decoded, "destination_coldkey"))
+        try:
+            required = await burned_registration_requires_shield(client._substrate, raw_call)
+        except ValueError as error:
+            raise typer.BadParameter(str(error), param_hint="TARGET") from error
+        return registration, required, list(dict.fromkeys(destinations))
+
+    registration, registration_required, swap_destinations = app_ctx.run(_inspect)
+    if not direct_swap and not app_ctx.dry_run:
+        for destination in swap_destinations:
+            confirm_swap(destination)
+    shield_required = shield_required or registration_required
+    shield_default = shield_default or registration or shield_required
     shield, shield_forced = app_ctx.resolve_mev_shield(
         default=shield_default, required=shield_required, op=target
     )
@@ -291,16 +349,27 @@ def call(
         str(getattr(force_proxy_type, "value", force_proxy_type)) if force_proxy_type else None
     )
     via_multisig = threshold is not None
+    if app_ctx.proxied_carrier and via_multisig:
+        raise typer.BadParameter(
+            "cannot apply to a multisig approval: the multisig, not the member "
+            "signing the carrier, is the registered proxy",
+            param_hint="--proxied-carrier",
+        )
+    carrier = (
+        {"carrier_real": proxy_for, "carrier_proxy_type": proxy_type_value}
+        if app_ctx.proxied_carrier
+        else {}
+    )
     timepoint = _multisig_timepoint(multisig_operation)
     if expected_call_hash is not None and not re.fullmatch(
         r"0x[0-9a-fA-F]{64}", expected_call_hash
     ):
         raise typer.BadParameter("expected a 32-byte hex hash", param_hint="--expected-call-hash")
     if timepoint is not ... and (
-        not via_multisig or threshold < 2 or shield or len(app_ctx.signatory_wallets) > 1
+        not via_multisig or threshold < 2 or len(app_ctx.signatory_wallets) > 1
     ):
         raise typer.BadParameter(
-            "requires one unshielded approval of a multisig with threshold at least two",
+            "requires one approval of a multisig with threshold at least two",
             param_hint="--multisig-operation",
         )
     if expected_spec_version is not None and (timepoint is ... or expected_call_hash is None):
@@ -651,13 +720,16 @@ def call(
                 )
                 if use_shield:
                     await app_ctx._prepare_two_stage_signer(signing)
+                shield_carrier = carrier if use_shield else {}
                 if expected_call_hash is not None:
                     composed = await compose_checked(client)
                     result = await client.submit_call(
-                        composed, signing, signer=signer, shielded=use_shield
+                        composed, signing, signer=signer, shielded=use_shield, **shield_carrier
                     )
                 else:
-                    result = await _submit(client, prepare, signing, signer, shielded=use_shield)
+                    result = await _submit(
+                        client, prepare, signing, signer, shielded=use_shield, **shield_carrier
+                    )
                 return result
             finally:
                 await _release_signer(signing, result)
@@ -685,6 +757,7 @@ async def _honor_shield(
             ),
         )
         raise typer.Exit(2)
+    await ensure_shield_fallback_allowed(client._substrate)
     app_ctx.output.message(
         "[dim]MEV shield is not active on this network — submitting unshielded[/dim]"
     )
@@ -702,12 +775,13 @@ async def _multisig_address(client, signatories, threshold, *, account_mode="leg
     return ms.address
 
 
-async def _submit(client, prepare, wallet, signer, shielded: bool = False):
+async def _submit(client, prepare, wallet, signer, shielded: bool = False, **carrier):
     return await client.submit_call(
         await prepare(client),
         wallet,
         signer=signer,
         shielded=shielded,
+        **carrier,
     )
 
 

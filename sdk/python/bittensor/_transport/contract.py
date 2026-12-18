@@ -24,6 +24,19 @@ class HashedSigningSnapshot:
     generation: int
     commitment: bytes
     nonce: int
+    auto_register_deposit_rao: int = 0
+
+    def same_authority(self, other: HashedSigningSnapshot) -> bool:
+        """Compare pinned finalized authority state ignoring per-call auto-register quotes."""
+        return (
+            self.block_hash == other.block_hash
+            and self.address == other.address
+            and self.crypto_type == other.crypto_type
+            and self.descriptor == other.descriptor
+            and self.generation == other.generation
+            and self.commitment == other.commitment
+            and self.nonce == other.nonce
+        )
 
 
 @dataclass(frozen=True)
@@ -55,6 +68,7 @@ class SignedExtrinsic:
     # Local reservation bookkeeping, never encoded into the transaction.
     signer_address: Optional[str] = None
     nonce: Optional[int] = None
+    mortal_era_deadline: Optional[int] = None
 
     @property
     def data_hex(self) -> str:
@@ -119,6 +133,28 @@ class UnsignedExtrinsic:
     # build the RFC-0078 extrinsic proof.
     included_in_extrinsic: bytes
     included_in_signed_data: bytes
+    # Reconstructed from the account-bound payload when importing an offline transaction.
+    _pq_migration: bool = field(default=False, compare=False)
+
+    _PUBLIC_FIELDS: ClassVar[tuple[str, ...]] = (
+        "call_data",
+        "address",
+        "public_key",
+        "crypto_type",
+        "era",
+        "nonce",
+        "tip",
+        "tip_asset_id",
+        "genesis_hash",
+        "era_block_hash",
+        "spec_version",
+        "transaction_version",
+        "metadata_hash",
+        "payload",
+        "payload_json",
+        "included_in_extrinsic",
+        "included_in_signed_data",
+    )
 
     _BYTES_FIELDS: ClassVar[tuple[str, ...]] = (
         "call_data",
@@ -136,6 +172,7 @@ class UnsignedExtrinsic:
     def to_dict(self) -> dict:
         """A JSON-native dict (bytes as 0x-hex) that ``from_dict`` reconstructs exactly."""
         out = asdict(self)
+        out.pop("_pq_migration")
         for name in self._BYTES_FIELDS:
             if out[name] is not None:
                 out[name] = "0x" + out[name].hex()
@@ -143,11 +180,38 @@ class UnsignedExtrinsic:
 
     @classmethod
     def from_dict(cls, data: dict) -> "UnsignedExtrinsic":
-        values = dict(data)
+        if not isinstance(data, dict):
+            raise TypeError("UnsignedExtrinsic data must be a dict")
+        private_keys = [key for key in data if isinstance(key, str) and key.startswith("_")]
+        if private_keys:
+            raise ValueError(
+                "serialized prepared extrinsics cannot set private routing fields: "
+                + ", ".join(sorted(private_keys))
+            )
+        unexpected = [key for key in data if key not in cls._PUBLIC_FIELDS]
+        if unexpected:
+            raise ValueError(
+                "unexpected fields in serialized UnsignedExtrinsic: "
+                + ", ".join(sorted(map(str, unexpected)))
+            )
+        values = {name: data[name] for name in cls._PUBLIC_FIELDS if name in data}
         for name in cls._BYTES_FIELDS:
             if isinstance(values.get(name), str):
                 values[name] = bytes.fromhex(values[name].removeprefix("0x"))
-        return cls(**values)
+        # The account-bound payload identifies the signing protocol even in older
+        # exports. Never trust a caller-supplied private routing flag.
+        from ..pq_migration import migration_transaction_payload
+
+        unsigned = cls(**values)
+        fields = (
+            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
+        )
+        unsigned._pq_migration = (
+            unsigned.crypto_type in (3, 4, 5, 6, 7, 8)
+            and len(unsigned.public_key) == 32
+            and unsigned.payload == migration_transaction_payload(unsigned.public_key, fields)
+        )
+        return unsigned
 
 
 @dataclass

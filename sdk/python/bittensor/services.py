@@ -275,6 +275,7 @@ class Operation:
     # json, form (urlencoded), multipart, or raw: bytes or text as they are
     body_kind: str = field(default="json", repr=False)
     spec: _Spec = field(default_factory=_Spec, repr=False, compare=False)
+    _operation_id: str = field(default="", repr=False, compare=False)  # before name collisions
 
     def prepare(self, inputs: Optional[Mapping[str, Any]] = None, *, body: Any = _NOT_GIVEN):
         """Construct the unsigned request without network or wallet access.
@@ -492,6 +493,56 @@ class Service(ServiceDocument):
     tags: Mapping[str, str] = field(default_factory=dict, repr=False)
     skipped: tuple[Skipped, ...] = field(default=(), repr=False)
     spec_urls: tuple[str, ...] = field(default=(), repr=False)  # every spec it offers from
+
+    @property
+    def key_operations(self) -> dict[str, Operation]:
+        """The signed key operations the service names by OpenAPI operationId."""
+        return self.resolve_key_operations()[0]
+
+    def resolve_key_operations(self) -> tuple[dict[str, Operation], dict[str, str]]:
+        """Return the available key actions and a reason for each invalid declaration."""
+        if "keys" not in self.document:
+            return {}, {}
+        keys = self.document["keys"]
+        if not isinstance(keys, dict):
+            return {}, {"create": "keys must be an object"}
+        incomplete = next((skip for skip in self.skipped if not skip.method), None)
+        if incomplete is not None:
+            reason = _line(
+                f"cannot resolve key operations while API discovery is incomplete: {incomplete}"
+            )
+            actions = [
+                action
+                for action in ("create", "list", "revoke")
+                if action == "create" or action in keys
+            ]
+            return {}, {action: reason for action in actions}
+        found = {}
+        problems = {}
+        for action in ("create", "list", "revoke"):
+            if action != "create" and action not in keys:
+                continue
+            field = f"keys.{action}.operationId"
+            name = _get(keys, action, "operationId")
+            label = _line(name) if isinstance(name, str) else ""
+            if not label:
+                problems[action] = f"{field} must be a nonempty string"
+                continue
+            matches = [op for op in self.operations.values() if op._operation_id == name]
+            skipped = [skip for skip in self.skipped if skip.id == label]
+            if len(matches) + len(skipped) > 1:
+                reason = "matches multiple operations"
+            elif skipped:
+                reason = skipped[0].reason
+            elif not matches:
+                reason = "matches no operation in the loaded OpenAPI specs"
+            elif matches[0].auth == "open":
+                reason = "does not accept btauth/1"
+            else:
+                found[action] = matches[0]
+                continue
+            problems[action] = _line(f"{field} {label!r} {reason}")
+        return (found if "create" in found else {}), problems
 
     def operation(self, name: str) -> Operation:
         """An operation by its id, its command name (``rent-by-spec``) or its tool name."""
@@ -1154,8 +1205,9 @@ def _operations(
                     + _node_cost(path, op_id, op.get("summary"), op.get("description")),
                 )
                 name = f"{method.upper()} {path}"
-                op_id = op_id.strip() if isinstance(op_id, str) and _kebab(op_id) else name
-                given = "" if op_id == name else _line(op_id)
+                published_id = op_id if isinstance(op_id, str) else ""
+                op_id = published_id.strip() if _kebab(published_id) else name
+                given = _line(published_id) if published_id else ""
                 skip = functools.partial(Skipped, method.upper(), _line(path), given)
                 try:
                     if not path.startswith("/") or "?" in path or "#" in path:
@@ -1219,6 +1271,7 @@ def _operations(
                         continue
                 operation = Operation(
                     id=op_id,
+                    _operation_id=published_id,
                     method=method.upper(),
                     path=path,
                     auth=auth,

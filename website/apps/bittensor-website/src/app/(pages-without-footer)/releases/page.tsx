@@ -23,20 +23,84 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v509',
+    date: 'Proposed',
+    title: 'The Flow Gate',
+    summary:
+      'Credited flow ranks subnets at the emission gate. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call.',
+    href: '/releases/v509-upgrade',
+  },
+  {
+    tag: 'v508',
+    date: 'Proposed',
+    title: 'Runtime and Python SDK',
+    summary:
+      'Raises the runtime spec from 507 to 508. Force-settle shorts at end; measured ' +
+      'staker-yield EMA (no APR floor) with utilisation scaling; root-stake collateral; ' +
+      'pool liquidity tax default off; unified TAO burn/recycle switch; ProxyType::Lending. ' +
+      'Ships Python SDK 11.3.14 / bittensor-core 0.1.21.',
+    href: '/releases/v508-upgrade',
+  },
+  {
+    tag: 'v505',
+    date: 'Proposed',
+    title: 'Runtime and Python SDK',
+    summary:
+      'Raises the runtime spec to 505 with release-503 (Lending, RealPaysFee, proxied MEV ' +
+      'Shield) plus lending-v2.3-shorts fixes, and ships Python SDK 11.3.12 / bittensor-core 0.1.19.',
+    href: '/releases/v505-upgrade',
+  },
+  {
+    tag: 'v503',
+    date: 'Proposed',
+    title: 'Runtime and Python SDK',
+    summary:
+      'Raises the runtime spec from 502 to 503 and introduces Lending for shorts, longs, and ' +
+      'buying longs on subnet alpha, all switched off at launch. Ships Python SDK 11.3.12 / ' +
+      'bittensor-core 0.1.19.',
+    href: '/releases/v503-upgrade',
+  },
+  {
+    tag: 'v502',
+    date: 'Released',
+    title: 'Runtime Hardening',
+    summary:
+      'Raises the runtime spec to 502 (transaction_version 3) with runtime hardening across ' +
+      'transaction validation, staking, swaps, crowdloans, commitments, and EVM and contract ' +
+      'metering.',
+    href: '/releases/v502-upgrade',
+  },
+  {
+    tag: 'v501',
+    date: 'Proposed',
+    title: 'Runtime and Python SDK',
+    summary:
+      'Raises the runtime spec to 501 without changing calls, migrations, or parameters ' +
+      'relative to V500, and ships Python SDK 11.3.11 / bittensor-core 0.1.18.',
+    href: '/releases/v501-upgrade',
+  },
+  {
+    tag: 'v500',
+    date: 'Proposed',
+    title: 'Post-Quantum Key Migration, PQ Consensus Authorities, and Immediate Coldkey Swaps',
+    summary:
+      'Raises runtime spec to 500 (transaction_version 3), adds pallet-pq-keys for in-place ' +
+      'post-quantum migration and pluggable PQ consensus authorities, executes new coldkey swaps ' +
+      'immediately at call index 200, and pairs with Python SDK 11.3.10 / bittensor-core 0.1.17.',
+    href: '/releases/v500-upgrade',
+  },
+  {
     tag: 'v499',
     date: 'Proposed',
-    title: 'Canonical Rails and the Bridge to Base',
+    title: 'Hotkey Disassociation, Runtime Hardening, and Gamma Service Keys',
     summary:
-      'Pay USDC from a wallet on Base, a contract wallet too, and get canonical TAO, a subnet ' +
-      'token, a validator basket or service credits. The payer needs only USDC: the protocol ' +
-      'pays to carry each message. Bittensor settles each order, and every token redeems ' +
-      'there. The release adds tUSD, a native dollar asset that a bridge mints one for one ' +
-      'against USDC in a vault on Base; a TAO/tUSD pool that root enables; an index hotkey for ' +
-      'each subnet; validator baskets, which stake TAO at a weighted set of root validators; ' +
-      'limits in dollars on what the bridges of a chain carry; the bridge contracts on Base; ' +
-      'a bridge signer that each validator node runs; Python SDK 11.3.9 with the btcli bridge ' +
-      'and pool commands; and the /swap page. Everything ships switched off, and root turns it on.',
-    href: '/releases/canonical-rails',
+      'Adds SubtensorModule::disassociate_hotkey to release unused hotkeys, fixes double-weighted ' +
+      'multi-mechanism Yuma Emission aggregation, cuts Gamma emission whitelist weight, hardens ' +
+      'PQ/hashed verification, delegate policy, limit-order keep-alive, and EVM RPC state ' +
+      'overrides, and ships Python SDK 11.3.9 / bittensor-core 0.1.16 with Gamma service API ' +
+      'keys (btcli service key), PQ verify_message rejection, Ed25519 zeroization, and ' +
+      'secret-free key derivation errors.',
+    href: '/releases/v499-upgrade',
   },
   {
     tag: 'v498',

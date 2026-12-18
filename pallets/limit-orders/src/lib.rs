@@ -27,6 +27,17 @@ use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::OrderSwapInterface;
 
+/// Authorization policy for a classical signature made by the order owner.
+pub trait OwnerAuthPolicy<AccountId> {
+    fn allows(owner: &AccountId) -> bool;
+}
+
+impl<AccountId> OwnerAuthPolicy<AccountId> for () {
+    fn allows(_: &AccountId) -> bool {
+        true
+    }
+}
+
 /// Ledger's raw-signing size limit — `MAX_SIGN_SIZE` in the Zondax Polkadot app
 /// (`app/src/coin.h`), mirroring the 256-byte rule Substrate applies to extrinsic
 /// signing payloads.
@@ -40,6 +51,13 @@ use subtensor_swap_interface::OrderSwapInterface;
 /// what-you-see-is-what-you-sign — the on-chain verifier just has to accept the
 /// hashed commitment as well (see `verify_readable`).
 pub const LEDGER_MAX_SIGN_SIZE: usize = 256;
+
+/// Prefix of the canonical human-readable ("clear-signing") order message.
+pub const READABLE_MESSAGE_PREFIX: &str = "Limit order";
+
+/// Prefix of the legacy human-readable order message. Signatures over the legacy
+/// rendering are still accepted for backward compatibility.
+pub const LEGACY_READABLE_MESSAGE_PREFIX: &str = "TAO.com order";
 
 // ── Data structures ──────────────────────────────────────────────────────────
 
@@ -342,6 +360,9 @@ pub mod pallet {
 
         /// Execution freezes for authenticated owners, including protected accounts.
         type AuthenticatedOrderSignerFilter: Contains<Self::AccountId>;
+
+        /// Policy applied when verifying a classical signature from the order owner.
+        type OwnerAuthPolicy: OwnerAuthPolicy<Self::AccountId>;
 
         /// Time provider for expiry checks.
         type TimeProvider: UnixTime;
@@ -844,7 +865,8 @@ pub mod pallet {
             T::PalletId::get().into_account_truncating()
         }
 
-        /// Transfer `fee_tao` from `signer` to `recipient`.
+        /// Transfer `fee_tao` from `signer` to `recipient`, allowing `signer`
+        /// to drain to zero (used for the pallet intermediary account).
         /// Returns an error if the transfer fails, causing the surrounding operation to revert.
         /// Does nothing when `fee_tao` is zero.
         fn forward_fee(
@@ -858,6 +880,20 @@ pub mod pallet {
             T::SwapInterface::transfer_tao(signer, recipient, fee_tao)
         }
 
+        /// Transfer `fee_tao` from a maker `signer` to `recipient` while
+        /// preserving the maker account above ED so order execution cannot
+        /// silently reap the maker and wipe remaining `ApprovedOrders`.
+        fn forward_fee_keep_alive(
+            signer: &T::AccountId,
+            recipient: &T::AccountId,
+            fee_tao: TaoBalance,
+        ) -> DispatchResult {
+            if fee_tao.is_zero() {
+                return Ok(());
+            }
+            T::SwapInterface::transfer_tao_keep_alive(signer, recipient, fee_tao)
+        }
+
         /// Verify the signature over the **raw** SCALE-encoded order — the original,
         /// non-Ledger form a software wallet signing arbitrary bytes produces.
         /// Accepts sr25519 and ed25519; rejects ecdsa.
@@ -865,10 +901,11 @@ pub mod pallet {
             matches!(
                 signed_order.signature,
                 OrderSignature::Sr25519(_) | OrderSignature::Ed25519(_)
-            ) && signed_order.signature.verify(
-                signed_order.order.encode().as_slice(),
-                signed_order.order.signer(),
-            )
+            ) && T::OwnerAuthPolicy::allows(signed_order.order.signer())
+                && signed_order.signature.verify(
+                    signed_order.order.encode().as_slice(),
+                    signed_order.order.signer(),
+                )
         }
 
         /// Verify the signature over the **wrapped order hash** — the Ledger/`signRaw`
@@ -889,9 +926,10 @@ pub mod pallet {
             matches!(
                 signed_order.signature,
                 OrderSignature::Sr25519(_) | OrderSignature::Ed25519(_)
-            ) && signed_order
-                .signature
-                .verify(payload.as_slice(), signed_order.order.signer())
+            ) && T::OwnerAuthPolicy::allows(signed_order.order.signer())
+                && signed_order
+                    .signature
+                    .verify(payload.as_slice(), signed_order.order.signer())
         }
 
         /// Render `who` into its SS58 (base58check) string, reproducing
@@ -912,6 +950,18 @@ pub mod pallet {
         /// load-bearing: it prevents a signature produced for an "any relayer" order
         /// from being transplanted onto an "empty relayer list" order (or vice versa).
         pub(crate) fn render_order(order: &VersionedOrder<T::AccountId>) -> Vec<u8> {
+            Self::render_order_with_prefix(order, READABLE_MESSAGE_PREFIX)
+        }
+
+        /// The legacy rendering, which starts with `LEGACY_READABLE_MESSAGE_PREFIX`
+        /// instead of `READABLE_MESSAGE_PREFIX`. Still accepted by
+        /// `verify_readable` so orders signed before the prefix change, and
+        /// clients that still produce the legacy wording, keep verifying.
+        pub(crate) fn render_order_legacy(order: &VersionedOrder<T::AccountId>) -> Vec<u8> {
+            Self::render_order_with_prefix(order, LEGACY_READABLE_MESSAGE_PREFIX)
+        }
+
+        fn render_order_with_prefix(order: &VersionedOrder<T::AccountId>, prefix: &str) -> Vec<u8> {
             let version = order.version_tag();
             let o = order.view();
 
@@ -958,7 +1008,7 @@ pub mod pallet {
             };
 
             let msg = format!(
-                "TAO.com order {version}: {label} {amount} on subnet {netuid}, \
+                "{prefix} {version}: {label} {amount} on subnet {netuid}, \
 {price_word} {limit_price}, expiry {expiry}, hotkey {hotkey}, \
 fee {fee_rate} to {fee_recipient}, relayer {relayer}, \
 max slippage {max_slippage}, chain {chain_id}, \
@@ -979,6 +1029,7 @@ partial fills {partial}, signer {signer}{tail}",
                 partial = o.partial_fills_enabled,
                 signer = Self::render_account(&o.signer),
                 tail = tail,
+                prefix = prefix,
             );
 
             msg.into_bytes()
@@ -1004,8 +1055,19 @@ partial fills {partial}, signer {signer}{tail}",
         /// Ledger form at all — it has no `<Bytes>…</Bytes>` envelope, which the device's
         /// `tx_raw_parse` requires, so a Ledger can never produce it.
         pub(crate) fn verify_readable(signed_order: &SignedOrder<T::AccountId>) -> bool {
-            let msg = Self::render_order(&signed_order.order);
-            let payload = [b"<Bytes>".as_slice(), &msg, b"</Bytes>".as_slice()].concat();
+            // Accept the canonical `Limit order` rendering, and fall back to the legacy
+            // `TAO.com order` rendering so already-signed orders and existing clients
+            // keep verifying. The canonical form is checked first.
+            Self::verify_readable_message(signed_order, &Self::render_order(&signed_order.order))
+                || Self::verify_readable_message(
+                    signed_order,
+                    &Self::render_order_legacy(&signed_order.order),
+                )
+        }
+
+        /// Check the readable-form signature against one rendered message `msg`.
+        fn verify_readable_message(signed_order: &SignedOrder<T::AccountId>, msg: &[u8]) -> bool {
+            let payload = [b"<Bytes>".as_slice(), msg, b"</Bytes>".as_slice()].concat();
             let signed_bytes = if payload.len() > LEDGER_MAX_SIGN_SIZE {
                 sp_core::hashing::blake2_256(&payload).to_vec()
             } else {
@@ -1014,9 +1076,10 @@ partial fills {partial}, signer {signer}{tail}",
             matches!(
                 signed_order.signature,
                 OrderSignature::Sr25519(_) | OrderSignature::Ed25519(_)
-            ) && signed_order
-                .signature
-                .verify(signed_bytes.as_slice(), signed_order.order.signer())
+            ) && T::OwnerAuthPolicy::allows(signed_order.order.signer())
+                && signed_order
+                    .signature
+                    .verify(signed_bytes.as_slice(), signed_order.order.signer())
         }
 
         /// Validates all execution preconditions for a signed order.
@@ -1121,11 +1184,7 @@ partial fills {partial}, signer {signer}{tail}",
                     Error::<T>::RelayerMissMatch
                 );
             }
-            // Resolve after cheap deterministic checks so a bad order still
-            // reports its precise reason, and so v1 never pays for a storage read.
-            let (amount, provider) = Self::resolve_amount(order, now_ms)?;
-
-            if let Some(partial_fill) = partial_fill {
+            if partial_fill.is_some() {
                 ensure!(
                     !order.amount.is_linked(),
                     Error::<T>::PartialFillNotSupportedForLinkedAmount
@@ -1142,6 +1201,12 @@ partial fills {partial}, signer {signer}{tail}",
                     order.partial_fills_enabled,
                     Error::<T>::PartialFillsNotEnabled
                 );
+            }
+            // Resolve after cheap deterministic checks so a bad order still
+            // reports its precise reason, and so v1 never pays for a storage read.
+            let (amount, provider) = Self::resolve_amount(order, now_ms)?;
+
+            if let Some(partial_fill) = partial_fill {
                 let max_fill =
                     if let Some(OrderStatus::PartiallyFilled(already_filled)) = order_status {
                         amount.saturating_sub(already_filled)
@@ -1190,7 +1255,17 @@ partial fills {partial}, signer {signer}{tail}",
             );
             ensure!(now_ms <= record.expires_at, Error::<T>::LinkedOutputExpired);
 
-            let amount = pct.mul_floor(record.total);
+            let mut amount = pct.mul_floor(record.total);
+            if order.order_type.is_buy() {
+                // Keep-alive maker debits must leave the existential deposit intact.
+                // Only trim the <= ED keep-alive shortfall when the maker actually holds
+                // the full resolved amount in spendable balance, so genuinely underfunded
+                // linked buys fail instead of partially filling for dust.
+                if T::SwapInterface::expendable_tao_balance(&order.signer).to_u64() >= amount {
+                    amount = amount
+                        .min(T::SwapInterface::keep_alive_tao_balance(&order.signer).to_u64());
+                }
+            }
             ensure!(amount > 0, Error::<T>::LinkedAmountResolvedToZero);
 
             Ok((amount, Some(provider)))
@@ -1343,8 +1418,8 @@ partial fills {partial}, signer {signer}{tail}",
                     true,
                 )?;
 
-                // Forward the fee TAO to the order's fee recipient.
-                Self::forward_fee(&order.signer, &order.fee_recipient, fee_tao)?;
+                // Forward the fee TAO to the order's fee recipient without reaping the maker.
+                Self::forward_fee_keep_alive(&order.signer, &order.fee_recipient, fee_tao)?;
                 (tao_after_fee.to_u64(), alpha_out.to_u64())
             } else {
                 // partial fill validations have passed, it is safe here to do this
@@ -1360,9 +1435,9 @@ partial fills {partial}, signer {signer}{tail}",
                     true,
                 )?;
 
-                // Deduct fee from TAO output and forward to the order's fee recipient.
+                // Deduct fee from TAO output and forward to the order's fee recipient without reaping the maker.
                 let fee_tao = TaoBalance::from(order.fee_rate.mul_floor(tao_out.to_u64()));
-                Self::forward_fee(&order.signer, &order.fee_recipient, fee_tao)?;
+                Self::forward_fee_keep_alive(&order.signer, &order.fee_recipient, fee_tao)?;
                 (alpha_in.to_u64(), tao_out.saturating_sub(fee_tao).to_u64())
             };
 
@@ -1674,7 +1749,11 @@ partial fills {partial}, signer {signer}{tail}",
             netuid: NetUid,
         ) -> DispatchResult {
             for e in buys.iter() {
-                T::SwapInterface::transfer_tao(&e.signer, pallet_acct, TaoBalance::from(e.gross))?;
+                T::SwapInterface::transfer_tao_keep_alive(
+                    &e.signer,
+                    pallet_acct,
+                    TaoBalance::from(e.gross),
+                )?;
             }
             for e in sells.iter() {
                 T::SwapInterface::transfer_staked_alpha(

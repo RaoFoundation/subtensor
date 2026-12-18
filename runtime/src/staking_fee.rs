@@ -113,7 +113,6 @@ pub fn fee_weight_cap_459(call: &RuntimeCall) -> Option<Weight> {
             SubtensorCall::swap_hotkey { .. } | SubtensorCall::swap_hotkey_v2 { .. } => {
                 672_080_000_000
             }
-            SubtensorCall::swap_coldkey { .. } => 27_790_000_000,
             SubtensorCall::swap_coldkey_announced { .. } => 26_760_000_000,
             SubtensorCall::terminate_lease { .. } => 64_056_000_937,
             SubtensorCall::stake_into_basket { .. } => 147_420_000_000,
@@ -145,23 +144,8 @@ pub fn fee_weight_cap_459(call: &RuntimeCall) -> Option<Weight> {
 /// Number of `StakingHotkeys` walks the declaration of `call` includes.
 fn staking_walks(call: &RuntimeCall) -> u64 {
     match call {
-        RuntimeCall::SubtensorModule(
-            SubtensorCall::remove_stake { .. }
-            | SubtensorCall::remove_stake_limit { .. }
-            | SubtensorCall::remove_stake_full_limit { .. }
-            | SubtensorCall::move_stake { .. }
-            | SubtensorCall::move_stake_limit { .. }
-            | SubtensorCall::transfer_stake { .. }
-            | SubtensorCall::transfer_stake_and_hotkey { .. }
-            | SubtensorCall::swap_stake { .. }
-            | SubtensorCall::swap_stake_limit { .. },
-        ) => 1,
-        RuntimeCall::SubtensorModule(
-            SubtensorCall::unstake_all { .. } | SubtensorCall::unstake_all_alpha { .. },
-        ) => {
-            // Match unstake_all_worst_case_work exactly, including small networks.
-            u64::from(pallet_subtensor::TotalNetworks::<Runtime>::get())
-                .min(u64::from(pallet_subtensor::MAX_UNSTAKE_ALL_LEGS))
+        RuntimeCall::SubtensorModule(subtensor_call) => {
+            pallet_subtensor::Pallet::<Runtime>::declared_staking_hotkeys_walks(subtensor_call)
         }
         _ => 0,
     }
@@ -1155,11 +1139,6 @@ mod tests {
                 new_hotkey: signer(),
                 netuid: None,
             }),
-            RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey {
-                old_coldkey: other.clone(),
-                new_coldkey: signer(),
-                swap_cost: Balance::new(1),
-            }),
             RuntimeCall::SubtensorModule(SubtensorCall::stake_into_basket {
                 hotkey: other.clone(),
                 amount_staked: Balance::new(1),
@@ -1214,6 +1193,61 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn coldkey_swap_pays_for_actual_weight_up_to_its_full_declaration() {
+        let call = RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey {
+            destination_coldkey: AccountId::from([2_u8; 32]),
+        });
+        let declared = call.get_dispatch_info().call_weight;
+        let light = Weight::from_parts(100_000_000_000, 0);
+        for execution_weight in [light, declared] {
+            new_test_ext().execute_with(|| {
+                let payment = ChargeTransactionPaymentWrapper::<Runtime>::new(Balance::ZERO);
+                let info = DispatchInfo {
+                    extension_weight: payment.weight(&call),
+                    ..call.get_dispatch_info()
+                };
+                assert_eq!(discount(&call), Weight::zero());
+                assert_eq!(
+                    discount(&RuntimeCall::Utility(UtilityCall::batch_all {
+                        calls: vec![call.clone()],
+                    })),
+                    Weight::zero()
+                );
+
+                let before = Balances::free_balance(signer());
+                payment
+                    .test_run(
+                        RuntimeOrigin::signed(signer()),
+                        &call,
+                        &info,
+                        100,
+                        0,
+                        |_| {
+                            Ok(PostDispatchInfo {
+                                actual_weight: Some(execution_weight),
+                                pays_fee: Pays::Yes,
+                            })
+                        },
+                    )
+                    .unwrap()
+                    .unwrap();
+                let charged = before.saturating_sub(Balances::free_balance(signer()));
+                let actual_info = DispatchInfo {
+                    call_weight: execution_weight,
+                    ..info
+                };
+                assert_eq!(
+                    charged,
+                    TransactionPayment::compute_fee(100, &actual_info, Balance::ZERO)
+                );
+                if execution_weight == light {
+                    assert!(charged < TransactionPayment::compute_fee(100, &info, Balance::ZERO));
+                }
+            });
+        }
     }
 
     #[test]

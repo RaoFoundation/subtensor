@@ -691,7 +691,7 @@ impl<T: Config> Pallet<T> {
         // 9) Recycle TAO remaining on the subnet account, forgive errors.
         if let Some(subnet_account) = Self::get_subnet_account_id(netuid) {
             let remaining_subnet_balance = Self::get_keep_alive_balance(&subnet_account);
-            if Self::recycle_tao(&subnet_account, remaining_subnet_balance).is_ok() {
+            if Self::recycle_or_burn_tao(&subnet_account, remaining_subnet_balance).is_ok() {
                 RAORecycledForRegistration::<T>::insert(netuid, remaining_subnet_balance);
             }
         }
@@ -701,6 +701,13 @@ impl<T: Config> Pallet<T> {
         SubnetTAO::<T>::remove(netuid);
 
         true
+    }
+
+    /// Whether the pot split of a dissolution counts the pool's own alpha (`SubnetAlphaIn`).
+    /// It does for a subnet registered after the TAO-in refund deployment; a legacy subnet
+    /// counts only the protocol alpha.
+    pub fn dissolution_counts_pool_alpha(netuid: NetUid) -> bool {
+        NetworkRegisteredAt::<T>::get(netuid) > TaoInRefundDeploymentBlock::<T>::get()
     }
 
     /// This function calculates the total alpha value for a subnet.
@@ -729,12 +736,9 @@ impl<T: Config> Pallet<T> {
         if let Some(value) = status.subnet_total_alpha_value {
             total_alpha_value_u128 = value;
         } else {
-            let reg_at: u64 = NetworkRegisteredAt::<T>::get(netuid);
-            let tao_in_refund_deployment_block: u64 = TaoInRefundDeploymentBlock::<T>::get();
-
             // Legacy subnets keep the old dereg behavior: ignore SubnetAlphaIn.
             // New subnets include SubnetAlphaIn.
-            let protocol_alpha_value_u128: u128 = if reg_at > tao_in_refund_deployment_block {
+            let protocol_alpha_value_u128: u128 = if Self::dissolution_counts_pool_alpha(netuid) {
                 SubnetAlphaIn::<T>::get(netuid)
                     .saturating_add(SubnetProtocolAlpha::<T>::get(netuid))
                     .to_u64() as u128

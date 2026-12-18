@@ -46,6 +46,7 @@ impl Config for Test {
     type MaxSignatories = ConstU32<4>;
     type WeightInfo = ();
     type SafeDerivationWeight = DerivationWeight;
+    type AccountPolicy = ();
     type BlockNumberProvider = System;
 }
 

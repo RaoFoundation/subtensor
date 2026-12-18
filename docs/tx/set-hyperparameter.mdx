@@ -19,7 +19,7 @@ fail. Read current values back with the `subnet_hyperparameters` read.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | subnet owner | AdminUtils | [`AdminUtils.sudo_set_epoch_consensus`](/code/pallets/admin-utils/src/lib.rs#L1598-L1625), [`AdminUtils.sudo_set_tempo`](/code/pallets/admin-utils/src/lib.rs#L1269-L1284), [`AdminUtils.sudo_set_immunity_period`](/code/pallets/admin-utils/src/lib.rs#L644-L672), [`AdminUtils.sudo_set_min_allowed_weights`](/code/pallets/admin-utils/src/lib.rs#L677-L705), [`AdminUtils.sudo_set_weights_version_key`](/code/pallets/admin-utils/src/lib.rs#L529-L559), [`AdminUtils.sudo_set_activity_cutoff_factor`](/code/pallets/admin-utils/src/lib.rs#L853-L869), [`AdminUtils.sudo_set_min_burn`](/code/pallets/admin-utils/src/lib.rs#L988-L1022), [`AdminUtils.sudo_set_max_burn`](/code/pallets/admin-utils/src/lib.rs#L1027-L1061), [`AdminUtils.sudo_set_bonds_moving_average`](/code/pallets/admin-utils/src/lib.rs#L1143-L1177), [`AdminUtils.sudo_set_bonds_penalty`](/code/pallets/admin-utils/src/lib.rs#L1182-L1208), [`AdminUtils.sudo_set_serving_rate_limit`](/code/pallets/admin-utils/src/lib.rs#L428-L449), [`AdminUtils.sudo_set_commit_reveal_weights_interval`](/code/pallets/admin-utils/src/lib.rs#L1675-L1704), [`AdminUtils.sudo_set_max_allowed_uids`](/code/pallets/admin-utils/src/lib.rs#L710-L759), [`AdminUtils.sudo_set_burn_increase_mult`](/code/pallets/admin-utils/src/lib.rs#L2549-L2589), [`AdminUtils.sudo_set_burn_half_life`](/code/pallets/admin-utils/src/lib.rs#L2507-L2545), [`AdminUtils.sudo_set_collateral_lock_share`](/code/pallets/admin-utils/src/lib.rs#L2663-L2698), [`AdminUtils.sudo_set_collateral_drain_ratio`](/code/pallets/admin-utils/src/lib.rs#L2706-L2747), [`AdminUtils.sudo_set_adjustment_alpha`](/code/pallets/admin-utils/src/lib.rs#L613-L639), [`AdminUtils.sudo_set_rho`](/code/pallets/admin-utils/src/lib.rs#L780-L802), [`AdminUtils.sudo_set_max_difficulty`](/code/pallets/admin-utils/src/lib.rs#L496-L524), [`AdminUtils.sudo_set_alpha_sigmoid_steepness`](/code/pallets/admin-utils/src/lib.rs#L1929-L1963), [`AdminUtils.sudo_set_min_childkey_take_per_subnet`](/code/pallets/admin-utils/src/lib.rs#L1446-L1480), [`AdminUtils.sudo_set_owner_immune_neuron_limit`](/code/pallets/admin-utils/src/lib.rs#L2115-L2135), [`AdminUtils.sudo_set_alpha_values`](/code/pallets/admin-utils/src/lib.rs#L1547-L1572), [`AdminUtils.sudo_set_commit_reveal_weights_enabled`](/code/pallets/admin-utils/src/lib.rs#L1485-L1512), [`AdminUtils.sudo_set_liquid_alpha_enabled`](/code/pallets/admin-utils/src/lib.rs#L1523-L1544), [`AdminUtils.sudo_set_network_registration_allowed`](/code/pallets/admin-utils/src/lib.rs#L874-L918), [`AdminUtils.sudo_set_network_pow_registration_allowed`](/code/pallets/admin-utils/src/lib.rs#L923-L956), [`AdminUtils.sudo_set_subnet_gamma_enabled`](/code/pallets/admin-utils/src/lib.rs#L2979-L3007), [`AdminUtils.sudo_set_yuma3_enabled`](/code/pallets/admin-utils/src/lib.rs#L1974-L1997), [`AdminUtils.sudo_set_bonds_reset_enabled`](/code/pallets/admin-utils/src/lib.rs#L2008-L2031), [`AdminUtils.sudo_set_toggle_transfer`](/code/pallets/admin-utils/src/lib.rs#L1767-L1789), [`AdminUtils.sudo_set_owner_cut_auto_lock_enabled`](/code/pallets/admin-utils/src/lib.rs#L2607-L2627) |
+| `coldkey` | subnet owner | AdminUtils | [`AdminUtils.sudo_set_epoch_consensus`](/code/pallets/admin-utils/src/lib.rs#L2166-L2193), [`AdminUtils.sudo_set_tempo`](/code/pallets/admin-utils/src/lib.rs#L1837-L1852), [`AdminUtils.sudo_set_immunity_period`](/code/pallets/admin-utils/src/lib.rs#L1212-L1240), [`AdminUtils.sudo_set_min_allowed_weights`](/code/pallets/admin-utils/src/lib.rs#L1245-L1273), [`AdminUtils.sudo_set_weights_version_key`](/code/pallets/admin-utils/src/lib.rs#L1097-L1127), [`AdminUtils.sudo_set_activity_cutoff_factor`](/code/pallets/admin-utils/src/lib.rs#L1421-L1437), [`AdminUtils.sudo_set_min_burn`](/code/pallets/admin-utils/src/lib.rs#L1556-L1590), [`AdminUtils.sudo_set_max_burn`](/code/pallets/admin-utils/src/lib.rs#L1595-L1629), [`AdminUtils.sudo_set_bonds_moving_average`](/code/pallets/admin-utils/src/lib.rs#L1711-L1745), [`AdminUtils.sudo_set_bonds_penalty`](/code/pallets/admin-utils/src/lib.rs#L1750-L1776), [`AdminUtils.sudo_set_serving_rate_limit`](/code/pallets/admin-utils/src/lib.rs#L996-L1017), [`AdminUtils.sudo_set_commit_reveal_weights_interval`](/code/pallets/admin-utils/src/lib.rs#L2243-L2272), [`AdminUtils.sudo_set_max_allowed_uids`](/code/pallets/admin-utils/src/lib.rs#L1278-L1327), [`AdminUtils.sudo_set_burn_increase_mult`](/code/pallets/admin-utils/src/lib.rs#L3286-L3326), [`AdminUtils.sudo_set_burn_half_life`](/code/pallets/admin-utils/src/lib.rs#L3244-L3282), [`AdminUtils.sudo_set_collateral_lock_share`](/code/pallets/admin-utils/src/lib.rs#L3400-L3435), [`AdminUtils.sudo_set_collateral_drain_ratio`](/code/pallets/admin-utils/src/lib.rs#L3443-L3484), [`AdminUtils.sudo_set_adjustment_alpha`](/code/pallets/admin-utils/src/lib.rs#L1181-L1207), [`AdminUtils.sudo_set_rho`](/code/pallets/admin-utils/src/lib.rs#L1348-L1370), [`AdminUtils.sudo_set_max_difficulty`](/code/pallets/admin-utils/src/lib.rs#L1064-L1092), [`AdminUtils.sudo_set_alpha_sigmoid_steepness`](/code/pallets/admin-utils/src/lib.rs#L2568-L2602), [`AdminUtils.sudo_set_min_childkey_take_per_subnet`](/code/pallets/admin-utils/src/lib.rs#L2014-L2048), [`AdminUtils.sudo_set_owner_immune_neuron_limit`](/code/pallets/admin-utils/src/lib.rs#L2754-L2774), [`AdminUtils.sudo_set_alpha_values`](/code/pallets/admin-utils/src/lib.rs#L2115-L2140), [`AdminUtils.sudo_set_commit_reveal_weights_enabled`](/code/pallets/admin-utils/src/lib.rs#L2053-L2080), [`AdminUtils.sudo_set_liquid_alpha_enabled`](/code/pallets/admin-utils/src/lib.rs#L2091-L2112), [`AdminUtils.sudo_set_network_registration_allowed`](/code/pallets/admin-utils/src/lib.rs#L1442-L1486), [`AdminUtils.sudo_set_network_pow_registration_allowed`](/code/pallets/admin-utils/src/lib.rs#L1491-L1524), [`AdminUtils.sudo_set_subnet_gamma_enabled`](/code/pallets/admin-utils/src/lib.rs#L3716-L3744), [`AdminUtils.sudo_set_yuma3_enabled`](/code/pallets/admin-utils/src/lib.rs#L2613-L2636), [`AdminUtils.sudo_set_bonds_reset_enabled`](/code/pallets/admin-utils/src/lib.rs#L2647-L2670), [`AdminUtils.sudo_set_toggle_transfer`](/code/pallets/admin-utils/src/lib.rs#L2406-L2428), [`AdminUtils.sudo_set_owner_cut_auto_lock_enabled`](/code/pallets/admin-utils/src/lib.rs#L3344-L3364) |
 
 ## Parameters
 
@@ -76,38 +76,38 @@ result = sub.execute_tool("set_hyperparameter", {...}, wallet)
 
 | Chain call | Source |
 | --- | --- |
-| `AdminUtils.sudo_set_epoch_consensus` | [`pallets/admin-utils/src/lib.rs#L1603`](/code/pallets/admin-utils/src/lib.rs#L1598-L1625) |
-| `AdminUtils.sudo_set_tempo` | [`pallets/admin-utils/src/lib.rs#L1280`](/code/pallets/admin-utils/src/lib.rs#L1269-L1284) |
-| `AdminUtils.sudo_set_immunity_period` | [`pallets/admin-utils/src/lib.rs#L646`](/code/pallets/admin-utils/src/lib.rs#L644-L672) |
-| `AdminUtils.sudo_set_min_allowed_weights` | [`pallets/admin-utils/src/lib.rs#L679`](/code/pallets/admin-utils/src/lib.rs#L677-L705) |
-| `AdminUtils.sudo_set_weights_version_key` | [`pallets/admin-utils/src/lib.rs#L531`](/code/pallets/admin-utils/src/lib.rs#L529-L559) |
-| `AdminUtils.sudo_set_activity_cutoff_factor` | [`pallets/admin-utils/src/lib.rs#L855`](/code/pallets/admin-utils/src/lib.rs#L853-L869) |
-| `AdminUtils.sudo_set_min_burn` | [`pallets/admin-utils/src/lib.rs#L990`](/code/pallets/admin-utils/src/lib.rs#L988-L1022) |
-| `AdminUtils.sudo_set_max_burn` | [`pallets/admin-utils/src/lib.rs#L1029`](/code/pallets/admin-utils/src/lib.rs#L1027-L1061) |
-| `AdminUtils.sudo_set_bonds_moving_average` | [`pallets/admin-utils/src/lib.rs#L1145`](/code/pallets/admin-utils/src/lib.rs#L1143-L1177) |
-| `AdminUtils.sudo_set_bonds_penalty` | [`pallets/admin-utils/src/lib.rs#L1184`](/code/pallets/admin-utils/src/lib.rs#L1182-L1208) |
-| `AdminUtils.sudo_set_serving_rate_limit` | [`pallets/admin-utils/src/lib.rs#L430`](/code/pallets/admin-utils/src/lib.rs#L428-L449) |
-| `AdminUtils.sudo_set_commit_reveal_weights_interval` | [`pallets/admin-utils/src/lib.rs#L1677`](/code/pallets/admin-utils/src/lib.rs#L1675-L1704) |
-| `AdminUtils.sudo_set_max_allowed_uids` | [`pallets/admin-utils/src/lib.rs#L712`](/code/pallets/admin-utils/src/lib.rs#L710-L759) |
-| `AdminUtils.sudo_set_burn_increase_mult` | [`pallets/admin-utils/src/lib.rs#L2551`](/code/pallets/admin-utils/src/lib.rs#L2549-L2589) |
-| `AdminUtils.sudo_set_burn_half_life` | [`pallets/admin-utils/src/lib.rs#L2509`](/code/pallets/admin-utils/src/lib.rs#L2507-L2545) |
-| `AdminUtils.sudo_set_collateral_lock_share` | [`pallets/admin-utils/src/lib.rs#L2665`](/code/pallets/admin-utils/src/lib.rs#L2663-L2698) |
-| `AdminUtils.sudo_set_collateral_drain_ratio` | [`pallets/admin-utils/src/lib.rs#L2708`](/code/pallets/admin-utils/src/lib.rs#L2706-L2747) |
-| `AdminUtils.sudo_set_adjustment_alpha` | [`pallets/admin-utils/src/lib.rs#L615`](/code/pallets/admin-utils/src/lib.rs#L613-L639) |
-| `AdminUtils.sudo_set_rho` | [`pallets/admin-utils/src/lib.rs#L782`](/code/pallets/admin-utils/src/lib.rs#L780-L802) |
-| `AdminUtils.sudo_set_max_difficulty` | [`pallets/admin-utils/src/lib.rs#L498`](/code/pallets/admin-utils/src/lib.rs#L496-L524) |
-| `AdminUtils.sudo_set_alpha_sigmoid_steepness` | [`pallets/admin-utils/src/lib.rs#L1931`](/code/pallets/admin-utils/src/lib.rs#L1929-L1963) |
-| `AdminUtils.sudo_set_min_childkey_take_per_subnet` | [`pallets/admin-utils/src/lib.rs#L1448`](/code/pallets/admin-utils/src/lib.rs#L1446-L1480) |
-| `AdminUtils.sudo_set_owner_immune_neuron_limit` | [`pallets/admin-utils/src/lib.rs#L2117`](/code/pallets/admin-utils/src/lib.rs#L2115-L2135) |
-| `AdminUtils.sudo_set_alpha_values` | [`pallets/admin-utils/src/lib.rs#L1549`](/code/pallets/admin-utils/src/lib.rs#L1547-L1572) |
-| `AdminUtils.sudo_set_commit_reveal_weights_enabled` | [`pallets/admin-utils/src/lib.rs#L1487`](/code/pallets/admin-utils/src/lib.rs#L1485-L1512) |
-| `AdminUtils.sudo_set_liquid_alpha_enabled` | [`pallets/admin-utils/src/lib.rs#L1525`](/code/pallets/admin-utils/src/lib.rs#L1523-L1544) |
-| `AdminUtils.sudo_set_network_registration_allowed` | [`pallets/admin-utils/src/lib.rs#L876`](/code/pallets/admin-utils/src/lib.rs#L874-L918) |
-| `AdminUtils.sudo_set_network_pow_registration_allowed` | [`pallets/admin-utils/src/lib.rs#L925`](/code/pallets/admin-utils/src/lib.rs#L923-L956) |
-| `AdminUtils.sudo_set_subnet_gamma_enabled` | [`pallets/admin-utils/src/lib.rs#L2981`](/code/pallets/admin-utils/src/lib.rs#L2979-L3007) |
-| `AdminUtils.sudo_set_yuma3_enabled` | [`pallets/admin-utils/src/lib.rs#L1976`](/code/pallets/admin-utils/src/lib.rs#L1974-L1997) |
-| `AdminUtils.sudo_set_bonds_reset_enabled` | [`pallets/admin-utils/src/lib.rs#L2010`](/code/pallets/admin-utils/src/lib.rs#L2008-L2031) |
-| `AdminUtils.sudo_set_toggle_transfer` | [`pallets/admin-utils/src/lib.rs#L1769`](/code/pallets/admin-utils/src/lib.rs#L1767-L1789) |
-| `AdminUtils.sudo_set_owner_cut_auto_lock_enabled` | [`pallets/admin-utils/src/lib.rs#L2609`](/code/pallets/admin-utils/src/lib.rs#L2607-L2627) |
+| `AdminUtils.sudo_set_epoch_consensus` | [`pallets/admin-utils/src/lib.rs#L2171`](/code/pallets/admin-utils/src/lib.rs#L2166-L2193) |
+| `AdminUtils.sudo_set_tempo` | [`pallets/admin-utils/src/lib.rs#L1848`](/code/pallets/admin-utils/src/lib.rs#L1837-L1852) |
+| `AdminUtils.sudo_set_immunity_period` | [`pallets/admin-utils/src/lib.rs#L1214`](/code/pallets/admin-utils/src/lib.rs#L1212-L1240) |
+| `AdminUtils.sudo_set_min_allowed_weights` | [`pallets/admin-utils/src/lib.rs#L1247`](/code/pallets/admin-utils/src/lib.rs#L1245-L1273) |
+| `AdminUtils.sudo_set_weights_version_key` | [`pallets/admin-utils/src/lib.rs#L1099`](/code/pallets/admin-utils/src/lib.rs#L1097-L1127) |
+| `AdminUtils.sudo_set_activity_cutoff_factor` | [`pallets/admin-utils/src/lib.rs#L1423`](/code/pallets/admin-utils/src/lib.rs#L1421-L1437) |
+| `AdminUtils.sudo_set_min_burn` | [`pallets/admin-utils/src/lib.rs#L1558`](/code/pallets/admin-utils/src/lib.rs#L1556-L1590) |
+| `AdminUtils.sudo_set_max_burn` | [`pallets/admin-utils/src/lib.rs#L1597`](/code/pallets/admin-utils/src/lib.rs#L1595-L1629) |
+| `AdminUtils.sudo_set_bonds_moving_average` | [`pallets/admin-utils/src/lib.rs#L1713`](/code/pallets/admin-utils/src/lib.rs#L1711-L1745) |
+| `AdminUtils.sudo_set_bonds_penalty` | [`pallets/admin-utils/src/lib.rs#L1752`](/code/pallets/admin-utils/src/lib.rs#L1750-L1776) |
+| `AdminUtils.sudo_set_serving_rate_limit` | [`pallets/admin-utils/src/lib.rs#L998`](/code/pallets/admin-utils/src/lib.rs#L996-L1017) |
+| `AdminUtils.sudo_set_commit_reveal_weights_interval` | [`pallets/admin-utils/src/lib.rs#L2245`](/code/pallets/admin-utils/src/lib.rs#L2243-L2272) |
+| `AdminUtils.sudo_set_max_allowed_uids` | [`pallets/admin-utils/src/lib.rs#L1280`](/code/pallets/admin-utils/src/lib.rs#L1278-L1327) |
+| `AdminUtils.sudo_set_burn_increase_mult` | [`pallets/admin-utils/src/lib.rs#L3288`](/code/pallets/admin-utils/src/lib.rs#L3286-L3326) |
+| `AdminUtils.sudo_set_burn_half_life` | [`pallets/admin-utils/src/lib.rs#L3246`](/code/pallets/admin-utils/src/lib.rs#L3244-L3282) |
+| `AdminUtils.sudo_set_collateral_lock_share` | [`pallets/admin-utils/src/lib.rs#L3402`](/code/pallets/admin-utils/src/lib.rs#L3400-L3435) |
+| `AdminUtils.sudo_set_collateral_drain_ratio` | [`pallets/admin-utils/src/lib.rs#L3445`](/code/pallets/admin-utils/src/lib.rs#L3443-L3484) |
+| `AdminUtils.sudo_set_adjustment_alpha` | [`pallets/admin-utils/src/lib.rs#L1183`](/code/pallets/admin-utils/src/lib.rs#L1181-L1207) |
+| `AdminUtils.sudo_set_rho` | [`pallets/admin-utils/src/lib.rs#L1350`](/code/pallets/admin-utils/src/lib.rs#L1348-L1370) |
+| `AdminUtils.sudo_set_max_difficulty` | [`pallets/admin-utils/src/lib.rs#L1066`](/code/pallets/admin-utils/src/lib.rs#L1064-L1092) |
+| `AdminUtils.sudo_set_alpha_sigmoid_steepness` | [`pallets/admin-utils/src/lib.rs#L2570`](/code/pallets/admin-utils/src/lib.rs#L2568-L2602) |
+| `AdminUtils.sudo_set_min_childkey_take_per_subnet` | [`pallets/admin-utils/src/lib.rs#L2016`](/code/pallets/admin-utils/src/lib.rs#L2014-L2048) |
+| `AdminUtils.sudo_set_owner_immune_neuron_limit` | [`pallets/admin-utils/src/lib.rs#L2756`](/code/pallets/admin-utils/src/lib.rs#L2754-L2774) |
+| `AdminUtils.sudo_set_alpha_values` | [`pallets/admin-utils/src/lib.rs#L2117`](/code/pallets/admin-utils/src/lib.rs#L2115-L2140) |
+| `AdminUtils.sudo_set_commit_reveal_weights_enabled` | [`pallets/admin-utils/src/lib.rs#L2055`](/code/pallets/admin-utils/src/lib.rs#L2053-L2080) |
+| `AdminUtils.sudo_set_liquid_alpha_enabled` | [`pallets/admin-utils/src/lib.rs#L2093`](/code/pallets/admin-utils/src/lib.rs#L2091-L2112) |
+| `AdminUtils.sudo_set_network_registration_allowed` | [`pallets/admin-utils/src/lib.rs#L1444`](/code/pallets/admin-utils/src/lib.rs#L1442-L1486) |
+| `AdminUtils.sudo_set_network_pow_registration_allowed` | [`pallets/admin-utils/src/lib.rs#L1493`](/code/pallets/admin-utils/src/lib.rs#L1491-L1524) |
+| `AdminUtils.sudo_set_subnet_gamma_enabled` | [`pallets/admin-utils/src/lib.rs#L3718`](/code/pallets/admin-utils/src/lib.rs#L3716-L3744) |
+| `AdminUtils.sudo_set_yuma3_enabled` | [`pallets/admin-utils/src/lib.rs#L2615`](/code/pallets/admin-utils/src/lib.rs#L2613-L2636) |
+| `AdminUtils.sudo_set_bonds_reset_enabled` | [`pallets/admin-utils/src/lib.rs#L2649`](/code/pallets/admin-utils/src/lib.rs#L2647-L2670) |
+| `AdminUtils.sudo_set_toggle_transfer` | [`pallets/admin-utils/src/lib.rs#L2408`](/code/pallets/admin-utils/src/lib.rs#L2406-L2428) |
+| `AdminUtils.sudo_set_owner_cut_auto_lock_enabled` | [`pallets/admin-utils/src/lib.rs#L3346`](/code/pallets/admin-utils/src/lib.rs#L3344-L3364) |
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

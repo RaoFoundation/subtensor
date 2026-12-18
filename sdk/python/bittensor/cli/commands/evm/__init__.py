@@ -25,7 +25,9 @@ from . import (  # noqa: F401
     association,
     contracts_cmd,
     keys,
+    migration,
     money,
+    pq,
     precompiles_cmd,
     setup,
     stake,
@@ -44,9 +46,11 @@ app.add_typer(stake_app, name="stake", rich_help_panel=PANEL_CHAIN)
 address.register(app)
 money.register(app)
 association.register(app)
+migration.register(app)
 precompiles_cmd.register(app)
 contracts_cmd.register(app)
 setup.register(app)
+pq.register(app)
 
 app.command("claim-deposit", rich_help_panel=PANEL_MONEY)(intent_command("evm_withdraw"))
 

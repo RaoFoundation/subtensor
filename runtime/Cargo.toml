@@ -18,6 +18,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 pallet-hashed-accounts = { path = "../pallets/hashed-accounts", default-features = false }
 subtensor-hashed = { path = "../primitives/hashed", default-features = false }
+subtensor-pq-consensus.workspace = true
 serde = { workspace = true, features = ["alloc"] }
 subtensor-macros.workspace = true
 subtensor-custom-rpc-runtime-api.workspace = true
@@ -27,20 +28,23 @@ codec = { workspace = true, features = ["derive"] }
 safe-math.workspace = true
 scale-info = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["alloc"] }
-pallet-aura = { workspace = true }
+pallet-aura = { workspace = true, default-features = false }
 pallet-alpha-assets = { workspace = true }
 pallet-canonical-pool = { workspace = true }
 pallet-rails = { workspace = true }
 pallet-tusd = { workspace = true }
+pallet-pq-keys = { workspace = true, features = ["risc0-verifier"] }
 pallet-balances = { workspace = true }
 pallet-subtensor = { workspace = true }
 pallet-subtensor-swap = { workspace = true }
 pallet-subtensor-swap-runtime-api = { workspace = true }
+pallet-lending.workspace = true
+pallet-lending-runtime-api.workspace = true
 substrate-fixed = { workspace = true }
 subtensor-swap-interface = { workspace = true }
 subtensor-transaction-fee = { workspace = true }
 frame-support = { workspace = true }
-pallet-grandpa = { workspace = true }
+pallet-grandpa = { workspace = true, default-features = false }
 pallet-insecure-randomness-collective-flip = { workspace = true }
 frame-system = { workspace = true }
 frame-try-runtime = { workspace = true, optional = true }
@@ -173,6 +177,10 @@ sp-keyring.workspace = true
 precompile-utils = { workspace = true, features = ["testing"] }
 insta.workspace = true
 rstest.workspace = true
+pallet-pq-keys = { workspace = true, features = ["derive"] }
+bip32 = { version = "0.5.3", default-features = false, features = ["std", "secp256k1"] }
+bittensor-core = { path = "../sdk/bittensor-core" }
+hex = { workspace = true }
 
 [build-dependencies]
 substrate-wasm-builder = { workspace = true, optional = true }
@@ -180,13 +188,16 @@ substrate-wasm-builder = { workspace = true, optional = true }
 [features]
 default = ["std"]
 pow-faucet = ["pallet-subtensor/pow-faucet"]
+risc0-verifier = ["pallet-pq-keys/risc0-verifier"]
 fast-runtime = [
 	"pallet-subtensor/fast-runtime",
 	"subtensor-runtime-common/fast-runtime",
 ]
 std = [
+	"bip32/std",
 	"pallet-hashed-accounts/std",
 	"subtensor-hashed/std",
+	"subtensor-pq-consensus/std",
 	"serde/std",
 	"frame-try-runtime?/std",
 	"frame-system-benchmarking?/std",
@@ -205,6 +216,7 @@ std = [
 	"pallet-canonical-pool/std",
 	"pallet-rails/std",
 	"pallet-tusd/std",
+	"pallet-pq-keys/std",
 	"pallet-balances/std",
 	"pallet-grandpa/std",
 	"pallet-insecure-randomness-collective-flip/std",
@@ -294,6 +306,8 @@ std = [
 	"substrate-fixed/std",
 	"pallet-subtensor-swap/std",
 	"pallet-subtensor-swap-runtime-api/std",
+	"pallet-lending/std",
+	"pallet-lending-runtime-api/std",
 	"subtensor-swap-interface/std",
 	"pallet-contracts/std",
 	"subtensor-chain-extensions/std",
@@ -307,6 +321,7 @@ runtime-benchmarks = [
 	"pallet-canonical-pool/runtime-benchmarks",
 	"pallet-rails/runtime-benchmarks",
 	"pallet-tusd/runtime-benchmarks",
+	"pallet-pq-keys/runtime-benchmarks",
 	"frame-benchmarking/runtime-benchmarks",
 	"frame-support/runtime-benchmarks",
 	"frame-system-benchmarking/runtime-benchmarks",
@@ -326,6 +341,7 @@ runtime-benchmarks = [
 	"pallet-scheduler/runtime-benchmarks",
 	"pallet-sudo/runtime-benchmarks",
 	"pallet-crowdloan/runtime-benchmarks",
+	"pallet-lending/runtime-benchmarks",
 	"runtime-common/runtime-benchmarks",
 	"pallet-babe/runtime-benchmarks",
 	"pallet-staking/runtime-benchmarks",
@@ -357,6 +373,7 @@ runtime-benchmarks = [
 	"subtensor-swap-interface/runtime-benchmarks",
 ]
 try-runtime = [
+	"pallet-pq-keys/try-runtime",
 	"pallet-hashed-accounts/try-runtime",
 	"pallet-canonical-pool/try-runtime",
 	"pallet-rails/try-runtime",
@@ -383,6 +400,7 @@ try-runtime = [
 	"pallet-admin-utils/try-runtime",
 	"pallet-commitments/try-runtime",
 	"pallet-crowdloan/try-runtime",
+	"pallet-lending/try-runtime",
 	"pallet-babe/try-runtime",
 	"pallet-session/try-runtime",
 	"pallet-staking/try-runtime",

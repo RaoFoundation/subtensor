@@ -4,9 +4,10 @@ use codec::Encode;
 use frame_support::traits::fungible::Inspect;
 use node_subtensor_runtime::{Aura, Balances, BuildStorage, Runtime, RuntimeGenesisConfig};
 use pallet_evm::{AddressMapping, EvmBalance, OnChargeEVMTransaction};
-use sp_consensus_aura::{AURA_ENGINE_ID, sr25519::AuthorityId as AuraId};
+use sp_consensus_aura::AURA_ENGINE_ID;
 use sp_core::H160;
 use sp_core::sr25519;
+use subtensor_pq_consensus::PqAuthorityId as AuraId;
 use subtensor_runtime_common::{AuthorshipInfo, TaoBalance};
 
 fn new_test_ext() -> sp_io::TestExternalities {
@@ -38,7 +39,7 @@ fn initialize_block_with_aura_authority(authority: AuraId, slot: u64) {
 }
 
 #[test]
-fn evm_fees_are_recycled_without_total_issuance_drift() {
+fn evm_fees_burn_under_default_mode_without_subtensor_ti_drop() {
     new_test_ext().execute_with(|| {
         initialize_block_with_aura_authority(AuraId::from(sr25519::Public::from_raw([1u8; 32])), 0);
 
@@ -58,6 +59,7 @@ fn evm_fees_are_recycled_without_total_issuance_drift() {
 
         let balances_issuance_before = Balances::total_issuance();
         let subtensor_issuance_before = pallet_subtensor::Pallet::<Runtime>::get_total_issuance();
+        let burned_before = pallet_subtensor::TotalTaoBurned::<Runtime>::get();
         let balance_before = Balances::total_balance(&account_id);
         let substrate_author_balance_before = Balances::total_balance(&substrate_author);
         let evm_author_balance_before = Balances::total_balance(&evm_author);
@@ -86,7 +88,8 @@ fn evm_fees_are_recycled_without_total_issuance_drift() {
 
         let balances_issuance_after = Balances::total_issuance();
         let subtensor_issuance_after = pallet_subtensor::Pallet::<Runtime>::get_total_issuance();
-        assert_eq!(balances_issuance_after, subtensor_issuance_after);
+        // Default Burn mode: Balances TI falls; Subtensor TI stays; burned counter rises.
+        assert_eq!(subtensor_issuance_after, subtensor_issuance_before);
         assert_eq!(
             Balances::total_balance(&account_id),
             balance_before - TaoBalance::from(5)
@@ -96,9 +99,10 @@ fn evm_fees_are_recycled_without_total_issuance_drift() {
             TaoBalance::from(5)
         );
         assert_eq!(
-            subtensor_issuance_before - subtensor_issuance_after,
-            TaoBalance::from(5)
+            pallet_subtensor::TotalTaoBurned::<Runtime>::get(),
+            burned_before + TaoBalance::from(5)
         );
+        assert!(pallet_subtensor::Pallet::<Runtime>::issuance_accounting_holds());
         assert_eq!(
             Balances::total_balance(&substrate_author),
             substrate_author_balance_before

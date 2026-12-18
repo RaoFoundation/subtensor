@@ -1,0 +1,29 @@
+[workspace]
+members = [".", "bench"]
+exclude = ["../../../pallets/pq-keys"]
+
+[package]
+name = "pq-verify-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+risc0-zkvm = { version = "3.1.0", default-features = false }
+risc0-zkp = { version = "3.0.6", default-features = false }
+borsh = { version = "1.5", default-features = false, features = ["hashbrown"] }
+dlmalloc = { version = "0.2", features = ["global"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[patch.crates-io]
+risc0-zkvm = { path = "../../../vendor/risc0-zkvm" }
+risc0-circuit-rv32im = { path = "../../../vendor/risc0-circuit-rv32im" }

@@ -8,39 +8,49 @@ from functools import partial
 from typing import Any, ClassVar, Optional
 
 from .._generated import storage as st
-from .._generated.calls import Call
 from .._generated.runtime_apis import StakeInfoRuntimeApi
-from .._pinned import approved_staking_amount, compose_staking_call
+from .._pinned import approved_staking_amount
 from ..result import BittensorError
 from ..signing import public_view
-from ._money import ALL, UNBOUNDED, Money, Spend, alpha_amount
+from ._money import ALL, Money, alpha_amount
+from ._shared import policy_arguments
 from .base import Intent
 from .registry import register
 from .staking import (
     DEFAULT_RATE_TOLERANCE,
     RATE_TOLERANCE_HELP,
+    _availability_rao,
     _check_rate_tolerance,
-    _stake_limit_price_rao,
+    _compose_policy_staking,
+    _stake_price_limit_rao,
 )
 
 
 async def _free_collateral_rao(substrate, wallet: Any, hotkey_ss58: str, netuid: int) -> int:
-    """Free (not already collateralized) alpha on ``hotkey_ss58`` at ``netuid``.
+    """Free alpha on ``hotkey_ss58`` at ``netuid`` that ``add_collateral`` may lock.
 
-    Resolves ``amount = "all"`` for ``add_collateral`` so the call locks
-    existing free stake and does not buy a TAO shortfall.
+    Resolves ``amount = "all"`` so the call locks existing free stake only and
+    does not buy a TAO shortfall for alpha that is already miner-collateralized
+    or pinned by a conviction lock. Mirrors the chain's
+    ``available_to_unstake_from_hotkey``: the hotkey's stake minus its miner
+    collateral, capped by the coldkey's subnet-wide available (total minus
+    conviction-locked mass minus all miner collateral on the subnet).
     """
     coldkey = public_view(wallet, "coldkey").ss58_address
-    info, state = await asyncio.gather(
+    info, state, (_total, _conviction_locked, available) = await asyncio.gather(
         substrate.runtime_call(
             *StakeInfoRuntimeApi.get_stake_info_for_hotkey_coldkey_netuid,
             [hotkey_ss58, coldkey, netuid],
         ),
         substrate.query(*st.SubtensorModule.MinerCollateral, [netuid, hotkey_ss58, coldkey]),
+        _availability_rao(substrate, coldkey, netuid),
     )
     stake = 0 if info is None else int(info.get("stake") or 0)
-    locked = int((state or {}).get("locked") or 0)
-    rao = stake - locked
+    collateral = int((state or {}).get("locked") or 0)
+    position_free = max(stake - collateral, 0)
+    # Coldkey-wide ``available`` already subtracts conviction locks and every
+    # miner-collateral bond on the subnet; never request more than that pool.
+    rao = min(position_free, available)
     if rao <= 0:
         raise BittensorError(
             f"nothing to lock as collateral: no free alpha on {hotkey_ss58} at netuid {netuid}"
@@ -81,9 +91,10 @@ class AddCollateral(Intent):
     amount_alpha: Money = field(
         metadata={
             "help": (
-                "Alpha of collateral to add, or ``all`` for every free "
-                "(not already collateralized) alpha on the hotkey. Uses free "
-                "stake first; only a shortfall is bought with TAO."
+                "Alpha of collateral to add, or ``all`` for every free alpha "
+                "on the hotkey (not already miner-collateralized and not "
+                "pinned by a conviction lock). Uses free stake first; only a "
+                "shortfall is bought with TAO."
             )
         },
     )
@@ -109,17 +120,15 @@ class AddCollateral(Intent):
                 rao = await _free_collateral_rao(substrate, wallet, hotkey, self.netuid)
         else:
             rao = self.amount_alpha.rao
-        return await compose_staking_call(
+        return await _compose_policy_staking(
             substrate,
-            "add_collateral",
-            dict(
-                netuid=self.netuid,
-                hotkey=hotkey,
-                alpha=rao,
-            ),
+            self.op,
+            policy_arguments(self),
+            hotkey=hotkey,
+            amount=rao,
             derived={
                 "limit_price": partial(
-                    _stake_limit_price_rao, substrate, self.netuid, 1 + self.rate_tolerance
+                    _stake_price_limit_rao, substrate, self.netuid, self.rate_tolerance, True
                 )
             },
         )
@@ -133,13 +142,16 @@ class AddCollateral(Intent):
 
     async def warnings(self, substrate, signer_address: str) -> list[str]:
         if self.amount_alpha == ALL:
-            return ["locks every free (not already collateralized) alpha on this hotkey"]
+            return [
+                "locks every free alpha on this hotkey "
+                "(excludes miner collateral and conviction-locked stake)"
+            ]
         return []
 
-    def spend(self) -> Spend:
-        # May buy a TAO shortfall when free alpha on the hotkey is insufficient;
-        # exact spend needs a stake read, so a spend cap blocks until raised.
-        return UNBOUNDED
+    def spend(self):
+        from ._shared import spend
+
+        return spend(self)
 
 
 @register
@@ -171,13 +183,10 @@ class SetMinCollateral(Intent):
         self.min_alpha = alpha_amount(self.min_alpha, self.netuid)
 
     async def build(self, substrate, wallet: Any):
-        hotkey = self.hotkey_address(wallet, self.hotkey_ss58)
-        return await substrate.compose(
-            Call(
-                "SubtensorModule",
-                "set_min_collateral",
-                {"netuid": self.netuid, "hotkey": hotkey, "min_locked": self.min_alpha.rao},
-            )
+        from ._shared import simple_call
+
+        return await simple_call(
+            self, substrate, hotkey=self.hotkey_address(wallet, self.hotkey_ss58)
         )
 
     def summary(self) -> str:

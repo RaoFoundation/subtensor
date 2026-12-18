@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from websockets.asyncio.server import serve as ws_serve
+from websockets.exceptions import ConnectionClosed
 
 from ..extension.browser import open_bridge_page
 from ..result import BittensorError
@@ -160,7 +161,9 @@ class VaultSessionServer:
         self._result = asyncio.get_running_loop().create_future()
         self._pending_request = request
         if self._page_ws is not None:
-            await self._page_ws.send(json.dumps(request))
+            # A dropped tab gets the pending request again when it reconnects.
+            with contextlib.suppress(ConnectionClosed):
+                await self._page_ws.send(json.dumps(request))
         try:
             await asyncio.wait_for(self._page_connected.wait(), timeout=connect_timeout)
         except asyncio.TimeoutError:

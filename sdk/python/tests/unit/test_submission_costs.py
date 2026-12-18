@@ -451,6 +451,15 @@ async def test_multisig_approval_total_reserve_boundary_before_unlock(
         intent = dispatch_type(
             threshold=2, other_signatories=[BOB], call=semantic.to_dict(), timepoint=timepoint
         )
+        if not opening and route in ("execute", "approve"):
+            account = substrate.multisig_account([ALICE, BOB], 2)
+            inner = await semantic.build(substrate, wallet)
+            substrate.seed(
+                "Multisig",
+                "Multisigs",
+                [account.ss58_address, inner.call_hash],
+                {"when": timepoint},
+            )
         if route == "adapter":
             intent = MultisigIntentAdapter(dispatch=intent, semantic=semantic)
         preview = await client.preflight(intent, wallet, shielded=True)
@@ -528,6 +537,33 @@ async def test_batched_multisig_deposits_aggregate_once_by_approval_origin(proxy
     assert not (await Executor(substrate).plan(intent, wallet, shielded=True, **kwargs)).ok
 
 
+async def test_multisig_member_is_not_charged_the_group_spend():
+    from bittensor.intents.multisig import MultisigExecute
+
+    substrate = chain()
+    intent = MultisigExecute(
+        threshold=2, other_signatories=[BOB], call=Transfer(BOB, Balance.from_tao(5)).to_dict()
+    )
+    substrate.seed("System", "Account", [ALICE], {"data": {"free": INNER + CARRIER}})
+    preview = await Executor(substrate).preflight(intent, dev_wallet(), shielded=True)
+    assert not preview.blocks
+    assert preview.required_free.rao == INNER + CARRIER
+
+
+async def test_member_own_spend_beside_a_multisig_call_is_charged():
+    from bittensor.intents import Batch
+    from bittensor.intents.multisig import MultisigExecute
+
+    substrate = chain()
+    group_call = MultisigExecute(
+        threshold=2, other_signatories=[BOB], call=Transfer(BOB, Balance.from_tao(5)).to_dict()
+    )
+    intent = Batch(intents=[Transfer(BOB, Balance.from_tao(5)).to_dict(), group_call.to_dict()])
+    substrate.seed("System", "Account", [ALICE], {"data": {"free": INNER + CARRIER}})
+    preview = await Executor(substrate).preflight(intent, dev_wallet(), shielded=True)
+    assert preview.blocks
+
+
 @pytest.mark.parametrize("opening", [False, True])
 async def test_nested_multisig_does_not_reserve_unexecuted_approval_branch(opening):
     from bittensor.intents.multisig import MultisigExecute
@@ -542,6 +578,14 @@ async def test_nested_multisig_does_not_reserve_unexecuted_approval_branch(openi
         call=inner.to_dict(),
         timepoint=None if opening else {"height": 1, "index": 1},
     )
+    if not opening:
+        from bittensor.intents.multisig import _account_view, _compose_inner
+
+        view = _account_view(substrate, ALICE, 2, [BOB], wallet=dev_wallet())
+        call, _ = await _compose_inner(substrate, view, inner.to_dict())
+        substrate.seed(
+            "Multisig", "Multisigs", [view.ss58_address, call.call_hash], {"when": outer.timepoint}
+        )
     plan = await Executor(substrate).plan(outer, dev_wallet(), shielded=True)
     assert plan.ok
     records = plan.extras["multisig_approvals"]

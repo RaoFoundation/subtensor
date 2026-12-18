@@ -16,7 +16,7 @@ use sp_api::ProvideRuntimeApi;
 
 pub use subtensor_custom_rpc_runtime_api::{
     BetaBasketRuntimeApi, DelegateInfoRuntimeApi, NeuronInfoRuntimeApi, StakeInfoRuntimeApi,
-    SubnetInfoRuntimeApi, SubnetRegistrationRuntimeApi,
+    SubnetInfoRuntimeApi, SubnetRegistrationRuntimeApi, TaoRemovalRuntimeApi,
 };
 
 #[rpc(client, server)]
@@ -67,6 +67,16 @@ pub trait SubtensorCustomApi<BlockHash> {
     ) -> RpcResult<Vec<u8>>;
     #[method(name = "subnetInfo_getAllDynamicInfo")]
     fn get_all_dynamic_info(&self, at: Option<BlockHash>) -> RpcResult<Vec<u8>>;
+    #[method(name = "subnetInfo_getCreditedFlow")]
+    fn get_credited_flow(&self, netuid: NetUid, at: Option<BlockHash>) -> RpcResult<Vec<u8>>;
+    #[method(name = "subnetInfo_getAllCreditedFlow")]
+    fn get_all_credited_flow(&self, at: Option<BlockHash>) -> RpcResult<Vec<u8>>;
+    #[method(name = "subnetInfo_getEmissionGateInfo")]
+    fn get_emission_gate_info(&self, netuid: NetUid, at: Option<BlockHash>) -> RpcResult<Vec<u8>>;
+    #[method(name = "subnetInfo_getAllEmissionGateInfo")]
+    fn get_all_emission_gate_info(&self, at: Option<BlockHash>) -> RpcResult<Vec<u8>>;
+    #[method(name = "subnetInfo_getFlowParams")]
+    fn get_flow_params(&self, at: Option<BlockHash>) -> RpcResult<Vec<u8>>;
     #[method(name = "subnetInfo_getDynamicInfo")]
     fn get_dynamic_info(&self, netuid: NetUid, at: Option<BlockHash>) -> RpcResult<Vec<u8>>;
     #[method(name = "subnetInfo_getAllMetagraphs")]
@@ -128,6 +138,22 @@ pub trait SubtensorCustomApi<BlockHash> {
         netuid: NetUid,
         at: Option<BlockHash>,
     ) -> RpcResult<Vec<u8>>;
+
+    /// Cumulative TAO destroyed under burn mode since the accounting upgrade.
+    #[method(name = "taoRemoval_getTotalBurned")]
+    fn get_total_tao_burned(&self, at: Option<BlockHash>) -> RpcResult<TaoBalance>;
+    /// Cumulative TAO recycled under recycle mode since the accounting upgrade.
+    #[method(name = "taoRemoval_getTotalRecycled")]
+    fn get_total_tao_recycled(&self, at: Option<BlockHash>) -> RpcResult<TaoBalance>;
+    /// TAO burned in the previous finalized block.
+    #[method(name = "taoRemoval_getBurnedLastBlock")]
+    fn get_tao_burned_last_block(&self, at: Option<BlockHash>) -> RpcResult<TaoBalance>;
+    /// TAO recycled in the previous finalized block.
+    #[method(name = "taoRemoval_getRecycledLastBlock")]
+    fn get_tao_recycled_last_block(&self, at: Option<BlockHash>) -> RpcResult<TaoBalance>;
+    /// Global burn/recycle switch: `0` = Burn, `1` = Recycle.
+    #[method(name = "taoRemoval_getMode")]
+    fn get_tao_removal_mode(&self, at: Option<BlockHash>) -> RpcResult<u8>;
 
     /// Total TAO a staker (coldkey) would realize by redeeming all its root beta baskets.
     #[method(name = "betaBasket_getStakerOwed")]
@@ -230,6 +256,7 @@ where
     C::Api: StakeInfoRuntimeApi<Block>,
     C::Api: SubnetRegistrationRuntimeApi<Block>,
     C::Api: BetaBasketRuntimeApi<Block>,
+    C::Api: TaoRemovalRuntimeApi<Block>,
 {
     fn get_delegates(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<Vec<u8>> {
         let api = self.client.runtime_api();
@@ -430,6 +457,71 @@ where
         }
     }
 
+    fn get_credited_flow(
+        &self,
+        netuid: NetUid,
+        at: Option<<Block as BlockT>::Hash>,
+    ) -> RpcResult<Vec<u8>> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+
+        match api.get_credited_flow(at, netuid) {
+            Ok(result) => Ok(result.encode()),
+            Err(e) => {
+                Err(Error::RuntimeError(format!("Unable to get credited flow: {e:?}")).into())
+            }
+        }
+    }
+
+    fn get_all_credited_flow(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<Vec<u8>> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        match api.get_all_credited_flow(at) {
+            Ok(result) => Ok(result.encode()),
+            Err(e) => {
+                Err(Error::RuntimeError(format!("Unable to get all credited flow: {e:?}")).into())
+            }
+        }
+    }
+
+    fn get_emission_gate_info(
+        &self,
+        netuid: NetUid,
+        at: Option<<Block as BlockT>::Hash>,
+    ) -> RpcResult<Vec<u8>> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        match api.get_emission_gate_info(at, netuid) {
+            Ok(result) => Ok(result.encode()),
+            Err(e) => {
+                Err(Error::RuntimeError(format!("Unable to get emission gate info: {e:?}")).into())
+            }
+        }
+    }
+
+    fn get_all_emission_gate_info(
+        &self,
+        at: Option<<Block as BlockT>::Hash>,
+    ) -> RpcResult<Vec<u8>> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        match api.get_all_emission_gate_info(at) {
+            Ok(result) => Ok(result.encode()),
+            Err(e) => Err(Error::RuntimeError(format!(
+                "Unable to get all emission gate info: {e:?}"
+            ))
+            .into()),
+        }
+    }
+
+    fn get_flow_params(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<Vec<u8>> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        match api.get_flow_params(at) {
+            Ok(result) => Ok(result.encode()),
+            Err(e) => Err(Error::RuntimeError(format!("Unable to get flow params: {e:?}")).into()),
+        }
+    }
     fn get_dynamic_info(
         &self,
         netuid: NetUid,
@@ -791,6 +883,52 @@ where
             ))
             .into()),
         }
+    }
+
+    fn get_total_tao_burned(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<TaoBalance> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        api.get_total_tao_burned(at).map_err(|e| {
+            Error::RuntimeError(format!("Unable to get total tao burned: {e:?}")).into()
+        })
+    }
+
+    fn get_total_tao_recycled(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<TaoBalance> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        api.get_total_tao_recycled(at).map_err(|e| {
+            Error::RuntimeError(format!("Unable to get total tao recycled: {e:?}")).into()
+        })
+    }
+
+    fn get_tao_burned_last_block(
+        &self,
+        at: Option<<Block as BlockT>::Hash>,
+    ) -> RpcResult<TaoBalance> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        api.get_tao_burned_last_block(at).map_err(|e| {
+            Error::RuntimeError(format!("Unable to get tao burned last block: {e:?}")).into()
+        })
+    }
+
+    fn get_tao_recycled_last_block(
+        &self,
+        at: Option<<Block as BlockT>::Hash>,
+    ) -> RpcResult<TaoBalance> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        api.get_tao_recycled_last_block(at).map_err(|e| {
+            Error::RuntimeError(format!("Unable to get tao recycled last block: {e:?}")).into()
+        })
+    }
+
+    fn get_tao_removal_mode(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<u8> {
+        let api = self.client.runtime_api();
+        let at = at.unwrap_or_else(|| self.client.info().best_hash);
+        api.get_tao_removal_mode(at).map_err(|e| {
+            Error::RuntimeError(format!("Unable to get tao removal mode: {e:?}")).into()
+        })
     }
 }
 

@@ -1,0 +1,53 @@
+name: Release Tweet Dry Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example v499."
+        type: string
+        required: true
+      release_notes_url:
+        description: "Optional upgrade-notes URL override; defaults to the live release URL."
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render release thread
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Render the thread into the job summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          NOTES_URL: ${{ inputs.release_notes_url }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+$ ]] || { echo "::error::Version must have the form v123."; exit 1; }
+          .github/release-tweet/render-release-thread.sh "${VERSION#v}"
+          python3 .github/release-tweet/render-preview.py \
+            --tweets tweets.json --output preview.html \
+            --title "Bittensor runtime ${VERSION} thread preview"
+          {
+            echo '## X thread preview'
+            echo
+            echo "Run page: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Download the release-tweet-preview-${VERSION} artifact from the run page and open preview.html."
+            echo
+            # Indented code blocks show the literal payload, so Markdown cannot hide text or link targets.
+            jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the rendered thread and HTML preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tweet-preview-${{ inputs.version }}
+          path: |
+            tweets.json
+            preview.html

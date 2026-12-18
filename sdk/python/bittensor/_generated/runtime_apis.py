@@ -117,6 +117,24 @@ class GrandpaApi:
     generate_key_ownership_proof = Method('GrandpaApi', 'generate_key_ownership_proof')
     current_set_id = Method('GrandpaApi', 'current_set_id')
 
+class LendingRuntimeApi:
+    params = Method('LendingRuntimeApi', 'params')
+    market = Method('LendingRuntimeApi', 'market')
+    market_v2 = Method('LendingRuntimeApi', 'market_v2')
+    position = Method('LendingRuntimeApi', 'position')
+    positions_of = Method('LendingRuntimeApi', 'positions_of')
+    quote_open_short = Method('LendingRuntimeApi', 'quote_open_short')
+    quote_close_short = Method('LendingRuntimeApi', 'quote_close_short')
+    long_params = Method('LendingRuntimeApi', 'long_params')
+    long_position = Method('LendingRuntimeApi', 'long_position')
+    longs_of = Method('LendingRuntimeApi', 'longs_of')
+    quote_open_long = Method('LendingRuntimeApi', 'quote_open_long')
+    quote_close_long = Method('LendingRuntimeApi', 'quote_close_long')
+    buy_long_position = Method('LendingRuntimeApi', 'buy_long_position')
+    buy_longs_of = Method('LendingRuntimeApi', 'buy_longs_of')
+    quote_open_buy_long = Method('LendingRuntimeApi', 'quote_open_buy_long')
+    quote_close_buy_long = Method('LendingRuntimeApi', 'quote_close_buy_long')
+
 class Metadata:
     metadata = Method('Metadata', 'metadata')
     metadata_at_version = Method('Metadata', 'metadata_at_version')
@@ -130,6 +148,16 @@ class NeuronInfoRuntimeApi:
 
 class OffchainWorkerApi:
     offchain_worker = Method('OffchainWorkerApi', 'offchain_worker')
+
+class PqConsensusApi:
+    pq_aura_from_slot = Method('PqConsensusApi', 'pq_aura_from_slot')
+    pending_aura_authorities = Method('PqConsensusApi', 'pending_aura_authorities')
+    aura_authorities = Method('PqConsensusApi', 'aura_authorities')
+
+class PqGrandpaConsensusApi:
+    pq_aura_from_slot = Method('PqGrandpaConsensusApi', 'pq_aura_from_slot')
+    pq_grandpa_from_set_id = Method('PqGrandpaConsensusApi', 'pq_grandpa_from_set_id')
+    pq_grandpa_authorities = Method('PqGrandpaConsensusApi', 'pq_grandpa_authorities')
 
 class ProxyFilterRuntimeApi:
     get_proxy_types = Method('ProxyFilterRuntimeApi', 'get_proxy_types')
@@ -158,6 +186,7 @@ class ShieldApi:
     try_decode_shielded_tx = Method('ShieldApi', 'try_decode_shielded_tx')
     is_shielded_using_current_key = Method('ShieldApi', 'is_shielded_using_current_key')
     try_unshield_tx = Method('ShieldApi', 'try_unshield_tx')
+    carrier_dispatched = Method('ShieldApi', 'carrier_dispatched')
 
 class StakeInfoRuntimeApi:
     get_stake_info_for_coldkey = Method('StakeInfoRuntimeApi', 'get_stake_info_for_coldkey')
@@ -193,6 +222,11 @@ class SubnetInfoRuntimeApi:
     get_subnet_hyperparams_v3 = Method('SubnetInfoRuntimeApi', 'get_subnet_hyperparams_v3')
     get_subnet_emission_weights = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights')
     get_subnet_emission_weights_v2 = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights_v2')
+    get_credited_flow = Method('SubnetInfoRuntimeApi', 'get_credited_flow')
+    get_all_credited_flow = Method('SubnetInfoRuntimeApi', 'get_all_credited_flow')
+    get_emission_gate_info = Method('SubnetInfoRuntimeApi', 'get_emission_gate_info')
+    get_all_emission_gate_info = Method('SubnetInfoRuntimeApi', 'get_all_emission_gate_info')
+    get_flow_params = Method('SubnetInfoRuntimeApi', 'get_flow_params')
 
 class SubnetRegistrationRuntimeApi:
     get_network_registration_cost = Method('SubnetRegistrationRuntimeApi', 'get_network_registration_cost')
@@ -208,6 +242,13 @@ class SwapRuntimeApi:
 
 class TaggedTransactionQueue:
     validate_transaction = Method('TaggedTransactionQueue', 'validate_transaction')
+
+class TaoRemovalRuntimeApi:
+    get_total_tao_burned = Method('TaoRemovalRuntimeApi', 'get_total_tao_burned')
+    get_total_tao_recycled = Method('TaoRemovalRuntimeApi', 'get_total_tao_recycled')
+    get_tao_burned_last_block = Method('TaoRemovalRuntimeApi', 'get_tao_burned_last_block')
+    get_tao_recycled_last_block = Method('TaoRemovalRuntimeApi', 'get_tao_recycled_last_block')
+    get_tao_removal_mode = Method('TaoRemovalRuntimeApi', 'get_tao_removal_mode')
 
 class TransactionPaymentApi:
     query_info = Method('TransactionPaymentApi', 'query_info')

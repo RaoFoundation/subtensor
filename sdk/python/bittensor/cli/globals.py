@@ -256,6 +256,18 @@ _TX_FLOW = [
         ),
     ),
     (
+        "proxied_carrier",
+        bool,
+        typer.Option(
+            False,
+            "--proxied-carrier",
+            help="With --proxy-for and MEV shielding, also send the encrypted carrier "
+            "through Proxy.proxy as the proxied account, so its RealPaysFee opt-in "
+            "covers the carrier fee too.",
+            rich_help_panel=PANEL_EXECUTION,
+        ),
+    ),
+    (
         "signatory_wallet",
         Optional[list[str]],
         typer.Option(
@@ -490,6 +502,8 @@ def apply(
         obj.proxy_for = v
     if (v := _pop("force_proxy_type")) is not None:
         obj.force_proxy_type = str(getattr(v, "value", v))
+    if _pop("proxied_carrier", False):
+        obj.proxied_carrier = True
     if v := _pop("signatory_wallet"):
         # Repeated flags and comma/space-separated lists both work; ss58
         # addresses and book names never contain the separators.
@@ -519,6 +533,7 @@ def apply(
     verbosity_override = _pop("verbosity", 0)
     if verbosity_override:
         obj.verbosity = verbosity_override
+        obj.output.verbosity = verbosity_override
     if quiet_override or verbosity_override:
         setup_logging(verbosity=obj.verbosity, quiet=obj.output.quiet)
     if v := _pop("wallet_password_file"):

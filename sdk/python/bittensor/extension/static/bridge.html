@@ -519,7 +519,9 @@
       showSigning(source, params.stage);
       const injector = await web3FromAddress(payload.address);
       const signature = await injector.signer.signPayload(payload);
-      if (!params.moreComing) {
+      if (params.moreComing) {
+        showCopy("Approval 1 of 2 recorded", "Keep the extension unlocked — approval 2 of 2 opens within a block.");
+      } else {
         showSubmitting();
       }
       return signature;

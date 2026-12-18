@@ -17,6 +17,7 @@ from .._generated import calls
 from .._pinned import compose_pinned_call
 from ._money import ALL, UNBOUNDED, Money, Spend, tao_amount
 from .base import Intent
+from .registration import has_burned_registration
 from .registry import build as build_intent
 from .registry import register
 from .staking import _stakeable_rao
@@ -34,7 +35,8 @@ class CreateCrowdloan(Intent):
     contributions until ``end``. Provide exactly one of ``target_ss58`` (the
     address that receives the raised funds on finalize) or ``call`` (an inner
     intent, ``{"op": ..., ...args}``, dispatched with the creator's origin on
-    finalize) — supplying both or neither is rejected. If the cap is reached
+    finalize) — supplying both or neither is rejected. Submit burned hotkey
+    registration separately from the crowdloan. If the cap is reached
     the creator finalizes with ``finalize_crowdloan``. Passing ``end`` only
     stops new contributions — nothing is refunded automatically: the creator
     returns contributions with ``refund_crowdloan`` (contributors may also
@@ -84,17 +86,22 @@ class CreateCrowdloan(Intent):
     def __post_init__(self):
         if bool(self.target_ss58) == bool(self.call):
             raise ValueError("provide exactly one of target_ss58 or call")
+        if has_burned_registration(self.call or {}):
+            raise ValueError("Crowdloan finalization cannot include burned registration")
+        self._inner = None
+        if self.call:
+            args = dict(self.call)
+            op = args.pop("op", None)
+            if not op:
+                raise ValueError("crowdloan 'call' needs an 'op' key")
+            self._inner = build_intent(op, args)
         self.deposit_tao = tao_amount(self.deposit_tao)
         self.min_contribution_tao = tao_amount(self.min_contribution_tao)
         self.cap_tao = tao_amount(self.cap_tao)
 
     async def build(self, substrate, wallet: Any):
         inner = None
-        if self.call:
-            args = dict(self.call)
-            op = args.pop("op", None)
-            if not op:
-                raise ValueError("crowdloan 'call' needs an 'op' key")
+        if self._inner is not None:
             from ..executor import _compose_nested_intent_call, _OriginView
             from ..receiving import account_for_read
             from ..signing import public_view
@@ -109,7 +116,7 @@ class CreateCrowdloan(Intent):
             # Creation stores this call; it does not dispatch it under the
             # current origin's batch filter. Its guards execute on finalization.
             inner, _ = await _compose_nested_intent_call(
-                substrate, build_intent(op, args), origin, wrapper="crowdloan"
+                substrate, self._inner, origin, wrapper="crowdloan"
             )
         return await substrate.compose(
             calls.Crowdloan.create(
@@ -126,7 +133,17 @@ class CreateCrowdloan(Intent):
         return f"create crowdloan (cap {self.cap_tao}, deposit {self.deposit_tao}, end {self.end})"
 
     def spend(self) -> Spend:
-        return self.deposit_tao
+        # The finalize call dispatches as the creator, so its spend counts too.
+        inner = self._inner.spend() if self._inner is not None else None
+        if inner is UNBOUNDED:
+            return UNBOUNDED
+        return self.deposit_tao if inner is None else self.deposit_tao + inner
+
+    def touches_netuids(self) -> list[int]:
+        return self._inner.touches_netuids() if self._inner is not None else []
+
+    def affects_all_subnets(self) -> bool:
+        return self._inner is not None and self._inner.affects_all_subnets()
 
 
 @register
@@ -184,10 +201,10 @@ class ContributeCrowdloan(Intent):
             ]
         return []
 
-    def spend(self) -> Spend:
-        if self.amount_tao == ALL:
-            return UNBOUNDED
-        return self.amount_tao
+    def spend(self):
+        from ._shared import spend
+
+        return spend(self)
 
 
 @dataclass
@@ -214,7 +231,9 @@ class FinalizeCrowdloan(_CrowdloanId):
     wraps = (("Crowdloan", "finalize"),)
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(calls.Crowdloan.finalize(crowdloan_id=self.crowdloan_id))
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         return f"finalize crowdloan {self.crowdloan_id}"
@@ -238,7 +257,9 @@ class RefundCrowdloan(_CrowdloanId):
     wraps = (("Crowdloan", "refund"),)
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(calls.Crowdloan.refund(crowdloan_id=self.crowdloan_id))
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         return f"refund contributors of crowdloan {self.crowdloan_id}"
@@ -262,7 +283,9 @@ class DissolveCrowdloan(_CrowdloanId):
     wraps = (("Crowdloan", "dissolve"),)
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(calls.Crowdloan.dissolve(crowdloan_id=self.crowdloan_id))
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         return f"dissolve crowdloan {self.crowdloan_id}"
@@ -286,7 +309,9 @@ class WithdrawCrowdloan(_CrowdloanId):
     wraps = (("Crowdloan", "withdraw"),)
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(calls.Crowdloan.withdraw(crowdloan_id=self.crowdloan_id))
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         return f"withdraw from crowdloan {self.crowdloan_id}"
@@ -313,9 +338,9 @@ class UpdateCrowdloanCap(Intent):
         self.new_cap_tao = tao_amount(self.new_cap_tao)
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(
-            calls.Crowdloan.update_cap(crowdloan_id=self.crowdloan_id, new_cap=self.new_cap_tao.rao)
-        )
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         return f"update crowdloan {self.crowdloan_id} cap to {self.new_cap_tao}"
@@ -346,9 +371,9 @@ class UpdateCrowdloanEnd(Intent):
     )
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(
-            calls.Crowdloan.update_end(crowdloan_id=self.crowdloan_id, new_end=self.new_end)
-        )
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         return f"update crowdloan {self.crowdloan_id} end to block {self.new_end}"
@@ -377,12 +402,9 @@ class UpdateCrowdloanMinContribution(Intent):
         self.new_min_contribution_tao = tao_amount(self.new_min_contribution_tao)
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(
-            calls.Crowdloan.update_min_contribution(
-                crowdloan_id=self.crowdloan_id,
-                new_min_contribution=self.new_min_contribution_tao.rao,
-            )
-        )
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         return (
@@ -418,14 +440,9 @@ class SetCrowdloanMaxContribution(Intent):
             self.new_max_contribution_tao = tao_amount(self.new_max_contribution_tao)
 
     async def build(self, substrate, wallet: Any):
-        new_max = (
-            None if self.new_max_contribution_tao is None else self.new_max_contribution_tao.rao
-        )
-        return await substrate.compose(
-            calls.Crowdloan.set_max_contribution(
-                crowdloan_id=self.crowdloan_id, new_max_contribution=new_max
-            )
-        )
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         if self.new_max_contribution_tao is None:

@@ -2528,13 +2528,10 @@ fn transfer_gamma_opens_no_deposit_for_a_coldkey_in_a_swap() {
         mint(netuid, alice, HOTKEY, TAO);
         mint(netuid, bob, HOTKEY + 100, TAO);
         assert_ok!(withdraw(netuid, alice, HOTKEY, 2 * GAMMA));
-        add_balance_to_coldkey_account(
+        add_balance_to_coldkey_account(&U256::from(bob), ExistentialDeposit::get());
+        assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
             &U256::from(bob),
-            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
-        );
-        assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
-            RuntimeOrigin::signed(U256::from(bob)),
-            U256::from(carol),
+            &U256::from(carol),
         ));
 
         // Neither the announcer nor its revealed destination gets a new deposit.
@@ -2605,16 +2602,16 @@ fn a_coldkey_holding_the_most_deposits_others_can_open_still_swaps() {
         );
 
         let (bob, carol) = (U256::from(bob), U256::from(carol));
-        add_balance_to_coldkey_account(
-            &bob,
-            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
-        );
+        add_balance_to_coldkey_account(&bob, ExistentialDeposit::get());
         use sp_runtime::traits::Hash as _;
         let hash = <Test as frame_system::Config>::Hashing::hash_of(&carol);
-        assert_ok!(SubtensorModule::announce_coldkey_swap(
-            RuntimeOrigin::signed(bob),
-            hash
-        ));
+        ColdkeySwapAnnouncements::<Test>::insert(
+            bob,
+            (
+                System::block_number() + crate::ColdkeySwapAnnouncementDelay::<Test>::get(),
+                hash,
+            ),
+        );
         let (when, _) = ColdkeySwapAnnouncements::<Test>::get(bob).unwrap();
         System::set_block_number(when);
         assert_ok!(SubtensorModule::swap_coldkey_announced(
@@ -2652,13 +2649,9 @@ fn reserved_swap_outcome(gamma_sent: bool) -> (bool, bool, bool, Option<bool>) {
         Lock::<Test>::insert((bob, netuid, lock_hotkey), lock.clone());
         HotkeyLock::<Test>::insert(netuid, lock_hotkey, lock);
         DecayingLock::<Test>::insert(bob, netuid, false);
-        add_balance_to_coldkey_account(
-            &bob,
-            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
-        );
-        assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
-            RuntimeOrigin::signed(bob),
-            carol
+        add_balance_to_coldkey_account(&bob, ExistentialDeposit::get());
+        assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
+            &bob, &carol
         ));
         if gamma_sent {
             assert_ok!(transfer(
@@ -2954,7 +2947,8 @@ fn emission_split_v2_sets_gamma_shares_and_refuses_bad_splits() {
             set_split(source, split_with_gamma(source, share)),
             Error::<Test>::InvalidValue
         );
-        // The gamma share comes out of the miner slot's 33% minimum like any other.
+        // The miner slot may fall below the former 33% floor when a gamma share
+        // (or burn) takes the room; that is allowed.
         let tenth = emission_fraction(10, 100);
         let low_miner = split_with_gamma(target, share)
             .into_iter()
@@ -2964,10 +2958,7 @@ fn emission_split_v2_sets_gamma_shares_and_refuses_bad_splits() {
                 _ => (slot, value),
             })
             .collect();
-        assert_noop!(
-            set_split(source, low_miner),
-            Error::<Test>::MinerEmissionBelowMinimum
-        );
+        assert_ok!(set_split(source, low_miner));
         // A split has at most `MAX_GAMMA_SHARES` gamma shares.
         let mut too_many = vec![
             (EmissionSlot::Owner, emission_fraction(18, 100)),
@@ -3402,6 +3393,49 @@ fn gamma_shares_leaving_the_split_return_to_miners() {
         }
         assert!(DissolveCleanupQueue::<Test>::get().is_empty());
         returned(before);
+    });
+}
+
+#[test]
+fn removing_a_gamma_target_leaves_the_other_shares() {
+    new_test_ext(1).execute_with(|| {
+        let (source, target) = gamma_emission_subnets();
+        let other = add_dynamic_network(&U256::from(40), &U256::from(41));
+        enable_gamma(other, 1_000 * TAO, 1_000 * TAO);
+        SubnetGammaEmissionWhitelisted::<Test>::insert(other, true);
+        assert!(target < other);
+        let share = emission_fraction(2, 100);
+        let mut split = split_with_gamma(target, 4 * share);
+        split.pop();
+        split.extend([
+            (EmissionSlot::Gamma { netuid: target }, share),
+            (EmissionSlot::Gamma { netuid: other }, 3 * share),
+        ]);
+        assert_ok!(set_split(source, split));
+        PendingGammaEmission::<Test>::insert(source, AlphaBalance::from(4 * TAO));
+        UnconvertedGammaEmission::<Test>::insert(source, target, AlphaBalance::from(TAO));
+        let server = PendingServerEmission::<Test>::get(source);
+
+        SubtensorModule::remove_gamma_emission_target(target);
+
+        // The removed share returns its unconverted alpha and its quarter of the pending emission.
+        assert_eq!(
+            SubnetGammaEmission::<Test>::get(source).into_inner(),
+            vec![(other, 3 * share)]
+        );
+        assert_eq!(
+            PendingServerEmission::<Test>::get(source),
+            server + AlphaBalance::from(2 * TAO)
+        );
+        assert!(UnconvertedGammaEmission::<Test>::get(source, other).is_zero());
+
+        // The other share is allotted what the old split gave it.
+        SubtensorModule::allot_gamma_emission(source, &SubnetGammaEmission::<Test>::get(source));
+        assert_eq!(
+            UnconvertedGammaEmission::<Test>::get(source, other),
+            AlphaBalance::from(3 * TAO)
+        );
+        assert!(PendingGammaEmission::<Test>::get(source).is_zero());
     });
 }
 

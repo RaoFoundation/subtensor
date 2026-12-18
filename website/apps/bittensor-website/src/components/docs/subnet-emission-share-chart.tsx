@@ -34,7 +34,6 @@ export function SubnetEmissionShareChart() {
   const {snapshot, loading} = useEmissionSnapshot();
   const [selectedIdx, setSelectedIdx] = useState(2);
   const [whatIfEma, setWhatIfEma] = useState<number | null>(null);
-  const [whatIfBurn, setWhatIfBurn] = useState<number | null>(null);
 
   const rows = useMemo(() => snapshot.topSubnets.slice(0, 8), [snapshot.topSubnets]);
   const selected = rows[selectedIdx] ?? rows[0];
@@ -44,13 +43,10 @@ export function SubnetEmissionShareChart() {
       ...input,
       emaPrice:
         input.netuid === selected?.netuid && whatIfEma !== null ? whatIfEma : input.emaPrice,
-      minerBurned:
-        input.netuid === selected?.netuid && whatIfBurn !== null ? whatIfBurn : input.minerBurned,
     }));
     const result = subnetEmissionShares(
       inputs.map((input) => input.emaPrice),
       {
-        minerBurned: inputs.map((input) => input.minerBurned),
         emissionEnabled: inputs.map((input) => input.emissionEnabled),
         rank: snapshot.emissionGateRank,
         quantile: snapshot.emissionGateQuantile,
@@ -60,9 +56,8 @@ export function SubnetEmissionShareChart() {
     );
     const indexByNetuid = new Map(inputs.map((input, index) => [input.netuid, index]));
     const priceByNetuid = new Map(inputs.map((input) => [input.netuid, input.emaPrice]));
-    const burnByNetuid = new Map(inputs.map((input) => [input.netuid, input.minerBurned]));
-    return {indexByNetuid, priceByNetuid, burnByNetuid, ...result};
-  }, [selected?.netuid, snapshot, whatIfBurn, whatIfEma]);
+    return {indexByNetuid, priceByNetuid, ...result};
+  }, [selected?.netuid, snapshot, whatIfEma]);
   const shares = useMemo(
     () =>
       rows.map((row) => {
@@ -85,8 +80,8 @@ export function SubnetEmissionShareChart() {
       id: 'barValueLabels',
       afterDatasetsDraw(chart) {
         const {shares, selectedIdx} = drawState.current;
-        const meta = chart.getDatasetMeta(0);
         const {ctx} = chart;
+        const meta = chart.getDatasetMeta(0);
 
         ctx.save();
         ctx.font = GRAPH_FONT;
@@ -137,7 +132,6 @@ export function SubnetEmissionShareChart() {
                 `${ctx.parsed.x.toFixed(1)}% of ${formatTao(blockEmission)}/block`,
                 `${formatTao(tao, 4)}/block`,
                 `Price EMA ${calculation.priceByNetuid.get(row.netuid)?.toFixed(4) ?? '0.0000'}`,
-                `MinerBurned ${formatPct(calculation.burnByNetuid.get(row.netuid) ?? 0)}`,
               ];
             },
           },
@@ -164,7 +158,6 @@ export function SubnetEmissionShareChart() {
         if (elements[0]) {
           setSelectedIdx(elements[0].index);
           setWhatIfEma(null);
-          setWhatIfBurn(null);
         }
       },
     }),
@@ -172,17 +165,16 @@ export function SubnetEmissionShareChart() {
   );
 
   const displayEma = whatIfEma ?? selected?.emaPrice ?? 0;
-  const displayBurn = whatIfBurn ?? selected?.minerBurned ?? 0;
   const selectedInputIdx = selected ? calculation.indexByNetuid.get(selected.netuid) : undefined;
-  const selectedBurnAdjustedShare =
-    selectedInputIdx === undefined ? 0 : calculation.burnAdjustedShares[selectedInputIdx];
+  const selectedDemandShare =
+    selectedInputIdx === undefined ? 0 : calculation.demandShares[selectedInputIdx];
   const selectedGateFactor =
     selectedInputIdx === undefined ? 0 : calculation.gateFactors[selectedInputIdx];
 
   return (
     <ExplainerPanel
       title='Subnet TAO share preview'
-      caption="The sliders keep the snapshot's gate midpoint fixed, just as the chain does between 360-block updates. Click a bar, then vary its price EMA or miner-burn proportion."
+      caption="The sliders keep the snapshot's gate midpoint fixed, just as the chain does between 360-block updates. Click a bar, then vary its price EMA. Miner burn no longer changes the share."
     >
       <div className='h-56'>
         {loading ? (
@@ -196,7 +188,7 @@ export function SubnetEmissionShareChart() {
 
       {selected && (
         <>
-          <div className='mt-6 grid grid-cols-2 gap-x-8 gap-y-4 border-t border-line pt-4 sm:grid-cols-5'>
+          <div className='mt-6 grid grid-cols-2 gap-x-8 gap-y-4 border-t border-line pt-4 sm:grid-cols-4'>
             <ExplainerStat
               label={subnetLabel(selected.netuid, selected.name)}
               value={formatPct(shares[selectedIdx] ?? 0)}
@@ -209,14 +201,9 @@ export function SubnetEmissionShareChart() {
               hint={`Spot ${selected.spotPrice.toFixed(4)} τ/α`}
             />
             <ExplainerStat
-              label='MinerBurned'
-              value={formatPct(displayBurn, 1)}
-              hint='Withheld miner-incentive proportion'
-            />
-            <ExplainerStat
               label='Share before gate'
-              value={formatPct(selectedBurnAdjustedShare, 1)}
-              hint='Price share after miner-burn scaling'
+              value={formatPct(selectedDemandShare, 1)}
+              hint='EMA-price demand share'
             />
             <ExplainerStat
               label='Demand that passes'
@@ -225,7 +212,7 @@ export function SubnetEmissionShareChart() {
             />
           </div>
 
-          <div className='mt-6 grid gap-5 border-t border-line pt-4 sm:grid-cols-2'>
+          <div className='mt-6 border-t border-line pt-4'>
             <ExplainerSlider
               label={`What-if EMA for SN${selected.netuid}`}
               value={displayEma}
@@ -234,15 +221,6 @@ export function SubnetEmissionShareChart() {
               step={0.005}
               display={displayEma.toFixed(4)}
               onChange={(v) => setWhatIfEma(v)}
-            />
-            <ExplainerSlider
-              label={`What-if MinerBurned for SN${selected.netuid}`}
-              value={displayBurn}
-              min={0}
-              max={1}
-              step={0.01}
-              display={formatPct(displayBurn, 0)}
-              onChange={(v) => setWhatIfBurn(v)}
             />
           </div>
         </>

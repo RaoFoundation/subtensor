@@ -1,6 +1,6 @@
 [package]
 name = "pallet-multisig"
-version = "41.0.0"
+version = "41.0.0-subtensor"
 edition = "2021"
 license = "Apache-2.0"
 description = "Pinned FRAME multisig pallet with opt-in off-curve derived accounts"

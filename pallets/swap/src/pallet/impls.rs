@@ -1,4 +1,3 @@
-use frame_support::storage::{TransactionOutcome, transactional};
 use frame_support::{
     ensure,
     pallet_prelude::{DispatchError, Zero},
@@ -19,20 +18,32 @@ use super::swap_step::{BasicSwapStep, MAX_SWAP_INPUT_RESERVE_MULTIPLIER, SwapSte
 use crate::{pallet::Balancer, pallet::balancer::BalancerError};
 
 impl<T: Config> Pallet<T> {
-    pub fn current_price(netuid: NetUid) -> U64F64 {
-        match T::SubnetInfo::mechanism(netuid.into()) {
-            1 => {
-                let alpha_reserve = T::AlphaReserve::reserve(netuid.into());
-                if !alpha_reserve.is_zero() {
-                    let tao_reserve = T::TaoReserve::reserve(netuid.into());
-                    let balancer = SwapBalancer::<T>::get(netuid);
-                    balancer.calculate_price(alpha_reserve.into(), tao_reserve.into())
-                } else {
-                    U64F64::saturating_from_num(0)
-                }
+    fn price_for_state(
+        mechanism: u16,
+        alpha_reserve: AlphaBalance,
+        tao_reserve: TaoBalance,
+        balancer: &Balancer,
+    ) -> U64F64 {
+        match mechanism {
+            1 if !alpha_reserve.is_zero() => {
+                balancer.calculate_price(alpha_reserve.into(), tao_reserve.into())
             }
+            1 => U64F64::saturating_from_num(0),
             _ => U64F64::saturating_from_num(1),
         }
+    }
+
+    pub fn current_price(netuid: NetUid) -> U64F64 {
+        if T::SubnetInfo::mechanism(netuid.into()) != 1 {
+            return U64F64::saturating_from_num(1);
+        }
+        let alpha_reserve = T::AlphaReserve::reserve(netuid.into());
+        if alpha_reserve.is_zero() {
+            return U64F64::saturating_from_num(0);
+        }
+        let tao_reserve = T::TaoReserve::reserve(netuid.into());
+        let balancer = SwapBalancer::<T>::get(netuid);
+        balancer.calculate_price(alpha_reserve.into(), tao_reserve.into())
     }
 
     // initializes pal-swap (balancer) for a subnet if needed
@@ -236,10 +247,8 @@ impl<T: Config> Pallet<T> {
     /// - `refund`: Any unswapped portion of the input amount, refunded to the caller.
     ///
     /// # Simulation Mode
-    /// When `simulate` is set to `true`, the function:
-    /// 1. Executes all logic without persisting any state changes (i.e., performs a dry run).
-    /// 2. Skips reserve checks — it may return an `amount_paid_out` greater than the available
-    ///    reserve.
+    /// When `simulate` is set to `true`, the function executes all validation and reserve checks
+    /// without persisting any state changes (i.e., performs a dry run).
     ///
     /// Use simulation mode to preview the outcome of a swap without modifying the blockchain state.
     pub(crate) fn do_swap<Order>(
@@ -253,105 +262,61 @@ impl<T: Config> Pallet<T> {
         Order: OrderT,
         BasicSwapStep<T, Order::PaidIn, Order::PaidOut>: SwapStep<T, Order::PaidIn, Order::PaidOut>,
     {
-        // Simulations on an initialized pool are pure reads: `maybe_initialize_palswap`
-        // early-returns, and the swap step only computes. Skip the transactional overlay,
-        // whose open/rollback cost dominates when valuation paths (basket NAV sweeps,
-        // RPC quotes) issue thousands of sim swaps per block. An uninitialized pool falls
-        // through to the transactional dry-run so its one-time init write still rolls back.
-        if simulate && PalSwapInitialized::<T>::get(netuid) {
-            return Self::ensure_swap_input_within_reserve_limit::<Order>(
-                netuid,
-                order.amount(),
-                drop_fees,
-            )
-            .and_then(|_| Self::swap_inner::<Order>(netuid, order, limit_price, drop_fees))
-            .map_err(Into::into);
-        }
+        let initialized = PalSwapInitialized::<T>::get(netuid);
+        let mechanism = T::SubnetInfo::mechanism(netuid);
+        let alpha_reserve = T::AlphaReserve::reserve(netuid);
+        let tao_reserve = T::TaoReserve::reserve(netuid);
+        let balancer = if initialized {
+            SwapBalancer::<T>::get(netuid)
+        } else {
+            Balancer::default()
+        };
+        let fee_rate = if drop_fees || mechanism != 1 {
+            0
+        } else {
+            FeeRate::<T>::get(netuid)
+        };
 
-        transactional::with_transaction(|| {
-            let reserve = Order::ReserveOut::reserve(netuid.into());
+        let current_price = Self::price_for_state(mechanism, alpha_reserve, tao_reserve, &balancer);
 
-            let result = Self::ensure_swap_input_within_reserve_limit::<Order>(
-                netuid,
-                order.amount(),
-                drop_fees,
-            )
-            .and_then(|_| Self::swap_inner::<Order>(netuid, order, limit_price, drop_fees))
-            .map_err(Into::into);
+        let step = BasicSwapStep::<T, Order::PaidIn, Order::PaidOut>::new(
+            alpha_reserve,
+            tao_reserve,
+            balancer,
+            fee_rate,
+            current_price,
+        );
+        let (input_reserve, reserve_out) = step.reserves();
 
-            if simulate || result.is_err() {
-                // Simulation only
-                TransactionOutcome::Rollback(result)
-            } else {
-                // Should persist changes
-
-                // Check if reserves are overused
-                if let Ok(ref swap_result) = result
-                    && reserve < swap_result.amount_paid_out
-                {
-                    return TransactionOutcome::Commit(Err(
-                        Error::<T>::InsufficientLiquidity.into()
-                    ));
-                }
-
-                TransactionOutcome::Commit(result)
-            }
-        })
-    }
-
-    fn ensure_swap_input_within_reserve_limit<Order>(
-        netuid: NetUid,
-        amount: Order::PaidIn,
-        drop_fees: bool,
-    ) -> Result<(), Error<T>>
-    where
-        Order: OrderT,
-    {
-        let fee = Self::calculate_fee_amount(netuid, amount, drop_fees);
-        let net_amount = amount.saturating_sub(fee);
-        let input_reserve = Order::ReserveIn::reserve(netuid);
+        let amount = order.amount();
+        let fee = Self::fee_amount_for_rate(amount, fee_rate);
+        let requested_delta_in = amount.saturating_sub(fee);
         let max_amount = input_reserve.saturating_mul(MAX_SWAP_INPUT_RESERVE_MULTIPLIER.into());
-
-        ensure!(net_amount <= max_amount, Error::<T>::SwapInputTooLarge);
-        Ok(())
-    }
-
-    fn swap_inner<Order>(
-        netuid: NetUid,
-        order: Order,
-        limit_price: U64F64,
-        drop_fees: bool,
-    ) -> Result<SwapResult<Order::PaidIn, Order::PaidOut>, Error<T>>
-    where
-        Order: OrderT,
-        BasicSwapStep<T, Order::PaidIn, Order::PaidOut>: SwapStep<T, Order::PaidIn, Order::PaidOut>,
-    {
         ensure!(
-            Order::ReserveOut::reserve(netuid).to_u64() >= T::MinimumReserve::get().get(),
+            requested_delta_in <= max_amount,
+            Error::<T>::SwapInputTooLarge
+        );
+
+        ensure!(
+            reserve_out.to_u64() >= T::MinimumReserve::get().get(),
             Error::<T>::ReservesTooLow
         );
 
-        Self::maybe_initialize_palswap(netuid, None)?;
-
-        // Because user specifies the limit price, check that it is in fact beoynd the current one
         ensure!(
-            order.is_beyond_price_limit(Self::current_price(netuid), limit_price),
+            order.is_beyond_price_limit(current_price, limit_price),
             Error::<T>::PriceLimitExceeded
         );
 
         log::trace!("======== Start Swap ========");
-        let amount_to_swap = order.amount();
-        log::trace!("Amount to swap:  {amount_to_swap}");
+        log::trace!("Amount to swap:  {amount}");
 
-        // Create and execute a swap step
-        let mut swap_step = BasicSwapStep::<T, Order::PaidIn, Order::PaidOut>::new(
-            netuid,
-            amount_to_swap,
-            limit_price,
-            drop_fees,
-        );
+        let swap_result = step.execute(requested_delta_in, fee, limit_price, reserve_out)?;
 
-        let swap_result = swap_step.execute()?;
+        // `do_swap` runs without a `transactional` rollback layer; keep all storage writes after
+        // the last fallible check so hook-invoked failed swaps cannot leave stray writes behind.
+        if !simulate && !initialized {
+            let _ = Self::maybe_initialize_palswap(netuid, None);
+        }
 
         log::trace!("Delta out: {}", swap_result.delta_out);
         log::trace!("Fees: {}", swap_result.fee_paid);
@@ -365,25 +330,26 @@ impl<T: Config> Pallet<T> {
         })
     }
 
+    fn fee_amount_for_rate<C: Token>(amount: C, fee_rate: u16) -> C {
+        if fee_rate == 0 {
+            return C::ZERO;
+        }
+        let rate =
+            U64F64::saturating_from_num(fee_rate).safe_div(U64F64::saturating_from_num(u16::MAX));
+        U64F64::saturating_from_num(amount)
+            .saturating_mul(rate)
+            .saturating_to_num::<u64>()
+            .into()
+    }
+
     /// Calculate fee amount
     ///
     /// Fee is provided by state ops as u16-normalized value.
     pub(crate) fn calculate_fee_amount<C: Token>(netuid: NetUid, amount: C, drop_fees: bool) -> C {
-        if drop_fees {
+        if drop_fees || T::SubnetInfo::mechanism(netuid) != 1 {
             return C::ZERO;
         }
-
-        match T::SubnetInfo::mechanism(netuid) {
-            1 => {
-                let fee_rate = U64F64::saturating_from_num(FeeRate::<T>::get(netuid))
-                    .safe_div(U64F64::saturating_from_num(u16::MAX));
-                U64F64::saturating_from_num(amount)
-                    .saturating_mul(fee_rate)
-                    .saturating_to_num::<u64>()
-                    .into()
-            }
-            _ => C::ZERO,
-        }
+        Self::fee_amount_for_rate(amount, FeeRate::<T>::get(netuid))
     }
 
     /// Returns the protocol account ID

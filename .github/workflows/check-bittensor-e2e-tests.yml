@@ -265,7 +265,7 @@ jobs:
           # Python-binding compatibility is already compiled by the required
           # workspace/all-features Rust test job. This producer owns only the
           # native chain-facing harness consumed below.
-          cargo test -p bittensor-core --test e2e --no-run --message-format=json \
+          cargo test -p bittensor-core --features pq-prover --test e2e --no-run --message-format=json \
             > build/rust-e2e/cargo-messages.json
           executable=$(
             jq -r '
@@ -301,9 +301,9 @@ jobs:
     name: Build and publish PR localnet image
     needs: [trusted-pr, plan]
     if: needs.plan.outputs.build_image == 'true'
-    # Swap lanes with the short E2E harness build instead of consuming an
-    # additional turbo-16 slot. A full PR still needs four 16-core runners, so
-    # the eight-runner lane retains capacity for two simultaneous PRs.
+    # Reserve a turbo-16 lane for the image producer; the short test harness
+    # build stays on turbo-8. Together with the three TypeScript producers,
+    # a full PR can use seven of the eight turbo-16 slots during compilation.
     runs-on: [self-hosted, fireactions-turbo-16]
     # Same credential boundary as build-rust-e2e-test-binary: PR code runs here.
     environment:
@@ -441,7 +441,8 @@ jobs:
       needs.plan.outputs.run_e2e == 'true' &&
       needs.build-rust-e2e-test-binary.result == 'success' &&
       (needs.build-localnet-image.result == 'success' || needs.build-localnet-image.result == 'skipped')
-    runs-on: ubuntu-latest
+    # The trusted planner routes the proof-heavy shard to a larger runner.
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       max-parallel: 32

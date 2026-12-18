@@ -1102,3 +1102,102 @@ fn shield_mldsa_outer_and_inner_consume_exactly_the_two_prepared_generations() {
         assert!(Executive::apply_extrinsic(inner).is_err());
     });
 }
+
+#[test]
+fn mech_weight_delegate_allows_classical_and_pq_delegates() {
+    with_profiles(|| {
+        let netuid = NetUid::from(11);
+        let mecid = subtensor_runtime_common::MechId::MAIN;
+        SubtensorModule::init_new_network(netuid, 100);
+        pallet_subtensor::CommitRevealWeightsEnabled::<Runtime>::insert(netuid, false);
+        // Several set_weights calls in one test: disable the per-hotkey rate limit.
+        pallet_subtensor::WeightsSetRateLimit::<Runtime>::insert(netuid, 0u64);
+        let pq_hotkey = register(61);
+        let pq_delegate = register(62);
+        let classical_delegate = AccountId::from(pair(63).public());
+        let _ =
+            Balances::make_free_balance_be(&classical_delegate, TaoBalance::new(1_000_000_000_000));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &pq_delegate,
+            &pq_hotkey
+        ));
+        assert_ok!(SubtensorModule::register_neuron(netuid, &pq_hotkey));
+        let permit_all = |netuid: NetUid| {
+            let n = SubtensorModule::get_subnetwork_n(netuid) as usize;
+            pallet_subtensor::ValidatorPermit::<Runtime>::insert(netuid, vec![true; n]);
+        };
+        permit_all(netuid);
+
+        // Jacob (2026-12-10): allows_owner is always true, so a PQ hotkey may grant
+        // MechWeightDelegate to a classical delegate and that delegate may set weights.
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(pq_hotkey.clone()),
+            netuid,
+            mecid,
+            Some(classical_delegate.clone())
+        ));
+        assert_ok!(SubtensorModule::set_mechanism_weights_for(
+            RuntimeOrigin::signed(classical_delegate.clone()),
+            netuid,
+            mecid,
+            pq_hotkey.clone(),
+            vec![0],
+            vec![1],
+            0
+        ));
+
+        // PQ hotkey can still grant MechWeightDelegate to a PQ delegate.
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(pq_hotkey.clone()),
+            netuid,
+            mecid,
+            Some(pq_delegate.clone())
+        ));
+        assert_ok!(SubtensorModule::set_mechanism_weights_for(
+            RuntimeOrigin::signed(pq_delegate.clone()),
+            netuid,
+            mecid,
+            pq_hotkey,
+            vec![0],
+            vec![1],
+            0
+        ));
+
+        // A classical delegate granted before PQ registration stays usable after registration.
+        let sponsor = AccountId::from(pair(64).public());
+        let _ = Balances::make_free_balance_be(&sponsor, TaoBalance::new(1_000_000_000_000));
+        let incoming = descriptor(65);
+        let incoming_account = AccountId::new(mldsa::account_id(&incoming));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &pq_delegate,
+            &incoming_account
+        ));
+        assert_ok!(SubtensorModule::register_neuron(netuid, &incoming_account));
+        permit_all(netuid);
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(incoming_account.clone()),
+            netuid,
+            mecid,
+            Some(classical_delegate.clone())
+        ));
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(sponsor),
+            incoming.into()
+        ));
+        assert_ok!(SubtensorModule::set_mechanism_weights_for(
+            RuntimeOrigin::signed(classical_delegate),
+            netuid,
+            mecid,
+            incoming_account.clone(),
+            vec![0],
+            vec![1],
+            0
+        ));
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(incoming_account),
+            netuid,
+            mecid,
+            Some(pq_delegate)
+        ));
+    });
+}

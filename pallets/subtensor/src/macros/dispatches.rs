@@ -597,6 +597,7 @@ mod dispatches {
         #[pallet::call_index(3)]
         #[pallet::weight((
             <T as crate::pallet::Config>::WeightInfo::remove_stake()
+                    .saturating_sub(Pallet::<T>::unused_root_flow_weight(*netuid))
                 .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()),
             DispatchClass::Normal,
             Pays::Yes
@@ -611,6 +612,7 @@ mod dispatches {
             Self::with_actual_weight(
                 Self::do_remove_stake(origin, hotkey, netuid, amount_unstaked),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake()
+                    .saturating_sub(Self::unused_root_flow_weight(netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -928,26 +930,31 @@ mod dispatches {
             Self::do_swap_hotkey(origin, &hotkey, &new_hotkey, netuid, keep_stake)
         }
 
-        /// Performs an arbitrary coldkey swap for any coldkey.
+        /// Swaps the signing coldkey to `destination_coldkey` after charging the key swap cost.
         ///
-        /// Only callable by root as it doesn't require an announcement and can be used to swap any coldkey.
-        #[pallet::call_index(71)]
+        /// The required field name differs from the former Root-only call so legacy
+        /// named arguments fail to encode instead of changing which coldkey is swapped.
+        ///
+        /// Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.
+        ///
+        /// The `ColdkeySwapped` event is emitted on successful swap.
+        #[pallet::call_index(200)] // Index 71 is reserved for the former Root-only layout.
         #[pallet::weight((Pallet::<T>::swap_coldkey_declared_weight(), DispatchClass::Normal, Pays::Yes))]
         pub fn swap_coldkey(
             origin: OriginFor<T>,
-            old_coldkey: T::AccountId,
-            new_coldkey: T::AccountId,
-            swap_cost: TaoBalance,
+            destination_coldkey: T::AccountId,
         ) -> DispatchResultWithPostInfo {
-            ensure_root(origin)?;
+            let old_coldkey = ensure_signed(origin)?;
 
             let base = <T as crate::pallet::Config>::WeightInfo::swap_coldkey();
-            if !swap_cost.is_zero() {
-                Self::charge_swap_cost(&old_coldkey, swap_cost).map_err(|error| {
-                    Self::fail_with_weight(error, base.saturating_add(T::DbWeight::get().reads(2)))
-                })?;
-            }
-            let work = Self::do_swap_coldkey_tracked(&old_coldkey, &new_coldkey).map_err(
+            ensure!(
+                old_coldkey != destination_coldkey,
+                Self::fail_with_weight(Error::<T>::NewColdKeyIsSameWithOld, base)
+            );
+            Self::charge_swap_cost(&old_coldkey, Self::get_key_swap_cost()).map_err(|error| {
+                Self::fail_with_weight(error, base.saturating_add(T::DbWeight::get().reads(2)))
+            })?;
+            let work = Self::do_swap_coldkey_tracked(&old_coldkey, &destination_coldkey).map_err(
                 |(done, error)| Self::fail_with_weight(error, base.saturating_add(done)),
             )?;
 
@@ -1150,11 +1157,10 @@ mod dispatches {
         /// Schedules a coldkey swap operation to be executed at a future block.
         ///
         /// # Note
-        /// This function is deprecated; please migrate to
-        /// `announce_coldkey_swap` / `coldkey_swap`.
+        /// This function is deprecated; please migrate to `swap_coldkey`.
         #[pallet::call_index(73)]
         #[pallet::weight(<T as Config>::WeightInfo::schedule_swap_coldkey())]
-        #[deprecated(note = "Deprecated, please migrate to `announce_coldkey_swap`/`coldkey_swap`")]
+        #[deprecated(note = "Deprecated, please migrate to `swap_coldkey`")]
         pub fn schedule_swap_coldkey(
             _origin: OriginFor<T>,
             _new_coldkey: T::AccountId,
@@ -1410,6 +1416,7 @@ mod dispatches {
         #[pallet::call_index(86)]
         #[pallet::weight((
             <T as crate::pallet::Config>::WeightInfo::transfer_stake()
+                .saturating_add(crate::weights::flow_exit(T::DbWeight::get()))
                 .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()),
             DispatchClass::Normal,
             Pays::Yes
@@ -1433,7 +1440,14 @@ mod dispatches {
                     alpha_amount,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::transfer_stake()
-                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey))
+                    // The base includes the collection check. A coldkey swap
+                    // also uses that base, but moves flow only once per subnet.
+                    .saturating_add(if FlowStartBlock::<T>::exists() {
+                        crate::weights::flow_exit(T::DbWeight::get())
+                    } else {
+                        Weight::zero()
+                    }),
             )
         }
 
@@ -1578,6 +1592,7 @@ mod dispatches {
         #[pallet::call_index(89)]
         #[pallet::weight((
             <T as crate::pallet::Config>::WeightInfo::remove_stake_limit()
+                    .saturating_sub(Pallet::<T>::unused_root_flow_weight(*netuid))
                 .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()),
             DispatchClass::Normal,
             Pays::Yes
@@ -1601,6 +1616,7 @@ mod dispatches {
                     allow_partial,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake_limit()
+                    .saturating_sub(Self::unused_root_flow_weight(netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -1769,7 +1785,11 @@ mod dispatches {
         /// May emit a `EvmKeyAssociated` event on success
         #[pallet::call_index(93)]
         #[pallet::weight((
-            <T as crate::pallet::Config>::WeightInfo::associate_evm_key(),
+            <T as crate::pallet::Config>::WeightInfo::associate_evm_key().saturating_add(
+                <<T as crate::pallet::Config>::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<
+                    T::AccountId,
+                >>::ethereum_authority_weight(),
+            ),
             DispatchClass::Normal,
             Pays::No
         ))]
@@ -1781,6 +1801,21 @@ mod dispatches {
             signature: Signature,
         ) -> DispatchResult {
             Self::do_associate_evm_key(origin, netuid, evm_key, block_number, signature)
+        }
+
+        /// Associate a migrated H160 with its registered validator hotkey.
+        /// The hotkey and the H160's mapped account must approve a two-of-two multisig.
+        /// A shared hotkey and mapped account may sign directly.
+        #[pallet::call_index(179)]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::associate_pq_evm_key()
+            .saturating_add(<T::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<T::AccountId>>::pq_evm_association_weight()))]
+        pub fn associate_pq_evm_key(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            evm_key: H160,
+        ) -> DispatchResult {
+            Self::do_associate_pq_evm_key(origin, netuid, hotkey, evm_key)
         }
 
         /// Recycles alpha from a cold/hot key pair, reducing AlphaOut on a subnet
@@ -1825,7 +1860,11 @@ mod dispatches {
             Self::do_burn_alpha(origin, hotkey, amount, netuid).map(|_| ())
         }
 
-        /// Sets the pending childkey cooldown (in blocks). Root only.
+        /// Sets the pending childkey cooldown ceiling (in blocks). Root only.
+        ///
+        /// Scheduling delay is `min(cooldown, subnet tempo)`. Values at or above
+        /// tempo (including the default 7_200) yield a one-tempo activation delay;
+        /// smaller values shorten it (0 disables the delay, used in tests).
         #[pallet::call_index(109)]
         #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::set_pending_childkey_cooldown())]
         pub fn set_pending_childkey_cooldown(
@@ -1844,6 +1883,7 @@ mod dispatches {
         #[pallet::call_index(103)]
         #[pallet::weight((
             <T as crate::pallet::Config>::WeightInfo::remove_stake_full_limit()
+                    .saturating_sub(Pallet::<T>::unused_root_flow_weight(*netuid))
                 .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()),
             DispatchClass::Normal,
             Pays::Yes
@@ -1858,6 +1898,7 @@ mod dispatches {
             Self::with_actual_weight(
                 Self::do_remove_stake_full_limit(origin, hotkey, netuid, limit_price),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake_full_limit()
+                    .saturating_sub(Self::unused_root_flow_weight(netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -2222,7 +2263,7 @@ mod dispatches {
             let coldkey: T::AccountId = ensure_signed(origin)?;
             // Admission failures keep the declared envelope (see `claim_root`).
             // The declaration was sized before this transaction ran. It does not cover a
-            // row that a trade or a key swap added to the fund since then.
+            // row that a trade or a hotkey swap added to the fund since then.
             ensure!(
                 !Self::basket_rows_opened_in_current_transaction(&hotkey),
                 Error::<T>::RootClaimTooHeavy
@@ -2428,122 +2469,34 @@ mod dispatches {
             Ok(())
         }
 
-        /// Announces a coldkey swap using the BlakeTwo256 hash of the new coldkey.
+        /// Announced coldkey swaps are closed to new announcements.
         ///
-        /// Legacy commitment path: keeps the destination secret until
-        /// `swap_coldkey_announced` reveals it. Does **not** validate or reserve
-        /// the destination (that requires cleartext — use
-        /// [`Self::announce_coldkey_swap_v2`]). Prefer V2 for merges into
-        /// already-used destinations and for pre-fee admission checks.
-        ///
-        /// It can be reannounced after a delay of `ColdkeySwapReannouncementDelay`
-        /// following the first valid execution block of the original announcement.
-        ///
-        /// The dispatch origin of this call must be the original coldkey that made
-        /// the announcement.
-        ///
-        /// * `new_coldkey_hash`: BlakeTwo256 hash of the destination coldkey.
-        ///
-        /// The `ColdkeySwapAnnounced` event is emitted on successful announcement.
+        /// # Note
+        /// This function is deprecated; please migrate to `swap_coldkey`. Announcements
+        /// made before it closed can still be executed, disputed or cleared.
         #[pallet::call_index(125)]
-        #[pallet::weight(
-            <T as crate::pallet::Config>::WeightInfo::announce_coldkey_swap()
-                .saturating_add(T::DbWeight::get().writes(2))
-        )]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::announce_coldkey_swap())]
+        #[deprecated(note = "Deprecated, please migrate to `swap_coldkey`")]
         pub fn announce_coldkey_swap(
-            origin: OriginFor<T>,
-            new_coldkey_hash: T::Hash,
+            _origin: OriginFor<T>,
+            _new_coldkey_hash: T::Hash,
         ) -> DispatchResult {
-            let who = ensure_signed(origin)?;
-            let now = <frame_system::Pallet<T>>::block_number();
-
-            if let Some((when, _)) = ColdkeySwapAnnouncements::<T>::get(who.clone()) {
-                let reannouncement_delay = ColdkeySwapReannouncementDelay::<T>::get();
-                let min_when = when.saturating_add(reannouncement_delay);
-                ensure!(now >= min_when, Error::<T>::ColdkeySwapReannouncedTooEarly);
-            } else {
-                // Only charge the swap cost on the first announcement
-                let swap_cost = Self::get_key_swap_cost();
-                Self::charge_swap_cost(&who, swap_cost)?;
-            }
-
-            // Hash announce cannot reserve a cleartext dest; drop any prior V2 hold.
-            Self::release_coldkey_swap_destination_reservation(&who);
-            Self::set_coldkey_swap_v2_policy_snapshot(&who, None);
-
-            let delay = ColdkeySwapAnnouncementDelay::<T>::get();
-            let when = now.saturating_add(delay);
-            ColdkeySwapAnnouncements::<T>::insert(who.clone(), (when, new_coldkey_hash.clone()));
-
-            Self::deposit_event(Event::ColdkeySwapAnnounced {
-                who,
-                new_coldkey_hash,
-            });
-            Ok(())
+            Err(Error::<T>::Deprecated.into())
         }
 
-        /// Announces a coldkey swap with the cleartext destination account.
+        /// Announced coldkey swaps are closed to new announcements.
         ///
-        /// Validates the destination (and combined swap work) before charging the
-        /// announcement fee, then exclusively reserves that account for the delay
-        /// so a third party cannot register it as a hotkey. The on-chain
-        /// announcement stores a BlakeTwo256 commitment to the destination and
-        /// its policy-import eligibility at announcement time. Every call creates
-        /// or renews that reservation, so every call pays the key-swap cost,
-        /// including reannouncements.
-        ///
-        /// Prefer this over [`Self::announce_coldkey_swap`] when merging into an
-        /// already-used coldkey or when pre-fee refusal of bad destinations matters.
-        ///
-        /// * `new_coldkey`: Destination coldkey (validated before any fee).
+        /// # Note
+        /// This function is deprecated; please migrate to `swap_coldkey`. Announcements
+        /// made before it closed can still be executed, disputed or cleared.
         #[pallet::call_index(155)]
-        #[pallet::weight(
-            <T as crate::pallet::Config>::WeightInfo::announce_coldkey_swap_v2()
-                .saturating_add(Pallet::<T>::announce_coldkey_swap_v2_admission_weight())
-        )]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::announce_coldkey_swap_v2())]
+        #[deprecated(note = "Deprecated, please migrate to `swap_coldkey`")]
         pub fn announce_coldkey_swap_v2(
-            origin: OriginFor<T>,
-            new_coldkey: T::AccountId,
+            _origin: OriginFor<T>,
+            _new_coldkey: T::AccountId,
         ) -> DispatchResult {
-            let who = ensure_signed(origin)?;
-            let now = <frame_system::Pallet<T>>::block_number();
-
-            // Refuse destinations that execution would still reject, before the fee.
-            let work = Self::ensure_coldkey_swap_destination(&who, &new_coldkey)
-                .map_err(|(_weight, error)| error)?;
-            // Also refuse a destination another announcer already reserved —
-            // before the fee, so a conflict cannot burn the swap cost.
-            Self::ensure_coldkey_swap_destination_reservable(&who, &new_coldkey)?;
-            // Bind the balance-sensitive swap decisions before funds can change.
-            let policy = Self::coldkey_swap_announcement_policy(&new_coldkey, &work);
-
-            if let Some((when, _)) = ColdkeySwapAnnouncements::<T>::get(who.clone()) {
-                let reannouncement_delay = ColdkeySwapReannouncementDelay::<T>::get();
-                let min_when = when.saturating_add(reannouncement_delay);
-                ensure!(now >= min_when, Error::<T>::ColdkeySwapReannouncedTooEarly);
-            }
-            // Each call creates or renews a destination reservation, so a free
-            // reannouncement would let anyone hold an account reserved forever.
-            Self::charge_swap_cost(&who, Self::get_key_swap_cost())?;
-
-            // Reserve the destination for the delay so a third party cannot
-            // register it as a hotkey and force NewColdKeyIsHotkey at execute.
-            Self::reserve_coldkey_swap_destination(&who, &new_coldkey)?;
-
-            let new_coldkey_hash = Self::coldkey_swap_v2_announcement_hash(
-                &new_coldkey,
-                policy.import_source_policies,
-            );
-            let delay = ColdkeySwapAnnouncementDelay::<T>::get();
-            let when = now.saturating_add(delay);
-            ColdkeySwapAnnouncements::<T>::insert(who.clone(), (when, new_coldkey_hash.clone()));
-            Self::set_coldkey_swap_v2_policy_snapshot(&who, Some(policy));
-
-            Self::deposit_event(Event::ColdkeySwapAnnounced {
-                who,
-                new_coldkey_hash,
-            });
-            Ok(())
+            Err(Error::<T>::Deprecated.into())
         }
 
         /// Performs a coldkey swap if an announcement has been made.
@@ -2684,10 +2637,9 @@ mod dispatches {
 
         /// Reset a coldkey swap while retaining its recovery lock.
         ///
-        /// Clears the announcement and active dispute. The coldkey may announce again,
-        /// dispute, execute the new swap, or submit an encrypted transaction, but cannot
-        /// clear the announcement to unlock itself or make unrelated calls. Uses the
-        /// existing dispute entry with block zero.
+        /// Clears the announcement and active dispute. New announcements are closed, so the
+        /// coldkey can only submit encrypted transactions and remove its own proxy announcements
+        /// until a full reset. Uses the existing dispute entry with block zero.
         ///
         /// The dispatch origin of this call must be root.
         ///
@@ -2798,6 +2750,29 @@ mod dispatches {
             limit: Option<TaoBalance>,
         ) -> DispatchResult {
             Self::do_add_stake_burn(origin, hotkey, netuid, amount, limit)
+        }
+
+        /// Atomically stakes TAO onto `hotkey` on a non-root subnet (with optional price limit
+        /// and partial fill) and locks 100% of the newly bought alpha under the existing
+        /// conviction lock system, earning `FlowLockBonusBps` on the actual TAO swapped.
+        #[pallet::call_index(180)]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_stake_and_lock())]
+        pub fn add_stake_and_lock(
+            origin: OriginFor<T>,
+            hotkey: T::AccountId,
+            netuid: NetUid,
+            amount_staked: TaoBalance,
+            limit_price: Option<TaoBalance>,
+            allow_partial: bool,
+        ) -> DispatchResult {
+            Self::do_add_stake_and_lock(
+                origin,
+                hotkey,
+                netuid,
+                amount_staked,
+                limit_price,
+                allow_partial,
+            )
         }
 
         /// Clears a coldkey swap announcement after the reannouncement delay if
@@ -3126,15 +3101,21 @@ mod dispatches {
         /// # Events
         /// Emits `CollateralLocked` on success.
         #[pallet::call_index(144)]
-        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_collateral())]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_collateral()
+            .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()))]
         pub fn add_collateral(
             origin: OriginFor<T>,
             netuid: NetUid,
             hotkey: T::AccountId,
             alpha: AlphaBalance,
             limit_price: TaoBalance,
-        ) -> DispatchResult {
-            Self::do_add_collateral(origin, netuid, hotkey, alpha, limit_price)
+        ) -> DispatchResultWithPostInfo {
+            let coldkey = ensure_signed(origin.clone())?;
+            Self::with_actual_weight(
+                Self::do_add_collateral(origin, netuid, hotkey, alpha, limit_price),
+                <T as crate::pallet::Config>::WeightInfo::add_collateral()
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
+            )
         }
 
         /// Sets the self-maintaining collateral floor for the signer's hotkey
@@ -3362,7 +3343,7 @@ mod dispatches {
 
         /// Authorizes an account to set weights for this registered hotkey on one mechanism.
         #[pallet::call_index(170)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(5, 2))]
+        #[pallet::weight(T::DbWeight::get().reads_writes(5, 2).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()))]
         pub fn set_mech_weight_delegate(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3374,7 +3355,7 @@ mod dispatches {
 
         /// Sets weights as the validator's authorized delegate on this mechanism only.
         #[pallet::call_index(171)]
-        #[pallet::weight((Pallet::<T>::set_mechanism_weights_weight(*netuid, dests.len() as u32).saturating_add(T::DbWeight::get().reads(4)), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((Pallet::<T>::set_mechanism_weights_weight(*netuid, dests.len() as u32).saturating_add(T::DbWeight::get().reads(4)).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
         pub fn set_mechanism_weights_for(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3401,7 +3382,7 @@ mod dispatches {
 
         /// Commits a weight hash for the validator through its mechanism delegate.
         #[pallet::call_index(172)]
-        #[pallet::weight((<T as Config>::WeightInfo::commit_mechanism_weights().saturating_add(T::DbWeight::get().reads(4)), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((<T as Config>::WeightInfo::commit_mechanism_weights().saturating_add(T::DbWeight::get().reads(4)).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
         pub fn commit_mechanism_weights_for(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3414,7 +3395,7 @@ mod dispatches {
 
         /// Reveals a validator's hash commit through its mechanism delegate.
         #[pallet::call_index(173)]
-        #[pallet::weight((Pallet::<T>::reveal_mechanism_weights_weight(*netuid, uids.len() as u32).saturating_add(T::DbWeight::get().reads(4)), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((Pallet::<T>::reveal_mechanism_weights_weight(*netuid, uids.len() as u32).saturating_add(T::DbWeight::get().reads(4)).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
         pub fn reveal_mechanism_weights_for(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3439,7 +3420,7 @@ mod dispatches {
 
         /// Commits timelocked weights for a validator through its mechanism delegate.
         #[pallet::call_index(174)]
-        #[pallet::weight((Pallet::<T>::timelock_weight_for_mode(*netuid, <T as Config>::WeightInfo::commit_timelocked_mechanism_weights(), <T as Config>::WeightInfo::commit_timelocked_mechanism_weights_null()).saturating_add(T::DbWeight::get().reads(4)), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((Pallet::<T>::timelock_weight_for_mode(*netuid, <T as Config>::WeightInfo::commit_timelocked_mechanism_weights(), <T as Config>::WeightInfo::commit_timelocked_mechanism_weights_null()).saturating_add(T::DbWeight::get().reads(4)).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
         pub fn commit_timelocked_mechanism_weights_for(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3458,6 +3439,17 @@ mod dispatches {
                 reveal_round,
                 commit_reveal_version,
             )
+        }
+
+        /// Releases a hotkey the signer owns so any coldkey can associate it. The reverse of
+        /// `try_associate_hotkey`, refused while anything still refers to the hotkey: stake, a
+        /// registration, children, take, a root fund or claim, an auto-stake route, swap lineage,
+        /// voting power, a lease payout, a gamma deposit, a service, collateral or a lock.
+        #[pallet::call_index(178)]
+        #[pallet::weight((Pallet::<T>::disassociate_hotkey_weight(), DispatchClass::Normal, Pays::Yes))]
+        pub fn disassociate_hotkey(origin: OriginFor<T>, hotkey: T::AccountId) -> DispatchResult {
+            let coldkey = ensure_signed(origin)?;
+            Self::do_disassociate_hotkey(&coldkey, &hotkey)
         }
     }
 }

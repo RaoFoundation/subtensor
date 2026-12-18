@@ -1,0 +1,64 @@
+[package]
+name = "subtensor-pq-consensus"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+homepage.workspace = true
+repository.workspace = true
+publish = false
+description = "Pluggable post-quantum cryptography for Subtensor consensus"
+
+[lints]
+workspace = true
+
+[dependencies]
+codec = { features = ["derive"], workspace = true }
+fips204 = { version = "0.4.6", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
+fips205 = { version = "0.5.0", default-features = false, features = ["slh-dsa-shake-128s"] }
+hex = { features = ["alloc", "serde"], workspace = true }
+rand_core = { version = "0.6.4", default-features = false }
+scale-info = { features = ["derive"], workspace = true }
+serde = { features = ["derive"], workspace = true }
+sha3 = { workspace = true }
+sp-application-crypto.workspace = true
+sp-core.workspace = true
+sp-crypto-hashing.workspace = true
+sp-runtime.workspace = true
+sp-std.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
+
+[dev-dependencies]
+hex = { default-features = true, workspace = true }
+hex-literal.workspace = true
+serde_json = { default-features = true, workspace = true }
+slh-dsa = { version = "0.2.0", default-features = false }
+sp-application-crypto = { default-features = false, features = ["full_crypto"], workspace = true }
+sp-core = { default-features = false, features = ["full_crypto"], workspace = true }
+
+[features]
+default = ["std"]
+std = [
+	"codec/std",
+	"fips204/default-rng",
+	"fips205/default-rng",
+	"hex/std",
+	"rand_core/std",
+	"scale-info/std",
+	"serde/std",
+	"sha3/std",
+	"sp-application-crypto/std",
+	"sp-core/std",
+	"sp-crypto-hashing/std",
+	"sp-runtime/std",
+	"sp-std/std",
+	"zeroize/std",
+]
+full_crypto = [
+	"sp-application-crypto/full_crypto",
+	"sp-core/full_crypto",
+]
+serde = [
+	"sp-application-crypto/serde",
+	"sp-core/serde",
+]

@@ -15,7 +15,7 @@ async function devForceSetBalance(
     await context.createBlock([
         await polkadotJs.tx.sudo
             .sudo(polkadotJs.tx.balances.forceSetBalance(address, amount))
-            .signAsync(context.keyring.alice),
+            .signAsync(context.keyring.alice, { era: 0 }),
     ]);
 }
 
@@ -25,7 +25,9 @@ async function devSudoSetLockReductionInterval(
     alice: KeyringPair,
     interval: number
 ): Promise<void> {
-    await context.createBlock([await polkadotJs.tx.adminUtils.sudoSetLockReductionInterval(interval).signAsync(alice)]);
+    await context.createBlock([
+        await polkadotJs.tx.adminUtils.sudoSetLockReductionInterval(interval).signAsync(alice, { era: 0 }),
+    ]);
 }
 
 async function devRegisterSubnet(
@@ -34,7 +36,9 @@ async function devRegisterSubnet(
     alice: KeyringPair,
     hotkey: KeyringPair
 ): Promise<number> {
-    await context.createBlock([await polkadotJs.tx.subtensorModule.registerNetwork(hotkey.address).signAsync(alice)]);
+    await context.createBlock([
+        await polkadotJs.tx.subtensorModule.registerNetwork(hotkey.address).signAsync(alice, { era: 0 }),
+    ]);
     const events = (await polkadotJs.query.system.events()) as any;
     const netuid = (events as any[]).filter((e: any) => e.event.method === "NetworkAdded")[0].event.data[0].toNumber();
     return netuid;
@@ -47,7 +51,9 @@ async function devEnableSubtoken(
     netuid: number
 ): Promise<void> {
     await context.createBlock([
-        await polkadotJs.tx.sudo.sudo(polkadotJs.tx.adminUtils.sudoSetSubtokenEnabled(netuid, true)).signAsync(alice),
+        await polkadotJs.tx.sudo
+            .sudo(polkadotJs.tx.adminUtils.sudoSetSubtokenEnabled(netuid, true))
+            .signAsync(alice, { era: 0 }),
     ]);
 }
 
@@ -57,7 +63,9 @@ async function devAssociateHotKey(
     coldkey: KeyringPair,
     hotkey: string
 ): Promise<void> {
-    await context.createBlock([await polkadotJs.tx.subtensorModule.tryAssociateHotkey(hotkey).signAsync(coldkey)]);
+    await context.createBlock([
+        await polkadotJs.tx.subtensorModule.tryAssociateHotkey(hotkey).signAsync(coldkey, { era: 0 }),
+    ]);
 }
 
 async function devGetAlphaStake(
@@ -98,7 +106,9 @@ describeSuite({
             await devSudoSetLockReductionInterval(polkadotJs, context, alice, 1);
 
             await context.createBlock([
-                await polkadotJs.tx.sudo.sudo(polkadotJs.tx.adminUtils.sudoSetNetworkRateLimit(0)).signAsync(alice),
+                await polkadotJs.tx.sudo
+                    .sudo(polkadotJs.tx.adminUtils.sudoSetNetworkRateLimit(0))
+                    .signAsync(alice, { era: 0 }),
             ]);
 
             netuid = await devRegisterSubnet(polkadotJs, context, alice, aliceHotKey);
@@ -119,12 +129,12 @@ describeSuite({
                 // to move and clears the DefaultMinStake floor.
                 const addTx = await polkadotJs.tx.subtensorModule
                     .addStake(aliceHotKey.address, netuid, tao(100))
-                    .signAsync(alice, { nonce: aliceNonce });
+                    .signAsync(alice, { nonce: aliceNonce, era: 0 });
 
                 const transferAmount = 1_000_000_000n;
                 const transferTx = await polkadotJs.tx.subtensorModule
                     .transferStake(destinationColdkey.address, aliceHotKey.address, netuid, netuid, transferAmount)
-                    .signAsync(alice, { nonce: aliceNonce + 1 });
+                    .signAsync(alice, { nonce: aliceNonce + 1, era: 0 });
 
                 const { result } = await context.createBlock([addTx, transferTx]);
                 const [addAttempt, transferAttempt] = result;
@@ -144,7 +154,7 @@ describeSuite({
                 } = await context.createBlock([
                     await polkadotJs.tx.subtensorModule
                         .addStake(aliceHotKey.address, netuid, tao(100))
-                        .signAsync(alice),
+                        .signAsync(alice, { era: 0 }),
                 ]);
                 expect(addAttempt2.successful).toEqual(true);
 
@@ -158,7 +168,7 @@ describeSuite({
                 } = await context.createBlock([
                     await polkadotJs.tx.subtensorModule
                         .transferStake(destinationColdkey.address, aliceHotKey.address, netuid, netuid, transferAmount)
-                        .signAsync(alice),
+                        .signAsync(alice, { era: 0 }),
                 ]);
                 expect(transferAttempt2.successful).toEqual(true);
             },
@@ -172,11 +182,11 @@ describeSuite({
 
                 const addTx1 = await polkadotJs.tx.subtensorModule
                     .addStake(aliceHotKey.address, netuid, tao(10))
-                    .signAsync(alice, { nonce: aliceNonce });
+                    .signAsync(alice, { nonce: aliceNonce, era: 0 });
 
                 const addTx2 = await polkadotJs.tx.subtensorModule
                     .addStake(aliceHotKey.address, netuid, tao(10))
-                    .signAsync(alice, { nonce: aliceNonce + 1 });
+                    .signAsync(alice, { nonce: aliceNonce + 1, era: 0 });
 
                 const { result } = await context.createBlock([addTx1, addTx2]);
                 const [addAttempt1, addAttempt2] = result;
@@ -195,7 +205,7 @@ describeSuite({
                 } = await context.createBlock([
                     await polkadotJs.tx.subtensorModule
                         .addStake(aliceHotKey.address, netuid, tao(100))
-                        .signAsync(alice),
+                        .signAsync(alice, { era: 0 }),
                 ]);
                 expect(seedAdd.successful).toEqual(true);
 
@@ -209,11 +219,11 @@ describeSuite({
 
                 const removeTx = await polkadotJs.tx.subtensorModule
                     .removeStake(aliceHotKey.address, netuid, legAmount)
-                    .signAsync(alice, { nonce: aliceNonce });
+                    .signAsync(alice, { nonce: aliceNonce, era: 0 });
 
                 const transferTx = await polkadotJs.tx.subtensorModule
                     .transferStake(destinationColdkey.address, aliceHotKey.address, netuid, netuid, legAmount)
-                    .signAsync(alice, { nonce: aliceNonce + 1 });
+                    .signAsync(alice, { nonce: aliceNonce + 1, era: 0 });
 
                 const { result } = await context.createBlock([removeTx, transferTx]);
                 const [removeAttempt, transferAttempt] = result;
@@ -234,11 +244,11 @@ describeSuite({
 
                 const addTx = await polkadotJs.tx.subtensorModule
                     .addStake(aliceHotKey.address, netuid, tao(100))
-                    .signAsync(alice, { nonce: aliceNonce });
+                    .signAsync(alice, { nonce: aliceNonce, era: 0 });
 
                 const transferTx = await polkadotJs.tx.subtensorModule
                     .transferStake(destinationColdkey.address, aliceHotKey.address, netuid, netuid2, 1000n)
-                    .signAsync(alice, { nonce: aliceNonce + 1 });
+                    .signAsync(alice, { nonce: aliceNonce + 1, era: 0 });
 
                 const { result } = await context.createBlock([addTx, transferTx]);
                 const [addAttempt, transferAttempt] = result;

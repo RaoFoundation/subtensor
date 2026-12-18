@@ -103,7 +103,7 @@ describeSuite({
                 const {
                     result: [attempt],
                 } = await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [signed]).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [signed]).signAsync(alice, { era: 0 }),
                 ]);
                 expect(attempt.successful).toEqual(true);
 
@@ -150,7 +150,7 @@ describeSuite({
                 const {
                     result: [attempt],
                 } = await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [signed]).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [signed]).signAsync(alice, { era: 0 }),
                 ]);
                 expect(attempt.successful).toEqual(true);
 

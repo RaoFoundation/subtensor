@@ -3572,7 +3572,7 @@ fn test_yuma_3_bonds_reset() {
                     if epoch == 20 {
                         let hotkey = SubtensorModule::get_hotkey_for_net_and_uid(netuid, 3)
                             .expect("Hotkey not found");
-                        let _ = SubtensorModule::do_reset_bonds(netuid.into(), &hotkey);
+                        SubtensorModule::reset_bonds_for_subnet(netuid, &hotkey);
                     }
                 }
                 21 => {
@@ -4311,5 +4311,173 @@ fn same_hotkey_across_different_netuids_is_ok() {
 
         assert!(Pallet::<Test>::is_epoch_input_state_consistent(net_a));
         assert!(Pallet::<Test>::is_epoch_input_state_consistent(net_b));
+    });
+}
+
+#[test]
+fn reset_bonds_for_subnet_removes_emptied_rows_and_skips_null_consensus() {
+    let db = <Test as frame_system::Config>::DbWeight::get();
+    // Pure constant: requires no externalities or storage reads.
+    assert_eq!(
+        SubtensorModule::reset_bonds_weight(),
+        db.reads_writes(5 + 256, 256)
+    );
+
+    new_test_ext(0).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let hotkey = U256::from(10);
+        add_network(netuid, 100, 0);
+        SubnetworkN::<Test>::insert(netuid, 3);
+        MechanismCountCurrent::<Test>::insert(netuid, MechId::from(2));
+        Uids::<Test>::insert(netuid, hotkey, 1u16);
+        SubtensorModule::set_bonds_reset(netuid, true);
+
+        let idx0 = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(0));
+        let idx1 = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(1));
+        Bonds::<Test>::insert(idx0, 0u16, vec![(1, 20)]);
+        Bonds::<Test>::insert(idx0, 1u16, vec![(0, 5), (1, 15)]);
+        Bonds::<Test>::insert(idx1, 0u16, vec![(1, 30)]);
+
+        // Null consensus leaves frozen Yuma bonds untouched.
+        SubtensorModule::set_epoch_consensus(netuid, EpochConsensus::Null);
+        assert_eq!(
+            SubtensorModule::reset_bonds_for_subnet(netuid, &hotkey),
+            db.reads(2)
+        );
+        assert_eq!(Bonds::<Test>::get(idx0, 0u16), vec![(1, 20)]);
+        assert_eq!(Bonds::<Test>::get(idx0, 1u16), vec![(0, 5), (1, 15)]);
+        assert_eq!(Bonds::<Test>::get(idx1, 0u16), vec![(1, 30)]);
+
+        // Yuma resets across all mechanisms and deletes rows that become empty.
+        SubtensorModule::set_epoch_consensus(netuid, EpochConsensus::Yuma);
+        assert_eq!(
+            SubtensorModule::reset_bonds_for_subnet(netuid, &hotkey),
+            db.reads_writes(5 + 2 * 3, 3)
+        );
+        assert!(!Bonds::<Test>::contains_key(idx0, 0u16));
+        assert_eq!(Bonds::<Test>::get(idx0, 1u16), vec![(0, 5)]);
+        assert!(!Bonds::<Test>::contains_key(idx1, 0u16));
+    });
+}
+
+#[test]
+fn compute_bonds_sparse_handles_empty_unsorted_duplicate_and_oob_rows() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(2);
+        add_network(netuid, 10, 0);
+        let netuid_index = NetUidStorageIndex::from(netuid);
+        SubtensorModule::set_liquid_alpha_enabled(netuid, true);
+
+        let f = |v: f64| I32F32::from_num(v);
+        let consensus = vec![f(0.1), f(0.3), f(0.2), f(0.4)];
+        let weights = vec![
+            vec![],
+            vec![(0, f(0.2)), (2, f(0.5)), (3, f(0.3))],
+            vec![(3, f(0.4)), (1, f(0.3)), (3, f(0.3))],
+            vec![(2, f(0.6)), (0, f(0.4)), (5, f(0.5))],
+        ];
+        let bonds = vec![
+            vec![(0, f(0.5)), (2, f(0.5))],
+            vec![(1, f(0.4)), (2, f(0.6))],
+            vec![(2, f(0.2)), (1, f(0.3)), (2, f(0.7))],
+            vec![(3, f(0.1)), (0, f(0.9))],
+        ];
+        let alphas = SubtensorModule::compute_liquid_alpha_values_sparse(
+            netuid, &weights, &bonds, &consensus,
+        );
+        let expected = crate::epoch::math::mat_ema_alpha_sparse(&weights, &bonds, &alphas);
+        assert_eq!(
+            SubtensorModule::compute_bonds_sparse(netuid_index, &weights, &bonds, &consensus),
+            expected
+        );
+
+        let mut rng = StdRng::seed_from_u64(0x1100_A1FA_5EA5);
+        for trial in 0..200 {
+            let n = rng.random_range(1usize..=16);
+            let alpha_low: u16 = rng.random_range(1..=30_000);
+            let alpha_high: u16 = rng.random_range(alpha_low..=u16::MAX);
+            AlphaValues::<Test>::insert(netuid, (alpha_low, alpha_high));
+            AlphaSigmoidSteepness::<Test>::insert(netuid, rng.random_range(1i16..=2_000));
+            let consensus: Vec<I32F32> = (0..n)
+                .map(|_| I32F32::from_bits(rng.random_range(0i64..=(1i64 << 32))))
+                .collect();
+            let mut gen_matrix = |allow_oob: bool| -> Vec<Vec<(u16, I32F32)>> {
+                (0..n)
+                    .map(|_| {
+                        if rng.random_range(0u8..4) == 0 {
+                            return Vec::new();
+                        }
+                        let len = rng.random_range(1usize..=(n + 2));
+                        let max_col =
+                            u16::try_from(if allow_oob { n + 2 } else { n }).unwrap_or(u16::MAX);
+                        let mut row: Vec<(u16, I32F32)> = (0..len)
+                            .map(|_| {
+                                (
+                                    rng.random_range(0u16..max_col),
+                                    I32F32::from_bits(rng.random_range(0i64..=(1i64 << 32))),
+                                )
+                            })
+                            .collect();
+                        if trial % 3 == 0 {
+                            row.sort_by_key(|&(col, _)| col);
+                            row.dedup_by_key(|(col, _)| *col);
+                        }
+                        row
+                    })
+                    .collect()
+            };
+            let weights = gen_matrix(true);
+            let bonds = gen_matrix(false);
+            let alphas = SubtensorModule::compute_liquid_alpha_values_sparse(
+                netuid, &weights, &bonds, &consensus,
+            );
+            let expected = crate::epoch::math::mat_ema_alpha_sparse(&weights, &bonds, &alphas);
+            assert_eq!(
+                SubtensorModule::compute_bonds_sparse(netuid_index, &weights, &bonds, &consensus),
+                expected
+            );
+        }
+    });
+}
+
+#[test]
+fn persist_mechanism_epoch_terms_prunes_empty_bonds_keys() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        add_network(netuid, 10, 0);
+        let idx = SubtensorModule::get_mechanism_storage_index(netuid, MechId::MAIN);
+        Bonds::<Test>::insert(idx, 0u16, vec![(1, 50)]);
+        Bonds::<Test>::insert(idx, 1u16, Vec::<(u16, u16)>::new());
+
+        let mut output = alloc::collections::BTreeMap::new();
+        output.insert(
+            U256::from(10),
+            crate::epoch::run_epoch::EpochTerms {
+                uid: 0,
+                bond: vec![],
+                ..Default::default()
+            },
+        );
+        output.insert(
+            U256::from(11),
+            crate::epoch::run_epoch::EpochTerms {
+                uid: 1,
+                bond: vec![],
+                ..Default::default()
+            },
+        );
+        output.insert(
+            U256::from(12),
+            crate::epoch::run_epoch::EpochTerms {
+                uid: 2,
+                bond: vec![(0, 100)],
+                ..Default::default()
+            },
+        );
+
+        SubtensorModule::persist_mechanism_epoch_terms(netuid, MechId::MAIN, &output);
+        assert!(!Bonds::<Test>::contains_key(idx, 0u16));
+        assert!(!Bonds::<Test>::contains_key(idx, 1u16));
+        assert_eq!(Bonds::<Test>::get(idx, 2u16), vec![(0, 100)]);
     });
 }

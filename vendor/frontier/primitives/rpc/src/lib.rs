@@ -32,7 +32,7 @@ use sp_runtime::{
 	traits::{Block as BlockT, HashingFor},
 	Permill, RuntimeDebug,
 };
-use sp_state_machine::OverlayedChanges;
+pub use sp_state_machine::OverlayedChanges;
 
 #[derive(Clone, Eq, PartialEq, Default, RuntimeDebug, Encode, Decode, TypeInfo)]
 pub struct TransactionStatus {

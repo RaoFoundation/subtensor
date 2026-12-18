@@ -10,6 +10,11 @@ DESCRIPTIONS: dict[str, str] = {
         "can check getRejectStakingHotkeyGrowth before transferring to avoid a refused "
         "precompile call."
     ),
+    "HotkeyStillInUse": (
+        "Something still refers to the hotkey: stake, a registration, children, take, a root "
+        "fund or claim, an auto-stake route, swap lineage, voting power, a lease payout, a "
+        "gamma deposit, a service, collateral or a lock. Clear it before releasing the hotkey."
+    ),
     "HotkeyOwnerPolicyViolation": (
         "This ownership change would weaken a protected hotkey's authorization. "
         "Use a coldkey account with a compatible authorization policy before registering, "
@@ -17,9 +22,11 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "AccountRejectsLockedAlpha": (
         "Locked alpha was being transferred to a coldkey whose `AccountFlags` do not have the "
-        "accept-locked-alpha bit set, e.g. during a lock transfer or coldkey swap of locks. "
-        "Check the destination coldkey's `AccountFlags` storage and have the recipient opt in "
-        "to receiving locked alpha before retrying."
+        "accept-locked-alpha bit set, e.g. during a lock transfer, or a coldkey swap would merge "
+        "a lock into a destination whose `DecayingLock` mode on that subnet differs from the "
+        "source's. For a transfer, have the "
+        "recipient opt in to receiving locked alpha; for a swap, pick a destination without a "
+        "conflicting lock mode. Then retry."
     ),
     "ActiveLockExists": (
         "The destination coldkey already holds a lock with nonzero locked mass on that subnet, "
@@ -74,10 +81,9 @@ DESCRIPTIONS: dict[str, str] = {
         "retrying with a larger amount."
     ),
     "AnnouncedColdkeyHashDoesNotMatch": (
-        "The `new_coldkey` passed to `swap_coldkey_announced` (`btcli wallet swap-coldkey`) "
-        "hashes to a different value than the hash committed in the earlier "
-        "`announce_coldkey_swap` (`btcli wallet announce-coldkey-swap`). Use the same new "
-        "coldkey you announced; check status with `btcli wallet swap-check`."
+        "The `new_coldkey` passed to `swap_coldkey_announced` (`btcli tx swap-coldkey-announced`) "
+        "hashes to a different value than the hash committed in the earlier announcement. Use "
+        "the same new coldkey you announced; check status with `btcli wallet swap-check`."
     ),
     "AutoEpochAlreadyImminent": (
         "`trigger_epoch` was called when the next automatic epoch is closer than the "
@@ -149,6 +155,16 @@ DESCRIPTIONS: dict[str, str] = {
         "`swap_basket` was called with the same origin and destination netuid. A basket "
         "trade sells one holding to buy another; pick two different subnets (netuid 0 is "
         "the fund's TAO cash slot)."
+    ),
+    "BasketSellAllowanceExceeded": (
+        "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining "
+        "inflation-matched sell allowance. Each fund banks unlock while it holds live "
+        "alpha as pool-side inflation (`SubnetTaoInEmission + SubnetExcessTao`) accrues "
+        "into the per-subnet sell-rate index; new holdings do not receive past inflation, "
+        "and sells spend the banked allowance. Sell a smaller amount, or wait for more "
+        "inflation TAO to accrue. Staker `claim_root` claims are not blocked by this "
+        "allowance (they still debit realized TAO from it, saturating at 0); subnet "
+        "dissolution is exempt."
     ),
     "BasketTradingDisabled": (
         "`swap_basket` is switched off network-wide (`BasketTradingEnabled` is false). "
@@ -231,16 +247,15 @@ DESCRIPTIONS: dict[str, str] = {
         "further dispute action is needed."
     ),
     "ColdkeySwapAnnounced": (
-        "The coldkey has a pending swap announcement, so all but a small allow-list of "
-        "extrinsics are blocked until the swap completes or is cleared. Check status with "
-        "`btcli wallet swap-check`, then finish with `btcli wallet swap-coldkey` or clear "
-        "via `btcli tx clear-coldkey-swap-announcement`. A gamma transfer that would open a "
+        "The coldkey has a pending swap announcement or a recovery lock, so most "
+        "extrinsics are blocked. Check status with `btcli wallet swap-check`. A recovery "
+        "lock without an announcement requires a root reset. A gamma transfer that would open a "
         "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
     ),
     "ColdkeySwapAnnouncementNotFound": (
         "`swap_coldkey_announced`, `dispute_coldkey_swap`, or `clear_coldkey_swap_announcement` "
-        "was called for a coldkey with no pending announcement. Announce first with "
-        "`btcli wallet announce-coldkey-swap` (`btcli wallet swap-check` shows status)."
+        "was called for a coldkey with no pending announcement. Use "
+        "`btcli wallet swap-check` to check the account's swap and recovery-lock status."
     ),
     "ColdkeySwapClearTooEarly": (
         "The swap announcement cannot be cleared until the reannouncement delay after the "
@@ -255,13 +270,12 @@ DESCRIPTIONS: dict[str, str] = {
         "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
     ),
     "ColdkeySwapReannouncedTooEarly": (
-        "`announce_coldkey_swap` was called again before the reannouncement delay after the "
-        "previous announcement's execution block elapsed. Compare the current block with the "
-        "stored announcement time plus `ColdkeySwapReannouncementDelay` and retry later."
+        "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` "
+        "(`btcli wallet swap-coldkey`)."
     ),
     "ColdkeySwapTooEarly": (
-        "`swap_coldkey_announced` (`btcli wallet swap-coldkey`) was executed before the "
-        "announcement delay had elapsed since `announce_coldkey_swap`. Check remaining "
+        "`swap_coldkey_announced` (`btcli tx swap-coldkey-announced`) was executed before the "
+        "announcement delay had elapsed. Check remaining "
         "blocks with `btcli wallet swap-check` and wait until then."
     ),
     "CommitPayloadTooLarge": (
@@ -307,12 +321,14 @@ DESCRIPTIONS: dict[str, str] = {
         "`TxDelegateTakeRateLimit` storage item and retry later."
     ),
     "Deprecated": (
-        "The extrinsic has been removed and always fails, e.g. `schedule_swap_coldkey`, the "
-        "swap pallet's user-liquidity calls, `sudo_set_total_issuance`, or the owner-cut "
-        "setters `sudo_set_subnet_owner_cut` / `sudo_set_owner_cut_enabled` (replaced by "
+        "The extrinsic has been removed and always fails, e.g. `schedule_swap_coldkey`, "
+        "`announce_coldkey_swap` and `announce_coldkey_swap_v2` (coldkey swap announcements are "
+        "closed; swaps announced earlier can still be executed, disputed or cleared), the swap "
+        "pallet's user-liquidity calls, `sudo_set_total_issuance`, or the owner-cut setters "
+        "`sudo_set_subnet_owner_cut` / `sudo_set_owner_cut_enabled` (replaced by "
         "`sudo_set_subnet_emission_weights`, `btcli subnets emission`). Migrate to the "
-        "replacement call noted in the deprecation (for coldkey swaps, "
-        "`btcli wallet announce-coldkey-swap` then `btcli wallet swap-coldkey`)."
+        "replacement call noted in the deprecation (for coldkey swaps, `swap_coldkey`, "
+        "`btcli wallet swap-coldkey`)."
     ),
     "DisabledTemporarily": (
         "The operation has been temporarily switched off in the runtime, usually as a hotfix "
@@ -518,6 +534,16 @@ DESCRIPTIONS: dict[str, str] = {
         "same hotkey, a `transfer_gamma` to the signer's own coldkey, or a gamma share naming its "
         "own subnet."
     ),
+    "InvalidPoolLiquidityTaxBps": (
+        "The annual pool liquidity tax in basis points exceeds 10_000 (100%/yr). "
+        "`AdminUtils.sudo_set_pool_liquidity_tax_bps` refuses any `bps` above that; the "
+        "live rate is in `PoolLiquidityTaxBps` (default 0 = off)."
+    ),
+    "InvalidStakerYieldHalfLife": (
+        "The measured alpha-staker yield EMA half-life must be at least one block. "
+        "`AdminUtils.sudo_set_staker_yield_half_life_blocks` refuses `blocks < 1`; the "
+        "live value is in `StakerYieldHalfLifeBlocks` (default 50_400 ≈ 7 days)."
+    ),
     "InvalidVotingPowerEmaAlpha": (
         "The alpha passed to set the voting power EMA exceeds 10^18, which represents 1.0. "
         "Check the `alpha` argument to sudo_set_voting_power_ema_alpha; it must be at most "
@@ -623,6 +649,10 @@ DESCRIPTIONS: dict[str, str] = {
         "which is not allowed. Check the `Owner` storage for the candidate key to confirm it is "
         "not registered as a hotkey, and pick a fresh coldkey."
     ),
+    "NewColdKeyIsSameWithOld": (
+        "swap_coldkey was called with `destination_coldkey` equal to the signing coldkey, so "
+        "there is nothing to swap. Supply a different destination coldkey."
+    ),
     "NewHotKeyIsSameWithOld": (
         "swap_hotkey was called with `new_hotkey` equal to the current hotkey, so there is "
         "nothing to swap. Check the extrinsic arguments and supply a different destination "
@@ -712,9 +742,10 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "Overflow": (
         "A checked arithmetic operation overflowed, e.g. incrementing `NextSubnetLeaseId` when "
-        "registering a leased network, or adding to a crowdloan's `raised` amount or "
-        "contributor count. Internal guard; inspect the amounts involved as this should not "
-        "occur with realistic values."
+        "registering a leased network, adding to a crowdloan's `raised` amount or "
+        "contributor count, or adding the collateral of a lending short to its proceeds. "
+        "Internal guard; inspect the amounts involved as this should not occur with realistic "
+        "values."
     ),
     "ProportionOverflow": (
         "The child proportions passed to `set_children` sum to more than u64::MAX. Reduce the "
@@ -723,13 +754,14 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "RegistrationNotPermittedOnRootSubnet": (
         "A neuron registration or child-hotkey operation (`register`, `burned_register`, "
-        "`set_children`) was called with the root netuid, where these calls are invalid. Check "
-        "the netuid argument; use a regular subnet, or `root_register` for root membership."
+        "`register_limit`, `set_children`) was called with the root netuid, where these calls "
+        "are invalid. Check the netuid argument; use a regular subnet, or `root_register` for "
+        "root membership."
     ),
     "RegistrationPriceLimitExceeded": (
-        "`burned_register` with a price limit failed because the subnet's current registration "
-        "burn cost exceeds the supplied `limit_price`. Check the current burn via `Burn` "
-        "storage or `btcli subnets list` and raise the limit or wait for the cost to decay."
+        "`register_limit` failed because the subnet's current registration cost exceeds the "
+        "supplied `limit_price`. Check the current cost with `btcli subnets burn-cost <n>` and "
+        "raise the limit (`btcli subnets register --max-burn`) or wait for the cost to decay."
     ),
     "RevealPeriodTooLarge": (
         "`set_reveal_period` was given a commit-reveal period above the compiled-in maximum "
@@ -862,18 +894,15 @@ DESCRIPTIONS: dict[str, str] = {
         "`sudo_set_subnet_emission_weights_v2` sets omitted slots to zero)."
     ),
     "BurnEmissionMustBeZero": (
-        "Deprecated. Slot 0 (burn) may now be non-zero; burn and recycle together may be at "
-        "most 33% (`BurnRecycleEmissionAboveMaximum`)."
+        "Deprecated. Slot 0 (burn) may be any share. Kept so SCALE error indices stay stable."
     ),
     "RecycleEmissionMustBeZero": (
-        "Deprecated. Slot 1 (recycle) may now be non-zero; burn and recycle together may be "
-        "at most 33% (`BurnRecycleEmissionAboveMaximum`)."
+        "Deprecated. Slot 1 (recycle) may be any share. Kept so SCALE error indices stay stable."
     ),
     "BurnRecycleEmissionAboveMaximum": (
-        "Slots 0 (burn) and 1 (recycle) of the emission weight vector together exceed the 33% "
-        "ceiling. Burn destroys alpha but still counts toward issuance; recycle removes alpha "
-        "from `SubnetAlphaOut` and `TotalAlphaIssuance`. Lower burn and/or recycle so their "
-        "sum is at most 0.33."
+        "Deprecated. Slots 0 (burn) and 1 (recycle) of the emission weight vector may take "
+        "any combined share so teams can burn or recycle miner emission. Kept so SCALE "
+        "error indices stay stable."
     ),
     "OwnerEmissionAboveMaximum": (
         "Slot 2 (owner) of the emission weight vector exceeds the 33% ceiling. The subnet "
@@ -900,9 +929,8 @@ DESCRIPTIONS: dict[str, str] = {
         "and the floor for this block. Raise the validator share above it and resubmit."
     ),
     "MinerEmissionBelowMinimum": (
-        "Slot 4 (miner) of the emission weight vector is below the 33% floor. Miner incentive "
-        "must receive at least 0.33 of block emission; raise the miner share (or lower the "
-        "owner/validator shares that crowd it out)."
+        "Deprecated. Slot 4 (miner) of the emission weight vector may be zero so teams can "
+        "burn or recycle miner emission. Kept so SCALE error indices stay stable."
     ),
     "EmissionWeightsNotSettableOnRoot": (
         "`sudo_set_subnet_emission_weights` was called for netuid 0. The root network has no "
@@ -1088,10 +1116,13 @@ DESCRIPTIONS: dict[str, str] = {
         "the coldkey already stakes through, or unstake from unused hotkeys first."
     ),
     "ColdkeySwapTooHeavy": (
-        "The coldkey stakes through more hotkeys, or holds more stake positions, than one "
-        "coldkey swap can move, or the two coldkeys together hold more than 128 gamma deposits. "
-        "Unstake from or move stake off unused hotkeys and subnets, or move gamma into fewer "
-        "deposits and close empty ones, to consolidate, then retry the swap."
+        "The coldkey swap needs more work than one call allows: the coldkey stakes through too "
+        "many hotkeys, holds too many stake positions or pending network registrations, the "
+        "destination has more than 128 lock rows, the two coldkeys together hold more than 128 "
+        "gamma deposits, the network registration queue is too long, or the swap's work leaves "
+        "too little of its weight for the walk over every subnet. Unstake from or move stake off "
+        "unused hotkeys and subnets, or move gamma into fewer deposits and close empty ones, to "
+        "consolidate, then retry the swap."
     ),
     "TaoUsdPriceUnavailable": (
         "Gamma cannot be minted because the TAO/USD price is unusable: there is no feed, or "
@@ -1150,7 +1181,7 @@ DESCRIPTIONS: dict[str, str] = {
     "ColdkeySwapDestinationReserved": (
         "This account is reserved as the destination of an in-flight coldkey-swap "
         "announcement, so it cannot be registered as a hotkey and another coldkey cannot "
-        "announce to it until that announcement is executed, cleared, released by the "
+        "swap into it until that announcement is executed, cleared, released by the "
         "destination, reset by root, or the reservation TTL expires. Wait for the "
         "reservation to clear, have the destination call "
         "`release_own_coldkey_swap_destination_reservation`, or choose a different account. A "
@@ -1161,5 +1192,18 @@ DESCRIPTIONS: dict[str, str] = {
         "No live coldkey-swap destination reservation exists for this account, so "
         "`release_own_coldkey_swap_destination_reservation` has nothing to free. Confirm "
         "the account is the reserved destination of an in-flight announcement."
+    ),
+    "ColdkeySwapDestinationHasLendingPositions": (
+        "The destination coldkey of a coldkey swap holds an open lending position (a short "
+        "or a long). Such a destination is refused, whatever the source coldkey holds: at "
+        "`announce_coldkey_swap_v2`, which names the destination, and when the swap is "
+        "carried out, where the whole swap reverts and nothing moves. Read "
+        "`Lending.HolderPositions` for the destination. Close the destination's positions, "
+        "or choose a destination that holds none."
+    ),
+    "LendingSwapNotFilled": (
+        "A lending trade (the sale of an open or the buy-back of a close) was filled only in "
+        "part by the pool, which refuses to trade past its price limit. The whole call is "
+        "rolled back. Open or close a smaller amount, or wait for more pool liquidity."
     ),
 }

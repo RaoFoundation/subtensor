@@ -2,8 +2,9 @@
 //!
 //! Every convention here is pinned by the shape corpus
 //! (`sdk/python/tests/fixtures/shape_corpus`): AccountId32 renders as ss58,
-//! `Vec<u8>` as utf8-else-hex strings, `[u8; N]` as 0x-hex, enums as
-//! `{"Variant": payload}` (unit variants as bare strings), Options unwrap,
+//! `Vec<u8>` as utf8-else-hex strings (hex also for text starting with
+//! "0x", which the encoder would read back as hex), `[u8; N]` as 0x-hex,
+//! enums as `{"Variant": payload}` (unit variants as bare strings), Options unwrap,
 //! newtype composites unwrap, BTreeMaps become dicts with native keys, and
 //! `Era` renders as `"00"` / `(period, phase)`.
 
@@ -743,9 +744,9 @@ impl DecodedEvent {
 /// `Box<<T as Config>::RuntimeCall>` -> `RuntimeCall`, `Vec<u8>` -> `Bytes`).
 pub fn convert_type_string(name: &str) -> String {
     fn remove_ci(haystack: &mut String, needle: &str) {
-        let lower_needle = needle.to_lowercase();
+        let lower_needle = needle.to_ascii_lowercase();
         loop {
-            let lower = haystack.to_lowercase();
+            let lower = haystack.to_ascii_lowercase();
             let Some(pos) = lower.find(&lower_needle) else {
                 break;
             };
@@ -754,7 +755,7 @@ pub fn convert_type_string(name: &str) -> String {
     }
 
     let mut name = name.replace("T::", "");
-    if name.to_lowercase().starts_with("t::") {
+    if name.to_ascii_lowercase().starts_with("t::") {
         name.replace_range(..3, "");
     }
     remove_ci(&mut name, "<T>");
@@ -778,18 +779,18 @@ pub fn convert_type_string(name: &str) -> String {
     }
     // VecDeque<...> renders as Vec<...> (case-insensitive replace).
     loop {
-        let lower = name.to_lowercase();
+        let lower = name.to_ascii_lowercase();
         let Some(pos) = lower.find("vecdeque<") else {
             break;
         };
         name.replace_range(pos..pos.saturating_add("VecDeque<".len()), "Vec<");
     }
-    let lower = name.to_lowercase();
+    let lower = name.to_ascii_lowercase();
     if lower.starts_with("box<") && lower.ends_with('>') && name.len() > 5 {
         name = name[4..name.len().saturating_sub(1)].to_string();
     }
 
-    match name.to_lowercase().as_str() {
+    match name.to_ascii_lowercase().as_str() {
         _ if name == "()" => "Null".into(),
         "vec<u8>" | "&[u8]" | "& 'static[u8]" => "Bytes".into(),
         "<lookup as staticlookup>::source" => "LookupSource".into(),
@@ -816,8 +817,8 @@ fn uint_value(v: u128) -> Value {
 
 fn bytes_value(data: &[u8]) -> Value {
     match core::str::from_utf8(data) {
-        Ok(s) => Value::str(s),
-        Err(_) => Value::hex(data),
+        Ok(s) if !s.starts_with("0x") => Value::str(s),
+        _ => Value::hex(data),
     }
 }
 

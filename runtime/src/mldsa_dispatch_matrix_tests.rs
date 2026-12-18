@@ -352,8 +352,14 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                     panic!("{name}: missing wallet result");
                 };
                 assert_eq!(sr, ed, "{name}: ordinary SR/ED outcome differs");
-                assert_eq!(sr, fixed512, "{name}: fixed Falcon512 outcome differs");
-                assert_eq!(sr, fixed1024, "{name}: fixed Falcon1024 outcome differs");
+                assert_eq!(
+                    fixed512, fixed_ms,
+                    "{name}: fixed Falcon512 vs MS outcome differs"
+                );
+                assert_eq!(
+                    fixed1024, fixed_ms,
+                    "{name}: fixed Falcon1024 vs MS outcome differs"
+                );
                 assert_eq!(
                     hashed_ms, hashed512,
                     "{name}: hashed Falcon512 outcome differs"
@@ -362,20 +368,43 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                     hashed_ms, hashed1024,
                     "{name}: hashed Falcon1024 outcome differs"
                 );
-                assert_eq!(sr, fixed_ms, "{name}: registrationless MS outcome differs");
+                let expected_fixed = if matches!(
+                    name.as_str(),
+                    "Utility.as_protected_derivative" | "Proxy.create_protected_pure"
+                ) {
+                    hashed_ms
+                } else {
+                    sr
+                };
+                assert_eq!(
+                    expected_fixed, fixed_ms,
+                    "{name}: registrationless fixed PQ outcome differs"
+                );
                 assert_eq!(sr.1, hashed_ms.1, "{name}: pool validity differs");
                 // These are the only expected dispatch differences for the
                 // common minimal fixture. Enforce their exact authority errors
                 // rather than allowing a whole pallet to escape parity checks.
                 let expected: Option<(sp_runtime::DispatchResult, sp_runtime::DispatchResult)> =
                     match name.as_str() {
-                        "SubtensorModule.announce_coldkey_swap_v2" => Some((
+                        "SubtensorModule.swap_coldkey" => Some((
                             Ok(()),
                             Err(
                                 pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
                                     .into(),
                             ),
                         )),
+                        "PqKeys.bind_with_ec_signature" | "PqKeys.bind_with_commitment" => {
+                            // Hashed accounts are never eligible for a permanent PQ binding.
+                            let classical = if name == "PqKeys.bind_with_commitment" {
+                                Ok(())
+                            } else {
+                                Err(pallet_pq_keys::Error::<Runtime>::InvalidPqSignature.into())
+                            };
+                            Some((
+                                classical,
+                                Err(pallet_pq_keys::Error::<Runtime>::BindingNotAllowed.into()),
+                            ))
+                        }
                         "Utility.as_derivative" => Some((
                             Ok(()),
                             Err(sp_runtime::DispatchError::Other(
@@ -482,8 +511,10 @@ fn malformed_faucet_work_is_a_dispatch_error_for_every_signing_mode() {
     }
 }
 
+// PROTECTED_REGRESSION: disclosed MS AccountId with classical hotkey association
+// must still allow ML-DSA register then spend; changes require explicit human approval.
 #[test]
-fn disclosed_unregistered_ms_address_can_be_blocked_by_hostile_hotkey_association() {
+fn disclosed_ms_address_with_hostile_association_can_still_register_and_spend() {
     super::mldsa::with_profiles(|| {
         System::set_block_number(1);
 
@@ -525,67 +556,40 @@ fn disclosed_unregistered_ms_address_can_be_blocked_by_hostile_hotkey_associatio
         frame_support::assert_ok!(Executive::apply_extrinsic(claim).unwrap());
         assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&victim), attacker);
         assert!(!HashedAccounts::is_protected(&victim));
+
+        // Jacob: classical associate then ML-DSA register succeeds. The classical
+        // owner remains; the PQ key holder gains protected spend authority.
         let (_, registration) = signed(
             RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::register {
                 descriptor: descriptor.into(),
             }),
             Mode::Ed,
         );
-        assert_eq!(
-            Executive::apply_extrinsic(registration).unwrap(),
-            Err(sp_runtime::DispatchError::Other(
-                "MlDsaHotkeyRequiresPqOwner"
-            ))
-        );
-        assert!(!HashedAccounts::is_protected(&victim));
-        assert_eq!(Balances::free_balance(&victim), amount);
-
-        // Possession of the genuine initial MS key cannot bypass the missing
-        // registry record, even for a transfer recovering only native TAO.
-        let call = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
-            dest: attacker.clone().into(),
-            value: TaoBalance::new(1_000_000_000),
-        });
-        let extra = extra(System::account_nonce(&victim));
-        let seed = super::mldsa::seed(74, 0);
-        let header = mldsa::Header {
-            account: *victim.as_ref(),
-            version: mldsa::VERSION,
-            algorithm: descriptor.algorithm,
-            generation: 0,
-            public_key: mldsa::public_key_from_seed(&seed).unwrap(),
-            next_commitment: mldsa::commitment(
-                &mldsa::public_key_from_seed(&super::mldsa::seed(74, 1)).unwrap(),
-            ),
-        };
-        let address = header
-            .sign(
-                &seed,
-                &(&call, &extra, extra.implicit().unwrap()).encode(),
-                &[0; 32],
-            )
-            .unwrap();
-        let recovery = UncheckedExtrinsic::new_signed(
-            call,
-            Address::Raw(address.encode()),
-            Signature::Ed25519(ed25519::Signature::from_raw(mldsa::CARRIER_SIGNATURE)),
-            extra,
-        );
-        assert!(matches!(
-            recovery.check(&ChainContext::default()),
-            Err(
-                sp_runtime::transaction_validity::TransactionValidityError::Invalid(
-                    InvalidTransaction::BadProof
-                )
-            )
-        ));
+        frame_support::assert_ok!(Executive::apply_extrinsic(registration).unwrap());
+        assert!(HashedAccounts::is_protected(&victim));
         assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&victim), attacker);
         assert_eq!(Balances::free_balance(&victim), amount);
+
+        let before = Balances::free_balance(&attacker);
+        let spend = TaoBalance::new(1_000_000_000);
+        let transfer = super::mldsa::sign(
+            74,
+            RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: attacker.clone().into(),
+                value: spend,
+            }),
+        );
+        frame_support::assert_ok!(Executive::apply_extrinsic(transfer).unwrap());
+        assert_eq!(Balances::free_balance(&attacker), before + spend);
+        assert_eq!(
+            HashedAccounts::mldsa_accounts(&victim).unwrap().generation,
+            1
+        );
     });
 }
 
 #[test]
-fn registered_ms_address_rejects_hostile_weak_owner_and_remains_spendable() {
+fn registered_ms_address_allows_classical_owner_and_remains_spendable() {
     super::mldsa::with_profiles(|| {
         let victim = super::mldsa::register(74);
         let record = HashedAccounts::mldsa_accounts(&victim).unwrap();
@@ -595,11 +599,10 @@ fn registered_ms_address_rejects_hostile_weak_owner_and_remains_spendable() {
             }),
             Mode::Sr,
         );
-        assert_eq!(
-            Executive::apply_extrinsic(claim).unwrap(),
-            Err(pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation.into())
-        );
-        assert!(!pallet_subtensor::Owner::<Runtime>::contains_key(&victim));
+        // Jacob (2026-12-10): allows_owner is always true, so a classical coldkey may
+        // associate a post-quantum hotkey. The PQ account still spends via its MS path.
+        frame_support::assert_ok!(Executive::apply_extrinsic(claim).unwrap());
+        assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&victim), attacker);
         assert_eq!(HashedAccounts::mldsa_accounts(&victim).unwrap(), record);
 
         let before = Balances::free_balance(&attacker);
@@ -620,6 +623,53 @@ fn registered_ms_address_rejects_hostile_weak_owner_and_remains_spendable() {
     });
 }
 
+// PROTECTED_REGRESSION: classical associate then ML-DSA register must succeed (same as reverse); changes require explicit human approval.
+#[test]
+fn classical_associate_then_mldsa_register_succeeds_same_as_reverse() {
+    super::mldsa::with_profiles(|| {
+        System::set_block_number(1);
+        hashed_auth::TestVerificationWeight::set(Weight::from_parts(10_000_000, 0));
+
+        // Order A: ML-DSA register, then classical associate.
+        let registered_first = super::mldsa::register(75);
+        let (owner_a, claim_a) = signed(
+            RuntimeCall::SubtensorModule(pallet_subtensor::Call::try_associate_hotkey {
+                hotkey: registered_first.clone(),
+            }),
+            Mode::Sr,
+        );
+        frame_support::assert_ok!(Executive::apply_extrinsic(claim_a).unwrap());
+        assert_eq!(
+            pallet_subtensor::Owner::<Runtime>::get(&registered_first),
+            owner_a
+        );
+        assert!(HashedAccounts::is_protected(&registered_first));
+
+        // Order B: classical associate, then ML-DSA register.
+        let descriptor = super::mldsa::descriptor(76);
+        let associate_first = AccountId::new(mldsa::account_id(&descriptor));
+        let (owner_b, claim_b) = signed(
+            RuntimeCall::SubtensorModule(pallet_subtensor::Call::try_associate_hotkey {
+                hotkey: associate_first.clone(),
+            }),
+            Mode::Sr,
+        );
+        frame_support::assert_ok!(Executive::apply_extrinsic(claim_b).unwrap());
+        let (_, registration) = signed(
+            RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::register {
+                descriptor: descriptor.into(),
+            }),
+            Mode::Ed,
+        );
+        frame_support::assert_ok!(Executive::apply_extrinsic(registration).unwrap());
+        assert_eq!(
+            pallet_subtensor::Owner::<Runtime>::get(&associate_first),
+            owner_b
+        );
+        assert!(HashedAccounts::is_protected(&associate_first));
+    });
+}
+
 #[test]
 fn atomic_ms_registration_payment_does_not_fund_a_hostile_association() {
     super::mldsa::with_profiles(|| {
@@ -635,7 +685,7 @@ fn atomic_ms_registration_payment_does_not_fund_a_hostile_association() {
             Mode::Sr,
         );
         frame_support::assert_ok!(Executive::apply_extrinsic(claim).unwrap());
-        let reserved = Balances::reserved_balance(&attacker);
+        let funded = TaoBalance::new(1_000_000_000);
         let (_, payment) = signed(
             RuntimeCall::Utility(pallet_utility::Call::batch_all {
                 calls: vec![
@@ -644,25 +694,37 @@ fn atomic_ms_registration_payment_does_not_fund_a_hostile_association() {
                     }),
                     RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
                         dest: victim.clone().into(),
-                        value: TaoBalance::new(1_000_000_000),
+                        value: funded,
                     }),
                 ],
             }),
             Mode::Sr,
         );
-        assert_eq!(
-            Executive::apply_extrinsic(payment).unwrap(),
-            Err(sp_runtime::DispatchError::Other(
-                "MlDsaHotkeyRequiresPqOwner"
-            ))
-        );
-        assert_eq!(Balances::free_balance(&victim), TaoBalance::new(0));
-        assert_eq!(Balances::reserved_balance(&attacker), reserved);
+        // Jacob: classical associate then atomic ML-DSA register + payment succeeds.
+        // Funds land on the PQ account; the classical owner association remains.
+        frame_support::assert_ok!(Executive::apply_extrinsic(payment).unwrap());
+        assert_eq!(Balances::free_balance(&victim), funded);
         assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&victim), attacker);
-        assert!(!HashedAccounts::is_protected(&victim));
+        assert!(HashedAccounts::is_protected(&victim));
         assert!(
             pallet_hashed_accounts::EvmAliases::<Runtime>::get(HashedAccounts::evm_alias(&victim))
-                .is_none()
+                .is_some()
+        );
+
+        let before = Balances::free_balance(&attacker);
+        let spend = TaoBalance::new(100_000_000);
+        let transfer = super::mldsa::sign(
+            74,
+            RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: attacker.clone().into(),
+                value: spend,
+            }),
+        );
+        frame_support::assert_ok!(Executive::apply_extrinsic(transfer).unwrap());
+        assert_eq!(Balances::free_balance(&attacker), before + spend);
+        assert_eq!(
+            HashedAccounts::mldsa_accounts(&victim).unwrap().generation,
+            1
         );
     });
 }

@@ -115,6 +115,22 @@ async def test_composes_and_plans_offline(
         )
     if "gamma" in op:
         seed_gamma(substrate, wallet.coldkey.ss58_address)
+    if op in ("open_short", "close_long"):
+        # The collateral of a short and the repayment of a long leave the free balance.
+        substrate.seed(
+            "System",
+            "Account",
+            [wallet.coldkey.ss58_address],
+            {"data": {"free": 10**10}},
+        )
+    if op == "open_short_with_root_stake":
+        # Fee only from free TAO; collateral is locked root stake (DEFAULT_RUNTIME).
+        substrate.seed(
+            "System",
+            "Account",
+            [wallet.coldkey.ss58_address],
+            {"data": {"free": 10**10}},
+        )
     plan = await client.plan(build(op, INTENT_SAMPLES[op]), wallet)
     assert plan.op == op
     assert plan.summary
@@ -153,13 +169,99 @@ def test_spend_shape(op: str):
     assert isinstance(spend, (Balance, _Unbounded)) or spend is None
 
 
+@pytest.mark.parametrize("op", ["transfer_all", "swap_coldkey"])
+def test_spend_of_whole_balance_moves_is_unbounded(op: str):
+    assert build(op, INTENT_SAMPLES[op]).spend() is UNBOUNDED
+
+
+_STAKE_ON_7 = {"op": "add_stake", "hotkey_ss58": BOB_HOT, "netuid": 7, "amount_tao": 5.0}
+
+
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("multisig_execute", {"threshold": 2, "other_signatories": [BOB], "call": _STAKE_ON_7}),
+        ("multisig_threshold_1", {"other_signatories": [BOB], "call": _STAKE_ON_7}),
+        ("multisig_approve", {"threshold": 2, "other_signatories": [BOB], "call": _STAKE_ON_7}),
+        (
+            "execute_proxy_announced",
+            {
+                "delegate_ss58": BOB,
+                "real_ss58": ALICE,
+                "inner_op": "add_stake",
+                "inner_args": {k: v for k, v in _STAKE_ON_7.items() if k != "op"},
+            },
+        ),
+        (
+            # Saved bytes are semantically bound to inner_op/inner_args in build() via
+            # bind_saved_intent, so policy checks reflect the inner intent's spend/netuid.
+            "execute_proxy_announced",
+            {
+                "delegate_ss58": BOB,
+                "real_ss58": ALICE,
+                "inner_op": "add_stake",
+                "inner_args": {k: v for k, v in _STAKE_ON_7.items() if k != "op"},
+                "announced_call_data": "0x00",
+            },
+        ),
+        (
+            "create_crowdloan",
+            {
+                "deposit_tao": 0.5,
+                "min_contribution_tao": 0.1,
+                "cap_tao": 10,
+                "end": 10**9,
+                "call": _STAKE_ON_7,
+            },
+        ),
+        ("swap_coldkey_announced", INTENT_SAMPLES["swap_coldkey_announced"]),
+        ("root_register", INTENT_SAMPLES["root_register"]),
+    ],
+)
+def test_policy_bounds_calls_dispatched_through_wrappers(op: str, args: dict):
+    violations = Policy(max_spend_tao=1, allowed_netuids=[1]).check(build(op, args), fee=None)
+    assert any("max_spend_tao" in violation for violation in violations), violations
+    assert any("allowed_netuids" in violation for violation in violations), violations
+
+
+@pytest.mark.parametrize("op", ["multisig_threshold_1", "create_crowdloan"])
+def test_inner_call_missing_arguments_is_a_value_error(op: str):
+    args = {**INTENT_SAMPLES[op], "call": {"op": "transfer"}}
+    args.pop("target_ss58", None)
+    with pytest.raises(
+        ValueError, match=r"Missing arguments for transfer: \['dest_ss58', 'amount_tao'\]"
+    ):
+        build(op, args)
+
+
+@pytest.mark.parametrize(
+    ("op", "args", "required"),
+    [
+        ("multisig_threshold_1", {}, True),
+        ("multisig_execute", {"threshold": 2}, True),
+        ("multisig_approve", {"threshold": 2}, True),
+        ("multisig_approve", {"threshold": 2, "timepoint": {"height": 1, "index": 0}}, False),
+    ],
+)
+def test_multisig_keeps_the_inner_call_shield_requirement(op: str, args: dict, required: bool):
+    call = {"op": "add_collateral", "netuid": 7, "amount_alpha": 1}
+    intent = build(op, {**args, "other_signatories": [BOB], "call": call})
+    assert intent.mev_shield_required is required
+
+
 class TestPolicyEnforcement:
     """Policy is the one enforcement point; prove it holds for every intent
     that declares a spend, not just hand-picked ones."""
 
     @pytest.mark.asyncio
-    async def test_spend_cap_blocks_every_spending_intent(self, client: Client, wallet):
+    async def test_spend_cap_blocks_every_spending_intent(
+        self, client: Client, substrate: FakeSubstrate, wallet
+    ):
         cap = Policy(max_spend_tao=0.000000001)  # 1 rao
+        # Covers the multisig opening deposit so multisig_execute reaches policy.
+        substrate.seed(
+            "System", "Account", [wallet.coldkey.ss58_address], {"data": {"free": 10**9}}
+        )
         blocked, leaked = [], []
         for op in sorted(REGISTRY):
             intent = build(op, INTENT_SAMPLES[op])
@@ -307,7 +409,7 @@ class TestExecuteFlow:
         result = await client._executor._resolve_shielded_inner(
             outer,
             "0xinner",
-            period=8,
+            deadline=18,
             wait_for_finalization=True,
         )
 
@@ -332,7 +434,7 @@ class TestExecuteFlow:
         result = await client._executor._resolve_shielded_inner(
             outer,
             "0xinner",
-            period=1,
+            deadline=11,
             wait_for_finalization=True,
         )
 
@@ -359,7 +461,7 @@ class TestExecuteFlow:
                 client._executor._resolve_shielded_inner(
                     outer,
                     "0xinner",
-                    period=1,
+                    deadline=11,
                     wait_for_finalization=True,
                 ),
                 timeout=1,
@@ -382,15 +484,15 @@ class TestExecuteFlow:
         monkeypatch.setattr(substrate, "finalized_block_number", finalized)
         monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=inner))
 
-        with pytest.raises(ChainError, match=r"did not finalize after 8 polls"):
+        with pytest.raises(ChainError, match=r"did not finalize after 36 polls"):
             await client._executor._resolve_shielded_inner(
                 outer,
                 "0xinner",
-                period=1,
+                deadline=11,
                 wait_for_finalization=True,
             )
 
-        assert finalized.await_count == 8
+        assert finalized.await_count == 36
 
     @pytest.mark.asyncio
     async def test_shielded_inner_finalization_recovers_from_canonical_hash_rpc_failure(
@@ -414,7 +516,7 @@ class TestExecuteFlow:
         result = await client._executor._resolve_shielded_inner(
             outer,
             "0xinner",
-            period=1,
+            deadline=11,
             wait_for_finalization=True,
         )
 
@@ -452,7 +554,7 @@ class TestExecuteFlow:
                 client._executor._resolve_shielded_inner(
                     outer,
                     "0xinner",
-                    period=1,
+                    deadline=11,
                     wait_for_finalization=True,
                 ),
                 timeout=1,
@@ -480,7 +582,7 @@ class TestExecuteFlow:
         result = await client._executor._resolve_shielded_inner(
             outer,
             "0xinner",
-            period=1,
+            deadline=11,
             wait_for_finalization=True,
         )
 
@@ -519,7 +621,7 @@ class TestExecuteFlow:
                 client._executor._resolve_shielded_inner(
                     outer,
                     "0xinner",
-                    period=1,
+                    deadline=11,
                     wait_for_finalization=True,
                 ),
                 timeout=1,
@@ -717,9 +819,9 @@ class TestExecuteFlow:
         signed: list = []
         original_sign = substrate.sign_extrinsic
 
-        async def capture_sign(call, keypair, *, nonce, period):
+        async def capture_sign(call, keypair, **options):
             signed.append(call)
-            return await original_sign(call, keypair, nonce=nonce, period=period)
+            return await original_sign(call, keypair, **options)
 
         monkeypatch.setattr(substrate, "sign_extrinsic", capture_sign)
 
@@ -754,9 +856,9 @@ class TestExecuteFlow:
         signed: list = []
         original_sign = substrate.sign_extrinsic
 
-        async def capture_sign(call, keypair, *, nonce, period):
+        async def capture_sign(call, keypair, **options):
             signed.append(call)
-            return await original_sign(call, keypair, nonce=nonce, period=period)
+            return await original_sign(call, keypair, **options)
 
         monkeypatch.setattr(substrate, "sign_extrinsic", capture_sign)
 
@@ -955,7 +1057,17 @@ class TestProportionInputs:
 
     def test_children_accept_fraction_proportions(self):
         intent = build("set_children", {"netuid": 1, "children": [[0.5, BOB]]})
-        assert intent.children == [[round(0.5 * self.U64_MAX), BOB]]
+        assert intent.children == [[self.U64_MAX // 2, BOB]]
+        intent = build("set_children", {"netuid": 1, "children": [[1.0, BOB]]})
+        assert intent.children == [[self.U64_MAX, BOB]]
+
+    @pytest.mark.parametrize(
+        "shares", [[0.5, 0.5], [0.9, 0.1], [0.1] * 5 + [0.5], ["0.45", "0.55"]]
+    )
+    def test_children_shares_summing_to_one_fit(self, shares):
+        children = [[share, f"child{i}"] for i, share in enumerate(shares)]
+        intent = build("set_children", {"netuid": 1, "children": children})
+        assert self.U64_MAX - len(shares) < sum(p for p, _ in intent.children) <= self.U64_MAX
 
     def test_children_accept_raw_shares(self):
         intent = build("set_children", {"netuid": 1, "children": [[2**63, BOB]]})

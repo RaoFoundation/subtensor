@@ -23,6 +23,7 @@ import typer
 from ...account_mode import multisig_call, validate_account_mode
 from .. import multisig_helpers as ms_helpers
 from .. import upgrade_helpers as uh
+from ..call import _release_signer
 from ..context import AppContext, ctx_of
 from ..globals import with_globals, with_tx_globals
 from ..prompt import confirm_wallet
@@ -393,11 +394,23 @@ def upgrade_sign(
         raise typer.Exit(1)
 
     sudo_account_mode = getattr(app_ctx, "multisig_account_mode", "legacy")
-    signer_address = app_ctx.wallet().coldkeypub.ss58_address
+
+    async def _external_account(_client) -> str:
+        signing = await app_ctx.resolve_signing_wallet(pick_account=True)
+        try:
+            return signing.ss58_address
+        finally:
+            if app_ctx.uses_extension_signer():
+                await signing.close()
+
+    signer_address = (
+        app_ctx.run(_external_account)
+        if app_ctx.uses_external_signer()
+        else app_ctx.wallet().coldkeypub.ss58_address
+    )
     if signer_address not in sudo_signatories:
         app_ctx.output.error(
-            f"wallet {app_ctx.wallet_name!r} coldkey {signer_address} is not in the "
-            "sudo multisig signer set",
+            f"signing account {signer_address} is not in the sudo multisig signer set",
             note="signatories: " + ", ".join(sudo_signatories),
         )
         raise typer.Exit(1)
@@ -502,10 +515,9 @@ def upgrade_sign(
         question=prompt,
         confirm_facts=[
             ("via", f"sudo · {sudo_threshold}-of-{len(sudo_signatories)}"),
-            ("signing as", app_ctx.wallet_name),
+            ("signing as", signer_address),
         ],
     )
-    signing = app_ctx.signer("coldkey")
 
     # Phase 2: re-read the position from live state and submit the matching
     # approval (state may have advanced since the prompt — later is only ever
@@ -569,9 +581,14 @@ def upgrade_sign(
                 call=finalizing,
                 max_weight=max_weight,
             )
-        result = await client.submit_call(
-            call, signing, signer="coldkey", wait_for_finalization=False
-        )
+        signing = await app_ctx.resolve_signing_wallet()
+        result = None
+        try:
+            result = await client.submit_call(
+                call, signing, signer="coldkey", wait_for_finalization=False
+            )
+        finally:
+            await _release_signer(signing, result)
         updated = await uh.sudo_layer_status(
             client,
             sudo_key=pending["sudo_key"],
@@ -597,19 +614,20 @@ def _signing_position(
 ) -> tuple[str, str]:
     """(position, human action line) for the confirmation prompt."""
     spec = ((check_data.get("manifest") or {}).get("spec_version")) or "?"
-    if sudo_layer is None:
+    state = uh.approval_state(pending=sudo_layer, threshold=threshold, signer=signer_address)
+    if state["position"] == "first":
         return (
             "first",
             f"open the sudo-multisig approval for runtime upgrade {spec} "
             f"(approval 1 of {threshold})",
         )
     approvals = sudo_layer.get("approvals") or []
-    if signer_address in approvals:
+    if state["position"] == "signed":
         return (
             "signed",
             f"your approval is already recorded ({len(approvals)} of {threshold} so far)",
         )
-    if len(approvals) >= threshold - 1:
+    if state["position"] == "final":
         return (
             "final",
             f"submit the FINAL approval for runtime upgrade {spec} — "
@@ -629,8 +647,12 @@ def _print_share_hint(
 ) -> None:
     if app_ctx.output.json_mode or not url:
         return
-    approvals = (sudo_layer or {}).get("approvals") or []
-    remaining = [s for s in sudo_signatories if s not in approvals]
+    remaining = [
+        sudo_signatories[index]
+        for index in uh.approval_state(pending=sudo_layer, threshold=1, members=sudo_signatories)[
+            "remaining_indices"
+        ]
+    ]
     if remaining:
         app_ctx.output.message("waiting on: " + ", ".join(remaining))
         app_ctx.output.message(f"they can run: {uh.sign_command(app_ctx.network, url)}")
@@ -658,7 +680,12 @@ def _report_after_sign(
         "opened at": (f"{sudo_layer['timepoint']['height']}:{sudo_layer['timepoint']['index']}"),
         "call_hash": sudo_layer["call_hash"],
     }
-    remaining = [s for s in sudo_signatories if s not in approvals]
+    remaining = [
+        sudo_signatories[index]
+        for index in uh.approval_state(pending=sudo_layer, threshold=1, members=sudo_signatories)[
+            "remaining_indices"
+        ]
+    ]
     if remaining:
         fields["waiting on"] = ", ".join(remaining)
         if url:

@@ -33,8 +33,8 @@ What this does:
 1. Creates a pure proxy with `main` as an `Any` controller at the given delay.
 2. Optionally grants zero-delay restricted proxies for each `--allow` item
    (held by `main` by default, or by `--allow-key`).
-3. Announces a [coldkey swap](/docs/tx/announce-coldkey-swap) from `main` onto
-   the protected account (moves stake, subnets, identity).
+3. Runs a [coldkey swap](/docs/tx/swap-coldkey) from `main` onto the protected
+   account (moves stake, subnets, identity).
 4. Saves a local record that `main` controls this protected account.
 
 `--wallet` / `-w` is required. Multisig controllers are detected automatically
@@ -78,10 +78,9 @@ With no `--allow`, nothing is instant.
 The coldkey migration moves **all available TAO** into the pure account. The
 controller still pays announcement deposits and transaction fees; a multisig's
 signatories also need their own fee balances. Setup warns about this before
-announcing the migration. Keep a separate funded wallet ready.
+running the migration. Keep a separate funded wallet ready.
 
-After executing the migration, btcli offers to fund the controller immediately.
-You can also do it explicitly:
+After the migration, fund the controller immediately:
 
 ```bash
 btcli proxy fund --wallet main --from-wallet reserve
@@ -129,24 +128,35 @@ bash sdk/python/scripts/test_protected_cli.sh
 This starts and stops its own local node; it does not use a public testnet or
 require faucet funds. The `SDK protected-account E2E` CI job runs the same suite.
 
-### Coldkey swap follow-up
+### Resuming setup
 
-Protect prints the execute block and the exact command:
+Setup is idempotent and resumable if a step fails midway. If setup is
+interrupted, rerun `btcli proxy protect --wallet main`. The CLI resumes the
+same pure account and skips steps already completed. Ordinary transactions are
+blocked while setup is incomplete, so they cannot silently use an account whose
+coldkey swap never ran.
+
+New coldkey swap announcements are closed. A setup that announced its swap
+before the close cannot finish through `proxy protect`: execute the announced
+swap with `btcli tx swap-coldkey-announced --new-coldkey <protected-ss58>`
+(check it with `btcli wallet swap-check`), then rerun `proxy protect`.
+
+If the swap completed but the CLI lost its receipt, specify the finalized
+block that contains the successful `ColdkeySwapped` event for this controller
+and pure account:
 
 ```bash
-btcli wallet swap-coldkey --new-coldkey <protected-ss58> --wallet main
+btcli proxy protect --wallet main --swap-block <block-number>
 ```
 
-Check progress with `btcli wallet swap-check --wallet main`. Setup is
-idempotent and resumable if a step fails midway.
-Setup validates the V2 commitment against the protected destination and the
-policy snapshot saved on chain when the swap was announced. Changes to the
-destination's balance during the delay do not change that commitment.
+Use an archive RPC if that block is no longer available from your usual
+endpoint. The CLI verifies the event and resumes without submitting another swap.
 
-If setup is interrupted, rerun `btcli proxy protect --wallet main`. The CLI
-resumes the same pure account and skips announcements already completed or
-still pending. Ordinary transactions are blocked while setup is incomplete,
-so they cannot silently use an account whose migration was never announced.
+For a manual `btcli wallet swap-coldkey`, retype the complete destination
+address at the prompt. For scripts, supply the independently verified address
+with `--confirm-destination`. The swap takes effect immediately on V500 and
+the CLI shows the on-chain swap cost and the destination's free and reserved TAO
+before signing.
 
 ### Updating settings
 
@@ -198,6 +208,21 @@ The CLI checks live grants before choosing this route. Operations outside that
 proxy type's runtime filter use delayed `Any`, including administrative gamma
 settings and staking operations bundled with a root claim. Stake pickers and
 bulk unstaking discover positions on the protected account.
+
+## Delayed burned registration
+
+Use an explicit `--max-burn` with `btcli subnets register` when announcing a
+delayed registration. The ceiling covers both burn and collateral and stays
+fixed throughout the delay. If the execution-time price exceeds it, the
+registration fails. To change the ceiling, cancel the announcement and
+announce again. The new call hash starts a new delay.
+
+Pending announcements created before capped registration can still contain
+the original uncapped SCALE call. Inspect `btcli proxy show`, then cancel
+any entry containing `SubtensorModule.burned_register` or the legacy
+`SubtensorModule.register`, including calls inside a batch. Use
+`btcli proxy cancel --index INDEX --wallet CONTROLLER`, verify cancellation,
+and recreate the announcement with an explicit ceiling.
 
 ## Pending, cancel, execute
 

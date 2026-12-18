@@ -57,9 +57,10 @@ calls.
 | `setIdentity` | `SubtensorModule.set_identity` |
 | `tryAssociateHotkey` | `SubtensorModule.try_associate_hotkey` |
 | `associateEvmKey` | `SubtensorModule.associate_evm_key` |
-| `announceColdkeySwap` | `SubtensorModule.announce_coldkey_swap` (hash commitment) |
-| `announceColdkeySwapV2` | `SubtensorModule.announce_coldkey_swap_v2` |
-| `executeAnnouncedColdkeySwap` | `SubtensorModule.swap_coldkey_announced` |
+| `swapColdkey` | `SubtensorModule.swap_coldkey` |
+| `announceColdkeySwap` | `SubtensorModule.announce_coldkey_swap` (closed: always fails with `Deprecated`) |
+| `announceColdkeySwapV2` | `SubtensorModule.announce_coldkey_swap_v2` (closed: always fails with `Deprecated`) |
+| `executeAnnouncedColdkeySwap` | `SubtensorModule.swap_coldkey_announced` (announcements made before the close) |
 | `disputeColdkeySwap` | `SubtensorModule.dispute_coldkey_swap` |
 | `clearColdkeySwapAnnouncement` | `SubtensorModule.clear_coldkey_swap_announcement` |
 

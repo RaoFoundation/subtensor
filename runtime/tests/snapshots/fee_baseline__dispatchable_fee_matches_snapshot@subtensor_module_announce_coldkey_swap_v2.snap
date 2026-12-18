@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: subtensor_module_announce_coldkey_swap_v2
 expression: fee
 ---
-27567089
+148339

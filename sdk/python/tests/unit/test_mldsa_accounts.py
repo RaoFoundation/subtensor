@@ -120,6 +120,8 @@ def connection(wallet):
         assert block_hash == "0xfinalized"
         if (pallet, item) == ("AdminUtils", "HashedAccountsEnabled"):
             return True
+        if (pallet, item) == ("PqKeys", "EcFrozen"):
+            return False
         assert params == [wallet.ss58_address]
         if pallet == "HashedAccounts" and item == (
             "MlDsaAccounts" if wallet.crypto_type in PQ_CRYPTO_TYPES else "Accounts"

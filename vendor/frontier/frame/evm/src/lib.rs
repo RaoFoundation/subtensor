@@ -982,6 +982,55 @@ pub trait AddressMapping<A> {
 	fn is_ethereum_authority_allowed(_address: H160) -> bool {
 		true
 	}
+
+	/// Validate whether an ECDSA signer may control this address, preserving
+	/// runtime-specific transaction validity errors.
+	fn ensure_ethereum_authority_allowed(
+		address: H160,
+	) -> Result<(), sp_runtime::transaction_validity::TransactionValidityError> {
+		if Self::is_ethereum_authority_allowed(address) {
+			Ok(())
+		} else {
+			Err(sp_runtime::transaction_validity::InvalidTransaction::BadSigner.into())
+		}
+	}
+
+	/// Whether an ECDSA signer may delegate this address's code with an EIP-7702
+	/// authorization. Defaults to the ordinary ECDSA authority rule.
+	fn is_ethereum_delegation_allowed(address: H160) -> bool {
+		Self::is_ethereum_authority_allowed(address)
+	}
+
+	/// Validate an EIP-7702 delegation authority, preserving runtime-specific
+	/// transaction validity errors.
+	fn ensure_ethereum_delegation_allowed(
+		address: H160,
+	) -> Result<(), sp_runtime::transaction_validity::TransactionValidityError> {
+		if Self::is_ethereum_delegation_allowed(address) {
+			Ok(())
+		} else {
+			Err(sp_runtime::transaction_validity::InvalidTransaction::BadSigner.into())
+		}
+	}
+
+	/// Whether the running EVM execution may move a non-zero native balance.
+	/// Checked for every value transfer: transaction value, CALL, CREATE and
+	/// SELFDESTRUCT, at any call depth. Overrides must be cheap.
+	fn is_value_transfer_allowed() -> bool {
+		true
+	}
+
+	/// Storage read weight for checking whether an Ethereum authority is allowed.
+	fn authority_check_weight() -> Weight {
+		Self::extra_read_weight()
+	}
+
+	/// Whether a transactional EVM call may originate from an address that
+	/// already has contract bytecode deployed (explicit runtime exception to
+	/// EIP-3607, e.g. for governance-recovered contract wallets).
+	fn allow_contract_origin(_address: H160) -> bool {
+		false
+	}
 }
 
 /// Identity address mapping.

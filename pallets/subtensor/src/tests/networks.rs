@@ -719,6 +719,8 @@ fn dissolve_clears_all_per_subnet_storages() {
         PendingRootAlphaDivs::<Test>::insert(net, AlphaBalance::from(1));
         PendingOwnerCut::<Test>::insert(net, AlphaBalance::from(1));
         MinerBurned::<Test>::insert(net, substrate_fixed::types::U96F32::from_num(1));
+        MinerBurnedAutoBurn::<Test>::insert(net, 1u64);
+        MinerBurnedAutoRecycle::<Test>::insert(net, 1u64);
         BlocksSinceLastStep::<Test>::insert(net, 1u64);
         LastMechansimStepBlock::<Test>::insert(net, 1u64);
         ServingRateLimit::<Test>::insert(net, 1u64);
@@ -912,6 +914,8 @@ fn dissolve_clears_all_per_subnet_storages() {
         assert!(!PendingRootAlphaDivs::<Test>::contains_key(net));
         assert!(!PendingOwnerCut::<Test>::contains_key(net));
         assert!(!MinerBurned::<Test>::contains_key(net));
+        assert!(!MinerBurnedAutoBurn::<Test>::contains_key(net));
+        assert!(!MinerBurnedAutoRecycle::<Test>::contains_key(net));
         assert!(!BlocksSinceLastStep::<Test>::contains_key(net));
         assert!(!LastMechansimStepBlock::<Test>::contains_key(net));
         assert!(!ServingRateLimit::<Test>::contains_key(net));
@@ -1050,6 +1054,7 @@ fn dissolve_materializes_nonzero_protocol_reservoirs_before_cleanup() {
             staker_before
         );
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         run_block_idle();
 
         // Reservoir alpha is treated like materialized protocol pool alpha.
@@ -1290,6 +1295,7 @@ fn dissolve_chain_bought_alpha_is_converted_to_tao_and_recycled() {
         let issuance_before = TotalIssuance::<Test>::get();
         let owner_before = SubtensorModule::get_coldkey_balance(&owner_cold);
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         assert_ok!(SubtensorModule::do_dissolve_network(net));
         run_block_idle();
 

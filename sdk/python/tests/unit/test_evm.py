@@ -14,7 +14,7 @@ from eth_utils import keccak
 
 from bittensor.balance import Balance
 from bittensor.evm import addresses, precompiles, rpc, transactions
-from bittensor.evm.keys import write_keystore_file
+from bittensor.evm.keys import create_evm_key, keyfile_path, write_keystore_file
 from bittensor.sp_core import Keypair
 from tests.harness.samples import ALICE, ALICE_HOT, BOB_HOT
 
@@ -249,3 +249,19 @@ class TestKeystorePermissions:
         write_keystore_file(path, {"address": "0x" + "11" * 20, "crypto": {}})
         mode = path.stat().st_mode & 0o777
         assert mode == stat.S_IRUSR | stat.S_IWUSR
+
+    def test_overwriting_a_readable_keystore_makes_it_owner_only(self, tmp_path):
+        create_evm_key("k", "w", str(tmp_path), password="pw")
+        path = keyfile_path("k", "w", str(tmp_path))
+        path.chmod(0o644)
+        info = create_evm_key("k", "w", str(tmp_path), password="pw", overwrite=True)
+        assert path.stat().st_mode & 0o777 == stat.S_IRUSR | stat.S_IWUSR
+        assert json.loads(path.read_text())["address"].lower() == info.address[2:].lower()
+        assert [p.name for p in path.parent.iterdir()] == ["k"]
+
+    @pytest.mark.parametrize(
+        ("name", "wallet_name"), [("../../coldkey", "w"), ("..", "w"), ("k", "..")]
+    )
+    def test_key_names_cannot_leave_the_wallet_dir(self, tmp_path, name, wallet_name):
+        with pytest.raises(ValueError, match="without path separators"):
+            keyfile_path(name, wallet_name, str(tmp_path))

@@ -34,9 +34,7 @@ fn swap_coldkey_announced() -> RuntimeCall {
 }
 fn swap_coldkey_legacy() -> RuntimeCall {
     RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey {
-        old_coldkey: acct(),
-        new_coldkey: acct(),
-        swap_cost: TaoBalance::from(0u64),
+        destination_coldkey: acct(),
     })
 }
 fn transfer_stake() -> RuntimeCall {

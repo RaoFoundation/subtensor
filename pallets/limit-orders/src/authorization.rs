@@ -9,6 +9,7 @@ use frame_support::{
     transactional,
 };
 use sp_runtime::traits::Zero;
+use subtensor_runtime_common::small_order::is_small_order_ed25519_encoding;
 
 pub const ORDER_ID_DOMAIN: &[u8] = b"bittensor/ms/v2/order-id";
 /// Bound account-approved entries independently of legacy batching.
@@ -95,7 +96,12 @@ impl OrderSignature {
     pub fn verify(&self, message: &[u8], signer: &AccountId32) -> bool {
         use sp_runtime::{MultiSignature, traits::Verify};
         let signature = match self {
-            Self::Ed25519(signature) => MultiSignature::Ed25519(*signature),
+            Self::Ed25519(signature) => {
+                if is_small_order_ed25519_encoding(signer.as_ref()) {
+                    return false;
+                }
+                MultiSignature::Ed25519(*signature)
+            }
             Self::Sr25519(signature) => MultiSignature::Sr25519(*signature),
             Self::Ecdsa(signature) => MultiSignature::Ecdsa(*signature),
             Self::AccountApproved => return false,
@@ -321,6 +327,35 @@ impl<T: Config> Pallet<T> {
 
     pub fn approved_order(owner: &AccountId32, nonce: u64) -> Option<OrderApproval> {
         ApprovedOrders::<T>::get(owner)?.orders.get(&nonce).cloned()
+    }
+
+    /// Cancel all live (non-terminal) account-approved limit orders for `who`,
+    /// preserving `highest_nonce` so previously approved nonces cannot be replayed.
+    pub fn revoke_live_approvals(who: &AccountId32) {
+        let mut cancelled = alloc::vec::Vec::new();
+        ApprovedOrders::<T>::mutate_exists(who, |maybe_state| {
+            let Some(state) = maybe_state.as_mut() else {
+                return;
+            };
+            let nonces: alloc::vec::Vec<u64> = state.orders.keys().copied().collect();
+            for nonce in nonces {
+                if let Some(approval) = state.orders.get_mut(&nonce)
+                    && !matches!(
+                        approval.status,
+                        Some(OrderStatus::Fulfilled | OrderStatus::Cancelled)
+                    )
+                {
+                    approval.status = Some(OrderStatus::Cancelled);
+                    cancelled.push(approval.id);
+                }
+            }
+        });
+        for order_id in cancelled {
+            Self::deposit_event(Event::OrderCancelled {
+                order_id,
+                signer: who.clone(),
+            });
+        }
     }
 
     pub(crate) fn order_status(

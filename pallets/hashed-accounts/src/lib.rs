@@ -14,6 +14,7 @@ pub use subtensor_hashed::{Descriptor, Proof, RegistrationDescriptor, Scheme};
 mod benchmarking;
 #[cfg(test)]
 mod falcon_tests;
+mod migrations;
 mod mldsa;
 #[cfg(test)]
 mod mldsa_tests;
@@ -21,6 +22,16 @@ mod mldsa_tests;
 mod tests;
 pub mod weights;
 pub use mldsa::*;
+
+/// Distinguishes committed classical keys from permanently PQ-only authorities.
+pub trait ExternalAuthority: frame_support::traits::Contains<sp_runtime::AccountId32> {
+    fn is_committed(account: &sp_runtime::AccountId32) -> bool {
+        Self::contains(account)
+    }
+
+    /// Upper bound for checking the external permanent PQ storage bindings.
+    fn pq_query_weight() -> frame_support::weights::Weight;
+}
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::{
@@ -32,6 +43,36 @@ use sp_runtime::AccountId32;
 use weights::WeightInfo;
 
 pub type BalanceOf<T> = <<T as Config>::Currency as Currency<AccountId32>>::Balance;
+
+/// Granular Sudo authorization override mode for hashed and post-quantum accounts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SudoOverrideMode {
+    /// Ordinary account authorization: requires `T::Enabled`, on-curve registration, and deposit.
+    None,
+    /// Valid opening or partial approval of a call-bearing `Multisig::as_multi*` (`threshold >= 2`,
+    /// `approvals < threshold`) targeting `Sudo::Key`.
+    /// ONLY lifts the `!T::Enabled` pause switch for already-registered accounts or off-curve
+    /// fixed PQ keys (which still pay full tx fees and multisig deposits). NEVER bypasses
+    /// on-curve registration guards or registration deposits and NEVER auto-registers while paused.
+    DisabledPauseOnly,
+    /// Executing Sudo call: lifts `!T::Enabled`, permits unregistered on-curve bypass, and
+    /// permits zero-deposit generation-0 auto-registration.
+    Full,
+}
+
+impl SudoOverrideMode {
+    pub const fn from_bool(allow_full: bool) -> Self {
+        if allow_full { Self::Full } else { Self::None }
+    }
+
+    pub const fn allows_disabled_pause(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub const fn is_full(self) -> bool {
+        matches!(self, Self::Full)
+    }
+}
 
 /// Runtime-specific guard for incompatible roles or preexisting authorization.
 /// It must not trust the sponsor to control the newly derived account. For
@@ -79,6 +120,40 @@ pub trait OnRegister {
         Err(sp_runtime::DispatchError::Other(
             "DerivedSponsorshipUnsupported",
         ))
+    }
+
+    /// Read-only guard checked during transaction validation before an off-curve
+    /// rotating account auto-registers on its first generation-0 extrinsic.
+    /// Implementations must not mutate storage.
+    fn can_auto_register(
+        _: &AccountId32,
+        _is_pq: bool,
+        _v1_scheme: Option<Scheme>,
+    ) -> DispatchResult {
+        Ok(())
+    }
+
+    /// Transactional runtime hook executed during transaction preparation when an
+    /// off-curve rotating account auto-registers on its first generation-0 extrinsic.
+    fn on_auto_register(
+        _: &AccountId32,
+        _is_pq: bool,
+        _v1_scheme: Option<Scheme>,
+    ) -> DispatchResult {
+        Ok(())
+    }
+
+    /// Returns `true` when `account` is currently authenticated by an active
+    /// stateless fixed PQ signature (`FixedMlDsa65`, `FixedFalcon512`, `FixedFalcon1024`).
+    fn is_stateless_pq_signer(_: &AccountId32) -> bool {
+        false
+    }
+
+    /// Validate an unregistered stateless fixed-PQ parent before permanently recording it
+    /// in `StatelessPqAuthorities` as a qualifying dependency of a protected derived account.
+    /// Implementations must reject existing non-PQ control paths (such as classical proxies).
+    fn on_record_stateless_pq_parent(_: &AccountId32) -> DispatchResult {
+        Ok(())
     }
 
     #[cfg(feature = "runtime-benchmarks")]
@@ -143,6 +218,15 @@ pub struct ValidatedProof {
     generation: u64,
     commitment: [u8; 32],
     next_commitment: [u8; 32],
+    auto_register_descriptor: Option<Descriptor>,
+}
+
+impl ValidatedProof {
+    /// True when this generation-0 proof will auto-register an off-curve rotating
+    /// account atomically during transaction preparation.
+    pub fn is_auto_register(&self) -> bool {
+        self.auto_register_descriptor.is_some()
+    }
 }
 
 #[frame_support::pallet]
@@ -166,11 +250,17 @@ pub mod pallet {
         /// Master registration and authorization switch for all hashed and ML-DSA accounts.
         /// Permanent identity and authority protections survive disabling it.
         type Enabled: Get<bool>;
+        /// External permanent PQ bindings (for example `pallet-pq-keys`) treated
+        /// as meeting `Committed`/`PqRequired` security floors with leaf dependency `(0, 1)`.
+        type ExternalPqAuthority: ExternalAuthority;
         type OnRegister: OnRegister;
         type WeightInfo: WeightInfo;
     }
 
+    use crate::migrations::STORAGE_VERSION;
+
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     /// Initial shared registration reserve, supplied by the stable metadata default.
@@ -205,6 +295,34 @@ pub mod pallet {
     #[pallet::getter(fn derived_authorities)]
     pub type DerivedAuthorities<T: Config> =
         StorageMap<_, Blake2_128Concat, AccountId32, DerivedAuthorityRecord>;
+
+    /// Immutable derived records whose quorum was verified with scheme-aware
+    /// external authority checks. Older records retain their original encoding.
+    #[pallet::storage]
+    pub type VerifiedDerivedPq<T: Config> = StorageMap<_, Blake2_128Concat, AccountId32, ()>;
+
+    /// Cursor for upgrading immutable, pre-version-1 derived quorum records.
+    /// The tuple stores the dependency depth, last visited account and whether
+    /// a later pass must visit deeper records.
+    #[pallet::storage]
+    pub type DerivedPqVerification<T> = StorageValue<_, (u8, Option<AccountId32>, bool)>;
+
+    #[pallet::hooks]
+    impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+        fn on_runtime_upgrade() -> Weight {
+            crate::migrations::install::<T>()
+        }
+
+        fn on_initialize(_: BlockNumberFor<T>) -> Weight {
+            crate::migrations::verify_next_record::<T>()
+        }
+    }
+
+    /// Stateless fixed PQ keys (`FixedMlDsa65`, `FixedFalcon512`, `FixedFalcon1024`) that have
+    /// opted into creating protected derived accounts, recording their PQ security floor on-chain
+    /// without converting them into registered rotating identities.
+    #[pallet::storage]
+    pub type StatelessPqAuthorities<T: Config> = StorageMap<_, Blake2_128Concat, AccountId32, ()>;
 
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
@@ -250,6 +368,13 @@ pub mod pallet {
                 subtensor_hashed::falcon::ALGORITHM_1024,
                 subtensor_hashed::falcon::FIXED_ALGORITHM_1024,
             ]
+        }
+
+        /// Signals that this runtime supports first-spend auto-registration for off-curve
+        /// rotating hashed/PQ accounts. Pre-upgrade runtimes omit this constant.
+        #[pallet::constant_name(OffCurveAutoRegister)]
+        pub fn off_curve_auto_register() -> bool {
+            true
         }
     }
 
@@ -508,6 +633,32 @@ pub mod pallet {
             Accounts::<T>::contains_key(account)
         }
 
+        /// Bind an existing permanent `AccountId` in place to a V1 rotating Sr25519/Ed25519
+        /// authorization record during an EC-break migration (no registration deposit or
+        /// `EvmAliases` mutation; preserves existing account state and balances).
+        pub fn migrate_classical_in_place(
+            account: &AccountId32,
+            descriptor: Descriptor,
+        ) -> DispatchResult {
+            ensure!(descriptor.is_supported(), Error::<T>::UnsupportedDescriptor);
+            ensure!(
+                !Self::is_protected(account) && !StatelessPqAuthorities::<T>::contains_key(account),
+                Error::<T>::AuthenticationKindConflict
+            );
+            if frame_system::Pallet::<T>::sufficients(account) == 0 {
+                frame_system::Pallet::<T>::inc_sufficients(account);
+            }
+            Accounts::<T>::insert(
+                account,
+                AccountRecord {
+                    descriptor,
+                    generation: 0,
+                    commitment: descriptor.initial_commitment,
+                },
+            );
+            Ok(())
+        }
+
         /// Read-only transaction validation. This never advances the key.
         /// Check the already authenticated v4 signer against the hidden commitment.
         pub fn check_authorization(
@@ -517,30 +668,111 @@ pub mod pallet {
             generation: u64,
             next_commitment: [u8; 32],
         ) -> Result<ValidatedProof, DispatchError> {
-            ensure!(T::Enabled::get(), Error::<T>::Disabled);
-            let record = Accounts::<T>::get(account).ok_or(Error::<T>::NotRegistered)?;
+            Self::check_authorization_with_override(
+                account,
+                scheme,
+                public_key,
+                generation,
+                next_commitment,
+                false,
+            )
+        }
+
+        /// Same as [`Self::check_authorization`], optionally permitting an active Sudo call
+        /// when `T::Enabled` is `false` so a rotating Sudo key can never brick itself.
+        pub fn check_authorization_with_override(
+            account: &AccountId32,
+            scheme: Scheme,
+            public_key: &[u8; 32],
+            generation: u64,
+            next_commitment: [u8; 32],
+            allow_when_disabled: bool,
+        ) -> Result<ValidatedProof, DispatchError> {
+            Self::check_authorization_with_mode(
+                account,
+                scheme,
+                public_key,
+                generation,
+                next_commitment,
+                SudoOverrideMode::from_bool(allow_when_disabled),
+            )
+        }
+
+        /// Same as [`Self::check_authorization`], applying granular [`SudoOverrideMode`].
+        pub fn check_authorization_with_mode(
+            account: &AccountId32,
+            scheme: Scheme,
+            public_key: &[u8; 32],
+            generation: u64,
+            next_commitment: [u8; 32],
+            mode: SudoOverrideMode,
+        ) -> Result<ValidatedProof, DispatchError> {
             ensure!(
-                record.descriptor.is_supported() && record.descriptor.scheme == scheme,
-                Error::<T>::UnsupportedDescriptor
+                mode.allows_disabled_pause() || T::Enabled::get(),
+                Error::<T>::Disabled
             );
+            let commitment = subtensor_hashed::key_commitment(scheme, public_key);
+            if let Some(record) = Accounts::<T>::get(account) {
+                ensure!(
+                    record.descriptor.is_supported() && record.descriptor.scheme == scheme,
+                    Error::<T>::UnsupportedDescriptor
+                );
+                ensure!(
+                    record.generation != u64::MAX,
+                    Error::<T>::GenerationExhausted
+                );
+                ensure!(record.generation == generation, Error::<T>::WrongGeneration);
+                ensure!(record.commitment == commitment, Error::<T>::WrongCommitment);
+                ensure!(
+                    next_commitment != [0; 32] && next_commitment != record.commitment,
+                    Error::<T>::InvalidNextCommitment
+                );
+                return Ok(ValidatedProof {
+                    account: account.clone(),
+                    generation,
+                    commitment: record.commitment,
+                    next_commitment,
+                    auto_register_descriptor: None,
+                });
+            }
+
+            let full_override = mode.is_full();
+            ensure!(full_override || T::Enabled::get(), Error::<T>::Disabled);
+            ensure!(generation == 0, Error::<T>::NotRegistered);
+            if !full_override {
+                let deposit = HashedAccountRegistrationDeposit::<T>::get();
+                ensure!(
+                    T::Currency::can_reserve(account, deposit),
+                    Error::<T>::NotRegistered
+                );
+            }
             ensure!(
-                record.generation != u64::MAX,
-                Error::<T>::GenerationExhausted
+                full_override
+                    || subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
+                Error::<T>::NotRegistered
             );
-            ensure!(record.generation == generation, Error::<T>::WrongGeneration);
+            Self::check_new_kind(account)?;
+            let descriptor = Descriptor {
+                version: subtensor_hashed::VERSION,
+                scheme,
+                initial_commitment: commitment,
+            };
+            ensure!(descriptor.is_supported(), Error::<T>::UnsupportedDescriptor);
             ensure!(
-                record.commitment == subtensor_hashed::key_commitment(scheme, public_key),
+                AccountId32::new(subtensor_hashed::account_id(&descriptor)) == *account,
                 Error::<T>::WrongCommitment
             );
             ensure!(
-                next_commitment != [0; 32] && next_commitment != record.commitment,
+                next_commitment != [0; 32] && next_commitment != commitment,
                 Error::<T>::InvalidNextCommitment
             );
+            T::OnRegister::can_auto_register(account, false, Some(scheme))?;
             Ok(ValidatedProof {
                 account: account.clone(),
-                generation,
-                commitment: record.commitment,
+                generation: 0,
+                commitment,
                 next_commitment,
+                auto_register_descriptor: Some(descriptor),
             })
         }
 
@@ -549,7 +781,72 @@ pub mod pallet {
         /// consumed if the inner call fails. Never call from the inner call's
         /// transactional scope, and never roll it back in post-dispatch.
         pub fn advance(validated: &ValidatedProof) -> DispatchResult {
-            ensure!(T::Enabled::get(), Error::<T>::Disabled);
+            Self::advance_with_override(validated, false)
+        }
+
+        /// Same as [`Self::advance`], optionally permitting an active Sudo call when
+        /// `T::Enabled` is `false`.
+        pub fn advance_with_override(
+            validated: &ValidatedProof,
+            allow_when_disabled: bool,
+        ) -> DispatchResult {
+            Self::advance_with_mode(validated, SudoOverrideMode::from_bool(allow_when_disabled))
+        }
+
+        /// Same as [`Self::advance`], applying granular [`SudoOverrideMode`].
+        pub fn advance_with_mode(
+            validated: &ValidatedProof,
+            mode: SudoOverrideMode,
+        ) -> DispatchResult {
+            ensure!(
+                mode.allows_disabled_pause() || T::Enabled::get(),
+                Error::<T>::Disabled
+            );
+            if let Some(descriptor) = validated.auto_register_descriptor {
+                let full_override = mode.is_full();
+                ensure!(full_override || T::Enabled::get(), Error::<T>::Disabled);
+                ensure!(validated.generation == 0, Error::<T>::WrongGeneration);
+                return frame_support::storage::with_transaction(|| {
+                    let result = (|| -> DispatchResult {
+                        Self::check_new_kind(&validated.account)?;
+                        let deposit = if full_override {
+                            Default::default()
+                        } else {
+                            let deposit = HashedAccountRegistrationDeposit::<T>::get();
+                            T::Currency::reserve(&validated.account, deposit)?;
+                            deposit
+                        };
+                        T::OnRegister::on_auto_register(
+                            &validated.account,
+                            false,
+                            Some(descriptor.scheme),
+                        )?;
+                        frame_system::Pallet::<T>::inc_providers(&validated.account);
+                        EvmAliases::<T>::insert(
+                            Self::evm_alias(&validated.account),
+                            &validated.account,
+                        );
+                        Accounts::<T>::insert(
+                            &validated.account,
+                            AccountRecord {
+                                descriptor,
+                                generation: 1,
+                                commitment: validated.next_commitment,
+                            },
+                        );
+                        Self::deposit_event(Event::Registered {
+                            account: validated.account.clone(),
+                            sponsor: validated.account.clone(),
+                            deposit,
+                        });
+                        Ok(())
+                    })();
+                    match result {
+                        Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                        Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+                    }
+                });
+            }
             let generation = validated
                 .generation
                 .checked_add(1)

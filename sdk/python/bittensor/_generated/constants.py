@@ -195,22 +195,15 @@ class HashedAccounts:
     DerivedRegistrationDeposit = Item('HashedAccounts', 'DerivedRegistrationDeposit')
     MldsaAccountProfiles = Item('HashedAccounts', 'MldsaAccountProfiles')
     FalconAccountProfiles = Item('HashedAccounts', 'FalconAccountProfiles')
+    OffCurveAutoRegister = Item('HashedAccounts', 'OffCurveAutoRegister')
 
-class Tusd:
-    MinBalance = Item('Tusd', 'MinBalance')
+class PqKeys:
+    MaxPqPublicKeyLen = Item('PqKeys', 'MaxPqPublicKeyLen')
+    MaxMigrationProofLen = Item('PqKeys', 'MaxMigrationProofLen')
+    MaxMigrationsPerBlock = Item('PqKeys', 'MaxMigrationsPerBlock')
+    MigrationLongevity = Item('PqKeys', 'MigrationLongevity')
+    MigrationPriority = Item('PqKeys', 'MigrationPriority')
 
-class CanonicalPool:
-    PalletId = Item('CanonicalPool', 'PalletId')
-    MaxInitialPriceDeviation = Item('CanonicalPool', 'MaxInitialPriceDeviation')
-    MinReserve = Item('CanonicalPool', 'MinReserve')
-    TwapPeriod = Item('CanonicalPool', 'TwapPeriod')
-
-class Rails:
-    PalletId = Item('Rails', 'PalletId')
-    MaxOutbox = Item('Rails', 'MaxOutbox')
-    StaleAfter = Item('Rails', 'StaleAfter')
-    ReceiptsKept = Item('Rails', 'ReceiptsKept')
-    LimitPeriod = Item('Rails', 'LimitPeriod')
-    BasketPeriod = Item('Rails', 'BasketPeriod')
-    BasketWeightDelay = Item('Rails', 'BasketWeightDelay')
-    MinHarvest = Item('Rails', 'MinHarvest')
+class Lending:
+    PalletId = Item('Lending', 'PalletId')
+    MaxPositionsPerHolder = Item('Lending', 'MaxPositionsPerHolder')

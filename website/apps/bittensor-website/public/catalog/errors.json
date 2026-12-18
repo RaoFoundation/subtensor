@@ -93,24 +93,6 @@
     }
   },
   "chain_errors": {
-    "AboveMessageLimit": {
-      "code": "limit_exceeded",
-      "description": "The message carries more dollars than the chain's limit for one message (`per_message` in `Rails.BridgeLimits`). The hub counts the stablecoin and tUSD at their face, and TAO at the higher of the pool's price over time and the oracle's price. Split the amount; `btcli bridge limits` shows the limit.",
-      "docs_url": "/docs/errors/chain/AboveMessageLimit",
-      "markdown_url": "/llms.mdx/docs/errors/chain/AboveMessageLimit/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 825,
-          "url": "/code/pallets/rails/src/lib.rs#L825",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "AccountNotAllowedCommit": {
       "code": "not_authorized",
       "description": "Raised by `set_commitment` when the runtime commit check fails: the subnet must exist and the signing hotkey must be registered on it. Verify the `netuid` and that the hotkey has a UID on that subnet.",
@@ -159,15 +141,15 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 924,
-          "url": "/code/pallets/proxy/src/lib.rs#L924",
+          "line": 937,
+          "url": "/code/pallets/proxy/src/lib.rs#L937",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
     },
     "AccountRejectsLockedAlpha": {
       "code": "policy_violation",
-      "description": "Locked alpha was being transferred to a coldkey whose `AccountFlags` do not have the accept-locked-alpha bit set, e.g. during a lock transfer or coldkey swap of locks. Check the destination coldkey's `AccountFlags` storage and have the recipient opt in to receiving locked alpha before retrying.",
+      "description": "Locked alpha was being transferred to a coldkey whose `AccountFlags` do not have the accept-locked-alpha bit set, e.g. during a lock transfer, or a coldkey swap would merge a lock into a destination whose `DecayingLock` mode on that subnet differs from the source's. For a transfer, have the recipient opt in to receiving locked alpha; for a swap, pick a destination without a conflicting lock mode. Then retry.",
       "docs_url": "/docs/errors/chain/AccountRejectsLockedAlpha",
       "markdown_url": "/llms.mdx/docs/errors/chain/AccountRejectsLockedAlpha/content.md",
       "pallets": [
@@ -199,6 +181,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L421",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "AccountStateRequired": {
+      "code": "policy_violation",
+      "description": "A proof migration requires existing on-chain account state.",
+      "docs_url": "/docs/errors/chain/AccountStateRequired",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AccountStateRequired/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "ActiveLockExists": {
@@ -303,8 +294,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L277",
+          "line": 402,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L402",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -363,6 +354,24 @@
         }
       ]
     },
+    "AlphaSupplyCap": {
+      "code": "limit_exceeded",
+      "description": "The mint of `open_short` would take the subnet's alpha issuance past 21,000,000 alpha. Compare `q` with the room left under the cap (`SubnetAlphaIn` plus `SubnetAlphaOut` plus the protocol alpha) and open a smaller short.",
+      "docs_url": "/docs/errors/chain/AlphaSupplyCap",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AlphaSupplyCap/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 794,
+          "url": "/code/pallets/lending/src/lib.rs#L794",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "AlreadyApproved": {
       "code": "already_exists",
       "description": "The sender has already approved this multisig call, so a repeat approval is redundant. Check the `Multisigs` entry for the call hash: the sender's account already appears in its `approvals` list.",
@@ -370,6 +379,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/AlreadyApproved/content.md",
       "pallets": [
         "Multisig"
+      ]
+    },
+    "AlreadyBound": {
+      "code": "already_exists",
+      "description": "This account already has a post-quantum key bound.",
+      "docs_url": "/docs/errors/chain/AlreadyBound",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AlreadyBound/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "AlreadyDeposited": {
@@ -393,8 +411,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L267",
+          "line": 284,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L284",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -411,8 +429,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L269",
+          "line": 286,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L286",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -441,9 +459,7 @@
       "docs_url": "/docs/errors/chain/AmountTooLow",
       "markdown_url": "/llms.mdx/docs/errors/chain/AmountTooLow/content.md",
       "pallets": [
-        "SubtensorModule",
-        "CanonicalPool",
-        "Rails"
+        "SubtensorModule"
       ],
       "sources": [
         {
@@ -452,26 +468,12 @@
           "line": 190,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L190",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        },
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 292,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L292",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        },
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 765,
-          "url": "/code/pallets/rails/src/lib.rs#L765",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
     "AnnouncedColdkeyHashDoesNotMatch": {
       "code": "invalid_argument",
-      "description": "The `new_coldkey` passed to `swap_coldkey_announced` (`btcli wallet swap-coldkey`) hashes to a different value than the hash committed in the earlier `announce_coldkey_swap` (`btcli wallet announce-coldkey-swap`). Use the same new coldkey you announced; check status with `btcli wallet swap-check`.",
+      "description": "The `new_coldkey` passed to `swap_coldkey_announced` (`btcli tx swap-coldkey-announced`) hashes to a different value than the hash committed in the earlier announcement. Use the same new coldkey you announced; check status with `btcli wallet swap-check`.",
       "docs_url": "/docs/errors/chain/AnnouncedColdkeyHashDoesNotMatch",
       "markdown_url": "/llms.mdx/docs/errors/chain/AnnouncedColdkeyHashDoesNotMatch/content.md",
       "pallets": [
@@ -499,8 +501,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 920,
-          "url": "/code/pallets/proxy/src/lib.rs#L920",
+          "line": 933,
+          "url": "/code/pallets/proxy/src/lib.rs#L933",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -517,8 +519,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 517,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L517",
+          "line": 538,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L538",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -535,8 +537,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L279",
+          "line": 404,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L404",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -580,8 +582,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 238,
-          "url": "/code/pallets/shield/src/lib.rs#L238",
+          "line": 279,
+          "url": "/code/pallets/shield/src/lib.rs#L279",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -610,42 +612,6 @@
           "line": 43,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L43",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        }
-      ]
-    },
-    "BasketAccountInUse": {
-      "code": "already_exists",
-      "description": "The account that would stake for a basket with this id stakes somewhere already: someone sent stake to it before the chain protected the hub's accounts. Every sale of the basket would read that stake. Open the basket under another id.",
-      "docs_url": "/docs/errors/chain/BasketAccountInUse",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BasketAccountInUse/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 867,
-          "url": "/code/pallets/rails/src/lib.rs#L867",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "BasketCapExceeded": {
-      "code": "limit_exceeded",
-      "description": "The purchase would take the basket above its cap in TAO (`Rails.set_basket_cap`), or the tokens of the basket on this chain above the chain's cap for one basket (`basket_cap` in `Rails.BridgeLimits`). The order is refunded. Buy less, or buy later.",
-      "docs_url": "/docs/errors/chain/BasketCapExceeded",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BasketCapExceeded/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 855,
-          "url": "/code/pallets/rails/src/lib.rs#L855",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -685,42 +651,6 @@
         }
       ]
     },
-    "BasketExists": {
-      "code": "already_exists",
-      "description": "A validator basket with this id exists already, or its token is listed on that bridge already. A basket is opened once, and its token is listed once on each bridge.",
-      "docs_url": "/docs/errors/chain/BasketExists",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BasketExists/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 844,
-          "url": "/code/pallets/rails/src/lib.rs#L844",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "BasketFull": {
-      "code": "limit_exceeded",
-      "description": "The caps of the basket's validators leave no room for this purchase: each validator has a largest share of the basket and a most TAO. The order is refunded. Buy less, or wait until root raises the caps (`Rails.set_basket_weights`). `btcli bridge baskets` shows what each validator holds.",
-      "docs_url": "/docs/errors/chain/BasketFull",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BasketFull/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 852,
-          "url": "/code/pallets/rails/src/lib.rs#L852",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "BasketHasNoWeights": {
       "code": "invalid_argument",
       "description": "Retired on current runtimes: a basket deposit into a fund with no holdings is held as the fund's root (TAO cash) slot instead of erroring, and root weight vectors no longer exist. Seeing this error means the chain is running an older runtime.",
@@ -736,24 +666,6 @@
           "line": 350,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L350",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        }
-      ]
-    },
-    "BasketImpaired": {
-      "code": "disabled",
-      "description": "The validators of the basket hold less stake for it than the hub left there. Something outside the hub moved the stake: a validator that swaps its hotkey takes the stake to the new hotkey. The basket takes no order, harvest or rebalance until root lists the hotkey that holds the stake (`Rails.set_basket_weights`) and a rebalance puts that list in force. Orders are refunded in the meantime, and nothing is lost.",
-      "docs_url": "/docs/errors/chain/BasketImpaired",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BasketImpaired/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 864,
-          "url": "/code/pallets/rails/src/lib.rs#L864",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -807,6 +719,24 @@
           "path": "pallets/subtensor/src/macros/errors.rs",
           "line": 404,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L404",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "BasketSellAllowanceExceeded": {
+      "code": "policy_violation",
+      "description": "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining inflation-matched sell allowance. Each fund banks unlock while it holds live alpha as pool-side inflation (`SubnetTaoInEmission + SubnetExcessTao`) accrues into the per-subnet sell-rate index; new holdings do not receive past inflation, and sells spend the banked allowance. Sell a smaller amount, or wait for more inflation TAO to accrue. Staker `claim_root` claims are not blocked by this allowance (they still debit realized TAO from it, saturating at 0); subnet dissolution is exempt.",
+      "docs_url": "/docs/errors/chain/BasketSellAllowanceExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BasketSellAllowanceExceeded/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 529,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L529",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -883,57 +813,21 @@
         }
       ]
     },
-    "BasketUnknown": {
-      "code": "not_found",
-      "description": "No validator basket has this id. `btcli bridge baskets` lists the baskets, or read `Rails.Baskets`.",
-      "docs_url": "/docs/errors/chain/BasketUnknown",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BasketUnknown/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 842,
-          "url": "/code/pallets/rails/src/lib.rs#L842",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "BelowMinimumBalance": {
+    "BelowMinNotional": {
       "code": "invalid_argument",
-      "description": "The transfer would leave an account holding some tUSD but less than the minimum balance (`Tusd.MinBalance`, 0.01 tUSD). Send the whole balance, or leave at least the minimum on both sides.",
-      "docs_url": "/docs/errors/chain/BelowMinimumBalance",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BelowMinimumBalance/content.md",
+      "description": "The position is too small. For a short, `q` times the pool's spot price at the start of the block is below `min_notional` of `Lending.LendingParamsStore`; a buy earlier in the same block does not raise that price. The `quote_open_short` runtime API gives the size as `notional`, on the pool as it is when the quote runs. For a long, `lifted_tao` is below `min_notional`. Open a larger position.",
+      "docs_url": "/docs/errors/chain/BelowMinNotional",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BelowMinNotional/content.md",
       "pallets": [
-        "Tusd"
+        "Lending"
       ],
       "sources": [
         {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 183,
-          "url": "/code/pallets/tusd/src/lib.rs#L183",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
-        }
-      ]
-    },
-    "BelowMinimumDeposit": {
-      "code": "invalid_argument",
-      "description": "The deposit locks less of the stablecoin than the chain's least for one deposit (`min_deposit` in `Rails.BridgeLimits`). The protocol pays to carry a deposit and its answer, so a deposit must be worth carrying. The portal refuses such a deposit before it takes the funds; the hub refunds one that arrives all the same. `btcli bridge limits` shows the least.",
-      "docs_url": "/docs/errors/chain/BelowMinimumDeposit",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BelowMinimumDeposit/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 840,
-          "url": "/code/pallets/rails/src/lib.rs#L840",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 800,
+          "url": "/code/pallets/lending/src/lib.rs#L800",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -973,6 +867,24 @@
         }
       ]
     },
+    "BindingIndexRepairPending": {
+      "code": "too_early",
+      "description": "The H160 reverse index is still being rebuilt; retry native governance recovery after completion.",
+      "docs_url": "/docs/errors/chain/BindingIndexRepairPending",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BindingIndexRepairPending/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "BindingNotAllowed": {
+      "code": "policy_violation",
+      "description": "The account does not meet the runtime's post-quantum binding policy.",
+      "docs_url": "/docs/errors/chain/BindingNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BindingNotAllowed/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "BlockDurationTooLong": {
       "code": "invalid_argument",
       "description": "The requested `end` block is more than `MaximumBlockDuration` blocks after the current block. Compare `end` minus the current block number against the `MaximumBlockDuration` pallet constant when calling `create` or `update_end`.",
@@ -985,8 +897,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 251,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L251",
+          "line": 268,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L268",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1003,8 +915,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 249,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L249",
+          "line": 266,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L266",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1021,59 +933,15 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L285",
+          "line": 727,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L727",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
-        }
-      ]
-    },
-    "BridgeDisabled": {
-      "code": "disabled",
-      "description": "The bridge is unknown or disabled: it mints nothing, releases nothing and takes no order until the admin origin enables it. Check `Tusd.Bridges` for its `enabled` flag.",
-      "docs_url": "/docs/errors/chain/BridgeDisabled",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BridgeDisabled/content.md",
-      "pallets": [
-        "Tusd",
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 187,
-          "url": "/code/pallets/tusd/src/lib.rs#L187",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
-        },
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 754,
-          "url": "/code/pallets/rails/src/lib.rs#L754",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "BridgeUnknown": {
-      "code": "not_found",
-      "description": "No bridge has this id. List the bridges with `btcli bridge tokens` or read `Tusd.Bridges`.",
-      "docs_url": "/docs/errors/chain/BridgeUnknown",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BridgeUnknown/content.md",
-      "pallets": [
-        "Tusd"
-      ],
-      "sources": [
-        {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 185,
-          "url": "/code/pallets/tusd/src/lib.rs#L185",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
     },
     "BurnEmissionMustBeZero": {
       "code": "policy_violation",
-      "description": "Deprecated. Slot 0 (burn) may now be non-zero; burn and recycle together may be at most 33% (`BurnRecycleEmissionAboveMaximum`).",
+      "description": "Deprecated. Slot 0 (burn) may be any share. Kept so SCALE error indices stay stable.",
       "docs_url": "/docs/errors/chain/BurnEmissionMustBeZero",
       "markdown_url": "/llms.mdx/docs/errors/chain/BurnEmissionMustBeZero/content.md",
       "pallets": [
@@ -1083,8 +951,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 436,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L436",
+          "line": 435,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L435",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -1109,7 +977,7 @@
     },
     "BurnRecycleEmissionAboveMaximum": {
       "code": "policy_violation",
-      "description": "Slots 0 (burn) and 1 (recycle) of the emission weight vector together exceed the 33% ceiling. Burn destroys alpha but still counts toward issuance; recycle removes alpha from `SubnetAlphaOut` and `TotalAlphaIssuance`. Lower burn and/or recycle so their sum is at most 0.33.",
+      "description": "Deprecated. Slots 0 (burn) and 1 (recycle) of the emission weight vector may take any combined share so teams can burn or recycle miner emission. Kept so SCALE error indices stay stable.",
       "docs_url": "/docs/errors/chain/BurnRecycleEmissionAboveMaximum",
       "markdown_url": "/llms.mdx/docs/errors/chain/BurnRecycleEmissionAboveMaximum/content.md",
       "pallets": [
@@ -1119,9 +987,45 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 495,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L495",
+          "line": 494,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L494",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "BuyBackUnderfilled": {
+      "code": "insufficient_liquidity",
+      "description": "The short's buy-back paid the rounded-up pool cost plus its safety margin, and the swap still returned less alpha than the short owes. The close is refused and nothing is kept: the position, the locked TAO and the pool are unchanged. Retry the close. Alpha above the amount owed is not returned to the holder; it stays in the pool.",
+      "docs_url": "/docs/errors/chain/BuyBackUnderfilled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BuyBackUnderfilled/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 844,
+          "url": "/code/pallets/lending/src/lib.rs#L844",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
+    "BuyLongingDisabled": {
+      "code": "disabled",
+      "description": "`open_buy_long` was called while the `Lending.IsBuyLongingEnabled` switch is off. Root sets it with `set_is_buy_longing_enabled`. Only new opens stop: an open buying long still closes, pays interest, expires and settles. Shorts and borrows have their own switches. `btcli lending params` shows the switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block. Retry in the next block.",
+      "docs_url": "/docs/errors/chain/BuyLongingDisabled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BuyLongingDisabled/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 840,
+          "url": "/code/pallets/lending/src/lib.rs#L840",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -1164,8 +1068,26 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L279",
+          "line": 296,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L296",
+          "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        }
+      ]
+    },
+    "CallWeightExceeded": {
+      "code": "limit_exceeded",
+      "description": "The stored finalization call (including preimage lookup overhead) exceeds the static weight budget allowed for `finalize`. Use a lighter finalization call.",
+      "docs_url": "/docs/errors/chain/CallWeightExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CallWeightExceeded/content.md",
+      "pallets": [
+        "Crowdloan"
+      ],
+      "sources": [
+        {
+          "pallet": "Crowdloan",
+          "path": "pallets/crowdloan/src/lib.rs",
+          "line": 316,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L316",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1245,8 +1167,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 247,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L247",
+          "line": 264,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L264",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1290,8 +1212,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L275",
+          "line": 292,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L292",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1308,8 +1230,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L259",
+          "line": 276,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L276",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1326,27 +1248,9 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 243,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L243",
+          "line": 260,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L260",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
-        }
-      ]
-    },
-    "CeilingBelowReserve": {
-      "code": "invalid_argument",
-      "description": "The most the hub pays for one message of a bridge (the ceiling) cannot be less than what it sets aside for one (the reserve). Give a ceiling at or above the reserve.",
-      "docs_url": "/docs/errors/chain/CeilingBelowReserve",
-      "markdown_url": "/llms.mdx/docs/errors/chain/CeilingBelowReserve/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 806,
-          "url": "/code/pallets/rails/src/lib.rs#L806",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -1362,8 +1266,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 511,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L511",
+          "line": 532,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L532",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -1410,6 +1314,24 @@
           "line": 275,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L275",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "CloseInsolvent": {
+      "code": "insufficient_balance",
+      "description": "The short cannot pay for its close: its proceeds and collateral cannot pay for the buy-back of its alpha at the current pool price. A close is paid from the locked TAO only, never from the free balance, and it is all or nothing, so the short stays open until the price falls enough or its collateral runs out. The buy-back price includes a safety margin on the rounded-up pool cost. Once the chain has tried to close it, at a random block of the day after its longest duration, it pays the highest rate, and the chain tries the full close again at each interest charge, until the close can be paid or the short defaults. Collateral is fixed at the open and cannot be added. A buying long fails with this error at its close when all its locked alpha would sell for less than the TAO it borrowed, or when the pool takes only a part of that sale: the buying long stays open until the price rises enough or it defaults. A borrow (`close_long`) never fails with this error.",
+      "docs_url": "/docs/errors/chain/CloseInsolvent",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CloseInsolvent/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 821,
+          "url": "/code/pallets/lending/src/lib.rs#L821",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -1532,7 +1454,7 @@
     },
     "ColdkeySwapAnnounced": {
       "code": "disabled",
-      "description": "The coldkey has a pending swap announcement, so all but a small allow-list of extrinsics are blocked until the swap completes or is cleared. Check status with `btcli wallet swap-check`, then finish with `btcli wallet swap-coldkey` or clear via `btcli tx clear-coldkey-swap-announcement`. A gamma transfer that would open a deposit for such a coldkey fails the same way; send to its balance or an open deposit.",
+      "description": "The coldkey has a pending swap announcement or a recovery lock, so most extrinsics are blocked. Check status with `btcli wallet swap-check`. A recovery lock without an announcement requires a root reset. A gamma transfer that would open a deposit for such a coldkey fails the same way; send to its balance or an open deposit.",
       "docs_url": "/docs/errors/chain/ColdkeySwapAnnounced",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapAnnounced/content.md",
       "pallets": [
@@ -1550,7 +1472,7 @@
     },
     "ColdkeySwapAnnouncementNotFound": {
       "code": "not_found",
-      "description": "`swap_coldkey_announced`, `dispute_coldkey_swap`, or `clear_coldkey_swap_announcement` was called for a coldkey with no pending announcement. Announce first with `btcli wallet announce-coldkey-swap` (`btcli wallet swap-check` shows status).",
+      "description": "`swap_coldkey_announced`, `dispute_coldkey_swap`, or `clear_coldkey_swap_announcement` was called for a coldkey with no pending announcement. Use `btcli wallet swap-check` to check the account's swap and recovery-lock status.",
       "docs_url": "/docs/errors/chain/ColdkeySwapAnnouncementNotFound",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapAnnouncementNotFound/content.md",
       "pallets": [
@@ -1584,6 +1506,24 @@
         }
       ]
     },
+    "ColdkeySwapDestinationHasLendingPositions": {
+      "code": "already_exists",
+      "description": "The destination coldkey of a coldkey swap holds an open lending position (a short or a long). Such a destination is refused, whatever the source coldkey holds: at `announce_coldkey_swap_v2`, which names the destination, and when the swap is carried out, where the whole swap reverts and nothing moves. Read `Lending.HolderPositions` for the destination. Close the destination's positions, or choose a destination that holds none.",
+      "docs_url": "/docs/errors/chain/ColdkeySwapDestinationHasLendingPositions",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationHasLendingPositions/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 519,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L519",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
     "ColdkeySwapDestinationReservationNotFound": {
       "code": "not_found",
       "description": "No live coldkey-swap destination reservation exists for this account, so `release_own_coldkey_swap_destination_reservation` has nothing to free. Confirm the account is the reserved destination of an in-flight announcement.",
@@ -1596,15 +1536,15 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 469,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L469",
+          "line": 467,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L467",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
     },
     "ColdkeySwapDestinationReserved": {
       "code": "already_exists",
-      "description": "This account is reserved as the destination of an in-flight coldkey-swap announcement, so it cannot be registered as a hotkey and another coldkey cannot announce to it until that announcement is executed, cleared, released by the destination, reset by root, or the reservation TTL expires. Wait for the reservation to clear, have the destination call `release_own_coldkey_swap_destination_reservation`, or choose a different account. A gamma transfer that would open a deposit for such a coldkey fails the same way; send to its balance or an open deposit.",
+      "description": "This account is reserved as the destination of an in-flight coldkey-swap announcement, so it cannot be registered as a hotkey and another coldkey cannot swap into it until that announcement is executed, cleared, released by the destination, reset by root, or the reservation TTL expires. Wait for the reservation to clear, have the destination call `release_own_coldkey_swap_destination_reservation`, or choose a different account. A gamma transfer that would open a deposit for such a coldkey fails the same way; send to its balance or an open deposit.",
       "docs_url": "/docs/errors/chain/ColdkeySwapDestinationReserved",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationReserved/content.md",
       "pallets": [
@@ -1614,8 +1554,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 467,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L467",
+          "line": 465,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L465",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -1640,7 +1580,7 @@
     },
     "ColdkeySwapReannouncedTooEarly": {
       "code": "too_early",
-      "description": "`announce_coldkey_swap` was called again before the reannouncement delay after the previous announcement's execution block elapsed. Compare the current block with the stored announcement time plus `ColdkeySwapReannouncementDelay` and retry later.",
+      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapReannouncedTooEarly",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapReannouncedTooEarly/content.md",
       "pallets": [
@@ -1658,7 +1598,7 @@
     },
     "ColdkeySwapTooEarly": {
       "code": "too_early",
-      "description": "`swap_coldkey_announced` (`btcli wallet swap-coldkey`) was executed before the announcement delay had elapsed since `announce_coldkey_swap`. Check remaining blocks with `btcli wallet swap-check` and wait until then.",
+      "description": "`swap_coldkey_announced` (`btcli tx swap-coldkey-announced`) was executed before the announcement delay had elapsed. Check remaining blocks with `btcli wallet swap-check` and wait until then.",
       "docs_url": "/docs/errors/chain/ColdkeySwapTooEarly",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapTooEarly/content.md",
       "pallets": [
@@ -1676,7 +1616,7 @@
     },
     "ColdkeySwapTooHeavy": {
       "code": "limit_exceeded",
-      "description": "The coldkey stakes through more hotkeys, or holds more stake positions, than one coldkey swap can move, or the two coldkeys together hold more than 128 gamma deposits. Unstake from or move stake off unused hotkeys and subnets, or move gamma into fewer deposits and close empty ones, to consolidate, then retry the swap.",
+      "description": "The coldkey swap needs more work than one call allows: the coldkey stakes through too many hotkeys, holds too many stake positions or pending network registrations, the destination has more than 128 lock rows, the two coldkeys together hold more than 128 gamma deposits, the network registration queue is too long, or the swap's work leaves too little of its weight for the walk over every subnet. Unstake from or move stake off unused hotkeys and subnets, or move gamma into fewer deposits and close empty ones, to consolidate, then retry the swap.",
       "docs_url": "/docs/errors/chain/ColdkeySwapTooHeavy",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapTooHeavy/content.md",
       "pallets": [
@@ -1704,8 +1644,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 309,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L309",
+          "line": 751,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L751",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1722,8 +1662,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 307,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L307",
+          "line": 749,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L749",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1800,6 +1740,15 @@
         }
       ]
     },
+    "CommitmentMismatch": {
+      "code": "invalid_argument",
+      "description": "The revealed public key does not match the stored key commitment.",
+      "docs_url": "/docs/errors/chain/CommitmentMismatch",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CommitmentMismatch/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "CommittingWeightsTooFast": {
       "code": "rate_limited",
       "description": "The neuron committed weights again before the per-UID rate limit elapsed since its last commit on that subnet. Compare blocks since the last commit against the `weights_rate_limit` hyperparameter (`btcli hparams get --netuid <n>`) and wait.",
@@ -1857,8 +1806,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L261",
+          "line": 278,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L278",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1875,8 +1824,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L271",
+          "line": 288,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L288",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1893,9 +1842,27 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L263",
+          "line": 280,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L280",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        }
+      ]
+    },
+    "CoverageNotMet": {
+      "code": "insufficient_balance",
+      "description": "The cover of the open is not met. For a short, the collateral plus the sale proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price at the start of the block; the `quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that makes the pool whole if the lifted TAO never comes back and all the subnet's alpha is sold into the pool, plus the alpha that pays the most interest the long can owe; `dump_cover_bps` scales it. The open must meet the cover on the pool as it was at the start of the block and on the pool as it is now. A buying long needs the same cover; the alpha its buy adds does not count. The `quote_open_long` and `quote_open_buy_long` runtime APIs give the two sides as `lifted_alpha` and `required_alpha`: the open needs `collateral_alpha + lifted_alpha >= required_alpha`. The cover moves with the pool between the quote and the block of the open. `btcli lending short open`, `borrow open` and `long open` therefore lock a cushion on top of what the quote needs: enough for a move of up to `--rate-tolerance` (5% unless set). A larger move still rejects the open. Retry, pass a larger `--rate-tolerance`, or set your own amount with `--collateral`. A call that passes the bare minimum of the quote as its collateral fails on any move against it.",
+      "docs_url": "/docs/errors/chain/CoverageNotMet",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CoverageNotMet/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 812,
+          "url": "/code/pallets/lending/src/lib.rs#L812",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -2028,8 +1995,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L283",
+          "line": 300,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L300",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -2046,15 +2013,15 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 241,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L241",
+          "line": 258,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L258",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
     },
     "Deprecated": {
       "code": "disabled",
-      "description": "The extrinsic has been removed and always fails, e.g. `schedule_swap_coldkey`, the swap pallet's user-liquidity calls, `sudo_set_total_issuance`, or the owner-cut setters `sudo_set_subnet_owner_cut` / `sudo_set_owner_cut_enabled` (replaced by `sudo_set_subnet_emission_weights`, `btcli subnets emission`). Migrate to the replacement call noted in the deprecation (for coldkey swaps, `btcli wallet announce-coldkey-swap` then `btcli wallet swap-coldkey`).",
+      "description": "The extrinsic has been removed and always fails, e.g. `schedule_swap_coldkey`, `announce_coldkey_swap` and `announce_coldkey_swap_v2` (coldkey swap announcements are closed; swaps announced earlier can still be executed, disputed or cleared), the swap pallet's user-liquidity calls, `sudo_set_total_issuance`, or the owner-cut setters `sudo_set_subnet_owner_cut` / `sudo_set_owner_cut_enabled` (replaced by `sudo_set_subnet_emission_weights`, `btcli subnets emission`). Migrate to the replacement call noted in the deprecation (for coldkey swaps, `swap_coldkey`, `btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/Deprecated",
       "markdown_url": "/llms.mdx/docs/errors/chain/Deprecated/content.md",
       "pallets": [
@@ -2073,8 +2040,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 305,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L305",
+          "line": 747,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L747",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         },
         {
@@ -2098,8 +2065,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L283",
+          "line": 408,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L408",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2116,8 +2083,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L263",
+          "line": 388,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L388",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2134,8 +2101,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L259",
+          "line": 384,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L384",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2158,6 +2125,24 @@
         }
       ]
     },
+    "DissolutionInProgress": {
+      "code": "disabled",
+      "description": "The subnet is being dissolved (`SubtensorModule.SubnetState` is `PendingDissolution` or `Dissolving`). From that flag on, the dissolution alone settles the subnet's shorts and longs, so none opens or closes. Wait for the `ShortSettledOnDissolution` or `LongSettledOnDissolution` event of the position.",
+      "docs_url": "/docs/errors/chain/DissolutionInProgress",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DissolutionInProgress/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 782,
+          "url": "/code/pallets/lending/src/lib.rs#L782",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "DrandConnectionFailure": {
       "code": "internal",
       "description": "Declared for failures reaching the drand HTTP API, but pulse fetching happens in the offchain worker, which logs errors instead of raising this. Check the node's offchain worker logs and outbound connectivity to the drand endpoints.",
@@ -2170,8 +2155,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 264,
-          "url": "/code/pallets/drand/src/lib.rs#L264",
+          "line": 277,
+          "url": "/code/pallets/drand/src/lib.rs#L277",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -2188,8 +2173,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 912,
-          "url": "/code/pallets/proxy/src/lib.rs#L912",
+          "line": 925,
+          "url": "/code/pallets/proxy/src/lib.rs#L925",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -2242,9 +2227,27 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 519,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L519",
+          "line": 540,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L540",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
+        }
+      ]
+    },
+    "DuplicatePqAuthority": {
+      "code": "already_exists",
+      "description": "An authority key or economic account is already registered for another authority. Register each distinct economic account with distinct Aura and GRANDPA keys.",
+      "docs_url": "/docs/errors/chain/DuplicatePqAuthority",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DuplicatePqAuthority/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 759,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L759",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
     },
@@ -2284,6 +2287,15 @@
         }
       ]
     },
+    "EcFrozen": {
+      "code": "disabled",
+      "description": "Classical (sr25519/ed25519/ecdsa) signatures are frozen; migrate to a V1 rotating wallet via migrate_with_proof.",
+      "docs_url": "/docs/errors/chain/EcFrozen",
+      "markdown_url": "/llms.mdx/docs/errors/chain/EcFrozen/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "EmissionSlotsNotAscending": {
       "code": "invalid_argument",
       "description": "`sudo_set_subnet_emission_weights_v2` got a split whose slots are out of order or repeated. List each slot at most once, in declared order (burn, recycle, owner, validator, miner, then gamma slots by netuid).",
@@ -2296,8 +2308,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 497,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L497",
+          "line": 496,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L496",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2386,8 +2398,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 461,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L461",
+          "line": 459,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L459",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2416,24 +2428,6 @@
           "line": 322,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L322",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        }
-      ]
-    },
-    "EscrowCapExceeded": {
-      "code": "limit_exceeded",
-      "description": "With this deposit the chain's portals would hold more of the stablecoin for the hub than the chain's escrow cap (`escrow_cap` in `Rails.BridgeLimits`). The room comes back when the stablecoin leaves through the bridge. Deposit less, or wait for the admin origin to raise the cap.",
-      "docs_url": "/docs/errors/chain/EscrowCapExceeded",
-      "markdown_url": "/llms.mdx/docs/errors/chain/EscrowCapExceeded/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 831,
-          "url": "/code/pallets/rails/src/lib.rs#L831",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -2527,24 +2521,6 @@
         "Balances"
       ]
     },
-    "Expired": {
-      "code": "expired",
-      "description": "The order's deadline passed before the hub could settle it, so it was refunded. Resubmit with a later deadline.",
-      "docs_url": "/docs/errors/chain/Expired",
-      "markdown_url": "/llms.mdx/docs/errors/chain/Expired/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 761,
-          "url": "/code/pallets/rails/src/lib.rs#L761",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "ExpiredWeightCommit": {
       "code": "expired",
       "description": "The hash supplied to `reveal_weights` matches a commit whose reveal window has already passed, so it can no longer be revealed. Check the `commit_reveal_period` hyperparameter and reveal within the allowed epochs after committing; re-commit and reveal on time.",
@@ -2599,42 +2575,6 @@
         }
       ]
     },
-    "FeeAboveLimit": {
-      "code": "limit_exceeded",
-      "description": "The gateway asked the hub for more than the hub pays for the message: more than the bridge's ceiling (`Rails.MessageCeiling`), or more than its reserve (`Rails.MessageReserve`) while the bridge's account has nothing to spare. Anyone can pay into the account (`Rails.fund_messages`), who calls the gateway's `flush` or `send` can pay the difference, or the admin raises the ceiling. This call is not for accounts.",
-      "docs_url": "/docs/errors/chain/FeeAboveLimit",
-      "markdown_url": "/llms.mdx/docs/errors/chain/FeeAboveLimit/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 803,
-          "url": "/code/pallets/rails/src/lib.rs#L803",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "FeeOutOfRange": {
-      "code": "invalid_argument",
-      "description": "The swap fee is outside the allowed range, 0.05% to 1%. Set a fee within it.",
-      "docs_url": "/docs/errors/chain/FeeOutOfRange",
-      "markdown_url": "/llms.mdx/docs/errors/chain/FeeOutOfRange/content.md",
-      "pallets": [
-        "CanonicalPool"
-      ],
-      "sources": [
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 308,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L308",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        }
-      ]
-    },
     "FeeOverflow": {
       "code": "internal",
       "description": "Fee arithmetic overflowed, either multiplying the fee per gas by `gas_limit` or converting the EVM fee into Substrate balance decimals. Check for absurdly large `gas_limit` or fee-per-gas values in the transaction.",
@@ -2659,6 +2599,24 @@
           "line": 146,
           "url": "/code/pallets/swap/src/pallet/mod.rs#L146",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
+        }
+      ]
+    },
+    "FinalizationCallNotAllowed": {
+      "code": "policy_violation",
+      "description": "A Crowdloan cannot finalize by burning TAO to register a hotkey. That cost comes from the creator, so submit the registration separately.",
+      "docs_url": "/docs/errors/chain/FinalizationCallNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/FinalizationCallNotAllowed/content.md",
+      "pallets": [
+        "Crowdloan"
+      ],
+      "sources": [
+        {
+          "pallet": "Crowdloan",
+          "path": "pallets/crowdloan/src/lib.rs",
+          "line": 314,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L314",
+          "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
     },
@@ -2710,8 +2668,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 295,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L295",
+          "line": 312,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L312",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -2728,8 +2686,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 492,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L492",
+          "line": 490,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L490",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2746,8 +2704,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 486,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L486",
+          "line": 484,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L484",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2764,8 +2722,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 479,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L479",
+          "line": 477,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L477",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2782,8 +2740,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 481,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L481",
+          "line": 479,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L479",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2800,8 +2758,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 483,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L483",
+          "line": 481,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L481",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2818,8 +2776,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 475,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L475",
+          "line": 473,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L473",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2836,8 +2794,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 499,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L499",
+          "line": 498,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L498",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2854,8 +2812,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 506,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L506",
+          "line": 505,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L505",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2872,8 +2830,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 502,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L502",
+          "line": 501,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L501",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2905,24 +2863,6 @@
         "EVM"
       ]
     },
-    "GatewayNotFunded": {
-      "code": "insufficient_balance",
-      "description": "The account named as the gateway does not hold the existential deposit. Send it that much first: the hub hands the gateway only what it pays on to the transport.",
-      "docs_url": "/docs/errors/chain/GatewayNotFunded",
-      "markdown_url": "/llms.mdx/docs/errors/chain/GatewayNotFunded/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 809,
-          "url": "/code/pallets/rails/src/lib.rs#L809",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "GenerationExhausted": {
       "code": "limit_exceeded",
       "description": "The account has reached the maximum authorization sequence and cannot sign again. Do not wrap or reset the counter; further authorization requires a protocol upgrade.",
@@ -2935,8 +2875,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L273",
+          "line": 398,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L398",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2953,27 +2893,9 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 311,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L311",
+          "line": 753,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L753",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
-        }
-      ]
-    },
-    "HarvestTooSmall": {
-      "code": "too_early",
-      "description": "The claim would bring the basket less than the least for a harvest (`Rails.MinHarvest`), so nothing changed. A claim uses up all that the basket earned at the validator and pays nothing for the parts that are too small to sell: a small claim would leave much of it with the validator's other stakers. Harvest again when the basket has earned more there. `BetaBasketRuntimeApi.get_basket_claim_preview` with the basket's account shows what a claim would bring now.",
-      "docs_url": "/docs/errors/chain/HarvestTooSmall",
-      "markdown_url": "/llms.mdx/docs/errors/chain/HarvestTooSmall/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 871,
-          "url": "/code/pallets/rails/src/lib.rs#L871",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -3115,9 +3037,54 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 471,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L471",
+          "line": 469,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L469",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "HotkeyStillInUse": {
+      "code": "policy_violation",
+      "description": "Something still refers to the hotkey: stake, a registration, children, take, a root fund or claim, an auto-stake route, swap lineage, voting power, a lease payout, a gamma deposit, a service, collateral or a lock. Clear it before releasing the hotkey.",
+      "docs_url": "/docs/errors/chain/HotkeyStillInUse",
+      "markdown_url": "/llms.mdx/docs/errors/chain/HotkeyStillInUse/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 513,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L513",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "IncompatibleEvmMapping": {
+      "code": "policy_violation",
+      "description": "The H160's native account mapping is incompatible with PQ binding.",
+      "docs_url": "/docs/errors/chain/IncompatibleEvmMapping",
+      "markdown_url": "/llms.mdx/docs/errors/chain/IncompatibleEvmMapping/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "IncompletePqAuthoritySet": {
+      "code": "invalid_argument",
+      "description": "The proposed consensus set does not contain a registered replacement for every current Aura authority, or its GRANDPA authority is missing. Register the complete current set before activating the transition.",
+      "docs_url": "/docs/errors/chain/IncompletePqAuthoritySet",
+      "markdown_url": "/llms.mdx/docs/errors/chain/IncompletePqAuthoritySet/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 757,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L757",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
     },
@@ -3151,8 +3118,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 507,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L507",
+          "line": 528,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L528",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3182,24 +3149,6 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/Indeterministic/content.md",
       "pallets": [
         "Contracts"
-      ]
-    },
-    "InitialPriceOutOfRange": {
-      "code": "invalid_argument",
-      "description": "The first deposit sets a price too far from the TAO/USD oracle price (`CanonicalPool.MaxInitialPriceDeviation`). Deposit TAO and tUSD in the ratio of the oracle price.",
-      "docs_url": "/docs/errors/chain/InitialPriceOutOfRange",
-      "markdown_url": "/llms.mdx/docs/errors/chain/InitialPriceOutOfRange/content.md",
-      "pallets": [
-        "CanonicalPool"
-      ],
-      "sources": [
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 306,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L306",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        }
       ]
     },
     "InputForwarded": {
@@ -3249,21 +3198,21 @@
     },
     "InsufficientBalance": {
       "code": "insufficient_balance",
-      "description": "The caller's spendable balance is below what the operation needs, whether a plain transfer, a crowdloan deposit or contribution, or a swap. Compare the account's free balance in `System.Account` (net of holds, freezes, and fees) against the amount being moved.",
+      "description": "The caller's spendable balance is below what the operation needs, whether a plain transfer, a crowdloan deposit or contribution, a swap, the collateral of a lending short (`open_short`) or the lifted TAO that `close_long` repays, each of which must leave the account's existential deposit. Compare the account's free balance in `System.Account` (net of holds, freezes, and fees) against the amount being moved.",
       "docs_url": "/docs/errors/chain/InsufficientBalance",
       "markdown_url": "/llms.mdx/docs/errors/chain/InsufficientBalance/content.md",
       "pallets": [
         "Balances",
         "Crowdloan",
         "Swap",
-        "Tusd"
+        "Lending"
       ],
       "sources": [
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 253,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L253",
+          "line": 270,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L270",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         },
         {
@@ -3274,11 +3223,11 @@
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         },
         {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 181,
-          "url": "/code/pallets/tusd/src/lib.rs#L181",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 815,
+          "url": "/code/pallets/lending/src/lib.rs#L815",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3294,8 +3243,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 490,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L490",
+          "line": 488,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L488",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -3344,21 +3293,21 @@
         }
       ]
     },
-    "InsufficientShares": {
+    "InsufficientStake": {
       "code": "insufficient_balance",
-      "description": "The account does not hold that many shares of the pool. Check `btcli pool show` for its shares.",
-      "docs_url": "/docs/errors/chain/InsufficientShares",
-      "markdown_url": "/llms.mdx/docs/errors/chain/InsufficientShares/content.md",
+      "description": "`open_long` or `open_buy_long` names a hotkey on which the caller has less free alpha stake on this subnet than `collateral_alpha`. Stake that a conviction lock or a miner collateral holds does not count. Check the coldkey's stake on the hotkey and the subnet, e.g. via `btcli stake list`, and name less alpha or stake more first.",
+      "docs_url": "/docs/errors/chain/InsufficientStake",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InsufficientStake/content.md",
       "pallets": [
-        "CanonicalPool"
+        "Lending"
       ],
       "sources": [
         {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 302,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L302",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 836,
+          "url": "/code/pallets/lending/src/lib.rs#L836",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3398,6 +3347,24 @@
         }
       ]
     },
+    "InvalidAmount": {
+      "code": "invalid_argument",
+      "description": "An amount is zero or too large for the pool: the alpha `q` of `open_short` is zero, the `lifted_tao` of `open_long` or `open_buy_long` is zero, or the lift would take all of the pool's TAO or alpha. Pass a value above zero, in rao, and below the pool's reserves.",
+      "docs_url": "/docs/errors/chain/InvalidAmount",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidAmount/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 792,
+          "url": "/code/pallets/lending/src/lib.rs#L792",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "InvalidAuthorizationMode": {
       "code": "invalid_argument",
       "description": "The order terms and authorization scheme do not match. Classical signatures require original V1 or V2 terms; account approval requires Authorized terms containing the owner-local nonce. Prepare and authorize the complete order again.",
@@ -3410,27 +3377,9 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 550,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L550",
+          "line": 571,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L571",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
-        }
-      ]
-    },
-    "InvalidBasketWeights": {
-      "code": "invalid_argument",
-      "description": "The validators of a basket are one to eight, each once. Their weights add up to exactly one, and each weight is within that validator's largest share. The list keeps every validator at which the basket has stake: give a validator that leaves the weight zero, and a rebalance moves its stake out and drops it. A validator at which the basket has nothing can be left out, as the old hotkey of a validator that took a new one.",
-      "docs_url": "/docs/errors/chain/InvalidBasketWeights",
-      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidBasketWeights/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 848,
-          "url": "/code/pallets/rails/src/lib.rs#L848",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -3459,24 +3408,6 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidCallFlags/content.md",
       "pallets": [
         "Contracts"
-      ]
-    },
-    "InvalidCaps": {
-      "code": "invalid_argument",
-      "description": "The swap caps name a fraction of zero or a window of zero blocks. Every cap must be positive.",
-      "docs_url": "/docs/errors/chain/InvalidCaps",
-      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidCaps/content.md",
-      "pallets": [
-        "CanonicalPool"
-      ],
-      "sources": [
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 310,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L310",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        }
       ]
     },
     "InvalidChainId": {
@@ -3536,8 +3467,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 257,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L257",
+          "line": 274,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L274",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3554,8 +3485,8 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 200,
-          "url": "/code/pallets/utility/src/lib.rs#L200",
+          "line": 208,
+          "url": "/code/pallets/utility/src/lib.rs#L208",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         }
       ]
@@ -3572,8 +3503,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 922,
-          "url": "/code/pallets/proxy/src/lib.rs#L922",
+          "line": 935,
+          "url": "/code/pallets/proxy/src/lib.rs#L935",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -3590,8 +3521,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L281",
+          "line": 406,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L406",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3623,6 +3554,15 @@
         "Grandpa"
       ]
     },
+    "InvalidEthereumSignature": {
+      "code": "invalid_argument",
+      "description": "The ECDSA signature does not recover the claimed H160.",
+      "docs_url": "/docs/errors/chain/InvalidEthereumSignature",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidEthereumSignature/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidFinalizationConfig": {
       "code": "invalid_argument",
       "description": "Exactly one of `call` or `target_address` must be set, but both or neither were provided to `create`, or the stored crowdloan holds an inconsistent pair at `finalize` time. Check those two fields on the `create` arguments or the `Crowdloans` entry.",
@@ -3635,8 +3575,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 287,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L287",
+          "line": 304,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L304",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3695,6 +3635,15 @@
         }
       ]
     },
+    "InvalidKeyCommitment": {
+      "code": "invalid_argument",
+      "description": "The key commitment is invalid for this authorization transition.",
+      "docs_url": "/docs/errors/chain/InvalidKeyCommitment",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidKeyCommitment/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidKeyOwnershipProof": {
       "code": "invalid_argument",
       "description": "The key ownership proof does not establish that the offending GRANDPA key belonged to the claimed validator at that session. Regenerate the proof via the `generate_key_ownership_proof` runtime API for the exact set id and authority id in the report.",
@@ -3740,6 +3689,15 @@
         }
       ]
     },
+    "InvalidMigrationProof": {
+      "code": "invalid_argument",
+      "description": "The migration proof did not verify for this address, key and chain.",
+      "docs_url": "/docs/errors/chain/InvalidMigrationProof",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidMigrationProof/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidNextCommitment": {
       "code": "invalid_argument",
       "description": "Hashed accounts require a new nonzero commitment different from the current key. Restore the wallet with its original signing scheme and account mode.",
@@ -3752,8 +3710,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L271",
+          "line": 396,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L396",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3779,9 +3737,45 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L265",
+          "line": 282,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L282",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        }
+      ]
+    },
+    "InvalidParams": {
+      "code": "invalid_argument",
+      "description": "A root parameter call (`set_short_params`, `set_long_params`, `set_lending_params`, `set_short_yield_per_root_proportion` or `set_long_yield_per_root_proportion`) carries a value outside its bounds or a rate cap below `apr_bps`. Nothing was written. Check each field against the bounds in `docs/lending/SPEC-v2.3.md`, section 12, and `docs/lending/SPEC-longs.md`, section 14.",
+      "docs_url": "/docs/errors/chain/InvalidParams",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidParams/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 823,
+          "url": "/code/pallets/lending/src/lib.rs#L823",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
+    "InvalidPoolLiquidityTaxBps": {
+      "code": "invalid_argument",
+      "description": "The annual pool liquidity tax in basis points exceeds 10_000 (100%/yr). `AdminUtils.sudo_set_pool_liquidity_tax_bps` refuses any `bps` above that; the live rate is in `PoolLiquidityTaxBps` (default 0 = off).",
+      "docs_url": "/docs/errors/chain/InvalidPoolLiquidityTaxBps",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPoolLiquidityTaxBps/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 531,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L531",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
     },
@@ -3801,6 +3795,42 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L17",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "InvalidPqProofOfPossession": {
+      "code": "invalid_argument",
+      "description": "An authority proof of possession is malformed, uses an unsupported scheme, or does not verify against its authority key. Supply the exact proof length for the selected scheme (ML-DSA-44: 2,420 bytes; ML-DSA-65: 3,309 bytes; ML-DSA-87: 4,627 bytes; SLH-DSA-SHAKE-128s: 7,856 bytes) for the matching Aura and GRANDPA authorities; Aura and GRANDPA must use the same scheme.",
+      "docs_url": "/docs/errors/chain/InvalidPqProofOfPossession",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPqProofOfPossession/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 755,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L755",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "InvalidPqSignature": {
+      "code": "invalid_argument",
+      "description": "The post-quantum signature proving key possession is invalid.",
+      "docs_url": "/docs/errors/chain/InvalidPqSignature",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPqSignature/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "InvalidPublicKey": {
+      "code": "invalid_argument",
+      "description": "The post-quantum public key is malformed or has the wrong length.",
+      "docs_url": "/docs/errors/chain/InvalidPublicKey",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPublicKey/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "InvalidRecoveredPublicKey": {
@@ -3875,6 +3905,15 @@
         }
       ]
     },
+    "InvalidRotatingDescriptor": {
+      "code": "invalid_argument",
+      "description": "The V1 rotating wallet descriptor has an unsupported version or zero initial commitment.",
+      "docs_url": "/docs/errors/chain/InvalidRotatingDescriptor",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidRotatingDescriptor/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidRoundNumber": {
       "code": "invalid_argument",
       "description": "A submitted drand pulse has an unacceptable round: the first pulse ever stored must have a round greater than zero, and each later pulse must be exactly `LastStoredRound` plus one. Compare the pulse round against `LastStoredRound`.",
@@ -3887,27 +3926,9 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 268,
-          "url": "/code/pallets/drand/src/lib.rs#L268",
+          "line": 281,
+          "url": "/code/pallets/drand/src/lib.rs#L281",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
-        }
-      ]
-    },
-    "InvalidRoute": {
-      "code": "invalid_argument",
-      "description": "The destination is the asset the payment is made with, the zero address, or one that cannot be paid for this way. An exit from Bittensor delivers the stablecoin, canonical TAO, an alpha token or a basket token on the spoke. A validator basket is bought with the stablecoin or TAO and sold for the stablecoin, TAO or tUSD: to trade it for an alpha token, credits or another basket, sell it for TAO first.",
-      "docs_url": "/docs/errors/chain/InvalidRoute",
-      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidRoute/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 759,
-          "url": "/code/pallets/rails/src/lib.rs#L759",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -3962,15 +3983,15 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 483,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L483",
+          "line": 504,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L504",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         },
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L275",
+          "line": 400,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L400",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3982,6 +4003,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidSpecName/content.md",
       "pallets": [
         "System"
+      ]
+    },
+    "InvalidStakerYieldHalfLife": {
+      "code": "invalid_argument",
+      "description": "The measured alpha-staker yield EMA half-life must be at least one block. `AdminUtils.sudo_set_staker_yield_half_life_blocks` refuses `blocks < 1`; the live value is in `StakerYieldHalfLifeBlocks` (default 50_400 \u2248 7 days).",
+      "docs_url": "/docs/errors/chain/InvalidStakerYieldHalfLife",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidStakerYieldHalfLife/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 533,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L533",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
       ]
     },
     "InvalidTickRange": {
@@ -4022,8 +4061,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 299,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L299",
+          "line": 741,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L741",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4193,8 +4232,26 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 446,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L446",
+          "line": 444,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L444",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "LendingSwapNotFilled": {
+      "code": "insufficient_liquidity",
+      "description": "A lending trade (the sale of an open or the buy-back of a close) was filled only in part by the pool, which refuses to trade past its price limit. The whole call is rolled back. Open or close a smaller amount, or wait for more pool liquidity.",
+      "docs_url": "/docs/errors/chain/LendingSwapNotFilled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/LendingSwapNotFilled/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 522,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L522",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4211,8 +4268,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 501,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L501",
+          "line": 522,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L522",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4229,8 +4286,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 534,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L534",
+          "line": 555,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L555",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4247,8 +4304,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 530,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L530",
+          "line": 551,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L551",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4265,8 +4322,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 532,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L532",
+          "line": 553,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L553",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4283,8 +4340,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 540,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L540",
+          "line": 561,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L561",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4301,8 +4358,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 528,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L528",
+          "line": 549,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L549",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4332,24 +4389,6 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/LiquidityRestrictions/content.md",
       "pallets": [
         "Balances"
-      ]
-    },
-    "LockAndMintDisabled": {
-      "code": "disabled",
-      "description": "Wrapped gamma (gamma locked on Bittensor and minted on another chain) is not in this version. `Rails.bridge_lock_gamma` keeps its call index for a later version and always fails. To pay a service from another chain, deposit the stablecoin for credits: `btcli bridge deposit --receive credits`.",
-      "docs_url": "/docs/errors/chain/LockAndMintDisabled",
-      "markdown_url": "/llms.mdx/docs/errors/chain/LockAndMintDisabled/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 838,
-          "url": "/code/pallets/rails/src/lib.rs#L838",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
       ]
     },
     "LockHotkeyMismatch": {
@@ -4388,93 +4427,39 @@
         }
       ]
     },
-    "MarketCapExceeded": {
+    "LongInterestCapExceeded": {
       "code": "limit_exceeded",
-      "description": "The purchase would put the market's vault over its cap of alpha (`Rails.Markets`). Buy less, or wait until the cap is raised.",
-      "docs_url": "/docs/errors/chain/MarketCapExceeded",
-      "markdown_url": "/llms.mdx/docs/errors/chain/MarketCapExceeded/content.md",
+      "description": "The open would take the lifted TAO of the subnet's open longs and buying longs (`Lending.LongLiftTotal`) past `max_long_share_bps` of the pool's TAO after the lift. The open must be within the cap on the pool as it was at the start of the block and on the pool as it is now, so a buy earlier in the same block adds no room. The `market` runtime API gives the room left on the pool now as `long_cap_room`, and `btcli lending market --netuid N` shows it. Lift less TAO or wait for other longs to end.",
+      "docs_url": "/docs/errors/chain/LongInterestCapExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/LongInterestCapExceeded/content.md",
       "pallets": [
-        "Rails"
+        "Lending"
       ],
       "sources": [
         {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 783,
-          "url": "/code/pallets/rails/src/lib.rs#L783",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 833,
+          "url": "/code/pallets/lending/src/lib.rs#L833",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
-    "MarketClosed": {
+    "LongingDisabled": {
       "code": "disabled",
-      "description": "The market's subnet is gone. Its token can still be sold, for a share of the TAO its stake was paid out in, but not bought.",
-      "docs_url": "/docs/errors/chain/MarketClosed",
-      "markdown_url": "/llms.mdx/docs/errors/chain/MarketClosed/content.md",
+      "description": "`open_long` was called while the `Lending.IsLongingEnabled` switch is off. Root sets it with `set_is_longing_enabled`. Only new opens stop: an open long still closes, pays interest, expires and settles. Shorts and buying longs have their own switches. `btcli lending params` shows the switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block. Retry in the next block.",
+      "docs_url": "/docs/errors/chain/LongingDisabled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/LongingDisabled/content.md",
       "pallets": [
-        "Rails"
+        "Lending"
       ],
       "sources": [
         {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 779,
-          "url": "/code/pallets/rails/src/lib.rs#L779",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "MarketExists": {
-      "code": "already_exists",
-      "description": "The subnet already has a market, or its token is already listed on this spoke. A netuid has one market.",
-      "docs_url": "/docs/errors/chain/MarketExists",
-      "markdown_url": "/llms.mdx/docs/errors/chain/MarketExists/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 777,
-          "url": "/code/pallets/rails/src/lib.rs#L777",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "MarketSettling": {
-      "code": "too_early",
-      "description": "The market's subnet is being dissolved and its stake is not paid out yet. Its token can be sold once the dissolution has finished.",
-      "docs_url": "/docs/errors/chain/MarketSettling",
-      "markdown_url": "/llms.mdx/docs/errors/chain/MarketSettling/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 781,
-          "url": "/code/pallets/rails/src/lib.rs#L781",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "MarketUnknown": {
-      "code": "not_found",
-      "description": "The subnet has no market, so it has no alpha token. List the markets with `btcli bridge tokens`.",
-      "docs_url": "/docs/errors/chain/MarketUnknown",
-      "markdown_url": "/llms.mdx/docs/errors/chain/MarketUnknown/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 775,
-          "url": "/code/pallets/rails/src/lib.rs#L775",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 829,
+          "url": "/code/pallets/lending/src/lib.rs#L829",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -4490,8 +4475,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L283",
+          "line": 725,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L725",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4508,8 +4493,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 297,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L297",
+          "line": 739,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L739",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4526,8 +4511,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 295,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L295",
+          "line": 737,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L737",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4553,8 +4538,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 289,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L289",
+          "line": 306,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L306",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4571,8 +4556,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L285",
+          "line": 302,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L302",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4598,8 +4583,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L281",
+          "line": 723,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L723",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4643,8 +4628,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 291,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L291",
+          "line": 308,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L308",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4683,24 +4668,6 @@
         }
       ]
     },
-    "MessagesNotFunded": {
-      "code": "too_early",
-      "description": "The hub's messages to this bridge are not paid for. Either the admin has not set what the hub sets aside for one (`Rails.MessageReserve`), or the bridge's account does not hold that reserve for every message that has not left, for every order slot that is out, and for one more message. Anyone can pay into the account with `Rails.fund_messages`.",
-      "docs_url": "/docs/errors/chain/MessagesNotFunded",
-      "markdown_url": "/llms.mdx/docs/errors/chain/MessagesNotFunded/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 799,
-          "url": "/code/pallets/rails/src/lib.rs#L799",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "MigrationInProgress": {
       "code": "too_early",
       "description": "A multi-block storage migration of the contracts pallet is still running, so other extrinsics of the pallet are rejected until it completes. Check the migration status in storage and retry once done, or submit `migrate` calls to advance it.",
@@ -4708,6 +4675,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/MigrationInProgress/content.md",
       "pallets": [
         "Contracts"
+      ]
+    },
+    "MigrationLimitReached": {
+      "code": "limit_exceeded",
+      "description": "The per-block limit on post-quantum migrations was reached; retry in a later block.",
+      "docs_url": "/docs/errors/chain/MigrationLimitReached",
+      "markdown_url": "/llms.mdx/docs/errors/chain/MigrationLimitReached/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "MigrationNotActive": {
+      "code": "disabled",
+      "description": "Emergency V1 rotating seed-proof migration is unavailable until EC freeze is enabled by Sudo.",
+      "docs_url": "/docs/errors/chain/MigrationNotActive",
+      "markdown_url": "/llms.mdx/docs/errors/chain/MigrationNotActive/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "MinAllowedUidsGreaterThanCurrentUids": {
@@ -4722,8 +4707,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 291,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L291",
+          "line": 733,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L733",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4740,15 +4725,15 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 293,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L293",
+          "line": 735,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L735",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
     },
     "MinerEmissionBelowMinimum": {
       "code": "policy_violation",
-      "description": "Slot 4 (miner) of the emission weight vector is below the 33% floor. Miner incentive must receive at least 0.33 of block emission; raise the miner share (or lower the owner/validator shares that crowd it out).",
+      "description": "Deprecated. Slot 4 (miner) of the emission weight vector may be zero so teams can burn or recycle miner emission. Kept so SCALE error indices stay stable.",
       "docs_url": "/docs/errors/chain/MinerEmissionBelowMinimum",
       "markdown_url": "/llms.mdx/docs/errors/chain/MinerEmissionBelowMinimum/content.md",
       "pallets": [
@@ -4758,8 +4743,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 459,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L459",
+          "line": 457,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L457",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4776,8 +4761,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 293,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L293",
+          "line": 310,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L310",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4794,8 +4779,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 245,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L245",
+          "line": 262,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L262",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4807,42 +4792,6 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/MinimumThreshold/content.md",
       "pallets": [
         "Multisig"
-      ]
-    },
-    "MintCapExceeded": {
-      "code": "limit_exceeded",
-      "description": "The mint would put the bridge over its cap on tUSD outstanding. Check `Tusd.BridgeOutstanding` against the bridge's `mint_cap`; a smaller deposit may fit.",
-      "docs_url": "/docs/errors/chain/MintCapExceeded",
-      "markdown_url": "/llms.mdx/docs/errors/chain/MintCapExceeded/content.md",
-      "pallets": [
-        "Tusd"
-      ],
-      "sources": [
-        {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 189,
-          "url": "/code/pallets/tusd/src/lib.rs#L189",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
-        }
-      ]
-    },
-    "MintRateLimited": {
-      "code": "rate_limited",
-      "description": "The bridge has minted as much tUSD as its window allows for now. The window refills evenly over its period; retry later or deposit less.",
-      "docs_url": "/docs/errors/chain/MintRateLimited",
-      "markdown_url": "/llms.mdx/docs/errors/chain/MintRateLimited/content.md",
-      "pallets": [
-        "Tusd"
-      ],
-      "sources": [
-        {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 191,
-          "url": "/code/pallets/tusd/src/lib.rs#L191",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
-        }
       ]
     },
     "MultiBlockMigrationsOngoing": {
@@ -4893,8 +4842,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 287,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L287",
+          "line": 729,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L729",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4971,6 +4920,24 @@
         }
       ]
     },
+    "NewColdKeyIsSameWithOld": {
+      "code": "invalid_argument",
+      "description": "swap_coldkey was called with `destination_coldkey` equal to the signing coldkey, so there is nothing to swap. Supply a different destination coldkey.",
+      "docs_url": "/docs/errors/chain/NewColdKeyIsSameWithOld",
+      "markdown_url": "/llms.mdx/docs/errors/chain/NewColdKeyIsSameWithOld/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 515,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L515",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
     "NewHotKeyIsSameWithOld": {
       "code": "invalid_argument",
       "description": "swap_hotkey was called with `new_hotkey` equal to the current hotkey, so there is nothing to swap. Check the extrinsic arguments and supply a different destination hotkey.",
@@ -5037,8 +5004,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L273",
+          "line": 290,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L290",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -5082,27 +5049,9 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 526,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L526",
+          "line": 547,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L547",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
-        }
-      ]
-    },
-    "NoLiquidity": {
-      "code": "insufficient_liquidity",
-      "description": "The tUSD/TAO pool holds no liquidity yet, so it cannot swap. Someone must make the first deposit with `btcli pool add`.",
-      "docs_url": "/docs/errors/chain/NoLiquidity",
-      "markdown_url": "/llms.mdx/docs/errors/chain/NoLiquidity/content.md",
-      "pallets": [
-        "CanonicalPool"
-      ],
-      "sources": [
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 290,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L290",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
         }
       ]
     },
@@ -5145,9 +5094,27 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 914,
-          "url": "/code/pallets/proxy/src/lib.rs#L914",
+          "line": 927,
+          "url": "/code/pallets/proxy/src/lib.rs#L927",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
+        }
+      ]
+    },
+    "NoPosition": {
+      "code": "not_found",
+      "description": "`close_short`, `close_long`, `close_buy_long` or a close quote names a subnet on which the caller has no open position of that side. Read `Lending.Positions` (shorts), `Lending.LongPositions` (longs) or `Lending.BuyLongPositions` (buying longs) for the subnet and the coldkey, or list them with `btcli lending positions`. A position that expired, defaulted or was settled at a dissolution is already removed.",
+      "docs_url": "/docs/errors/chain/NoPosition",
+      "markdown_url": "/llms.mdx/docs/errors/chain/NoPosition/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 790,
+          "url": "/code/pallets/lending/src/lib.rs#L790",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -5163,27 +5130,9 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 918,
-          "url": "/code/pallets/proxy/src/lib.rs#L918",
+          "line": 931,
+          "url": "/code/pallets/proxy/src/lib.rs#L931",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
-        }
-      ]
-    },
-    "NoSlotsToGrant": {
-      "code": "too_early",
-      "description": "The bridge has no order slot that a message could tell its portal of. None is out (`Rails.OrderLimit` is not above `Rails.NextOrder`), and the hub can give none: the admin allows none (`Rails.MaxOrderSlots`), or the bridge's queue or account has no room for one. Pay into the account (`Rails.fund_messages`), or have the gateway send what waits. Nothing was paid.",
-      "docs_url": "/docs/errors/chain/NoSlotsToGrant",
-      "markdown_url": "/llms.mdx/docs/errors/chain/NoSlotsToGrant/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 813,
-          "url": "/code/pallets/rails/src/lib.rs#L813",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -5262,27 +5211,9 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 260,
-          "url": "/code/pallets/drand/src/lib.rs#L260",
+          "line": 273,
+          "url": "/code/pallets/drand/src/lib.rs#L273",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
-        }
-      ]
-    },
-    "NotARootValidator": {
-      "code": "not_registered",
-      "description": "A validator that has a weight in the basket is not registered on the root network. A basket stakes TAO on root: check the hotkey with `btcli root list`.",
-      "docs_url": "/docs/errors/chain/NotARootValidator",
-      "markdown_url": "/llms.mdx/docs/errors/chain/NotARootValidator/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 850,
-          "url": "/code/pallets/rails/src/lib.rs#L850",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -5471,8 +5402,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 906,
-          "url": "/code/pallets/proxy/src/lib.rs#L906",
+          "line": 919,
+          "url": "/code/pallets/proxy/src/lib.rs#L919",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -5489,27 +5420,9 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 488,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L488",
+          "line": 486,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L486",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        }
-      ]
-    },
-    "NotGateway": {
-      "code": "not_authorized",
-      "description": "Only the gateway contract's account (`Rails.Gateway`) delivers orders and takes messages from the outbox. This call is not for accounts. An exit, and a payment into a bridge's budget, also fail with this while no gateway account is set: there is nobody to pay.",
-      "docs_url": "/docs/errors/chain/NotGateway",
-      "markdown_url": "/llms.mdx/docs/errors/chain/NotGateway/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 748,
-          "url": "/code/pallets/rails/src/lib.rs#L748",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -5525,8 +5438,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 510,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L510",
+          "line": 509,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L509",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -5538,24 +5451,6 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/NotNoted/content.md",
       "pallets": [
         "Preimage"
-      ]
-    },
-    "NotOutboxHead": {
-      "code": "invalid_argument",
-      "description": "The message is not the head of its bridge's queue (`Rails.NextOutbound`). The gateway takes a bridge's messages from the head, and can also take a deferred message: one below the head that is still in `Rails.Outbox`.",
-      "docs_url": "/docs/errors/chain/NotOutboxHead",
-      "markdown_url": "/llms.mdx/docs/errors/chain/NotOutboxHead/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 793,
-          "url": "/code/pallets/rails/src/lib.rs#L793",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
       ]
     },
     "NotOwner": {
@@ -5579,8 +5474,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 301,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L301",
+          "line": 743,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L743",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5597,8 +5492,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 908,
-          "url": "/code/pallets/proxy/src/lib.rs#L908",
+          "line": 921,
+          "url": "/code/pallets/proxy/src/lib.rs#L921",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -5615,8 +5510,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L281",
+          "line": 298,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L298",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -5633,8 +5528,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L265",
+          "line": 390,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L390",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5666,24 +5561,6 @@
         }
       ]
     },
-    "NotStale": {
-      "code": "too_early",
-      "description": "The message has not been at the head of its bridge's queue for `Rails.StaleAfter` blocks. Until then only the gateway and the admin defer it. Retry when it has waited that long.",
-      "docs_url": "/docs/errors/chain/NotStale",
-      "markdown_url": "/llms.mdx/docs/errors/chain/NotStale/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 816,
-          "url": "/code/pallets/rails/src/lib.rs#L816",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "NotSubnetOwner": {
       "code": "not_authorized",
       "description": "The signing coldkey is not the recorded owner of the subnet it tried to administer (e.g. setting subnet identity or owner-only hyperparameters). Compare the caller against the `SubnetOwner` storage entry for that netuid.",
@@ -5711,24 +5588,6 @@
         "System"
       ]
     },
-    "OracleUnavailable": {
-      "code": "disabled",
-      "description": "The first deposit into the pool is checked against the TAO/USD price, and there is no fresh price. Check `tao_usd_price` and retry once the oracle has fed.",
-      "docs_url": "/docs/errors/chain/OracleUnavailable",
-      "markdown_url": "/llms.mdx/docs/errors/chain/OracleUnavailable/content.md",
-      "pallets": [
-        "CanonicalPool"
-      ],
-      "sources": [
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 304,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L304",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        }
-      ]
-    },
     "OrderAccountMissing": {
       "code": "not_found",
       "description": "The approval owner has no live System account. Fund the owner with the normal existential balance before approving an order; no registration or extra deposit is required.",
@@ -5741,8 +5600,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 554,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L554",
+          "line": 575,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L575",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5759,8 +5618,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 485,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L485",
+          "line": 506,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L506",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5777,8 +5636,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 548,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L548",
+          "line": 569,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L569",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5795,8 +5654,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 487,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L487",
+          "line": 508,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L508",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5813,8 +5672,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 489,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L489",
+          "line": 510,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L510",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5831,8 +5690,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 499,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L499",
+          "line": 520,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L520",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5849,8 +5708,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 544,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L544",
+          "line": 565,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L565",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5867,27 +5726,9 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 546,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L546",
+          "line": 567,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L567",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
-        }
-      ]
-    },
-    "OrderOutOfSequence": {
-      "code": "invalid_argument",
-      "description": "The order is not the next of its bridge: it was settled before, or an earlier order has not arrived. Check `Rails.NextOrder` for the bridge.",
-      "docs_url": "/docs/errors/chain/OrderOutOfSequence",
-      "markdown_url": "/llms.mdx/docs/errors/chain/OrderOutOfSequence/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 757,
-          "url": "/code/pallets/rails/src/lib.rs#L757",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -5903,8 +5744,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 542,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L542",
+          "line": 563,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L563",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5936,24 +5777,6 @@
         "Contracts"
       ]
     },
-    "OutboxFull": {
-      "code": "limit_exceeded",
-      "description": "This bridge's queue has no place left (`Rails.MaxOutbox`): its messages in line and its order slots that are out take all of them. Anyone can call the gateway's `flush` for the bridge: each message then leaves, or is deferred if nobody pays what the transport charges for it. Deferred messages take no place in the queue.",
-      "docs_url": "/docs/errors/chain/OutboxFull",
-      "markdown_url": "/llms.mdx/docs/errors/chain/OutboxFull/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 790,
-          "url": "/code/pallets/rails/src/lib.rs#L790",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "OutputBufferTooSmall": {
       "code": "invalid_argument",
       "description": "The output buffer the contract supplied to an API call is smaller than the data the runtime needs to write back. Check the output length pointer the contract passes and enlarge the buffer; usually a contract-side bug.",
@@ -5965,14 +5788,13 @@
     },
     "Overflow": {
       "code": "internal",
-      "description": "A checked arithmetic operation overflowed, e.g. incrementing `NextSubnetLeaseId` when registering a leased network, or adding to a crowdloan's `raised` amount or contributor count. Internal guard; inspect the amounts involved as this should not occur with realistic values.",
+      "description": "A checked arithmetic operation overflowed, e.g. incrementing `NextSubnetLeaseId` when registering a leased network, adding to a crowdloan's `raised` amount or contributor count, or adding the collateral of a lending short to its proceeds. Internal guard; inspect the amounts involved as this should not occur with realistic values.",
       "docs_url": "/docs/errors/chain/Overflow",
       "markdown_url": "/llms.mdx/docs/errors/chain/Overflow/content.md",
       "pallets": [
         "SubtensorModule",
         "Crowdloan",
-        "CanonicalPool",
-        "Rails"
+        "Lending"
       ],
       "sources": [
         {
@@ -5985,23 +5807,16 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 255,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L255",
+          "line": 272,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L272",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         },
         {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 312,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L312",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        },
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 795,
-          "url": "/code/pallets/rails/src/lib.rs#L795",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 825,
+          "url": "/code/pallets/lending/src/lib.rs#L825",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -6017,8 +5832,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 442,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L442",
+          "line": 440,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L440",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -6035,8 +5850,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 303,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L303",
+          "line": 745,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L745",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6053,27 +5868,9 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 515,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L515",
+          "line": 536,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L536",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
-        }
-      ]
-    },
-    "ParentKeysTooLong": {
-      "code": "disabled",
-      "description": "No index hotkey can open on this chain: a hotkey has a list of parents from before the limit of parents that is longer than an index hotkey can read (256 entries), or the measurement of those lists is not finished. A runtime upgrade starts it, and it runs in the idle time of the blocks that follow. Check `SubtensorModule.LongestParentKeys`: it has no value before the measurement ends.",
-      "docs_url": "/docs/errors/chain/ParentKeysTooLong",
-      "markdown_url": "/llms.mdx/docs/errors/chain/ParentKeysTooLong/content.md",
-      "pallets": [
-        "SubtensorModule"
-      ],
-      "sources": [
-        {
-          "pallet": "SubtensorModule",
-          "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 517,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L517",
-          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
     },
@@ -6089,8 +5886,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 536,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L536",
+          "line": 557,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L557",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6107,8 +5904,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 538,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L538",
+          "line": 559,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L559",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6125,8 +5922,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 505,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L505",
+          "line": 526,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L526",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6140,24 +5937,6 @@
         "Grandpa"
       ]
     },
-    "Paused": {
-      "code": "disabled",
-      "description": "The hub of the rails is paused: it takes no order and no exit until the admin origin resumes it. Check `Rails.Paused`.",
-      "docs_url": "/docs/errors/chain/Paused",
-      "markdown_url": "/llms.mdx/docs/errors/chain/Paused/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 750,
-          "url": "/code/pallets/rails/src/lib.rs#L750",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "PaymentOverflow": {
       "code": "internal",
       "description": "Arithmetic overflowed while computing the total payment or refund for an EVM transaction, such as refunding remaining gas at the effective gas price. Check for extreme gas price or gas limit values in the transaction.",
@@ -6167,39 +5946,129 @@
         "EVM"
       ]
     },
-    "PoolDisabled": {
-      "code": "disabled",
-      "description": "The tUSD/TAO pool is disabled: swaps and deposits wait until the admin origin enables it. Withdrawals stay open. Check `btcli pool show`.",
-      "docs_url": "/docs/errors/chain/PoolDisabled",
-      "markdown_url": "/llms.mdx/docs/errors/chain/PoolDisabled/content.md",
+    "PositionExists": {
+      "code": "already_exists",
+      "description": "The caller already has a position of this side on this subnet. A coldkey holds at most one short, one long and one buying long per subnet. Read `Lending.Positions` (shorts), `Lending.LongPositions` (longs) or `Lending.BuyLongPositions` (buying longs) for the subnet and the coldkey, or list them with `btcli lending positions`. Close the position before opening another one of the same side.",
+      "docs_url": "/docs/errors/chain/PositionExists",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PositionExists/content.md",
       "pallets": [
-        "CanonicalPool"
+        "Lending"
       ],
       "sources": [
         {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 288,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L288",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 786,
+          "url": "/code/pallets/lending/src/lib.rs#L786",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
-    "PortalAlreadyRegistered": {
-      "code": "already_exists",
-      "description": "Another bridge already uses this portal address on this transport domain. Each portal belongs to one bridge; check `Tusd.BridgeByPortal`.",
-      "docs_url": "/docs/errors/chain/PortalAlreadyRegistered",
-      "markdown_url": "/llms.mdx/docs/errors/chain/PortalAlreadyRegistered/content.md",
+    "PqAuraSlotNotInFuture": {
+      "code": "invalid_argument",
+      "description": "The requested Aura activation slot is not strictly after the current slot. Choose a future slot that gives the validators time to observe the transition.",
+      "docs_url": "/docs/errors/chain/PqAuraSlotNotInFuture",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqAuraSlotNotInFuture/content.md",
       "pallets": [
-        "Tusd"
+        "AdminUtils"
       ],
       "sources": [
         {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 195,
-          "url": "/code/pallets/tusd/src/lib.rs#L195",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 763,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L763",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusAlreadyActivated": {
+      "code": "already_exists",
+      "description": "A consensus activation is already pending or has taken effect. Wait for the pending transition, or cancel it before it is signaled if cancellation is still permitted.",
+      "docs_url": "/docs/errors/chain/PqConsensusAlreadyActivated",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusAlreadyActivated/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 761,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L761",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusAuthorityChangeForbidden": {
+      "code": "policy_violation",
+      "description": "Legacy authority mutation is forbidden while a post-quantum consensus change is pending or active. Do not mix legacy authority changes with the PQ rotation.",
+      "docs_url": "/docs/errors/chain/PqConsensusAuthorityChangeForbidden",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusAuthorityChangeForbidden/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 769,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L769",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusChangeAlreadySignaled": {
+      "code": "already_exists",
+      "description": "The consensus change has already been signaled or enacted and can no longer be cancelled or replaced. Wait for the scheduled transition to complete.",
+      "docs_url": "/docs/errors/chain/PqConsensusChangeAlreadySignaled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusChangeAlreadySignaled/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 767,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L767",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqGrandpaSetIdOverflow": {
+      "code": "limit_exceeded",
+      "description": "The next GRANDPA authority-set ID cannot be represented. The transition cannot be scheduled with the current set ID.",
+      "docs_url": "/docs/errors/chain/PqGrandpaSetIdOverflow",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqGrandpaSetIdOverflow/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 771,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L771",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqGrandpaSignalNotInFuture": {
+      "code": "invalid_argument",
+      "description": "The requested GRANDPA signal block is not strictly after the current block. Choose a future block for the authority-set change.",
+      "docs_url": "/docs/errors/chain/PqGrandpaSignalNotInFuture",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqGrandpaSignalNotInFuture/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 765,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L765",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
     },
@@ -6224,8 +6093,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 491,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L491",
+          "line": 512,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L512",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6245,24 +6114,6 @@
           "line": 155,
           "url": "/code/pallets/swap/src/pallet/mod.rs#L155",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
-        }
-      ]
-    },
-    "PriceUnavailable": {
-      "code": "too_early",
-      "description": "The hub has no price to count TAO in dollars with: the tUSD/TAO pool has no price over time yet, and the oracle has no fresh one. A message that carries TAO waits until one of the two exists.",
-      "docs_url": "/docs/errors/chain/PriceUnavailable",
-      "markdown_url": "/llms.mdx/docs/errors/chain/PriceUnavailable/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 834,
-          "url": "/code/pallets/rails/src/lib.rs#L834",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -6296,8 +6147,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 270,
-          "url": "/code/pallets/drand/src/lib.rs#L270",
+          "line": 283,
+          "url": "/code/pallets/drand/src/lib.rs#L283",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -6311,63 +6162,9 @@
         "Contracts"
       ]
     },
-    "RateLimited": {
-      "code": "rate_limited",
-      "description": "The hourly rate of the chain, or of a subnet that the message names, has no room for the message now (`chain_hourly` and `netuid_hourly` in `Rails.BridgeLimits`, or the subnet's own rate in `Rails.NetuidLimits`). A window gives back what it admitted evenly over one hour. Send less, or retry later; `btcli bridge limits` shows what each window admits now.",
-      "docs_url": "/docs/errors/chain/RateLimited",
-      "markdown_url": "/llms.mdx/docs/errors/chain/RateLimited/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 828,
-          "url": "/code/pallets/rails/src/lib.rs#L828",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "RebalanceSlippage": {
-      "code": "limit_exceeded",
-      "description": "The rebalance would lose more than 0.5% of what it moves, so it changed nothing. A move of stake on root loses nothing: look at what changed in root staking before you try again.",
-      "docs_url": "/docs/errors/chain/RebalanceSlippage",
-      "markdown_url": "/llms.mdx/docs/errors/chain/RebalanceSlippage/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 859,
-          "url": "/code/pallets/rails/src/lib.rs#L859",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "RebalanceTooSoon": {
-      "code": "too_early",
-      "description": "The basket was rebalanced, or opened, less than one basket period ago (`Rails.BasketPeriod`, one day). Anyone can rebalance it after that.",
-      "docs_url": "/docs/errors/chain/RebalanceTooSoon",
-      "markdown_url": "/llms.mdx/docs/errors/chain/RebalanceTooSoon/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 857,
-          "url": "/code/pallets/rails/src/lib.rs#L857",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "RecycleEmissionMustBeZero": {
       "code": "policy_violation",
-      "description": "Deprecated. Slot 1 (recycle) may now be non-zero; burn and recycle together may be at most 33% (`BurnRecycleEmissionAboveMaximum`).",
+      "description": "Deprecated. Slot 1 (recycle) may be any share. Kept so SCALE error indices stay stable.",
       "docs_url": "/docs/errors/chain/RecycleEmissionMustBeZero",
       "markdown_url": "/llms.mdx/docs/errors/chain/RecycleEmissionMustBeZero/content.md",
       "pallets": [
@@ -6377,27 +6174,9 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 439,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L439",
+          "line": 437,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L437",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        }
-      ]
-    },
-    "RedeemExceedsOutstanding": {
-      "code": "insufficient_liquidity",
-      "description": "The exit asks the bridge to release more of the stablecoin than it brought in. A bridge releases only against its own `Tusd.BridgeOutstanding`; exit less, or through another bridge.",
-      "docs_url": "/docs/errors/chain/RedeemExceedsOutstanding",
-      "markdown_url": "/llms.mdx/docs/errors/chain/RedeemExceedsOutstanding/content.md",
-      "pallets": [
-        "Tusd"
-      ],
-      "sources": [
-        {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 193,
-          "url": "/code/pallets/tusd/src/lib.rs#L193",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
     },
@@ -6431,15 +6210,15 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L285",
+          "line": 410,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L410",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
     },
     "RegistrationNotPermittedOnRootSubnet": {
       "code": "invalid_argument",
-      "description": "A neuron registration or child-hotkey operation (`register`, `burned_register`, `set_children`) was called with the root netuid, where these calls are invalid. Check the netuid argument; use a regular subnet, or `root_register` for root membership.",
+      "description": "A neuron registration or child-hotkey operation (`register`, `burned_register`, `register_limit`, `set_children`) was called with the root netuid, where these calls are invalid. Check the netuid argument; use a regular subnet, or `root_register` for root membership.",
       "docs_url": "/docs/errors/chain/RegistrationNotPermittedOnRootSubnet",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationNotPermittedOnRootSubnet/content.md",
       "pallets": [
@@ -6457,7 +6236,7 @@
     },
     "RegistrationPriceLimitExceeded": {
       "code": "limit_exceeded",
-      "description": "`burned_register` with a price limit failed because the subnet's current registration burn cost exceeds the supplied `limit_price`. Check the current burn via `Burn` storage or `btcli subnets list` and raise the limit or wait for the cost to decay.",
+      "description": "`register_limit` failed because the subnet's current registration cost exceeds the supplied `limit_price`. Check the current cost with `btcli subnets burn-cost <n>` and raise the limit (`btcli subnets register --max-burn`) or wait for the cost to decay.",
       "docs_url": "/docs/errors/chain/RegistrationPriceLimitExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationPriceLimitExceeded/content.md",
       "pallets": [
@@ -6485,8 +6264,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 503,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L503",
+          "line": 524,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L524",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6503,10 +6282,19 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 509,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L509",
+          "line": 530,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L530",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
+      ]
+    },
+    "RepeatedRollingCommitment": {
+      "code": "invalid_argument",
+      "description": "A rolling P-384 transaction must advance to a different next commitment.",
+      "docs_url": "/docs/errors/chain/RepeatedRollingCommitment",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RepeatedRollingCommitment/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "Requested": {
@@ -6534,42 +6322,6 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/RescheduleNoChange/content.md",
       "pallets": [
         "Scheduler"
-      ]
-    },
-    "ReserveDust": {
-      "code": "invalid_argument",
-      "description": "The exit would leave the reserve behind canonical TAO with less than an account can hold. Unwrap a little less, or the whole supply.",
-      "docs_url": "/docs/errors/chain/ReserveDust",
-      "markdown_url": "/llms.mdx/docs/errors/chain/ReserveDust/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 773,
-          "url": "/code/pallets/rails/src/lib.rs#L773",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
-    "ReserveTooLow": {
-      "code": "insufficient_liquidity",
-      "description": "The operation would leave one of the pool's reserves below the minimum reserve (`CanonicalPool.MinReserve`). Swap or withdraw less.",
-      "docs_url": "/docs/errors/chain/ReserveTooLow",
-      "markdown_url": "/llms.mdx/docs/errors/chain/ReserveTooLow/content.md",
-      "pallets": [
-        "CanonicalPool"
-      ],
-      "sources": [
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 300,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L300",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        }
       ]
     },
     "ReservesOutOfBalance": {
@@ -6615,6 +6367,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/ResumeFailed/content.md",
       "pallets": [
         "Grandpa"
+      ]
+    },
+    "RevealAlreadyBound": {
+      "code": "already_exists",
+      "description": "The committed ML-DSA key has already been revealed; use the bound-key signature.",
+      "docs_url": "/docs/errors/chain/RevealAlreadyBound",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RevealAlreadyBound/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "RevealPeriodTooLarge": {
@@ -6671,6 +6432,15 @@
         }
       ]
     },
+    "RollingSignatureNotPrepared": {
+      "code": "not_authorized",
+      "description": "The rolling key rotation was not prepared by a valid account signature.",
+      "docs_url": "/docs/errors/chain/RollingSignatureNotPrepared",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RollingSignatureNotPrepared/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "RootClaimTooHeavy": {
       "code": "limit_exceeded",
       "description": "A root claim would process more than its admission envelope. A coldkey-wide claim admits 256 units: only root-relevant validator hotkeys and their stored basket rows count as claim work; classifying the staking-hotkey relationship vector is separately capped at 256, and the queued dividend credits the claim would flush first are capped at 512 across all validators claimed. Unrelated subnet stakes are not multiplied by the total network count. A single-validator claim admits 258 units: the validator, its stored basket rows, and one for each queued dividend credit on a subnet the fund does not hold. A runtime before 495 admits 130 units and does not count queued credits. A single-validator claim also fails with this error when a `swap_basket` buy or a hotkey swap gave the same fund a new row earlier in the same transaction; send the claim in a later transaction. Split a coldkey-wide claim by validator where that fits, and investigate or consolidate an individually oversized basket.",
@@ -6701,8 +6471,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 497,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L497",
+          "line": 518,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L518",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6779,24 +6549,6 @@
         }
       ]
     },
-    "RouteIsFixed": {
-      "code": "policy_violation",
-      "description": "The bridge exists, and its route (chain, transport domain, portal and stablecoin) cannot change: what the bridge has outstanding is in the vault of its portal. `Tusd.set_bridge` changes only the mint cap and the mint window of an existing bridge. A new portal is a new bridge, with a new id.",
-      "docs_url": "/docs/errors/chain/RouteIsFixed",
-      "markdown_url": "/llms.mdx/docs/errors/chain/RouteIsFixed/content.md",
-      "pallets": [
-        "Tusd"
-      ],
-      "sources": [
-        {
-          "pallet": "Tusd",
-          "path": "pallets/tusd/src/lib.rs",
-          "line": 197,
-          "url": "/code/pallets/tusd/src/lib.rs#L197",
-          "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
-        }
-      ]
-    },
     "SafeDerivationFailed": {
       "code": "invalid_argument",
       "description": "The canonical bounded search could not derive an off-curve composite account. No fallback account was created. Choose a different signer manifest or derivation index for a new account; retain the original mode and parameters when restoring one.",
@@ -6811,15 +6563,15 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 202,
-          "url": "/code/pallets/utility/src/lib.rs#L202",
+          "line": 210,
+          "url": "/code/pallets/utility/src/lib.rs#L210",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         },
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 926,
-          "url": "/code/pallets/proxy/src/lib.rs#L926",
+          "line": 939,
+          "url": "/code/pallets/proxy/src/lib.rs#L939",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -6881,8 +6633,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 508,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L508",
+          "line": 507,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L507",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -6923,6 +6675,42 @@
         }
       ]
     },
+    "ShortInterestCapExceeded": {
+      "code": "limit_exceeded",
+      "description": "The open would take the proceeds of the subnet's open shorts (`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's TAO at the start of the block, less the proceeds of this short. A buy earlier in the same block does not add room. The `market` runtime API gives the room left as `cap_room`, and `btcli lending market --netuid N` shows it. Open a smaller short or wait for other shorts to end.",
+      "docs_url": "/docs/errors/chain/ShortInterestCapExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ShortInterestCapExceeded/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 805,
+          "url": "/code/pallets/lending/src/lib.rs#L805",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
+    "ShortingDisabled": {
+      "code": "disabled",
+      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, pays interest, expires and settles. Longs have their own switch. `btcli lending params` shows both switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block, which the checks of an open read. Retry in the next block.",
+      "docs_url": "/docs/errors/chain/ShortingDisabled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ShortingDisabled/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 779,
+          "url": "/code/pallets/lending/src/lib.rs#L779",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "SignatoriesOutOfOrder": {
       "code": "invalid_argument",
       "description": "The `other_signatories` list is not sorted in strictly ascending account order, which the multisig pallet requires for a canonical account derivation. Sort the list and remove duplicates before resubmitting.",
@@ -6934,27 +6722,19 @@
     },
     "SlippageExceeded": {
       "code": "insufficient_liquidity",
-      "description": "The result is worse than the minimum the caller set: fewer shares, less of an asset, or less of an order's destination. Quote again and resubmit, or raise the tolerance.",
+      "description": "The trade is worse than the caller's bound. For `open_short`, the sale of the minted alpha pays less than `min_tao_out`. For `close_short`, the buy-back of the alpha costs more than `max_tao_in`, or the pool cannot sell that much alpha at any price. Call the `quote_open_short` or `quote_close_short` runtime API for the current amounts and set the bound from them. `btcli lending short open` and `short close` set it from the quote and `--rate-tolerance`; retry, or pass a larger tolerance. For `open_buy_long`, the buy returns less alpha than `min_alpha_out`; the `quote_open_buy_long` runtime API gives the alpha the buy returns now.",
       "docs_url": "/docs/errors/chain/SlippageExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/SlippageExceeded/content.md",
       "pallets": [
-        "CanonicalPool",
-        "Rails"
+        "Lending"
       ],
       "sources": [
         {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 294,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L294",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        },
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 763,
-          "url": "/code/pallets/rails/src/lib.rs#L763",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 797,
+          "url": "/code/pallets/lending/src/lib.rs#L797",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -7001,6 +6781,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/SpecVersionNeedsToIncrease/content.md",
       "pallets": [
         "System"
+      ]
+    },
+    "StableSubnetNotAllowed": {
+      "code": "disabled",
+      "description": "`open_short`, `open_long` or `open_buy_long` targets a stable one-for-one subnet (`SubtensorModule.SubnetMechanism` is zero). No lending position can open on such a pool, and its open quote fails with the same error. Choose a dynamic-mechanism subnet with `btcli lending market --netuid N`.",
+      "docs_url": "/docs/errors/chain/StableSubnetNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/StableSubnetNotAllowed/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 846,
+          "url": "/code/pallets/lending/src/lib.rs#L846",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
       ]
     },
     "StakeTooLowForRoot": {
@@ -7114,8 +6912,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 262,
-          "url": "/code/pallets/drand/src/lib.rs#L262",
+          "line": 275,
+          "url": "/code/pallets/drand/src/lib.rs#L275",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -7168,8 +6966,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L279",
+          "line": 721,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L721",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -7210,21 +7008,21 @@
         }
       ]
     },
-    "SubnetUnknown": {
-      "code": "subnet_not_exists",
-      "description": "There is no live subnet at this netuid to open a market for. The root network has no alpha token.",
-      "docs_url": "/docs/errors/chain/SubnetUnknown",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SubnetUnknown/content.md",
+    "SubnetNotInEmission": {
+      "code": "disabled",
+      "description": "An `open_short`, `open_long` or `open_buy_long` targets root, or a short targets a subnet before `start_call`: root has no lending pool, and a short needs the first-emission block. Check `FirstEmissionBlockNumber` and choose a started dynamic subnet with `btcli lending market --netuid N`. Stable one-for-one pools use `StableSubnetNotAllowed`; subtoken and registration flags do not gate an open.",
+      "docs_url": "/docs/errors/chain/SubnetNotInEmission",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SubnetNotInEmission/content.md",
       "pallets": [
-        "Rails"
+        "Lending"
       ],
       "sources": [
         {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 785,
-          "url": "/code/pallets/rails/src/lib.rs#L785",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 784,
+          "url": "/code/pallets/lending/src/lib.rs#L784",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -7254,6 +7052,24 @@
         }
       ]
     },
+    "SudoKeyUnset": {
+      "code": "not_found",
+      "description": "No active Sudo account is configured on chain.",
+      "docs_url": "/docs/errors/chain/SudoKeyUnset",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SudoKeyUnset/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "SudoNotPqProtected": {
+      "code": "policy_violation",
+      "description": "Cannot freeze elliptic-curve signatures while the Sudo key relies on ECC; bind Sudo to ML-DSA-44, ML-DSA-65, SLH-DSA-SHAKE-128s, or a PQ HashedAccount first.",
+      "docs_url": "/docs/errors/chain/SudoNotPqProtected",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SudoNotPqProtected/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "SwapInputTooLarge": {
       "code": "insufficient_liquidity",
       "description": "The swap's net input after fees exceeds 1000 times the input-side reserve, the pallet's hard per-trade cap. Compare the input amount against the subnet's input-side reserve (TAO or alpha) and split the trade if needed.",
@@ -7272,24 +7088,6 @@
         }
       ]
     },
-    "SwapRateLimited": {
-      "code": "rate_limited",
-      "description": "Swaps in this direction have used up the pool's window (`CanonicalPool.Caps.per_window`). It refills evenly over the window; retry later.",
-      "docs_url": "/docs/errors/chain/SwapRateLimited",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SwapRateLimited/content.md",
-      "pallets": [
-        "CanonicalPool"
-      ],
-      "sources": [
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 298,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L298",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
-        }
-      ]
-    },
     "SwapReturnedZero": {
       "code": "insufficient_liquidity",
       "description": "The netted pool swap in `execute_batched_orders` produced zero output for a non-zero input, meaning the pool lacks liquidity or the derived price limit clamped the swap entirely. Check the subnet pool's reserves and the batch's tightest slippage-derived price limit.",
@@ -7302,27 +7100,9 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 495,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L495",
+          "line": 516,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L516",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
-        }
-      ]
-    },
-    "SwapTooLarge": {
-      "code": "limit_exceeded",
-      "description": "The swap pays in more than the pool allows in one swap, a fraction of the reserve (`CanonicalPool.Caps.per_swap`). Split the amount into smaller swaps.",
-      "docs_url": "/docs/errors/chain/SwapTooLarge",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SwapTooLarge/content.md",
-      "pallets": [
-        "CanonicalPool"
-      ],
-      "sources": [
-        {
-          "pallet": "CanonicalPool",
-          "path": "pallets/canonical-pool/src/lib.rs",
-          "line": 296,
-          "url": "/code/pallets/canonical-pool/src/lib.rs#L296",
-          "raw_url": "/code/raw/pallets/canonical-pool/src/lib.rs"
         }
       ]
     },
@@ -7362,24 +7142,6 @@
         }
       ]
     },
-    "TaoCapExceeded": {
-      "code": "limit_exceeded",
-      "description": "The spoke would hold more canonical TAO than its cap (`Rails.TaoCap`). Buy less, or wait until the cap is raised.",
-      "docs_url": "/docs/errors/chain/TaoCapExceeded",
-      "markdown_url": "/llms.mdx/docs/errors/chain/TaoCapExceeded/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 771,
-          "url": "/code/pallets/rails/src/lib.rs#L771",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "TaoUsdPriceUnavailable": {
       "code": "disabled",
       "description": "Gamma cannot be minted because the TAO/USD price is unusable: there is no feed, or the last feed is more than 300 blocks old. Check `tao_usd_price` and retry once the oracle has fed.",
@@ -7392,8 +7154,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 473,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L473",
+          "line": 471,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L471",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7470,24 +7232,6 @@
         }
       ]
     },
-    "TokenNotRegistered": {
-      "code": "not_found",
-      "description": "The destination token is not in the registry for this spoke. List what a spoke has with `btcli bridge tokens`.",
-      "docs_url": "/docs/errors/chain/TokenNotRegistered",
-      "markdown_url": "/llms.mdx/docs/errors/chain/TokenNotRegistered/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 769,
-          "url": "/code/pallets/rails/src/lib.rs#L769",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "TooBig": {
       "code": "limit_exceeded",
       "description": "The preimage exceeds the maximum size the pallet will store on-chain (4 MiB). Check the byte length of the preimage against the pallet's `MAX_SIZE` limit before noting it.",
@@ -7528,8 +7272,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 904,
-          "url": "/code/pallets/proxy/src/lib.rs#L904",
+          "line": 917,
+          "url": "/code/pallets/proxy/src/lib.rs#L917",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -7546,8 +7290,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 552,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L552",
+          "line": 573,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L573",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -7564,8 +7308,8 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 198,
-          "url": "/code/pallets/utility/src/lib.rs#L198",
+          "line": 206,
+          "url": "/code/pallets/utility/src/lib.rs#L206",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         }
       ]
@@ -7627,8 +7371,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 477,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L477",
+          "line": 475,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L475",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7645,8 +7389,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 504,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L504",
+          "line": 503,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L503",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7658,42 +7402,6 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/TooManyHolds/content.md",
       "pallets": [
         "Balances"
-      ]
-    },
-    "TooManyIndexSubnets": {
-      "code": "limit_exceeded",
-      "description": "No more subnets can have an index hotkey: the list of index subnets is full. An index closes when its subnet is dissolved; check `SubtensorModule.IndexSubnets`.",
-      "docs_url": "/docs/errors/chain/TooManyIndexSubnets",
-      "markdown_url": "/llms.mdx/docs/errors/chain/TooManyIndexSubnets/content.md",
-      "pallets": [
-        "SubtensorModule"
-      ],
-      "sources": [
-        {
-          "pallet": "SubtensorModule",
-          "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 514,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L514",
-          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        }
-      ]
-    },
-    "TooManyOrderSlots": {
-      "code": "limit_exceeded",
-      "description": "A bridge can have fewer order slots than its queue has places (`Rails.MaxOutbox`). The slots that are out keep their places, and one place at least must stay free, so that the hub can always send the bridge's portal its order limit. Set a smaller number.",
-      "docs_url": "/docs/errors/chain/TooManyOrderSlots",
-      "markdown_url": "/llms.mdx/docs/errors/chain/TooManyOrderSlots/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 820,
-          "url": "/code/pallets/rails/src/lib.rs#L820",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
       ]
     },
     "TooManyPendingExtrinsics": {
@@ -7708,27 +7416,27 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 242,
-          "url": "/code/pallets/shield/src/lib.rs#L242",
+          "line": 283,
+          "url": "/code/pallets/shield/src/lib.rs#L283",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
     },
-    "TooManyPortals": {
+    "TooManyPositions": {
       "code": "limit_exceeded",
-      "description": "The hub serves at most 8 bridges of one chain (`Rails.ChainPortals`): a change of the chain's limits queues a message for each of them. A ninth portal of the chain needs a runtime upgrade.",
-      "docs_url": "/docs/errors/chain/TooManyPortals",
-      "markdown_url": "/llms.mdx/docs/errors/chain/TooManyPortals/content.md",
+      "description": "The caller already holds the most positions one coldkey may hold, shorts and longs together: the `Lending.MaxPositionsPerHolder` constant. Read `Lending.HolderPositions` for the coldkey, or list its positions with `btcli lending positions`, and close a position first.",
+      "docs_url": "/docs/errors/chain/TooManyPositions",
+      "markdown_url": "/llms.mdx/docs/errors/chain/TooManyPositions/content.md",
       "pallets": [
-        "Rails"
+        "Lending"
       ],
       "sources": [
         {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 836,
-          "url": "/code/pallets/rails/src/lib.rs#L836",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 788,
+          "url": "/code/pallets/lending/src/lib.rs#L788",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -7861,8 +7569,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 512,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L512",
+          "line": 511,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L511",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7945,24 +7653,6 @@
           "line": 273,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L273",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        }
-      ]
-    },
-    "TwapUnavailable": {
-      "code": "too_early",
-      "description": "Credits are valued at the pool's time-weighted price, and the pool does not have a full period of price history yet. Retry after `CanonicalPool.TwapPeriod` blocks.",
-      "docs_url": "/docs/errors/chain/TwapUnavailable",
-      "markdown_url": "/llms.mdx/docs/errors/chain/TwapUnavailable/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 787,
-          "url": "/code/pallets/rails/src/lib.rs#L787",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -8086,8 +7776,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 916,
-          "url": "/code/pallets/proxy/src/lib.rs#L916",
+          "line": 929,
+          "url": "/code/pallets/proxy/src/lib.rs#L929",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -8105,28 +7795,19 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 493,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L493",
+          "line": 514,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L514",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
     },
-    "Unbacked": {
-      "code": "insufficient_balance",
-      "description": "The spoke reports a burn of more canonical tokens than the hub let it mint. The hub releases nothing for it. Check `Rails.TaoSupply` or `Rails.AlphaSupply`.",
-      "docs_url": "/docs/errors/chain/Unbacked",
-      "markdown_url": "/llms.mdx/docs/errors/chain/Unbacked/content.md",
+    "UnboundH160": {
+      "code": "not_registered",
+      "description": "The source H160 has no migrated rotating wallet or PQ key binding.",
+      "docs_url": "/docs/errors/chain/UnboundH160",
+      "markdown_url": "/llms.mdx/docs/errors/chain/UnboundH160/content.md",
       "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 767,
-          "url": "/code/pallets/rails/src/lib.rs#L767",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
+        "PqKeys"
       ]
     },
     "Undefined": {
@@ -8150,8 +7831,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L277",
+          "line": 294,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L294",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -8180,24 +7861,6 @@
           "line": 241,
           "url": "/code/pallets/commitments/src/lib.rs#L241",
           "raw_url": "/code/raw/pallets/commitments/src/lib.rs"
-        }
-      ]
-    },
-    "UnknownPortal": {
-      "code": "not_found",
-      "description": "No bridge has this portal on this transport domain, so the hub does not take its orders. Check `Tusd.BridgeByPortal`.",
-      "docs_url": "/docs/errors/chain/UnknownPortal",
-      "markdown_url": "/llms.mdx/docs/errors/chain/UnknownPortal/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 752,
-          "url": "/code/pallets/rails/src/lib.rs#L752",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
@@ -8231,8 +7894,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 910,
-          "url": "/code/pallets/proxy/src/lib.rs#L910",
+          "line": 923,
+          "url": "/code/pallets/proxy/src/lib.rs#L923",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -8249,8 +7912,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 240,
-          "url": "/code/pallets/shield/src/lib.rs#L240",
+          "line": 281,
+          "url": "/code/pallets/shield/src/lib.rs#L281",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -8267,10 +7930,19 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L261",
+          "line": 386,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L386",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
+      ]
+    },
+    "UnsupportedKeyAlgorithm": {
+      "code": "invalid_argument",
+      "description": "The key commitment uses a reserved or unsupported algorithm.",
+      "docs_url": "/docs/errors/chain/UnsupportedKeyAlgorithm",
+      "markdown_url": "/llms.mdx/docs/errors/chain/UnsupportedKeyAlgorithm/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "UnverifiedPulse": {
@@ -8285,8 +7957,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 266,
-          "url": "/code/pallets/drand/src/lib.rs#L266",
+          "line": 279,
+          "url": "/code/pallets/drand/src/lib.rs#L279",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -8303,8 +7975,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 449,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L449",
+          "line": 447,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L447",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -8321,8 +7993,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 456,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L456",
+          "line": 454,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L454",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -8339,8 +8011,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 289,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L289",
+          "line": 731,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L731",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -8411,8 +8083,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 244,
-          "url": "/code/pallets/shield/src/lib.rs#L244",
+          "line": 285,
+          "url": "/code/pallets/shield/src/lib.rs#L285",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -8474,8 +8146,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L269",
+          "line": 394,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L394",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -8492,8 +8164,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L267",
+          "line": 392,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L392",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -8534,24 +8206,6 @@
         }
       ]
     },
-    "ZeroReserve": {
-      "code": "invalid_argument",
-      "description": "The reserve of a bridge for one message cannot be zero. The reserve is the TAO that stands behind each message that has not left, and it is what bounds those messages. Set a reserve above what the transport charges for one message.",
-      "docs_url": "/docs/errors/chain/ZeroReserve",
-      "markdown_url": "/llms.mdx/docs/errors/chain/ZeroReserve/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 823,
-          "url": "/code/pallets/rails/src/lib.rs#L823",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
-        }
-      ]
-    },
     "ZeroShareInBatch": {
       "code": "invalid_argument",
       "description": "An order's pro-rata share of the batch output floored to zero, so the whole batch was rejected rather than consuming that order's input for no payout. Check the order's `amount` relative to the batch totals and retry it in a differently composed batch.",
@@ -8564,8 +8218,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 524,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L524",
+          "line": 545,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L545",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]

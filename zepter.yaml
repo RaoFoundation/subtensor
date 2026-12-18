@@ -19,6 +19,11 @@ workflows:
         "--left-side-outside-workspace=ignore",
         # Some features imply that they activate a specific dependency as non-optional. Otherwise the default behaviour with a `?` is used.
         "--feature-enables-dep=try-runtime:frame-try-runtime,runtime-benchmarks:frame-benchmarking", # Auxillary flags:
+        # Borsh std conflicts with its no-std hashbrown support; RISC Zero
+        # receipt verification deliberately stays no-std for the runtime Wasm.
+        "--ignore-missing-propagate=pallet-pq-keys/std:borsh/std,pallet-pq-keys/std:risc0-zkp/std,pallet-pq-keys/std:risc0-zkvm/std",
+        # These helpers are only used by unit tests, not the pallet's std API.
+        "--ignore-missing-propagate=pallet-pq-keys/std:sp-io/std,pallet-pq-keys/std:sp-keyring/std",
         "--offline",
         "--locked",
         "--show-path",

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from ._generated import calls as generated_calls
 from ._generated import constants as generated_constants
 from ._generated import storage as generated_storage
+from ._policy import evaluate_policy
 from .account_mode import multisig_call, warn_legacy_mldsa
 from .result import ChainError, ErrorCode
 from .settings import MEV_SHIELD_ERA_PERIOD
@@ -71,7 +72,12 @@ async def multisig_deposit_rao(substrate, threshold: int) -> int:
         substrate.constant(*generated_constants.Multisig.DepositBase),
         substrate.constant(*generated_constants.Multisig.DepositFactor),
     )
-    return int(base) + int(threshold) * int(factor)
+    return int(
+        evaluate_policy(
+            "transaction.multisig_deposit",
+            {"base": int(base), "threshold": threshold, "factor": int(factor)},
+        )
+    )
 
 
 def merge_approval_metadata(*parts: dict) -> dict:
@@ -189,7 +195,10 @@ async def check_multisig_funds(
                 f"could not quote complete shielded multisig approval: {error}"
             ) from error
         return
-    if free >= deposit + fee + retained:
+    if evaluate_policy(
+        "transaction.multisig_funding",
+        {"free": free, "deposit": deposit, "fee": fee, "retained": retained},
+    )["affordable"]:
         return
     raise _funding_error(
         signer_ss58=signer_ss58,
@@ -326,17 +335,36 @@ class Multisig:
         member = bytes(ss58_decode(public.ss58_address))
         if member not in {bytes(ss58_decode(address)) for address in self.signatories}:
             raise ValueError("the selected signer is not a member of this multisig")
-        composed = await self._client.compose(call)
-        if shielded is None:
-            from .shielding import registration_shield_default
+        from .shielding import burned_registration_requires_shield, registration_shield_default
 
-            shielded = await registration_shield_default(self._client._substrate, composed)
-        if (expected_timepoint is not ... or expected_spec_version is not None) and shielded:
-            raise ValueError("Pinned multisig approvals must be submitted unshielded")
+        substrate = self._client._substrate
+        composed = await self._client.compose(call)
+        if await burned_registration_requires_shield(substrate, composed):
+            if shielded is False:
+                raise ValueError("burned registration must be submitted MEV-shielded")
+            shielded = True
+        if shielded is None:
+            shielded = await registration_shield_default(substrate, composed)
         guard = {} if expected_timepoint is ... else {"expected_timepoint": expected_timepoint}
-        if expected_spec_version is not None:
-            guard["expected_spec_version"] = expected_spec_version
-        as_multi = await self._preflight_funds(composed, wallet, signer, shielded=bool(shielded))
+        spec_guard = (
+            {}
+            if expected_spec_version is None
+            else {"expected_spec_version": expected_spec_version}
+        )
+        as_multi = await self._preflight_funds(
+            composed,
+            wallet,
+            signer,
+            shielded=bool(shielded),
+            **(guard if shielded else {}),
+        )
+        if shielded and expected_spec_version is not None:
+            for reviewed_call in (composed, as_multi):
+                if reviewed_call.spec_version != expected_spec_version:
+                    raise ValueError(
+                        f"Composed runtime specVersion {reviewed_call.spec_version} differs "
+                        f"from reviewed {expected_spec_version}; regenerate and review the proposal"
+                    )
         keypair = resolve_signer(wallet, signer)
         if not shielded:
             return await self._client._substrate.submit_multisig(
@@ -346,6 +374,7 @@ class Multisig:
                 wait_for_inclusion=wait_for_inclusion,
                 wait_for_finalization=wait_for_finalization,
                 **guard,
+                **spec_guard,
             )
         return await self._client._executor._submit_encrypted_call(
             as_multi,
@@ -354,6 +383,7 @@ class Multisig:
             period=MEV_SHIELD_ERA_PERIOD,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
+            **spec_guard,
         )
 
     async def _compose_as_multi(self, composed, keypair, *, pending=...):
@@ -392,7 +422,9 @@ class Multisig:
             )
         )
 
-    async def _preflight_funds(self, composed, wallet: WalletLike, signer: str, *, shielded=False):
+    async def _preflight_funds(
+        self, composed, wallet: WalletLike, signer: str, *, shielded=False, expected_timepoint=...
+    ):
         """Refuse an approval whose signer cannot pay, before anything signs.
 
         Whether this approval *opens* the operation (and so reserves the
@@ -409,6 +441,14 @@ class Multisig:
             pending = await substrate.query(
                 *generated_storage.Multisig.Multisigs, [self.address, call_hash]
             )
+            timepoint = pending["when"] if pending else None
+            if expected_timepoint is not ... and (
+                self.threshold < 2 or timepoint != expected_timepoint
+            ):
+                raise ValueError(
+                    "Multisig operation no longer matches the requested opening or timepoint; "
+                    "refusing to sign"
+                )
             outer = await self._compose_as_multi(composed, pub, pending=pending)
         except Exception as error:
             if shielded:

@@ -574,6 +574,12 @@ def register_subnet(
     pow_timeout: float = typer.Option(
         300, "--pow-timeout", min=1, max=3600, help="Maximum mining time in seconds."
     ),
+    max_burn: Optional[str] = typer.Option(
+        None,
+        "--max-burn",
+        help="Maximum TAO registration cost accepted, burn plus collateral requirement "
+        "(exact decimal); defaults to the current cost plus 5%.",
+    ),
 ):
     """Register a hotkey on a subnet by paying the registration cost.
 
@@ -585,15 +591,26 @@ def register_subnet(
     coldkey for a neuron slot (UID). When the subnet's collateral lock
     share is zero the full cost is burned/recycled; when it is positive,
     that share is staked and locked as miner collateral (released only
-    through earned emission). The confirm prompt shows the current burn
-    and lock split. Check the current cost with
+    through earned emission). The review shows the current burn and collateral
+    split and the absolute cost limit. The default limit uses the quoted cost
+    plus 5% and stays fixed through signing, including with --yes. A separate
+    registration can move the price above that limit before inclusion. Set the
+    same explicit --max-burn for all multisig approvals or for a delayed
+    protected-account registration. Check the current cost with
     `btcli subnets burn-cost`.
 
     Netuid 0 registers on the root network: the cost is fully recycled, no
-    prior stake is needed, and a full root network prunes its lowest-staked
-    member to make room.
+    prior stake is needed, a full root network prunes its lowest-staked
+    member to make room, and --max-burn does not apply.
     """
     app_ctx: AppContext = ctx_of(ctx)
+    if max_burn is not None and (pow or netuid == 0):
+        app_ctx.output.error(
+            "pass `--pow` or `--max-burn`, not both"
+            if pow
+            else "`--max-burn` is unavailable on root"
+        )
+        raise typer.Exit(2)
     hotkey = app_ctx.resolve_address("hotkey_ss58", hotkey_ss58)
     if pow:
         if netuid == 0:
@@ -623,7 +640,7 @@ def register_subnet(
     if netuid == 0:
         app_ctx.submit(RootRegister(hotkey_ss58=hotkey))
     else:
-        app_ctx.submit(BurnedRegister(netuid=netuid, hotkey_ss58=hotkey))
+        app_ctx.submit(BurnedRegister(netuid=netuid, hotkey_ss58=hotkey, max_burn_tao=max_burn))
 
 
 @app.command("create", rich_help_panel=PANEL_REGISTER)

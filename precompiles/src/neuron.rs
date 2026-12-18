@@ -18,6 +18,34 @@ use subtensor_runtime_common::{MechId, NetUid, NetUidStorageIndex};
 
 use crate::{PrecompileExt, PrecompileHandleExt};
 
+const WORD_GAS: u64 = 3;
+const MAX_BATCH_OUTER_LEN: usize = 16;
+const MAX_BATCH_INNER_LEN: usize = 4096;
+
+fn read_abi_usize(slice: &[u8], offset: usize) -> Option<usize> {
+    let (hi, lo) = slice.get(offset..offset.checked_add(32)?)?.split_at(24);
+    if hi.iter().any(|&b| b != 0) {
+        return None;
+    }
+    usize::try_from(u64::from_be_bytes(lo.try_into().ok()?)).ok()
+}
+
+fn batch_nested_element_count(args: &[u8], param_indices: &[usize]) -> Option<u64> {
+    let mut total = 0u64;
+    for &idx in param_indices {
+        let outer_off = read_abi_usize(args, idx.checked_mul(32)?)?;
+        let outer_len = read_abi_usize(args, outer_off).filter(|&n| n <= MAX_BATCH_OUTER_LEN)?;
+        let body = args.get(outer_off.checked_add(32)?..)?;
+        for i in 0..outer_len {
+            let inner_off = read_abi_usize(body, i.checked_mul(32)?)?;
+            let inner_len =
+                read_abi_usize(body, inner_off).filter(|&n| n <= MAX_BATCH_INNER_LEN)?;
+            total = total.saturating_add(inner_len as u64);
+        }
+    }
+    Some(total)
+}
+
 /// Neuron precompile for smart-contract (EVM) access to neuron management operations.
 ///
 /// Each method maps to a `pallet-subtensor` dispatchable and is dispatched as a
@@ -76,6 +104,30 @@ where
         + IsSubType<pallet_subtensor_proxy::Call<R>>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
+    #[precompile::pre_check]
+    fn pre_check(handle: &mut impl PrecompileHandle) -> EvmResult<()> {
+        let mut words = (handle.input().len() as u64).div_ceil(32);
+        if let Some((sel, args)) = handle.input().split_first_chunk::<4>() {
+            let sel = u32::from_be_bytes(*sel);
+            let indices: Option<&[usize]> =
+                if NeuronPrecompileCall::<R>::batch_set_weights_selectors().contains(&sel) {
+                    Some(&[1, 2])
+                } else if NeuronPrecompileCall::<R>::batch_reveal_weights_selectors().contains(&sel)
+                {
+                    Some(&[1, 2, 3])
+                } else {
+                    None
+                };
+            if let Some(indices) = indices {
+                let elems = batch_nested_element_count(args, indices)
+                    .ok_or_else(|| revert("invalid batch weights ABI"))?;
+                words = words.max(elems);
+            }
+        }
+        handle.record_cost(words.saturating_mul(WORD_GAS))?;
+        Ok(())
+    }
+
     /// Set inter-neuron weights for the calling neuron on a subnet.
     ///
     /// Dispatches `set_weights`. This direct path is only honored when commit-reveal
@@ -97,14 +149,14 @@ where
     pub fn set_weights(
         handle: &mut impl PrecompileHandle,
         netuid: u16,
-        dests: Vec<u16>,
-        weights: Vec<u16>,
+        dests: SolidityBoundedVec<u16, ConstU32<4096>>,
+        weights: SolidityBoundedVec<u16, ConstU32<4096>>,
         version_key: u64,
     ) -> EvmResult<()> {
         let call = pallet_subtensor::Call::<R>::set_weights {
             netuid: netuid.into(),
-            dests,
-            weights,
+            dests: dests.into(),
+            weights: weights.into(),
             version_key,
         };
 
@@ -163,16 +215,16 @@ where
     pub fn reveal_weights(
         handle: &mut impl PrecompileHandle,
         netuid: u16,
-        uids: Vec<u16>,
-        values: Vec<u16>,
-        salt: Vec<u16>,
+        uids: SolidityBoundedVec<u16, ConstU32<4096>>,
+        values: SolidityBoundedVec<u16, ConstU32<4096>>,
+        salt: SolidityBoundedVec<u16, ConstU32<4096>>,
         version_key: u64,
     ) -> EvmResult<()> {
         let call = pallet_subtensor::Call::<R>::reveal_weights {
             netuid: netuid.into(),
-            uids,
-            values,
-            salt,
+            uids: uids.into(),
+            values: values.into(),
+            salt: salt.into(),
             version_key,
         };
 
@@ -327,7 +379,7 @@ where
         protocol: u8,
         placeholder1: u8,
         placeholder2: u8,
-        certificate: UnboundedBytes,
+        certificate: BoundedBytes<ConstU32<65>>,
     ) -> EvmResult<()> {
         let call = pallet_subtensor::Call::<R>::serve_axon_tls {
             netuid: netuid.into(),
@@ -836,9 +888,17 @@ where
         )
     }
 
-    /// Legacy hash commitment. `bytes32` is BlakeTwo256(`destination`), not the
-    /// account itself. Prefer [`Self::announce_coldkey_swap_v2`] for cleartext
-    /// destinations (pre-fee validation + reservation).
+    #[precompile::public("swapColdkey(bytes32)")]
+    fn swap_coldkey(handle: &mut impl PrecompileHandle, new_coldkey: H256) -> EvmResult<()> {
+        dispatch_neuron(
+            handle,
+            pallet_subtensor::Call::<R>::swap_coldkey {
+                destination_coldkey: new_coldkey.0.into(),
+            },
+        )
+    }
+
+    /// Deprecated: the chain refuses new announcements; use `swapColdkey`.
     #[precompile::public("announceColdkeySwap(bytes32)")]
     fn announce_coldkey_swap(
         handle: &mut impl PrecompileHandle,
@@ -852,7 +912,7 @@ where
         )
     }
 
-    /// Cleartext destination announce: validates and reserves before the fee.
+    /// Deprecated: the chain refuses new announcements; use `swapColdkey`.
     #[precompile::public("announceColdkeySwapV2(bytes32)")]
     fn announce_coldkey_swap_v2(
         handle: &mut impl PrecompileHandle,
@@ -1334,7 +1394,7 @@ mod tests {
     use super::*;
     use crate::PrecompileExt;
     use crate::mock::{
-        AccountId, Runtime, System, addr_from_index, execute_precompile, mapped_account,
+        AccountId, Runtime, System, abi_word, addr_from_index, execute_precompile, mapped_account,
         new_test_ext, precompiles, selector_u32,
     };
     use frame_support::dispatch::{GetDispatchInfo, Pays};
@@ -1692,7 +1752,7 @@ mod tests {
     }
 
     #[test]
-    fn announce_coldkey_swap_bytes32_keeps_legacy_hash_commitment() {
+    fn swap_coldkey_moves_the_caller_while_announcements_stay_closed() {
         new_test_ext().execute_with(|| {
             let caller = addr_from_index(0xA401);
             let (_, caller_account) = setup_registered_caller(caller);
@@ -1703,30 +1763,39 @@ mod tests {
 
             let target = addr_from_index(NeuronPrecompile::<Runtime>::INDEX);
             let precompiles = precompiles::<NeuronPrecompile<Runtime>>();
+            let announced = execute_precompile(
+                &precompiles,
+                target,
+                caller,
+                encode_with_selector(
+                    selector_u32("announceColdkeySwap(bytes32)"),
+                    (H256::from_slice(dest_hash.as_ref()),),
+                ),
+                U256::zero(),
+            )
+            .expect("announce should route to neuron precompile");
+            assert!(announced.is_err());
+            assert!(
+                !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(
+                    &caller_account
+                )
+            );
+
             precompiles
                 .prepare_test(
                     caller,
                     target,
                     encode_with_selector(
-                        selector_u32("announceColdkeySwap(bytes32)"),
-                        (H256::from_slice(dest_hash.as_ref()),),
+                        selector_u32("swapColdkey(bytes32)"),
+                        (H256::from_slice(dest.as_ref()),),
                     ),
                 )
                 .execute_returns(());
 
-            let (_when, stored) =
-                pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::get(&caller_account)
-                    .expect("announcement stored");
-            assert_eq!(stored, dest_hash);
-            // Legacy path must not reserve the cleartext destination (or the
-            // hash-as-account reinterpretation).
-            assert!(
-                pallet_subtensor::ColdkeySwapReservedDestination::<Runtime>::get(&caller_account)
-                    .is_none()
+            assert_eq!(
+                pallet_subtensor::Owner::<Runtime>::get(&caller_account),
+                dest
             );
-            assert!(!pallet_subtensor::ColdkeySwapDestinationReservations::<
-                Runtime,
-            >::contains_key(&dest));
         });
     }
 
@@ -2217,6 +2286,74 @@ mod tests {
                     ),
                 )
                 .execute_returns(());
+        });
+    }
+
+    #[test]
+    fn neuron_precompile_pre_check_meters_aliased_batch_weights_and_bounds_inputs() {
+        new_test_ext().execute_with(|| {
+            let set = precompiles::<NeuronPrecompile<Runtime>>();
+            let (caller, addr) = (
+                addr_from_index(0x6235),
+                addr_from_index(NeuronPrecompile::<Runtime>::INDEX),
+            );
+            setup_registered_caller(caller);
+
+            let aliased = |sig: &str, head: &[u64]| {
+                let mut d = selector_u32(sig).to_be_bytes().to_vec();
+                for &v in head.iter().chain(&[16]).chain(&[512; 16]).chain(&[4096]) {
+                    d.extend(abi_word(v.into()));
+                }
+                d.resize(d.len().saturating_add(4096 * 32), 0);
+                d.extend(abi_word(16u64.into()));
+                d.resize(d.len().saturating_add(16 * 32), 0);
+                d
+            };
+            for input in [
+                aliased(
+                    "batchRevealWeights(uint16,uint16[][],uint16[][],uint16[][],uint64[])",
+                    &[TEST_NETUID_U16.into(), 160, 160, 160, 131_808],
+                ),
+                aliased(
+                    "batchSetWeights(uint16[],uint16[][],uint16[][],uint64[])",
+                    &[131_776, 128, 128, 131_776],
+                ),
+            ] {
+                set.prepare_test(caller, addr, input)
+                    .with_target_gas(Some(50_000))
+                    .execute_error(fp_evm::ExitError::OutOfGas);
+            }
+
+            let big = vec![0u16; 4097];
+            for input in [
+                encode_with_selector(
+                    selector_u32(
+                        "serveAxonTls(uint16,uint32,uint128,uint16,uint8,uint8,uint8,uint8,bytes)",
+                    ),
+                    (
+                        TEST_NETUID_U16,
+                        0u32,
+                        0u128,
+                        0u16,
+                        4u8,
+                        0u8,
+                        0u8,
+                        0u8,
+                        UnboundedBytes::from(vec![1u8; 66]),
+                    ),
+                ),
+                encode_with_selector(
+                    selector_u32("setWeights(uint16,uint16[],uint16[],uint64)"),
+                    (TEST_NETUID_U16, big.clone(), big.clone(), VERSION_KEY),
+                ),
+                encode_with_selector(
+                    selector_u32("revealWeights(uint16,uint16[],uint16[],uint16[],uint64)"),
+                    (TEST_NETUID_U16, big.clone(), big.clone(), big, VERSION_KEY),
+                ),
+            ] {
+                set.prepare_test(caller, addr, input)
+                    .execute_reverts(|_| true);
+            }
         });
     }
 }

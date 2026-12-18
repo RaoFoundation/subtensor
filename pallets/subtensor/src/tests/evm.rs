@@ -149,8 +149,10 @@ fn test_associate_evm_key_coldkey_does_not_own_hotkey() {
         let modality: u16 = 2;
 
         add_network(netuid, tempo, modality);
+        System::set_block_number(EvmKeyAssociateRateLimit::get());
 
         let hotkey = U256::from(2);
+        SubtensorModule::append_neuron(netuid, &hotkey, 0);
 
         let pair = ecdsa::Pair::generate().0;
         let public = pair.public();
@@ -506,7 +508,7 @@ fn test_associate_evm_key_uid_not_found() {
                 block_number,
                 signature,
             ),
-            Error::<Test>::NonAssociatedColdKey
+            Error::<Test>::HotKeyNotRegisteredInSubNet
         );
     });
 }

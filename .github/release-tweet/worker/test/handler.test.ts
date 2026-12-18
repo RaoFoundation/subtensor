@@ -1,0 +1,171 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import worker, { type Env } from "../src/index.ts";
+import { resetJwksCache } from "../src/oidc.ts";
+
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256", use: "sig" };
+const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const now = Math.floor(Date.now() / 1000);
+const LIVE = "RaoFoundation/subtensor/.github/workflows/watch-mainnet-release.yml";
+
+function mint(over: Record<string, unknown> = {}) {
+  const h = b64({ alg: "RS256", kid: "k1", typ: "JWT" });
+  const p = b64({
+    iss: "https://token.actions.githubusercontent.com",
+    aud: "bittensor-release-tweet",
+    repository: "RaoFoundation/subtensor",
+    environment: "release",
+    ref: "refs/heads/main",
+    job_workflow_ref: `${LIVE}@refs/heads/main`,
+    iat: now,
+    nbf: now,
+    exp: now + 300,
+    ...over,
+  });
+  return `${h}.${p}.${sign("RSA-SHA256", Buffer.from(`${h}.${p}`), privateKey).toString("base64url")}`;
+}
+
+function makeEnv(): Env & { store: Map<string, string> } {
+  const store = new Map<string, string>([["refresh_token", "rt-0"]]);
+  const TOKENS = {
+    get: async (k: string) => store.get(k) ?? null,
+    put: async (k: string, v: string) => void store.set(k, v),
+    delete: async (k: string) => void store.delete(k),
+  } as unknown as KVNamespace;
+  return {
+    store,
+    TOKENS,
+    X_CLIENT_ID: "id",
+    X_CLIENT_SECRET: "secret",
+    ADMIN_TOKEN: "admin",
+    GITHUB_REPOSITORY: "RaoFoundation/subtensor",
+    GITHUB_ENVIRONMENT: "release",
+    OIDC_AUDIENCE: "bittensor-release-tweet",
+    LIVE_WORKFLOW: LIVE,
+    LIVE_REF: "refs/heads/main",
+    X_USERNAME: "bittensor",
+  };
+}
+
+interface Calls {
+  posts: string[];
+  replies: (string | undefined)[];
+  failOnPost: number | null;
+}
+
+function installFetch(calls: Calls) {
+  let rt = 0;
+  let id = 100;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.endsWith("/.well-known/jwks")) return new Response(JSON.stringify({ keys: [jwk] }));
+    if (u.endsWith("/oauth2/token")) {
+      rt += 1;
+      return new Response(JSON.stringify({ access_token: "at", refresh_token: `rt-${rt}`, expires_in: 7200, scope: "tweet.write" }));
+    }
+    if (u.endsWith("/2/tweets")) {
+      const payload = JSON.parse(String(init?.body));
+      if (calls.failOnPost !== null && calls.posts.length === calls.failOnPost) {
+        calls.failOnPost = null;
+        return new Response(JSON.stringify({ title: "Boom" }), { status: 500 });
+      }
+      calls.posts.push(payload.text);
+      calls.replies.push(payload.reply?.in_reply_to_tweet_id);
+      id += 1;
+      return new Response(JSON.stringify({ data: { id: String(id) } }), { status: 201 });
+    }
+    throw new Error(`unexpected fetch ${u}`);
+  }) as typeof fetch;
+}
+
+const post = (env: Env, body: unknown, token: string | null) =>
+  worker.fetch(
+    new Request("https://w/thread", {
+      method: "POST",
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      body: JSON.stringify(body),
+    }),
+    env,
+  );
+
+test("no or bad token gets 401 and never refreshes", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  assert.equal((await post(env, { tweets: ["a"] }, null)).status, 401);
+  assert.equal((await post(env, { tweets: ["a"] }, "x.y.z")).status, 401);
+  assert.equal(env.store.get("refresh_token"), "rt-0");
+});
+
+test("dry run works from any workflow in the environment and posts nothing", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  const res = await post(env, { tweets: ["a"], dry_run: true }, mint({ job_workflow_ref: "RaoFoundation/subtensor/.github/workflows/other.yml@refs/heads/x", ref: "refs/heads/x" }));
+  assert.equal(res.status, 200);
+  assert.equal(calls.posts.length, 0);
+  assert.equal(env.store.get("refresh_token"), "rt-0");
+});
+
+test("live posting is refused from another workflow or ref", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  const other = mint({ job_workflow_ref: "RaoFoundation/subtensor/.github/workflows/release-tweet-dry-run.yml@refs/heads/main" });
+  assert.equal((await post(env, { tweets: ["a"] }, other)).status, 403);
+  const branch = mint({ ref: "refs/heads/evil", job_workflow_ref: `${LIVE}@refs/heads/evil` });
+  assert.equal((await post(env, { tweets: ["a"] }, branch)).status, 403);
+  assert.equal(calls.posts.length, 0);
+  assert.equal(env.store.get("refresh_token"), "rt-0");
+});
+
+test("live posts need a key", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  assert.equal((await post(env, { tweets: ["a"] }, mint())).status, 400);
+  assert.equal(calls.posts.length, 0);
+});
+
+test("live post rotates the token before posting and chains replies", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  const res = await post(env, { tweets: ["one", "two", "three"], key: "k" }, mint());
+  assert.equal(res.status, 200);
+  assert.deepEqual(calls.posts, ["one", "two", "three"]);
+  assert.deepEqual(calls.replies, [undefined, "101", "102"]);
+  assert.equal(env.store.get("refresh_token"), "rt-1");
+  assert.equal(env.store.get("refresh_token_prev"), "rt-0");
+  const again = await post(env, { tweets: ["one", "two", "three"], key: "k" }, mint());
+  assert.equal(again.status, 409);
+  assert.equal(calls.posts.length, 3);
+});
+
+test("a partial failure resumes instead of repeating tweets", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: 2 };
+  installFetch(calls);
+  const env = makeEnv();
+  const first = await post(env, { tweets: ["one", "two", "three"], key: "k" }, mint());
+  assert.equal(first.status, 502);
+  assert.deepEqual(calls.posts, ["one", "two"]);
+  const retry = await post(env, { tweets: ["one", "two", "three"], key: "k" }, mint());
+  assert.equal(retry.status, 200);
+  assert.deepEqual(calls.posts, ["one", "two", "three"]);
+  assert.equal(calls.replies[2], "102");
+});
+
+test("admin check needs the admin token", async () => {
+  installFetch({ posts: [], replies: [], failOnPost: null });
+  const env = makeEnv();
+  const bad = await worker.fetch(new Request("https://w/admin/check", { method: "POST", headers: { authorization: "Bearer nope" } }), env);
+  assert.equal(bad.status, 401);
+});
