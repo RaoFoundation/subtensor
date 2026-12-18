@@ -1,0 +1,15 @@
+{
+  "kind": "runtime",
+  "spec_version": 601,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v601-upgrade/page.tsx",
+  "public_path": "/releases/v601-upgrade",
+  "audiences": [
+    "subnet owners",
+    "stakers",
+    "validators",
+    "wallets and indexers",
+    "node operators",
+    "SDK developers"
+  ],
+  "summary": "V601 starts measuring credited TAO flow on each subnet. Emissions keep the existing price gate until root enables the flow gate. After activation, credited flow determines rank and moving price determines the weight scaled by the gate. It raises the runtime spec version from 600 to 601 and keeps transaction version 3. It carries the V600 runtime forward and regenerates the TypeScript SDK intent and policy catalogs so open_short_with_root_stake is part of the typed SDK surface. Refresh runtime metadata and rebuild signing payloads after activation. Paired Python SDK 11.3.16 / bittensor-core 0.1.23."
+}
