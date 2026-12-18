@@ -41,8 +41,11 @@ export default function Page() {
             <strong>Activation.</strong> At upgrade, the price gate stays on, the maturity discount
             starts at zero and the flow gate stays off. The chain begins recording flow immediately.
             Separate root calls control each stage without resetting that history. We will enable
-            the flow gate separately. The preview shows all three stages active, with the full
-            maturity discount.
+            the flow gate separately. The preview uses the{' '}
+            <a className={styles.inline_link} href='/releases/v600-upgrade'>
+              V600 ranking formula
+            </a>{' '}
+            with all three stages active and the full maturity discount.
           </p>
           <FlowGate />
         </section>
@@ -62,10 +65,11 @@ export default function Page() {
             after the maturity adjustment.
           </p>
           <p>
-            <strong>3. Flow gate.</strong> For each enabled subnet with positive weight, divide
-            signed credited TAO by the square root of its current TAO reserve. Higher scores rank
-            first. Ties go to the lower subnet ID. With an empty pool, positive flow ranks first,
-            negative flow ranks last and zero flow still scores zero.
+            <strong>3. Flow gate.</strong> V509 ranks by signed credited TAO. Starting in V600, for
+            each enabled subnet with positive weight, divide signed credited TAO by the square root
+            of its current TAO reserve. Higher scores rank first. Ties go to the lower subnet ID.
+            With an empty pool, positive flow ranks first, negative flow ranks last and zero flow
+            still scores zero.
           </p>
           <p>
             At rank 48, half of the remaining weight passes. With temperature 50, about 60% passes

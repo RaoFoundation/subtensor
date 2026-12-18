@@ -1,0 +1,13 @@
+{
+  "kind": "runtime",
+  "spec_version": 600,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v600-upgrade/page.tsx",
+  "public_path": "/releases/v600-upgrade",
+  "audiences": [
+    "subnet owners",
+    "stakers",
+    "validators",
+    "wallets and indexers"
+  ],
+  "summary": "V600 ranks eligible subnets by signed credited TAO divided by the square root of the current subnet TAO reserve. The new ranks appear in read-only views even when the flow gate is off. The upgrade preserves credited flow history, gate settings and transaction version 3."
+}

@@ -1,5 +1,5 @@
 ---
-title: "Release 509 credited flow"
+title: "Credited flow and emission ranking"
 description: "Subnet-level LIFO credited flow, composable 3-stage emission gate, and read-only runtime APIs."
 ---
 
@@ -69,7 +69,7 @@ maybe_matured(price)  ×  maybe_gated_price(p_eff)  ×  maybe_gated_flow(flow)
    `EmissionGateBar` untouched. Root toggles it via
    `AdminUtils.sudo_set_price_gate_enabled` (`call_index 155`).
 3. **Stage 3 — `maybe_gated_flow(flow)` (`FlowGateEnabled`, default `false`):**
-   Rank emission-eligible subnets with `SubnetEmissionEnabled` and positive
+   Starting in release 600, rank emission-eligible subnets with `SubnetEmissionEnabled` and positive
    Stage-2 weight by `R / sqrt(SubnetTAO)`, highest first. Here `R` is signed
    credited TAO and `SubnetTAO` is the current pool reserve used in Stage 1.
    With zero reserve, positive flow scores positive infinity and negative
