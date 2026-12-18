@@ -264,6 +264,21 @@ pub enum Message {
         name: TokenName,
         symbol: TokenSymbol,
     },
+    /// A new set of bridge validators and the number of them whose signatures a message
+    /// needs. The portal's security module checks the messages after this one against
+    /// it; this message and those before it are checked against the set that signed them.
+    #[codec(index = 7)]
+    ValidatorSet {
+        /// How often the set changed: one more each time.
+        epoch: u32,
+        /// The validators' addresses: the Ethereum addresses of their bridge keys.
+        validators: BoundedVec<H160, ConstU32<MAX_AUTHORITIES>>,
+        /// How many of them must sign a message.
+        threshold: u32,
+    },
+    /// Starts the portal: until it receives this, it takes no order.
+    #[codec(index = 8)]
+    Start,
 }
 
 /// A message waiting for the gateway to hand it to the transport.
@@ -420,4 +435,194 @@ pub struct PendingWeights<AccountId> {
     pub validators: Constituents<AccountId>,
     /// The first block at which a rebalance puts them in force.
     pub effective_at: u32,
+}
+
+/// The most bridge validators in one set.
+pub const MAX_AUTHORITIES: u32 = 32;
+
+/// The longest order that a portal sends: twelve ABI words.
+pub const MAX_ORDER_BODY: u32 = 384;
+
+/// The body of an order as its portal encoded it.
+pub type OrderBody = BoundedVec<u8, ConstU32<MAX_ORDER_BODY>>;
+
+/// The bridge validators: the Ethereum addresses of their bridge keys.
+pub type Authorities = BoundedVec<H160, ConstU32<MAX_AUTHORITIES>>;
+
+/// The positions of the validators that did something, in their set.
+pub type Voters = BoundedVec<u8, ConstU32<MAX_AUTHORITIES>>;
+
+/// A set of bridge validators and how many of them must agree.
+#[freeze_struct("a833fbc07188cd46")]
+#[derive(
+    Clone,
+    Decode,
+    DecodeWithMemTracking,
+    Default,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct AuthoritySet {
+    pub validators: Authorities,
+    pub threshold: u32,
+}
+
+/// Which bridges a start applies to.
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub enum StartTarget {
+    /// Every bridge that the hub knows.
+    #[codec(index = 0)]
+    All,
+    /// The bridges of one chain.
+    #[codec(index = 1)]
+    Chain(subtensor_runtime_common::rails::OriginChain),
+    /// One bridge.
+    #[codec(index = 2)]
+    Bridge(BridgeId),
+}
+
+/// How long a bridge validator waits on a chain before it takes what happened there as
+/// done: a reorganization of that chain must not undo it.
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub enum Confirmations {
+    /// This many blocks on top of the block.
+    #[codec(index = 0)]
+    Blocks(u32),
+    /// The chain's own finality: the block is at or below its `finalized` block.
+    #[codec(index = 1)]
+    Finalized,
+}
+
+impl Default for Confirmations {
+    fn default() -> Self {
+        Self::Blocks(10)
+    }
+}
+
+/// What a bridge validator attests in a transaction to the hub.
+#[derive(
+    Clone,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub enum Attestation {
+    /// The portal of `bridge` sent order `nonce` with this body, and enough blocks
+    /// confirm it.
+    #[codec(index = 0)]
+    Order {
+        bridge: BridgeId,
+        nonce: u64,
+        body: OrderBody,
+    },
+    /// The validator's signature of the checkpoint of message `nonce` to `bridge`, in
+    /// Hyperlane's form: `r`, `s` and `v`.
+    #[codec(index = 1)]
+    Signature {
+        bridge: BridgeId,
+        nonce: u64,
+        signature: [u8; 65],
+    },
+    /// Message `nonce` was delivered to the portal of `bridge`, and enough blocks confirm
+    /// it.
+    #[codec(index = 2)]
+    Delivered { bridge: BridgeId, nonce: u64 },
+}
+
+impl Attestation {
+    /// The bridge and the nonce that the attestation is about.
+    pub fn subject(&self) -> (BridgeId, u64) {
+        match self {
+            Self::Order { bridge, nonce, .. }
+            | Self::Signature { bridge, nonce, .. }
+            | Self::Delivered { bridge, nonce } => (*bridge, *nonce),
+        }
+    }
+
+    /// A number for the kind of the attestation.
+    pub fn kind(&self) -> u8 {
+        match self {
+            Self::Order { .. } => 0,
+            Self::Signature { .. } => 1,
+            Self::Delivered { .. } => 2,
+        }
+    }
+}
+
+/// A message of the hub that has not been delivered yet, as Hyperlane carries it.
+#[freeze_struct("7c5390aca5453a46")]
+#[derive(
+    Clone,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct OutboundRecord {
+    /// What the message tells the portal.
+    pub message: Message,
+    /// The set of bridge validators that signs it.
+    pub epoch: u32,
+    /// Its leaf in the hub's merkle tree: the index of its checkpoint.
+    pub leaf: u32,
+    /// The root of the tree with its leaf in it: the root of its checkpoint.
+    pub root: sp_core::H256,
+    /// The Hyperlane id of the message: the hash of its bytes.
+    pub id: sp_core::H256,
+    /// The block that queued it. A validator signs it once that block is final.
+    pub queued_at: u32,
+}
+
+/// The hub's merkle tree of its messages, as Hyperlane's `MerkleTreeHook` keeps it.
+#[freeze_struct("a9d919ae69478a5e")]
+#[derive(
+    Clone,
+    Decode,
+    DecodeWithMemTracking,
+    Default,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct MerkleTree {
+    pub branch: [sp_core::H256; 32],
+    pub count: u32,
 }

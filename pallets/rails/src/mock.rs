@@ -60,19 +60,14 @@ pub const fn account(seed: u8) -> AccountId {
 /// One TAO, one tUSD, one alpha, one share or one gamma.
 pub const UNIT: u64 = 1_000_000_000;
 pub const EXISTENTIAL_DEPOSIT: u64 = 500;
-/// What the account of a bridge holds when a test starts: the smallest reserve for this
-/// many messages.
-pub const FREE_MESSAGES: u64 = 1_000_000;
 pub const TWAP_PERIOD: u32 = 10;
 pub const MAX_OUTBOX: u32 = 8;
-/// Anyone can defer a message that has been at the head of a queue for this many blocks.
-pub const STALE_AFTER: u32 = 10;
+/// The hub's Hyperlane domain in the mock.
+pub const HUB_DOMAIN: u32 = 964;
 pub const RECEIPTS_KEPT: u64 = 4;
 /// The blocks over which a rate window of a chain's limits refills.
 pub const LIMIT_PERIOD: u32 = 100;
 
-/// The account of the gateway contract.
-pub const GATEWAY: AccountId = account(50);
 /// The account that may only pause.
 pub const GUARDIAN: AccountId = account(51);
 /// The pool's first liquidity provider.
@@ -160,7 +155,8 @@ parameter_types! {
     pub const MinReserve: u64 = 1_000_000;
     pub const TwapPeriod: u32 = TWAP_PERIOD;
     pub const MaxOutbox: u32 = MAX_OUTBOX;
-    pub const StaleAfter: u32 = STALE_AFTER;
+    pub const HubDomain: u32 = HUB_DOMAIN;
+    pub const MaxAttestationsPerBlock: u32 = 64;
     pub const ReceiptsKept: u64 = RECEIPTS_KEPT;
     pub const LimitPeriod: u32 = LIMIT_PERIOD;
     pub const BasketPeriod: u32 = BASKET_PERIOD;
@@ -547,6 +543,46 @@ impl RailsStaking<AccountId> for MockStaking {
     }
 }
 
+impl<C> frame_system::offchain::CreateTransactionBase<C> for Test
+where
+    RuntimeCall: From<C>,
+{
+    type Extrinsic = UncheckedExtrinsic;
+    type RuntimeCall = RuntimeCall;
+}
+
+impl<C> frame_system::offchain::CreateBare<C> for Test
+where
+    RuntimeCall: From<C>,
+{
+    fn create_bare(call: RuntimeCall) -> UncheckedExtrinsic {
+        UncheckedExtrinsic::new_bare(call)
+    }
+}
+
+pub type UncheckedExtrinsic = frame_system::mocking::MockUncheckedExtrinsic<Test>;
+
+/// The bridge key of validator `index`.
+pub fn validator_key(index: u8) -> libsecp256k1::SecretKey {
+    libsecp256k1::SecretKey::parse(&[index.saturating_add(1); 32]).expect("a valid key")
+}
+
+/// The Ethereum address of the bridge key of validator `index`.
+pub fn validator(index: u8) -> H160 {
+    let public = libsecp256k1::PublicKey::from_secret_key(&validator_key(index)).serialize();
+    crate::transport::address_of_uncompressed(public[1..].try_into().unwrap())
+}
+
+/// What validator `index` signs over `digest`: r, s and v of 27 or 28.
+pub fn sign_as(index: u8, digest: &[u8; 32]) -> [u8; 65] {
+    let (signature, recovery) =
+        libsecp256k1::sign(&libsecp256k1::Message::parse(digest), &validator_key(index));
+    let mut bytes = [0u8; 65];
+    bytes[..64].copy_from_slice(&signature.serialize());
+    bytes[64] = recovery.serialize() + 27;
+    bytes
+}
+
 impl crate::Config for Test {
     type Staking = MockStaking;
     type Time = Timestamp;
@@ -554,7 +590,8 @@ impl crate::Config for Test {
     type PauseOrigin = Pauser;
     type PalletId = RailsPalletId;
     type MaxOutbox = MaxOutbox;
-    type StaleAfter = StaleAfter;
+    type HubDomain = HubDomain;
+    type MaxAttestationsPerBlock = MaxAttestationsPerBlock;
     type ReceiptsKept = ReceiptsKept;
     type LimitPeriod = LimitPeriod;
     type BasketPeriod = BasketPeriod;
@@ -634,11 +671,6 @@ pub fn fund_tao(who: AccountId, tao: u64) {
     Balances::set_balance(&who, held + TaoBalance::from(tao));
 }
 
-/// Gives `who` exactly `tao`.
-pub fn set_tao(who: AccountId, tao: u64) {
-    Balances::set_balance(&who, TaoBalance::from(tao));
-}
-
 pub fn fund_tusd(who: AccountId, tusd: u64) {
     assert_ok!(Tusd::mint(FAUCET, &who, tusd.into()));
 }
@@ -661,7 +693,8 @@ pub fn open_bridge(id: u32, origin: OriginChain) {
     assert_ok!(Tusd::set_bridge_enabled(RuntimeOrigin::root(), id, true));
 }
 
-/// A chain with the rails ready: bridges to Base and Ethereum, a gateway and a guardian, a
+/// A chain with the rails ready: bridges to Base and Ethereum, started, one bridge validator
+/// and a guardian, a
 /// pool of 10,000 TAO and 4,000,000 tUSD whose time-weighted price is established, and
 /// canonical TAO registered on Base.
 pub fn new_test_ext() -> sp_io::TestExternalities {
@@ -683,26 +716,17 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
                 WIDE_LIMITS
             ));
         }
-        // The gateway account exists and holds nothing more: the hub hands it what it pays
-        // the transport.
-        fund_tao(GATEWAY, EXISTENTIAL_DEPOSIT);
-        assert_ok!(Rails::set_gateway(RuntimeOrigin::root(), Some(GATEWAY)));
-        assert_ok!(Rails::set_guardian(RuntimeOrigin::root(), Some(GUARDIAN)));
-        // A transport that carries the hub's messages for next to nothing: the smallest
-        // reserve, and an account that holds it a million times. The tests of who pays for
-        // a message set a reserve and pay in themselves.
+        // The hub serves both bridges: they share their chains' limits.
         for bridge in [BASE, ETHEREUM] {
-            fund_tao(
-                Rails::message_account(bridge),
-                EXISTENTIAL_DEPOSIT + FREE_MESSAGES,
-            );
-            assert_ok!(Rails::set_message_reserve(
-                RuntimeOrigin::root(),
-                bridge,
-                1.into(),
-                1.into()
-            ));
+            assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), bridge, 0));
         }
+        // One bridge validator, whose word is enough. No portal learns of it: a portal
+        // gets its first set when it is deployed.
+        assert_ok!(Rails::add_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(0)
+        ));
+        assert_ok!(Rails::set_guardian(RuntimeOrigin::root(), Some(GUARDIAN)));
 
         assert_ok!(Pool::set_enabled(RuntimeOrigin::root(), true));
         assert_ok!(Pool::set_swap_caps(

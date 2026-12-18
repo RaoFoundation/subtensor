@@ -144,8 +144,6 @@ where
         Some(PrecompileEnum::PrecompileRegistry)
     } else if at(2068) {
         Some(PrecompileEnum::Gamma)
-    } else if at(2069) {
-        Some(PrecompileEnum::Rails)
     } else {
         None
     }

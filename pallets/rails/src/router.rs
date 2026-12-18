@@ -48,7 +48,7 @@ use frame_support::{
 };
 use sp_arithmetic::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
 use sp_core::H160;
-use sp_runtime::{DispatchError, DispatchResult, traits::Zero};
+use sp_runtime::{DispatchError, DispatchResult};
 use subtensor_runtime_common::{
     GammaBalance, NetUid, TaoBalance, Token, TusdBalance,
     rails::{BasketId, BridgeId, BridgedPayment, Direction},
@@ -56,8 +56,8 @@ use subtensor_runtime_common::{
 
 use crate::{
     AlphaSupply, BasketSupply, Config, CurrencyOf, Destination, Error, Event, Markets, Message,
-    MessageReserve, NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus,
-    TaoCap, TaoSupply, Tokens, limits::Carried,
+    NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoCap, TaoSupply,
+    Tokens, limits::Carried,
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.
@@ -190,9 +190,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Runs a payment by `who`, an account on Bittensor, to a destination on the spoke of
-    /// `bridge`. Returns what it delivered. On top of `amount`, `who` pays the bridge's
-    /// [`MessageReserve`] into the bridge's account: an exit brings the reserve for its own
-    /// message. What the transport does not charge of it stays in the account.
+    /// `bridge`. Returns what it delivered.
     pub(crate) fn route_native(
         who: &T::AccountId,
         bridge: BridgeId,
@@ -204,10 +202,6 @@ impl<T: Config> Pallet<T> {
         // An account on Bittensor swaps in the pool and mints gamma directly.
         ensure!(Self::pays_on_spoke(destination), Error::<T>::InvalidRoute);
         Self::ensure_payable(destination)?;
-        let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
-        if !reserve.is_zero() {
-            Self::pay_for_messages(who, bridge, reserve)?;
-        }
         let hub = Self::hub_account();
         let funds = match source {
             NativeAsset::Tusd => {

@@ -25,40 +25,46 @@
 //!
 //! ## How an order is settled
 //!
-//! The gateway contract on Bittensor's EVM is the only caller of [`Pallet::execute`]. It
-//! is called by the transport after the transport's security module accepted a message
-//! from a portal. The hub then:
+//! A portal emits each order as an event. The bridge validators, which the admin registers
+//! by the Ethereum addresses of their bridge keys ([`Pallet::add_bridge_authority`]), watch
+//! the portals in their nodes' offchain workers ([`offchain`]). Each validator attests
+//! each order once it is final on its chain ([`ChainConfirmations`]), in an unsigned
+//! transaction signed with its bridge key ([`Pallet::attest`], [`transport`]). When the
+//! threshold of validators ([`BridgeThreshold`]) attested the same body, the hub:
 //!
-//! 1. finds the bridge of the portal, and refuses a portal it does not know;
-//! 2. takes the order only if its nonce is the next of that bridge: each order settles
-//!    once, in sequence;
-//! 3. runs the route in a storage layer. If any step fails (slippage, a cap, a deadline, a
+//! 1. takes the order only if its nonce is the next of that bridge: each order settles
+//!    once, in sequence. An order that the threshold attested out of turn waits and
+//!    settles as soon as those before it did;
+//! 2. runs the route in a storage layer. If any step fails (slippage, a cap, a deadline, a
 //!    closed market), everything is rolled back and the spoke is told to return to the
 //!    payer exactly what it took;
-//! 4. records a [`Receipt`].
+//! 3. records a [`Receipt`].
 //!
-//! Only a message that cannot be taken at all makes `execute` fail: then the transport
-//! tries again later, and what the payer locked stays locked on the spoke.
+//! An order that the hub cannot take now (it is paused, or the bridge's queue is full)
+//! keeps its attestations, and the hub settles it once it can ([`Hooks::on_idle`]).
 //!
-//! ## How an answer leaves, and who pays for it
+//! ## How an answer leaves
 //!
-//! The hub cannot call a contract. It puts each message for a spoke in that bridge's
-//! queue ([`Outbox`]). Settling an order and handing over its answer are two steps: the
-//! gateway takes messages out when anyone asks it to, and hands them to the transport.
-//! So nothing that happens on the way out can undo an order.
+//! The hub puts each message for a spoke in that bridge's queue ([`Outbox`]), as a
+//! Hyperlane message, and adds its id to its merkle tree, as Hyperlane's `MerkleTreeHook`
+//! does ([`Tree`]). Once the block that queued it is final, the validators of the set that
+//! was in force then sign its checkpoint ([`Signatures`]). A relayer, paid by the
+//! operator, reads each message with its signatures ([`Pallet::relayable`]) and hands
+//! it to the spoke's Mailbox, whose security module checks the signatures against the
+//! validator set that the portal knows. When the threshold of validators saw the message
+//! delivered, the hub deletes it. A message is delivered at most once: the Mailbox keeps
+//! the ids that it delivered.
 //!
-//! Each bridge has its own queue, and the gateway takes its messages in order. A message
-//! that cannot leave now, because the transport charges more for it than is paid, is
-//! deferred ([`Pallet::defer_outbound`]): it leaves the line and stays in the hub, with
-//! its reserve. Anyone can have the gateway send it later, and the messages behind it go
-//! on. The spoke takes the hub's messages in any order.
+//! The hub pays nothing for its messages, and nobody pays the hub for them.
 //!
-//! A deferred message takes no place in the queue ([`Config::MaxOutbox`]). It holds its
-//! reserve, as every message does that has not left, and that bounds their number.
+//! A change of the validator set ([`Pallet::add_bridge_authority`],
+//! [`Pallet::remove_bridge_authority`], [`Pallet::set_bridge_threshold`]) starts a new
+//! epoch and queues the new set for every portal, signed by the set before the change.
 //!
-//! A message that the gateway cannot hand over, because the transport refuses it, stays
-//! at the head of its queue. When it has been there for [`Config::StaleAfter`] blocks,
-//! anyone can defer it, so that the messages behind it do not wait for it for ever.
+//! Every bridge starts disabled, on Bittensor and on its chain. The admin starts it
+//! ([`Pallet::start`]): every bridge, those of one chain, or one. The start goes to the
+//! portal as a message. Before its start a bridge takes no order and is sent nothing but
+//! validator sets.
 //!
 //! ## Order slots: what a spoke may send
 //!
@@ -67,54 +73,22 @@
 //! limit ([`OrderLimit`]). The portal sends the orders whose nonce is below the limit,
 //! and no other. Each order below the limit that the hub has not taken yet is an order
 //! slot that is out ([`Pallet::order_slots`]). A slot is the hub's promise to answer one
-//! order: the hub has set aside a place in the bridge's queue and a reserve in the
-//! bridge's account for that answer.
+//! order: the hub has set aside a place in the bridge's queue for that answer.
 //!
 //! The limit goes to the portal with the hub's messages. Each payment that the hub queues
-//! for a portal first raises the limit, as far as [`MaxOrderSlots`], the queue and the
-//! account have room, and takes the limit along. The limit is a total, not a number of
-//! new slots, and the hub never lowers it. The portal keeps the highest limit that it
-//! has seen. So a message that is late, deferred or never carried out costs the portal
-//! nothing: the next message says the same or more, and no slot counts twice. When a
-//! portal is short of slots and no payment is on its way, anyone can have the hub send
-//! the limit in a message of its own ([`Pallet::grant_slots`]), and pays for that
-//! message.
+//! for a portal first raises the limit, as far as [`MaxOrderSlots`] and the queue have
+//! room, and takes the limit along. The limit is a total, not a number of new slots, and
+//! the hub never lowers it. The portal keeps the highest limit that it has seen. So a
+//! message that is late costs the portal nothing: the next message says the same or
+//! more, and no slot counts twice. When a portal is short of slots and no payment is on
+//! its way, anyone can have the hub send the limit in a message of its own
+//! ([`Pallet::grant_slots`]).
 //!
-//! So every order that a portal sends has its answer paid for, whether the hub settles
-//! the order or refunds it. If the hub's messages do not leave, or nobody pays into the
-//! bridge's account, the portal runs out of slots and takes no more orders. Its payers
-//! keep their funds.
-//!
-//! The transport charges the gateway for each message. The TAO for that is the hub's, not
-//! the gateway's. Each bridge has an account ([`Pallet::message_account`]) that anyone
-//! fills ([`Pallet::fund_messages`]), and the messages to a bridge's spoke are paid for
-//! from its account alone:
-//!
-//! - The admin sets two amounts for the bridge. The reserve ([`MessageReserve`]) is what
-//!   the hub sets aside for each message. The ceiling ([`MessageCeiling`]) is the most it
-//!   pays for one. Until they are set the bridge takes no order. The reserve is never
-//!   zero: it is what bounds the messages that have not left.
-//! - The account always holds the reserve for every message of the bridge that has not
-//!   left: in line or deferred. The hub queues a message only if that still holds with
-//!   the new message. With less, the hub does not take the bridge's next order: it stays
-//!   with the transport.
-//! - An account that pays through [`Pallet::bridge_out`] first pays the reserve into the
-//!   bridge's account itself.
-//! - An account that has the hub send the order limit alone ([`Pallet::grant_slots`])
-//!   first pays the ceiling into the bridge's account: no payment stands behind that
-//!   message, so it brings the most that it can cost.
-//! - When the gateway takes a message out, it says what the transport charges for it. The
-//!   hub moves that much from the bridge's account to the gateway
-//!   ([`Pallet::ack_outbound`]), which pays the transport in the same transaction. Up to
-//!   the reserve, the message has its own TAO. Above the reserve and up to the ceiling,
-//!   the hub pays from what the account holds beyond the reserves of the waiting
-//!   messages: never from the reserve of another message. What the transport charges
-//!   beyond that is for whoever asks the gateway to send the message.
-//!
-//! So a message that the hub queued can always leave at a charge up to the reserve,
-//! whatever the messages before it cost, and messages that a higher charge defers leave
-//! as soon as the account holds enough to spare. The gateway holds no TAO between
-//! transactions, and the messages of one bridge never use what was paid in for another.
+//! So every order that a portal sends has a place for its answer, whether the hub
+//! settles the order or refunds it. If the hub's messages are not delivered, the queue
+//! fills, the portal runs out of slots and takes no more orders, and the hub takes no
+//! more payments to that spoke: the bridge stops until the queue drains. Its payers keep
+//! their funds.
 //!
 //! ## Limits: what the bridges of a chain may carry
 //!
@@ -177,24 +151,20 @@
 //! 3. The hub tells a spoke to mint a canonical token only when it added as much to that
 //!    spoke's supply, and takes a burned token only up to that supply.
 //! 4. An order nonce is settled at most once, and a message nonce is issued at most once.
-//! 5. The account of a bridge holds, on top of the existential deposit, at least the
-//!    bridge's reserve for each message of the bridge that has not left and for each of
-//!    its order slots that are out. TAO leaves that account only when a message of the
-//!    bridge leaves the hub: what the gateway says the transport charges, at most the
-//!    bridge's ceiling.
-//! 6. A message leaves the hub only when the gateway takes it to hand it to the
-//!    transport. A deferred message stays in [`Outbox`], and [`Deferred`] counts it.
-//! 7. For each order slot that is out, the bridge's queue keeps a place and the bridge's
-//!    account holds a reserve, on top of those of the messages that have not left.
+//! 5. An order settles only when the threshold of the bridge validators attested the same
+//!    body for it.
+//! 6. A message leaves [`Outbox`] only when the threshold of the bridge validators saw it
+//!    delivered, and [`Pending`] counts the messages in it.
+//! 7. For each order slot that is out, the bridge's queue keeps a place, on top of those
+//!    of the messages that have not been delivered.
 //! 8. The order limit of a bridge never falls, and no message of the bridge carries a
 //!    limit above it. So a portal that keeps the highest limit it has seen holds no slot
 //!    that the hub does not count, in whatever order the messages arrive, and however
 //!    often a limit is sent.
 //! 9. The order slots of a bridge that are out are fewer than the places of its queue.
 //!    So an empty queue always has a place for a message of the order limit.
-//! 10. The reserve of a bridge is never zero. So every message that has not left, in line
-//!     or deferred, has TAO behind it in the bridge's account, and that bounds their
-//!     number.
+//! 10. The leaves of the hub's merkle tree are the ids of its messages, in the order it
+//!     queued them, and the root in each message's record is the tree's root with it.
 //! 11. An order settles, and a payment from Bittensor leaves, only within the limits of
 //!     its chain as they are in that block: the escrow cap and the least of one deposit,
 //!     the limit of one message, and the windows of the chain and of the subnets that it
@@ -214,6 +184,7 @@ mod benchmarking;
 pub mod limits;
 #[cfg(test)]
 mod mock;
+pub mod offchain;
 pub mod router;
 pub mod runtime_api;
 #[cfg(test)]
@@ -222,8 +193,10 @@ mod tests;
 mod tests_baskets;
 #[cfg(test)]
 mod tests_limits;
+pub mod transport;
 pub mod types;
 pub mod weights;
+pub mod wire;
 
 use alloc::vec::Vec;
 use frame_support::{
@@ -231,13 +204,9 @@ use frame_support::{
     dispatch::DispatchErrorWithPostInfo,
     pallet_prelude::*,
     storage::with_storage_layer,
-    traits::{
-        EnsureOrigin, UnixTime,
-        fungible::{Inspect, Mutate},
-        tokens::{Fortitude, Preservation},
-    },
+    traits::{EnsureOrigin, UnixTime, fungible::Inspect},
 };
-use frame_system::pallet_prelude::*;
+use frame_system::{offchain::CreateBare, pallet_prelude::*};
 use sp_core::{H160, H256};
 use sp_runtime::traits::AccountIdConversion;
 pub use subtensor_runtime_common::rails::{
@@ -294,7 +263,10 @@ pub mod pallet {
 
     #[pallet::config]
     pub trait Config:
-        frame_system::Config + pallet_tusd::Config + pallet_canonical_pool::Config
+        frame_system::Config
+        + pallet_tusd::Config
+        + pallet_canonical_pool::Config
+        + CreateBare<Call<Self>>
     {
         /// Staking at index hotkeys and spending gamma, over the subtensor pallet.
         type Staking: RailsStaking<Self::AccountId>;
@@ -302,7 +274,8 @@ pub mod pallet {
         /// The clock that order deadlines are read against.
         type Time: UnixTime;
 
-        /// Sets the gateway and the guardian, opens markets, sets caps, lifts a pause.
+        /// Sets the bridge validators and the guardian, starts bridges, opens markets, sets
+        /// caps, lifts a pause.
         type AdminOrigin: EnsureOrigin<Self::RuntimeOrigin>;
 
         /// May pause the hub, and nothing else.
@@ -314,16 +287,18 @@ pub mod pallet {
 
         /// The places in the queue of one bridge: for the messages that wait in it, and
         /// for the answers to the orders that the bridge's order slots allow. The slots
-        /// never take every place ([`MaxOrderSlots`] is below this). Deferred messages do
-        /// not count: like every message that has not left, each holds its reserve in the
-        /// bridge's account, and that is their bound.
+        /// never take every place ([`MaxOrderSlots`] is below this). A message keeps its
+        /// place until the bridge validators saw it delivered.
         #[pallet::constant]
         type MaxOutbox: Get<u32>;
 
-        /// How many blocks a message stays at the head of a queue before anyone can
-        /// defer it. A message that the gateway can hand over leaves long before that.
+        /// The hub's domain in Hyperlane's messages: the origin of every message that it
+        /// sends to a portal.
         #[pallet::constant]
-        type StaleAfter: Get<u32>;
+        type HubDomain: Get<u32>;
+        /// The most attestations of bridge validators in one block.
+        #[pallet::constant]
+        type MaxAttestationsPerBlock: Get<u32>;
 
         /// How many receipts the hub keeps for each bridge. Older ones are dropped.
         #[pallet::constant]
@@ -364,17 +339,11 @@ pub mod pallet {
         ChainLimits::PHASE_ONE
     }
 
-    /// ITEM --> account | The account of the gateway contract: the only caller of `execute`
-    /// and `ack_outbound`.
-    #[pallet::storage]
-    pub type Gateway<T: Config> = StorageValue<_, T::AccountId, OptionQuery>;
-
     /// ITEM --> account | The account that may pause the rails and nothing else.
     #[pallet::storage]
     pub type Guardian<T: Config> = StorageValue<_, T::AccountId, OptionQuery>;
 
-    /// ITEM --> bool | While set, the hub takes no order, queues no message and hands none
-    /// to the gateway.
+    /// ITEM --> bool | While set, the hub settles no order and queues no message.
     #[pallet::storage]
     pub type Paused<T> = StorageValue<_, bool, ValueQuery>;
 
@@ -392,28 +361,110 @@ pub mod pallet {
     #[pallet::storage]
     pub type NextMessage<T> = StorageMap<_, Twox64Concat, BridgeId, u64, ValueQuery>;
 
-    /// MAP ( bridge ) --> nonce | The nonce of the bridge's first message that waits in
-    /// line: the head of its queue. A message below it that is still in [`Outbox`] is
-    /// deferred.
-    #[pallet::storage]
-    pub type NextOutbound<T> = StorageMap<_, Twox64Concat, BridgeId, u64, ValueQuery>;
-
-    /// DMAP ( bridge, nonce ) --> Message | The messages that have not left: for each
-    /// bridge, those in line from the head on, and the deferred ones below the head.
+    /// DMAP ( bridge, nonce ) --> OutboundRecord | The messages to the bridge's portal
+    /// that the threshold of bridge validators has not yet seen delivered.
     #[pallet::storage]
     pub type Outbox<T> =
-        StorageDoubleMap<_, Twox64Concat, BridgeId, Twox64Concat, u64, Message, OptionQuery>;
+        StorageDoubleMap<_, Twox64Concat, BridgeId, Twox64Concat, u64, OutboundRecord, OptionQuery>;
 
-    /// MAP ( bridge ) --> count | How many of the bridge's messages are deferred: they
-    /// left the line and have not left the hub. Each keeps its reserve in the bridge's
-    /// account.
+    /// MAP ( bridge ) --> count | How many messages of the bridge are in [`Outbox`].
     #[pallet::storage]
-    pub type Deferred<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
+    pub type Pending<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
 
-    /// MAP ( bridge ) --> block | The block at which the message at the head of the
-    /// bridge's queue became the head.
+    /// DMAP ( bridge, nonce ) --> signatures | The signatures of the checkpoint of a
+    /// message, each with the position of its validator in the message's set.
     #[pallet::storage]
-    pub type HeadSince<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
+    pub type Signatures<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        BridgeId,
+        Twox64Concat,
+        u64,
+        BoundedVec<(u8, [u8; 65]), ConstU32<MAX_AUTHORITIES>>,
+        ValueQuery,
+    >;
+
+    /// DMAP ( bridge, nonce ) --> validators | The validators that attested that a
+    /// message was delivered.
+    #[pallet::storage]
+    pub type Deliveries<T> =
+        StorageDoubleMap<_, Twox64Concat, BridgeId, Twox64Concat, u64, Voters, ValueQuery>;
+
+    /// ITEM --> MerkleTree | The tree of every message that the hub sent, as Hyperlane's
+    /// `MerkleTreeHook` keeps it.
+    #[pallet::storage]
+    pub type Tree<T> = StorageValue<_, MerkleTree, ValueQuery>;
+
+    /// ITEM --> addresses | The bridge validators: the Ethereum addresses of their bridge
+    /// keys. Only the admin changes them.
+    #[pallet::storage]
+    pub type BridgeAuthorities<T> = StorageValue<_, Authorities, ValueQuery>;
+
+    /// ITEM --> count | How many bridge validators must agree: from one to their number.
+    #[pallet::storage]
+    pub type BridgeThreshold<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// ITEM --> epoch | How often the set of bridge validators or the threshold changed.
+    #[pallet::storage]
+    pub type AuthorityEpoch<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// MAP ( epoch ) --> AuthoritySet | The sets of recent epochs: the messages that a set
+    /// signed are checked against it until they are delivered.
+    #[pallet::storage]
+    pub type AuthoritySets<T> = StorageMap<_, Twox64Concat, u32, AuthoritySet, OptionQuery>;
+
+    /// DMAP ( bridge, nonce ) --> validators | Who attested an order of the bridge.
+    #[pallet::storage]
+    pub type OrderVoters<T> =
+        StorageDoubleMap<_, Twox64Concat, BridgeId, Twox64Concat, u64, Voters, ValueQuery>;
+
+    /// NMAP ( bridge, nonce, hash ) --> validators | Who attested an order with a body
+    /// of this hash.
+    #[pallet::storage]
+    pub type OrderVotes<T> = StorageNMap<
+        _,
+        (
+            NMapKey<Twox64Concat, BridgeId>,
+            NMapKey<Twox64Concat, u64>,
+            NMapKey<Identity, H256>,
+        ),
+        Voters,
+        ValueQuery,
+    >;
+
+    /// NMAP ( bridge, nonce, hash ) --> body | The bodies of the orders that validators
+    /// attested.
+    #[pallet::storage]
+    pub type OrderBodies<T> = StorageNMap<
+        _,
+        (
+            NMapKey<Twox64Concat, BridgeId>,
+            NMapKey<Twox64Concat, u64>,
+            NMapKey<Identity, H256>,
+        ),
+        OrderBody,
+        OptionQuery,
+    >;
+
+    /// DMAP ( bridge, nonce ) --> hash | The orders that the threshold attested, by the
+    /// hash of their body, waiting for the hub to settle them in sequence.
+    #[pallet::storage]
+    pub type ReadyOrders<T> =
+        StorageDoubleMap<_, Twox64Concat, BridgeId, Twox64Concat, u64, H256, OptionQuery>;
+
+    /// ITEM --> count | The attestations in this block.
+    #[pallet::storage]
+    pub type AttestationsInBlock<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// MAP ( chain ) --> Confirmations | How long the bridge validators wait on the chain.
+    #[pallet::storage]
+    pub type ChainConfirmations<T> =
+        StorageMap<_, Twox64Concat, OriginChain, Confirmations, ValueQuery>;
+
+    /// MAP ( bridge ) --> address | The Hyperlane Mailbox on the bridge's chain that
+    /// delivers the hub's messages to its portal.
+    #[pallet::storage]
+    pub type BridgeMailbox<T> = StorageMap<_, Twox64Concat, BridgeId, H160, OptionQuery>;
 
     /// MAP ( bridge ) --> nonce | The order limit of the bridge: its portal may send the
     /// orders whose nonce is below it. The hub raises it and never lowers it, and each
@@ -429,22 +480,6 @@ pub mod pallet {
     /// order limit, and the portal takes no order.
     #[pallet::storage]
     pub type MaxOrderSlots<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
-
-    /// MAP ( bridge ) --> TAO | What the hub sets aside for each message to the bridge's
-    /// spoke, as the admin set it. The bridge's account holds this much for each message
-    /// of the bridge that has not left and for each order slot that is out, and an exit
-    /// pays it in. Set it above what the transport charges: what a message does not use
-    /// stays in the account. While it is not set, the hub takes no order from the bridge
-    /// and no payment to it.
-    #[pallet::storage]
-    pub type MessageReserve<T> = StorageMap<_, Twox64Concat, BridgeId, TaoBalance, OptionQuery>;
-
-    /// MAP ( bridge ) --> TAO | The most the hub pays the transport for one message to the
-    /// bridge's spoke, as the admin set it: at least the reserve. What a message costs
-    /// above the reserve comes from what the bridge's account holds beyond the reserves
-    /// of the messages that have not left and of the order slots that are out.
-    #[pallet::storage]
-    pub type MessageCeiling<T> = StorageMap<_, Twox64Concat, BridgeId, TaoBalance, ValueQuery>;
 
     /// DMAP ( bridge, asset ) --> TokenInfo | The canonical tokens: the one registry of
     /// which contract on which chain stands for which asset.
@@ -637,8 +672,7 @@ pub mod pallet {
             alpha_burned: AlphaBalance,
             gamma: GammaBalance,
         },
-        /// An account on Bittensor paid for something delivered on a spoke, and paid `fee`,
-        /// the bridge's reserve, into the bridge's account for the message.
+        /// An account on Bittensor paid for something delivered on a spoke.
         BridgedOut {
             who: T::AccountId,
             bridge: BridgeId,
@@ -646,28 +680,20 @@ pub mod pallet {
             amount: u64,
             destination: Destination<T::AccountId>,
             amount_out: u64,
-            fee: TaoBalance,
         },
-        /// Message `nonce` was queued for the gateway in the queue of `bridge`.
-        MessageQueued { bridge: BridgeId, nonce: u64 },
+        /// Message `nonce` was queued for the portal of `bridge`, as Hyperlane message
+        /// `id`, the leaf `leaf` of the hub's tree.
+        MessageQueued {
+            bridge: BridgeId,
+            nonce: u64,
+            id: H256,
+            leaf: u32,
+        },
         /// The order limit of `bridge` was raised: the bridge's portal may send the orders
         /// whose nonce is below `limit`. The message that is queued next takes it there.
         OrderLimitRaised { bridge: BridgeId, limit: u64 },
         /// The most order slots of `bridge` that are out at one time was set.
         MaxOrderSlotsSet { bridge: BridgeId, max: u32 },
-        /// Message `nonce` of `bridge` was deferred: it left the line, so that the messages
-        /// behind it can leave. It is still in the hub, and anyone can have the gateway
-        /// send it.
-        MessageDeferred { bridge: BridgeId, nonce: u64 },
-        /// The gateway took message `nonce` of `bridge` to hand it to the transport, and
-        /// the bridge's account paid the gateway `paid` for it.
-        MessageDispatched {
-            bridge: BridgeId,
-            nonce: u64,
-            paid: TaoBalance,
-        },
-        /// The gateway account was set.
-        GatewaySet { gateway: Option<T::AccountId> },
         /// The guardian account was set.
         GuardianSet { guardian: Option<T::AccountId> },
         /// The hub was paused or resumed.
@@ -680,20 +706,6 @@ pub mod pallet {
         },
         /// The cap on canonical TAO on a spoke was set.
         TaoCapSet { bridge: BridgeId, cap: TaoBalance },
-        /// What the hub sets aside for a message to a bridge's spoke, and the most it pays
-        /// for one, were set.
-        MessageReserveSet {
-            bridge: BridgeId,
-            reserve: TaoBalance,
-            ceiling: TaoBalance,
-        },
-        /// `who` paid `amount` into the account of `bridge`, for the transport of messages
-        /// to the bridge's spoke.
-        MessagesFunded {
-            who: T::AccountId,
-            bridge: BridgeId,
-            amount: TaoBalance,
-        },
         /// A subnet's market was opened.
         MarketOpened { netuid: NetUid, generation: u64 },
         /// The cap on a market's vault was set.
@@ -740,12 +752,42 @@ pub mod pallet {
             validator: T::AccountId,
             tao: TaoBalance,
         },
+        /// The bridge validators or their threshold changed: a new epoch.
+        BridgeAuthoritiesSet {
+            epoch: u32,
+            validators: Authorities,
+            threshold: u32,
+        },
+        /// A bridge validator attested order `nonce` of `bridge`.
+        OrderAttested {
+            bridge: BridgeId,
+            nonce: u64,
+            validator: H160,
+        },
+        /// The threshold of bridge validators attested order `nonce` of `bridge`.
+        OrderAccepted { bridge: BridgeId, nonce: u64 },
+        /// A bridge validator signed message `nonce` of `bridge`.
+        MessageSigned {
+            bridge: BridgeId,
+            nonce: u64,
+            validator: H160,
+        },
+        /// The threshold of bridge validators saw message `nonce` of `bridge` delivered,
+        /// and the hub dropped it.
+        MessageDelivered { bridge: BridgeId, nonce: u64 },
+        /// The bridge was started: it takes orders from now.
+        BridgeStarted { bridge: BridgeId },
+        /// How long the bridge validators wait on `chain` was set.
+        ConfirmationsSet {
+            chain: OriginChain,
+            confirmations: Confirmations,
+        },
+        /// The Mailbox that delivers the hub's messages to the portal of `bridge` was set.
+        BridgeMailboxSet { bridge: BridgeId, mailbox: H160 },
     }
 
     #[pallet::error]
     pub enum Error<T> {
-        /// The caller is not the gateway.
-        NotGateway,
         /// The hub is paused.
         Paused,
         /// No bridge has this portal on this domain.
@@ -788,39 +830,16 @@ pub mod pallet {
         /// The bridge's queue has no place left: its messages in line and its order slots
         /// that are out take all of them.
         OutboxFull,
-        /// The message is not the head of its bridge's queue, and, where a deferred
-        /// message will do, is not one of those either.
-        NotOutboxHead,
         /// Arithmetic overflowed.
         Overflow,
-        /// The bridge's reserve for a message is not set, or the bridge's account does not
-        /// hold the reserve for every message that has not left, for every order slot
-        /// that is out, and for one more message.
-        MessagesNotFunded,
-        /// The gateway asked for more than the hub pays for the message: more than the
-        /// bridge's ceiling, or more than its reserve while the bridge's account has
-        /// nothing to spare.
-        FeeAboveLimit,
-        /// The most the hub pays for a message cannot be less than what it sets aside
-        /// for one.
-        CeilingBelowReserve,
-        /// The account does not hold the existential deposit, so it could not hold what
-        /// the hub hands the gateway for the transport.
-        GatewayNotFunded,
         /// The bridge has no order slot that a message could tell its portal of: none is
         /// out, and the hub can give none. The admin allows none, or the bridge's queue or
         /// account has no room for one.
         NoSlotsToGrant,
-        /// The message has not been at the head of its queue for long enough: only the
-        /// gateway and the admin may defer it now.
-        NotStale,
         /// The order slots would take every place of the bridge's queue. One place at
         /// least stays free of them ([`Config::MaxOutbox`]), so that the hub can always
         /// queue a message of the order limit when the queue is empty.
         TooManyOrderSlots,
-        /// The reserve for a message cannot be zero: with no TAO behind each message,
-        /// nothing would bound the messages that have not left.
-        ZeroReserve,
         /// The message carries more dollars than the chain's limit for one message.
         AboveMessageLimit,
         /// The hourly rate of the chain, or of a subnet that the message names, has no
@@ -869,6 +888,21 @@ pub mod pallet {
         /// than the least for a harvest. Too much of it would stay with the validator's
         /// other stakers. The harvest waits until the basket has earned more there.
         HarvestTooSmall,
+        /// The threshold must be at least one and at most the number of bridge validators.
+        InvalidThreshold,
+        /// The bridge validator is registered already.
+        AuthorityExists,
+        /// There is no such bridge validator.
+        AuthorityUnknown,
+        /// No more bridge validators fit in a set.
+        TooManyAuthorities,
+        /// The hub's merkle tree is full.
+        TreeFull,
+        /// The bridge was started already.
+        AlreadyStarted,
+        /// The attestation is not one that the hub takes now: its signer is not a bridge
+        /// validator, it was given before, or it is about nothing that waits.
+        InvalidAttestation,
     }
 
     #[pallet::hooks]
@@ -888,9 +922,7 @@ pub mod pallet {
                 Self::vault_account(NetUid::from(0)),
                 Self::vault_account(NetUid::from(1)),
                 Self::vault_account(NetUid::from(256)),
-                Self::message_account(0),
-                Self::message_account(1),
-                Self::message_account(256),
+                Self::hook_account(),
             ];
             for (position, account) in accounts.iter().enumerate() {
                 assert!(
@@ -907,153 +939,32 @@ pub mod pallet {
         fn try_state(_n: BlockNumberFor<T>) -> Result<(), sp_runtime::TryRuntimeError> {
             Self::do_try_state()
         }
+
+        fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
+            AttestationsInBlock::<T>::kill();
+            T::DbWeight::get().writes(1)
+        }
+
+        /// Settles the orders that the threshold attested and that wait for an earlier
+        /// one, as far as the block has room.
+        fn on_idle(_n: BlockNumberFor<T>, remaining: Weight) -> Weight {
+            Self::settle_ready(remaining)
+        }
+
+        /// The bridge validator: watches the portals and signs the hub's messages. See
+        /// [`crate::offchain`].
+        fn offchain_worker(n: BlockNumberFor<T>) {
+            crate::offchain::run::<T>(n);
+        }
     }
 
     #[pallet::call]
     impl<T: Config> Pallet<T> {
         #![deny(clippy::expect_used)]
 
-        /// Settles the order that the portal `sender` on transport domain `domain` sent.
-        /// Only the gateway may call this.
-        ///
-        /// Fails, and so leaves the order with the transport to deliver again, only if the
-        /// hub is paused, the portal or its bridge is not live, or the order is out of
-        /// sequence. An order that cannot be settled for any other reason is taken and
-        /// refunded. The answer always has room: the order is below the bridge's order
-        /// limit, so it used an order slot, and the hub set aside a place in the queue and
-        /// a reserve when it gave the slot ([`OrderLimit`]). An order that is not below
-        /// the limit used no slot: it is taken only if its answer has room all the same.
-        ///
-        /// The weight is that of the heaviest route. Each of these benchmarks runs an order
-        /// to its end, through the staking pallet where the route stakes, unstakes or
-        /// spends, and every other route that the hub takes does a part of what one of
-        /// them does. On top comes what the order's unstakes read of the vault's list of
-        /// hotkeys ([`Pallet::unstake_walks`]).
-        #[pallet::call_index(0)]
-        #[pallet::weight(
-            <T as Config>::WeightInfo::execute()
-                .max(<T as Config>::WeightInfo::execute_stable_for_alpha())
-                .max(<T as Config>::WeightInfo::execute_stable_for_credits())
-                .max(<T as Config>::WeightInfo::execute_alpha_for_alpha())
-                .max(<T as Config>::WeightInfo::execute_alpha_for_stable())
-                .max(<T as Config>::WeightInfo::execute_alpha_for_credits())
-                .max(<T as Config>::WeightInfo::execute_alpha_for_alpha_refunded())
-                .max(<T as Config>::WeightInfo::execute_stable_for_basket())
-                .max(<T as Config>::WeightInfo::execute_basket_for_stable())
-                .saturating_add(Pallet::<T>::unstake_walks(order.source))
-        )]
-        pub fn execute(
-            origin: OriginFor<T>,
-            domain: u32,
-            sender: H256,
-            order: Order<T::AccountId>,
-        ) -> DispatchResult {
-            Self::ensure_gateway(origin)?;
-            ensure!(!Paused::<T>::get(), Error::<T>::Paused);
-            let bridge = pallet_tusd::Pallet::<T>::bridge_of(domain, sender)
-                .ok_or(Error::<T>::UnknownPortal)?;
-            Self::ensure_bridge_enabled(bridge)?;
-            ensure!(
-                order.nonce == NextOrder::<T>::get(bridge),
-                Error::<T>::OrderOutOfSequence
-            );
-            // Every order has an answer, if only its refund. The order's slot kept room
-            // for it.
-            Self::take_order(bridge, order.nonce)?;
-            let outcome = Self::settle(bridge, &order)?;
-            Self::record(bridge, order.nonce, outcome);
-            Ok(())
-        }
-
-        /// Takes message `nonce` of `bridge` out of the hub, and moves `paid`, what the
-        /// transport charges the gateway for the message, from the bridge's account to the
-        /// gateway. The message is the head of the bridge's queue, or a deferred one. Only
-        /// the gateway may call this, in the transaction in which it pays the transport and
-        /// hands it the message: if that fails, this is undone with it.
-        ///
-        /// Fails if `paid` is more than the hub pays for a message of the bridge now
-        /// ([`Pallet::message_limit`]). The bridge's account holds the reserve for every
-        /// message that has not left, so a charge up to the reserve can always be paid.
-        #[pallet::call_index(1)]
-        #[pallet::weight(<T as Config>::WeightInfo::ack_outbound())]
-        pub fn ack_outbound(
-            origin: OriginFor<T>,
-            bridge: BridgeId,
-            nonce: u64,
-            paid: TaoBalance,
-        ) -> DispatchResult {
-            let gateway = Self::ensure_gateway(origin)?;
-            ensure!(!Paused::<T>::get(), Error::<T>::Paused);
-            let head = NextOutbound::<T>::get(bridge);
-            ensure!(
-                nonce <= head && Outbox::<T>::contains_key(bridge, nonce),
-                Error::<T>::NotOutboxHead
-            );
-            ensure!(
-                paid <= Self::message_limit(bridge),
-                Error::<T>::FeeAboveLimit
-            );
-            if !paid.is_zero() {
-                CurrencyOf::<T>::transfer(
-                    &Self::message_account(bridge),
-                    &gateway,
-                    paid,
-                    Preservation::Preserve,
-                )?;
-            }
-            Outbox::<T>::remove(bridge, nonce);
-            if nonce == head {
-                Self::advance_head(bridge, head);
-            } else {
-                Deferred::<T>::mutate(bridge, |deferred| *deferred = deferred.saturating_sub(1));
-            }
-            Self::deposit_event(Event::MessageDispatched {
-                bridge,
-                nonce,
-                paid,
-            });
-            Ok(())
-        }
-
-        /// Defers message `nonce`, the head of the queue of `bridge`: takes it out of the
-        /// line, so that the messages behind it can leave. The message stays in the hub
-        /// with its reserve, and the gateway can send it at any time.
-        ///
-        /// The gateway calls this for a message that is not paid for: the transport
-        /// charges more for it than the hub and the caller pay. The admin may call it at
-        /// any time. Anyone may call it for a message that has been at the head of its
-        /// queue for [`Config::StaleAfter`] blocks: the gateway could not hand it over in
-        /// that time, because the transport refuses it or because no keeper asked.
-        #[pallet::call_index(14)]
-        #[pallet::weight(<T as Config>::WeightInfo::defer_outbound())]
-        pub fn defer_outbound(
-            origin: OriginFor<T>,
-            bridge: BridgeId,
-            nonce: u64,
-        ) -> DispatchResult {
-            if <T as Config>::AdminOrigin::try_origin(origin.clone()).is_err() {
-                let who = ensure_signed(origin)?;
-                let waited = Self::now().saturating_sub(HeadSince::<T>::get(bridge));
-                ensure!(
-                    Gateway::<T>::get().as_ref() == Some(&who) || waited >= T::StaleAfter::get(),
-                    Error::<T>::NotStale
-                );
-            }
-            ensure!(!Paused::<T>::get(), Error::<T>::Paused);
-            ensure!(
-                nonce == NextOutbound::<T>::get(bridge) && nonce < NextMessage::<T>::get(bridge),
-                Error::<T>::NotOutboxHead
-            );
-            Self::advance_head(bridge, nonce);
-            Deferred::<T>::mutate(bridge, |deferred| *deferred = deferred.saturating_add(1));
-            Self::deposit_event(Event::MessageDeferred { bridge, nonce });
-            Ok(())
-        }
-
         /// Pays `amount` of the signer's TAO or tUSD for `destination`, delivered on the
         /// spoke of `bridge`: the stablecoin, canonical TAO or an alpha token. Fails as a
-        /// whole if it would deliver less than `min_out`. The signer also pays the
-        /// bridge's [`MessageReserve`] in TAO into the bridge's account, for the message.
+        /// whole if it would deliver less than `min_out`.
         ///
         /// The weight is that of the heavier of two routes: a swap and a burn at the
         /// bridge, or a swap and a stake. Every other route does a part of one of them,
@@ -1071,7 +982,6 @@ pub mod pallet {
             let who = ensure_signed(origin)?;
             ensure!(!Paused::<T>::get(), Error::<T>::Paused);
             Self::ensure_bridge_enabled(bridge)?;
-            let fee = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
             let amount_out =
                 Self::route_native(&who, bridge, source, amount, &destination, min_out)?;
             Self::deposit_event(Event::BridgedOut {
@@ -1081,27 +991,7 @@ pub mod pallet {
                 amount,
                 destination,
                 amount_out,
-                fee,
             });
-            Ok(())
-        }
-
-        /// Sets the account of the gateway contract, or removes it. The account must hold
-        /// the existential deposit already: the hub hands it only what it pays on to the
-        /// transport. The TAO for messages is in the bridges' accounts, so a new gateway
-        /// starts with all of it.
-        #[pallet::call_index(3)]
-        #[pallet::weight(<T as Config>::WeightInfo::set_gateway())]
-        pub fn set_gateway(origin: OriginFor<T>, gateway: Option<T::AccountId>) -> DispatchResult {
-            <T as Config>::AdminOrigin::ensure_origin(origin)?;
-            if let Some(account) = &gateway {
-                ensure!(
-                    CurrencyOf::<T>::balance(account) >= CurrencyOf::<T>::minimum_balance(),
-                    Error::<T>::GatewayNotFunded
-                );
-            }
-            Gateway::<T>::set(gateway.clone());
-            Self::deposit_event(Event::GatewaySet { gateway });
             Ok(())
         }
 
@@ -1283,73 +1173,8 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Sets what the hub pays the transport for one message to the spoke of `bridge`.
-        ///
-        /// - `reserve`: what the hub sets aside for each message that has not left. Set it
-        ///   above what the transport charges. Zero is refused: the reserve is what bounds
-        ///   the messages that have not left, and what a message of the order limit costs
-        ///   the account that asks for it.
-        /// - `ceiling`: the most the hub pays for one message, at least `reserve`. What a
-        ///   message costs above the reserve comes from what the bridge's account holds
-        ///   beyond the reserves of those messages. It is the bound on what a wrong price
-        ///   from the transport can take for one message.
-        ///
-        /// A bridge takes no order before this is set. Fails if the bridge's account does
-        /// not hold the new reserve for every message that has not left and every order
-        /// slot that is out: pay in first ([`Pallet::fund_messages`]).
-        #[pallet::call_index(12)]
-        #[pallet::weight(<T as Config>::WeightInfo::set_message_reserve())]
-        pub fn set_message_reserve(
-            origin: OriginFor<T>,
-            bridge: BridgeId,
-            reserve: TaoBalance,
-            ceiling: TaoBalance,
-        ) -> DispatchResult {
-            <T as Config>::AdminOrigin::ensure_origin(origin)?;
-            Self::ensure_bridge_known(bridge)?;
-            ensure!(!reserve.is_zero(), Error::<T>::ZeroReserve);
-            ensure!(ceiling >= reserve, Error::<T>::CeilingBelowReserve);
-            ensure!(
-                Self::holds_reserve(bridge, reserve, Self::backed(bridge)),
-                Error::<T>::MessagesNotFunded
-            );
-            // From now the hub serves the bridge: it shares the limits of its chain.
-            ChainPortals::<T>::try_mutate(Self::chain_of(bridge)?, |portals| {
-                if portals.contains(&bridge) {
-                    return Ok(());
-                }
-                portals
-                    .try_push(bridge)
-                    .map_err(|_| Error::<T>::TooManyPortals)
-            })?;
-            MessageReserve::<T>::insert(bridge, reserve);
-            MessageCeiling::<T>::insert(bridge, ceiling);
-            Self::deposit_event(Event::MessageReserveSet {
-                bridge,
-                reserve,
-                ceiling,
-            });
-            Ok(())
-        }
-
-        /// Pays `amount` of the signer's TAO into the account of `bridge`, for the
-        /// transport of messages to the bridge's spoke. Anyone may pay. The operator of a
-        /// spoke pays in what the spoke's portal collected as answer fees. What is paid in
-        /// is spent on messages and cannot be taken back.
-        #[pallet::call_index(13)]
-        #[pallet::weight(<T as Config>::WeightInfo::fund_messages())]
-        pub fn fund_messages(
-            origin: OriginFor<T>,
-            bridge: BridgeId,
-            amount: TaoBalance,
-        ) -> DispatchResult {
-            let who = ensure_signed(origin)?;
-            Self::ensure_bridge_known(bridge)?;
-            Self::pay_for_messages(&who, bridge, amount)
-        }
-
         /// Passes over the next order of `bridge` without reading it, so that the orders
-        /// behind it can settle. For an order that the gateway cannot decode: what its
+        /// behind it can settle. For an order that the validators cannot agree on or the hub cannot decode: what its
         /// payer locked stays on the spoke and has to be returned by governance.
         #[pallet::call_index(11)]
         #[pallet::weight(<T as Config>::WeightInfo::skip_order())]
@@ -1386,16 +1211,17 @@ pub mod pallet {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             Self::ensure_bridge_known(bridge)?;
             ensure!(max < T::MaxOutbox::get(), Error::<T>::TooManyOrderSlots);
+            // From now the hub serves the bridge: it shares the limits of its chain.
+            Self::serve(bridge, Self::chain_of(bridge)?)?;
             MaxOrderSlots::<T>::insert(bridge, max);
             Self::deposit_event(Event::MaxOrderSlotsSet { bridge, max });
             Ok(())
         }
 
         /// Sends the portal of `bridge` the bridge's order limit in a message of its own,
-        /// after the hub raised the limit as far as it has room. Anyone may call this. The
-        /// signer pays the bridge's [`MessageCeiling`] in TAO into the bridge's account:
-        /// the most that the hub pays the transport for one message. So the message never
-        /// costs the account more than it brought, however often someone asks for one.
+        /// after the hub raised the limit as far as it has room. Anyone may call this, but
+        /// only when it gives the portal slots that it does not have: the queue is not
+        /// filled with messages that tell the portal nothing new.
         ///
         /// The limit goes to a portal with the hub's payments. This is for a portal that
         /// is short of slots while no payment brings it the limit: at the start, after
@@ -1408,12 +1234,10 @@ pub mod pallet {
         #[pallet::call_index(16)]
         #[pallet::weight(<T as Config>::WeightInfo::grant_slots())]
         pub fn grant_slots(origin: OriginFor<T>, bridge: BridgeId) -> DispatchResult {
-            let who = ensure_signed(origin)?;
+            ensure_signed(origin)?;
             ensure!(!Paused::<T>::get(), Error::<T>::Paused);
             Self::ensure_bridge_enabled(bridge)?;
-            let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
-            let price = MessageCeiling::<T>::get(bridge).max(reserve);
-            Self::pay_for_messages(&who, bridge, price)?;
+            ensure!(Self::grantable(bridge) != 0, Error::<T>::NoSlotsToGrant);
             Self::enqueue(bridge, Message::OrderLimit { limit: 0 })?;
             ensure!(Self::order_slots(bridge) != 0, Error::<T>::NoSlotsToGrant);
             Ok(())
@@ -1483,10 +1307,9 @@ pub mod pallet {
         }
 
         /// Sends the portal of `bridge` the limits of its chain as they are now: the
-        /// chain's limits, or with `netuid` the hourly rate of that subnet. Anyone may
-        /// call this. As for a message of the order limit ([`Pallet::grant_slots`]), the
-        /// signer pays the bridge's [`MessageCeiling`] in TAO into the bridge's account, so
-        /// the message never costs the account more than it brought.
+        /// chain's limits, or with `netuid` the hourly rate of that subnet. Only the admin:
+        /// messages are free, and a free call that anyone could repeat would fill the
+        /// bridge's queue.
         ///
         /// This is for a portal that does not have the hub's limits: a new portal, or one
         /// whose message was not queued or did not arrive. The message says the version
@@ -1498,12 +1321,13 @@ pub mod pallet {
             bridge: BridgeId,
             netuid: Option<NetUid>,
         ) -> DispatchResult {
-            let who = ensure_signed(origin)?;
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
             ensure!(!Paused::<T>::get(), Error::<T>::Paused);
             let chain = Self::chain_of(bridge)?;
-            let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
-            let price = MessageCeiling::<T>::get(bridge).max(reserve);
-            Self::pay_for_messages(&who, bridge, price)?;
+            ensure!(
+                ChainPortals::<T>::get(chain).contains(&bridge),
+                Error::<T>::BridgeDisabled
+            );
             let version = LimitsVersion::<T>::get(chain);
             let message = match netuid {
                 Some(netuid) => Message::NetuidLimit {
@@ -1731,6 +1555,188 @@ pub mod pallet {
                 }),
             }
         }
+
+        /// An attestation of a bridge validator: an unsigned transaction, signed by the
+        /// validator's bridge key. See [`crate::transport`]. Free, admitted only as
+        /// [`Pallet::validate_attestation`] allows.
+        ///
+        /// The weight is that of an order that the attestation may complete and the hub
+        /// settles; what it does not use is given back.
+        #[pallet::call_index(29)]
+        #[pallet::weight(Pallet::<T>::attest_weight())]
+        pub fn attest(
+            origin: OriginFor<T>,
+            attestation: Attestation,
+            signature: [u8; 65],
+        ) -> DispatchResultWithPostInfo {
+            ensure_none(origin)?;
+            let (validator, position) = Self::validate_attestation(&attestation, &signature)
+                .map_err(|_| Error::<T>::InvalidAttestation)?;
+            AttestationsInBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+            let settled = Self::record_attestation(attestation, validator, position)?;
+            let weight = if settled {
+                Self::attest_weight()
+            } else {
+                <T as Config>::WeightInfo::attest()
+            };
+            Ok(Some(weight).into())
+        }
+
+        /// Registers a bridge validator by the Ethereum address of its bridge key. Only the
+        /// admin. A new epoch begins: the portals learn the new set in a message that the
+        /// set before the change signs.
+        #[pallet::call_index(30)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn add_bridge_authority(origin: OriginFor<T>, key: H160) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let mut validators = BridgeAuthorities::<T>::get();
+            ensure!(!validators.contains(&key), Error::<T>::AuthorityExists);
+            validators
+                .try_push(key)
+                .map_err(|_| Error::<T>::TooManyAuthorities)?;
+            let threshold = BridgeThreshold::<T>::get().max(1);
+            Self::change_authorities(validators, threshold)
+        }
+
+        /// Removes a bridge validator. Only the admin. A threshold above the number of
+        /// validators left falls to that number.
+        #[pallet::call_index(31)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn remove_bridge_authority(origin: OriginFor<T>, key: H160) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let mut validators = BridgeAuthorities::<T>::get();
+            let position = validators
+                .iter()
+                .position(|validator| *validator == key)
+                .ok_or(Error::<T>::AuthorityUnknown)?;
+            validators.remove(position);
+            let threshold = BridgeThreshold::<T>::get().min(validators.len() as u32);
+            Self::change_authorities(validators, threshold)
+        }
+
+        /// Sets how many bridge validators must agree: any number from one to their
+        /// number. Only the admin.
+        #[pallet::call_index(32)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn set_bridge_threshold(origin: OriginFor<T>, threshold: u32) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let validators = BridgeAuthorities::<T>::get();
+            ensure!(
+                threshold >= 1 && threshold <= validators.len() as u32,
+                Error::<T>::InvalidThreshold
+            );
+            Self::change_authorities(validators, threshold)
+        }
+
+        /// Starts the bridges of `target`: every bridge, those of one chain, or one. Only
+        /// the admin. A bridge starts disabled on Bittensor and on its chain; from this
+        /// call the hub takes its orders, and the portal takes orders once the start
+        /// message that this queues reaches it. Fails if no bridge of the target was
+        /// waiting to start.
+        #[pallet::call_index(33)]
+        #[pallet::weight(<T as Config>::WeightInfo::start())]
+        pub fn start(origin: OriginFor<T>, target: StartTarget) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let mut started = false;
+            let bridges: Vec<(BridgeId, pallet_tusd::Bridge)> =
+                pallet_tusd::Bridges::<T>::iter().collect();
+            for (bridge, terms) in bridges {
+                let matches = match target {
+                    StartTarget::All => true,
+                    StartTarget::Chain(chain) => terms.route.origin == chain,
+                    StartTarget::Bridge(id) => id == bridge,
+                };
+                if !matches || terms.enabled || terms.route.origin == OriginChain::Bittensor {
+                    continue;
+                }
+                pallet_tusd::Pallet::<T>::set_enabled(bridge, true)?;
+                Self::enqueue(bridge, Message::Start)?;
+                let chain = terms.route.origin;
+                // From now the hub serves the bridge: it shares the limits of its chain.
+                Self::serve(bridge, chain)?;
+                Self::enqueue(
+                    bridge,
+                    Message::Limits {
+                        version: LimitsVersion::<T>::get(chain),
+                        limits: BridgeLimits::<T>::get(chain),
+                    },
+                )?;
+                Self::deposit_event(Event::BridgeStarted { bridge });
+                started = true;
+            }
+            ensure!(started, Error::<T>::AlreadyStarted);
+            Ok(())
+        }
+
+        /// Sets how long the bridge validators wait on `chain` before they attest what
+        /// happened there. Only the admin.
+        #[pallet::call_index(34)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn set_chain_confirmations(
+            origin: OriginFor<T>,
+            chain: OriginChain,
+            confirmations: Confirmations,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            ChainConfirmations::<T>::insert(chain, confirmations);
+            Self::deposit_event(Event::ConfirmationsSet {
+                chain,
+                confirmations,
+            });
+            Ok(())
+        }
+
+        /// Sets the Hyperlane Mailbox that delivers the hub's messages to the portal of
+        /// `bridge`: the validators read from it which messages were delivered. Only the
+        /// admin.
+        #[pallet::call_index(35)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn set_bridge_mailbox(
+            origin: OriginFor<T>,
+            bridge: BridgeId,
+            mailbox: H160,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            Self::ensure_bridge_known(bridge)?;
+            BridgeMailbox::<T>::insert(bridge, mailbox);
+            Self::deposit_event(Event::BridgeMailboxSet { bridge, mailbox });
+            Ok(())
+        }
+    }
+
+    #[pallet::validate_unsigned]
+    impl<T: Config> ValidateUnsigned for Pallet<T> {
+        type Call = Call<T>;
+
+        /// Admits an attestation of a bridge validator with a valid signature of a
+        /// registered bridge key, once for each validator, kind and message.
+        fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+            let Call::attest {
+                attestation,
+                signature,
+            } = call
+            else {
+                return InvalidTransaction::Call.into();
+            };
+            let (validator, _) = Self::validate_attestation(attestation, signature)?;
+            let (bridge, nonce) = attestation.subject();
+            ValidTransaction::with_tag_prefix("RailsAttestation")
+                .priority(TransactionPriority::MAX / 2)
+                .and_provides((attestation.kind(), bridge, nonce, validator))
+                .longevity(64)
+                .propagate(true)
+                .build()
+        }
+
+        /// As [`Self::validate_unsigned`], and only while the block has room for one more
+        /// attestation.
+        fn pre_dispatch(call: &Self::Call) -> Result<(), TransactionValidityError> {
+            ensure!(
+                AttestationsInBlock::<T>::get() < T::MaxAttestationsPerBlock::get(),
+                InvalidTransaction::ExhaustsResources
+            );
+            Self::validate_unsigned(TransactionSource::InBlock, call).map(|_| ())
+        }
     }
 }
 
@@ -1767,7 +1773,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// At least the weight of what the unstakes of an order that sells `source` do on top
-    /// of the benchmarks of [`Pallet::execute`]: the staking pallet reads the stake at
+    /// of the benchmarks of the settlement of an order: the staking pallet reads the stake at
     /// every hotkey that the vault stakes at. The benchmarks measure a vault that stakes
     /// where the hub put its stake for them. A vault can have more hotkeys in its list:
     /// those of validators that left a basket, and what was sent to the vault before the
@@ -1775,9 +1781,9 @@ impl<T: Config> Pallet<T> {
     ///
     /// This counts the whole list for each unstake, and so counts again what the
     /// benchmarks read of their own vault's list: too much by a few reads, never too
-    /// little. An order that sells stakes nothing for its vault before it unstakes, and
-    /// only the gateway sends an order, in a call that is weighed when it runs: the list
-    /// is no longer at the unstake than it is now.
+    /// little. An order that sells stakes nothing for its vault before it unstakes. An
+    /// attestation that settles an order is weighed for the longest list that the staking
+    /// pallet allows ([`Pallet::settle_weight`]); this is the part of one order.
     pub fn unstake_walks(source: SpokeAsset) -> Weight {
         match source {
             SpokeAsset::Stable | SpokeAsset::Tao => Weight::zero(),
@@ -1795,67 +1801,8 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// The account that holds the TAO for the transport of messages to the spoke of
-    /// `bridge`. It keeps the existential deposit; the rest is the bridge's budget.
-    pub fn message_account(bridge: BridgeId) -> T::AccountId {
-        <T as Config>::PalletId::get().into_sub_account_truncating((*b"msg/", bridge))
-    }
-
-    /// What the account of `bridge` can pay the transport: its balance less the existential
-    /// deposit, which it keeps.
-    pub fn message_budget(bridge: BridgeId) -> TaoBalance {
-        CurrencyOf::<T>::reducible_balance(
-            &Self::message_account(bridge),
-            Preservation::Preserve,
-            Fortitude::Polite,
-        )
-    }
-
-    /// The most the hub pays the transport for one message of `bridge` now: the bridge's
-    /// reserve, and above it what the account holds beyond the reserves in use, up to the
-    /// bridge's ceiling. The reserves in use are those of the messages that have not left
-    /// and of the order slots that are out.
-    pub fn message_limit(bridge: BridgeId) -> TaoBalance {
-        let reserve = MessageReserve::<T>::get(bridge)
-            .unwrap_or_default()
-            .to_u64();
-        let reserved = u128::from(reserve).saturating_mul(u128::from(Self::backed(bridge)));
-        let spare = u128::from(Self::message_budget(bridge).to_u64()).saturating_sub(reserved);
-        let ceiling = MessageCeiling::<T>::get(bridge).to_u64().max(reserve);
-        u64::try_from(u128::from(reserve).saturating_add(spare))
-            .unwrap_or(u64::MAX)
-            .min(ceiling)
-            .into()
-    }
-
-    /// The message at the head of the queue of `bridge`, and where the gateway sends it:
-    /// the transport domain and portal of the bridge.
-    pub fn next_outbound(bridge: BridgeId) -> Option<(u32, H256, Outbound)> {
-        let head = NextOutbound::<T>::get(bridge);
-        (head < NextMessage::<T>::get(bridge))
-            .then(|| Self::outbound(bridge, head))
-            .flatten()
-    }
-
-    /// Message `nonce` of `bridge`, if the gateway can take it now, and where the gateway
-    /// sends it. The gateway can take the head of the bridge's queue and the deferred
-    /// messages.
-    pub fn outbound(bridge: BridgeId, nonce: u64) -> Option<(u32, H256, Outbound)> {
-        if nonce > NextOutbound::<T>::get(bridge) || Paused::<T>::get() {
-            return None;
-        }
-        let message = Outbox::<T>::get(bridge, nonce)?;
-        let route = pallet_tusd::Bridges::<T>::get(bridge)?.route;
-        let outbound = Outbound {
-            bridge,
-            nonce,
-            message,
-        };
-        Some((route.domain, route.portal, outbound))
-    }
-
     /// What an order from the spoke of `bridge` would deliver now, or why it would be
-    /// refunded. Runs the order as [`Pallet::execute`] would and undoes it. As there, the
+    /// refunded. Runs the order as its settlement would and undoes it. As there, the
     /// order uses an order slot. If none is out, the quote fails unless the answer has
     /// room all the same: the portal holds no slot then, and takes no order.
     pub fn quote_order(
@@ -1957,16 +1904,11 @@ impl<T: Config> Pallet<T> {
                 "a bridge's order slots take every place of its queue"
             );
         }
-        ensure!(
-            MessageReserve::<T>::iter_values().all(|reserve| !reserve.is_zero()),
-            "a bridge's reserve for a message is zero"
-        );
         for (chain, portals) in ChainPortals::<T>::iter() {
             ensure!(
                 portals
                     .iter()
-                    .all(|bridge| Self::chain_of(*bridge) == Ok(chain)
-                        && MessageReserve::<T>::contains_key(bridge)),
+                    .all(|bridge| Self::chain_of(*bridge) == Ok(chain)),
                 "a chain lists a bridge that is not one of its own, or that the hub does not serve"
             );
         }
@@ -1974,31 +1916,13 @@ impl<T: Config> Pallet<T> {
             BridgeEscrow::<T>::iter().next().is_none(),
             "gamma is in escrow, and lock-and-mint is not in this version"
         );
-        for (bridge, tail) in NextMessage::<T>::iter() {
-            let head = NextOutbound::<T>::get(bridge);
-            let places = tail
-                .saturating_sub(head)
-                .saturating_add(Self::order_slots(bridge));
+        for (bridge, _) in NextMessage::<T>::iter() {
+            let pending = Outbox::<T>::iter_key_prefix(bridge).count() as u64;
             ensure!(
-                head <= tail && places <= u64::from(T::MaxOutbox::get()),
-                "a bridge's queue is out of bounds"
-            );
-            // Every message from the head on is there, and the messages below the head
-            // that are there are the deferred ones.
-            let (in_line, deferred) = Outbox::<T>::iter_key_prefix(bridge).fold(
-                (0u64, 0u64),
-                |(in_line, deferred), nonce| {
-                    if nonce >= head {
-                        (in_line.saturating_add(1), deferred)
-                    } else {
-                        (in_line, deferred.saturating_add(1))
-                    }
-                },
-            );
-            ensure!(
-                in_line == tail.saturating_sub(head)
-                    && deferred == u64::from(Deferred::<T>::get(bridge)),
-                "a bridge's messages differ from the count of them"
+                pending == u64::from(Pending::<T>::get(bridge))
+                    && pending.saturating_add(Self::order_slots(bridge))
+                        <= u64::from(T::MaxOutbox::get()),
+                "a bridge's queue is out of bounds, or differs from the count of it"
             );
             // No message says more than the hub's own count of the changes of its limits,
             // and none mints wrapped gamma.
@@ -2006,7 +1930,7 @@ impl<T: Config> Pallet<T> {
                 .map(LimitsVersion::<T>::get)
                 .unwrap_or_default();
             ensure!(
-                Outbox::<T>::iter_prefix_values(bridge).all(|message| match message {
+                Outbox::<T>::iter_prefix_values(bridge).all(|record| match record.message {
                     Message::Limits { version: said, .. }
                     | Message::NetuidLimit { version: said, .. } => said <= version,
                     Message::MintGamma { .. } => false,
@@ -2014,26 +1938,15 @@ impl<T: Config> Pallet<T> {
                 }),
                 "a bridge's queue holds limits of a version that the hub has not reached, or a mint of wrapped gamma"
             );
-            ensure!(
-                Self::holds_reserve(
-                    bridge,
-                    MessageReserve::<T>::get(bridge).unwrap_or_default(),
-                    Self::backed(bridge)
-                ),
-                "a bridge's account holds less than its reserves in use"
-            );
         }
-        Ok(())
-    }
-
-    /// The account of the gateway, if `origin` is signed by it.
-    fn ensure_gateway(origin: OriginFor<T>) -> Result<T::AccountId, DispatchError> {
-        let who = ensure_signed(origin)?;
+        let validators = BridgeAuthorities::<T>::get();
+        let threshold = BridgeThreshold::<T>::get();
         ensure!(
-            Gateway::<T>::get().as_ref() == Some(&who),
-            Error::<T>::NotGateway
+            (validators.is_empty() && threshold == 0)
+                || (threshold >= 1 && threshold as usize <= validators.len()),
+            "the threshold of the bridge validators is out of range"
         );
-        Ok(who)
+        Ok(())
     }
 
     fn ensure_bridge_known(bridge: BridgeId) -> DispatchResult {
@@ -2114,57 +2027,84 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Queues `message` for the portal of `bridge` under the bridge's next nonce, if the
-    /// queue and the bridge's account have room for it ([`Pallet::ensure_room`]). A
-    /// payment, and a message of the order limit alone, take the bridge's order limit
-    /// along, after the hub raised it as far as there is room for that too
-    /// ([`Pallet::raise_order_limit`]).
+    /// queue has room for it ([`Pallet::ensure_room`]), as a Hyperlane message and a leaf
+    /// of the hub's tree. A payment, and a message of the order limit alone, take the
+    /// bridge's order limit along, after the hub raised it as far as there is room for
+    /// that too ([`Pallet::raise_order_limit`]).
+    ///
+    /// Before the bridge is started, only its start and the sets of bridge validators go
+    /// to it.
     pub(crate) fn enqueue(bridge: BridgeId, mut message: Message) -> DispatchResult {
         // Reserved for lock-and-mint: no call queues it, and none could.
         ensure!(
             !matches!(message, Message::MintGamma { .. }),
             Error::<T>::LockAndMintDisabled
         );
+        let terms = pallet_tusd::Bridges::<T>::get(bridge).ok_or(Error::<T>::BridgeDisabled)?;
+        ensure!(
+            terms.enabled || matches!(message, Message::Start | Message::ValidatorSet { .. }),
+            Error::<T>::BridgeDisabled
+        );
         Self::ensure_room(bridge)?;
         let nonce = NextMessage::<T>::get(bridge);
-        if nonce == NextOutbound::<T>::get(bridge) {
-            // The queue was empty: this message is its head from now.
-            HeadSince::<T>::insert(bridge, Self::now());
-        }
         NextMessage::<T>::insert(bridge, nonce.saturating_add(1));
-        // The message has its place and its reserve. What is left decides the limit.
+        // The message has its place. What is left decides the limit.
         match &mut message {
             Message::Credit { order_limit, .. } | Message::OrderLimit { limit: order_limit } => {
                 *order_limit = Self::raise_order_limit(bridge)
             }
-            Message::RegisterToken { .. }
-            | Message::Limits { .. }
-            | Message::NetuidLimit { .. }
-            | Message::MintGamma { .. }
-            | Message::RegisterBasket { .. } => {}
+            _ => {}
         }
-        Outbox::<T>::insert(bridge, nonce, message);
-        Self::deposit_event(Event::MessageQueued { bridge, nonce });
+        let body = wire::encode_message(&Outbound {
+            bridge,
+            nonce,
+            message: message.clone(),
+        });
+        let bytes = transport::hyperlane_message(
+            u32::try_from(nonce).map_err(|_| Error::<T>::Overflow)?,
+            T::HubDomain::get(),
+            Self::hub_sender(),
+            terms.route.domain,
+            terms.route.portal,
+            &body,
+        );
+        let id = H256(sp_io::hashing::keccak_256(&bytes));
+        let mut tree = Tree::<T>::get();
+        tree.insert(id).map_err(|_| Error::<T>::TreeFull)?;
+        let leaf = tree.count.saturating_sub(1);
+        let root = tree.root();
+        Tree::<T>::put(tree);
+        Outbox::<T>::insert(
+            bridge,
+            nonce,
+            OutboundRecord {
+                message,
+                epoch: AuthorityEpoch::<T>::get(),
+                leaf,
+                root,
+                id,
+                queued_at: Self::now(),
+            },
+        );
+        Pending::<T>::mutate(bridge, |pending| *pending = pending.saturating_add(1));
+        Self::deposit_event(Event::MessageQueued {
+            bridge,
+            nonce,
+            id,
+            leaf,
+        });
         Ok(())
     }
 
-    /// Passes only if `bridge` can have one more message. The queue must have a place
-    /// that neither a message in line nor an order slot takes ([`Config::MaxOutbox`]). And
-    /// the bridge's account must hold the bridge's [`MessageReserve`] for every reserve
-    /// in use and for one more ([`Pallet::backed`]). The hub queues nothing that it could
-    /// not pay the transport for.
-    ///
-    /// Deferred messages take no place in the queue. So a bridge whose messages are
-    /// deferred, because nobody pays what the transport charges, still has room.
+    /// Passes only if `bridge` can have one more message: the queue must have a place
+    /// that neither a message that waits nor an order slot takes ([`Config::MaxOutbox`]).
+    /// When the queue is full, the bridge takes no order until delivered messages free
+    /// their places.
     pub(crate) fn ensure_room(bridge: BridgeId) -> DispatchResult {
-        let places = Self::in_line(bridge).saturating_add(Self::order_slots(bridge));
+        let places = u64::from(Pending::<T>::get(bridge)).saturating_add(Self::order_slots(bridge));
         ensure!(
             places < u64::from(T::MaxOutbox::get()),
             Error::<T>::OutboxFull
-        );
-        let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
-        ensure!(
-            Self::holds_reserve(bridge, reserve, Self::backed(bridge).saturating_add(1)),
-            Error::<T>::MessagesNotFunded
         );
         Ok(())
     }
@@ -2174,7 +2114,7 @@ impl<T: Config> Pallet<T> {
     /// are free for the order's answer from now. An order that is not below the limit
     /// was sent without a slot: the hub takes it only if its answer has room all the
     /// same.
-    fn take_order(bridge: BridgeId, nonce: u64) -> DispatchResult {
+    pub(crate) fn take_order(bridge: BridgeId, nonce: u64) -> DispatchResult {
         if nonce >= OrderLimit::<T>::get(bridge) {
             Self::ensure_room(bridge)?;
         }
@@ -2207,31 +2147,31 @@ impl<T: Config> Pallet<T> {
     }
 
     /// How many more order slots the hub can give the portal of `bridge` now: what is
-    /// missing of [`MaxOrderSlots`], as far as the bridge's queue has places and the
-    /// bridge's account holds reserves beyond those in use.
+    /// missing of [`MaxOrderSlots`], as far as the bridge's queue has places.
     pub fn grantable(bridge: BridgeId) -> u64 {
-        let Some(reserve) = MessageReserve::<T>::get(bridge) else {
+        if MaxOrderSlots::<T>::get(bridge) == 0 {
             return 0;
-        };
+        }
         let out = Self::order_slots(bridge);
         let missing = u64::from(MaxOrderSlots::<T>::get(bridge)).saturating_sub(out);
         let places = u64::from(T::MaxOutbox::get())
-            .saturating_sub(Self::in_line(bridge))
-            .saturating_sub(out);
-        let in_use = u128::from(reserve.to_u64()).saturating_mul(u128::from(Self::backed(bridge)));
-        let free = u128::from(Self::message_budget(bridge).to_u64()).saturating_sub(in_use);
-        let affordable = free
-            .checked_div(u128::from(reserve.to_u64()))
-            .unwrap_or(u128::MAX);
-        let room = u128::from(places).min(affordable);
-        missing.min(u64::try_from(room).unwrap_or(u64::MAX))
+            .saturating_sub(u64::from(Pending::<T>::get(bridge)))
+            .saturating_sub(out)
+            // One place stays free for the message that brings the limit.
+            .saturating_sub(1);
+        missing.min(places)
     }
 
-    /// Moves the head of the queue of `bridge` on from message `head`, which leaves the
-    /// line. The next message, if there is one, is the head from this block.
-    fn advance_head(bridge: BridgeId, head: u64) {
-        NextOutbound::<T>::insert(bridge, head.saturating_add(1));
-        HeadSince::<T>::insert(bridge, Self::now());
+    /// Counts `bridge` among the portals of `chain`, which share the chain's limits.
+    fn serve(bridge: BridgeId, chain: OriginChain) -> DispatchResult {
+        ChainPortals::<T>::try_mutate(chain, |portals| {
+            if portals.contains(&bridge) {
+                return Ok(());
+            }
+            portals
+                .try_push(bridge)
+                .map_err(|_| Error::<T>::TooManyPortals.into())
+        })
     }
 
     /// The number of this block.
@@ -2239,48 +2179,6 @@ impl<T: Config> Pallet<T> {
         frame_system::Pallet::<T>::block_number()
             .try_into()
             .unwrap_or(u32::MAX)
-    }
-
-    /// How many messages wait in the queue of `bridge`.
-    fn in_line(bridge: BridgeId) -> u64 {
-        NextMessage::<T>::get(bridge).saturating_sub(NextOutbound::<T>::get(bridge))
-    }
-
-    /// How many messages of `bridge` have not left: those in line and those deferred.
-    pub fn waiting(bridge: BridgeId) -> u64 {
-        Self::in_line(bridge).saturating_add(u64::from(Deferred::<T>::get(bridge)))
-    }
-
-    /// How many reserves of `bridge` are in use: one for each message that has not left,
-    /// and one for each order slot that is out.
-    pub fn backed(bridge: BridgeId) -> u64 {
-        Self::waiting(bridge).saturating_add(Self::order_slots(bridge))
-    }
-
-    /// Whether the account of `bridge` can pay `reserve` for each of `messages` messages.
-    fn holds_reserve(bridge: BridgeId, reserve: TaoBalance, messages: u64) -> bool {
-        u128::from(Self::message_budget(bridge).to_u64())
-            >= u128::from(reserve.to_u64()).saturating_mul(u128::from(messages))
-    }
-
-    /// Moves `amount` of `who`'s TAO into the account of `bridge`.
-    pub(crate) fn pay_for_messages(
-        who: &T::AccountId,
-        bridge: BridgeId,
-        amount: TaoBalance,
-    ) -> DispatchResult {
-        CurrencyOf::<T>::transfer(
-            who,
-            &Self::message_account(bridge),
-            amount,
-            Preservation::Expendable,
-        )?;
-        Self::deposit_event(Event::MessagesFunded {
-            who: who.clone(),
-            bridge,
-            amount,
-        });
-        Ok(())
     }
 
     /// The name and symbol of the alpha token of `netuid`, from the identity the subnet

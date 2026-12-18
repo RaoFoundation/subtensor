@@ -295,6 +295,12 @@ impl frame_system::offchain::CreateBare<pallet_drand::Call<Runtime>> for Runtime
     }
 }
 
+impl frame_system::offchain::CreateBare<pallet_rails::Call<Runtime>> for Runtime {
+    fn create_bare(call: Self::RuntimeCall) -> Self::Extrinsic {
+        UncheckedExtrinsic::new_bare(call)
+    }
+}
+
 // Subtensor module
 pub use pallet_scheduler;
 pub use pallet_subtensor;
@@ -2001,7 +2007,10 @@ parameter_types! {
     pub const RailsPalletId: PalletId = PalletId(*b"bt/rails");
     pub const RailsMaxOutbox: u32 = 1_024;
     /// Anyone can defer a message that has been at the head of a queue for an hour.
-    pub const RailsStaleAfter: u32 = prod_or_fast!(300, 40);
+    /// The hub's domain in Hyperlane's messages: Bittensor's EVM chain id, as Hyperlane
+    /// names the chain.
+    pub const RailsHubDomain: u32 = 964;
+    pub const RailsMaxAttestationsPerBlock: u32 = 256;
     pub const RailsReceiptsKept: u64 = 100_000;
     /// The windows of a chain's hourly rates refill over an hour.
     pub const RailsLimitPeriod: u32 = prod_or_fast!(300, 40);
@@ -2058,7 +2067,8 @@ impl pallet_rails::Config for Runtime {
     type PauseOrigin = RailsPauseOrigin;
     type PalletId = RailsPalletId;
     type MaxOutbox = RailsMaxOutbox;
-    type StaleAfter = RailsStaleAfter;
+    type HubDomain = RailsHubDomain;
+    type MaxAttestationsPerBlock = RailsMaxAttestationsPerBlock;
     type ReceiptsKept = RailsReceiptsKept;
     type LimitPeriod = RailsLimitPeriod;
     type BasketPeriod = RailsBasketPeriod;
@@ -3498,12 +3508,22 @@ impl_runtime_apis! {
             Rails::alpha_rate(netuid)
         }
 
-        fn message_account(bridge: subtensor_runtime_common::rails::BridgeId) -> AccountId {
-            Rails::message_account(bridge)
+        fn relayable(
+            bridge: subtensor_runtime_common::rails::BridgeId,
+        ) -> Vec<pallet_rails::transport::Relayable> {
+            Rails::relayable(bridge)
         }
 
-        fn message_budget(bridge: subtensor_runtime_common::rails::BridgeId) -> TaoBalance {
-            Rails::message_budget(bridge)
+        fn hub_identity() -> (u32, sp_core::H256, sp_core::H256) {
+            (RailsHubDomain::get(), Rails::hub_sender(), Rails::hook_id())
+        }
+
+        fn bridge_authorities() -> (u32, Vec<sp_core::H160>, u32) {
+            (
+                pallet_rails::AuthorityEpoch::<Runtime>::get(),
+                pallet_rails::BridgeAuthorities::<Runtime>::get().into_inner(),
+                pallet_rails::BridgeThreshold::<Runtime>::get(),
+            )
         }
 
         fn bridge_limits(

@@ -23,8 +23,8 @@ use crate::{
     mock::*,
     tests::{
         ALICE, BOB, CHUTES, LIUM, SERVICE, STRANGER, assert_hub_empty, assert_invariants, credits,
-        execute, flush, keep_vault_alive, netuid, open_market, order, outbox, outstanding, payer,
-        refunded, settle, settled, wallet,
+        execute, execute_on, flush, keep_vault_alive, netuid, open_market, order, outbox,
+        outstanding, payer, refunded, settle, settled, wallet,
     },
 };
 
@@ -86,11 +86,7 @@ fn open_service() {
 /// The hub serves one more bridge of `chain`.
 fn serve(bridge: u32, chain: OriginChain) -> sp_runtime::DispatchResult {
     open_bridge(bridge, chain);
-    fund_tao(
-        Rails::message_account(bridge),
-        EXISTENTIAL_DEPOSIT + FREE_MESSAGES,
-    );
-    Rails::set_message_reserve(RuntimeOrigin::root(), bridge, 1.into(), 1.into())
+    Rails::set_max_order_slots(RuntimeOrigin::root(), bridge, 0)
 }
 
 // ---------------------------------------------------------------- who sets limits
@@ -102,7 +98,6 @@ fn only_the_admin_sets_limits() {
         for origin in [
             RuntimeOrigin::signed(ALICE),
             RuntimeOrigin::signed(GUARDIAN),
-            RuntimeOrigin::signed(GATEWAY),
             RuntimeOrigin::none(),
         ] {
             assert_noop!(
@@ -723,12 +718,7 @@ fn the_portals_of_one_chain_share_its_limits() {
                 deadline: u64::MAX,
             };
             let nonce = order.nonce;
-            assert_ok!(Rails::execute(
-                RuntimeOrigin::signed(GATEWAY),
-                BASE_TWO,
-                portal(BASE_TWO),
-                order
-            ));
+            assert_ok!(execute_on(BASE_TWO, order));
             Receipts::<Test>::get(BASE_TWO, nonce).unwrap().outcome
         };
 
@@ -770,21 +760,12 @@ fn the_hub_serves_a_bounded_number_of_portals_of_one_chain() {
         );
         let one_more = 1_000 + MAX_CHAIN_PORTALS;
         open_bridge(one_more, optimism);
-        fund_tao(
-            Rails::message_account(one_more),
-            EXISTENTIAL_DEPOSIT + FREE_MESSAGES,
-        );
         assert_noop!(
-            Rails::set_message_reserve(RuntimeOrigin::root(), one_more, 1.into(), 1.into()),
+            Rails::set_max_order_slots(RuntimeOrigin::root(), one_more, 0),
             Error::<Test>::TooManyPortals
         );
-        // A bridge that the hub serves already sets its reserve again.
-        assert_ok!(Rails::set_message_reserve(
-            RuntimeOrigin::root(),
-            1_000,
-            2.into(),
-            2.into()
-        ));
+        // A bridge that the hub serves already sets its slots again.
+        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), 1_000, 2));
         Rails::do_try_state().unwrap();
     });
 }
@@ -806,8 +787,14 @@ fn a_change_of_the_limits_goes_to_every_portal_of_the_chain() {
             version: 2,
             limits: tight,
         };
-        assert_eq!(Outbox::<Test>::get(BASE, 0), Some(message.clone()));
-        assert_eq!(Outbox::<Test>::get(BASE_TWO, 0), Some(message));
+        assert_eq!(
+            Outbox::<Test>::get(BASE, 0).map(|record| record.message),
+            Some(message.clone())
+        );
+        assert_eq!(
+            Outbox::<Test>::get(BASE_TWO, 0).map(|record| record.message),
+            Some(message)
+        );
         // The portal of another chain hears nothing.
         assert_eq!(NextMessage::<Test>::get(ETHEREUM), 0);
 
@@ -822,8 +809,14 @@ fn a_change_of_the_limits_goes_to_every_portal_of_the_chain() {
             netuid: netuid(CHUTES),
             hourly: Some((50 * UNIT).into()),
         };
-        assert_eq!(Outbox::<Test>::get(BASE, 1), Some(message.clone()));
-        assert_eq!(Outbox::<Test>::get(BASE_TWO, 1), Some(message));
+        assert_eq!(
+            Outbox::<Test>::get(BASE, 1).map(|record| record.message),
+            Some(message.clone())
+        );
+        assert_eq!(
+            Outbox::<Test>::get(BASE_TWO, 1).map(|record| record.message),
+            Some(message)
+        );
         assert_eq!(LimitsVersion::<Test>::get(BASE_CHAIN), 3);
         Rails::do_try_state().unwrap();
     });
@@ -862,18 +855,8 @@ fn the_limits_hold_on_the_hub_when_a_portals_queue_has_no_room() {
         );
         flush();
 
-        // Anyone has the hub send the portal its limits, and pays for that message.
-        fund_tao(BOB, UNIT);
-        let account = Balances::free_balance(Rails::message_account(BASE));
-        assert_ok!(Rails::send_bridge_limits(
-            RuntimeOrigin::signed(BOB),
-            BASE,
-            None
-        ));
-        assert_eq!(
-            Balances::free_balance(Rails::message_account(BASE)),
-            account + TaoBalance::from(1)
-        );
+        // The admin has the hub send the portal its limits.
+        assert_ok!(Rails::send_bridge_limits(RuntimeOrigin::root(), BASE, None));
         assert_eq!(
             outbox(),
             vec![Outbound {
@@ -890,9 +873,8 @@ fn the_limits_hold_on_the_hub_when_a_portals_queue_has_no_room() {
 }
 
 #[test]
-fn anyone_has_the_hub_send_a_portal_its_limits_again() {
+fn the_admin_has_the_hub_send_a_portal_its_limits_again() {
     new_test_ext().execute_with(|| {
-        fund_tao(BOB, UNIT);
         assert_ok!(Rails::set_bridge_netuid_limit(
             RuntimeOrigin::root(),
             BASE_CHAIN,
@@ -905,7 +887,7 @@ fn anyone_has_the_hub_send_a_portal_its_limits_again() {
         // version of the chain's limits as it is now.
         for (subnet, hourly) in [(CHUTES, Some(TusdBalance::from(50 * UNIT))), (LIUM, None)] {
             assert_ok!(Rails::send_bridge_limits(
-                RuntimeOrigin::signed(BOB),
+                RuntimeOrigin::root(),
                 BASE,
                 Some(netuid(subnet))
             ));
@@ -918,11 +900,7 @@ fn anyone_has_the_hub_send_a_portal_its_limits_again() {
                 }
             );
         }
-        assert_ok!(Rails::send_bridge_limits(
-            RuntimeOrigin::signed(BOB),
-            BASE,
-            None
-        ));
+        assert_ok!(Rails::send_bridge_limits(RuntimeOrigin::root(), BASE, None));
         assert_eq!(
             flush()[0].message,
             Message::Limits {
@@ -930,21 +908,24 @@ fn anyone_has_the_hub_send_a_portal_its_limits_again() {
                 limits: WIDE_LIMITS
             }
         );
-        // The message is paid for by who asks: an account without TAO sends none.
-        assert!(Rails::send_bridge_limits(RuntimeOrigin::signed(STRANGER), BASE, None).is_err());
+        // Messages are free, so only the admin asks for one.
+        assert_noop!(
+            Rails::send_bridge_limits(RuntimeOrigin::signed(BOB), BASE, None),
+            DispatchError::BadOrigin
+        );
         // A bridge that the hub does not know, or does not serve, has no limits to send.
         assert_noop!(
-            Rails::send_bridge_limits(RuntimeOrigin::signed(BOB), 7, None),
+            Rails::send_bridge_limits(RuntimeOrigin::root(), 7, None),
             Error::<Test>::BridgeDisabled
         );
         assert_noop!(
-            Rails::send_bridge_limits(RuntimeOrigin::signed(BOB), FAUCET, None),
-            Error::<Test>::MessagesNotFunded
+            Rails::send_bridge_limits(RuntimeOrigin::root(), FAUCET, None),
+            Error::<Test>::BridgeDisabled
         );
         // At a paused hub only the admin queues a message: a change of the limits.
         assert_ok!(Rails::set_paused(RuntimeOrigin::signed(GUARDIAN), true));
         assert_noop!(
-            Rails::send_bridge_limits(RuntimeOrigin::signed(BOB), BASE, None),
+            Rails::send_bridge_limits(RuntimeOrigin::root(), BASE, None),
             Error::<Test>::Paused
         );
         let tighter = ChainLimits {
@@ -1254,12 +1235,7 @@ fn order_for(destination: Destination<AccountId>) -> Order<AccountId> {
 /// credits at the service, for the wallet. Returns what the hub made of it.
 fn deposit_through(bridge: u32) -> Outcome {
     let nonce = NextOrder::<Test>::get(bridge);
-    assert_ok!(Rails::execute(
-        RuntimeOrigin::signed(GATEWAY),
-        bridge,
-        portal(bridge),
-        Order { nonce, ..deposit() }
-    ));
+    assert_ok!(execute_on(bridge, Order { nonce, ..deposit() }));
     Receipts::<Test>::get(bridge, nonce).unwrap().outcome
 }
 
@@ -1340,7 +1316,7 @@ fn a_paused_hub_takes_no_deposit_and_sends_no_refund() {
 
         // The hub takes nothing and queues nothing: the deposit stays with the transport,
         // which delivers it again. A pause must stop a refund too.
-        assert_noop!(execute(patient.clone()), Error::<Test>::Paused);
+        assert_eq!(execute(patient.clone()), Err(Error::<Test>::Paused.into()));
         assert_eq!(trace(), before);
         assert!(outbox().is_empty());
         assert_eq!(NextOrder::<Test>::get(BASE), 0);
@@ -1357,7 +1333,7 @@ fn a_paused_hub_takes_no_deposit_and_sends_no_refund() {
         let mut hasty = deposit();
         hasty.deadline = 1_060;
         assert_ok!(Rails::set_paused(RuntimeOrigin::signed(GUARDIAN), true));
-        assert_noop!(execute(hasty.clone()), Error::<Test>::Paused);
+        assert_eq!(execute(hasty.clone()), Err(Error::<Test>::Paused.into()));
         Timestamp::set_timestamp(1_061_000);
         assert_ok!(Rails::set_paused(RuntimeOrigin::root(), false));
         refused(hasty, Error::<Test>::Expired);

@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 /// @title The messages between a portal and the hub of the canonical rails.
 /// @notice Both directions are plain ABI encodings. The hub's side of this format is
-/// `precompiles/src/rails_wire.rs` in the subtensor repository; the two must agree, and
+/// `pallets/rails/src/wire.rs` in the subtensor repository; the two must agree, and
 /// `test/Wire.t.sol` holds the same test vectors as that file.
 ///
 /// All amounts have 9 decimals, whatever a token has on its chain.
@@ -42,6 +42,11 @@ library Wire {
     /// @notice Creates the token of a validator basket. Laid out as `KIND_REGISTER_TOKEN`,
     /// with the basket's id in the place of the netuid.
     uint8 internal constant KIND_REGISTER_BASKET = 7;
+    /// @notice The hub's bridge validators from now, and how many must sign. The set
+    /// before the change signs this message.
+    uint8 internal constant KIND_VALIDATOR_SET = 8;
+    /// @notice Starts the portal: until this message it takes no order.
+    uint8 internal constant KIND_START = 9;
 
     /// @notice What a payer wants for what it pays.
     /// @param kind One of the `TO_` constants.
@@ -214,6 +219,22 @@ library Wire {
     /// as nine words.
     function decodeLimits(bytes calldata body) internal pure returns (LimitsUpdate memory update) {
         (, update) = abi.decode(body, (uint8, LimitsUpdate));
+    }
+
+    /// @notice A new set of the hub's bridge validators: the hub's sequence number of the
+    /// message, the set's epoch, how many must sign, and the validators in their order.
+    function decodeValidatorSet(bytes calldata body)
+        internal
+        pure
+        returns (uint64 nonce, uint32 epoch, uint32 threshold, address[] memory validators)
+    {
+        (, nonce, epoch, threshold, validators) =
+            abi.decode(body, (uint8, uint64, uint32, uint32, address[]));
+    }
+
+    /// @notice The start of the portal: the hub's sequence number of the message.
+    function decodeStart(bytes calldata body) internal pure returns (uint64 nonce) {
+        (, nonce) = abi.decode(body, (uint8, uint64));
     }
 
     function decodeNetuidLimit(bytes calldata body)

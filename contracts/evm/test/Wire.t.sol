@@ -48,7 +48,7 @@ contract WireHarness {
     }
 }
 
-/// @notice The vectors of `golden_vectors` in `precompiles/src/rails_wire.rs`: the hub
+/// @notice The vectors of `golden_vectors` in `pallets/rails/src/wire.rs`: the hub
 /// writes and reads exactly these bytes.
 contract WireTest is Test {
     WireHarness internal wire = new WireHarness();

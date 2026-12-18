@@ -79,16 +79,16 @@ contract PortalLimitsTest is Fixture {
         bytes memory reason
     ) internal {
         uint256 held = stable.balanceOf(payer);
-        uint256 locked = stable.balanceOf(address(vault));
+        uint256 locked = vault.holdings();
         uint64 orders = portal.nextOrder();
         stable.mint(payer, amount);
         vm.startPrank(payer);
         stable.approve(address(vault), amount);
         vm.expectRevert(reason);
-        vault.deposit(amount, destination, 0, type(uint64).max);
+        vault.deposit(address(stable), amount, destination, 0, type(uint64).max);
         vm.stopPrank();
         assertEq(stable.balanceOf(payer), held + amount);
-        assertEq(stable.balanceOf(address(vault)), locked);
+        assertEq(vault.holdings(), locked);
         assertEq(portal.nextOrder(), orders);
     }
 
@@ -112,8 +112,8 @@ contract PortalLimitsTest is Fixture {
         assertEq(portal.netuidHourly(LIUM), 2_000 * DOLLAR);
         assertEq(portal.LIMIT_PERIOD(), 3600);
         (uint256 least, uint256 mostNow) = portal.depositBounds(toTao(alice));
-        assertEq(least, 5 * USDC);
-        assertEq(mostNow, 2_000 * USDC);
+        assertEq(least, 5 * UNIT);
+        assertEq(mostNow, 2_000 * UNIT);
     }
 
     function test_ADepositBelowTheLeastOrAboveTheMostIsNotTaken() public {
@@ -147,7 +147,7 @@ contract PortalLimitsTest is Fixture {
 
         // A tenth of an hour gives back a tenth of the rate.
         skip(6 minutes);
-        assertEq(most(toTao(alice)), 500 * USDC);
+        assertEq(most(toTao(alice)), 500 * UNIT);
         refused(
             alice,
             500 * USDC + 1,
@@ -157,7 +157,7 @@ contract PortalLimitsTest is Fixture {
         deposit(alice, 500 * USDC, toTao(alice));
 
         skip(1 hours);
-        assertEq(most(toTao(alice)), 2_000 * USDC);
+        assertEq(most(toTao(alice)), 2_000 * UNIT);
     }
 
     function test_EachSubnetHasItsOwnHourlyRate() public {
@@ -169,13 +169,13 @@ contract PortalLimitsTest is Fixture {
 
         // Another subnet has its own window, and a deposit that names none uses only
         // the chain's.
-        assertEq(most(toAlpha(CHUTES, alice)), 2_000 * USDC);
+        assertEq(most(toAlpha(CHUTES, alice)), 2_000 * UNIT);
         deposit(alice, 2_000 * USDC, toAlpha(CHUTES, alice));
         deposit(alice, 1_000 * USDC, toTao(alice));
         // The chain's rate is used up now.
         skip(30 minutes);
-        assertEq(most(credits(alice)), 1_000 * USDC);
-        assertEq(most(toTao(alice)), 2_000 * USDC);
+        assertEq(most(credits(alice)), 1_000 * UNIT);
+        assertEq(most(toTao(alice)), 2_000 * UNIT);
     }
 
     /// A deposit that the hub refunds counted for nothing on the hub. It gives back what
@@ -186,16 +186,16 @@ contract PortalLimitsTest is Fixture {
         uint64 third = deposit(alice, 1_000 * USDC, toTao(alice));
         assertEq(most(credits(alice)), 0);
         assertEq(most(toTao(alice)), 0);
-        assertEq(portal.escrowed(), 5_000 * USDC);
+        assertEq(portal.escrowed(), 5_000 * UNIT);
 
         refundOrder(first, alice, 2_000 * DOLLAR);
         assertEq(stable.balanceOf(alice), 2_000 * USDC);
-        assertEq(portal.escrowed(), 3_000 * USDC);
-        assertEq(most(credits(alice)), 2_000 * USDC);
+        assertEq(portal.escrowed(), 3_000 * UNIT);
+        assertEq(most(credits(alice)), 2_000 * UNIT);
         // A refund of a deposit that named no subnet gives back the chain's rate alone.
         deposit(alice, 2_000 * USDC, credits(alice));
         refundOrder(third, alice, 1_000 * DOLLAR);
-        assertEq(most(toTao(alice)), 1_000 * USDC);
+        assertEq(most(toTao(alice)), 1_000 * UNIT);
         assertEq(most(credits(alice)), 0);
 
         // A payment that is not a refund gives back nothing: what the hub pays for a
@@ -203,7 +203,7 @@ contract PortalLimitsTest is Fixture {
         deposit(alice, 1_000 * USDC, toTao(alice));
         credit(Wire.ASSET_STABLE, 0, bob, 500 * DOLLAR, 0);
         assertEq(most(toTao(alice)), 0);
-        assertEq(portal.escrowed(), 4_500 * USDC);
+        assertEq(portal.escrowed(), 4_500 * UNIT);
     }
 
     /// A validator basket has an hourly rate of its own, as a subnet has. A basket and a
@@ -214,25 +214,25 @@ contract PortalLimitsTest is Fixture {
         refused(alice, 5 * USDC, toBasket(beta, alice), rateLimited(5 * DOLLAR, 0));
         assertEq(most(toBasket(beta, alice)), 0);
         // Another basket, and the subnet of the same number, have their own windows.
-        assertEq(most(toBasket(8, alice)), 2_000 * USDC);
-        assertEq(most(toAlpha(beta, alice)), 2_000 * USDC);
+        assertEq(most(toBasket(8, alice)), 2_000 * UNIT);
+        assertEq(most(toAlpha(beta, alice)), 2_000 * UNIT);
         uint64 order = deposit(alice, 2_000 * USDC, toAlpha(beta, alice));
 
         // A refund gives back what the deposit used: here of the subnet, not the basket.
         refundOrder(order, alice, 2_000 * DOLLAR);
-        assertEq(most(toAlpha(beta, alice)), 2_000 * USDC);
+        assertEq(most(toAlpha(beta, alice)), 2_000 * UNIT);
         assertEq(most(toBasket(beta, alice)), 0);
         // The hub's rate for baskets, under the ceiling's.
         setLimits(wideLimits());
         skip(1 hours);
-        assertEq(most(toBasket(beta, alice)), 20_000 * USDC);
+        assertEq(most(toBasket(beta, alice)), 20_000 * UNIT);
     }
 
     function test_ARefundOfADepositForABasketGivesBackItsRate() public {
         uint64 order = deposit(alice, 2_000 * USDC, toBasket(7, alice));
         assertEq(most(toBasket(7, alice)), 0);
         refundOrder(order, alice, 2_000 * DOLLAR);
-        assertEq(most(toBasket(7, alice)), 2_000 * USDC);
+        assertEq(most(toBasket(7, alice)), 2_000 * UNIT);
     }
 
     function test_ARefundNeverGivesBackMoreThanIsInUse() public {
@@ -240,7 +240,7 @@ contract PortalLimitsTest is Fixture {
         // The window has refilled in full when the refund arrives.
         skip(2 hours);
         refundOrder(order, alice, 2_000 * DOLLAR);
-        assertEq(most(credits(alice)), 2_000 * USDC);
+        assertEq(most(credits(alice)), 2_000 * UNIT);
         deposit(alice, 2_000 * USDC, credits(alice));
         assertEq(most(credits(alice)), 0);
     }
@@ -258,7 +258,7 @@ contract PortalLimitsTest is Fixture {
         // 2,000 less the 1,000 that an hour gives back are still in use.
         assertEq(most(toTao(alice)), 0);
         skip(1 hours);
-        assertEq(most(toTao(alice)), 1_000 * USDC);
+        assertEq(most(toTao(alice)), 1_000 * UNIT);
     }
 
     /// Whatever is deposited and whenever, no hour takes in more than the rate allows:
@@ -276,13 +276,13 @@ contract PortalLimitsTest is Fixture {
             uint256 amount = bound(amounts[i], 5, 2_000) * USDC;
             (, uint256 room) = portal.depositBounds(toTao(alice));
             at[i] = vm.getBlockTimestamp() - start;
-            if (amount > room) {
+            if (amount * 1000 > room) {
                 // The room is in whole units of the stablecoin, rounded down.
                 stable.mint(alice, amount);
                 vm.startPrank(alice);
                 stable.approve(address(vault), amount);
                 vm.expectPartialRevert(RateLimit.RateLimited.selector);
-                vault.deposit(amount, toTao(alice), 0, type(uint64).max);
+                vault.deposit(address(stable), amount, toTao(alice), 0, type(uint64).max);
                 vm.stopPrank();
             } else {
                 deposit(alice, amount, toTao(alice));
@@ -314,7 +314,7 @@ contract PortalLimitsTest is Fixture {
             )
         );
         deposit(alice, 1_000 * USDC, toTao(alice));
-        assertEq(portal.escrowed(), 5_000 * USDC);
+        assertEq(portal.escrowed(), 5_000 * UNIT);
         assertEq(most(toTao(alice)), 0);
 
         // What the hub has the portal pay out leaves the escrow, when the hub says so:
@@ -322,14 +322,14 @@ contract PortalLimitsTest is Fixture {
         vm.prank(guardian);
         vault.pause();
         credit(Wire.ASSET_STABLE, 0, bob, 1_500 * DOLLAR, 0);
-        assertEq(portal.owed(bob), 1_500 * USDC);
-        assertEq(portal.escrowed(), 3_500 * USDC);
-        assertEq(most(toTao(alice)), 1_500 * USDC);
+        assertEq(portal.owed(bob), 1_500 * UNIT);
+        assertEq(portal.escrowed(), 3_500 * UNIT);
+        assertEq(most(toTao(alice)), 1_500 * UNIT);
 
         // The stablecoin that someone sends to the vault is not in escrow, and takes
         // nobody's room.
         stable.mint(address(vault), 1_000_000 * USDC);
-        assertEq(most(toTao(alice)), 1_500 * USDC);
+        assertEq(most(toTao(alice)), 1_500 * UNIT);
     }
 
     /// The hub never has a portal pay out more than was locked at it. A message that
@@ -343,7 +343,7 @@ contract PortalLimitsTest is Fixture {
             hubNonce, Wire.ASSET_STABLE, 0, bob, 100 * DOLLAR + 1000, false, 0, false, 0
         );
         vm.expectRevert(
-            abi.encodeWithSelector(Portal.NotInEscrow.selector, 100 * USDC + 1, 100 * USDC)
+            abi.encodeWithSelector(Portal.NotInEscrow.selector, 100 * DOLLAR + 1000, 100 * DOLLAR)
         );
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, tooMuch);
         assertFalse(portal.processed(hubNonce));
@@ -403,7 +403,7 @@ contract PortalLimitsTest is Fixture {
         setLimits(limits);
         // The least is in the stablecoin's units, rounded up.
         (uint256 least,) = portal.depositBounds(toTao(alice));
-        assertEq(least, 25 * USDC + 1);
+        assertEq(least, 25 * UNIT + 1);
         refused(
             alice,
             25 * USDC,
@@ -543,7 +543,7 @@ contract PortalLimitsTest is Fixture {
             )
         );
         // 48 hours passed: the hourly windows are full again. The escrow is not.
-        assertEq(most(toTao(alice)), 500 * USDC);
+        assertEq(most(toTao(alice)), 500 * UNIT);
         refused(
             alice,
             1_000 * USDC + 1,
@@ -558,11 +558,11 @@ contract PortalLimitsTest is Fixture {
     // ---------------------------------------------------------------- what a deposit can be
 
     function test_NothingCanBeDepositedWhileThePortalTakesNoOrder() public {
-        assertEq(most(toTao(alice)), 2_000 * USDC);
+        assertEq(most(toTao(alice)), 2_000 * UNIT);
         vm.prank(guardian);
         portal.pause();
         (uint256 least, uint256 mostNow) = portal.depositBounds(toTao(alice));
-        assertEq(least, 5 * USDC);
+        assertEq(least, 5 * UNIT);
         assertEq(mostNow, 0);
     }
 
@@ -599,13 +599,13 @@ contract PortalLimitsWithoutSlotsTest is Fixture {
         vm.startPrank(alice);
         stable.approve(address(vault), 100 * USDC);
         vm.expectRevert(Portal.NoOrderSlot.selector);
-        vault.deposit(100 * USDC, toTao(alice), 0, type(uint64).max);
+        vault.deposit(address(stable), 100 * USDC, toTao(alice), 0, type(uint64).max);
         vm.stopPrank();
-        assertEq(portal.escrowed(), 100 * USDC);
+        assertEq(portal.escrowed(), 100 * UNIT);
 
         // The hub grants a slot: the deposit that failed left no trace.
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, orderLimitBody(hubNonce++, 2));
         (, uint256 room) = portal.depositBounds(toTao(alice));
-        assertEq(room, 2_000 * USDC);
+        assertEq(room, 2_000 * UNIT);
     }
 }

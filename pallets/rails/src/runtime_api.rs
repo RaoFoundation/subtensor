@@ -7,7 +7,9 @@ use subtensor_runtime_common::{
     rails::{BasketId, BridgeId, ChainLimits, Direction, OriginChain},
 };
 
-use crate::{Destination, NativeAsset, SpokeAsset};
+use sp_core::{H160, H256};
+
+use crate::{Destination, NativeAsset, SpokeAsset, transport::Relayable};
 
 sp_api::decl_runtime_apis! {
     pub trait RailsApi<AccountId> where AccountId: codec::Codec {
@@ -34,13 +36,16 @@ sp_api::decl_runtime_apis! {
         /// `None` if the subnet has no market or its market only winds down.
         fn alpha_rate(netuid: NetUid) -> Option<u128>;
 
-        /// The account that holds the TAO for the transport of messages to the spoke of
-        /// `bridge`. Anyone pays into it with `Rails.fund_messages`.
-        fn message_account(bridge: BridgeId) -> AccountId;
+        /// The messages to the portal of `bridge` that have the threshold of signatures
+        /// and wait for delivery: what a relayer passes to `Mailbox.process`.
+        fn relayable(bridge: BridgeId) -> Vec<Relayable>;
 
-        /// What that account can pay the transport now: its balance less the existential
-        /// deposit, which it keeps.
-        fn message_budget(bridge: BridgeId) -> TaoBalance;
+        /// The hub's domain and sender in Hyperlane's messages, and the identifier of its
+        /// merkle tree in a checkpoint.
+        fn hub_identity() -> (u32, H256, H256);
+
+        /// The bridge validators now: the epoch, their addresses and the threshold.
+        fn bridge_authorities() -> (u32, Vec<H160>, u32);
 
         /// The limits on what the bridges of `chain` carry, in dollars with 9 decimals,
         /// and their version: how often the admin changed them. A portal should have the

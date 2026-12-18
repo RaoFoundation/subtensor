@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 
 import {Portal} from "../../src/Portal.sol";
 import {Vault} from "../../src/Vault.sol";
@@ -58,6 +58,24 @@ contract Handler is Test {
     /// The orders that the portal refused for lack of a slot.
     uint256 public refusedOrders;
 
+    /// The orders that the portal emitted, in sequence.
+    bytes[] public orders;
+
+    function orderCount() external view returns (uint256) {
+        return orders.length;
+    }
+
+    /// Collects the orders that the portal emitted since the last call.
+    function _collect() private {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 topic = keccak256("OrderEncoded(uint64,bytes)");
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == address(portal) && logs[i].topics[0] == topic) {
+                orders.push(abi.decode(logs[i].data, (bytes)));
+            }
+        }
+    }
+
     // ---- what the invariants need to know of the path
     uint256 public releases;
     uint256 public principalAdded;
@@ -104,8 +122,15 @@ contract Handler is Test {
         vm.startPrank(payer);
         stable.approve(address(vault), amount);
         _expectRefusalWithoutASlot();
-        vault.deposit(amount, _destination(uint8(bound(kind, 1, 5)), payer), 0, type(uint64).max);
+        vault.deposit(
+            address(stable),
+            amount,
+            _destination(uint8(bound(kind, 1, 5)), payer),
+            0,
+            type(uint64).max
+        );
         vm.stopPrank();
+        _collect();
     }
 
     /// Without a slot the portal takes no order: the next call reverts, and the payer
@@ -125,6 +150,7 @@ contract Handler is Test {
         _expectRefusalWithoutASlot();
         vm.prank(payer);
         tao.sell(uint64(bound(amount, 1, held)), _destination(kind, payer), 0, type(uint64).max);
+        _collect();
     }
 
     function sellChutes(uint256 actor, uint256 amount, uint8 kind) external {
@@ -136,6 +162,7 @@ contract Handler is Test {
         _expectRefusalWithoutASlot();
         vm.prank(payer);
         chutes.sell(uint64(bound(amount, 1, held)), _destination(kind, payer), 0, type(uint64).max);
+        _collect();
     }
 
     function transferChutes(uint256 from, uint256 to, uint256 amount) external {
@@ -158,8 +185,8 @@ contract Handler is Test {
 
     /// The hub settles the portal's next order, or refunds it.
     function settle(uint256 seed) external {
-        if (nextOrder == mailbox.sentCount()) return;
-        (,, bytes memory body,,) = mailbox.sent(nextOrder);
+        if (nextOrder == orders.length) return;
+        bytes memory body = orders[nextOrder];
         Wire.Order memory order = abi.decode(body, (Wire.Order));
         assertEq(order.nonce, nextOrder, "the portal's orders are in sequence");
         assertLt(order.nonce, orderLimit, "the portal sent an order without a slot");
@@ -344,8 +371,8 @@ contract RailsInvariantTest is Fixture {
         view
         returns (uint256[3] memory ordered, uint256[3] memory answered)
     {
-        for (uint256 i = handler.nextOrder(); i < mailbox.sentCount(); ++i) {
-            (,, bytes memory body,,) = mailbox.sent(i);
+        for (uint256 i = handler.nextOrder(); i < handler.orderCount(); ++i) {
+            bytes memory body = handler.orders(i);
             Wire.Order memory order = abi.decode(body, (Wire.Order));
             ordered[order.source] += order.amount;
         }
@@ -377,7 +404,7 @@ contract RailsInvariantTest is Fixture {
     function invariant_ThePortalHoldsOnlySlotsThatTheHubCounts() public view {
         assertLe(portal.orderLimit(), handler.orderLimit());
         assertLe(portal.nextOrder(), portal.orderLimit());
-        uint256 ordersOnTheirWay = mailbox.sentCount() - handler.nextOrder();
+        uint256 ordersOnTheirWay = handler.orderCount() - handler.nextOrder();
         assertLe(portal.orderSlots() + ordersOnTheirWay, handler.slotsOut());
     }
 
@@ -400,7 +427,7 @@ contract RailsInvariantTest is Fixture {
         uint256 newest = handler.lastLimitMessage();
         if (newest == 0 || !handler.delivered(newest)) return;
         assertEq(portal.orderLimit(), handler.orderLimit());
-        uint256 ordersOnTheirWay = mailbox.sentCount() - handler.nextOrder();
+        uint256 ordersOnTheirWay = handler.orderCount() - handler.nextOrder();
         assertEq(portal.orderSlots() + ordersOnTheirWay, handler.slotsOut());
     }
 
@@ -410,11 +437,12 @@ contract RailsInvariantTest is Fixture {
     /// releases rounded down.
     function invariant_TheVaultCoversEveryDollarOwed() public view {
         (uint256[3] memory ordered, uint256[3] memory answered) = _inFlight();
-        uint256 owed =
-            handler.tusdOutstanding() + ordered[0] + answered[0] + portal.totalOwed() * 1000;
-        uint256 held = stable.balanceOf(address(vault)) * 1000;
+        uint256 owed = handler.tusdOutstanding() + ordered[0] + answered[0] + portal.totalOwed();
+        uint256 held = vault.holdings();
         assertGe(held, owed, "the vault is short");
-        assertLe(held - owed, handler.releases() * 999, "the vault holds dollars nobody is owed");
+        assertLe(
+            held - owed, (handler.releases() + 1) * 1000, "the vault holds dollars nobody is owed"
+        );
     }
 
     /// What the portal counts as in escrow is what the hub counts as locked at it: the
@@ -424,14 +452,14 @@ contract RailsInvariantTest is Fixture {
     function invariant_TheEscrowIsWhatTheHubCountsAsLockedHere() public view {
         (uint256[3] memory ordered, uint256[3] memory answered) = _inFlight();
         uint256 locked = handler.tusdOutstanding() + ordered[0] + answered[0];
-        uint256 escrow = portal.escrowed() * 1000;
-        assertGe(escrow, locked, "the hub counts more than is in escrow");
-        assertLe(escrow - locked, handler.releases() * 999, "the escrow holds what nobody locked");
+        assertEq(portal.escrowed(), locked);
     }
 
-    /// The vault holds exactly the escrow and what the portal still owes.
+    /// The vault holds at least the escrow and what the portal still owes, and no
+    /// stablecoin: only sUSDS.
     function invariant_TheVaultHoldsTheEscrowAndWhatIsOwed() public view {
-        assertEq(stable.balanceOf(address(vault)), portal.escrowed() + portal.totalOwed());
+        assertGe(vault.holdings(), portal.liabilities());
+        assertEq(stable.balanceOf(address(vault)), 0);
     }
 
     /// The tokens that exist, plus those the hub has ordered minted, are exactly those the
@@ -457,7 +485,7 @@ contract RailsInvariantTest is Fixture {
         assertEq(tao.balanceOf(address(portal)), 0);
         assertEq(chutes.balanceOf(address(portal)), 0);
         assertEq(address(portal).balance, 0);
-        assertEq(portal.nextOrder(), mailbox.sentCount());
+        assertEq(portal.nextOrder(), handler.orderCount());
     }
 
     /// Holders' principals never sum to more than the worth the hub's mints added.

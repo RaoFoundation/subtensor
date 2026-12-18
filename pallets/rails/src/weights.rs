@@ -6,12 +6,13 @@
 //! the measurement, or that is further from the measurement than the workflow's tolerance,
 //! and it keeps the others:
 //!
-//! - 26 functions have the measured value. They carry the comment `Minimum execution time`.
-//! - 10 functions have the allowance that was here before the run: `ack_outbound`,
-//!   `defer_outbound`, `fund_messages`, `grant_slots`, `register_token`, `set_basket_cap`,
-//!   `set_gateway`, `set_market_cap`, `set_max_order_slots` and `skip_order`. Each counts the
-//!   storage accesses that the run counted, and its execution time and its proof size are
-//!   above what the run measured.
+//! - The functions with the comment `Minimum execution time` have the measured value.
+//! - `grant_slots`, `register_token`, `set_basket_cap`, `set_market_cap`,
+//!   `set_max_order_slots` and `skip_order` have the allowance that was here before the run.
+//!   Each counts the storage accesses that the run counted, and its execution time and its
+//!   proof size are above what the run measured.
+//! - `attest`, `set_bridge_authorities` and `start` came after the run. Their allowances
+//!   are estimates, above what they read and write, until the workflow measures them.
 //!
 //! Measure again after a change to a call, or to what it calls in another pallet.
 //!
@@ -41,10 +42,8 @@ pub trait WeightInfo {
 	fn execute_alpha_for_stable() -> Weight;
 	fn execute_alpha_for_credits() -> Weight;
 	fn execute_alpha_for_alpha_refunded() -> Weight;
-	fn ack_outbound() -> Weight;
 	fn bridge_out() -> Weight;
 	fn bridge_out_for_alpha() -> Weight;
-	fn set_gateway() -> Weight;
 	fn set_guardian() -> Weight;
 	fn set_paused() -> Weight;
 	fn register_token() -> Weight;
@@ -53,9 +52,6 @@ pub trait WeightInfo {
 	fn list_market() -> Weight;
 	fn set_market_cap() -> Weight;
 	fn skip_order() -> Weight;
-	fn set_message_reserve() -> Weight;
-	fn fund_messages() -> Weight;
-	fn defer_outbound() -> Weight;
 	fn set_max_order_slots() -> Weight;
 	fn grant_slots() -> Weight;
 	fn set_bridge_limits() -> Weight;
@@ -70,6 +66,9 @@ pub trait WeightInfo {
 	fn harvest_basket() -> Weight;
 	fn execute_stable_for_basket() -> Weight;
 	fn execute_basket_for_stable() -> Weight;
+	fn attest() -> Weight;
+	fn set_bridge_authorities() -> Weight;
+	fn start() -> Weight;
 }
 
 /// Weights for `pallet_rails` using the Substrate node and recommended hardware.
@@ -856,14 +855,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(79_u64))
 			.saturating_add(T::DbWeight::get().writes(7_u64))
 	}
-	/// Storage: `Rails::{Gateway, Paused, NextOutbound, NextMessage, Deferred, OrderLimit,
-	/// NextOrder, MessageReserve, MessageCeiling, Outbox, HeadSince}`, `System::Account` x2
-	/// (r:12 w:5)
-	fn ack_outbound() -> Weight {
-		Weight::from_parts(150_000_000, 8_000)
-			.saturating_add(T::DbWeight::get().reads(12_u64))
-			.saturating_add(T::DbWeight::get().writes(5_u64))
-	}
 	/// Storage: `Rails::Paused` (r:1 w:0)
 	/// Proof: `Rails::Paused` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
 	/// Storage: `Tusd::Bridges` (r:1 w:0)
@@ -1044,12 +1035,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(57_u64))
 			.saturating_add(T::DbWeight::get().writes(38_u64))
 	}
-	/// Storage: `System::Account` (r:1 w:0), `Rails::Gateway` (r:0 w:1)
-	fn set_gateway() -> Weight {
-		Weight::from_parts(30_000_000, 4_000)
-			.saturating_add(T::DbWeight::get().reads(1_u64))
-			.saturating_add(T::DbWeight::get().writes(1_u64))
-	}
 	/// Storage: `Rails::Guardian` (r:0 w:1)
 	/// Proof: `Rails::Guardian` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	fn set_guardian() -> Weight {
@@ -1172,48 +1157,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	fn skip_order() -> Weight {
 		Weight::from_parts(40_000_000, 4_000)
 			.saturating_add(T::DbWeight::get().reads(1_u64))
-			.saturating_add(T::DbWeight::get().writes(3_u64))
-	}
-	/// Storage: `Tusd::Bridges` (r:1 w:0)
-	/// Proof: `Tusd::Bridges` (`max_values`: None, `max_size`: Some(91), added: 2566, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::NextMessage` (r:1 w:0)
-	/// Proof: `Rails::NextMessage` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::NextOutbound` (r:1 w:0)
-	/// Proof: `Rails::NextOutbound` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::Deferred` (r:1 w:0)
-	/// Proof: `Rails::Deferred` (`max_values`: None, `max_size`: Some(16), added: 2491, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::OrderLimit` (r:1 w:0)
-	/// Proof: `Rails::OrderLimit` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::NextOrder` (r:1 w:0)
-	/// Proof: `Rails::NextOrder` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `System::Account` (r:1 w:0)
-	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::ChainPortals` (r:1 w:1)
-	/// Proof: `Rails::ChainPortals` (`max_values`: None, `max_size`: Some(50), added: 2525, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::MessageReserve` (r:0 w:1)
-	/// Proof: `Rails::MessageReserve` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::MessageCeiling` (r:0 w:1)
-	/// Proof: `Rails::MessageCeiling` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	fn set_message_reserve() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `1201`
-		//  Estimated: `3569`
-		// Minimum execution time: 50_775_000 picoseconds.
-		Weight::from_parts(51_937_000, 3569)
-			.saturating_add(T::DbWeight::get().reads(8_u64))
-			.saturating_add(T::DbWeight::get().writes(3_u64))
-	}
-	/// Storage: `Tusd::Bridges`, `System::Account` x2 (r:3 w:2)
-	fn fund_messages() -> Weight {
-		Weight::from_parts(120_000_000, 8_000)
-			.saturating_add(T::DbWeight::get().reads(3_u64))
-			.saturating_add(T::DbWeight::get().writes(2_u64))
-	}
-	/// Storage: `Rails::{Gateway, Paused, HeadSince, NextOutbound, NextMessage, Deferred}`
-	/// (r:6 w:3)
-	fn defer_outbound() -> Weight {
-		Weight::from_parts(40_000_000, 6_000)
-			.saturating_add(T::DbWeight::get().reads(6_u64))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
 	}
 	/// Storage: `Tusd::Bridges` (r:1 w:0), `Rails::MaxOrderSlots` (r:0 w:1)
@@ -1850,6 +1793,25 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(7_230_637_000, 51282)
 			.saturating_add(T::DbWeight::get().reads(183_u64))
 			.saturating_add(T::DbWeight::get().writes(73_u64))
+	}
+	/// Reads the sets, the bridge, the votes and the record; writes a vote, a body or a
+	/// signature, and the count of the block. Recovers two signatures.
+	fn attest() -> Weight {
+		Weight::from_parts(120_000_000, 12_000)
+			.saturating_add(T::DbWeight::get().reads(8_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
+	}
+	/// A new epoch: a message of the new set to each bridge, at most eight per chain.
+	fn set_bridge_authorities() -> Weight {
+		Weight::from_parts(60_000_000, 8_000)
+			.saturating_add(T::DbWeight::get().reads(40_u64))
+			.saturating_add(T::DbWeight::get().writes(60_u64))
+	}
+	/// Starts each bridge: two messages to each.
+	fn start() -> Weight {
+		Weight::from_parts(60_000_000, 8_000)
+			.saturating_add(T::DbWeight::get().reads(40_u64))
+			.saturating_add(T::DbWeight::get().writes(60_u64))
 	}
 }
 
@@ -2636,11 +2598,6 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(79_u64))
 			.saturating_add(RocksDbWeight::get().writes(7_u64))
 	}
-	fn ack_outbound() -> Weight {
-		Weight::from_parts(150_000_000, 8_000)
-			.saturating_add(RocksDbWeight::get().reads(12_u64))
-			.saturating_add(RocksDbWeight::get().writes(5_u64))
-	}
 	/// Storage: `Rails::Paused` (r:1 w:0)
 	/// Proof: `Rails::Paused` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
 	/// Storage: `Tusd::Bridges` (r:1 w:0)
@@ -2821,11 +2778,6 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(57_u64))
 			.saturating_add(RocksDbWeight::get().writes(38_u64))
 	}
-	fn set_gateway() -> Weight {
-		Weight::from_parts(30_000_000, 4_000)
-			.saturating_add(RocksDbWeight::get().reads(1_u64))
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
-	}
 	/// Storage: `Rails::Guardian` (r:0 w:1)
 	/// Proof: `Rails::Guardian` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	fn set_guardian() -> Weight {
@@ -2945,45 +2897,6 @@ impl WeightInfo for () {
 	fn skip_order() -> Weight {
 		Weight::from_parts(40_000_000, 4_000)
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
-			.saturating_add(RocksDbWeight::get().writes(3_u64))
-	}
-	/// Storage: `Tusd::Bridges` (r:1 w:0)
-	/// Proof: `Tusd::Bridges` (`max_values`: None, `max_size`: Some(91), added: 2566, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::NextMessage` (r:1 w:0)
-	/// Proof: `Rails::NextMessage` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::NextOutbound` (r:1 w:0)
-	/// Proof: `Rails::NextOutbound` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::Deferred` (r:1 w:0)
-	/// Proof: `Rails::Deferred` (`max_values`: None, `max_size`: Some(16), added: 2491, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::OrderLimit` (r:1 w:0)
-	/// Proof: `Rails::OrderLimit` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::NextOrder` (r:1 w:0)
-	/// Proof: `Rails::NextOrder` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `System::Account` (r:1 w:0)
-	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::ChainPortals` (r:1 w:1)
-	/// Proof: `Rails::ChainPortals` (`max_values`: None, `max_size`: Some(50), added: 2525, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::MessageReserve` (r:0 w:1)
-	/// Proof: `Rails::MessageReserve` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	/// Storage: `Rails::MessageCeiling` (r:0 w:1)
-	/// Proof: `Rails::MessageCeiling` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
-	fn set_message_reserve() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `1201`
-		//  Estimated: `3569`
-		// Minimum execution time: 50_775_000 picoseconds.
-		Weight::from_parts(51_937_000, 3569)
-			.saturating_add(RocksDbWeight::get().reads(8_u64))
-			.saturating_add(RocksDbWeight::get().writes(3_u64))
-	}
-	fn fund_messages() -> Weight {
-		Weight::from_parts(120_000_000, 8_000)
-			.saturating_add(RocksDbWeight::get().reads(3_u64))
-			.saturating_add(RocksDbWeight::get().writes(2_u64))
-	}
-	fn defer_outbound() -> Weight {
-		Weight::from_parts(40_000_000, 6_000)
-			.saturating_add(RocksDbWeight::get().reads(6_u64))
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
 	}
 	fn set_max_order_slots() -> Weight {
@@ -3615,5 +3528,24 @@ impl WeightInfo for () {
 		Weight::from_parts(7_230_637_000, 51282)
 			.saturating_add(RocksDbWeight::get().reads(183_u64))
 			.saturating_add(RocksDbWeight::get().writes(73_u64))
+	}
+	/// Reads the sets, the bridge, the votes and the record; writes a vote, a body or a
+	/// signature, and the count of the block. Recovers two signatures.
+	fn attest() -> Weight {
+		Weight::from_parts(120_000_000, 12_000)
+			.saturating_add(RocksDbWeight::get().reads(8_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
+	}
+	/// A new epoch: a message of the new set to each bridge, at most eight per chain.
+	fn set_bridge_authorities() -> Weight {
+		Weight::from_parts(60_000_000, 8_000)
+			.saturating_add(RocksDbWeight::get().reads(40_u64))
+			.saturating_add(RocksDbWeight::get().writes(60_u64))
+	}
+	/// Starts each bridge: two messages to each.
+	fn start() -> Weight {
+		Weight::from_parts(60_000_000, 8_000)
+			.saturating_add(RocksDbWeight::get().reads(40_u64))
+			.saturating_add(RocksDbWeight::get().writes(60_u64))
 	}
 }

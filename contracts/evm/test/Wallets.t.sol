@@ -44,7 +44,10 @@ contract WalletsTest is Fixture {
         );
         bytes memory result = wallet.execute(
             address(vault),
-            abi.encodeCall(vault.deposit, (300 * USDC, credits, uint64(290 * UNIT), 1_900_000_000))
+            abi.encodeCall(
+                vault.deposit,
+                (address(stable), 300 * USDC, credits, uint64(290 * UNIT), 1_900_000_000)
+            )
         );
         vm.stopPrank();
 
@@ -54,7 +57,7 @@ contract WalletsTest is Fixture {
         assertEq(order.beneficiary, address(wallet));
         assertEq(order.destination, Wire.TO_CREDITS);
         assertEq(stable.balanceOf(address(wallet)), 0);
-        assertEq(portal.escrowed(), 300 * USDC);
+        assertEq(portal.escrowed(), 300 * UNIT);
 
         // The hub could not settle it: the stablecoin returns to the wallet.
         refundOrder(nonce, address(wallet), uint64(300 * UNIT));

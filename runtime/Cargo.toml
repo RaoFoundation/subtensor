@@ -170,6 +170,7 @@ ethereum.workspace = true
 
 [dev-dependencies]
 evm = "0.43.4"
+libsecp256k1 = { workspace = true, features = ["hmac", "static-context", "std"] }
 sp-keystore = { workspace = true, features = ["std"] }
 frame-metadata.workspace = true
 sp-tracing.workspace = true

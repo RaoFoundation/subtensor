@@ -74,11 +74,13 @@ contract BasketTest is Fixture {
         stable.mint(alice, 250 * USDC);
         vm.startPrank(alice);
         stable.approve(address(vault), 250 * USDC);
-        vault.deposit(250 * USDC, toBasket(BETA, bob), uint64(UNIT / 2), 1_900_000_000);
+        vault.deposit(
+            address(stable), 250 * USDC, toBasket(BETA, bob), uint64(UNIT / 2), 1_900_000_000
+        );
         vm.stopPrank();
 
         assertEq(
-            mailbox.lastBody(),
+            lastOrderBody(),
             abi.encode(
                 Wire.ORDER_VERSION,
                 uint64(0),
@@ -173,7 +175,7 @@ contract BasketTest is Fixture {
         vm.expectRevert(Portal.NoSuchRoute.selector);
         beta.sell(uint64(UNIT), toCredits(BETA, keccak256("service"), alice), 0, type(uint64).max);
         vm.stopPrank();
-        assertEq(mailbox.sentCount(), 0);
+        assertEq(ordersSent(), 0);
         assertEq(beta.balanceOf(alice), 10 * UNIT);
 
         // Nor does an alpha token buy a basket. It still buys another alpha token.
@@ -185,7 +187,7 @@ contract BasketTest is Fixture {
         alpha.sell(uint64(UNIT), toBasket(BETA, alice), 0, type(uint64).max);
         alpha.sell(uint64(UNIT), toAlpha(8, alice), 0, type(uint64).max);
         vm.stopPrank();
-        assertEq(mailbox.sentCount(), 1);
+        assertEq(ordersSent(), 1);
     }
 
     /// The hub could not settle a sale: the shares return at the rate on record.

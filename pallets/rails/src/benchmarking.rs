@@ -1,8 +1,9 @@
 //! Benchmarks for `pallet_rails`.
 //!
-//! An order takes one of many routes, and the routes differ in what they cost. So
-//! `execute` and `bridge_out` have a benchmark for each route that can be the heaviest,
-//! and the weight of the call is the highest of them:
+//! An order takes one of many routes, and the routes differ in what they cost. So the
+//! settlement of an order (`execute_*`) and `bridge_out` have a benchmark for each route
+//! that can be the heaviest, and an attestation that settles an order is weighed for the
+//! highest of them:
 //!
 //! - `execute`: the stablecoin for canonical TAO, which needs no staking;
 //! - `execute_stable_for_alpha` and `execute_stable_for_credits`: a mint, a swap, and a
@@ -36,10 +37,7 @@ use alloc::vec::Vec;
 use frame_benchmarking::v2::*;
 use frame_support::{
     BoundedVec,
-    traits::{
-        EnsureOrigin, Get,
-        fungible::{Inspect, Mutate},
-    },
+    traits::{EnsureOrigin, Get, fungible::Mutate},
 };
 use frame_system::RawOrigin;
 use sp_core::{H160, H256};
@@ -50,18 +48,16 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    AlphaSupply, BasketSupply, Baskets, BridgeLimits, Call, ChainPortals, Config, Constituent,
-    Constituents, CurrencyOf, Deferred, Destination, Error, Gateway, Guardian, LimitsVersion,
-    MAX_BASKET_VALIDATORS, MAX_CHAIN_PORTALS, Market, Markets, MaxOrderSlots, Message,
-    MessageCeiling, MessageReserve, NativeAsset, NetuidLimits, NextMessage, NextOrder,
-    NextOutbound, Order, OrderLimit, Outbox, Outcome, Pallet, Paused, PendingBasketWeights,
-    PendingWeights, RailsStaking, Receipt, Receipts, SpokeAsset, TaoCap, TaoSupply, TokenName,
-    TokenSymbol, Tokens,
+    AlphaSupply, Attestation, Authorities, AuthorityEpoch, BasketSupply, Baskets,
+    BridgeAuthorities, BridgeLimits, Call, ChainPortals, Config, Constituent, Constituents,
+    CurrencyOf, Destination, Error, Guardian, LimitsVersion, MAX_AUTHORITIES,
+    MAX_BASKET_VALIDATORS, MAX_CHAIN_PORTALS, Market, Markets, MaxOrderSlots, Message, NativeAsset,
+    NetuidLimits, NextMessage, NextOrder, Order, OrderLimit, Outbox, Outcome, Pallet, Paused,
+    Pending, PendingBasketWeights, PendingWeights, RailsStaking, Receipt, Receipts, Signatures,
+    SpokeAsset, StartTarget, TaoCap, TaoSupply, TokenName, TokenSymbol, Tokens, transport,
 };
 
 const UNIT: u64 = 1_000_000_000;
-/// The most the hub pays for one message to the benchmarks' bridge.
-const MESSAGE_RESERVE: u64 = UNIT / 1_000;
 /// The order slots of the benchmarks' bridge.
 const ORDER_SLOTS: u32 = 4;
 /// A bridge that only the benchmarks use.
@@ -92,8 +88,8 @@ fn admin<T: Config>() -> Result<T::RuntimeOrigin, BenchmarkError> {
     <T as Config>::AdminOrigin::try_successful_origin().map_err(|_| BenchmarkError::Weightless)
 }
 
-/// A live bridge whose messages cost something and are paid for, a gateway, canonical TAO
-/// on the bridge's spoke, and a pool to trade in. Returns the gateway.
+/// A live bridge, canonical TAO on the bridge's spoke, and a pool to trade in. Returns an
+/// account that stands for the relayer: it has no power on the hub.
 fn rails<T: Config>() -> Result<T::AccountId, BenchmarkError> {
     let origin = <T as pallet_tusd::Config>::AdminOrigin::try_successful_origin()
         .map_err(|_| BenchmarkError::Weightless)?;
@@ -129,11 +125,7 @@ fn rails<T: Config>() -> Result<T::AccountId, BenchmarkError> {
             TusdBalance::from(u64::MAX / 2),
             1,
         )?;
-        MessageReserve::<T>::insert(bridge, TaoBalance::from(MESSAGE_RESERVE));
-        CurrencyOf::<T>::set_balance(
-            &Pallet::<T>::message_account(bridge),
-            TaoBalance::from(UNIT),
-        );
+        pallet_tusd::Pallet::<T>::set_bridge_enabled(origin.clone(), bridge, true)?;
         portals
             .try_push(bridge)
             .map_err(|_| BenchmarkError::Stop("the chain has too many portals"))?;
@@ -147,17 +139,7 @@ fn rails<T: Config>() -> Result<T::AccountId, BenchmarkError> {
     let provider: T::AccountId = account("provider", 0, 0);
     pallet_canonical_pool::Pallet::<T>::benchmark_seed(&provider)?;
 
-    let gateway: T::AccountId = account("gateway", 0, 0);
-    Gateway::<T>::put(&gateway);
-    CurrencyOf::<T>::set_balance(&gateway, TaoBalance::from(UNIT));
-    // A message costs something, so that the benchmarks check and use the bridge's account
-    // as production does.
-    MessageReserve::<T>::insert(BRIDGE, TaoBalance::from(MESSAGE_RESERVE));
-    MessageCeiling::<T>::insert(BRIDGE, TaoBalance::from(2 * MESSAGE_RESERVE));
-    CurrencyOf::<T>::set_balance(
-        &Pallet::<T>::message_account(BRIDGE),
-        TaoBalance::from(UNIT),
-    );
+    let gateway: T::AccountId = account("relayer", 0, 0);
     Pallet::<T>::register_token(admin::<T>()?, BRIDGE, SpokeAsset::Tao, wallet())?;
     TaoCap::<T>::insert(BRIDGE, TaoBalance::from(u64::MAX / 2));
 
@@ -211,17 +193,47 @@ fn settled<T: Config>(nonce: u64) -> bool {
     matches!(outcome::<T>(nonce), Some(Outcome::Settled { .. }))
 }
 
-/// The gateway takes every message of the benchmarks' bridge that waits, at no charge:
-/// a benchmark starts with an empty queue, as a bridge with a keeper has.
-fn flush<T: Config>(gateway: &T::AccountId) -> Result<(), BenchmarkError> {
-    for nonce in NextOutbound::<T>::get(BRIDGE)..NextMessage::<T>::get(BRIDGE) {
-        Pallet::<T>::ack_outbound(
-            RawOrigin::Signed(gateway.clone()).into(),
-            BRIDGE,
-            nonce,
-            TaoBalance::from(0),
-        )?;
+/// Every message of the benchmarks' bridge that waits is delivered: a benchmark starts
+/// with an empty queue, as a bridge with a relayer has.
+fn flush<T: Config>(_relayer: &T::AccountId) -> Result<(), BenchmarkError> {
+    let nonces: Vec<u64> = Outbox::<T>::iter_prefix(BRIDGE)
+        .map(|(nonce, _)| nonce)
+        .collect();
+    for nonce in nonces {
+        Outbox::<T>::remove(BRIDGE, nonce);
+        Pending::<T>::mutate(BRIDGE, |pending| *pending = pending.saturating_sub(1));
     }
+    Ok(())
+}
+
+/// The bridge key of benchmark validator `index`.
+fn bridge_key(index: u32) -> libsecp256k1::SecretKey {
+    let mut seed = [7u8; 32];
+    seed[..4].copy_from_slice(&index.saturating_add(1).to_be_bytes());
+    libsecp256k1::SecretKey::parse(&seed).unwrap()
+}
+
+fn bridge_address(index: u32) -> H160 {
+    let public = libsecp256k1::PublicKey::from_secret_key(&bridge_key(index)).serialize();
+    let mut bytes = [0u8; 64];
+    bytes.copy_from_slice(&public[1..]);
+    transport::address_of_uncompressed(&bytes)
+}
+
+fn sign_as(index: u32, digest: &[u8; 32]) -> [u8; 65] {
+    let (signature, recovery) =
+        libsecp256k1::sign(&libsecp256k1::Message::parse(digest), &bridge_key(index));
+    let mut bytes = [0u8; 65];
+    bytes[..64].copy_from_slice(&signature.serialize());
+    bytes[64] = recovery.serialize().saturating_add(27);
+    bytes
+}
+
+/// As many bridge validators as the hub can have, of whom `threshold` must agree.
+fn authorities<T: Config>(threshold: u32) -> Result<(), BenchmarkError> {
+    let validators: Authorities =
+        BoundedVec::truncate_from((0..MAX_AUTHORITIES).map(bridge_address).collect());
+    Pallet::<T>::change_authorities(validators, threshold)?;
     Ok(())
 }
 
@@ -254,12 +266,7 @@ fn market_with_supply<T: Config>(
         1,
     );
     let nonce = buy.nonce;
-    Pallet::<T>::execute(
-        RawOrigin::Signed(gateway.clone()).into(),
-        DOMAIN,
-        portal(),
-        buy,
-    )?;
+    Pallet::<T>::settle_order(BRIDGE, &buy)?;
     if !settled::<T>(nonce) {
         return Err(BenchmarkError::Stop("the hub did not settle the purchase"));
     }
@@ -337,12 +344,7 @@ fn basket_with_supply<T: Config>(gateway: &T::AccountId) -> Result<u64, Benchmar
         1,
     );
     let nonce = buy.nonce;
-    Pallet::<T>::execute(
-        RawOrigin::Signed(gateway.clone()).into(),
-        DOMAIN,
-        portal(),
-        buy,
-    )?;
+    Pallet::<T>::settle_order(BRIDGE, &buy)?;
     if !settled::<T>(nonce) {
         return Err(BenchmarkError::Stop("the hub did not settle the purchase"));
     }
@@ -367,7 +369,7 @@ mod benchmarks {
     /// and a receipt.
     #[benchmark]
     fn execute() -> Result<(), BenchmarkError> {
-        let gateway = rails::<T>()?;
+        rails::<T>()?;
         let order = order::<T>(
             SpokeAsset::Stable,
             4_000 * UNIT,
@@ -376,8 +378,10 @@ mod benchmarks {
         );
         let nonce = order.nonce;
 
-        #[extrinsic_call]
-        _(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert!(settled::<T>(nonce));
         assert!(TaoSupply::<T>::get(BRIDGE) > TaoBalance::from(UNIT));
@@ -402,8 +406,10 @@ mod benchmarks {
         );
         let nonce = order.nonce;
 
-        #[extrinsic_call]
-        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert!(settled::<T>(nonce));
         assert!(AlphaSupply::<T>::get(netuid, BRIDGE) > 0);
@@ -429,8 +435,10 @@ mod benchmarks {
         );
         let nonce = order.nonce;
 
-        #[extrinsic_call]
-        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert!(settled::<T>(nonce));
         Ok(())
@@ -454,8 +462,10 @@ mod benchmarks {
         );
         let nonce = order.nonce;
 
-        #[extrinsic_call]
-        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert!(settled::<T>(nonce));
         assert!(AlphaSupply::<T>::get(bought, BRIDGE) > 0);
@@ -477,8 +487,10 @@ mod benchmarks {
         );
         let nonce = order.nonce;
 
-        #[extrinsic_call]
-        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert!(settled::<T>(nonce));
         assert!(AlphaSupply::<T>::get(netuid, BRIDGE) < shares);
@@ -504,8 +516,10 @@ mod benchmarks {
         );
         let nonce = order.nonce;
 
-        #[extrinsic_call]
-        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert!(settled::<T>(nonce));
         assert!(AlphaSupply::<T>::get(netuid, BRIDGE) < shares);
@@ -532,8 +546,10 @@ mod benchmarks {
         let nonce = order.nonce;
         let tail = NextMessage::<T>::get(BRIDGE);
 
-        #[extrinsic_call]
-        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert_eq!(
             outcome::<T>(nonce),
@@ -548,57 +564,78 @@ mod benchmarks {
         Ok(())
     }
 
+    /// An attestation that does not settle an order: a signature of a message, which
+    /// the hub checks twice, by a validator of the largest set.
     #[benchmark]
-    fn ack_outbound() -> Result<(), BenchmarkError> {
-        let gateway = rails::<T>()?;
-        Pallet::<T>::enqueue(
-            BRIDGE,
-            Message::Credit {
-                asset: SpokeAsset::Tao,
-                to: wallet(),
-                amount: UNIT,
-                order: Some(0),
-                refund: false,
-                rate: 0,
-                order_limit: 0,
-            },
-        )?;
-        let head = NextOutbound::<T>::get(BRIDGE);
-
-        #[extrinsic_call]
-        _(
-            RawOrigin::Signed(gateway),
-            BRIDGE,
-            head,
-            TaoBalance::from(MESSAGE_RESERVE),
+    fn attest() -> Result<(), BenchmarkError> {
+        rails::<T>()?;
+        authorities::<T>(MAX_AUTHORITIES)?;
+        Pallet::<T>::enqueue(BRIDGE, Message::OrderLimit { limit: 0 })?;
+        let nonce = NextMessage::<T>::get(BRIDGE) - 1;
+        let record = Outbox::<T>::get(BRIDGE, nonce).unwrap();
+        let signer = MAX_AUTHORITIES - 1;
+        let checkpoint = sign_as(
+            signer,
+            &transport::checkpoint_digest(
+                T::HubDomain::get(),
+                Pallet::<T>::hook_id(),
+                record.root,
+                record.leaf,
+                record.id,
+            ),
+        );
+        let attestation = Attestation::Signature {
+            bridge: BRIDGE,
+            nonce,
+            signature: checkpoint,
+        };
+        let signature = sign_as(
+            signer,
+            &transport::attestation_digest(T::HubDomain::get(), &attestation),
         );
 
-        assert_eq!(NextOutbound::<T>::get(BRIDGE), head + 1);
+        #[extrinsic_call]
+        _(RawOrigin::None, attestation, signature);
+
+        assert_eq!(Signatures::<T>::get(BRIDGE, nonce).len(), 1);
         Ok(())
     }
 
+    /// A new set of bridge validators, with a message for every portal of the chain.
     #[benchmark]
-    fn defer_outbound() -> Result<(), BenchmarkError> {
-        let gateway = rails::<T>()?;
-        Pallet::<T>::enqueue(
-            BRIDGE,
-            Message::Credit {
-                asset: SpokeAsset::Tao,
-                to: wallet(),
-                amount: UNIT,
-                order: Some(0),
-                refund: false,
-                rate: 0,
-                order_limit: 0,
-            },
-        )?;
-        let head = NextOutbound::<T>::get(BRIDGE);
+    fn set_bridge_authorities() -> Result<(), BenchmarkError> {
+        rails::<T>()?;
+        let validators: Authorities =
+            BoundedVec::truncate_from((0..MAX_AUTHORITIES - 1).map(bridge_address).collect());
+        Pallet::<T>::change_authorities(validators, 1)?;
+        let epoch = AuthorityEpoch::<T>::get();
 
         #[extrinsic_call]
-        _(RawOrigin::Signed(gateway), BRIDGE, head);
+        add_bridge_authority(
+            admin::<T>()? as T::RuntimeOrigin,
+            bridge_address(MAX_AUTHORITIES - 1),
+        );
 
-        assert_eq!(NextOutbound::<T>::get(BRIDGE), head + 1);
-        assert_eq!(Deferred::<T>::get(BRIDGE), 1);
+        assert_eq!(AuthorityEpoch::<T>::get(), epoch + 1);
+        assert_eq!(
+            BridgeAuthorities::<T>::get().len(),
+            MAX_AUTHORITIES as usize
+        );
+        Ok(())
+    }
+
+    /// The start of every bridge of the chain.
+    #[benchmark]
+    fn start() -> Result<(), BenchmarkError> {
+        rails::<T>()?;
+        for bridge in ChainPortals::<T>::get(CHAIN) {
+            pallet_tusd::Pallet::<T>::set_enabled(bridge, false)?;
+        }
+
+        #[extrinsic_call]
+        _(admin::<T>()? as T::RuntimeOrigin, StartTarget::Chain(CHAIN));
+
+        assert!(pallet_tusd::Bridges::<T>::get(BRIDGE).is_some_and(|terms| terms.enabled));
         Ok(())
     }
 
@@ -652,18 +689,6 @@ mod benchmarks {
 
         assert!(AlphaSupply::<T>::get(netuid, BRIDGE) > 0);
         assert_eq!(NextMessage::<T>::get(BRIDGE), tail + 1);
-        Ok(())
-    }
-
-    #[benchmark]
-    fn set_gateway() -> Result<(), BenchmarkError> {
-        let gateway: T::AccountId = account("gateway", 0, 0);
-        CurrencyOf::<T>::set_balance(&gateway, TaoBalance::from(UNIT));
-
-        #[extrinsic_call]
-        _(admin::<T>()? as T::RuntimeOrigin, Some(gateway.clone()));
-
-        assert_eq!(Gateway::<T>::get(), Some(gateway));
         Ok(())
     }
 
@@ -790,50 +815,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn set_message_reserve() -> Result<(), BenchmarkError> {
-        rails::<T>()?;
-        // The hub does not serve the bridge yet: the call enters it among its chain's
-        // portals.
-        ChainPortals::<T>::mutate(CHAIN, |portals| portals.retain(|bridge| *bridge != BRIDGE));
-
-        #[extrinsic_call]
-        _(
-            admin::<T>()? as T::RuntimeOrigin,
-            BRIDGE,
-            TaoBalance::from(2 * MESSAGE_RESERVE),
-            TaoBalance::from(4 * MESSAGE_RESERVE),
-        );
-
-        assert_eq!(
-            MessageReserve::<T>::get(BRIDGE),
-            Some(TaoBalance::from(2 * MESSAGE_RESERVE))
-        );
-        assert_eq!(
-            MessageCeiling::<T>::get(BRIDGE),
-            TaoBalance::from(4 * MESSAGE_RESERVE)
-        );
-        assert!(ChainPortals::<T>::get(CHAIN).contains(&BRIDGE));
-        Ok(())
-    }
-
-    #[benchmark]
-    fn fund_messages() -> Result<(), BenchmarkError> {
-        rails::<T>()?;
-        let funded = Pallet::<T>::message_budget(BRIDGE);
-        let caller: T::AccountId = account("caller", 0, 0);
-        CurrencyOf::<T>::set_balance(&caller, TaoBalance::from(10 * UNIT));
-
-        #[extrinsic_call]
-        _(RawOrigin::Signed(caller), BRIDGE, TaoBalance::from(UNIT));
-
-        assert_eq!(
-            Pallet::<T>::message_budget(BRIDGE),
-            funded + TaoBalance::from(UNIT)
-        );
-        Ok(())
-    }
-
-    #[benchmark]
     fn set_max_order_slots() -> Result<(), BenchmarkError> {
         rails::<T>()?;
 
@@ -851,22 +832,16 @@ mod benchmarks {
         let taken = OrderLimit::<T>::get(BRIDGE);
         NextOrder::<T>::insert(BRIDGE, taken);
         let caller: T::AccountId = account("caller", 0, 0);
-        CurrencyOf::<T>::set_balance(&caller, TaoBalance::from(UNIT));
 
         #[extrinsic_call]
-        _(RawOrigin::Signed(caller.clone()), BRIDGE);
+        _(RawOrigin::Signed(caller), BRIDGE);
 
         assert_eq!(Pallet::<T>::order_slots(BRIDGE), u64::from(ORDER_SLOTS));
         assert_eq!(
-            Outbox::<T>::get(BRIDGE, 0),
+            Outbox::<T>::get(BRIDGE, 0).map(|record| record.message),
             Some(Message::OrderLimit {
                 limit: taken.saturating_add(u64::from(ORDER_SLOTS))
             })
-        );
-        // The caller paid the most that the hub pays for the message.
-        assert_eq!(
-            CurrencyOf::<T>::balance(&caller),
-            TaoBalance::from(UNIT - 2 * MESSAGE_RESERVE)
         );
         Ok(())
     }
@@ -880,7 +855,7 @@ mod benchmarks {
                 NextMessage::<T>::get(bridge)
                     .checked_sub(1)
                     .and_then(|nonce| Outbox::<T>::get(bridge, nonce))
-                    .is_some_and(|message| is(&message))
+                    .is_some_and(|record| is(&record.message))
             })
     }
 
@@ -925,32 +900,24 @@ mod benchmarks {
         Ok(())
     }
 
-    /// The limits again for one portal, paid for by the caller: the rate of a subnet that
-    /// has its own.
+    /// The limits again for one portal: the rate of a subnet that has its own.
     #[benchmark]
     fn send_bridge_limits() -> Result<(), BenchmarkError> {
         rails::<T>()?;
         let netuid = NetUid::from(1);
         NetuidLimits::<T>::insert(CHAIN, netuid, TusdBalance::from(UNIT));
         LimitsVersion::<T>::insert(CHAIN, 7);
-        let caller: T::AccountId = account("caller", 0, 0);
-        CurrencyOf::<T>::set_balance(&caller, TaoBalance::from(UNIT));
 
         #[extrinsic_call]
-        _(RawOrigin::Signed(caller.clone()), BRIDGE, Some(netuid));
+        _(admin::<T>()? as T::RuntimeOrigin, BRIDGE, Some(netuid));
 
         assert_eq!(
-            Outbox::<T>::get(BRIDGE, 0),
+            Outbox::<T>::get(BRIDGE, 0).map(|record| record.message),
             Some(Message::NetuidLimit {
                 version: 7,
                 netuid,
                 hourly: Some(TusdBalance::from(UNIT)),
             })
-        );
-        // The caller paid the most that the hub pays for the message.
-        assert_eq!(
-            CurrencyOf::<T>::balance(&caller),
-            TaoBalance::from(UNIT - 2 * MESSAGE_RESERVE)
         );
         Ok(())
     }
@@ -994,8 +961,10 @@ mod benchmarks {
         );
         let nonce = order.nonce;
 
-        #[extrinsic_call]
-        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert!(settled::<T>(nonce));
         assert!(every_validator_holds_stake::<T>());
@@ -1017,8 +986,10 @@ mod benchmarks {
         );
         let nonce = order.nonce;
 
-        #[extrinsic_call]
-        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+        #[block]
+        {
+            Pallet::<T>::settle_order(BRIDGE, &order)?;
+        }
 
         assert!(settled::<T>(nonce));
         // Every validator gave a part.

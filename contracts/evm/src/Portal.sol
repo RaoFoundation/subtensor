@@ -9,14 +9,13 @@ import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/U
 import {
     PausableUpgradeable
 } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
-import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
-import {Address} from "@openzeppelin/contracts/utils/Address.sol";
-import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {BitMaps} from "@openzeppelin/contracts/utils/structs/BitMaps.sol";
 
+import {RailsIsm} from "./RailsIsm.sol";
 import {RateLimit} from "./RateLimit.sol";
 import {Vault} from "./Vault.sol";
 import {Wire} from "./Wire.sol";
+import {IAmlOracle} from "./interfaces/IAmlOracle.sol";
 import {IMailbox} from "./interfaces/IMailbox.sol";
 import {
     IMessageRecipient,
@@ -43,11 +42,19 @@ import {TokenDeployer} from "./tokens/TokenDeployer.sol";
 /// it to pay and the vault has not released yet (`owed`), and anyone can have it paid as
 /// the allowance refills (`claim`).
 ///
-/// The payer pays for nothing but what the order pays with. The protocol pays the
-/// transport: the hub pays for its answers on Bittensor, and this portal pays what the
-/// transport charges for an order from the coin that the protocol keeps here for that
-/// (`receive`). A payer needs none of this chain's coin beyond the gas of its own
-/// transaction. A payer can be any account: a wallet with a key, or a contract.
+/// The payer pays for nothing but what the order pays with. An order goes to the hub as
+/// an event (`OrderEncoded`): the hub's bridge validators read it here and attest it on
+/// Bittensor. The hub's answers come through the Hyperlane Mailbox, signed by the same
+/// validators (`RailsIsm`), and a relayer that the operator pays delivers them. A payer
+/// needs none of this chain's coin beyond the gas of its own transaction. A payer can be
+/// any account: a wallet with a key, or a contract.
+///
+/// The portal starts stopped: it takes no order until the hub's start message arrives.
+///
+/// The portal serves no address that an AML oracle lists (`amlOracles`): a deposit or a
+/// sale by one reverts, and what the hub tells it to pay to one is frozen here for good
+/// (`frozen`). If an oracle cannot answer, the portal stops: a deposit reverts, and a
+/// message of the hub waits with the relayer until the oracle answers again.
 ///
 /// A deposit of the stablecoin must fit the limits of this chain, in dollars: the least
 /// and the most of one deposit, an hourly rate for the chain, for each subnet and for
@@ -121,9 +128,8 @@ contract Portal is
     IMailbox public mailbox;
     /// @notice The transport domain of Bittensor.
     uint32 public hubDomain;
-    /// @notice The gateway contract on Bittensor: where orders go, and the only sender this
-    /// portal obeys.
-    bytes32 public gateway;
+    /// @notice The hub's account on Bittensor: the only sender this portal obeys.
+    bytes32 public hub;
     /// @notice The security module the transport verifies the hub's messages with. Zero
     /// selects the transport's default.
     address public interchainSecurityModule;
@@ -132,8 +138,6 @@ contract Portal is
 
     /// @notice The vault that holds the stablecoin.
     Vault public vault;
-    /// @notice What one unit of the stablecoin is in the hub's 9 decimals.
-    uint256 public stableScale;
     /// @notice Canonical TAO.
     CanonicalTao public tao;
     /// @notice The alpha token of each subnet that has one.
@@ -146,8 +150,8 @@ contract Portal is
     /// @notice The hub's messages that were carried out, by nonce.
     BitMaps.BitMap private _processed;
 
-    /// @notice The stablecoin that the hub told this portal to pay to an address and that
-    /// the vault has not released yet, in the stablecoin's units. The vault releases at a
+    /// @notice The dollars that the hub told this portal to pay to an address and that
+    /// the vault has not released yet, with 9 decimals. The vault releases at a
     /// limited rate. What does not fit when the hub's answer arrives is on record here
     /// and is paid by `claim` as the allowance refills.
     mapping(address recipient => uint256) public owed;
@@ -160,10 +164,6 @@ contract Portal is
     /// answers, and never lowers it.
     uint64 public orderLimit;
 
-    /// @notice The transport's hook that this portal names for its orders: the hook that
-    /// runs after the transport's required one. Zero selects the transport's default.
-    address public hook;
-
     /// @notice The hub's limits for this chain, as the newest message of the hub said
     /// them. Until the first message they are the limits that every chain starts with on
     /// the hub. The portal applies them under its ceiling: see `limits`.
@@ -175,8 +175,8 @@ contract Portal is
     /// @notice The hourly rate of each subnet that the hub gave a rate of its own.
     mapping(uint16 netuid => NetuidLimit) public netuidLimits;
 
-    /// @notice The stablecoin in escrow here, in the stablecoin's units: what the vault
-    /// locked for orders, less what the hub told this portal to pay out. The hub never
+    /// @notice The dollars in escrow here, with 9 decimals: what the vault locked for
+    /// orders, less what the hub told this portal to pay out. The hub never
     /// has a portal pay out more than was locked at it.
     uint256 public escrowed;
     /// @dev What deposits have used of the chain's hourly rate, in dollars.
@@ -206,6 +206,20 @@ contract Portal is
     /// initialized, and nothing changes it.
     Label public label;
 
+    /// @notice Whether the hub started this portal. Until then it takes no order.
+    bool public started;
+    /// @notice The AML oracles: the portal serves no address that one of them lists.
+    IAmlOracle[] public amlOracles;
+    /// @notice What the hub told this portal to pay to a listed address: kept here for
+    /// good, by recipient and asset, in the asset's 9 decimals. The netuid or basket of a
+    /// token is in the upper bits of the key: `asset << 16 | netuid`.
+    mapping(address recipient => mapping(uint256 asset => uint256)) public frozen;
+    /// @notice The dollars frozen here, all recipients together. The vault keeps them: they
+    /// count among the portal's liabilities, so no sweep of surplus takes them.
+    uint256 public totalFrozen;
+
+    /// @notice The order `nonce` for the hub, as the hub decodes it.
+    event OrderEncoded(uint64 indexed nonce, bytes body);
     event OrderSent(
         uint64 indexed nonce,
         address indexed payer,
@@ -214,8 +228,7 @@ contract Portal is
         uint64 amount,
         Wire.Destination destination,
         uint64 minOut,
-        uint64 deadline,
-        bytes32 messageId
+        uint64 deadline
     );
     /// @notice A credit of the hub was carried out: a token was minted, or the stablecoin
     /// was paid or put on record as owed (see `StablePaid`). `answersOrder`, `order` and
@@ -234,7 +247,14 @@ contract Portal is
     event BasketTokenCreated(uint16 indexed basket, address token, string name, string symbol);
     /// @notice The hub's registry lists another address for a token than the one it has.
     event RegistryMismatch(uint16 indexed netuid, address listed, address token);
-    event GatewaySet(bytes32 gateway);
+    event HubSet(bytes32 hub);
+    event Started(uint64 indexed nonce);
+    event ValidatorsChanged(uint64 indexed nonce, uint32 epoch, uint32 threshold);
+    event AmlOraclesSet(IAmlOracle[] oracles);
+    /// @notice The hub told this portal to pay a listed address: the payment is frozen.
+    event Frozen(
+        uint64 indexed nonce, address indexed to, uint8 asset, uint16 netuid, uint64 amount
+    );
     event InterchainSecurityModuleSet(address module);
     event GuardianSet(address guardian);
     /// @notice The vault paid `amount` of the stablecoin to `to`. `stillOwed` is what the
@@ -248,8 +268,6 @@ contract Portal is
         uint64 indexed nonce, uint64 version, uint16 indexed netuid, bool own, uint64 hourly
     );
     event CeilingSet(Ceiling ceiling);
-    event HookSet(address hook);
-    event TransportFundsWithdrawn(address indexed to, uint256 amount);
     /// @notice The hub's message `nonce` raised the order limit to `orderLimit`.
     event OrderLimitRaised(uint64 indexed nonce, uint64 orderLimit);
 
@@ -268,7 +286,10 @@ contract Portal is
     error AmountTooSmall();
     error SameAsset();
     error NoSuchRoute();
-    error UnsupportedDecimals(uint8 decimals);
+    /// @notice The hub has not started this portal yet.
+    error NotStarted();
+    /// @notice An AML oracle lists the address.
+    error Sanctioned(address account);
     /// @notice The deposit is less than the least of one deposit. In dollars with 9
     /// decimals.
     error DepositTooSmall(uint256 amount, uint256 least);
@@ -279,9 +300,6 @@ contract Portal is
     /// @notice The hub told this portal to pay out more of the stablecoin than is in
     /// escrow here. The hub never does: the message is not the hub's, or the hub is wrong.
     error NotInEscrow(uint256 amount, uint256 escrowed);
-    /// @notice The transport charges `fee` for the order, and the portal holds `held` to
-    /// pay it with. The protocol has to pay in: see `receive`.
-    error TransportNotFunded(uint256 fee, uint256 held);
     /// @notice Lock-and-mint is not in this version: the message is reserved.
     error LockAndMintDisabled();
     /// @notice The portal holds no order slot: its next order is not below the order
@@ -297,7 +315,6 @@ contract Portal is
     /// @param owner_ The timelock.
     /// @param interchainSecurityModule_ The security module for the hub's messages. Set
     /// it here, so that the portal never trusts another one, not for a moment.
-    /// @param hook_ The transport's hook for this portal's orders. See `hook`.
     /// @param vault_ The vault, deployed for this proxy's address.
     /// @param ceiling_ The hard ceiling. See `ceiling`.
     function initialize(
@@ -305,12 +322,12 @@ contract Portal is
         address guardian_,
         IMailbox mailbox_,
         address interchainSecurityModule_,
-        address hook_,
         uint32 hubDomain_,
-        bytes32 gateway_,
+        bytes32 hub_,
         Vault vault_,
         Ceiling calldata ceiling_,
-        Label calldata label_
+        Label calldata label_,
+        IAmlOracle[] memory amlOracles_
     ) external initializer {
         __Ownable_init(owner_);
         __Ownable2Step_init();
@@ -318,9 +335,9 @@ contract Portal is
         __UUPSUpgradeable_init();
         mailbox = mailbox_;
         interchainSecurityModule = interchainSecurityModule_;
-        hook = hook_;
         hubDomain = hubDomain_;
-        gateway = gateway_;
+        hub = hub_;
+        _setAmlOracles(amlOracles_);
         guardian = guardian_;
         vault = vault_;
         // The limits that every chain starts with on the hub (`ChainLimits::PHASE_ONE`):
@@ -336,15 +353,11 @@ contract Portal is
         });
         ceiling = ceiling_;
         emit CeilingSet(ceiling_);
-        uint8 decimals = IERC20Metadata(address(vault_.stable())).decimals();
-        if (decimals > 9) revert UnsupportedDecimals(decimals);
-        stableScale = 10 ** (9 - decimals);
         label = label_;
         tao = TokenDeployer.createTao(label_.name, label_.symbol);
-        emit GatewaySet(gateway_);
+        emit HubSet(hub_);
         emit GuardianSet(guardian_);
         emit InterchainSecurityModuleSet(interchainSecurityModule_);
-        emit HookSet(hook_);
     }
 
     // ---------------------------------------------------------------- orders to the hub
@@ -352,15 +365,20 @@ contract Portal is
     /// @inheritdoc IPortal
     function deposited(
         address payer,
-        uint256 stableAmount,
+        uint64 dollars,
         Wire.Destination calldata destination,
         uint64 minOut,
         uint64 deadline
     ) external whenNotPaused returns (uint64 nonce) {
         if (msg.sender != address(vault)) revert OnlyVault();
-        uint64 amount = SafeCast.toUint64(stableAmount * stableScale);
-        _admit(stableAmount, amount, destination);
-        return _send(payer, Wire.ASSET_STABLE, 0, amount, destination, minOut, deadline);
+        if (!started) revert NotStarted();
+        _admit(dollars, destination);
+        return _send(payer, Wire.ASSET_STABLE, 0, dollars, destination, minOut, deadline);
+    }
+
+    /// @inheritdoc IPortal
+    function liabilities() external view returns (uint256) {
+        return escrowed + totalOwed + totalFrozen;
     }
 
     /// @inheritdoc IPortal
@@ -387,18 +405,16 @@ contract Portal is
         return _send(payer, Wire.ASSET_BASKET, basket, amount, destination, minOut, deadline);
     }
 
-    /// @dev Counts a deposit of `amount` dollars, which is `stableAmount` of the
-    /// stablecoin, against the limits, or reverts: the whole call does, and the vault
-    /// takes nothing. The deposit's order is the next one that this portal sends.
-    function _admit(uint256 stableAmount, uint64 amount, Wire.Destination calldata destination)
-        private
-    {
+    /// @dev Counts a deposit of `amount` dollars against the limits, or reverts: the
+    /// whole call does, and the vault takes nothing. The deposit's order is the next one
+    /// that this portal sends.
+    function _admit(uint64 amount, Wire.Destination calldata destination) private {
         Wire.Limits memory current = limits();
         if (amount < current.minDeposit) revert DepositTooSmall(amount, current.minDeposit);
         if (amount > current.perMessage) revert DepositTooLarge(amount, current.perMessage);
-        uint256 escrow = (escrowed + stableAmount) * stableScale;
+        uint256 escrow = escrowed + amount;
         if (escrow > current.escrowCap) revert EscrowCapExceeded(escrow, current.escrowCap);
-        escrowed += stableAmount;
+        escrowed = escrow;
         _deposits.consumeUnder(current.chainHourly, LIMIT_PERIOD, amount);
         if (_namesSubnet(destination.kind)) {
             _subnetDeposits[destination.netuid].consumeUnder(
@@ -441,9 +457,9 @@ contract Portal is
         if (hourly > top) hourly = top;
     }
 
-    /// @notice The least and the most of the stablecoin, in its own units, that a deposit
-    /// for `destination` can lock now. `most` is zero while the portal takes no order:
-    /// it is paused, or it holds no order slot. A deposit between the two can still be
+    /// @notice The least and the most dollars, with 9 decimals, that a deposit for
+    /// `destination` can lock now. `most` is zero while the portal takes no order: it is
+    /// paused or not started, or it holds no order slot. A deposit between the two can still be
     /// refunded by the hub, which counts more than this portal sees.
     function depositBounds(Wire.Destination calldata destination)
         external
@@ -451,8 +467,8 @@ contract Portal is
         returns (uint256 least, uint256 most)
     {
         Wire.Limits memory current = limits();
-        least = (uint256(current.minDeposit) + stableScale - 1) / stableScale;
-        if (paused() || orderSlots() == 0) return (least, 0);
+        least = current.minDeposit;
+        if (paused() || !started || orderSlots() == 0) return (least, 0);
         most = current.perMessage;
         uint256 room = _deposits.availableUnder(current.chainHourly, LIMIT_PERIOD, block.timestamp);
         if (room < most) most = room;
@@ -467,10 +483,8 @@ contract Portal is
             );
             if (room < most) most = room;
         }
-        uint256 escrow = escrowed * stableScale;
-        room = current.escrowCap > escrow ? current.escrowCap - escrow : 0;
+        room = current.escrowCap > escrowed ? current.escrowCap - escrowed : 0;
         if (room < most) most = room;
-        most /= stableScale;
     }
 
     /// @notice How many more orders this portal can take now: the orders below the order
@@ -479,11 +493,13 @@ contract Portal is
         return orderLimit - nextOrder;
     }
 
-    /// @notice What the transport charges for one order now. The portal pays it from
-    /// the coin that it holds; the payer does not.
-    function transportFee() external view returns (uint256) {
-        Wire.Order memory order;
-        return mailbox.quoteDispatch(hubDomain, gateway, Wire.encode(order), "", hook);
+    /// @notice Whether an AML oracle lists `account`. Reverts if an oracle cannot answer:
+    /// the portal does not guess.
+    function isSanctioned(address account) public view returns (bool) {
+        for (uint256 i = 0; i < amlOracles.length; i++) {
+            if (amlOracles[i].isSanctioned(account)) return true;
+        }
+        return false;
     }
 
     function _send(
@@ -495,7 +511,9 @@ contract Portal is
         uint64 minOut,
         uint64 deadline
     ) private returns (uint64 nonce) {
+        if (!started) revert NotStarted();
         if (amount == 0) revert AmountTooSmall();
+        if (isSanctioned(payer)) revert Sanctioned(payer);
         Wire.check(destination);
         // The hub would refund an order that asks for what it pays with.
         if (_isAsset(destination, source, sourceNetuid)) revert SameAsset();
@@ -522,13 +540,9 @@ contract Portal is
                 deadline: deadline
             })
         );
-        // The protocol pays the transport, from what this portal holds for that.
-        uint256 fee = mailbox.quoteDispatch(hubDomain, gateway, body, "", hook);
-        if (fee > address(this).balance) revert TransportNotFunded(fee, address(this).balance);
-        bytes32 messageId = mailbox.dispatch{value: fee}(hubDomain, gateway, body, "", hook);
-        emit OrderSent(
-            nonce, payer, source, sourceNetuid, amount, destination, minOut, deadline, messageId
-        );
+        // The hub's validators read the order from this event.
+        emit OrderEncoded(nonce, body);
+        emit OrderSent(nonce, payer, source, sourceNetuid, amount, destination, minOut, deadline);
     }
 
     /// @dev Whether `destination` is the asset `source`, of the subnet or the basket
@@ -555,17 +569,6 @@ contract Portal is
         return source == Wire.ASSET_ALPHA && kind == Wire.TO_BASKET;
     }
 
-    /// @notice Takes the coin that pays the transport for this portal's orders. The
-    /// protocol pays it in; a payer never has to. Anyone may.
-    receive() external payable {}
-
-    /// @notice Sends `amount` of the coin that this portal holds for the transport to
-    /// `to`. Only the owner.
-    function withdrawTransportFunds(address payable to, uint256 amount) external onlyOwner {
-        emit TransportFundsWithdrawn(to, amount);
-        Address.sendValue(to, amount);
-    }
-
     // ---------------------------------------------------------------- answers of the hub
 
     /// @inheritdoc IMessageRecipient
@@ -576,7 +579,7 @@ contract Portal is
         whenNotPaused
     {
         if (msg.sender != address(mailbox)) revert OnlyMailbox();
-        if (origin != hubDomain || sender != gateway) revert NotTheHub(origin, sender);
+        if (origin != hubDomain || sender != hub) revert NotTheHub(origin, sender);
         uint8 kind = Wire.kind(body);
         if (kind == Wire.KIND_CREDIT) {
             Wire.Credit memory credit = Wire.decodeCredit(body);
@@ -596,6 +599,20 @@ contract Portal is
             _setNetuidLimit(Wire.decodeNetuidLimit(body));
         } else if (kind == Wire.KIND_REGISTER_BASKET) {
             _registerBasket(Wire.decodeRegisterToken(body));
+        } else if (kind == Wire.KIND_VALIDATOR_SET) {
+            (uint64 nonce, uint32 epoch, uint32 threshold, address[] memory validators) =
+                Wire.decodeValidatorSet(body);
+            _markProcessed(nonce);
+            // The set before the change signed this message; the new one signs the
+            // messages after it.
+            RailsIsm(interchainSecurityModule)
+                .setValidators(nonce + 1, epoch, threshold, validators);
+            emit ValidatorsChanged(nonce, epoch, threshold);
+        } else if (kind == Wire.KIND_START) {
+            uint64 nonce = Wire.decodeStart(body);
+            _markProcessed(nonce);
+            started = true;
+            emit Started(nonce);
         } else if (kind == Wire.KIND_MINT_GAMMA) {
             revert LockAndMintDisabled();
         } else {
@@ -657,10 +674,15 @@ contract Portal is
             credit.order,
             credit.refund
         );
+        // A listed address gets nothing: what the hub told this portal to pay it is frozen
+        // here for good. The stablecoin leaves escrow, as it would on a payment.
+        bool listed = isSanctioned(credit.to);
+        if (listed) {
+            frozen[credit.to][uint256(credit.asset) << 16 | credit.netuid] += credit.amount;
+            emit Frozen(credit.nonce, credit.to, credit.asset, credit.netuid, credit.amount);
+        }
         if (credit.asset == Wire.ASSET_STABLE) {
-            // The hub sends whole units of the stablecoin. Were it not to, the part below
-            // one unit would stay in the vault.
-            uint256 amount = credit.amount / stableScale;
+            uint256 amount = credit.amount;
             if (amount > escrowed) revert NotInEscrow(amount, escrowed);
             // `Credited`, above, is the event of this change.
             // forge-lint: disable-next-line(missing-events-arithmetic)
@@ -668,9 +690,15 @@ contract Portal is
             // A deposit that the hub refunds counted for nothing on the hub: it gives
             // back what it used of the hourly rates here.
             if (credit.answersOrder && credit.refund) _giveBack(credit.order, credit.amount);
+            if (listed) {
+                totalFrozen += amount;
+                return;
+            }
             owed[credit.to] += amount;
             totalOwed += amount;
             _pay(credit.to);
+        } else if (listed) {
+            return;
         } else if (credit.asset == Wire.ASSET_TAO) {
             tao.mint(credit.to, credit.amount);
         } else if (credit.asset == Wire.ASSET_ALPHA) {
@@ -723,7 +751,9 @@ contract Portal is
     function _pay(address to) private returns (uint256 paid) {
         uint256 amount = owed[to];
         uint256 available = vault.releasable();
-        paid = amount < available ? amount : available;
+        // A part of a payment is in whole millionths of a dollar, the least that USDC
+        // carries, so that no part of the debt is lost to rounding before the last.
+        paid = amount <= available ? amount : available - available % 1000;
         if (paid == 0) return 0;
         owed[to] = amount - paid;
         totalOwed -= paid;
@@ -792,9 +822,24 @@ contract Portal is
 
     // ---------------------------------------------------------------- owner and guardian
 
-    function setGateway(bytes32 gateway_) external onlyOwner {
-        gateway = gateway_;
-        emit GatewaySet(gateway_);
+    function setHub(bytes32 hub_) external onlyOwner {
+        hub = hub_;
+        emit HubSet(hub_);
+    }
+
+    /// @notice Sets the AML oracles. Only the owner.
+    function setAmlOracles(IAmlOracle[] calldata oracles) external onlyOwner {
+        _setAmlOracles(oracles);
+    }
+
+    function _setAmlOracles(IAmlOracle[] memory oracles) private {
+        amlOracles = oracles;
+        emit AmlOraclesSet(oracles);
+    }
+
+    /// @notice The number of AML oracles.
+    function amlOracleCount() external view returns (uint256) {
+        return amlOracles.length;
     }
 
     function setInterchainSecurityModule(address module) external onlyOwner {
@@ -805,12 +850,6 @@ contract Portal is
     function setGuardian(address guardian_) external onlyOwner {
         guardian = guardian_;
         emit GuardianSet(guardian_);
-    }
-
-    /// @notice Sets the transport's hook for this portal's orders. See `hook`.
-    function setHook(address hook_) external onlyOwner {
-        hook = hook_;
-        emit HookSet(hook_);
     }
 
     /// @notice Sets the hard ceiling: the most that this portal lets each limit of the

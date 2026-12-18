@@ -295,6 +295,16 @@ pub mod pallet {
 }
 
 impl<T: Config> Pallet<T> {
+    /// Enables or disables bridge `id` for the hub, which starts it.
+    pub fn set_enabled(id: BridgeId, enabled: bool) -> DispatchResult {
+        Bridges::<T>::try_mutate(id, |bridge| {
+            bridge.as_mut().ok_or(Error::<T>::BridgeUnknown)?.enabled = enabled;
+            Ok::<(), Error<T>>(())
+        })?;
+        Self::deposit_event(Event::BridgeEnabledSet { id, enabled });
+        Ok(())
+    }
+
     /// What `who` holds.
     pub fn balance(who: &T::AccountId) -> TusdBalance {
         Balances::<T>::get(who)

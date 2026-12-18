@@ -8,9 +8,9 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
-import {Gateway} from "../src/Gateway.sol";
 import {Portal} from "../src/Portal.sol";
 import {Wire} from "../src/Wire.sol";
+import {IAmlOracle} from "../src/interfaces/IAmlOracle.sol";
 import {IMailbox} from "../src/interfaces/IMailbox.sol";
 import {Fixture} from "./Fixture.sol";
 
@@ -83,7 +83,7 @@ contract GovernanceTest is Fixture {
         assertEq(address(portal.vault()), address(vault));
         assertEq(portal.nextOrder(), 1);
         assertTrue(portal.processed(0));
-        assertEq(portal.gateway(), GATEWAY);
+        assertEq(portal.hub(), GATEWAY);
         // The tokens and the vault still know the portal by its address.
         credit(Wire.ASSET_TAO, 0, alice, 5 * UNIT, 0);
         assertEq(tao.balanceOf(alice), 10 * UNIT);
@@ -111,7 +111,7 @@ contract GovernanceTest is Fixture {
         vm.expectRevert(unauthorized);
         portal.unpause();
         vm.expectRevert(unauthorized);
-        portal.setGateway(bytes32(uint256(1)));
+        portal.setHub(bytes32(uint256(1)));
         vm.expectRevert(unauthorized);
         portal.setInterchainSecurityModule(guardian);
         vm.expectRevert(unauthorized);
@@ -122,14 +122,12 @@ contract GovernanceTest is Fixture {
     }
 
     function test_OnlyTheOwnerConfiguresThePortal() public {
-        timelocked(address(portal), abi.encodeCall(portal.setGateway, (bytes32(uint256(0x99)))));
-        assertEq(portal.gateway(), bytes32(uint256(0x99)));
+        timelocked(address(portal), abi.encodeCall(portal.setHub, (bytes32(uint256(0x99)))));
+        assertEq(portal.hub(), bytes32(uint256(0x99)));
         timelocked(
             address(portal), abi.encodeCall(portal.setInterchainSecurityModule, (address(0x15)))
         );
         assertEq(portal.interchainSecurityModule(), address(0x15));
-        timelocked(address(portal), abi.encodeCall(portal.setHook, (address(0x16))));
-        assertEq(portal.hook(), address(0x16));
         timelocked(address(portal), abi.encodeCall(portal.setGuardian, (bob)));
         vm.prank(guardian);
         vm.expectRevert(Portal.OnlyGuardianOrOwner.selector);
@@ -147,24 +145,20 @@ contract GovernanceTest is Fixture {
             );
             vm.startPrank(caller);
             vm.expectRevert(unauthorized);
-            portal.setGateway(bytes32(uint256(0x99)));
+            portal.setHub(bytes32(uint256(0x99)));
             vm.expectRevert(unauthorized);
             portal.setInterchainSecurityModule(caller);
-            vm.expectRevert(unauthorized);
-            portal.setHook(caller);
             vm.expectRevert(unauthorized);
             portal.setGuardian(caller);
             vm.expectRevert(unauthorized);
             portal.setCeiling(ceiling);
-            vm.expectRevert(unauthorized);
-            portal.withdrawTransportFunds(payable(caller), 0);
             vm.expectRevert(unauthorized);
             portal.unpause();
             vm.stopPrank();
         }
     }
 
-    function test_TheSecurityModuleAndTheHookAreSetFromTheStart() public {
+    function test_TheSecurityModuleIsSetFromTheStartAndThePortalWaitsForTheHub() public {
         Portal born = Portal(
             payable(address(
                     new ERC1967Proxy(
@@ -176,19 +170,19 @@ contract GovernanceTest is Fixture {
                                 guardian,
                                 IMailbox(address(mailbox)),
                                 address(0x15),
-                                address(0x16),
                                 HUB_DOMAIN,
                                 GATEWAY,
                                 vault,
                                 initialCeiling(),
-                                initialLabel()
+                                initialLabel(),
+                                new IAmlOracle[](0)
                             )
                         )
                     )
                 ))
         );
         assertEq(born.interchainSecurityModule(), address(0x15));
-        assertEq(born.hook(), address(0x16));
+        assertFalse(born.started());
     }
 
     function test_ThePortalIsInitializedOnceAndItsLogicNever() public {
@@ -198,12 +192,12 @@ contract GovernanceTest is Fixture {
             alice,
             IMailbox(address(mailbox)),
             address(0),
-            address(0),
             1,
             bytes32(0),
             vault,
             initialCeiling(),
-            initialLabel()
+            initialLabel(),
+            new IAmlOracle[](0)
         );
 
         Portal logic = new Portal();
@@ -213,21 +207,21 @@ contract GovernanceTest is Fixture {
             alice,
             IMailbox(address(mailbox)),
             address(0),
-            address(0),
             1,
             bytes32(0),
             vault,
             initialCeiling(),
-            initialLabel()
+            initialLabel(),
+            new IAmlOracle[](0)
         );
     }
 
     /// A network refuses a contract whose code is larger than 24,576 bytes (EIP-170). The
     /// network of these tests does not, so the tests would pass with a portal that
     /// cannot be deployed.
-    function test_TheCodeOfThePortalAndTheGatewayFitsTheSizeLimit() public {
+    function test_TheCodeOfThePortalFitsTheSizeLimit() public {
         assertLe(address(new Portal()).code.length, 24_576);
-        assertLe(address(new Gateway()).code.length, 24_576);
+
         assertLe(address(vault).code.length, 24_576);
         assertLe(address(tao).code.length, 24_576);
     }

@@ -5,19 +5,29 @@
     clippy::unwrap_used
 )]
 
-use frame_support::{assert_noop, assert_ok};
-use sp_core::H160;
+use frame_support::{assert_noop, assert_ok, traits::Hooks};
+use sp_core::{H160, H256};
 use sp_runtime::DispatchError;
 use subtensor_runtime_common::{NetUid, TaoBalance, TusdBalance, rails::OriginChain};
 
 use crate::{
-    AlphaSupply, Deferred, Destination, Error, Event, Gateway, Markets, Message, MessageCeiling,
-    MessageReserve, NativeAsset, NextMessage, NextOrder, NextOutbound, Order, OrderLimit, Outbound,
-    Outbox, Outcome, Paused, RailsStaking, Receipts, SpokeAsset, SubnetStatus, TaoCap, TaoSupply,
-    TokenInfo, Tokens,
+    AlphaSupply, Attestation, Destination, Error, Event, Markets, Message, NativeAsset,
+    NextMessage, NextOrder, Order, OrderLimit, OrderVoters, Outbound, Outbox, Outcome, Paused,
+    Pending, RailsStaking, Receipts, SpokeAsset, SubnetStatus, TaoCap, TaoSupply, TokenInfo,
+    Tokens,
     mock::*,
     router::{RATE_SCALE, VIRTUAL, alpha_for_shares, rate, shares_for_alpha},
+    transport::{attestation_digest, checkpoint_digest},
+    wire,
 };
+
+/// What an order that the hub did not settle leaves: the validators' word, which the
+/// hub acts on once it can.
+macro_rules! assert_not_settled {
+    ($result:expr, $error:expr $(,)?) => {
+        assert_eq!($result, Err($error.into()))
+    };
+}
 
 pub(crate) const ALICE: AccountId = account(1);
 pub(crate) const BOB: AccountId = account(2);
@@ -55,8 +65,78 @@ pub(crate) fn order(
     }
 }
 
+/// Bridge validator `index` attests `attestation`, as its offchain worker would.
+pub(crate) fn attest(index: u8, attestation: Attestation) -> sp_runtime::DispatchResult {
+    let signature = sign_as(index, &attestation_digest(HUB_DOMAIN, &attestation));
+    Rails::attest(RuntimeOrigin::none(), attestation, signature)
+        .map(|_| ())
+        .map_err(|error| error.error)
+}
+
+/// The bridge validators attest `order` from the portal of `bridge`, one after another
+/// until the hub settles it. An order that they attested before and the hub could not
+/// settle yet is tried again. Fails with why the hub did not settle it.
+pub(crate) fn execute_on(bridge: u32, order: Order<AccountId>) -> sp_runtime::DispatchResult {
+    let nonce = order.nonce;
+    let body: crate::OrderBody = wire::encode_order(&order)
+        .try_into()
+        .expect("an order fits");
+    // A validator does not attest an order that the hub took already.
+    if NextOrder::<Test>::get(bridge) > nonce {
+        attest(
+            0,
+            Attestation::Order {
+                bridge,
+                nonce,
+                body,
+            },
+        )?;
+        return Err(Error::<Test>::OrderOutOfSequence.into());
+    }
+    let validators = crate::BridgeAuthorities::<Test>::get();
+    let mut attested = false;
+    for index in 0..8u8 {
+        let Some(position) = validators
+            .iter()
+            .position(|member| *member == validator(index))
+        else {
+            continue;
+        };
+        if NextOrder::<Test>::get(bridge) > nonce {
+            break;
+        }
+        if OrderVoters::<Test>::get(bridge, nonce).contains(&(position as u8)) {
+            continue;
+        }
+        attest(
+            index,
+            Attestation::Order {
+                bridge,
+                nonce,
+                body: body.clone(),
+            },
+        )?;
+        attested = true;
+    }
+    if !attested {
+        Rails::settle_next(bridge);
+    }
+    if NextOrder::<Test>::get(bridge) > nonce {
+        return Ok(());
+    }
+    Err(if Paused::<Test>::get() {
+        Error::<Test>::Paused.into()
+    } else if !pallet_tusd::Bridges::<Test>::get(bridge).is_some_and(|terms| terms.enabled) {
+        Error::<Test>::BridgeDisabled.into()
+    } else if nonce != NextOrder::<Test>::get(bridge) {
+        Error::<Test>::OrderOutOfSequence.into()
+    } else {
+        Error::<Test>::OutboxFull.into()
+    })
+}
+
 pub(crate) fn execute(order: Order<AccountId>) -> sp_runtime::DispatchResult {
-    Rails::execute(RuntimeOrigin::signed(GATEWAY), BASE, portal(BASE), order)
+    execute_on(BASE, order)
 }
 
 /// Settles an order from Base and returns what became of it.
@@ -113,37 +193,60 @@ pub(crate) fn refunded(
 /// The bridges of the mock whose spokes receive messages.
 const SPOKES: [u32; 2] = [BASE, ETHEREUM];
 
-/// Every message that waits for the gateway, bridge by bridge, each queue in order.
+/// Every message that waits for delivery, bridge by bridge, each queue in order.
 pub(crate) fn outbox() -> Vec<Outbound> {
     SPOKES
         .into_iter()
         .flat_map(|bridge| {
-            (NextOutbound::<Test>::get(bridge)..NextMessage::<Test>::get(bridge)).map(
-                move |nonce| Outbound {
+            let mut queue: Vec<Outbound> = Outbox::<Test>::iter_prefix(bridge)
+                .map(|(nonce, record)| Outbound {
                     bridge,
                     nonce,
-                    message: Outbox::<Test>::get(bridge, nonce).unwrap(),
-                },
-            )
+                    message: record.message,
+                })
+                .collect();
+            queue.sort_by_key(|outbound| outbound.nonce);
+            queue
         })
         .collect()
 }
 
-/// The gateway hands every waiting message to a transport that charges nothing.
+/// The validator signs message `nonce` of `bridge`.
+pub(crate) fn sign_message(index: u8, bridge: u32, nonce: u64) -> sp_runtime::DispatchResult {
+    let record = Outbox::<Test>::get(bridge, nonce).expect("the message waits");
+    let checkpoint = sign_as(
+        index,
+        &checkpoint_digest(
+            HUB_DOMAIN,
+            Rails::hook_id(),
+            record.root,
+            record.leaf,
+            record.id,
+        ),
+    );
+    attest(
+        index,
+        Attestation::Signature {
+            bridge,
+            nonce,
+            signature: checkpoint,
+        },
+    )
+}
+
+/// The validator signs every waiting message, a relayer delivers each, and the validator
+/// attests the deliveries.
 pub(crate) fn flush() -> Vec<Outbound> {
-    let mut sent = Vec::new();
-    for bridge in SPOKES {
-        while let Some((domain, sender, outbound)) = Rails::next_outbound(bridge) {
-            assert_eq!((domain, sender), (bridge, portal(bridge)));
-            assert_eq!(outbound.bridge, bridge);
-            assert_ok!(Rails::ack_outbound(
-                RuntimeOrigin::signed(GATEWAY),
-                bridge,
-                outbound.nonce,
-                0.into()
-            ));
-            sent.push(outbound);
-        }
+    let sent = outbox();
+    for outbound in sent.iter() {
+        assert_ok!(sign_message(0, outbound.bridge, outbound.nonce));
+        assert_ok!(attest(
+            0,
+            Attestation::Delivered {
+                bridge: outbound.bridge,
+                nonce: outbound.nonce,
+            }
+        ));
     }
     sent
 }
@@ -209,66 +312,92 @@ pub(crate) fn assert_invariants() {
 // ---------------------------------------------------------------- who may call
 
 #[test]
-fn only_the_gateway_delivers_orders() {
+fn only_a_bridge_validator_attests() {
     new_test_ext().execute_with(|| {
         let order = order(
             SpokeAsset::Stable,
             UNIT,
             Destination::NativeTusd { to: ALICE },
         );
-        for origin in [
-            RuntimeOrigin::signed(ALICE),
-            RuntimeOrigin::signed(GUARDIAN),
-            RuntimeOrigin::root(),
-            RuntimeOrigin::none(),
-        ] {
-            assert!(Rails::execute(origin, BASE, portal(BASE), order.clone()).is_err());
+        let attestation = Attestation::Order {
+            bridge: BASE,
+            nonce: 0,
+            body: wire::encode_order(&order).try_into().unwrap(),
+        };
+        // An attestation comes unsigned, signed by a bridge key.
+        let signature = sign_as(0, &attestation_digest(HUB_DOMAIN, &attestation));
+        for origin in [RuntimeOrigin::signed(ALICE), RuntimeOrigin::root()] {
+            assert_noop!(
+                Rails::attest(origin, attestation.clone(), signature),
+                DispatchError::BadOrigin
+            );
         }
+        // A key that is not a bridge validator's.
         assert_noop!(
-            Rails::execute(
-                RuntimeOrigin::signed(ALICE),
-                BASE,
-                portal(BASE),
-                order.clone()
-            ),
-            Error::<Test>::NotGateway
+            attest(1, attestation.clone()),
+            Error::<Test>::InvalidAttestation
         );
-        // Without a gateway nobody does.
-        assert_ok!(Rails::set_gateway(RuntimeOrigin::root(), None));
-        assert_noop!(execute(order), Error::<Test>::NotGateway);
+        // A signature over something else.
+        let mut forged = signature;
+        forged[10] ^= 1;
+        assert!(Rails::attest(RuntimeOrigin::none(), attestation.clone(), forged).is_err());
+        // The validator's word settles the order; it cannot give it twice.
+        assert_ok!(attest(0, attestation.clone()));
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(UNIT));
+        assert_noop!(attest(0, attestation), Error::<Test>::InvalidAttestation);
     });
 }
 
 #[test]
-fn orders_come_only_from_the_portal_of_a_live_bridge() {
+fn orders_settle_only_when_the_threshold_agrees_on_them() {
+    new_test_ext().execute_with(|| {
+        for index in 1..3 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        let honest = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        let mut forged = honest.clone();
+        forged.destination = Destination::NativeTusd { to: BOB };
+        forged.amount = 1_000 * UNIT;
+        let attestation = |order: &Order<AccountId>| Attestation::Order {
+            bridge: BASE,
+            nonce: 0,
+            body: wire::encode_order(order).try_into().unwrap(),
+        };
+        // One validator claims an order that the portal never took: it waits alone.
+        assert_ok!(attest(2, attestation(&forged)));
+        assert_ok!(attest(0, attestation(&honest)));
+        assert_eq!(NextOrder::<Test>::get(BASE), 0);
+        // The second vote for the honest order settles it; the forged one never counts.
+        assert_ok!(attest(1, attestation(&honest)));
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(UNIT));
+        assert_eq!(Tusd::balance(&BOB), TusdBalance::from(0));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn orders_come_only_from_a_started_bridge() {
     new_test_ext().execute_with(|| {
         let order = order(
             SpokeAsset::Stable,
             UNIT,
             Destination::NativeTusd { to: ALICE },
         );
-        // Base's portal address on another domain, and another address on Base's domain.
-        for (domain, sender) in [
-            (ETHEREUM, portal(BASE)),
-            (BASE, portal(ETHEREUM)),
-            (7, portal(7)),
-        ] {
-            assert_noop!(
-                Rails::execute(
-                    RuntimeOrigin::signed(GATEWAY),
-                    domain,
-                    sender,
-                    order.clone()
-                ),
-                Error::<Test>::UnknownPortal
-            );
-        }
         assert_ok!(Tusd::set_bridge_enabled(
             RuntimeOrigin::signed(GUARDIAN),
             BASE,
             false
         ));
-        assert_noop!(execute(order.clone()), Error::<Test>::BridgeDisabled);
+        assert_not_settled!(execute(order.clone()), Error::<Test>::InvalidAttestation);
         assert_ok!(Tusd::set_bridge_enabled(RuntimeOrigin::root(), BASE, true));
         assert_ok!(execute(order));
     });
@@ -284,15 +413,17 @@ fn each_order_settles_once_and_in_sequence() {
         );
         let mut second = first.clone();
         second.nonce = 1;
-        // The second cannot go before the first.
-        assert_noop!(execute(second.clone()), Error::<Test>::OrderOutOfSequence);
+        // The second waits for the first.
+        assert_not_settled!(execute(second.clone()), Error::<Test>::OrderOutOfSequence);
+        assert_eq!(NextOrder::<Test>::get(BASE), 0);
         assert_ok!(execute(first.clone()));
         // The first cannot go twice.
-        assert_noop!(execute(first), Error::<Test>::OrderOutOfSequence);
-        assert_ok!(execute(second.clone()));
-        assert_noop!(execute(second), Error::<Test>::OrderOutOfSequence);
-        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(2 * UNIT));
+        assert!(execute(first).is_err());
+        // The second, attested before, settles as soon as the hub has room for it.
+        Rails::on_idle(System::block_number(), frame_support::weights::Weight::MAX);
         assert_eq!(NextOrder::<Test>::get(BASE), 2);
+        assert!(execute(second).is_err());
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(2 * UNIT));
         // Bridges count on their own.
         assert_eq!(NextOrder::<Test>::get(ETHEREUM), 0);
         let from_ethereum = Order {
@@ -303,12 +434,7 @@ fn each_order_settles_once_and_in_sequence() {
                 Destination::NativeTusd { to: BOB },
             )
         };
-        assert_ok!(Rails::execute(
-            RuntimeOrigin::signed(GATEWAY),
-            ETHEREUM,
-            portal(ETHEREUM),
-            from_ethereum
-        ));
+        assert_ok!(execute_on(ETHEREUM, from_ethereum));
         assert_eq!(outstanding(ETHEREUM), UNIT);
         assert_invariants();
     });
@@ -324,14 +450,14 @@ fn guardian_pauses_and_only_admin_resumes() {
         assert_ok!(Rails::set_paused(RuntimeOrigin::signed(GUARDIAN), true));
         assert!(Paused::<Test>::get());
 
-        // A paused hub takes nothing and hands nothing over. The order stays with the
-        // transport, which delivers it again later.
+        // A paused hub settles nothing. The validators' word on an order stays, and the
+        // hub settles it once it resumes.
         let order = order(
             SpokeAsset::Stable,
             UNIT,
             Destination::NativeTusd { to: ALICE },
         );
-        assert_noop!(execute(order.clone()), Error::<Test>::Paused);
+        assert_not_settled!(execute(order.clone()), Error::<Test>::Paused);
         fund_tusd(ALICE, 10 * UNIT);
         assert_noop!(
             Rails::bridge_out(
@@ -351,6 +477,7 @@ fn guardian_pauses_and_only_admin_resumes() {
         );
         assert_ok!(Rails::set_paused(RuntimeOrigin::root(), false));
         assert_ok!(execute(order));
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(11 * UNIT));
     });
 }
 
@@ -381,10 +508,16 @@ fn settings_are_admin_only() {
     new_test_ext().execute_with(|| {
         add_subnet(CHUTES, "Chutes");
         let signed = || RuntimeOrigin::signed(GUARDIAN);
-        assert_noop!(
-            Rails::set_gateway(signed(), Some(ALICE)),
-            DispatchError::BadOrigin
-        );
+        for call in [
+            Rails::add_bridge_authority(signed(), validator(1)),
+            Rails::remove_bridge_authority(signed(), validator(0)),
+            Rails::set_bridge_threshold(signed(), 1),
+            Rails::start(signed(), crate::StartTarget::All),
+            Rails::set_chain_confirmations(signed(), BASE_CHAIN, crate::Confirmations::Finalized),
+            Rails::set_bridge_mailbox(signed(), BASE, wallet()),
+        ] {
+            assert_noop!(call, DispatchError::BadOrigin);
+        }
         assert_noop!(
             Rails::set_guardian(signed(), Some(ALICE)),
             DispatchError::BadOrigin
@@ -412,14 +545,6 @@ fn settings_are_admin_only() {
         assert_noop!(
             Rails::skip_order(signed(), BASE, 0),
             DispatchError::BadOrigin
-        );
-        assert_noop!(
-            Rails::set_message_reserve(signed(), BASE, TaoBalance::from(1), TaoBalance::from(1)),
-            DispatchError::BadOrigin
-        );
-        assert_noop!(
-            Rails::ack_outbound(signed(), BASE, 0, 0.into()),
-            Error::<Test>::NotGateway
         );
         assert_noop!(
             Rails::set_max_order_slots(signed(), BASE, 1),
@@ -546,12 +671,7 @@ fn canonical_tao_is_capped_per_spoke_and_needs_a_registered_token() {
             Destination::Tao { to: wallet() },
         );
         order.nonce = 0;
-        assert_ok!(Rails::execute(
-            RuntimeOrigin::signed(GATEWAY),
-            ETHEREUM,
-            portal(ETHEREUM),
-            order
-        ));
+        assert_ok!(execute_on(ETHEREUM, order));
         assert_eq!(
             Receipts::<Test>::get(ETHEREUM, 0).unwrap().outcome,
             Outcome::Refunded {
@@ -675,12 +795,7 @@ fn a_spoke_cannot_redeem_tokens_the_hub_never_let_it_mint() {
             nonce: 0,
             ..order(SpokeAsset::Tao, 1, Destination::Stable { to: wallet() })
         };
-        assert_ok!(Rails::execute(
-            RuntimeOrigin::signed(GATEWAY),
-            ETHEREUM,
-            portal(ETHEREUM),
-            from_ethereum
-        ));
+        assert_ok!(execute_on(ETHEREUM, from_ethereum));
         assert!(matches!(
             Receipts::<Test>::get(ETHEREUM, 0).unwrap().outcome,
             Outcome::Rejected { .. }
@@ -923,570 +1038,6 @@ fn the_stablecoin_minimum_counts_what_the_spoke_can_pay() {
     });
 }
 
-// ---------------------------------------------------------------- who pays for a message
-
-/// The most the hub pays for one message to a spoke in these tests.
-const RESERVE: u64 = UNIT / 100;
-
-/// What the account of `bridge` can pay the transport.
-fn budget(bridge: u32) -> u64 {
-    Rails::message_budget(bridge).into()
-}
-
-fn gateway_tao() -> u64 {
-    Balances::free_balance(GATEWAY).into()
-}
-
-/// The accounts of both bridges exist and can pay nothing: they hold the existential
-/// deposit, which an account keeps, and none of what a test chain starts them with.
-fn open_message_accounts() {
-    for bridge in SPOKES {
-        set_tao(Rails::message_account(bridge), EXISTENTIAL_DEPOSIT);
-        assert_eq!(budget(bridge), 0);
-    }
-}
-
-/// The accounts of both bridges do not exist: nobody paid into them yet.
-fn no_message_accounts() {
-    for bridge in SPOKES {
-        set_tao(Rails::message_account(bridge), 0);
-    }
-}
-
-/// The hub sets `reserve` aside for each message to the spoke of `bridge`, and pays at
-/// most `ceiling` for one.
-fn set_terms(bridge: u32, reserve: u64, ceiling: u64) {
-    assert_ok!(Rails::set_message_reserve(
-        RuntimeOrigin::root(),
-        bridge,
-        reserve.into(),
-        ceiling.into()
-    ));
-}
-
-/// The hub sets `reserve` aside for each message, and pays no more than that for one.
-fn set_reserve(bridge: u32, reserve: u64) {
-    set_terms(bridge, reserve, reserve);
-}
-
-fn limit(bridge: u32) -> u64 {
-    Rails::message_limit(bridge).into()
-}
-
-/// Alice pays `amount` into the account of `bridge`.
-fn fund(bridge: u32, amount: u64) {
-    // More than she pays in, so that her account stays alive.
-    fund_tao(ALICE, amount + UNIT);
-    assert_ok!(Rails::fund_messages(
-        RuntimeOrigin::signed(ALICE),
-        bridge,
-        amount.into()
-    ));
-}
-
-/// The gateway takes the head of the queue of `bridge` and pays the transport `charge` for
-/// it, as the gateway contract does in one transaction. The gateway keeps nothing.
-fn send_head(bridge: u32, charge: u64) -> sp_runtime::DispatchResult {
-    let (_, _, outbound) = Rails::next_outbound(bridge).expect("a message waits");
-    send_message(bridge, outbound.nonce, charge)
-}
-
-/// The gateway takes message `nonce` of `bridge`, the head of the queue or a deferred
-/// one, and pays the transport `charge` for it.
-fn send_message(bridge: u32, nonce: u64, charge: u64) -> sp_runtime::DispatchResult {
-    Rails::ack_outbound(RuntimeOrigin::signed(GATEWAY), bridge, nonce, charge.into())?;
-    assert_ok!(Balances::burn(
-        RuntimeOrigin::signed(GATEWAY),
-        charge.into(),
-        false
-    ));
-    assert_eq!(gateway_tao(), EXISTENTIAL_DEPOSIT);
-    Ok(())
-}
-
-/// The gateway defers the head of the queue of `bridge`. Returns its nonce.
-fn defer_head(bridge: u32) -> u64 {
-    let (_, _, outbound) = Rails::next_outbound(bridge).expect("a message waits");
-    assert_ok!(Rails::defer_outbound(
-        RuntimeOrigin::signed(GATEWAY),
-        bridge,
-        outbound.nonce
-    ));
-    outbound.nonce
-}
-
-fn to_canonical_tao() -> Order<AccountId> {
-    order(
-        SpokeAsset::Stable,
-        400 * UNIT,
-        Destination::Tao { to: wallet() },
-    )
-}
-
-#[test]
-fn a_bridge_takes_no_order_before_its_reserve_is_set() {
-    new_test_ext().execute_with(|| {
-        MessageReserve::<Test>::remove(BASE);
-        let to_account = order(
-            SpokeAsset::Stable,
-            100 * UNIT,
-            Destination::NativeTusd { to: ALICE },
-        );
-        // Not even an order that needs no answer if it settles: what a message may cost is
-        // decided first.
-        assert_noop!(
-            execute(to_account.clone()),
-            Error::<Test>::MessagesNotFunded
-        );
-        fund_tao(ALICE, 10 * UNIT);
-        assert_noop!(
-            Rails::bridge_out(
-                RuntimeOrigin::signed(ALICE),
-                BASE,
-                NativeAsset::Tao,
-                UNIT,
-                Destination::Tao { to: wallet() },
-                0
-            ),
-            Error::<Test>::MessagesNotFunded
-        );
-
-        // Zero is refused, whatever the ceiling: the reserve is the TAO behind each message
-        // that has not left, and with none nothing would bound those messages.
-        for ceiling in [0, RESERVE] {
-            assert_noop!(
-                Rails::set_message_reserve(RuntimeOrigin::root(), BASE, 0.into(), ceiling.into()),
-                Error::<Test>::ZeroReserve
-            );
-        }
-        set_reserve(BASE, 1);
-        System::assert_last_event(
-            Event::MessageReserveSet {
-                bridge: BASE,
-                reserve: 1.into(),
-                ceiling: 1.into(),
-            }
-            .into(),
-        );
-        assert_ok!(execute(to_account));
-        // Only for a bridge that exists.
-        assert_noop!(
-            Rails::set_message_reserve(RuntimeOrigin::root(), 7, 0.into(), 0.into()),
-            Error::<Test>::BridgeDisabled
-        );
-        // The most the hub pays for a message is not less than what it sets aside for one.
-        assert_noop!(
-            Rails::set_message_reserve(RuntimeOrigin::root(), BASE, 2.into(), 1.into()),
-            Error::<Test>::CeilingBelowReserve
-        );
-    });
-}
-
-#[test]
-fn anyone_pays_into_a_bridges_account() {
-    new_test_ext().execute_with(|| {
-        no_message_accounts();
-        fund_tao(ALICE, 10 * UNIT);
-        let account = Rails::message_account(BASE);
-        assert_ne!(account, Rails::message_account(ETHEREUM));
-
-        assert_ok!(Rails::fund_messages(
-            RuntimeOrigin::signed(ALICE),
-            BASE,
-            (2 * RESERVE).into()
-        ));
-        System::assert_last_event(
-            Event::MessagesFunded {
-                who: ALICE,
-                bridge: BASE,
-                amount: (2 * RESERVE).into(),
-            }
-            .into(),
-        );
-        // The TAO is in the bridge's own account. The gateway got nothing.
-        assert_eq!(
-            Balances::free_balance(account),
-            TaoBalance::from(2 * RESERVE)
-        );
-        assert_eq!(
-            Balances::free_balance(ALICE),
-            TaoBalance::from(10 * UNIT - 2 * RESERVE)
-        );
-        assert_eq!(gateway_tao(), EXISTENTIAL_DEPOSIT);
-        assert_eq!(budget(ETHEREUM), 0);
-        // The account keeps the existential deposit: the rest pays for messages.
-        assert_eq!(budget(BASE), 2 * RESERVE - EXISTENTIAL_DEPOSIT);
-
-        // Not for a bridge that does not exist: nothing could ever use it.
-        assert_noop!(
-            Rails::fund_messages(RuntimeOrigin::signed(ALICE), 7, RESERVE.into()),
-            Error::<Test>::BridgeDisabled
-        );
-        // Not more than the payer has.
-        assert_noop!(
-            Rails::fund_messages(RuntimeOrigin::signed(BOB), BASE, RESERVE.into()),
-            sp_runtime::TokenError::FundsUnavailable
-        );
-        // Not so little that the account could not exist.
-        assert_noop!(
-            Rails::fund_messages(
-                RuntimeOrigin::signed(ALICE),
-                ETHEREUM,
-                (EXISTENTIAL_DEPOSIT - 1).into()
-            ),
-            sp_runtime::TokenError::BelowMinimum
-        );
-        // Paying in needs no gateway: the TAO is the hub's.
-        Gateway::<Test>::kill();
-        assert_ok!(Rails::fund_messages(
-            RuntimeOrigin::signed(ALICE),
-            BASE,
-            RESERVE.into()
-        ));
-    });
-}
-
-#[test]
-fn a_bridges_account_holds_the_reserve_for_each_queued_message() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 2 * RESERVE);
-
-        // An order that settles with an answer and one that is refunded: two messages
-        // wait. Nothing leaves the account until a message leaves.
-        assert_ok!(execute(to_canonical_tao()));
-        let mut refund = to_canonical_tao();
-        refund.min_out = u64::MAX;
-        assert_ok!(execute(refund));
-        assert_eq!(outbox().len(), 2);
-        assert_eq!(budget(BASE), 2 * RESERVE);
-
-        // The account does not hold the reserve for a third message. Neither a settlement
-        // nor a refund is taken: nothing changes, the order's nonce stays the next one,
-        // and the transport delivers the order again later.
-        let third = to_canonical_tao();
-        assert_noop!(execute(third.clone()), Error::<Test>::MessagesNotFunded);
-        let mut refund = third.clone();
-        refund.min_out = u64::MAX;
-        assert_noop!(execute(refund), Error::<Test>::MessagesNotFunded);
-        // Every order has an answer if it fails, so the rule is the same for all.
-        assert_noop!(
-            execute(order(
-                SpokeAsset::Stable,
-                100 * UNIT,
-                Destination::NativeTusd { to: ALICE },
-            )),
-            Error::<Test>::MessagesNotFunded
-        );
-        assert_eq!(NextOrder::<Test>::get(BASE), third.nonce);
-
-        // One unit short is short.
-        fund(BASE, RESERVE - 1);
-        assert_noop!(execute(third.clone()), Error::<Test>::MessagesNotFunded);
-        fund(BASE, 1);
-        assert_ok!(execute(third));
-        assert_eq!(outbox().len(), 3);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_bridges_account_keeps_the_existential_deposit() {
-    new_test_ext().execute_with(|| {
-        no_message_accounts();
-        set_reserve(BASE, RESERVE);
-        // The first payment into an empty account: the existential deposit stays in it.
-        fund(BASE, RESERVE);
-        assert_eq!(budget(BASE), RESERVE - EXISTENTIAL_DEPOSIT);
-        assert_noop!(
-            execute(to_canonical_tao()),
-            Error::<Test>::MessagesNotFunded
-        );
-        fund(BASE, EXISTENTIAL_DEPOSIT);
-        assert_ok!(execute(to_canonical_tao()));
-
-        // The message leaves at the full reserve, and the account lives on.
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_eq!(budget(BASE), 0);
-        assert_eq!(
-            Balances::free_balance(Rails::message_account(BASE)),
-            TaoBalance::from(EXISTENTIAL_DEPOSIT)
-        );
-        assert_invariants();
-    });
-}
-
-#[test]
-fn the_hub_pays_what_the_transport_charges_up_to_the_reserve() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 2 * RESERVE);
-        assert_ok!(execute(to_canonical_tao()));
-        assert_ok!(execute(to_canonical_tao()));
-
-        // The transport charges less than the reserve: the rest stays in the account.
-        assert_ok!(send_head(BASE, RESERVE - 3));
-        System::assert_has_event(
-            Event::MessageDispatched {
-                bridge: BASE,
-                nonce: 0,
-                paid: (RESERVE - 3).into(),
-            }
-            .into(),
-        );
-        assert_eq!(budget(BASE), RESERVE + 3);
-
-        // It charges more than the reserve. The account holds that much, but the hub pays
-        // no more than the reserve for one message: nothing changes, and the message
-        // waits for a lower charge or for someone who pays the difference.
-        assert_noop!(send_head(BASE, RESERVE + 1), Error::<Test>::FeeAboveLimit);
-        assert_eq!(Rails::next_outbound(BASE).unwrap().2.nonce, 1);
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_eq!(budget(BASE), 3);
-        assert_eq!(Rails::next_outbound(BASE), None);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_charge_above_the_reserve_is_paid_from_what_the_account_can_spare() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        // The hub sets one reserve aside for a message, and pays up to three for one.
-        set_terms(BASE, RESERVE, 3 * RESERVE);
-        fund(BASE, 3 * RESERVE);
-        for _ in 0..3 {
-            assert_ok!(execute(to_canonical_tao()));
-        }
-
-        // The transport's charge rises to two reserves. The account holds the reserves of
-        // the three messages and nothing to spare: the first message waits, and the queue
-        // with it. Nothing changes.
-        assert_eq!(limit(BASE), RESERVE);
-        assert_noop!(send_head(BASE, 2 * RESERVE), Error::<Test>::FeeAboveLimit);
-
-        // Anyone pays in. The whole queue drains at the higher charge: each message uses
-        // its own reserve, and the rest comes from what the account can spare.
-        fund(BASE, 3 * RESERVE);
-        assert_eq!(limit(BASE), 3 * RESERVE);
-        for left in [2, 1, 0] {
-            assert_ok!(send_head(BASE, 2 * RESERVE));
-            assert_eq!(budget(BASE), left * 2 * RESERVE);
-            assert_invariants();
-        }
-        assert_eq!(Rails::next_outbound(BASE), None);
-    });
-}
-
-#[test]
-fn a_dear_message_never_takes_the_reserve_of_another() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_terms(BASE, RESERVE, 3 * RESERVE);
-        // Two reserves for two messages, and half a reserve to spare.
-        fund(BASE, 2 * RESERVE + RESERVE / 2);
-        assert_ok!(execute(to_canonical_tao()));
-        assert_ok!(execute(to_canonical_tao()));
-
-        // The first message can cost its reserve and what is spare, and no more.
-        assert_eq!(limit(BASE), RESERVE + RESERVE / 2);
-        assert_noop!(
-            send_head(BASE, RESERVE + RESERVE / 2 + 1),
-            Error::<Test>::FeeAboveLimit
-        );
-        assert_ok!(send_head(BASE, RESERVE + RESERVE / 2));
-        // The second still has its whole reserve.
-        assert_eq!(limit(BASE), RESERVE);
-        assert_ok!(send_head(BASE, RESERVE));
-
-        // Above the ceiling the hub pays nothing, whatever the account can spare.
-        fund(BASE, 100 * RESERVE);
-        assert_ok!(execute(to_canonical_tao()));
-        assert_eq!(limit(BASE), 3 * RESERVE);
-        assert_noop!(
-            send_head(BASE, 3 * RESERVE + 1),
-            Error::<Test>::FeeAboveLimit
-        );
-        assert_ok!(send_head(BASE, 3 * RESERVE));
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_deferred_message_keeps_its_reserve_and_the_ones_behind_it_leave() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 3 * RESERVE);
-        for _ in 0..3 {
-            assert_ok!(execute(to_canonical_tao()));
-        }
-
-        // Only the head is deferred. While it is new at the head, only the gateway or the
-        // admin defers it.
-        assert_noop!(
-            Rails::defer_outbound(RuntimeOrigin::signed(GATEWAY), BASE, 1),
-            Error::<Test>::NotOutboxHead
-        );
-        assert_noop!(
-            Rails::defer_outbound(RuntimeOrigin::signed(ALICE), BASE, 0),
-            Error::<Test>::NotStale
-        );
-
-        // The transport charges more for the first message than is paid: the gateway
-        // defers it. It has not left, and it keeps its reserve.
-        assert_eq!(defer_head(BASE), 0);
-        System::assert_last_event(
-            Event::MessageDeferred {
-                bridge: BASE,
-                nonce: 0,
-            }
-            .into(),
-        );
-        assert_eq!(Deferred::<Test>::get(BASE), 1);
-        assert_eq!(Rails::waiting(BASE), 3);
-        assert_eq!(budget(BASE), 3 * RESERVE);
-        assert!(Rails::outbound(BASE, 0).is_some());
-        assert_invariants();
-
-        // The messages behind it leave.
-        assert_eq!(Rails::next_outbound(BASE).unwrap().2.nonce, 1);
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_eq!(Rails::next_outbound(BASE), None);
-        assert_eq!(Rails::waiting(BASE), 1);
-
-        // Its reserve is its own: the bridge takes no new order on it.
-        assert_eq!(budget(BASE), RESERVE);
-        assert_noop!(
-            execute(to_canonical_tao()),
-            Error::<Test>::MessagesNotFunded
-        );
-
-        // The deferred message leaves when the gateway sends it: later than
-        // the ones behind it, and once.
-        assert_noop!(
-            send_message(BASE, 0, RESERVE + 1),
-            Error::<Test>::FeeAboveLimit
-        );
-        assert_ok!(send_message(BASE, 0, RESERVE));
-        assert_eq!(Deferred::<Test>::get(BASE), 0);
-        assert_eq!(Rails::waiting(BASE), 0);
-        assert_eq!(budget(BASE), 0);
-        assert_eq!(Rails::outbound(BASE, 0), None);
-        assert_noop!(send_message(BASE, 0, 0), Error::<Test>::NotOutboxHead);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn the_admin_defers_a_message_that_the_transport_does_not_take() {
-    new_test_ext().execute_with(|| {
-        for _ in 0..2 {
-            settled(
-                SpokeAsset::Stable,
-                400 * UNIT,
-                Destination::Tao { to: wallet() },
-            );
-        }
-        // A paused hub moves no message.
-        assert_ok!(Rails::set_paused(RuntimeOrigin::signed(GUARDIAN), true));
-        assert_noop!(
-            Rails::defer_outbound(RuntimeOrigin::root(), BASE, 0),
-            Error::<Test>::Paused
-        );
-        assert_eq!(Rails::outbound(BASE, 0), None);
-        assert_ok!(Rails::set_paused(RuntimeOrigin::root(), false));
-
-        assert_ok!(Rails::defer_outbound(RuntimeOrigin::root(), BASE, 0));
-        // The message behind it is the gateway's next, and the first is still there.
-        assert_eq!(flush().len(), 1);
-        assert_eq!(Rails::outbound(BASE, 0).unwrap().2.nonce, 0);
-        assert_ok!(send_message(BASE, 0, 0));
-        assert_invariants();
-    });
-}
-
-#[test]
-fn deferred_messages_take_no_place_in_the_queue() {
-    new_test_ext().execute_with(|| {
-        let to_spoke = || {
-            order(
-                SpokeAsset::Stable,
-                40 * UNIT,
-                Destination::Tao { to: wallet() },
-            )
-        };
-        // Twice as many messages as the queue holds, each deferred as it comes: the
-        // queue is empty, and the hub still takes orders.
-        for _ in 0..2 * MAX_OUTBOX {
-            assert_ok!(execute(to_spoke()));
-            defer_head(BASE);
-        }
-        assert_eq!(Rails::next_outbound(BASE), None);
-        assert_eq!(Rails::waiting(BASE), u64::from(2 * MAX_OUTBOX));
-        assert_invariants();
-
-        // The queue holds its own number of messages on top of them, and no more.
-        for _ in 0..MAX_OUTBOX {
-            assert_ok!(execute(to_spoke()));
-        }
-        assert_noop!(execute(to_spoke()), Error::<Test>::OutboxFull);
-        // One message of the queue leaves, or is deferred: the hub takes the next order.
-        assert_ok!(send_head(BASE, 0));
-        assert_ok!(execute(to_spoke()));
-        defer_head(BASE);
-        assert_ok!(execute(to_spoke()));
-        assert_invariants();
-    });
-}
-
-#[test]
-fn anyone_defers_a_message_that_stays_at_the_head_of_its_queue() {
-    new_test_ext().execute_with(|| {
-        for _ in 0..3 {
-            settled(
-                SpokeAsset::Stable,
-                400 * UNIT,
-                Destination::Tao { to: wallet() },
-            );
-        }
-        let defer = |nonce: u64| Rails::defer_outbound(RuntimeOrigin::signed(ALICE), BASE, nonce);
-        let wait =
-            |blocks: u32| System::set_block_number(System::block_number() + u64::from(blocks));
-
-        // The gateway hands a message over within a few blocks. Until one has been at the
-        // head for longer than that, only the gateway and the admin defer it.
-        assert_noop!(defer(0), Error::<Test>::NotStale);
-        wait(STALE_AFTER - 1);
-        assert_noop!(defer(0), Error::<Test>::NotStale);
-
-        // The gateway could not hand it over in all that time. Anyone defers it, and only
-        // it: the messages behind it have not been at the head.
-        wait(1);
-        assert_noop!(defer(1), Error::<Test>::NotOutboxHead);
-        assert_ok!(defer(0));
-        assert_eq!(Deferred::<Test>::get(BASE), 1);
-        assert_invariants();
-
-        // The next message is the head from this block. It has its own time.
-        assert_noop!(defer(1), Error::<Test>::NotStale);
-        wait(STALE_AFTER);
-        assert_ok!(send_head(BASE, 0));
-        // So has the one after it, when the gateway took the head.
-        assert_noop!(defer(2), Error::<Test>::NotStale);
-
-        // The deferred message is not lost: the gateway sends it when the transport
-        // takes it.
-        assert_ok!(send_message(BASE, 0, 0));
-        assert_ok!(send_head(BASE, 0));
-        assert_eq!(Rails::waiting(BASE), 0);
-        assert_invariants();
-    });
-}
-
 // ---------------------------------------------------------------- order slots
 
 /// The order slots of `bridge` that are out.
@@ -1498,1288 +1049,96 @@ fn order_limit(bridge: u32) -> u64 {
     OrderLimit::<Test>::get(bridge)
 }
 
-/// Bob has the hub send the portal of `bridge` its order limit, and pays the bridge's
-/// ceiling for that message.
+/// Bob has the hub send the portal of `bridge` its order limit.
 fn grant_slots(bridge: u32) -> sp_runtime::DispatchResult {
     Rails::grant_slots(RuntimeOrigin::signed(BOB), bridge)
 }
 
-/// Root lets the portal of `bridge` hold `max` order slots, and Bob has the hub send the
-/// limit in a message of its own, which leaves at once.
-fn open_slots(bridge: u32, max: u32) {
-    assert_ok!(Rails::set_max_order_slots(
-        RuntimeOrigin::root(),
-        bridge,
-        max
-    ));
-    fund_tao(BOB, UNIT);
-    assert_ok!(grant_slots(bridge));
-    assert_ok!(send_head(bridge, 0));
-}
-
-fn last_message(bridge: u32) -> Message {
-    let nonce = NextMessage::<Test>::get(bridge) - 1;
-    Outbox::<Test>::get(bridge, nonce).expect("the message waits")
-}
-
-/// The order limit that `message` takes to its portal, if it takes one.
-fn carried_limit(message: &Message) -> Option<u64> {
-    match message {
-        Message::Credit { order_limit, .. } => Some(*order_limit),
-        Message::OrderLimit { limit } => Some(*limit),
-        Message::RegisterToken { .. }
-        | Message::Limits { .. }
-        | Message::NetuidLimit { .. }
-        | Message::MintGamma { .. }
-        | Message::RegisterBasket { .. } => None,
-    }
-}
-
-/// The order limit that the last payment queued for `bridge` takes along.
-fn limit_with_last_payment(bridge: u32) -> u64 {
-    match last_message(bridge) {
-        Message::Credit { order_limit, .. } => order_limit,
-        other => panic!("not a payment: {other:?}"),
-    }
-}
-
 #[test]
-fn the_hub_gives_slots_only_as_far_as_it_has_room_for_their_answers() {
+fn the_hub_gives_slots_only_as_far_as_its_queue_has_room() {
     new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
+        // No slots before the admin allows them.
+        assert_noop!(grant_slots(BASE), Error::<Test>::NoSlotsToGrant);
         assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 5));
-        fund_tao(BOB, UNIT);
-
-        // Bob pays for the message that would carry the limit: here, its reserve. The account
-        // holds nothing for a slot: the hub can promise no answer, and the message would
-        // say nothing. Bob keeps what he would have paid.
-        assert_noop!(grant_slots(BASE), Error::<Test>::NoSlotsToGrant);
-        assert_eq!(Balances::free_balance(BOB), UNIT.into());
-
-        // The account holds three reserves: the hub gives three slots of the five.
-        fund(BASE, 3 * RESERVE);
+        // Granting costs nothing: the hub pays no transport.
         assert_ok!(grant_slots(BASE));
-        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 3 });
-        assert_eq!((order_limit(BASE), slots(BASE)), (3, 3));
-        System::assert_has_event(
-            Event::OrderLimitRaised {
-                bridge: BASE,
-                limit: 3,
-            }
-            .into(),
-        );
-        // Bob paid for the message: the ceiling, which is the reserve here.
-        System::assert_has_event(
-            Event::MessagesFunded {
-                who: BOB,
-                bridge: BASE,
-                amount: RESERVE.into(),
-            }
-            .into(),
-        );
-        assert_eq!(Balances::free_balance(BOB), (UNIT - RESERVE).into());
-        assert_eq!(budget(BASE), 4 * RESERVE);
-        assert_invariants();
-
-        // The reserves of the slots are not the hub's to spend: it pays a message from
-        // what the account holds beyond them. And the reserve rises only if the account
-        // covers the slots too.
-        fund(BASE, 10 * RESERVE);
-        set_terms(BASE, RESERVE, 100 * RESERVE);
-        assert_eq!(limit(BASE), RESERVE + 10 * RESERVE);
-        assert_noop!(
-            Rails::set_message_reserve(
-                RuntimeOrigin::root(),
-                BASE,
-                (4 * RESERVE).into(),
-                (4 * RESERVE).into()
-            ),
-            Error::<Test>::MessagesNotFunded
-        );
-        set_reserve(BASE, 3 * RESERVE);
-
-        // Only the admin says how many slots a portal may have, and only for a bridge.
-        assert_noop!(
-            Rails::set_max_order_slots(RuntimeOrigin::signed(BOB), BASE, 5),
-            DispatchError::BadOrigin
-        );
-        assert_noop!(
-            Rails::set_max_order_slots(RuntimeOrigin::root(), 77, 1),
-            Error::<Test>::BridgeDisabled
-        );
-        // A paused hub sends no limit.
-        assert_ok!(Rails::set_paused(RuntimeOrigin::root(), true));
-        assert_noop!(grant_slots(BASE), Error::<Test>::Paused);
-    });
-}
-
-#[test]
-fn an_order_that_used_a_slot_always_has_its_answer_paid_for() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        // The hub gives two slots. The message with the limit leaves at the whole
-        // reserve, which Bob paid in for it: the account then holds the reserves of the
-        // two slots, and nothing more.
-        fund(BASE, 2 * RESERVE);
-        fund_tao(BOB, UNIT);
-        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 2));
-        assert_ok!(grant_slots(BASE));
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_eq!(slots(BASE), 2);
-        assert_eq!(budget(BASE), 2 * RESERVE);
-        let to_spoke = Destination::Tao { to: wallet() };
-
-        // The hub can queue nothing more for this bridge: an order from a portal that
-        // used no slot would find no room. These two used the two slots, and the hub
-        // takes both: one settles, and one is refunded. A quote says the same first.
-        assert_ok!(Rails::quote_order(
-            BASE,
-            SpokeAsset::Stable,
-            400 * UNIT,
-            to_spoke.clone()
-        ));
-        settled(SpokeAsset::Stable, 400 * UNIT, to_spoke.clone());
-        assert_eq!(slots(BASE), 1);
-        let mut refunds = order(SpokeAsset::Stable, 400 * UNIT, to_spoke.clone());
-        refunds.min_out = u64::MAX;
-        assert_ok!(execute(refunds));
-        assert_eq!(slots(BASE), 0);
-
-        // Each answer has the reserve that its slot kept. The account covers no further
-        // slot, so the answers take the same limit back to the portal.
-        assert_eq!(Rails::waiting(BASE), 2);
-        assert_eq!(budget(BASE), 2 * RESERVE);
-        assert_eq!(limit_with_last_payment(BASE), 2);
-        assert_eq!(order_limit(BASE), 2);
-        assert_invariants();
-
-        // The portal has no slot left, so it takes no order. One that arrives all the
-        // same waits with the transport, and a quote gives the reason.
-        assert_noop!(
-            execute(order(SpokeAsset::Stable, 400 * UNIT, to_spoke.clone())),
-            Error::<Test>::MessagesNotFunded
-        );
+        assert_eq!(order_limit(BASE), 5);
         assert_eq!(
-            Rails::quote_order(BASE, SpokeAsset::Stable, 400 * UNIT, to_spoke.clone()),
-            Err(Error::<Test>::MessagesNotFunded.into())
+            outbox().last().unwrap().message,
+            Message::OrderLimit { limit: 5 }
         );
-
-        // The answers leave, each at the whole reserve. The account is empty: a message
-        // could tell the portal of no slot. Someone pays in, and anyone has the hub
-        // raise the limit and send it.
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_ok!(send_head(BASE, RESERVE));
+        // The portal has all it may have: nothing new to say.
         assert_noop!(grant_slots(BASE), Error::<Test>::NoSlotsToGrant);
-        fund(BASE, 2 * RESERVE);
-        assert_ok!(grant_slots(BASE));
-        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 4 });
-        assert_eq!(slots(BASE), 2);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn the_order_limit_goes_to_the_portal_with_the_hubs_payments() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 100 * RESERVE);
-        open_slots(BASE, 3);
-        assert_eq!(order_limit(BASE), 3);
-        let to_spoke = Destination::Tao { to: wallet() };
-
-        // Each order uses a slot, and its answer takes a limit that is one higher: the
-        // portal keeps three slots.
-        for order in 0..5 {
-            settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-            assert_eq!(limit_with_last_payment(BASE), order + 4);
-            assert_eq!(slots(BASE), 3);
-            assert_ok!(send_head(BASE, RESERVE));
-        }
-
-        // An order that is paid out on Bittensor has no answer. The portal is a slot
-        // short, until the next payment takes a limit that is two higher.
-        settled(
-            SpokeAsset::Stable,
-            250 * UNIT,
-            Destination::NativeTusd { to: ALICE },
-        );
-        assert_eq!((order_limit(BASE), slots(BASE)), (8, 2));
-        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-        assert_eq!(limit_with_last_payment(BASE), 10);
-        assert_eq!(slots(BASE), 3);
-        assert_ok!(send_head(BASE, RESERVE));
-
-        // A payment that starts on Bittensor takes the limit along too.
-        settled(
-            SpokeAsset::Stable,
-            250 * UNIT,
-            Destination::NativeTusd { to: ALICE },
-        );
-        assert_ok!(Rails::bridge_out(
-            RuntimeOrigin::signed(ALICE),
-            BASE,
-            NativeAsset::Tusd,
-            100 * UNIT,
-            Destination::Stable { to: wallet() },
-            0,
-        ));
-        assert_eq!(limit_with_last_payment(BASE), 11);
-        assert_eq!(slots(BASE), 3);
-        assert_ok!(send_head(BASE, RESERVE));
-
-        // Orders with no payment on the spoke leave the portal with one slot of three.
-        // No payment is on its way, so anyone has the hub send the limit alone.
+        // The queue fills: five slots out and the limit's message leave two places.
         for _ in 0..2 {
-            settled(
-                SpokeAsset::Stable,
-                250 * UNIT,
-                Destination::NativeTusd { to: ALICE },
-            );
+            assert_ok!(Rails::send_bridge_limits(RuntimeOrigin::root(), BASE, None));
         }
-        assert_eq!(slots(BASE), 1);
-        assert_ok!(grant_slots(BASE));
-        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 13 });
-        assert_eq!(slots(BASE), 3);
-
-        // An order that the admin passes over used its slot too.
-        assert_ok!(Rails::skip_order(
-            RuntimeOrigin::root(),
-            BASE,
-            NextOrder::<Test>::get(BASE)
-        ));
-        assert_eq!((order_limit(BASE), slots(BASE)), (13, 2));
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_limit_that_does_not_arrive_is_sent_again_and_gives_no_slot_twice() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 100 * RESERVE);
-        fund_tao(BOB, UNIT);
-        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 3));
-
-        // The hub gives the portal all of its slots in one message, and the transport
-        // charges more for that message than is paid: it is deferred. The hub counts the
-        // three slots as out. The portal has none.
-        assert_ok!(grant_slots(BASE));
-        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 3 });
-        let late = defer_head(BASE);
-        assert_eq!(slots(BASE), 3);
-        System::reset_events();
-
-        // Anyone has the hub send the limit again, and pays for that message. The hub
-        // has no slot to add. The message says the same total, so a portal that keeps
-        // the highest limit that it has seen gets three slots from the two messages
-        // together, whichever arrives, and in whatever order.
-        let before = Balances::free_balance(BOB);
-        assert_ok!(grant_slots(BASE));
-        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 3 });
-        assert_eq!((order_limit(BASE), slots(BASE)), (3, 3));
-        assert_eq!(Balances::free_balance(BOB), before - RESERVE.into());
-        assert!(!System::events().iter().any(|record| matches!(
-            record.event,
-            RuntimeEvent::Rails(Event::OrderLimitRaised { .. })
-        )));
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_invariants();
-
-        // A payment says it too, with what the hub can add by then. The orders that the
-        // portal sends on the limit it got are below the hub's limit: each has its slot.
-        for order in 0..3 {
+        assert_eq!(
+            u64::from(Pending::<Test>::get(BASE)) + slots(BASE),
+            MAX_OUTBOX as u64
+        );
+        // Orders use slots, and their answers take the places that the slots kept.
+        for _ in 0..5 {
             settled(
                 SpokeAsset::Stable,
                 40 * UNIT,
                 Destination::Tao { to: wallet() },
             );
-            assert_eq!(limit_with_last_payment(BASE), order + 4);
-            assert_eq!(slots(BASE), 3);
-            assert_ok!(send_head(BASE, RESERVE));
         }
-
-        // The first message leaves at last. Its limit is below what the portal has.
-        assert_eq!(
-            Rails::outbound(BASE, late).unwrap().2.message,
-            Message::OrderLimit { limit: 3 }
-        );
-        assert_ok!(send_message(BASE, late, RESERVE));
-        assert_eq!((order_limit(BASE), slots(BASE)), (6, 3));
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_message_of_the_limit_alone_costs_the_bridges_account_nothing() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        // The hub sets one reserve aside for a message, and pays up to three for one.
-        set_terms(BASE, RESERVE, 3 * RESERVE);
-        fund(BASE, 10 * RESERVE);
-        fund_tao(BOB, UNIT);
-        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 2));
-
-        // No payment stands behind a message of the limit alone. Bob pays the ceiling
-        // for it: the most that the hub pays the transport for one message.
-        let held = budget(BASE);
+        assert_eq!(slots(BASE), 0);
+        // The hub gives slots again as the queue drains, never more than it has room for.
+        assert_noop!(grant_slots(BASE), Error::<Test>::NoSlotsToGrant);
+        flush();
         assert_ok!(grant_slots(BASE));
-        assert_eq!(Balances::free_balance(BOB), (UNIT - 3 * RESERVE).into());
-        assert_eq!(budget(BASE), held + 3 * RESERVE);
-
-        // The transport charges all that the hub pays. The account holds what it held
-        // before Bob asked.
-        assert_eq!(limit(BASE), 3 * RESERVE);
-        assert_ok!(send_head(BASE, 3 * RESERVE));
-        assert_eq!(budget(BASE), held);
-
-        // However often someone asks, each message brings what it can cost.
-        for _ in 0..3 {
-            assert_ok!(grant_slots(BASE));
-            assert_ok!(send_head(BASE, 3 * RESERVE));
-        }
-        assert_eq!(budget(BASE), held);
-        assert_eq!(Balances::free_balance(BOB), (UNIT - 12 * RESERVE).into());
+        assert_eq!(slots(BASE), 5);
+        assert_eq!(order_limit(BASE), 10);
         assert_invariants();
     });
 }
 
 #[test]
-fn the_order_limit_never_falls() {
+fn a_full_queue_stops_the_bridge_until_messages_are_delivered() {
     new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 100 * RESERVE);
-        open_slots(BASE, 4);
-        assert_eq!((order_limit(BASE), slots(BASE)), (4, 4));
-        let to_spoke = Destination::Tao { to: wallet() };
-
-        // The admin lowers the most slots that may be out. The four that are out stay:
-        // the portal may hold them, and the hub cannot take them back.
-        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 2));
-        assert_eq!((order_limit(BASE), slots(BASE)), (4, 4));
-
-        // The hub raises the limit no further until fewer than two are out.
-        for left in [3, 2] {
-            settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-            assert_eq!(limit_with_last_payment(BASE), 4);
-            assert_eq!(slots(BASE), left);
-            assert_ok!(send_head(BASE, RESERVE));
-        }
-        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-        assert_eq!(limit_with_last_payment(BASE), 5);
-        assert_eq!(slots(BASE), 2);
-
-        // With no slot allowed, the limit stands where it is.
-        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 0));
-        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-        assert_eq!((order_limit(BASE), slots(BASE)), (5, 0));
-
-        // An order that is not below the limit used no slot. The hub takes it if its
-        // answer has room all the same, and counts new slots from the order after it.
-        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-        assert_eq!(NextOrder::<Test>::get(BASE), 6);
-        assert_eq!((order_limit(BASE), slots(BASE)), (5, 0));
-        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 2));
-        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke);
-        assert_eq!(limit_with_last_payment(BASE), 9);
-        assert_eq!((order_limit(BASE), slots(BASE)), (9, 2));
-        assert_invariants();
-    });
-}
-
-#[test]
-fn the_slots_never_take_the_place_that_a_message_of_the_limit_needs() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 100 * RESERVE);
-        fund_tao(BOB, UNIT);
-
-        // As many slots as the queue has places would take them all, and more would too.
-        for max in [MAX_OUTBOX, MAX_OUTBOX + 1, u32::MAX] {
-            assert_noop!(
-                Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, max),
-                Error::<Test>::TooManyOrderSlots
+        for _ in 0..MAX_OUTBOX {
+            settled(
+                SpokeAsset::Stable,
+                40 * UNIT,
+                Destination::Tao { to: wallet() },
             );
         }
-
-        // One fewer is the most. The hub gives them all, and the message that carried the
-        // limit leaves: the queue is empty, and the slots keep all places but one.
-        open_slots(BASE, MAX_OUTBOX - 1);
-        assert_eq!(slots(BASE), u64::from(MAX_OUTBOX - 1));
-        assert_eq!(Rails::next_outbound(BASE), None);
-
-        // The portal did not get the limit, so no order can arrive to free a place. The
-        // hub still has room to say the limit again, and again when that message left.
-        for _ in 0..3 {
-            assert_ok!(grant_slots(BASE));
-            assert_eq!(
-                last_message(BASE),
-                Message::OrderLimit {
-                    limit: u64::from(MAX_OUTBOX - 1)
-                }
-            );
-            // While that message waits, the queue has no place for another.
-            assert_noop!(grant_slots(BASE), Error::<Test>::OutboxFull);
-            assert_ok!(send_head(BASE, RESERVE));
-        }
-        assert_invariants();
-    });
-}
-
-#[test]
-fn slots_keep_places_in_the_queue_for_their_answers() {
-    new_test_ext().execute_with(|| {
-        settled(
-            SpokeAsset::Stable,
-            5_000 * UNIT,
-            Destination::NativeTusd { to: ALICE },
-        );
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 100 * RESERVE);
-        fund_tao(ALICE, UNIT);
-        let exit = || {
-            Rails::bridge_out(
-                RuntimeOrigin::signed(ALICE),
-                BASE,
-                NativeAsset::Tusd,
-                10 * UNIT,
-                Destination::Stable { to: wallet() },
-                0,
-            )
-        };
-        // The queue has eight places. Five are kept for the answers to the orders that
-        // the portal's slots allow.
-        let kept = u64::from(MAX_OUTBOX - 3);
-        open_slots(BASE, MAX_OUTBOX - 3);
-        assert_eq!(slots(BASE), kept);
-        let limit = order_limit(BASE);
-
-        // Three other messages fit, and no fourth: not a payment, and not the limit
-        // alone.
-        for _ in 0..3 {
-            assert_ok!(exit());
-        }
-        assert_noop!(exit(), Error::<Test>::OutboxFull);
-        assert_noop!(grant_slots(BASE), Error::<Test>::OutboxFull);
-
-        // An order that used a slot has its place all the same. Its answer finds no
-        // place for a slot more: it takes the same limit.
-        settled(
+        let waiting = order(
             SpokeAsset::Stable,
             40 * UNIT,
             Destination::Tao { to: wallet() },
         );
-        assert_eq!(limit_with_last_payment(BASE), limit);
-        assert_eq!(slots(BASE), kept - 1);
-        assert_noop!(exit(), Error::<Test>::OutboxFull);
-        assert_invariants();
-
-        // When messages leave, the next payment takes a higher limit.
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_ok!(exit());
-        assert_eq!(limit_with_last_payment(BASE), limit);
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_ok!(send_head(BASE, RESERVE));
-        assert_ok!(exit());
-        assert_eq!(limit_with_last_payment(BASE), limit + 1);
-        assert_eq!(slots(BASE), kept);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn the_reserve_rises_only_if_the_account_covers_the_queue() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 2 * RESERVE);
-        assert_ok!(execute(to_canonical_tao()));
-        assert_ok!(execute(to_canonical_tao()));
-
-        // Two messages wait, each with one reserve behind it. A higher reserve would
-        // promise more for them than the account holds.
+        assert_not_settled!(execute(waiting.clone()), Error::<Test>::OutboxFull);
+        fund_tusd(ALICE, 100 * UNIT);
         assert_noop!(
-            Rails::set_message_reserve(
-                RuntimeOrigin::root(),
-                BASE,
-                (RESERVE + 1).into(),
-                (RESERVE + 1).into()
-            ),
-            Error::<Test>::MessagesNotFunded
-        );
-        fund(BASE, 2);
-        set_reserve(BASE, RESERVE + 1);
-        // Both can now leave at the higher charge.
-        assert_ok!(send_head(BASE, RESERVE + 1));
-        assert_ok!(send_head(BASE, RESERVE + 1));
-        assert_eq!(budget(BASE), 0);
-
-        // A lower reserve always holds.
-        set_reserve(BASE, 1);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn one_bridge_never_spends_what_was_paid_in_for_another() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        // Both bridges pay for their messages. Only Ethereum's account was paid into.
-        set_reserve(BASE, RESERVE);
-        set_reserve(ETHEREUM, RESERVE);
-        fund(ETHEREUM, 3 * RESERVE);
-        let on_ethereum = |order: Order<AccountId>| {
-            Rails::execute(
-                RuntimeOrigin::signed(GATEWAY),
-                ETHEREUM,
-                portal(ETHEREUM),
-                order,
-            )
-        };
-
-        // Base takes no order, whatever Ethereum's account holds.
-        let mut refund_on_base = to_canonical_tao();
-        refund_on_base.min_out = u64::MAX;
-        assert_noop!(execute(refund_on_base), Error::<Test>::MessagesNotFunded);
-
-        // Ethereum's orders settle, and their answers are queued for Ethereum alone.
-        let mut refund = to_canonical_tao();
-        refund.nonce = NextOrder::<Test>::get(ETHEREUM);
-        refund.min_out = u64::MAX;
-        assert_ok!(on_ethereum(refund));
-        let waiting = outbox();
-        assert_eq!(waiting.len(), 1);
-        assert_eq!(waiting[0].bridge, ETHEREUM);
-        assert_eq!(Rails::next_outbound(BASE), None);
-
-        // Base gets a payment of its own and queues an answer. Each message is paid for
-        // from the account of its own bridge.
-        fund(BASE, RESERVE);
-        assert_ok!(execute(to_canonical_tao()));
-        assert_ok!(send_head(ETHEREUM, RESERVE));
-        assert_eq!(budget(ETHEREUM), 2 * RESERVE);
-        assert_eq!(budget(BASE), RESERVE);
-        assert_ok!(send_head(BASE, RESERVE - 1));
-        assert_eq!(budget(ETHEREUM), 2 * RESERVE);
-        assert_eq!(budget(BASE), 1);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn an_exit_pays_the_reserve_for_its_message() {
-    new_test_ext().execute_with(|| {
-        settled(
-            SpokeAsset::Stable,
-            500 * UNIT,
-            Destination::NativeTusd { to: ALICE },
-        );
-        open_message_accounts();
-        fund_tao(ALICE, 10 * UNIT);
-        set_reserve(BASE, RESERVE);
-        let exit = |who: AccountId, amount: u64| {
             Rails::bridge_out(
-                RuntimeOrigin::signed(who),
+                RuntimeOrigin::signed(ALICE),
                 BASE,
                 NativeAsset::Tusd,
-                amount,
+                UNIT,
                 Destination::Stable { to: wallet() },
-                0,
-            )
-        };
-
-        // Nobody paid into the bridge's account: the exit brings the reserve for its own
-        // message, on top of what it sends.
-        assert_ok!(exit(ALICE, 100 * UNIT));
-        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(400 * UNIT));
-        assert_eq!(
-            Balances::free_balance(ALICE),
-            TaoBalance::from(10 * UNIT - RESERVE)
+                0
+            ),
+            Error::<Test>::OutboxFull
         );
-        assert_eq!(budget(BASE), RESERVE);
-        assert_eq!(gateway_tao(), EXISTENTIAL_DEPOSIT);
-        System::assert_has_event(
-            Event::BridgedOut {
-                who: ALICE,
+        // Signatures alone free nothing: a message leaves the queue once the validators
+        // saw it delivered.
+        assert_ok!(sign_message(0, BASE, 0));
+        assert_not_settled!(execute(waiting.clone()), Error::<Test>::OutboxFull);
+        assert_ok!(attest(
+            0,
+            Attestation::Delivered {
                 bridge: BASE,
-                source: NativeAsset::Tusd,
-                amount: 100 * UNIT,
-                destination: Destination::Stable { to: wallet() },
-                amount_out: 100 * UNIT,
-                fee: RESERVE.into(),
+                nonce: 0
             }
-            .into(),
-        );
-        assert_eq!(outbox().len(), 1);
-
-        // An account that cannot pay the reserve does not exit, and keeps what it has.
-        assert_ok!(Tusd::transfer(
-            RuntimeOrigin::signed(ALICE),
-            BOB,
-            TusdBalance::from(50 * UNIT)
         ));
-        assert_noop!(
-            exit(BOB, 50 * UNIT),
-            sp_runtime::TokenError::FundsUnavailable
-        );
-
-        // The transport charges less than the reserve. What is left stays in the bridge's
-        // account, and pays for a later message.
-        assert_ok!(send_head(BASE, RESERVE / 4));
-        assert_eq!(budget(BASE), RESERVE - RESERVE / 4);
-        assert_ok!(exit(ALICE, 100 * UNIT));
-        assert_eq!(budget(BASE), 2 * RESERVE - RESERVE / 4);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_new_gateway_is_paid_from_the_same_accounts() {
-    new_test_ext().execute_with(|| {
-        open_message_accounts();
-        set_reserve(BASE, RESERVE);
-        fund(BASE, 2 * RESERVE);
-        assert_ok!(execute(to_canonical_tao()));
-        assert_ok!(execute(to_canonical_tao()));
-        assert_ok!(send_head(BASE, RESERVE));
-
-        // An account that does not exist cannot be the gateway: it could not hold what the
-        // hub hands it.
-        assert_noop!(
-            Rails::set_gateway(RuntimeOrigin::root(), Some(BOB)),
-            Error::<Test>::GatewayNotFunded
-        );
-        fund_tao(BOB, EXISTENTIAL_DEPOSIT);
-        assert_ok!(Rails::set_gateway(RuntimeOrigin::root(), Some(BOB)));
-
-        // Nothing has to move: the old gateway held none of the TAO for messages. The
-        // message that waits is the new gateway's to send, paid for as before.
-        assert_eq!(gateway_tao(), EXISTENTIAL_DEPOSIT);
-        assert_eq!(budget(BASE), RESERVE);
-        assert_noop!(
-            Rails::ack_outbound(RuntimeOrigin::signed(GATEWAY), BASE, 1, RESERVE.into()),
-            Error::<Test>::NotGateway
-        );
-        assert_ok!(Rails::ack_outbound(
-            RuntimeOrigin::signed(BOB),
-            BASE,
-            1,
-            RESERVE.into()
-        ));
-        assert_eq!(
-            Balances::free_balance(BOB),
-            TaoBalance::from(EXISTENTIAL_DEPOSIT + RESERVE)
-        );
-        assert_eq!(budget(BASE), 0);
-        assert_eq!(gateway_tao(), EXISTENTIAL_DEPOSIT);
-        assert_invariants();
-    });
-}
-
-/// Random orders, exits, payments into the bridges' accounts and changes of the reserve,
-/// the ceiling and the order slots on two bridges, and a gateway that pays a transport
-/// that charges what it likes. After every step each account can pay what a separate
-/// count says: what was paid in for that bridge, less what the transport charged for that
-/// bridge's messages. Messages are deferred and leave later. Each account holds the
-/// reserve for every message that has not left and for every order slot that is out, a
-/// message leaves exactly when its charge is within what the hub pays for it, the gateway
-/// holds nothing, and an order that used a slot is always taken. The order limit of a
-/// bridge never falls, and each message takes along the limit of the time it was queued.
-#[test]
-fn message_accounts_hold_under_random_operations() {
-    new_test_ext().execute_with(|| {
-        fund_tao(ALICE, 1_000 * UNIT);
-        fund_tao(BOB, 1_000 * UNIT);
-        // Each bridge brings in the stablecoin that the exits below take out.
-        for bridge in SPOKES {
-            let mut deposit = order(
-                SpokeAsset::Stable,
-                50_000 * UNIT,
-                Destination::NativeTusd { to: ALICE },
-            );
-            deposit.nonce = NextOrder::<Test>::get(bridge);
-            assert_ok!(Rails::execute(
-                RuntimeOrigin::signed(GATEWAY),
-                bridge,
-                portal(bridge),
-                deposit
-            ));
-        }
-        // From here on the accounts hold only what the steps below pay in.
-        open_message_accounts();
-        let mut state = 0x9E37_79B9_7F4A_7C15u64;
-        let mut next = move |bound: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state % bound.max(1)
-        };
-        let places = u64::from(MAX_OUTBOX);
-        // What each account must be able to pay.
-        let mut expected = [0u64; 2];
-        // The deferred messages of each bridge that have not left.
-        let mut deferred: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
-        // The order slots of each bridge that are out, and the most that may be.
-        let mut slots_out = [0u64; 2];
-        let mut slots_max = [0u64; 2];
-        // The order limit of each bridge at the last step.
-        let mut limits = [0u64; 2];
-        // Messages queued without a slot, messages refused for lack of room, messages
-        // sent, messages held because the transport charged more than the hub pays,
-        // messages sent at a charge above the reserve, messages sent after they were
-        // deferred, orders taken on a slot, messages that took a higher limit along, and
-        // messages that said a limit again.
-        let mut seen = [0u32; 9];
-
-        for _ in 0..12_000 {
-            let index = next(2) as usize;
-            let bridge = SPOKES[index];
-            let reserve: u64 = MessageReserve::<Test>::get(bridge).unwrap().into();
-            let queued_before = NextMessage::<Test>::get(bridge);
-            let in_line = queued_before - NextOutbound::<Test>::get(bridge);
-            let queued = in_line + deferred[index].len() as u64;
-            assert_eq!(Rails::waiting(bridge), queued);
-            let (out, max) = (slots_out[index], slots_max[index]);
-            assert_eq!(Rails::order_slots(bridge), out);
-            // An order is below the limit exactly when a slot is out.
-            assert_eq!(
-                NextOrder::<Test>::get(bridge) < OrderLimit::<Test>::get(bridge),
-                out > 0
-            );
-            // The reserves in use: one for each message that has not left, in line or
-            // deferred, and one for each order slot that is out.
-            let in_use = queued + out;
-            // What the hub must answer to one more message without a slot, given what the
-            // account holds. A deferred message takes no place in the queue. A slot does.
-            let room = move |budget: u64| {
-                if in_line + out >= places {
-                    Err(Error::<Test>::OutboxFull)
-                } else if budget >= reserve * (in_use + 1) {
-                    Ok(())
-                } else {
-                    Err(Error::<Test>::MessagesNotFunded)
-                }
-            };
-            // The slots that the hub adds when it queues a message, given what the account
-            // holds then and the slots that are out then.
-            let grant = move |budget: u64, out: u64| {
-                let affordable = (budget - reserve * (queued + 1 + out))
-                    .checked_div(reserve)
-                    .unwrap_or(u64::MAX);
-                (max.saturating_sub(out))
-                    .min(places - (in_line + 1) - out)
-                    .min(affordable)
-            };
-            // What the hub pays for one message now: its reserve, and above it what the
-            // account holds beyond the reserves in use, up to the ceiling.
-            let pays = {
-                let ceiling: u64 = MessageCeiling::<Test>::get(bridge).into();
-                (reserve + budget(bridge) - reserve * in_use).min(ceiling.max(reserve))
-            };
-            assert_eq!(limit(bridge), pays);
-            match next(12) {
-                // Someone pays in.
-                0 => {
-                    let amount = next(4 * RESERVE);
-                    fund(bridge, amount);
-                    expected[index] += amount;
-                }
-                // The gateway defers the head of the queue.
-                8 if in_line > 0 => deferred[index].push(defer_head(bridge)),
-                // The gateway sends a deferred message, at a charge that may be
-                // more than the hub pays.
-                9 if !deferred[index].is_empty() => {
-                    let position = next(deferred[index].len() as u64) as usize;
-                    let nonce = deferred[index][position];
-                    let charge = next(2 * reserve + 2);
-                    if charge <= pays {
-                        assert_ok!(send_message(bridge, nonce, charge));
-                        expected[index] -= charge;
-                        deferred[index].remove(position);
-                        seen[5] += 1;
-                    } else {
-                        assert_noop!(
-                            send_message(bridge, nonce, charge),
-                            Error::<Test>::FeeAboveLimit
-                        );
-                    }
-                }
-                // The admin changes the reserve and the ceiling: only to a reserve that the
-                // account covers for every reserve in use.
-                1 => {
-                    let reserve = next(2 * RESERVE);
-                    let ceiling = reserve + next(3) * next(2 * RESERVE);
-                    let change = || {
-                        Rails::set_message_reserve(
-                            RuntimeOrigin::root(),
-                            bridge,
-                            reserve.into(),
-                            ceiling.into(),
-                        )
-                    };
-                    if reserve == 0 {
-                        assert_noop!(change(), Error::<Test>::ZeroReserve);
-                    } else if budget(bridge) >= reserve * in_use {
-                        assert_ok!(change());
-                    } else {
-                        assert_noop!(change(), Error::<Test>::MessagesNotFunded);
-                    }
-                }
-                // An order. It is settled or refunded, and has one answer either way.
-                2..=4 => {
-                    let mut order = to_canonical_tao();
-                    order.nonce = NextOrder::<Test>::get(bridge);
-                    order.min_out = next(2) * u64::MAX;
-                    let execute = || {
-                        Rails::execute(
-                            RuntimeOrigin::signed(GATEWAY),
-                            bridge,
-                            portal(bridge),
-                            order.clone(),
-                        )
-                    };
-                    if out > 0 {
-                        // The portal used a slot: the answer has its place and its
-                        // reserve, whatever else waits.
-                        assert_ok!(execute());
-                        let granted = grant(budget(bridge), out - 1);
-                        slots_out[index] = out - 1 + granted;
-                        seen[6] += 1;
-                        seen[7] += u32::from(granted > 0);
-                    } else {
-                        match room(budget(bridge)) {
-                            Ok(()) => {
-                                assert_ok!(execute());
-                                slots_out[index] += grant(budget(bridge), out);
-                                seen[0] += 1;
-                            }
-                            Err(error) => {
-                                assert_noop!(execute(), error);
-                                seen[1] += 1;
-                            }
-                        }
-                    }
-                }
-                // An exit. It pays the reserve for its message into the account first.
-                5 => {
-                    let exit = || {
-                        Rails::bridge_out(
-                            RuntimeOrigin::signed(ALICE),
-                            bridge,
-                            NativeAsset::Tusd,
-                            10 * UNIT,
-                            Destination::Stable { to: wallet() },
-                            0,
-                        )
-                    };
-                    match room(budget(bridge) + reserve) {
-                        Ok(()) => {
-                            assert_ok!(exit());
-                            expected[index] += reserve;
-                            slots_out[index] += grant(budget(bridge), out);
-                            seen[0] += 1;
-                        }
-                        Err(error) => {
-                            assert_noop!(exit(), error);
-                            seen[1] += 1;
-                        }
-                    }
-                }
-                // The gateway takes the head of the queue and pays the transport, which now
-                // and then charges more than the reserve.
-                6 | 7 if in_line > 0 => {
-                    let charge = next(2 * reserve + 2);
-                    if charge <= pays {
-                        assert_ok!(send_head(bridge, charge));
-                        expected[index] -= charge;
-                        seen[2] += 1;
-                        seen[4] += u32::from(charge > reserve);
-                    } else {
-                        assert_noop!(send_head(bridge, charge), Error::<Test>::FeeAboveLimit);
-                        seen[3] += 1;
-                    }
-                }
-                // The admin says how many slots the portal may hold: fewer than the queue
-                // has places.
-                10 => {
-                    let wanted = next(2 * places);
-                    let set =
-                        || Rails::set_max_order_slots(RuntimeOrigin::root(), bridge, wanted as u32);
-                    if wanted < places {
-                        assert_ok!(set());
-                        slots_max[index] = wanted;
-                    } else {
-                        assert_noop!(set(), Error::<Test>::TooManyOrderSlots);
-                    }
-                }
-                // Anyone has the hub send the limit alone, and pays the ceiling for that
-                // message: if the message has room, and it tells the portal of one slot at
-                // least.
-                11 => {
-                    let send = || grant_slots(bridge);
-                    let ceiling: u64 = MessageCeiling::<Test>::get(bridge).into();
-                    let price = ceiling.max(reserve);
-                    let paid_in = budget(bridge) + price;
-                    let granted = match room(paid_in) {
-                        Err(error) => Err(error),
-                        Ok(()) => match grant(paid_in, out) {
-                            0 if out == 0 => Err(Error::<Test>::NoSlotsToGrant),
-                            granted => Ok(granted),
-                        },
-                    };
-                    match granted {
-                        Ok(granted) => {
-                            assert_ok!(send());
-                            expected[index] += price;
-                            slots_out[index] += granted;
-                            seen[7] += u32::from(granted > 0);
-                            seen[8] += u32::from(granted == 0);
-                        }
-                        Err(error) => {
-                            assert_noop!(send(), error);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            assert_eq!([budget(BASE), budget(ETHEREUM)], expected);
-            assert_eq!(gateway_tao(), EXISTENTIAL_DEPOSIT);
-            // The hub never lowers a limit, and no message carries a limit above it. The
-            // message that was queued in this step, if one was, carries the limit as it
-            // is now.
-            let limit_now = OrderLimit::<Test>::get(bridge);
-            assert!(limit_now >= limits[index]);
-            limits[index] = limit_now;
-            for (nonce, message) in Outbox::<Test>::iter_prefix(bridge) {
-                let carried = carried_limit(&message).unwrap_or_default();
-                assert!(carried <= limit_now);
-                if nonce + 1 == NextMessage::<Test>::get(bridge) && nonce >= queued_before {
-                    assert_eq!(carried, limit_now);
-                }
-            }
-            assert_invariants();
-        }
-        assert!(seen.iter().all(|count| *count > 100), "{seen:?}");
-    });
-}
-
-#[test]
-fn the_registry_address_of_a_listed_alpha_token_can_be_corrected() {
-    new_test_ext().execute_with(|| {
-        add_subnet(CHUTES, "Chutes");
-        let asset = SpokeAsset::Alpha(netuid(CHUTES));
-        let correct = H160::repeat_byte(0xcc);
-        // Only a token that was listed: listing is what has the spoke create it.
-        assert_noop!(
-            Rails::register_token(RuntimeOrigin::root(), BASE, asset, correct),
-            Error::<Test>::TokenNotRegistered
-        );
-        open_market(CHUTES, "Chutes");
-        let listed = Tokens::<Test>::get(BASE, asset).unwrap();
-        assert_ne!(listed.address, correct);
-
-        assert_ok!(Rails::register_token(
-            RuntimeOrigin::root(),
-            BASE,
-            asset,
-            correct
-        ));
-
-        // The address changes. The name stays, and the spoke is told nothing.
-        assert_eq!(
-            Tokens::<Test>::get(BASE, asset),
-            Some(TokenInfo {
-                address: correct,
-                ..listed
-            })
-        );
-        assert!(outbox().is_empty());
-    });
-}
-
-#[test]
-fn token_names_come_from_what_the_subnet_published() {
-    new_test_ext().execute_with(|| {
-        let identity = |raw: u16, name: &str| {
-            add_subnet(raw, name);
-            let (name, symbol) = Rails::token_identity(netuid(raw));
-            (
-                String::from_utf8(name.to_vec()).unwrap(),
-                String::from_utf8(symbol.to_vec()).unwrap(),
-            )
-        };
-        let pair = |name: &str, symbol: &str| (name.to_string(), symbol.to_string());
-        assert_eq!(identity(64, "Chutes"), pair("Chutes", "CHUTES"));
-        assert_eq!(identity(51, "lium.io"), pair("lium.io", "LIUM"));
-        assert_eq!(
-            identity(19, "blockmachine"),
-            pair("blockmachine", "BLOCKMACHIN")
-        );
-        assert_eq!(identity(4, "  Targon v2"), pair("  Targon v2", "TARGON"));
-        assert_eq!(identity(8, "τ-vanta"), pair("τ-vanta", "VANTA"));
-        // Nothing usable: the netuid names it.
-        assert_eq!(identity(7, ""), pair("Subnet 7", "SN7"));
-        assert_eq!(identity(9, "τττ"), pair("Subnet 9", "SN9"));
-        assert_eq!(identity(300, "\u{0}\u{7}"), pair("Subnet 300", "SN300"));
-        // A long name is cut where it is still text.
-        let long = "é".repeat(40);
-        let (name, symbol) = identity(10, &format!("{long}x"));
-        assert_eq!(name, "é".repeat(32));
-        assert_eq!(symbol, "X");
-    });
-}
-
-#[test]
-fn stablecoin_buys_alpha_tokens_staked_by_the_vault() {
-    new_test_ext().execute_with(|| {
-        open_market(CHUTES, "Chutes");
-        let tao: u64 = Pool::quote_tusd_for_tao((4_000 * UNIT).into())
-            .unwrap()
-            .into();
-
-        let shares = settled(
-            SpokeAsset::Stable,
-            4_000 * UNIT,
-            Destination::Alpha {
-                netuid: netuid(CHUTES),
-                to: wallet(),
-            },
-        );
-
-        // The first shares are one alpha each.
-        let vault = Rails::vault_account(netuid(CHUTES));
-        let staked: u64 = MockStaking::staked(&vault, netuid(CHUTES)).into();
-        assert_eq!(staked, tao * ALPHA_PER_TAO);
-        assert_eq!(shares, staked);
-        assert_eq!(Markets::<Test>::get(netuid(CHUTES)).unwrap().shares, shares);
-        assert_eq!(AlphaSupply::<Test>::get(netuid(CHUTES), BASE), shares);
-        assert_eq!(Rails::alpha_rate(netuid(CHUTES)), Some(RATE_SCALE));
-        assert_eq!(
-            flush()[0].message,
-            Message::Credit {
-                asset: SpokeAsset::Alpha(netuid(CHUTES)),
-                to: wallet(),
-                amount: shares,
-                order: Some(0),
-                refund: false,
-                rate: RATE_SCALE,
-                order_limit: 0,
-            }
-        );
-        assert_invariants();
-    });
-}
-
-#[test]
-fn the_first_purchase_leaves_the_existential_deposit_in_the_vault() {
-    new_test_ext().execute_with(|| {
-        // A market whose vault account does not exist yet.
-        add_subnet(CHUTES, "Chutes");
-        assert_ok!(Rails::open_market(
-            RuntimeOrigin::root(),
-            netuid(CHUTES),
-            (1_000_000 * UNIT).into()
-        ));
-        assert_ok!(Rails::list_market(
-            RuntimeOrigin::root(),
-            netuid(CHUTES),
-            BASE,
-            wallet()
-        ));
-        let vault = Rails::vault_account(netuid(CHUTES));
-        let alpha = Destination::Alpha {
-            netuid: netuid(CHUTES),
-            to: wallet(),
-        };
-        let tao: u64 = Pool::quote_tusd_for_tao((4_000 * UNIT).into())
-            .unwrap()
-            .into();
-
-        // Staking keeps the account that pays alive: the first buyer's shares are for that
-        // much less TAO, once.
-        let shares = settled(SpokeAsset::Stable, 4_000 * UNIT, alpha.clone());
-        assert_eq!(shares, (tao - EXISTENTIAL_DEPOSIT) * ALPHA_PER_TAO);
-        assert_eq!(
-            Balances::free_balance(&vault),
-            TaoBalance::from(EXISTENTIAL_DEPOSIT)
-        );
-
-        let tao: u64 = Pool::quote_tusd_for_tao((4_000 * UNIT).into())
-            .unwrap()
-            .into();
-        let more = settled(SpokeAsset::Stable, 4_000 * UNIT, alpha);
-        assert_eq!(more, tao * ALPHA_PER_TAO);
-        assert_eq!(
-            Balances::free_balance(&vault),
-            TaoBalance::from(EXISTENTIAL_DEPOSIT)
-        );
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_share_is_worth_more_alpha_as_the_vault_earns() {
-    new_test_ext().execute_with(|| {
-        open_market(CHUTES, "Chutes");
-        let alpha = Destination::Alpha {
-            netuid: netuid(CHUTES),
-            to: wallet(),
-        };
-        let first = settled(SpokeAsset::Stable, 4_000 * UNIT, alpha.clone());
-        let staked: u64 =
-            MockStaking::staked(&Rails::vault_account(netuid(CHUTES)), netuid(CHUTES)).into();
-
-        // Emissions add a tenth to the vault. The shares stand still.
-        accrue(CHUTES, staked / 10);
-        assert_eq!(AlphaSupply::<Test>::get(netuid(CHUTES), BASE), first);
-        let grown = Rails::alpha_rate(netuid(CHUTES)).unwrap();
-        assert!(grown > RATE_SCALE * 109 / 100 && grown < RATE_SCALE * 11 / 10 + 1);
-
-        // A later buyer pays the higher rate: the same dollars buy fewer shares, and the
-        // first holder's shares are not diluted.
-        let second = settled(SpokeAsset::Stable, 4_000 * UNIT, alpha);
-        assert!(second < first * 92 / 100);
-        let after = Rails::alpha_rate(netuid(CHUTES)).unwrap();
-        assert!(after >= grown, "a purchase lowered the rate");
-        let messages = flush();
-        let Message::Credit { rate, .. } = messages[1].message else {
-            panic!("no credit");
-        };
-        assert_eq!(rate, after);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn alpha_tokens_sell_for_the_stablecoin_with_their_earnings() {
-    new_test_ext().execute_with(|| {
-        open_market(CHUTES, "Chutes");
-        let shares = settled(
-            SpokeAsset::Stable,
-            4_000 * UNIT,
-            Destination::Alpha {
-                netuid: netuid(CHUTES),
-                to: wallet(),
-            },
-        );
-        flush();
-        let vault = Rails::vault_account(netuid(CHUTES));
-        let staked: u64 = MockStaking::staked(&vault, netuid(CHUTES)).into();
-        accrue(CHUTES, staked / 10);
-
-        // Half the tokens are burned on Base.
-        let paid = settled(
-            SpokeAsset::Alpha(netuid(CHUTES)),
-            shares / 2,
-            Destination::Stable { to: wallet() },
-        );
-
-        // Half of 4,000 dollars plus a tenth, less the fees and price impact of two swaps.
-        assert!(paid > 2_170 * UNIT && paid < 2_200 * UNIT, "{paid}");
-        assert_eq!(
-            AlphaSupply::<Test>::get(netuid(CHUTES), BASE),
-            shares - shares / 2
-        );
-        let left: u64 = MockStaking::staked(&vault, netuid(CHUTES)).into();
-        // Half of the vault is left, less what the virtual shares keep of the earnings.
-        let half = staked * 11 / 10 / 2;
-        assert!(left >= half && left - half < half / 10_000, "{left} {half}");
-        assert_eq!(
-            flush()[0].message,
-            Message::Credit {
-                asset: SpokeAsset::Stable,
-                to: wallet(),
-                amount: paid,
-                order: Some(1),
-                refund: false,
-                rate: 0,
-                order_limit: 0,
-            }
-        );
-        // Selling does not move the rate against those who stay.
-        assert!(Rails::alpha_rate(netuid(CHUTES)).unwrap() >= RATE_SCALE * 109 / 100);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn alpha_tokens_route_only_through_tao() {
-    new_test_ext().execute_with(|| {
-        open_market(CHUTES, "Chutes");
-        open_market(LIUM, "lium.io");
-        let chutes = settled(
-            SpokeAsset::Stable,
-            4_000 * UNIT,
-            Destination::Alpha {
-                netuid: netuid(CHUTES),
-                to: wallet(),
-            },
-        );
-        let pool = Pool::reserves();
-
-        // CHUTES for LIUM: unstake to TAO, stake the TAO. The pool is not touched.
-        let lium = settled(
-            SpokeAsset::Alpha(netuid(CHUTES)),
-            chutes,
-            Destination::Alpha {
-                netuid: netuid(LIUM),
-                to: wallet(),
-            },
-        );
-
-        assert_eq!(lium, chutes);
-        assert_eq!(Pool::reserves(), pool);
-        assert_eq!(AlphaSupply::<Test>::get(netuid(CHUTES), BASE), 0);
-        assert_eq!(AlphaSupply::<Test>::get(netuid(LIUM), BASE), lium);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn alpha_purchases_respect_the_market() {
-    new_test_ext().execute_with(|| {
-        let chutes = Destination::Alpha {
-            netuid: netuid(CHUTES),
-            to: wallet(),
-        };
-        // No market.
-        assert_eq!(
-            refunded(SpokeAsset::Stable, 4_000 * UNIT, chutes.clone()),
-            Error::<Test>::MarketUnknown.into()
-        );
-        // A market that is not listed on this spoke.
-        add_subnet(CHUTES, "Chutes");
-        assert_ok!(Rails::open_market(
-            RuntimeOrigin::root(),
-            netuid(CHUTES),
-            (10 * UNIT).into()
-        ));
-        assert_eq!(
-            refunded(SpokeAsset::Stable, 4_000 * UNIT, chutes.clone()),
-            Error::<Test>::TokenNotRegistered.into()
-        );
-        assert_ok!(Rails::list_market(
-            RuntimeOrigin::root(),
-            netuid(CHUTES),
-            BASE,
-            wallet()
-        ));
-        flush();
-        // A vault at its cap of 10 alpha: 4,000 dollars buy about 20.
-        assert_eq!(
-            refunded(SpokeAsset::Stable, 4_000 * UNIT, chutes.clone()),
-            Error::<Test>::MarketCapExceeded.into()
-        );
-        settled(SpokeAsset::Stable, 1_000 * UNIT, chutes);
-        // The refunds minted no tUSD and staked nothing.
-        assert_eq!(outstanding(BASE), 1_000 * UNIT);
+        assert!(Outbox::<Test>::get(BASE, 0).is_none());
+        // The waiting order goes at once, with no new word from the validators.
+        Rails::on_idle(System::block_number(), frame_support::weights::Weight::MAX);
+        assert_eq!(NextOrder::<Test>::get(BASE), waiting.nonce + 1);
         assert_invariants();
     });
 }
@@ -3087,73 +1446,193 @@ fn late_and_pointless_orders_are_refunded() {
 // ---------------------------------------------------------------- outbox and receipts
 
 #[test]
-fn the_gateway_takes_a_bridges_messages_first_in_first_out() {
+fn a_relayer_gets_each_message_with_the_validators_signatures() {
     new_test_ext().execute_with(|| {
-        assert_eq!(Rails::next_outbound(BASE), None);
-        for _ in 0..3 {
-            settled(
-                SpokeAsset::Stable,
-                400 * UNIT,
-                Destination::Tao { to: wallet() },
-            );
+        for index in 1..3 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
         }
-        assert_eq!(NextOutbound::<Test>::get(BASE), 0);
-        assert_eq!(NextMessage::<Test>::get(BASE), 3);
-
-        let (domain, sender, outbound) = Rails::next_outbound(BASE).unwrap();
-        assert_eq!(
-            (domain, sender, outbound.bridge, outbound.nonce),
-            (BASE, portal(BASE), BASE, 0)
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        // The validator set is new for no portal: before, the hub had one validator.
+        let queued = outbox().len();
+        for index in 0..2 {
+            for (nonce, _) in Outbox::<Test>::iter_prefix(BASE).collect::<Vec<_>>() {
+                let _ = sign_message(index, BASE, nonce);
+            }
+        }
+        let first = NextMessage::<Test>::get(BASE);
+        settled(
+            SpokeAsset::Stable,
+            400 * UNIT,
+            Destination::Tao { to: wallet() },
         );
-        // Only the head leaves, and only through the gateway.
-        assert_noop!(
-            Rails::ack_outbound(RuntimeOrigin::signed(GATEWAY), BASE, 1, 0.into()),
-            Error::<Test>::NotOutboxHead
+        assert_eq!(outbox().len(), queued + 1);
+        let record = Outbox::<Test>::get(BASE, first).unwrap();
+        // Nothing to relay before the threshold signed.
+        assert!(
+            Rails::relayable(BASE)
+                .iter()
+                .all(|ready| ready.nonce != first)
         );
-        assert_noop!(
-            Rails::ack_outbound(RuntimeOrigin::signed(ALICE), BASE, 0, 0.into()),
-            Error::<Test>::NotGateway
+        // A validator signs only once, and only with its own key.
+        assert_ok!(sign_message(2, BASE, first));
+        assert!(sign_message(2, BASE, first).is_err());
+        assert!(sign_message(3, BASE, first).is_err());
+        assert_ok!(sign_message(0, BASE, first));
+        let ready = Rails::relayable(BASE)
+            .into_iter()
+            .find(|ready| ready.nonce == first)
+            .unwrap();
+        assert_eq!(ready.id, record.id);
+        assert_eq!(H256(sp_io::hashing::keccak_256(&ready.message)), record.id);
+        // Hyperlane's metadata: the hook, the root, the index, and the signatures in the
+        // order of the set.
+        assert_eq!(&ready.metadata[..32], Rails::hook_id().as_bytes());
+        assert_eq!(&ready.metadata[32..64], record.root.as_bytes());
+        assert_eq!(&ready.metadata[64..68], &record.leaf.to_be_bytes());
+        assert_eq!(ready.metadata.len(), 68 + 2 * 65);
+        let digest = checkpoint_digest(
+            HUB_DOMAIN,
+            Rails::hook_id(),
+            record.root,
+            record.leaf,
+            record.id,
         );
-        // Another bridge's queue is empty: nothing of Base's leaves through it.
-        assert_noop!(
-            Rails::ack_outbound(RuntimeOrigin::signed(GATEWAY), ETHEREUM, 0, 0.into()),
-            Error::<Test>::NotOutboxHead
-        );
-        assert_ok!(Rails::ack_outbound(
-            RuntimeOrigin::signed(GATEWAY),
-            BASE,
-            0,
-            0.into()
-        ));
+        let signer = |at: usize| {
+            crate::transport::recover(ready.metadata[at..at + 65].try_into().unwrap(), &digest)
+        };
+        assert_eq!(signer(68), Some(validator(0)));
+        assert_eq!(signer(68 + 65), Some(validator(2)));
+        // Delivered once the threshold saw it on the spoke.
+        let delivered = Attestation::Delivered {
+            bridge: BASE,
+            nonce: first,
+        };
+        assert_ok!(attest(1, delivered.clone()));
+        assert!(Outbox::<Test>::get(BASE, first).is_some());
+        assert_ok!(attest(2, delivered.clone()));
+        assert!(Outbox::<Test>::get(BASE, first).is_none());
         System::assert_last_event(
-            Event::MessageDispatched {
+            Event::MessageDelivered {
                 bridge: BASE,
-                nonce: 0,
-                paid: 0.into(),
+                nonce: first,
             }
             .into(),
         );
-        assert_noop!(
-            Rails::ack_outbound(RuntimeOrigin::signed(GATEWAY), BASE, 0, 0.into()),
-            Error::<Test>::NotOutboxHead
-        );
+        // A message that was delivered cannot be delivered again: its id is spent on the
+        // spoke, and the hub has nothing left of it to attest.
+        assert_noop!(attest(0, delivered), Error::<Test>::InvalidAttestation);
+    });
+}
 
-        // A paused hub shows and hands over nothing.
-        assert_ok!(Rails::set_paused(RuntimeOrigin::signed(GUARDIAN), true));
-        assert_eq!(Rails::next_outbound(BASE), None);
-        assert_noop!(
-            Rails::ack_outbound(RuntimeOrigin::signed(GATEWAY), BASE, 1, 0.into()),
-            Error::<Test>::Paused
+#[test]
+fn a_new_validator_set_reaches_the_portals_signed_by_the_old_one() {
+    new_test_ext().execute_with(|| {
+        let before = NextMessage::<Test>::get(BASE);
+        assert_ok!(Rails::add_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(1)
+        ));
+        let record = Outbox::<Test>::get(BASE, before).unwrap();
+        assert_eq!(
+            record.message,
+            Message::ValidatorSet {
+                epoch: 2,
+                validators: vec![validator(0), validator(1)].try_into().unwrap(),
+                threshold: 1,
+            }
         );
-        assert_ok!(Rails::set_paused(RuntimeOrigin::root(), false));
+        // The set of the epoch before signs it: the new validator cannot.
+        assert_eq!(record.epoch, 1);
+        assert!(sign_message(1, BASE, before).is_err());
+        assert_ok!(sign_message(0, BASE, before));
+        // Messages queued from now are the new set's.
+        settled(
+            SpokeAsset::Stable,
+            400 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        let after = NextMessage::<Test>::get(BASE) - 1;
+        assert_eq!(Outbox::<Test>::get(BASE, after).unwrap().epoch, 2);
+        assert_ok!(sign_message(1, BASE, after));
+        // The threshold is one to the number of validators.
+        assert_noop!(
+            Rails::set_bridge_threshold(RuntimeOrigin::root(), 3),
+            Error::<Test>::InvalidThreshold
+        );
+        assert_noop!(
+            Rails::set_bridge_threshold(RuntimeOrigin::root(), 0),
+            Error::<Test>::InvalidThreshold
+        );
+        assert_ok!(Rails::remove_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(0)
+        ));
+        assert_eq!(
+            crate::BridgeAuthorities::<Test>::get().into_inner(),
+            vec![validator(1)]
+        );
+    });
+}
 
-        let sent: Vec<u64> = flush().into_iter().map(|outbound| outbound.nonce).collect();
-        assert_eq!(sent, vec![1, 2]);
-        assert_eq!(Rails::next_outbound(BASE), None);
+#[test]
+fn a_bridge_starts_disabled_and_the_admin_starts_it() {
+    new_test_ext().execute_with(|| {
+        const NEW: u32 = 10;
+        assert_ok!(Tusd::set_bridge(
+            RuntimeOrigin::root(),
+            NEW,
+            pallet_tusd::BridgeRoute {
+                origin: OriginChain::Evm(10),
+                domain: NEW,
+                portal: portal(NEW),
+                asset: subtensor_runtime_common::rails::StableAsset::Usdc,
+            },
+            TusdBalance::from(u64::MAX / 4),
+            TusdBalance::from(u64::MAX / 4),
+            1,
+        ));
+        assert_ok!(Rails::set_bridge_limits(
+            RuntimeOrigin::root(),
+            OriginChain::Evm(10),
+            WIDE_LIMITS
+        ));
+        // Disabled: no order and no message but a validator set.
+        let order = Order {
+            nonce: 0,
+            ..order(
+                SpokeAsset::Stable,
+                UNIT,
+                Destination::NativeTusd { to: ALICE },
+            )
+        };
+        assert!(execute_on(NEW, order.clone()).is_err());
+        assert_ok!(Rails::add_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(1)
+        ));
+        assert!(matches!(
+            Outbox::<Test>::get(NEW, 0).unwrap().message,
+            Message::ValidatorSet { .. }
+        ));
+        // The admin starts one bridge: the portal learns it, with its chain's limits.
+        assert_ok!(Rails::start(
+            RuntimeOrigin::root(),
+            crate::StartTarget::Bridge(NEW)
+        ));
+        assert_eq!(Outbox::<Test>::get(NEW, 1).unwrap().message, Message::Start);
+        assert!(matches!(
+            Outbox::<Test>::get(NEW, 2).unwrap().message,
+            Message::Limits { .. }
+        ));
         assert_noop!(
-            Rails::ack_outbound(RuntimeOrigin::signed(GATEWAY), BASE, 3, 0.into()),
-            Error::<Test>::NotOutboxHead
+            Rails::start(RuntimeOrigin::root(), crate::StartTarget::All),
+            Error::<Test>::AlreadyStarted
         );
+        assert_ok!(execute_on(NEW, order));
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(UNIT));
     });
 }
 
@@ -3174,12 +1653,12 @@ fn an_order_waits_while_its_bridges_queue_is_full() {
             40 * UNIT,
             Destination::Tao { to: wallet() },
         );
-        assert_noop!(execute(settles.clone()), Error::<Test>::OutboxFull);
+        assert_not_settled!(execute(settles.clone()), Error::<Test>::OutboxFull);
         let mut refunds = settles.clone();
         refunds.min_out = u64::MAX;
-        assert_noop!(execute(refunds), Error::<Test>::OutboxFull);
+        assert_not_settled!(execute(refunds), Error::<Test>::OutboxFull);
         // Every order has an answer if it fails, so the rule is the same for all.
-        assert_noop!(
+        assert_not_settled!(
             execute(order(
                 SpokeAsset::Stable,
                 40 * UNIT,
@@ -3195,12 +1674,7 @@ fn an_order_waits_while_its_bridges_queue_is_full() {
         );
         on_ethereum.nonce = NextOrder::<Test>::get(ETHEREUM);
         on_ethereum.min_out = u64::MAX;
-        assert_ok!(Rails::execute(
-            RuntimeOrigin::signed(GATEWAY),
-            ETHEREUM,
-            portal(ETHEREUM),
-            on_ethereum
-        ));
+        assert_ok!(execute_on(ETHEREUM, on_ethereum));
         assert_eq!(NextMessage::<Test>::get(ETHEREUM), 1);
 
         flush();
@@ -3250,7 +1724,7 @@ fn admin_passes_over_an_order_that_cannot_be_delivered() {
             Destination::NativeTusd { to: ALICE },
         );
         waiting.nonce = 2;
-        assert_noop!(execute(waiting.clone()), Error::<Test>::OrderOutOfSequence);
+        assert_not_settled!(execute(waiting.clone()), Error::<Test>::OrderOutOfSequence);
 
         assert_noop!(
             Rails::skip_order(RuntimeOrigin::root(), BASE, 2),
@@ -3323,8 +1797,6 @@ fn an_account_exits_tusd_to_the_stablecoin() {
                 amount: 200 * UNIT,
                 destination: Destination::Stable { to: wallet() },
                 amount_out: 200 * UNIT,
-                // The bridge's reserve for one message.
-                fee: TaoBalance::from(1),
             }
             .into(),
         );
@@ -3379,11 +1851,8 @@ fn an_account_wraps_tao_and_buys_alpha_tokens() {
             AlphaSupply::<Test>::get(netuid(CHUTES), BASE),
             10 * UNIT * ALPHA_PER_TAO
         );
-        // Each of the two exits also paid the bridge's reserve for its message: one rao.
-        assert_eq!(
-            Balances::free_balance(ALICE),
-            TaoBalance::from(51 * UNIT - 2)
-        );
+        // The exits paid nothing for their messages.
+        assert_eq!(Balances::free_balance(ALICE), TaoBalance::from(51 * UNIT));
         assert_eq!(flush().len(), 2);
         assert_invariants();
     });

@@ -13,20 +13,26 @@ codec = { workspace = true, features = ["derive"] }
 frame-benchmarking = { workspace = true, optional = true }
 frame-support.workspace = true
 frame-system.workspace = true
+libsecp256k1 = { workspace = true, features = ["static-context"] }
+log.workspace = true
 pallet-canonical-pool.workspace = true
 pallet-tusd.workspace = true
 scale-info = { workspace = true, features = ["derive"] }
 sp-api.workspace = true
 sp-arithmetic.workspace = true
+serde_json = { workspace = true, features = ["alloc"] }
 sp-core.workspace = true
+sp-io.workspace = true
 sp-runtime.workspace = true
 subtensor-macros.workspace = true
 subtensor-runtime-common.workspace = true
 
 [dev-dependencies]
+hex = { workspace = true, features = ["std"] }
+libsecp256k1 = { workspace = true, features = ["hmac", "static-context", "std"] }
 pallet-balances = { workspace = true, features = ["std"] }
+precompile-utils = { workspace = true, features = ["std"] }
 pallet-timestamp = { workspace = true, features = ["std"] }
-sp-io.workspace = true
 
 [features]
 default = ["std"]
@@ -35,11 +41,14 @@ std = [
 	"frame-benchmarking?/std",
 	"frame-support/std",
 	"frame-system/std",
+	"libsecp256k1/std",
+	"log/std",
 	"pallet-balances/std",
 	"pallet-canonical-pool/std",
 	"pallet-timestamp/std",
 	"pallet-tusd/std",
 	"scale-info/std",
+	"serde_json/std",
 	"sp-api/std",
 	"sp-arithmetic/std",
 	"sp-core/std",
@@ -48,6 +57,7 @@ std = [
 	"subtensor-runtime-common/std",
 ]
 runtime-benchmarks = [
+	"libsecp256k1/hmac",
 	"frame-benchmarking/runtime-benchmarks",
 	"frame-support/runtime-benchmarks",
 	"frame-system/runtime-benchmarks",

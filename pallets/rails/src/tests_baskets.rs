@@ -198,7 +198,7 @@ fn only_the_admin_opens_a_basket_and_sets_its_terms() {
             add_root_validator(validator);
         }
         let cap = TaoBalance::from(10_000 * TAO);
-        for who in [ALICE, GUARDIAN, GATEWAY] {
+        for who in [ALICE, GUARDIAN, BOB] {
             let origin = RuntimeOrigin::signed(who);
             assert_noop!(
                 Rails::open_basket(origin.clone(), BETA, name(), symbol(), cap, weights()),
@@ -1735,18 +1735,17 @@ fn a_basket_opens_only_at_an_account_that_stakes_nowhere() {
 fn the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys() {
     new_test_ext().execute_with(|| {
         open_beta();
-        let weight_of = |source: SpokeAsset| {
-            crate::Call::<Test>::execute {
-                domain: BASE,
-                sender: portal(BASE),
-                order: order(source, UNIT, Destination::Tao { to: wallet() }),
-            }
-            .get_dispatch_info()
-            .call_weight
-        };
+        // What an order's unstakes read, on top of its benchmark. An attestation that
+        // settles an order is weighed for the heaviest route and the longest lists.
+        let weight_of = Rails::unstake_walks;
         let walk = |hotkeys: u64| Weight::from_parts(WALK_WEIGHT_PER_HOTKEY * hotkeys, 0);
         let base = weight_of(SpokeAsset::Stable);
+        assert_eq!(base, Weight::zero());
         assert_eq!(weight_of(SpokeAsset::Tao), base);
+        assert!(
+            Rails::attest_weight().all_gte(walk(MOST_STAKING_HOTKEYS) * 16),
+            "an attestation covers the longest sale of a basket"
+        );
 
         // A sale of an alpha token unstakes once, at the index hotkey.
         StakingHotkeys::insert(Rails::vault_account(netuid(1)), 1);

@@ -3,23 +3,31 @@ pragma solidity ^0.8.24;
 
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 
 import {Portal} from "../src/Portal.sol";
+import {RailsIsm} from "../src/RailsIsm.sol";
 import {Vault} from "../src/Vault.sol";
 import {Wire} from "../src/Wire.sol";
+import {IAmlOracle} from "../src/interfaces/IAmlOracle.sol";
 import {IPortal} from "../src/interfaces/IPortal.sol";
+import {MockPsm3} from "../src/mocks/MockPsm3.sol";
+import {MockSanctions} from "../src/mocks/MockSanctions.sol";
+import {MockSavings} from "../src/mocks/MockSavings.sol";
 import {MockStable} from "../src/mocks/MockStable.sol";
+import {MockUsds} from "../src/mocks/MockUsds.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
 import {BasketToken} from "../src/tokens/BasketToken.sol";
 import {CanonicalTao} from "../src/tokens/CanonicalTao.sol";
 import {MockMailbox} from "./mocks/MockMailbox.sol";
 
-/// @notice A spoke as it is deployed: the stablecoin, the transport, the timelock that owns
-/// everything, the vault and the portal behind its proxy. The test contract plays the hub.
+/// @notice A spoke as it is deployed: the stablecoins, sUSDS and the PSM, the transport, an
+/// AML oracle, the timelock that owns everything, the vault and the portal behind its
+/// proxy. The test contract plays the hub, and the hub has started the portal.
 abstract contract Fixture is Test {
     uint32 internal constant HUB_DOMAIN = 964;
     uint32 internal constant LOCAL_DOMAIN = 8453;
+    /// The hub's account: the sender of its messages.
     bytes32 internal constant GATEWAY = bytes32(uint256(0x6A7E));
     uint256 internal constant TIMELOCK_DELAY = 48 hours;
     /// One dollar of the stablecoin, and one unit of the hub's 9 decimals.
@@ -34,6 +42,10 @@ abstract contract Fixture is Test {
     address internal stranger = makeAddr("stranger");
 
     MockStable internal stable;
+    MockUsds internal usds;
+    MockSavings internal susds;
+    MockPsm3 internal psm;
+    MockSanctions internal sanctions;
     MockMailbox internal mailbox;
     TimelockController internal timelock;
     Vault internal vault;
@@ -49,7 +61,14 @@ abstract contract Fixture is Test {
 
     function setUp() public virtual {
         vm.warp(1_800_000_000);
+        vm.recordLogs();
         stable = new MockStable();
+        usds = new MockUsds();
+        // sUSDS earns nothing in these tests, so that a dollar in is a dollar out.
+        susds = new MockSavings(0);
+        psm = new MockPsm3(address(stable), address(usds), susds);
+        susds.setMinter(address(psm));
+        sanctions = new MockSanctions();
         mailbox = new MockMailbox(LOCAL_DOMAIN);
         address[] memory holders = new address[](1);
         holders[0] = multisig;
@@ -58,9 +77,22 @@ abstract contract Fixture is Test {
         Portal implementation = new Portal();
         // The vault is built for the portal's address, which is the next contract after it.
         address proxy = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
+        address[] memory accepted = new address[](2);
+        accepted[0] = address(stable);
+        accepted[1] = address(usds);
         vault = new Vault(
-            stable, IPortal(proxy), address(timelock), guardian, uint128(1_000_000 * USDC), 1 days
+            susds,
+            psm,
+            usds,
+            accepted,
+            IPortal(proxy),
+            address(timelock),
+            guardian,
+            uint128(1_000_000 * UNIT),
+            1 days
         );
+        IAmlOracle[] memory oracles = new IAmlOracle[](1);
+        oracles[0] = sanctions;
         portal = Portal(
             payable(address(
                     new ERC1967Proxy(
@@ -72,12 +104,12 @@ abstract contract Fixture is Test {
                                 guardian,
                                 mailbox,
                                 address(0),
-                                address(0),
                                 HUB_DOMAIN,
                                 GATEWAY,
                                 vault,
                                 initialCeiling(),
-                                initialLabel()
+                                initialLabel(),
+                                oracles
                             )
                         )
                     )
@@ -85,6 +117,10 @@ abstract contract Fixture is Test {
         );
         assertEq(address(portal), proxy);
         tao = portal.tao();
+        // The hub starts the portal.
+        mailbox.deliver(
+            portal, HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_START, type(uint64).max - 2)
+        );
         // The hub tells the portal its order limit. The message has the last nonce, so
         // that the tests number the hub's messages from zero.
         mailbox.deliver(
@@ -159,13 +195,43 @@ abstract contract Fixture is Test {
         stable.mint(payer, amount);
         vm.startPrank(payer);
         stable.approve(address(vault), amount);
-        nonce = vault.deposit(amount, destination, 0, type(uint64).max);
+        nonce = vault.deposit(address(stable), amount, destination, 0, type(uint64).max);
         vm.stopPrank();
     }
 
+    /// The body of the last order that the portal emitted.
+    bytes private _lastOrderBody;
+    /// How many orders the portal emitted.
+    uint256 internal ordersEmitted;
+
+    /// Reads the orders that the portal emitted since the last call.
+    function readOrders() internal {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 topic = keccak256("OrderEncoded(uint64,bytes)");
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == address(portal) && logs[i].topics[0] == topic) {
+                _lastOrderBody = abi.decode(logs[i].data, (bytes));
+                ordersEmitted++;
+            }
+        }
+    }
+
     /// The order the portal sent last.
-    function lastOrder() internal view returns (Wire.Order memory) {
-        return abi.decode(mailbox.lastBody(), (Wire.Order));
+    function lastOrder() internal returns (Wire.Order memory) {
+        readOrders();
+        return abi.decode(_lastOrderBody, (Wire.Order));
+    }
+
+    /// The body of the order the portal sent last.
+    function lastOrderBody() internal returns (bytes memory) {
+        readOrders();
+        return _lastOrderBody;
+    }
+
+    /// How many orders the portal has sent.
+    function ordersSent() internal returns (uint256) {
+        readOrders();
+        return ordersEmitted;
     }
 
     // ---------------------------------------------------------------- the hub

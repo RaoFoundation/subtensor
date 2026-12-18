@@ -967,10 +967,7 @@ call_filter_group!(
 call_filter_group!(
     RailsCalls,
     [
-        RuntimeCall::Rails(RailsCall::execute),
-        RuntimeCall::Rails(RailsCall::ack_outbound),
         RuntimeCall::Rails(RailsCall::bridge_out),
-        RuntimeCall::Rails(RailsCall::set_gateway),
         RuntimeCall::Rails(RailsCall::set_guardian),
         RuntimeCall::Rails(RailsCall::set_paused),
         RuntimeCall::Rails(RailsCall::register_token),
@@ -979,9 +976,6 @@ call_filter_group!(
         RuntimeCall::Rails(RailsCall::list_market),
         RuntimeCall::Rails(RailsCall::set_market_cap),
         RuntimeCall::Rails(RailsCall::skip_order),
-        RuntimeCall::Rails(RailsCall::set_message_reserve),
-        RuntimeCall::Rails(RailsCall::fund_messages),
-        RuntimeCall::Rails(RailsCall::defer_outbound),
         RuntimeCall::Rails(RailsCall::set_max_order_slots),
         RuntimeCall::Rails(RailsCall::grant_slots),
         RuntimeCall::Rails(RailsCall::set_bridge_limits),
@@ -994,6 +988,13 @@ call_filter_group!(
         RuntimeCall::Rails(RailsCall::list_basket),
         RuntimeCall::Rails(RailsCall::rebalance_basket),
         RuntimeCall::Rails(RailsCall::harvest_basket),
+        RuntimeCall::Rails(RailsCall::attest),
+        RuntimeCall::Rails(RailsCall::add_bridge_authority),
+        RuntimeCall::Rails(RailsCall::remove_bridge_authority),
+        RuntimeCall::Rails(RailsCall::set_bridge_threshold),
+        RuntimeCall::Rails(RailsCall::start),
+        RuntimeCall::Rails(RailsCall::set_chain_confirmations),
+        RuntimeCall::Rails(RailsCall::set_bridge_mailbox),
     ]
 );
 

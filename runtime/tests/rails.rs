@@ -1,12 +1,11 @@
-//! The canonical rails on the production runtime: its real weights, accounts, origins and
-//! precompile set.
+//! The canonical rails on the production runtime: its real weights, accounts and
+//! origins. Orders arrive as bridge validators attest them.
 
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 #![allow(clippy::arithmetic_side_effects)]
 #![allow(clippy::indexing_slicing)]
 
-use fp_evm::Context;
 use frame_support::{
     BoundedVec, assert_noop, assert_ok,
     dispatch::{DispatchClass, GetDispatchInfo},
@@ -16,14 +15,13 @@ use node_subtensor_runtime::{
     Balances, BuildStorage, CanonicalPool, EXISTENTIAL_DEPOSIT, Rails, Runtime, RuntimeEvent,
     RuntimeGenesisConfig, RuntimeOrigin, SubtensorModule, System, Tusd,
 };
-use pallet_evm::{AddressMapping, GasWeightMapping, PrecompileSet};
-use pallet_rails::{Constituent, Destination, Message, Order, SpokeAsset, WeightInfo};
-use precompile_utils::{
-    prelude::UnboundedBytes, solidity::encode_with_selector, testing::MockHandle,
+use pallet_evm::GasWeightMapping;
+use pallet_rails::{
+    Attestation, Constituent, Destination, Message, Order, Outcome, SpokeAsset, WeightInfo,
+    transport, wire,
 };
-use sp_core::{H160, H256, U256};
+use sp_core::{H160, H256};
 use sp_runtime::{DispatchError, Permill};
-use subtensor_precompiles::{PrecompileExt, Precompiles, RailsPrecompile, rails_wire};
 #[cfg(feature = "runtime-benchmarks")]
 use subtensor_runtime_common::rails::RailsStaking;
 use subtensor_runtime_common::{
@@ -40,15 +38,38 @@ const UNIT: u64 = 1_000_000_000;
 const BASE: u32 = 8453;
 const BASE_CHAIN: OriginChain = OriginChain::Evm(8453);
 const NETUID: u16 = 1;
-/// A tenth of what a block has.
-const GAS_LIMIT: u64 = 7_500_000;
+/// A quarter of what a block has, in gas: the most that the attestation of an order may
+/// declare. An attestation is weighed for the heaviest order.
+const GAS_LIMIT: u64 = 18_750_000;
 
 fn portal() -> H256 {
     H256::repeat_byte(0xB0)
 }
 
-fn gateway() -> H160 {
-    H160::from_low_u64_be(0x6A7E)
+/// The bridge key of the one bridge validator of these tests.
+fn bridge_key() -> libsecp256k1::SecretKey {
+    libsecp256k1::SecretKey::parse(&[0x42; 32]).unwrap()
+}
+
+fn bridge_validator() -> H160 {
+    let public = libsecp256k1::PublicKey::from_secret_key(&bridge_key()).serialize();
+    transport::address_of_uncompressed(public[1..].try_into().unwrap())
+}
+
+fn sign(digest: &[u8; 32]) -> [u8; 65] {
+    let (signature, recovery) =
+        libsecp256k1::sign(&libsecp256k1::Message::parse(digest), &bridge_key());
+    let mut bytes = [0u8; 65];
+    bytes[..64].copy_from_slice(&signature.serialize());
+    bytes[64] = recovery.serialize() + 27;
+    bytes
+}
+
+/// The validator attests `attestation` in an unsigned transaction.
+fn attest(attestation: Attestation) -> frame_support::dispatch::DispatchResultWithPostInfo {
+    let domain = node_subtensor_runtime::RailsHubDomain::get();
+    let signature = sign(&transport::attestation_digest(domain, &attestation));
+    Rails::attest(RuntimeOrigin::none(), attestation, signature)
 }
 
 fn wallet() -> H160 {
@@ -67,23 +88,14 @@ fn account(seed: u8) -> AccountId {
     AccountId::from([seed; 32])
 }
 
-fn mapped(address: H160) -> AccountId {
-    <Runtime as pallet_evm::Config>::AddressMapping::into_account_id(address)
-}
-
 fn fund(who: &AccountId, tao: u64) {
     let tao = TaoBalance::from(tao);
     let credit = SubtensorModule::mint_tao(tao);
     let _ = SubtensorModule::spend_tao(who, credit, tao).unwrap();
 }
 
-fn selector(signature: &str) -> u32 {
-    let hash = sp_io::hashing::keccak_256(signature.as_bytes());
-    u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]])
-}
-
-/// The production runtime with the rails set up as governance would: a bridge to Base, the
-/// gateway, a subnet whose service takes credits, a pool with a price history, canonical
+/// The production runtime with the rails set up as governance would: a bridge to Base, a
+/// bridge validator, a subnet whose service takes credits, a pool with a price history, canonical
 /// TAO and a market.
 fn rails_ext() -> sp_io::TestExternalities {
     let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig::default()
@@ -116,26 +128,12 @@ fn rails_ext() -> sp_io::TestExternalities {
             BASE_CHAIN,
             limits(u64::MAX / 4 / UNIT, 1_000_000, 1_000_000, 1_000_000)
         ));
-        // The gateway's account exists, and holds nothing to pay the transport with.
-        fund(&mapped(gateway()), EXISTENTIAL_DEPOSIT);
-        assert_ok!(Rails::set_gateway(
+        // One bridge validator, whose word is enough, and the hub serves Base.
+        assert_ok!(Rails::add_bridge_authority(
             RuntimeOrigin::root(),
-            Some(mapped(gateway()))
+            bridge_validator()
         ));
-        // The hub pays up to a thousandth of a TAO for a message to Base, and Base's
-        // account holds that for a hundred messages.
-        assert_ok!(Rails::set_message_reserve(
-            RuntimeOrigin::root(),
-            BASE,
-            (UNIT / 1_000).into(),
-            (UNIT / 1_000).into()
-        ));
-        fund(&account(0x12), UNIT);
-        assert_ok!(Rails::fund_messages(
-            RuntimeOrigin::signed(account(0x12)),
-            BASE,
-            (UNIT / 10).into()
-        ));
+        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 0));
 
         let netuid = NetUid::from(NETUID);
         SubtensorModule::init_new_network(netuid, 100);
@@ -237,45 +235,36 @@ fn order(nonce: u64, amount: u64, destination: Destination<AccountId>) -> Order<
     }
 }
 
-/// The gateway delivers `order` through the runtime's precompile set with [`GAS_LIMIT`].
-/// Returns the status, the amount delivered and the gas used.
+/// The bridge validator attests `order` from Base, and the hub settles it. Returns the
+/// status of its receipt (1 settled, 2 refunded, 3 rejected, 4 skipped), the amount
+/// delivered, and the weight that the attestation declares, in gas.
 fn deliver(order: &Order<AccountId>) -> (u8, u64, u64) {
-    let rails = H160::from_low_u64_be(RailsPrecompile::<Runtime>::INDEX);
-    let mut handle = MockHandle::new(
-        rails,
-        Context {
-            address: rails,
-            caller: gateway(),
-            apparent_value: U256::zero(),
-        },
-    );
-    handle.gas_limit = GAS_LIMIT;
-    handle.input = encode_with_selector(
-        selector("execute(uint32,bytes32,bytes)"),
-        (
-            BASE,
-            portal(),
-            UnboundedBytes::from(rails_wire::encode_order(order)),
-        ),
-    );
-    let output = Precompiles::<Runtime>::new()
-        .execute(&mut handle)
-        .expect("the Rails precompile is registered")
-        .expect("the order is delivered")
-        .output;
-    (
-        U256::from_big_endian(&output[..32]).low_u64() as u8,
-        U256::from_big_endian(&output[32..64]).low_u64(),
-        handle.gas_used,
-    )
+    let body = wire::encode_order(order).try_into().expect("an order fits");
+    let info = attest(Attestation::Order {
+        bridge: BASE,
+        nonce: order.nonce,
+        body,
+    })
+    .expect("the attestation is taken");
+    let weight = info.actual_weight.unwrap_or_else(Rails::attest_weight);
+    let (status, amount_out) = match pallet_rails::Receipts::<Runtime>::get(BASE, order.nonce)
+        .expect("the order has a receipt")
+        .outcome
+    {
+        Outcome::Settled { amount_out } => (1, amount_out),
+        Outcome::Refunded { .. } => (2, 0),
+        Outcome::Rejected { .. } => (3, 0),
+        Outcome::Skipped => (4, 0),
+    };
+    let gas = <Runtime as pallet_evm::Config>::GasWeightMapping::weight_to_gas(weight);
+    (status, amount_out, gas)
 }
 
 #[test]
 fn the_rails_pallets_keep_their_indices() {
-    assert_eq!(<Tusd as PalletInfoAccess>::index(), 34);
-    assert_eq!(<CanonicalPool as PalletInfoAccess>::index(), 35);
-    assert_eq!(<Rails as PalletInfoAccess>::index(), 36);
-    assert!(Precompiles::<Runtime>::used_addresses().contains(&H160::from_low_u64_be(0x0815)));
+    assert_eq!(<Tusd as PalletInfoAccess>::index(), 36);
+    assert_eq!(<CanonicalPool as PalletInfoAccess>::index(), 37);
+    assert_eq!(<Rails as PalletInfoAccess>::index(), 38);
 }
 
 #[test]
@@ -285,8 +274,7 @@ fn the_hub_keeps_its_funds_in_separate_accounts() {
         Rails::reserve_account(),
         Rails::vault_account(NetUid::from(1)),
         Rails::vault_account(NetUid::from(2)),
-        Rails::message_account(BASE),
-        Rails::message_account(1),
+        Rails::hook_account(),
         CanonicalPool::account_id(),
         SubtensorModule::index_hotkey(NetUid::from(1)),
     ];
@@ -375,18 +363,32 @@ fn credit() -> u64 {
     .into()
 }
 
-/// The gateway takes every message that waits for Base out of the queue, as it does once
-/// the transport has them. Returns the messages.
+/// The validator signs every message that waits for Base, a relayer delivers each, and
+/// the validator attests the deliveries. Returns the messages.
 fn send_what_waits() -> Vec<Message> {
+    let domain = node_subtensor_runtime::RailsHubDomain::get();
+    let mut waiting: Vec<_> = pallet_rails::Outbox::<Runtime>::iter_prefix(BASE).collect();
+    waiting.sort_by_key(|(nonce, _)| *nonce);
     let mut sent = Vec::new();
-    while let Some((_, _, outbound)) = Rails::next_outbound(BASE) {
-        assert_ok!(Rails::ack_outbound(
-            RuntimeOrigin::signed(mapped(gateway())),
-            BASE,
-            outbound.nonce,
-            0.into()
+    for (nonce, record) in waiting {
+        let checkpoint = sign(&transport::checkpoint_digest(
+            domain,
+            Rails::hook_id(),
+            record.root,
+            record.leaf,
+            record.id,
         ));
-        sent.push(outbound.message);
+        assert_ok!(attest(Attestation::Signature {
+            bridge: BASE,
+            nonce,
+            signature: checkpoint,
+        }));
+        assert_eq!(Rails::relayable(BASE).len(), 1);
+        assert_ok!(attest(Attestation::Delivered {
+            bridge: BASE,
+            nonce
+        }));
+        sent.push(record.message);
     }
     sent
 }
@@ -485,7 +487,11 @@ fn a_deposit_becomes_credit_for_the_address_in_one_dispatch() {
             TusdBalance::from(0)
         );
         // Credits pay nothing on the spoke: the hub queues no message.
-        assert_eq!(Rails::next_outbound(BASE), None);
+        assert!(
+            pallet_rails::Outbox::<Runtime>::iter_prefix(BASE)
+                .next()
+                .is_none()
+        );
         assert_ok!(Rails::do_try_state());
         assert_ok!(CanonicalPool::do_try_state());
         assert_ok!(Tusd::do_try_state());
@@ -675,7 +681,7 @@ fn the_guardian_pauses_every_rail_and_cannot_resume_one() {
         );
         // Nor can it do anything that only governance does.
         assert_noop!(
-            Rails::set_gateway(signed(), Some(guardian.clone())),
+            Rails::add_bridge_authority(signed(), H160::repeat_byte(0x99)),
             DispatchError::BadOrigin
         );
         assert_noop!(
@@ -947,15 +953,20 @@ fn the_heaviest_calls_of_a_basket_fit_in_a_block() {
             .call_weight;
         assert!(rebalance.all_lte(most), "{rebalance:?}");
 
-        // A sale. The gateway delivers it through the EVM: it takes less than a quarter
-        // of the gas of a block.
-        let sale = pallet_rails::Call::<Runtime>::execute {
-            domain: BASE,
-            sender: portal(),
-            order: Order {
-                source: SpokeAsset::Basket(BASKET),
-                ..order(0, UNIT, Destination::Stable { to: wallet() })
+        // A sale arrives in an attestation, which is weighed for the heaviest order: it
+        // takes less than a quarter of a block.
+        let sale = pallet_rails::Call::<Runtime>::attest {
+            attestation: Attestation::Order {
+                bridge: BASE,
+                nonce: 0,
+                body: wire::encode_order(&Order {
+                    source: SpokeAsset::Basket(BASKET),
+                    ..order(0, UNIT, Destination::Stable { to: wallet() })
+                })
+                .try_into()
+                .unwrap(),
             },
+            signature: [0; 65],
         }
         .get_dispatch_info()
         .call_weight;
@@ -981,7 +992,7 @@ fn no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub() {
             Rails::basket_account(u16::MAX),
             Rails::hub_account(),
             Rails::reserve_account(),
-            Rails::message_account(BASE),
+            Rails::hook_account(),
         ] {
             assert!(rejects(&hub_account));
         }

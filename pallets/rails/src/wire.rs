@@ -49,6 +49,9 @@
 //! abi.encode(uint8 kind = 6, uint64 nonce, uint16 netuid, address to, uint64 amount)
 //! abi.encode(uint8 kind = 7, uint64 nonce, uint16 basket, address token,
 //!            string name, string symbol)
+//! abi.encode(uint8 kind = 8, uint64 nonce, uint32 epoch, uint32 threshold,
+//!            address[] validators)
+//! abi.encode(uint8 kind = 9, uint64 nonce)
 //! ```
 //!
 //! `kind` 1 pays `amount` of an asset to `to`; `kind` 2 creates a subnet's alpha token.
@@ -66,10 +69,14 @@
 //! message: a portal cannot value shares, so only the hub applies it. `kind` 6 is
 //! reserved for lock-and-mint: the hub sends none, and a portal refuses it. `kind` 7
 //! creates the token of a validator basket, as `kind` 2 creates a subnet's alpha token.
+//! `kind` 8 brings a new set of bridge validators and its threshold: the portal's security
+//! module checks the messages after this one against it. `kind` 9 starts the portal.
 
 use alloc::vec::Vec;
 
-use pallet_rails::{Destination, Message, Order, Outbound, SpokeAsset};
+use codec::{Decode, Encode};
+
+use crate::{Destination, Message, Order, Outbound, SpokeAsset};
 use sp_core::{H160, H256};
 use subtensor_runtime_common::{NetUid, Token};
 
@@ -91,6 +98,10 @@ pub const KIND_NETUID_LIMIT: u8 = 5;
 pub const KIND_MINT_GAMMA: u8 = 6;
 /// The `kind` of a message that creates the token of a validator basket.
 pub const KIND_REGISTER_BASKET: u8 = 7;
+/// The `kind` of a message that brings a new set of bridge validators.
+pub const KIND_VALIDATOR_SET: u8 = 8;
+/// The `kind` of a message that starts a portal.
+pub const KIND_START: u8 = 9;
 
 const WORD: usize = 32;
 
@@ -154,7 +165,7 @@ fn asset_code(asset: SpokeAsset) -> (u8, u16) {
 }
 
 /// Decodes an order. `None` if `body` is not the one encoding of an order.
-pub fn decode_order<AccountId: From<[u8; 32]>>(body: &[u8]) -> Option<Order<AccountId>> {
+pub fn decode_order<AccountId: Decode>(body: &[u8]) -> Option<Order<AccountId>> {
     if body.len() != ORDER_LEN {
         return None;
     }
@@ -187,14 +198,14 @@ pub fn decode_order<AccountId: From<[u8; 32]>>(body: &[u8]) -> Option<Order<Acco
         },
         (3, _, _) => Destination::Credits {
             netuid,
-            service: recipient.into(),
+            service: account(recipient)?,
             beneficiary,
         },
         (4, 0, true) => Destination::NativeTusd {
-            to: recipient.into(),
+            to: account(recipient)?,
         },
         (5, 0, true) => Destination::NativeTao {
-            to: recipient.into(),
+            to: account(recipient)?,
         },
         // The product "Basket": an order with this destination is the message that
         // buys a basket. The netuid field carries the basket's id.
@@ -213,6 +224,23 @@ pub fn decode_order<AccountId: From<[u8; 32]>>(body: &[u8]) -> Option<Order<Acco
         min_out,
         deadline,
     })
+}
+
+/// An account on Bittensor from the 32 bytes of a word.
+fn account<AccountId: Decode>(bytes: [u8; 32]) -> Option<AccountId> {
+    AccountId::decode(&mut &bytes[..]).ok()
+}
+
+/// The 32 bytes of an account on Bittensor.
+fn account_bytes<AccountId: Encode>(account: &AccountId) -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    account.using_encoded(|encoded| {
+        let length = encoded.len().min(32);
+        if let (Some(to), Some(from)) = (bytes.get_mut(..length), encoded.get(..length)) {
+            to.copy_from_slice(from);
+        }
+    });
+    bytes
 }
 
 /// Writes the words of an encoding.
@@ -253,7 +281,7 @@ fn string_len(length: usize) -> usize {
 
 /// Encodes an order as a portal does. The hub only decodes orders; this is for clients and
 /// tests.
-pub fn encode_order<AccountId: Into<[u8; 32]> + Clone>(order: &Order<AccountId>) -> Vec<u8> {
+pub fn encode_order<AccountId: Encode>(order: &Order<AccountId>) -> Vec<u8> {
     let (source, source_netuid) = asset_code(order.source);
     let padded = |to: &H160| H256::from(*to).0;
     let (kind, netuid, recipient, beneficiary) = match &order.destination {
@@ -264,9 +292,9 @@ pub fn encode_order<AccountId: Into<[u8; 32]> + Clone>(order: &Order<AccountId>)
             netuid,
             service,
             beneficiary,
-        } => (3, u16::from(*netuid), service.clone().into(), *beneficiary),
-        Destination::NativeTusd { to } => (4, 0, to.clone().into(), H160::zero()),
-        Destination::NativeTao { to } => (5, 0, to.clone().into(), H160::zero()),
+        } => (3, u16::from(*netuid), account_bytes(service), *beneficiary),
+        Destination::NativeTusd { to } => (4, 0, account_bytes(to), H160::zero()),
+        Destination::NativeTao { to } => (5, 0, account_bytes(to), H160::zero()),
         Destination::Basket { basket, to } => (6, *basket, padded(to), H160::zero()),
     };
     Encoder::default()
@@ -393,6 +421,30 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .uint(symbol_at as u128)
                 .string(name)
                 .string(symbol)
+                .0
+        }
+        Message::ValidatorSet {
+            epoch,
+            validators,
+            threshold,
+        } => {
+            // Five words of head; the array follows at its offset.
+            let mut encoder = Encoder::default()
+                .uint(KIND_VALIDATOR_SET.into())
+                .uint(outbound.nonce.into())
+                .uint((*epoch).into())
+                .uint((*threshold).into())
+                .uint(WORD.saturating_mul(5) as u128)
+                .uint(validators.len() as u128);
+            for validator in validators.iter() {
+                encoder = encoder.address(*validator);
+            }
+            encoder.0
+        }
+        Message::Start => {
+            Encoder::default()
+                .uint(KIND_START.into())
+                .uint(outbound.nonce.into())
                 .0
         }
     }

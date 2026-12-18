@@ -4,11 +4,14 @@ pragma solidity ^0.8.24;
 import {
     PausableUpgradeable
 } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 import {Portal} from "../src/Portal.sol";
+import {RailsIsm} from "../src/RailsIsm.sol";
 import {RateLimit} from "../src/RateLimit.sol";
 import {Wire} from "../src/Wire.sol";
+import {IAmlOracle} from "../src/interfaces/IAmlOracle.sol";
 import {MockStable} from "../src/mocks/MockStable.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
 import {Fixture} from "./Fixture.sol";
@@ -22,8 +25,7 @@ contract PortalTest is Fixture {
         uint64 amount,
         Wire.Destination destination,
         uint64 minOut,
-        uint64 deadline,
-        bytes32 messageId
+        uint64 deadline
     );
     event Credited(
         uint64 indexed nonce,
@@ -37,7 +39,6 @@ contract PortalTest is Fixture {
     );
     event TokenCreated(uint16 indexed netuid, address token, string name, string symbol);
     event RegistryMismatch(uint16 indexed netuid, address listed, address token);
-    event TransportFundsWithdrawn(address indexed to, uint256 amount);
     event StablePaid(address indexed to, uint256 amount, uint256 stillOwed);
 
     // ---------------------------------------------------------------- orders
@@ -47,15 +48,17 @@ contract PortalTest is Fixture {
         vm.startPrank(alice);
         stable.approve(address(vault), 250 * USDC);
         uint64 nonce = vault.deposit(
-            250 * USDC, toCredits(51, keccak256("service"), bob), uint64(240 * UNIT), 1_900_000_000
+            address(stable),
+            250 * USDC,
+            toCredits(51, keccak256("service"), bob),
+            uint64(240 * UNIT),
+            1_900_000_000
         );
         vm.stopPrank();
 
         assertEq(nonce, 0);
         assertEq(portal.nextOrder(), 1);
-        (uint32 destination, bytes32 recipient, bytes memory body,,) = mailbox.sent(0);
-        assertEq(destination, HUB_DOMAIN);
-        assertEq(recipient, GATEWAY);
+        bytes memory body = lastOrderBody();
         assertEq(
             body,
             abi.encode(
@@ -81,7 +84,7 @@ contract PortalTest is Fixture {
             assertEq(deposit(alice, 10 * USDC, toTao(alice)), i);
             assertEq(lastOrder().nonce, i);
         }
-        assertEq(mailbox.sentCount(), 5);
+        assertEq(ordersSent(), 5);
     }
 
     function test_OnlyTheVaultAndTheTokensSendOrders() public {
@@ -90,7 +93,7 @@ contract PortalTest is Fixture {
             address caller = [alice, guardian, multisig, address(timelock), address(tao)][i];
             vm.prank(caller);
             vm.expectRevert(Portal.OnlyVault.selector);
-            portal.deposited(alice, 100 * USDC, destination, 0, type(uint64).max);
+            portal.deposited(alice, 100 * UNIT, destination, 0, type(uint64).max);
         }
         for (uint256 i = 0; i < 5; ++i) {
             address caller = [alice, guardian, multisig, address(timelock), address(vault)][i];
@@ -98,7 +101,7 @@ contract PortalTest is Fixture {
             vm.expectRevert(abi.encodeWithSelector(Portal.NotACanonicalToken.selector, caller));
             portal.sold(alice, 100, destination, 0, type(uint64).max);
         }
-        assertEq(mailbox.sentCount(), 0);
+        assertEq(ordersSent(), 0);
     }
 
     function test_AnOrderOfNothingOrForItsOwnAssetIsRefused() public {
@@ -106,10 +109,14 @@ contract PortalTest is Fixture {
         vm.startPrank(alice);
         stable.approve(address(vault), 100 * USDC);
         vm.expectRevert(Portal.SameAsset.selector);
-        vault.deposit(100 * USDC, toStable(alice), 0, type(uint64).max);
+        vault.deposit(address(stable), 100 * USDC, toStable(alice), 0, type(uint64).max);
         vm.expectRevert(abi.encodeWithSelector(Wire.UnknownDestination.selector, 9));
         vault.deposit(
-            100 * USDC, Wire.Destination(9, 0, bytes32(0), address(0)), 0, type(uint64).max
+            address(stable),
+            100 * USDC,
+            Wire.Destination(9, 0, bytes32(0), address(0)),
+            0,
+            type(uint64).max
         );
         vm.stopPrank();
         assertEq(stable.balanceOf(alice), 100 * USDC);
@@ -125,40 +132,8 @@ contract PortalTest is Fixture {
                 SafeCast.SafeCastOverflowedUintDowncast.selector, 64, tooMuch * 1000
             )
         );
-        vault.deposit(tooMuch, toTao(alice), 0, type(uint64).max);
+        vault.deposit(address(stable), tooMuch, toTao(alice), 0, type(uint64).max);
         vm.stopPrank();
-    }
-
-    function test_TheProtocolPaysTheTransportAndThePayerPaysNothing() public {
-        mailbox.setFee(0.01 ether);
-        assertEq(portal.transportFee(), 0.01 ether);
-        // The protocol keeps coin at the portal for the transport. Anyone can pay in.
-        vm.deal(stranger, 1 ether);
-        vm.prank(stranger);
-        (bool paidIn,) = address(portal).call{value: 0.025 ether}("");
-        assertTrue(paidIn);
-
-        // The payer holds the stablecoin and none of the chain's coin.
-        assertEq(alice.balance, 0);
-        deposit(alice, 50 * USDC, toTao(alice));
-        deposit(alice, 50 * USDC, toTao(alice));
-        assertEq(alice.balance, 0);
-        assertEq(address(mailbox).balance, 0.02 ether);
-        assertEq(address(portal).balance, 0.005 ether);
-        assertEq(address(vault).balance, 0);
-
-        // When the portal cannot pay the transport, it takes no order, and the payer
-        // keeps the stablecoin.
-        stable.mint(alice, 50 * USDC);
-        vm.startPrank(alice);
-        stable.approve(address(vault), 50 * USDC);
-        vm.expectRevert(
-            abi.encodeWithSelector(Portal.TransportNotFunded.selector, 0.01 ether, 0.005 ether)
-        );
-        vault.deposit(50 * USDC, toTao(alice), 0, type(uint64).max);
-        vm.stopPrank();
-        assertEq(stable.balanceOf(alice), 50 * USDC);
-        assertEq(portal.nextOrder(), 2);
     }
 
     function test_ADepositAndASaleTakeNoCoin() public {
@@ -168,7 +143,9 @@ contract PortalTest is Fixture {
         vm.startPrank(alice);
         stable.approve(address(vault), 50 * USDC);
         (bool took,) = address(vault).call{value: 1}(
-            abi.encodeCall(vault.deposit, (50 * USDC, toTao(alice), 0, type(uint64).max))
+            abi.encodeCall(
+                vault.deposit, (address(stable), 50 * USDC, toTao(alice), 0, type(uint64).max)
+            )
         );
         assertFalse(took);
         (took,) = address(tao).call{value: 1}(
@@ -179,36 +156,129 @@ contract PortalTest is Fixture {
         assertEq(alice.balance, 1 ether);
     }
 
-    function test_OnlyTheOwnerTakesBackTheCoinForTheTransport() public {
-        vm.deal(address(portal), 1 ether);
-        for (uint256 i = 0; i < 3; ++i) {
-            address caller = [stranger, guardian, multisig][i];
-            vm.prank(caller);
-            vm.expectRevert();
-            portal.withdrawTransportFunds(payable(caller), 1 ether);
-        }
-        vm.expectEmit(address(portal));
-        emit TransportFundsWithdrawn(bob, 0.4 ether);
-        vm.prank(address(timelock));
-        portal.withdrawTransportFunds(payable(bob), 0.4 ether);
-        assertEq(bob.balance, 0.4 ether);
-        assertEq(address(portal).balance, 0.6 ether);
+    // ---------------------------------------------------------------- start
+
+    function test_APortalTakesNoOrderUntilTheHubStartsIt() public {
+        Portal born = _bornPortal();
+        assertFalse(born.started());
+        vm.prank(address(vault));
+        vm.expectRevert(Portal.NotStarted.selector);
+        born.deposited(alice, UNIT, toTao(alice), 0, type(uint64).max);
+        // Only the hub starts it.
+        vm.expectRevert(Portal.OnlyMailbox.selector);
+        born.handle(HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_START, uint64(0)));
+        mailbox.deliver(born, HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_START, uint64(0)));
+        assertTrue(born.started());
     }
 
-    function test_AnOrderGoesThroughTheHookThatTheOwnerNames() public {
-        deposit(alice, 50 * USDC, toTao(alice));
-        (,,,, address hook) = mailbox.sent(0);
-        // None is named: the transport's default.
-        assertEq(hook, address(0));
+    function test_TheValidatorSetChangesBeforeTheStart() public {
+        Portal born = _bornPortal();
+        RailsIsm ism = RailsIsm(born.interchainSecurityModule());
+        address[] memory next = new address[](2);
+        next[0] = makeAddr("v1");
+        next[1] = makeAddr("v2");
+        mailbox.deliver(
+            born,
+            HUB_DOMAIN,
+            GATEWAY,
+            abi.encode(Wire.KIND_VALIDATOR_SET, uint64(4), uint32(2), uint32(2), next)
+        );
+        assertFalse(born.started());
+        // The old set signs messages up to the change, the new one those after it.
+        assertEq(ism.validatorsFor(4).epoch, 1);
+        assertEq(ism.validatorsFor(5).epoch, 2);
+        assertEq(ism.validatorsFor(5).validators[1], next[1]);
+        assertEq(ism.current().threshold, 2);
+        // Nobody else changes the set.
+        vm.expectRevert(RailsIsm.OnlyPortal.selector);
+        ism.setValidators(9, 3, 1, next);
+    }
 
-        address merkleTree = makeAddr("merkle tree hook");
+    function _bornPortal() internal returns (Portal born) {
+        address proxy = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 2);
+        address[] memory validators = new address[](1);
+        validators[0] = makeAddr("v0");
+        RailsIsm ism = new RailsIsm(proxy, 1, 1, validators);
+        Portal implementation = new Portal();
+        born = Portal(
+            payable(address(
+                    new ERC1967Proxy(
+                        address(implementation),
+                        abi.encodeCall(
+                            Portal.initialize,
+                            (
+                                address(timelock),
+                                guardian,
+                                mailbox,
+                                address(ism),
+                                HUB_DOMAIN,
+                                GATEWAY,
+                                vault,
+                                initialCeiling(),
+                                initialLabel(),
+                                new IAmlOracle[](0)
+                            )
+                        )
+                    )
+                ))
+        );
+        assertEq(address(born), proxy);
+    }
+
+    // ---------------------------------------------------------------- AML
+
+    function test_AListedPayerSendsNoOrder() public {
+        sanctions.setListed(alice, true);
+        stable.mint(alice, 50 * USDC);
+        vm.startPrank(alice);
+        stable.approve(address(vault), 50 * USDC);
+        vm.expectRevert(abi.encodeWithSelector(Portal.Sanctioned.selector, alice));
+        vault.deposit(address(stable), 50 * USDC, toTao(alice), 0, type(uint64).max);
+        vm.stopPrank();
+        assertEq(stable.balanceOf(alice), 50 * USDC);
+    }
+
+    function test_WhatTheHubPaysAListedAddressIsFrozenForGood() public {
+        deposit(alice, 100 * USDC, toTao(alice));
+        sanctions.setListed(bob, true);
+        refundOrder(0, bob, 60 * UNIT);
+        credit(Wire.ASSET_TAO, 0, bob, 2 * UNIT, 0);
+        assertEq(stable.balanceOf(bob), 0);
+        assertEq(tao.balanceOf(bob), 0);
+        assertEq(portal.owed(bob), 0);
+        assertEq(portal.frozen(bob, uint256(Wire.ASSET_STABLE) << 16), 60 * UNIT);
+        assertEq(portal.frozen(bob, uint256(Wire.ASSET_TAO) << 16), 2 * UNIT);
+        // The vault keeps the frozen dollars: no sweep takes them.
+        assertEq(portal.liabilities(), 100 * UNIT);
+        assertEq(vault.surplus(), 0);
+        // Unlisting releases nothing.
+        sanctions.setListed(bob, false);
+        portal.claim(bob);
+        assertEq(stable.balanceOf(bob), 0);
+    }
+
+    function test_AnOracleThatCannotAnswerStopsTheBridge() public {
+        sanctions.setBroken(true);
+        stable.mint(alice, 50 * USDC);
+        vm.startPrank(alice);
+        stable.approve(address(vault), 50 * USDC);
+        vm.expectRevert();
+        vault.deposit(address(stable), 50 * USDC, toTao(alice), 0, type(uint64).max);
+        vm.stopPrank();
+        vm.expectRevert();
+        credit(Wire.ASSET_TAO, 0, bob, UNIT, 0);
+        sanctions.setBroken(false);
+        credit(Wire.ASSET_TAO, 0, bob, UNIT, 0);
+        assertEq(tao.balanceOf(bob), UNIT);
+    }
+
+    function test_OnlyTheOwnerSetsTheOracles() public {
+        IAmlOracle[] memory none = new IAmlOracle[](0);
         vm.prank(stranger);
         vm.expectRevert();
-        portal.setHook(merkleTree);
-        timelocked(address(portal), abi.encodeCall(portal.setHook, (merkleTree)));
-        deposit(alice, 50 * USDC, toTao(alice));
-        (,,,, hook) = mailbox.sent(1);
-        assertEq(hook, merkleTree);
+        portal.setAmlOracles(none);
+        timelocked(address(portal), abi.encodeCall(portal.setAmlOracles, (none)));
+        assertEq(portal.amlOracleCount(), 0);
     }
 
     function test_AnOrderForTheZeroAddressIsRefused() public {
@@ -216,7 +286,7 @@ contract PortalTest is Fixture {
         vm.startPrank(alice);
         stable.approve(address(vault), 100 * USDC);
         vm.expectRevert(Wire.NoRecipient.selector);
-        vault.deposit(100 * USDC, toTao(address(0)), 0, type(uint64).max);
+        vault.deposit(address(stable), 100 * USDC, toTao(address(0)), 0, type(uint64).max);
         vm.stopPrank();
         assertEq(stable.balanceOf(alice), 100 * USDC);
     }
@@ -237,7 +307,7 @@ contract PortalTest is Fixture {
 
         // The hub's 9 decimals are cut to the stablecoin's 6. The dust stays in the vault.
         assertEq(stable.balanceOf(bob), 99 * USDC);
-        assertEq(stable.balanceOf(address(vault)), 151 * USDC);
+        assertEq(vault.holdings(), 151 * UNIT);
         assertTrue(portal.processed(0));
     }
 
@@ -343,8 +413,8 @@ contract PortalTest is Fixture {
     }
 
     function test_AMessageThePortalDoesNotKnowIsRefused() public {
-        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 8));
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(8), uint64(0)));
+        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 10));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(10), uint64(0)));
         vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 0));
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(0), uint64(0)));
         vm.expectRevert(abi.encodeWithSelector(Portal.UnknownAsset.selector, 4));
@@ -363,28 +433,28 @@ contract PortalTest is Fixture {
         // The vault releases 1,000,000 a day. The hub's answer is carried out once: what
         // fits is paid now, and the rest is on record.
         vm.expectEmit(address(portal));
-        emit StablePaid(bob, 1_000_000 * USDC, 1_500_000 * USDC);
+        emit StablePaid(bob, 1_000_000 * UNIT, 1_500_000 * UNIT);
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, body);
         assertTrue(portal.processed(0));
         assertEq(stable.balanceOf(bob), 1_000_000 * USDC);
-        assertEq(portal.owed(bob), 1_500_000 * USDC);
-        assertEq(portal.totalOwed(), 1_500_000 * USDC);
+        assertEq(portal.owed(bob), 1_500_000 * UNIT);
+        assertEq(portal.totalOwed(), 1_500_000 * UNIT);
 
         // Nothing more fits now. Anyone asks again later, and only bob is paid.
         vm.prank(stranger);
         assertEq(portal.claim(bob), 0);
         skip(12 hours);
         vm.prank(stranger);
-        assertEq(portal.claim(bob), 500_000 * USDC);
+        assertEq(portal.claim(bob), 500_000 * UNIT);
         skip(1 days);
-        assertEq(portal.claim(bob), 1_000_000 * USDC);
+        assertEq(portal.claim(bob), 1_000_000 * UNIT);
         assertEq(stable.balanceOf(bob), 2_500_000 * USDC);
         assertEq(portal.owed(bob), 0);
         assertEq(portal.totalOwed(), 0);
         // Nothing is owed: nothing is paid.
         skip(1 days);
         assertEq(portal.claim(bob), 0);
-        assertEq(stable.balanceOf(address(vault)), 500_000 * USDC);
+        assertEq(vault.holdings(), 500_000 * UNIT);
     }
 
     /// Whatever the hub tells the portal to pay, and whenever somebody asks again, the
@@ -398,7 +468,7 @@ contract PortalTest is Fixture {
         credit(Wire.ASSET_STABLE, 0, bob, SafeCast.toUint64(amount * 1000), 0);
         uint256 paid = stable.balanceOf(bob);
         assertEq(paid, amount < 1_000_000 * USDC ? amount : 1_000_000 * USDC);
-        assertEq(paid + portal.owed(bob), amount);
+        assertEq(paid * 1000 + portal.owed(bob), amount * 1000);
 
         for (uint256 i = 0; i < waits.length; ++i) {
             skip(bound(waits[i], 0, 2 days));
@@ -406,10 +476,10 @@ contract PortalTest is Fixture {
             uint256 available = vault.releasable();
             vm.prank(stranger);
             uint256 part = portal.claim(bob);
-            assertEq(part, owed < available ? owed : available);
-            paid += part;
+            assertEq(part, owed <= available ? owed : available - available % 1000);
+            paid += part / 1000;
             assertEq(stable.balanceOf(bob), paid);
-            assertEq(paid + portal.owed(bob), amount);
+            assertEq(paid * 1000 + portal.owed(bob), amount * 1000);
             assertEq(portal.totalOwed(), portal.owed(bob));
         }
 
@@ -420,7 +490,7 @@ contract PortalTest is Fixture {
         }
         assertEq(portal.owed(bob), 0);
         assertEq(stable.balanceOf(bob), amount);
-        assertEq(stable.balanceOf(address(vault)), 5_000_000 * USDC - amount);
+        assertEq(vault.holdings(), (5_000_000 * USDC - amount) * 1000);
     }
 
     function test_AStoppedVaultOwesWhatTheHubToldItToPay() public {
@@ -431,11 +501,11 @@ contract PortalTest is Fixture {
         // The answer is not lost and is not tried again and again: it is on record.
         credit(Wire.ASSET_STABLE, 0, bob, 100 * UNIT, 0);
         assertEq(stable.balanceOf(bob), 0);
-        assertEq(portal.owed(bob), 100 * USDC);
+        assertEq(portal.owed(bob), 100 * UNIT);
         assertEq(portal.claim(bob), 0);
 
         timelocked(address(vault), abi.encodeCall(vault.unpause, ()));
-        assertEq(portal.claim(bob), 100 * USDC);
+        assertEq(portal.claim(bob), 100 * UNIT);
         assertEq(stable.balanceOf(bob), 100 * USDC);
     }
 
@@ -452,7 +522,7 @@ contract PortalTest is Fixture {
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, toBob);
         assertFalse(portal.processed(0));
         assertEq(portal.owed(bob), 0);
-        assertEq(vault.releasable(), 1_000_000 * USDC);
+        assertEq(vault.releasable(), 1_000_000 * UNIT);
         // Answers are carried out in any order: alice is paid as if nothing had happened.
         credit(Wire.ASSET_STABLE, 0, alice, 50 * UNIT, 0);
         assertEq(stable.balanceOf(alice), 50 * USDC);
@@ -467,17 +537,17 @@ contract PortalTest is Fixture {
     function test_AClaimForABlockedAddressFails() public {
         deposit(alice, 3_000_000 * USDC, toTao(alice));
         credit(Wire.ASSET_STABLE, 0, bob, 1_500_000 * UNIT, 0);
-        assertEq(portal.owed(bob), 500_000 * USDC);
+        assertEq(portal.owed(bob), 500_000 * UNIT);
         skip(1 days);
 
         // Nothing is hidden from the caller: the claim fails, and the debt stays.
         stable.setBlocked(bob, true);
         vm.expectRevert(MockStable.Blocked.selector);
         portal.claim(bob);
-        assertEq(portal.owed(bob), 500_000 * USDC);
+        assertEq(portal.owed(bob), 500_000 * UNIT);
 
         stable.setBlocked(bob, false);
-        assertEq(portal.claim(bob), 500_000 * USDC);
+        assertEq(portal.claim(bob), 500_000 * UNIT);
     }
 
     // ---------------------------------------------------------------- pause
@@ -491,7 +561,7 @@ contract PortalTest is Fixture {
         vm.startPrank(alice);
         stable.approve(address(vault), 100 * USDC);
         vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
-        vault.deposit(100 * USDC, toTao(alice), 0, type(uint64).max);
+        vault.deposit(address(stable), 100 * USDC, toTao(alice), 0, type(uint64).max);
         vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
         tao.sell(uint64(UNIT), toStable(alice), 0, type(uint64).max);
         vm.stopPrank();
@@ -517,10 +587,10 @@ contract PortalTest is Fixture {
 
         vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
         portal.claim(bob);
-        assertEq(portal.owed(bob), 500_000 * USDC);
+        assertEq(portal.owed(bob), 500_000 * UNIT);
 
         timelocked(address(portal), abi.encodeCall(portal.unpause, ()));
-        assertEq(portal.claim(bob), 500_000 * USDC);
+        assertEq(portal.claim(bob), 500_000 * UNIT);
     }
 
     /// Whatever a payer deposits, the order carries that amount in 9 decimals, the vault
@@ -542,7 +612,7 @@ contract PortalTest is Fixture {
         Wire.Order memory order = lastOrder();
         assertEq(uint256(order.amount), amount * 1000);
         assertEq(order.destination, kind);
-        assertEq(stable.balanceOf(address(vault)), amount);
+        assertEq(vault.holdings(), amount * 1000);
         assertEq(stable.balanceOf(address(portal)), 0);
     }
 }
@@ -574,14 +644,14 @@ contract PortalSlotsTest is Fixture {
         deposit(bob, 100 * USDC, toTao(bob));
         deposit(bob, 100 * USDC, toTao(bob));
         assertEq(portal.orderSlots(), 0);
-        uint256 locked = stable.balanceOf(address(vault));
+        uint256 locked = vault.holdings();
 
         // The hub has not promised to answer another order. A deposit takes nothing.
         stable.mint(alice, 100 * USDC);
         vm.startPrank(alice);
         stable.approve(address(vault), 100 * USDC);
         vm.expectRevert(Portal.NoOrderSlot.selector);
-        vault.deposit(100 * USDC, toTao(alice), 0, type(uint64).max);
+        vault.deposit(address(stable), 100 * USDC, toTao(alice), 0, type(uint64).max);
 
         // A sale burns nothing.
         vm.expectRevert(Portal.NoOrderSlot.selector);
@@ -589,10 +659,10 @@ contract PortalSlotsTest is Fixture {
         vm.stopPrank();
 
         assertEq(stable.balanceOf(alice), 100 * USDC);
-        assertEq(stable.balanceOf(address(vault)), locked);
+        assertEq(vault.holdings(), locked);
         assertEq(tao.balanceOf(alice), 5 * UNIT);
         assertEq(portal.nextOrder(), 2);
-        assertEq(mailbox.sentCount(), 2);
+        assertEq(ordersSent(), 2);
     }
 
     function test_TheHubsPaymentsBringTheOrderLimit() public {
@@ -667,7 +737,7 @@ contract PortalSlotsTest is Fixture {
         vm.startPrank(bob);
         stable.approve(address(vault), 100 * USDC);
         vm.expectRevert(Portal.NoOrderSlot.selector);
-        vault.deposit(100 * USDC, toTao(bob), 0, type(uint64).max);
+        vault.deposit(address(stable), 100 * USDC, toTao(bob), 0, type(uint64).max);
         vm.stopPrank();
         assertEq(portal.nextOrder(), 5);
     }
