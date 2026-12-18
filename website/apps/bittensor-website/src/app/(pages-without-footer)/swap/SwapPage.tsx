@@ -177,6 +177,16 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const [payout, setPayoutState] = useState<string | null>(null);
   const service: Service | null = services.find((s) => s.account === serviceAccount) ?? null;
   const holding: Holding | null = token ? (holdings[token.address] ?? null) : null;
+  // The tracker of a new order, or of one picked from the history, comes into view: it
+  // is below the form, out of sight on a small screen.
+  const trackerRef = useRef<HTMLDivElement | null>(null);
+  const showTracker = useRef(false);
+  const trackedNonce = activeOrder?.nonce ?? null;
+  useEffect(() => {
+    if (trackedNonce === null || !showTracker.current) return;
+    showTracker.current = false;
+    trackerRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }, [trackedNonce]);
   // A token that the wallet does not hold cannot be sold: show its purchase instead.
   const holdsNone = holding !== null && holding.balance === ZERO;
   // A token of a dissolved subnet can only be sold.
@@ -719,6 +729,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         setScreen('form');
         setAmountText('');
         setMinimumText('');
+        showTracker.current = true;
         setActiveOrder(mock.getActiveOrder());
         await refresh();
         return;
@@ -791,6 +802,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         setScreen('form');
         setAmountText('');
         setMinimumText('');
+        showTracker.current = true;
         setActiveOrder(
           livePendingOrderRecord({
             sent,
@@ -1127,6 +1139,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
       )}
 
       {activeOrder && (
+        <div ref={trackerRef}>
         <OrderStepper
           order={activeOrder}
           onClose={() => {
@@ -1134,11 +1147,13 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
             setActiveOrder(null);
           }}
         />
+        </div>
       )}
 
       <OrderHistoryList
         orders={history}
         onSelect={(order) => {
+          showTracker.current = true;
           setActiveOrder(order);
         }}
       />

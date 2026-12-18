@@ -7,6 +7,7 @@ import {
   useDisconnect,
   useSwitchChain,
   useBalance,
+  useWaitForTransactionReceipt,
   useWriteContract,
   type Connector,
 } from 'wagmi';
@@ -15,6 +16,7 @@ import styles from '../page.module.css';
 
 const DRIP = [
   {type: 'function', name: 'drip', stateMutability: 'nonpayable', inputs: [], outputs: []},
+  {type: 'error', name: 'TooSoon', inputs: [{name: 'next', type: 'uint256'}]},
 ] as const;
 
 /**
@@ -172,8 +174,24 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
   const wrong = isConnected && chain && chain.id !== config.spoke.chainId;
   const hasWc = Boolean(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID);
   // A test deployment's stablecoin mints to anyone: the faucet asks for 1,000 of it.
-  const {writeContract, isPending: minting} = useWriteContract();
+  const {
+    writeContract,
+    data: faucetTx,
+    error: faucetError,
+    isPending: signing,
+    variables: faucetCall,
+  } = useWriteContract();
+  // The faucet's transaction, until Base includes it: the balance changes only then.
+  const {isLoading: confirming, isSuccess: dripped} = useWaitForTransactionReceipt({
+    hash: faucetTx,
+  });
+  const minting = signing || confirming;
   const faucets = config.contracts ? stablesOf(config).filter((coin) => coin.faucet) : [];
+  const faucetCoin = faucets.find(
+    (coin) =>
+      faucetCall?.address?.toLowerCase() === coin.address.toLowerCase() ||
+      faucetCall?.address?.toLowerCase() === String(coin.faucet).toLowerCase(),
+  );
 
   useEffect(() => {
     if (isConnected) setOpen(false);
@@ -310,6 +328,17 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
               Disconnect
             </button>
           </div>
+          {faucetCoin && (confirming || dripped || faucetError) && (
+            <p className={faucetError ? styles.problem : styles.note} role='status'>
+              {faucetError
+                ? /TooSoon/.test(faucetError.message)
+                  ? `The ${faucetCoin.symbol} faucet gives once an hour. Try again later.`
+                  : `The ${faucetCoin.symbol} faucet failed: ${faucetError.message.split('\n')[0]}`
+                : confirming
+                  ? `Sending 1,000 test ${faucetCoin.symbol}…`
+                  : `1,000 test ${faucetCoin.symbol} arrived.`}
+            </p>
+          )}
         </>
       )}
     </div>

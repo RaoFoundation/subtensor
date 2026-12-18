@@ -20,7 +20,11 @@ export const MULTICALL_ABI = [
 ];
 
 /** A test faucet contract: sends a fixed amount to the caller, once in a while. */
-export const DRIP_ABI = ['function drip()', 'function amount() view returns (uint256)'];
+export const DRIP_ABI = [
+  'function drip()',
+  'function amount() view returns (uint256)',
+  'error TooSoon(uint256 next)',
+];
 
 export const VAULT_ABI = [
   `function deposit(address token, uint256 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) returns (uint64)`,

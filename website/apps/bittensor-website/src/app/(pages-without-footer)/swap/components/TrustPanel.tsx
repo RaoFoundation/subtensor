@@ -97,7 +97,9 @@ export function TrustPanel({config, caps}: {config: RailsConfig; caps: CapsSnaps
               <p className={styles.row}>
                 <span className={styles.label}>This hour</span>
                 <span className={styles.value}>
-                  ${caps.hourlyUsedUsd.toFixed(0)} / ${caps.hourlyCapUsd}
+                  {caps.hourlyUsedUsd === null
+                    ? `$${caps.hourlyCapUsd} max`
+                    : `$${caps.hourlyUsedUsd.toFixed(0)} / $${caps.hourlyCapUsd}`}
                 </span>
               </p>
               <p className={styles.row}>
@@ -125,7 +127,10 @@ export function TrustPanel({config, caps}: {config: RailsConfig; caps: CapsSnaps
 export function CapsMeter({caps}: {caps: CapsSnapshot | null}) {
   if (!caps) return null;
   const escrowPct = Math.min(100, (caps.escrowUsedUsd / Math.max(1, caps.escrowCapUsd)) * 100);
-  const hourPct = Math.min(100, (caps.hourlyUsedUsd / Math.max(1, caps.hourlyCapUsd)) * 100);
+  const hourPct =
+    caps.hourlyUsedUsd === null
+      ? null
+      : Math.min(100, (caps.hourlyUsedUsd / Math.max(1, caps.hourlyCapUsd)) * 100);
   return (
     <div className={styles.capsMeter} aria-label='Live safety caps'>
       <div className={styles.capRow}>
@@ -139,12 +144,18 @@ export function CapsMeter({caps}: {caps: CapsSnapshot | null}) {
       </div>
       <div className={styles.capRow}>
         <span>Hour</span>
-        <span className={styles.capTrack}>
-          <span className={styles.capFill} style={{width: `${hourPct}%`}} />
-        </span>
-        <span>
-          ${caps.hourlyUsedUsd.toFixed(0)}/{caps.hourlyCapUsd}
-        </span>
+        {hourPct === null || caps.hourlyUsedUsd === null ? (
+          <span>${caps.hourlyCapUsd} max</span>
+        ) : (
+          <>
+            <span className={styles.capTrack}>
+              <span className={styles.capFill} style={{width: `${hourPct}%`}} />
+            </span>
+            <span>
+              ${caps.hourlyUsedUsd.toFixed(0)}/{caps.hourlyCapUsd}
+            </span>
+          </>
+        )}
       </div>
       <div className={styles.capRow}>
         <span>Message</span>

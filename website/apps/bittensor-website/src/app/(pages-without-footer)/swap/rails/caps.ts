@@ -16,7 +16,8 @@ export type CapsSnapshot = {
   minDeposit: bigint;
   escrowUsedUsd: number;
   escrowCapUsd: number;
-  hourlyUsedUsd: number;
+  /** What the hourly window took in the last hour; `null` where the page does not know. */
+  hourlyUsedUsd: number | null;
   hourlyCapUsd: number;
   messageCapUsd: number;
   paused: boolean;
@@ -28,7 +29,7 @@ export type CapsSnapshot = {
 export function capsFromMock(caps: MockCaps, amountWallet: bigint | null): CapsSnapshot {
   const maxNow = BigInt(Math.floor(caps.messageCapUsd * 10 ** STABLE_DECIMALS));
   const hourlyRoom = BigInt(
-    Math.max(0, Math.floor((caps.hourlyCapUsd - caps.hourlyUsedUsd) * 1e6)),
+    Math.max(0, Math.floor((caps.hourlyCapUsd - (caps.hourlyUsedUsd ?? 0)) * 1e6)),
   );
   const escrowRoom = BigInt(
     Math.max(0, Math.floor((caps.escrowCapUsd - caps.escrowUsedUsd) * 1e6)),
@@ -96,7 +97,8 @@ export async function loadLiveCaps(
     minDeposit: bounds.least,
     escrowUsedUsd,
     escrowCapUsd: displayCaps.escrow,
-    hourlyUsedUsd: 0, // exact window usage needs RateLimit storage; bounds already apply it
+    // The page does not read the window; the deposit bounds already apply it.
+    hourlyUsedUsd: null,
     hourlyCapUsd: displayCaps.hourly,
     messageCapUsd: displayCaps.message,
     paused: Boolean(paused),
