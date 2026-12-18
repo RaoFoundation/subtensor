@@ -601,6 +601,10 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidRotatingDescriptor": _C.INVALID_ARGUMENT,
     "SudoKeyUnset": _C.NOT_FOUND,
     "BindingIndexRepairPending": _C.TOO_EARLY,
+    # ── Personhood ──────────────────────────────────────────────────────
+    "InvalidPersonId": _C.INVALID_ARGUMENT,
+    "InvalidExpiry": _C.INVALID_ARGUMENT,
+    "AttestationNotFound": _C.NOT_FOUND,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

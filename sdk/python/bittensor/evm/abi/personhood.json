@@ -1,0 +1,36 @@
+[
+	{
+		"inputs": [
+			{
+				"internalType": "bytes32",
+				"name": "attester",
+				"type": "bytes32"
+			},
+			{
+				"internalType": "bytes32",
+				"name": "coldkey",
+				"type": "bytes32"
+			}
+		],
+		"name": "getAttestation",
+		"outputs": [
+			{
+				"internalType": "bool",
+				"name": "valid",
+				"type": "bool"
+			},
+			{
+				"internalType": "bytes32",
+				"name": "personId",
+				"type": "bytes32"
+			},
+			{
+				"internalType": "uint64",
+				"name": "expiresAt",
+				"type": "uint64"
+			}
+		],
+		"stateMutability": "view",
+		"type": "function"
+	}
+]

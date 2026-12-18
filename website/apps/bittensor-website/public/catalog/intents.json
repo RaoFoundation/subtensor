@@ -432,6 +432,57 @@
     ]
   },
   {
+    "name": "attest_personhood",
+    "summary": "Attest or refresh a coldkey's proof-of-personhood record under the signing attester.",
+    "description": "Attest or refresh a coldkey's proof-of-personhood record under the signing attester.\n\nWrites `Personhood.Attestations[(attester, coldkey)]` with a 32-byte\nattester-scoped `person_id` and an optional inclusive `expires_at` block\nnumber. On first insert, holds `Personhood.AttestationDeposit` (0.001 TAO)\non the signing attester account; refreshes update `person_id` and\n`expires_at` without charging an additional deposit. The deposit is\nrefunded to the attester when the row is removed via `revoke_personhood`\nor `unlink_personhood`.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": "attestation",
+    "wraps": [
+      [
+        "Personhood",
+        "attest"
+      ]
+    ],
+    "docs_url": "/docs/tx/attest-personhood",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "coldkey_ss58": {
+          "type": "string",
+          "description": "Target coldkey receiving the personhood attestation."
+        },
+        "person_id": {
+          "type": "string",
+          "description": "Non-zero 32-byte attester-scoped human identifier as 0x-prefixed hex."
+        },
+        "expires_at": {
+          "type": "integer",
+          "description": "Optional inclusive expiry block number (must be strictly greater than the inclusion block). Omit for no expiry."
+        }
+      },
+      "required": [
+        "coldkey_ss58",
+        "person_id"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx attest-personhood --coldkey <ss58|name> --person-id <value>",
+    "python_class": "AttestPersonhood",
+    "markdown_url": "/llms.mdx/docs/tx/attest-personhood/content.md",
+    "sources": [
+      {
+        "pallet": "Personhood",
+        "call": "attest",
+        "path": "pallets/personhood/src/lib.rs",
+        "line": 158,
+        "end_line": 166,
+        "url": "/code/pallets/personhood/src/lib.rs#L156-L166",
+        "raw_url": "/code/raw/pallets/personhood/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "authorize_order",
     "summary": "Authorize every economic term of a order through the account's origin.",
     "description": "Authorize every economic term of a order through the account's origin.\n\nSupports direct post-quantum owners, proxies, derivatives, and multisigs. This\ngrants relayers the complete specified trade; funds move only on execution.\nCancel with the same nonce and complete order to revoke its unfilled part.",
@@ -4028,6 +4079,48 @@
     ]
   },
   {
+    "name": "revoke_personhood",
+    "summary": "Revoke a coldkey's personhood attestation created by the signing attester.",
+    "description": "Revoke a coldkey's personhood attestation created by the signing attester.\n\nRemoves `Personhood.Attestations[(attester, coldkey)]` and releases the\nstored deposit hold back to the signing attester. Fails with\n`AttestationNotFound` when no row exists for `(attester, coldkey)`.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": "attestation",
+    "wraps": [
+      [
+        "Personhood",
+        "revoke"
+      ]
+    ],
+    "docs_url": "/docs/tx/revoke-personhood",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "coldkey_ss58": {
+          "type": "string",
+          "description": "Coldkey whose attestation under the signing attester to revoke."
+        }
+      },
+      "required": [
+        "coldkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx revoke-personhood --coldkey <ss58|name>",
+    "python_class": "RevokePersonhood",
+    "markdown_url": "/llms.mdx/docs/tx/revoke-personhood/content.md",
+    "sources": [
+      {
+        "pallet": "Personhood",
+        "call": "revoke",
+        "path": "pallets/personhood/src/lib.rs",
+        "line": 171,
+        "end_line": 174,
+        "url": "/code/pallets/personhood/src/lib.rs#L169-L174",
+        "raw_url": "/code/raw/pallets/personhood/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "root_register",
     "summary": "Register a hotkey on the root network (netuid 0).",
     "description": "Register a hotkey on the root network (netuid 0).\n\nJoins the hotkey to the root network, the TAO staking pool (netuid 0 has\nno miners and no alpha; validators register here to receive root stake).\nAdmission is burn-based, like subnet registration: the coldkey pays the\nroot burn price (recycled out of issuance, demand-priced \u2014 each\nregistration bumps it and it decays back toward the floor). No prior\nstake is required, but root slots are limited: joining a full root\nnetwork evicts the lowest-staked non-immune member\n(`ImmunityPeriod`). If every seat is still immune, registration\nfails with `NoNeuronIdAvailable`. A seat is only held by keeping\nstake behind the hotkey after that window. Root registrations are\nalso capped per block (`max_registrations_per_block`) and per\ninterval (three times `target_registrations_per_interval`); hitting\neither cap fails until the window passes. After a successful\nregistration the hotkey is auto-childkeyed to every existing subnet\nowner (full proportion) unless the validator opted out of auto parent\ndelegation. Use `burned_register` for ordinary subnets.",
@@ -4599,45 +4692,45 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3941,
-        "end_line": 3952,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3939-L3952",
+        "line": 3958,
+        "end_line": 3969,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3956-L3969",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_min",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3957,
-        "end_line": 3970,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3955-L3970",
+        "line": 3974,
+        "end_line": 3987,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3972-L3987",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_max",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3975,
-        "end_line": 3988,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3973-L3988",
+        "line": 3992,
+        "end_line": 4005,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3990-L4005",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3993,
-        "end_line": 4008,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3991-L4008",
+        "line": 4010,
+        "end_line": 4025,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L4008-L4025",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 4013,
-        "end_line": 4025,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L4011-L4025",
+        "line": 4030,
+        "end_line": 4042,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L4028-L4042",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -4938,297 +5031,297 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_epoch_consensus",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2176,
-        "end_line": 2198,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2171-L2198",
+        "line": 2183,
+        "end_line": 2205,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2178-L2205",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_tempo",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1853,
-        "end_line": 1857,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1842-L1857",
+        "line": 1860,
+        "end_line": 1864,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1849-L1864",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_immunity_period",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1219,
-        "end_line": 1245,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1217-L1245",
+        "line": 1226,
+        "end_line": 1252,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1224-L1252",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_allowed_weights",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1252,
-        "end_line": 1278,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1250-L1278",
+        "line": 1259,
+        "end_line": 1285,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1257-L1285",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_weights_version_key",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1104,
-        "end_line": 1132,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1102-L1132",
+        "line": 1111,
+        "end_line": 1139,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1109-L1139",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_activity_cutoff_factor",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1428,
-        "end_line": 1442,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1426-L1442",
+        "line": 1435,
+        "end_line": 1449,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1433-L1449",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1563,
-        "end_line": 1595,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1561-L1595",
+        "line": 1570,
+        "end_line": 1602,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1568-L1602",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1602,
-        "end_line": 1634,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1600-L1634",
+        "line": 1609,
+        "end_line": 1641,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1607-L1641",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_moving_average",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1718,
-        "end_line": 1750,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1716-L1750",
+        "line": 1725,
+        "end_line": 1757,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1723-L1757",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_penalty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1757,
-        "end_line": 1781,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1755-L1781",
+        "line": 1764,
+        "end_line": 1788,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1762-L1788",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_serving_rate_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1003,
-        "end_line": 1022,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1001-L1022",
+        "line": 1010,
+        "end_line": 1029,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1008-L1029",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_interval",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2250,
-        "end_line": 2277,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2248-L2277",
+        "line": 2257,
+        "end_line": 2284,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2255-L2284",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1285,
-        "end_line": 1332,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1283-L1332",
+        "line": 1292,
+        "end_line": 1339,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1290-L1339",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3309,
-        "end_line": 3347,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3307-L3347",
+        "line": 3326,
+        "end_line": 3364,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3324-L3364",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3267,
-        "end_line": 3303,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3265-L3303",
+        "line": 3284,
+        "end_line": 3320,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3282-L3320",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_lock_share",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3423,
-        "end_line": 3456,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3421-L3456",
+        "line": 3440,
+        "end_line": 3473,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3438-L3473",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_drain_ratio",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3466,
-        "end_line": 3505,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3464-L3505",
+        "line": 3483,
+        "end_line": 3522,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3481-L3522",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_adjustment_alpha",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1188,
-        "end_line": 1212,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1186-L1212",
+        "line": 1195,
+        "end_line": 1219,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1193-L1219",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_rho",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1355,
-        "end_line": 1375,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1353-L1375",
+        "line": 1362,
+        "end_line": 1382,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1360-L1382",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_difficulty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1071,
-        "end_line": 1097,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1069-L1097",
+        "line": 1078,
+        "end_line": 1104,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1076-L1104",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_sigmoid_steepness",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2575,
-        "end_line": 2607,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2573-L2607",
+        "line": 2582,
+        "end_line": 2614,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2580-L2614",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_childkey_take_per_subnet",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2021,
-        "end_line": 2053,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2019-L2053",
+        "line": 2028,
+        "end_line": 2060,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2026-L2060",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_immune_neuron_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2761,
-        "end_line": 2779,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2759-L2779",
+        "line": 2768,
+        "end_line": 2786,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2766-L2786",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_values",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2122,
-        "end_line": 2145,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2120-L2145",
+        "line": 2129,
+        "end_line": 2152,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2127-L2152",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2060,
-        "end_line": 2085,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2058-L2085",
+        "line": 2067,
+        "end_line": 2092,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2065-L2092",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_liquid_alpha_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2098,
-        "end_line": 2117,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2096-L2117",
+        "line": 2105,
+        "end_line": 2124,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2103-L2124",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1449,
-        "end_line": 1491,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1447-L1491",
+        "line": 1456,
+        "end_line": 1498,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1454-L1498",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_pow_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1498,
-        "end_line": 1529,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1496-L1529",
+        "line": 1505,
+        "end_line": 1536,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1503-L1536",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3739,
-        "end_line": 3765,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3737-L3765",
+        "line": 3756,
+        "end_line": 3782,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3754-L3782",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_yuma3_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2620,
-        "end_line": 2641,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2618-L2641",
+        "line": 2627,
+        "end_line": 2648,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2625-L2648",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_reset_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2654,
-        "end_line": 2675,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2652-L2675",
+        "line": 2661,
+        "end_line": 2682,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2659-L2682",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_toggle_transfer",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2413,
-        "end_line": 2433,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2411-L2433",
+        "line": 2420,
+        "end_line": 2440,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2418-L2440",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_cut_auto_lock_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3367,
-        "end_line": 3385,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3365-L3385",
+        "line": 3384,
+        "end_line": 3402,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3382-L3402",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5610,9 +5703,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_mechanism_count",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2822,
-        "end_line": 2842,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2819-L2842",
+        "line": 2829,
+        "end_line": 2849,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2826-L2849",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6151,9 +6244,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3395,
-        "end_line": 3413,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3393-L3413",
+        "line": 3412,
+        "end_line": 3430,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3410-L3430",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6224,9 +6317,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_weights_v2",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3810,
-        "end_line": 3830,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3804-L3830",
+        "line": 3827,
+        "end_line": 3847,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3821-L3847",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6275,9 +6368,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_emission_whitelisted",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3845,
-        "end_line": 3866,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3834-L3866",
+        "line": 3862,
+        "end_line": 3883,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3851-L3883",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -7485,9 +7578,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_null_uids_batch",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2907,
-        "end_line": 2931,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2905-L2931",
+        "line": 2914,
+        "end_line": 2938,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2912-L2938",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -7532,10 +7625,52 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_to_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2880,
-        "end_line": 2900,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2874-L2900",
+        "line": 2887,
+        "end_line": 2907,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2881-L2907",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "unlink_personhood",
+    "summary": "Remove a personhood attestation naming the signing coldkey.",
+    "description": "Remove a personhood attestation naming the signing coldkey.\n\nCalled by the attested coldkey itself to delete\n`Personhood.Attestations[(attester, coldkey)]` without waiting for the\nattester. Releases the stored deposit hold back to `attester_ss58`. Fails\nwith `AttestationNotFound` when no row exists.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": "attestation",
+    "wraps": [
+      [
+        "Personhood",
+        "unlink"
+      ]
+    ],
+    "docs_url": "/docs/tx/unlink-personhood",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "attester_ss58": {
+          "type": "string",
+          "description": "Attester account whose attestation on this coldkey to remove."
+        }
+      },
+      "required": [
+        "attester_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx unlink-personhood --attester <ss58|name>",
+    "python_class": "UnlinkPersonhood",
+    "markdown_url": "/llms.mdx/docs/tx/unlink-personhood/content.md",
+    "sources": [
+      {
+        "pallet": "Personhood",
+        "call": "unlink",
+        "path": "pallets/personhood/src/lib.rs",
+        "line": 179,
+        "end_line": 182,
+        "url": "/code/pallets/personhood/src/lib.rs#L177-L182",
+        "raw_url": "/code/raw/pallets/personhood/src/lib.rs"
       }
     ]
   },

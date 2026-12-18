@@ -94,6 +94,14 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`multisig-execute`](/docs/tx/multisig-execute) | coldkey | signed account (pallet role may apply) | Approve and, if the threshold is met, execute a multisig call (final approval). |
 | [`multisig-threshold-1`](/docs/tx/multisig-threshold-1) | coldkey | signed account (pallet role may apply) | Dispatch a 1-of-N multisig call immediately (single approval). |
 
+## Personhood
+
+| Operation | Signer | Origin | Summary |
+| --- | --- | --- | --- |
+| [`attest-personhood`](/docs/tx/attest-personhood) | coldkey | signed account (pallet role may apply) | Attest or refresh a coldkey's proof-of-personhood record under the signing attester. |
+| [`revoke-personhood`](/docs/tx/revoke-personhood) | coldkey | signed account (pallet role may apply) | Revoke a coldkey's personhood attestation created by the signing attester. |
+| [`unlink-personhood`](/docs/tx/unlink-personhood) | coldkey | signed account (pallet role may apply) | Remove a personhood attestation naming the signing coldkey. |
+
 ## Proxy
 
 | Operation | Signer | Origin | Summary |

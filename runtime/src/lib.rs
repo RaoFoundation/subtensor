@@ -1838,6 +1838,18 @@ impl pallet_lending::Config for Runtime {
     type BenchmarkHelper = LendingBenchmarkHelper;
 }
 
+parameter_types! {
+    /// Refundable per-row hold for `pallet_personhood` attestations (0.001 TAO).
+    pub const AttestationDeposit: Balance = TaoBalance::new(1_000_000);
+}
+
+impl pallet_personhood::Config for Runtime {
+    type RuntimeHoldReason = RuntimeHoldReason;
+    type Currency = Balances;
+    type AttestationDeposit = AttestationDeposit;
+    type WeightInfo = pallet_personhood::weights::SubstrateWeight<Runtime>;
+}
+
 /// Makes a block author known to the lending benchmarks, so they measure the fee transfer of
 /// every swap leg.
 #[cfg(feature = "runtime-benchmarks")]
@@ -2122,6 +2134,8 @@ construct_runtime!(
         HashedAccounts: pallet_hashed_accounts = 33,
         PqKeys: pallet_pq_keys = 34,
         Lending: pallet_lending = 35,
+        // Index 36 is claimed by open PR #3373; 37 avoids a permanent index collision.
+        Personhood: pallet_personhood = 37,
     }
 );
 
@@ -2306,6 +2320,7 @@ mod benches {
         [pallet_hashed_accounts, HashedAccounts]
         [pallet_pq_keys, PqKeys]
         [pallet_lending, Lending]
+        [pallet_personhood, Personhood]
     );
 }
 

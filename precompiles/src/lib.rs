@@ -38,6 +38,7 @@ use pallet_evm_precompile_modexp::Modexp;
 use pallet_evm_precompile_sha3fips::Sha3FIPS256;
 use pallet_evm_precompile_simple::{ECRecover, ECRecoverPublicKey, Identity, Ripemd160, Sha256};
 use pallet_subtensor_proxy as pallet_proxy;
+pub use personhood::PersonhoodPrecompile;
 pub use proxy::ProxyPrecompile;
 pub use registry::PrecompileRegistry;
 pub use runtime_configuration::RuntimeConfigurationPrecompile;
@@ -65,6 +66,7 @@ mod gamma;
 mod leasing;
 mod metagraph;
 mod neuron;
+mod personhood;
 mod proxy;
 mod registry;
 mod runtime_configuration;
@@ -111,6 +113,7 @@ where
         + pallet_crowdloan::Config
         + pallet_drand::Config
         + pallet_evm_chain_id::Config
+        + pallet_personhood::Config
         + pallet_scheduler::Config
         + pallet_shield::Config
         + pallet_subtensor_proxy::Config
@@ -157,6 +160,7 @@ where
         + pallet_crowdloan::Config
         + pallet_drand::Config
         + pallet_evm_chain_id::Config
+        + pallet_personhood::Config
         + pallet_scheduler::Config
         + pallet_shield::Config
         + pallet_subtensor_proxy::Config
@@ -215,9 +219,10 @@ where
             || address == hash(TimestampPrecompile::<R>::INDEX)
             || address == hash(RuntimeConfigurationPrecompile::<R>::INDEX)
             || address == hash(PrecompileRegistry::<R>::INDEX)
+            || address == hash(PersonhoodPrecompile::<R>::INDEX)
     }
 
-    pub fn used_addresses() -> [H160; 41] {
+    pub fn used_addresses() -> [H160; 42] {
         [
             hash(1),
             hash(2),
@@ -260,6 +265,7 @@ where
             hash(RuntimeConfigurationPrecompile::<R>::INDEX),
             hash(PrecompileRegistry::<R>::INDEX),
             hash(GammaPrecompile::<R>::INDEX),
+            hash(PersonhoodPrecompile::<R>::INDEX),
         ]
     }
 }
@@ -275,6 +281,7 @@ where
         + pallet_crowdloan::Config
         + pallet_drand::Config
         + pallet_evm_chain_id::Config
+        + pallet_personhood::Config
         + pallet_scheduler::Config
         + pallet_shield::Config
         + pallet_subtensor_proxy::Config
@@ -425,6 +432,9 @@ where
             }
             a if a == hash(GammaPrecompile::<R>::INDEX) => {
                 GammaPrecompile::<R>::try_execute::<R>(handle, PrecompileEnum::Gamma)
+            }
+            a if a == hash(PersonhoodPrecompile::<R>::INDEX) => {
+                PersonhoodPrecompile::<R>::try_execute::<R>(handle, PrecompileEnum::Personhood)
             }
             _ => None,
         }
@@ -645,6 +655,7 @@ mod address_and_selector_tests {
         assert_eq!(RuntimeConfigurationPrecompile::<Runtime>::INDEX, 2066);
         assert_eq!(PrecompileRegistry::<Runtime>::INDEX, 2067);
         assert_eq!(GammaPrecompile::<Runtime>::INDEX, 2068);
+        assert_eq!(PersonhoodPrecompile::<Runtime>::INDEX, 2070);
     }
 
     #[test]
@@ -669,6 +680,7 @@ mod address_and_selector_tests {
             (PrecompileEnum::RuntimeConfiguration, 16),
             (PrecompileEnum::PrecompileRegistry, 17),
             (PrecompileEnum::Gamma, 18),
+            (PrecompileEnum::Personhood, 19),
         ];
 
         for (variant, expected_index) in variants {
@@ -779,6 +791,12 @@ mod address_and_selector_tests {
                 "missing Gamma selector {signature}"
             );
         }
+        assert!(
+            personhood::PersonhoodPrecompileCall::<Runtime>::supports_selector(selector_u32(
+                "getAttestation(bytes32,bytes32)"
+            )),
+            "missing Personhood selector getAttestation(bytes32,bytes32)"
+        );
     }
 
     #[test]

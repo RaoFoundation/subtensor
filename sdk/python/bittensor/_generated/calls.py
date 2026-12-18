@@ -2300,3 +2300,22 @@ class Lending:
     def set_short_yield_per_root_proportion(multiplier: 'u32') -> Call:
         'Sets the short-side multiplier on root proportion for the short staker yield: `y_short = multiplier × root_proportion`. Default 2.'
         return Call('Lending', 'set_short_yield_per_root_proportion', {'multiplier': multiplier})
+
+
+class Personhood:
+    """Call builders for the Personhood pallet."""
+
+    @staticmethod
+    def attest(coldkey: 'AccountId32', person_id: 'Any', expires_at: 'Any') -> Call:
+        'Create or update an attestation binding `coldkey` to `person_id` under the signer.'
+        return Call('Personhood', 'attest', {'coldkey': coldkey, 'person_id': person_id, 'expires_at': expires_at})
+
+    @staticmethod
+    def revoke(coldkey: 'AccountId32') -> Call:
+        'Revoke an attestation issued by the signer for `coldkey`, releasing the hold.'
+        return Call('Personhood', 'revoke', {'coldkey': coldkey})
+
+    @staticmethod
+    def unlink(attester: 'AccountId32') -> Call:
+        'Remove an attestation for the signing coldkey under `attester`, returning the hold to `attester`.'
+        return Call('Personhood', 'unlink', {'attester': attester})

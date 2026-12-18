@@ -75,6 +75,7 @@ from .multisig import (
     MultisigExecute,
     MultisigThreshold1,
 )
+from .personhood import AttestPersonhood, RevokePersonhood, UnlinkPersonhood
 from .plan import Plan, Policy
 from .proxy import (
     PROXY_TYPES,
@@ -142,6 +143,7 @@ __all__ = [
     "AnnounceProxyCall",
     "AssociateEvmKey",
     "AssociateHotkey",
+    "AttestPersonhood",
     "AuthorizeOrder",
     "Batch",
     "BurnedRegister",
@@ -204,6 +206,7 @@ __all__ = [
     "RemoveStakeLimit",
     "ResetAxon",
     "RevealWeights",
+    "RevokePersonhood",
     "RootRegister",
     "ServeAxon",
     "ServeAxonTls",
@@ -256,6 +259,7 @@ __all__ = [
     "TransferStake",
     "TrimNullSubnetBatch",
     "TrimSubnet",
+    "UnlinkPersonhood",
     "UnstakeAll",
     "UnstakeAllAlpha",
     "UpdateCrowdloanCap",

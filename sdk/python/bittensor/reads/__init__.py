@@ -26,6 +26,7 @@ from . import (  # noqa: F401  (imported for registration side effects)
     lending,
     locks,
     neurons,
+    personhood,
     prices,
     root,
     staking,
@@ -37,12 +38,14 @@ from .base import REGISTRY, Grouped, Matrix, ReadSpec, dispatch, list_reads, rea
 from .delegation import DelegatedStake, DelegateInfo
 from .identity import Commitment
 from .neurons import Neuron
+from .personhood import Attestation
 from .prices import SwapQuote
 from .staking import StakePosition, StakeValuation, stake, stake_for_coldkey
 from .subnets import SubnetInfo, SubnetLifecycleState, token_symbols
 
 __all__ = [
     "REGISTRY",
+    "Attestation",
     "Commitment",
     "DelegateInfo",
     "DelegatedStake",

@@ -185,6 +185,12 @@ PRECOMPILES: dict[str, Precompile] = {
             "spends and services.",
         ),
         Precompile(
+            "personhood",
+            2070,
+            "personhood.json",
+            "Read proof-of-personhood attestations for (attester, coldkey).",
+        ),
+        Precompile(
             "ed25519-verify",
             1026,
             "ed25519Verify.json",

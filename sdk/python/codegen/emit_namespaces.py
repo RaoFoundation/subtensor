@@ -44,6 +44,7 @@ _TYPE_MODULES = (
     "bittensor.reads.delegation",
     "bittensor.reads.identity",
     "bittensor.reads.neurons",
+    "bittensor.reads.personhood",
     "bittensor.reads.prices",
     "bittensor.reads.staking",
     "bittensor.reads.subnets",
