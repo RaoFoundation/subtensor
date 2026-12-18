@@ -3452,5 +3452,20 @@ mod dispatches {
             let coldkey = ensure_signed(origin)?;
             Self::do_disassociate_hotkey(&coldkey, &hotkey)
         }
+
+        /// Redeems `shares` (or all owed shares when `None`) of a validator's beta basket directly
+        /// to the caller's free TAO balance, leaving root stake, the root withdrawal hold, and
+        /// separately owed deferred dividends untouched.
+        #[pallet::call_index(181)]
+        #[pallet::weight(Pallet::<T>::redeem_basket_declared_weight_for(&hotkey, *shares))]
+        pub fn redeem_basket(
+            origin: OriginFor<T>,
+            hotkey: T::AccountId,
+            shares: Option<u64>,
+            min_tao_out: TaoBalance,
+        ) -> DispatchResultWithPostInfo {
+            let coldkey: T::AccountId = ensure_signed(origin)?;
+            Self::do_redeem_basket(coldkey, hotkey, shares, min_tao_out)
+        }
     }
 }
