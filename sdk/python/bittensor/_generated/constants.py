@@ -207,3 +207,6 @@ class PqKeys:
 class Lending:
     PalletId = Item('Lending', 'PalletId')
     MaxPositionsPerHolder = Item('Lending', 'MaxPositionsPerHolder')
+
+class Personhood:
+    AttestationDeposit = Item('Personhood', 'AttestationDeposit')

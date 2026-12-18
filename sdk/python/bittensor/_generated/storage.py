@@ -653,3 +653,6 @@ class Lending:
     BlockStartPools = Item('Lending', 'BlockStartPools', 'BlockStartPool')
     Schedule = Item('Lending', 'Schedule', '()')
     ScheduleTicket = Item('Lending', 'ScheduleTicket', '([u8; 8], [u8; 8])')
+
+class Personhood:
+    Attestations = Item('Personhood', 'Attestations', 'Attestation')

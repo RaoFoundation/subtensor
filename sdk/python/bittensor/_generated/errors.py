@@ -546,4 +546,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (35, 19): ErrorInfo('Lending', 'BuyLongingDisabled', 'Buying longs are off: no buying long opens. Also in the block in which the first switch of the pallet was turned on: that block has no record of the pool at its start, and buying longs open from the next block.'),
     (35, 20): ErrorInfo('Lending', 'BuyBackUnderfilled', 'The buy-back paid the rounded-up cost plus its safety margin, and the swap returned less alpha than the short owes. The close is refused and nothing is kept. Alpha the swap returned above the amount owed stays in the pool.'),
     (35, 21): ErrorInfo('Lending', 'StableSubnetNotAllowed', 'A stable one-for-one subnet cannot open a short, long or buying long.'),
+    (37, 0): ErrorInfo('Personhood', 'InvalidPersonId', '`person_id` must not be all zeros.'),
+    (37, 1): ErrorInfo('Personhood', 'InvalidExpiry', '`expires_at` must be strictly greater than the current block number.'),
+    (37, 2): ErrorInfo('Personhood', 'AttestationNotFound', 'No attestation exists for `(attester, coldkey)`.'),
 }
