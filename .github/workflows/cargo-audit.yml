@@ -119,6 +119,12 @@ jobs:
           #   sc-executor-wasmtime does not call it. The feature-exclusion check
           #   fails if WASI support or host features beyond the reviewed
           #   core-Wasm graph appear. Fixed only in >=36.0.21 (SDK bump).
+          # RUSTSEC-2026-0691: nested Wasm entry on an async fiber resets the
+          #   stack limit and can abort the host. sc-executor calls Wasm synchronously.
+          # RUSTSEC-2026-0693: GC on another thread can miss Wasm stack roots.
+          #   sc-executor disables Wasm reference types. The feature check guards
+          #   against enabling async or GC. Both fixes start at Wasmtime 36.0.25
+          #   and require a polkadot-sdk bump from its Wasmtime 8.0.1 pin.
           # RUSTSEC-2026-0204: crossbeam-epoch via the fork tree.
           # RUSTSEC-2025-0137 / RUSTSEC-2026-0220: ruint via the frontier/EVM
           #   fork tree; 0220 needs >=1.20.0, pinned below that by frontier.
@@ -208,4 +214,6 @@ jobs:
                       --ignore RUSTSEC-2026-0525 \
                       --ignore RUSTSEC-2026-0566 \
                       --ignore RUSTSEC-2026-0569 \
-                      --ignore RUSTSEC-2026-0571
+                      --ignore RUSTSEC-2026-0571 \
+                      --ignore RUSTSEC-2026-0691 \
+                      --ignore RUSTSEC-2026-0693
