@@ -50,10 +50,10 @@ fn rekey_weight(moved: u32) -> frame_support::weights::Weight {
             <Test as frame_system::Config>::DbWeight::get()
                 .reads_writes(2 * u64::from(moved), u64::from(moved)),
         )
+        .saturating_add(collateral_proofs(moved))
 }
 
 fn proof_correction() -> frame_support::weights::Weight {
-    use codec::MaxEncodedLen as _;
     use frame_support::{StorageHasher as _, traits::StorageInfoTrait as _};
 
     let holder_proof = u64::from(
@@ -67,6 +67,13 @@ fn proof_correction() -> frame_support::weights::Weight {
             .saturating_add(4usize.saturating_mul(32).saturating_add(2)),
     )
     .unwrap_or(u64::MAX);
+    frame_support::weights::Weight::from_parts(0, holder_proof.saturating_sub(old_holder_proof))
+}
+
+fn collateral_proofs(positions: u32) -> frame_support::weights::Weight {
+    use codec::MaxEncodedLen as _;
+    use frame_support::StorageHasher as _;
+
     let collateral_proof = u64::try_from(
         frame_support::Identity::max_len::<subtensor_runtime_common::NetUid>()
             .saturating_add(frame_support::Blake2_128Concat::max_len::<
@@ -75,22 +82,72 @@ fn proof_correction() -> frame_support::weights::Weight {
             .saturating_add(<(
                 <Test as frame_system::Config>::AccountId,
                 pallet_subtensor::staking::lock::LockState,
-            )>::max_encoded_len()),
+            )>::max_encoded_len())
+            .saturating_add(2475),
     )
-    .unwrap_or(u64::MAX);
+    .unwrap();
     frame_support::weights::Weight::from_parts(
         0,
-        holder_proof
-            .saturating_sub(old_holder_proof)
-            .saturating_add(collateral_proof),
+        collateral_proof.saturating_mul(u64::from(positions)),
     )
 }
 
-fn reconciliation_weight() -> frame_support::weights::Weight {
-    <Test as frame_system::Config>::DbWeight::get().reads_writes(
-        4 * u64::from(MAX_POSITIONS_PER_HOLDER),
-        u64::from(MAX_POSITIONS_PER_HOLDER),
+fn reconciliation_weight(positions: u32) -> frame_support::weights::Weight {
+    use codec::MaxEncodedLen as _;
+    use frame_support::{StorageHasher as _, traits::StorageInfoTrait as _};
+
+    type Account = <Test as frame_system::Config>::AccountId;
+    type NetUid = subtensor_runtime_common::NetUid;
+    type LockState = pallet_subtensor::staking::lock::LockState;
+    let account_key = frame_support::Blake2_128Concat::max_len::<Account>();
+    let netuid_key = frame_support::Identity::max_len::<NetUid>();
+    let holder_proof = HolderPositions::<Test>::storage_info()
+        .first()
+        .and_then(|info| info.max_size)
+        .map_or(u64::MAX, |size| u64::from(size).saturating_add(2475));
+    let collateral_proof = u64::try_from(
+        netuid_key
+            .saturating_add(account_key)
+            .saturating_add(<(Account, LockState)>::max_encoded_len())
+            .saturating_add(2475),
     )
+    .unwrap();
+    let migrated_lock_proof = u64::try_from(
+        2usize
+            .saturating_mul(account_key)
+            .saturating_add(netuid_key)
+            .saturating_add(LockState::max_encoded_len())
+            .saturating_add(2475),
+    )
+    .unwrap();
+    let buy_long_proof = crate::BuyLongPositions::<Test>::storage_info()
+        .first()
+        .and_then(|info| info.max_size)
+        .map_or(u64::MAX, |size| {
+            u64::from(size)
+                .saturating_add(u64::try_from(netuid_key + account_key).unwrap())
+                .saturating_add(2475)
+        });
+    let decay_policy_proof = u64::try_from(
+        2usize
+            .saturating_mul(u64::max_encoded_len().saturating_add(2475))
+            .saturating_add(netuid_key + Account::max_encoded_len() + 2475)
+            .saturating_add(account_key + netuid_key + bool::max_encoded_len() + 2475),
+    )
+    .unwrap();
+    <Test as frame_system::Config>::DbWeight::get()
+        .reads_writes(7 * u64::from(positions) + 1, u64::from(positions))
+        .saturating_add(frame_support::weights::Weight::from_parts(
+            0,
+            holder_proof
+                .saturating_add(collateral_proof)
+                .saturating_add(
+                    migrated_lock_proof
+                        .saturating_add(buy_long_proof)
+                        .saturating_add(decay_policy_proof)
+                        .saturating_mul(u64::from(positions)),
+                ),
+        ))
 }
 
 #[test]
@@ -510,18 +567,22 @@ fn the_position_limit_is_enforced_at_open_and_atomic_swap_stays_bounded() {
             ),
             <() as WeightInfo>::coldkey_swap_destination_ok()
                 .saturating_add(proof_correction())
-                .saturating_add(reconciliation_weight())
+                .saturating_add(reconciliation_weight(MAX_POSITIONS_PER_HOLDER))
                 .saturating_add(<Test as frame_system::Config>::DbWeight::get().reads(1))
                 .saturating_add(rekey_weight(MAX_POSITIONS_PER_HOLDER))
         );
 
-        // The production signed-extension reservation further constrains the fitted
-        // declaration. In this mock that reservation is zero, so the bounded declaration
-        // can still carry 256 positions: re-keying remains valid at the wallet cap.
+        // The default mock has no normal-extrinsic ref-time budget. The measured cap remains
+        // in force in that degenerate case, and the oversized swap is refused before mutation.
         let other = fresh();
-        assert_ok!(SubtensorModule::do_swap_coldkey(&other, &alice()));
-        assert!(HolderPositions::<Test>::get(other).is_empty());
-        assert_eq!(HolderPositions::<Test>::get(alice()).len(), 256);
+        let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_noop!(
+            SubtensorModule::do_swap_coldkey(&other, &alice()),
+            pallet_subtensor::Error::<Test>::ColdkeySwapTooHeavy
+        );
+        assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), state);
+        assert_eq!(HolderPositions::<Test>::get(other).len(), 256);
+        assert!(HolderPositions::<Test>::get(alice()).is_empty());
         assert_invariants();
     });
 }
@@ -535,9 +596,7 @@ fn a_swap_with_nothing_to_move_does_nothing() {
         let nothing = <() as WeightInfo>::coldkey_swap_destination_ok();
         assert_eq!(
             <Lending as LendingInterface<U256>>::coldkey_swap_admission_weight(),
-            nothing
-                .saturating_add(proof_correction())
-                .saturating_add(reconciliation_weight())
+            nothing.saturating_add(proof_correction())
         );
         // A source with no short, and a swap onto itself.
         assert_eq!(swap(&carol(), &fresh()), nothing);

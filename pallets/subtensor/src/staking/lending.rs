@@ -533,22 +533,13 @@ impl<T: Config> Pallet<T> {
     ) -> Option<crate::staking::lock::LockState> {
         let whole = crate::Lock::<T>::get((coldkey, netuid, hotkey))?;
         let now = Self::get_current_block_as_u64();
-        let contribution =
+        let mut contribution =
             Self::lending_roll_lock(coldkey, netuid, hotkey, collateral_lock.clone());
         // The generic move can reset conviction and then merge the complete source lock
         // into an already-timestamped destination. Preserve both effects on the exact
         // collateral contribution, rather than rolling from a stale timestamp a second
         // time and recreating conviction after the reset.
         let reset = whole.conviction == substrate_fixed::types::U64F64::from_num(0);
-        let contribution = if reset {
-            crate::staking::lock::LockState {
-                conviction: substrate_fixed::types::U64F64::from_num(0),
-                ..contribution
-            }
-        } else {
-            contribution
-        };
-        let mut contribution = Self::lending_roll_lock(coldkey, netuid, hotkey, contribution);
         if reset {
             contribution.conviction = substrate_fixed::types::U64F64::from_num(0);
         }

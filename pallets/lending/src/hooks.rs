@@ -104,14 +104,14 @@ impl<T: Config> Pallet<T> {
         }
         HolderPositions::<T>::remove(old);
         HolderPositions::<T>::insert(new, held);
-        Ok(Self::rekey_weight(moved))
+        Ok(Self::rekey_weight(moved).saturating_add(Self::rekey_collateral_weight(moved)))
     }
 
     /// The destination-check formula was generated with the old 32-entry holder list. Increase
-    /// its proof to FRAME's current storage bound and cover the new side-table key/value read.
+    /// its proof to FRAME's current storage bound. Reconciliation reads that list after re-keying,
+    /// so its second read adds only the proof beyond the re-key's destination-list read.
     /// No generated execution-time formula is extrapolated beyond its measured range.
     fn coldkey_swap_proof_correction() -> u64 {
-        use codec::MaxEncodedLen as _;
         use frame_support::{StorageHasher as _, traits::StorageInfoTrait as _};
 
         let current_holder_proof = u64::from(
@@ -125,39 +125,131 @@ impl<T: Config> Pallet<T> {
                 .saturating_add(4usize.saturating_mul(32).saturating_add(2)),
         )
         .unwrap_or(u64::MAX);
-        let locked_collateral_proof = u64::try_from(
+        current_holder_proof.saturating_sub(old_holder_proof)
+    }
+
+    fn holder_positions_proof() -> u64 {
+        use frame_support::traits::StorageInfoTrait as _;
+
+        HolderPositions::<T>::storage_info()
+            .first()
+            .and_then(|info| info.max_size)
+            .map_or(u64::MAX, |size| {
+                // FRAME's generated MaxEncodedLen envelope adds 2475 bytes of trie overhead.
+                u64::from(size).saturating_add(2475)
+            })
+    }
+
+    /// Reconciliation reads each side-table entry and, for a locked buy-long, its position,
+    /// migrated individual lock, and four decay-policy values. At most one side-table row is
+    /// written back. These are DB bounds on new work, not invented benchmark measurements.
+    fn reconciliation_weight(positions: u32) -> Weight {
+        T::DbWeight::get()
+            .reads_writes(
+                u64::from(positions).saturating_mul(7).saturating_add(1),
+                u64::from(positions),
+            )
+            .saturating_add(Weight::from_parts(
+                0,
+                Self::holder_positions_proof()
+                    .saturating_add(Self::locked_collateral_proof())
+                    .saturating_add(
+                        Self::migrated_lock_proof()
+                            .saturating_add(Self::buy_long_proof())
+                            .saturating_add(Self::decay_policy_proof())
+                            .saturating_mul(u64::from(positions)),
+                    ),
+            ))
+    }
+
+    /// The measured weight of the re-key of `moved` positions. Its optional locked-collateral
+    /// row is accounted separately because it is also needed for the real execution result.
+    /// The generated formulas were measured through 32.
+    fn rekey_weight(moved: u32) -> Weight {
+        <T as Config>::WeightInfo::rekey_positions(moved)
+            .max(<T as Config>::WeightInfo::rekey_long_positions(moved))
+    }
+
+    fn locked_collateral_proof() -> u64 {
+        use codec::MaxEncodedLen as _;
+        use frame_support::StorageHasher as _;
+
+        u64::try_from(
             frame_support::Identity::max_len::<NetUid>()
                 .saturating_add(frame_support::Blake2_128Concat::max_len::<T::AccountId>())
                 .saturating_add(
                     <(T::AccountId, pallet_subtensor::staking::lock::LockState)>::max_encoded_len(),
+                )
+                .saturating_add(2475),
+        )
+        .unwrap_or(u64::MAX)
+    }
+
+    fn migrated_lock_proof() -> u64 {
+        use codec::MaxEncodedLen as _;
+        use frame_support::StorageHasher as _;
+
+        u64::try_from(
+            frame_support::Blake2_128Concat::max_len::<T::AccountId>()
+                .saturating_mul(2)
+                .saturating_add(frame_support::Identity::max_len::<NetUid>())
+                .saturating_add(pallet_subtensor::staking::lock::LockState::max_encoded_len())
+                .saturating_add(2475),
+        )
+        .unwrap_or(u64::MAX)
+    }
+
+    fn buy_long_proof() -> u64 {
+        use frame_support::{StorageHasher as _, traits::StorageInfoTrait as _};
+
+        BuyLongPositions::<T>::storage_info()
+            .first()
+            .and_then(|info| info.max_size)
+            .map_or(u64::MAX, |size| {
+                u64::from(size)
+                    .saturating_add(
+                        u64::try_from(frame_support::Identity::max_len::<NetUid>().saturating_add(
+                            frame_support::Blake2_128Concat::max_len::<T::AccountId>(),
+                        ))
+                        .unwrap_or(u64::MAX),
+                    )
+                    .saturating_add(2475)
+            })
+    }
+
+    fn decay_policy_proof() -> u64 {
+        use codec::MaxEncodedLen as _;
+        use frame_support::StorageHasher as _;
+
+        let account_key = frame_support::Blake2_128Concat::max_len::<T::AccountId>();
+        let netuid_key = frame_support::Identity::max_len::<NetUid>();
+        u64::try_from(
+            // UnlockRate, MaturityRate, SubnetOwnerHotkey, and DecayingLock.
+            2usize
+                .saturating_mul(u64::max_encoded_len().saturating_add(2475))
+                .saturating_add(
+                    netuid_key
+                        .saturating_add(T::AccountId::max_encoded_len())
+                        .saturating_add(2475),
+                )
+                .saturating_add(
+                    account_key
+                        .saturating_add(netuid_key)
+                        .saturating_add(bool::max_encoded_len())
+                        .saturating_add(2475),
                 ),
         )
-        .unwrap_or(u64::MAX);
-        current_holder_proof
-            .saturating_sub(old_holder_proof)
-            .saturating_add(locked_collateral_proof)
+        .unwrap_or(u64::MAX)
     }
 
-    /// Lock reconciliation follows the moved holder list. Bound it by that list even if a
-    /// stale entry skips its own position move; the storage cap also bounds the holder-list
-    /// proof independently of the smaller swap-admission cap.
-    fn reconciliation_weight() -> Weight {
-        T::DbWeight::get().reads_writes(
-            u64::from(T::MaxPositionsPerHolder::get()).saturating_mul(4),
-            u64::from(T::MaxPositionsPerHolder::get()),
-        )
-    }
-
-    /// The weight of the re-key of `moved` positions: the measured weight of that many
-    /// shorts or that many longs, whichever is larger, plus the optional locked-collateral
-    /// row moved with each buy-long. The generated formulas were measured through 32.
-    fn rekey_weight(moved: u32) -> Weight {
-        <T as Config>::WeightInfo::rekey_positions(moved)
-            .max(<T as Config>::WeightInfo::rekey_long_positions(moved))
-            .saturating_add(
-                T::DbWeight::get()
-                    .reads_writes(u64::from(moved).saturating_mul(2), u64::from(moved)),
-            )
+    /// Weight of the optional collateral row moved with each of `positions` buy-longs.
+    fn rekey_collateral_weight(positions: u32) -> Weight {
+        T::DbWeight::get()
+            .reads_writes(u64::from(positions).saturating_mul(2), u64::from(positions))
+            .saturating_add(Weight::from_parts(
+                0,
+                Self::locked_collateral_proof().saturating_mul(u64::from(positions)),
+            ))
     }
 }
 
@@ -168,13 +260,10 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         old == new || HolderPositions::<T>::decode_len(new).unwrap_or(0) == 0
     }
 
-    /// Both holders' position lists, plus lock reconciliation over the moved source list.
-    /// Reconciliation reads the side table, position, migrated individual lock, and two
-    /// decay-policy rows for each holder-list entry.
+    /// Both holders' position lists. Reconciliation is charged by the actual source count.
     fn coldkey_swap_admission_weight() -> Weight {
         <T as Config>::WeightInfo::coldkey_swap_destination_ok()
             .saturating_add(Weight::from_parts(0, Self::coldkey_swap_proof_correction()))
-            .saturating_add(Self::reconciliation_weight())
     }
 
     fn on_coldkey_swap(
@@ -203,19 +292,24 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         }
     }
 
-    /// Fit the largest whole-position re-key into the caller's normal-extrinsic budget,
-    /// capped at the range of the existing measurements. Actual admission still uses the
-    /// source count, so combinations with other coldkey work fail closed before mutation.
+    /// Fit the largest whole-position re-key into the caller's ref-time budget, capped at the
+    /// range of the existing measurements. The whole call separately checks its proof envelope;
+    /// otherwise the fixed proof reserve would reduce the measured-position cap to zero in mocks
+    /// with a small block-proof budget.
     fn coldkey_swap_weight(budget: Weight) -> Weight {
         let empty = Self::coldkey_swap_actual_weight(0);
-        if !empty.all_lte(budget) {
-            return empty;
+        if empty.ref_time() > budget.ref_time() {
+            // An empty residual budget cannot erase the measured-position cap: the whole call
+            // still checks its total ref-time and proof envelope before any mutation.
+            return Self::coldkey_swap_actual_weight(
+                T::MaxPositionsPerHolder::get().min(crate::MAX_COLDKEY_SWAP_REKEY_POSITIONS),
+            );
         }
         let mut low = 0;
         let mut high = T::MaxPositionsPerHolder::get().min(crate::MAX_COLDKEY_SWAP_REKEY_POSITIONS);
         while low < high {
             let middle = low.saturating_add(high).saturating_add(1) / 2;
-            if Self::coldkey_swap_actual_weight(middle).all_lte(budget) {
+            if Self::coldkey_swap_actual_weight(middle).ref_time() <= budget.ref_time() {
                 low = middle;
             } else {
                 high = middle.saturating_sub(1);
@@ -231,10 +325,12 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
     fn coldkey_swap_actual_weight(positions: u32) -> Weight {
         Self::coldkey_swap_admission_weight()
             .saturating_add(Self::coldkey_swap_source_weight())
+            .saturating_add(Self::reconciliation_weight(positions))
             .saturating_add(if positions == 0 {
                 Weight::zero()
             } else {
                 Self::rekey_weight(positions)
+                    .saturating_add(Self::rekey_collateral_weight(positions))
             })
     }
 

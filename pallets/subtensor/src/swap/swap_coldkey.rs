@@ -866,13 +866,13 @@ impl<T: Config> Pallet<T> {
             || work.registration_queue_scan > crate::MAX_COLDKEY_SWAP_REGISTRATION_QUEUE_SCAN
             // Keep lending inside its own fitted, measured envelope: unused weight from a
             // light non-lending swap must not make an oversized atomic re-key admissible.
-            || !T::Lending::coldkey_swap_actual_weight(work.lending_positions).all_lte(
-                T::Lending::coldkey_swap_weight(Self::coldkey_swap_lending_budget(
+            || T::Lending::coldkey_swap_actual_weight(work.lending_positions).ref_time()
+                > T::Lending::coldkey_swap_weight(Self::coldkey_swap_lending_budget(
                     <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
                     T::DbWeight::get().writes(2),
                     false,
-                )),
-            )
+                ))
+                .ref_time()
             || !Self::swap_coldkey_actual_weight(work).all_lte(Self::swap_coldkey_declared_weight())
         {
             return Err((
