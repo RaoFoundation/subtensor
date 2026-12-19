@@ -3,4 +3,6 @@ self-hosted-runner:
   labels:
     - fireactions-turbo-16
     - fireactions-turbo-8
+    - raofdn-ci-trial
+    - raofdn-ci-trial-heavy
     - Benchmarking

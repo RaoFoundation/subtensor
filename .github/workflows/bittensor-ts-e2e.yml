@@ -246,7 +246,7 @@ jobs:
     name: Prepare TypeScript E2E harness
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 15
     steps:
       - name: Check-out repository
@@ -298,7 +298,7 @@ jobs:
 
   build-bittensor-ts:
     name: Build and test bittensor-ts package
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     environment:
       name: sccache-reader
       deployment: false
@@ -510,7 +510,7 @@ jobs:
 
   build-release:
     name: build (release)
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     # PR HEAD executes here; never attach sccache-writer / pass R2 write keys.
     environment:
       name: sccache-reader
@@ -609,7 +609,7 @@ jobs:
     name: build (fast, --features fast-runtime)
     # As in the Rust SDK workflow, the node producer owns a 16-core lane.
     # This gates every fast-runtime shard and both canonical state suites.
-    runs-on: [self-hosted, fireactions-turbo-16]
+    runs-on: [fireactions-turbo-16, self-hosted]
     # Pull requests execute PR HEAD here and therefore stay in the reader
     # environment without R2 write keys. Trusted main pushes write the
     # fast-runtime objects through, so PRs hit them before the daily warm.
@@ -674,7 +674,7 @@ jobs:
   run-fast-e2e-tests:
     needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.fast_state_count != '0'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 30
 
     strategy:
@@ -708,7 +708,7 @@ jobs:
   run-release-e2e-tests:
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.release_state_count != '0'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -784,7 +784,7 @@ jobs:
   run-shield-tests:
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.shield_count != '0'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -817,7 +817,7 @@ jobs:
     name: Audit canonical unsharded ${{ matrix.test }}
     needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.topology_audit == 'true'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -851,7 +851,7 @@ jobs:
     name: Audit canonical unsharded ${{ matrix.test }}
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.topology_audit == 'true'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -927,7 +927,7 @@ jobs:
     if: needs.changes.outputs.e2e == 'true'
     # Match the SDK image producer: reserve the larger lane for expensive
     # runtime compilation; harness preparation and workers stay on turbo-8.
-    runs-on: [self-hosted, fireactions-turbo-16]
+    runs-on: [fireactions-turbo-16, self-hosted]
     environment:
       name: sccache-reader
       deployment: false
@@ -964,7 +964,7 @@ jobs:
     if: needs.changes.outputs.e2e == 'true'
     # Match the SDK image producer: reserve the larger lane for expensive
     # runtime compilation; harness preparation and workers stay on turbo-8.
-    runs-on: [self-hosted, fireactions-turbo-16]
+    runs-on: [fireactions-turbo-16, self-hosted]
     environment:
       name: sccache-reader
       deployment: false
@@ -999,7 +999,7 @@ jobs:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
     needs: [changes, build-fast, build-fast-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.fast_state_count != '0'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1030,7 +1030,7 @@ jobs:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
     needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.release_state_count != '0'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1061,7 +1061,7 @@ jobs:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
     needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.shield_count != '0'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 30
     strategy:
       fail-fast: false

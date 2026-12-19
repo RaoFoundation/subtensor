@@ -26,7 +26,7 @@ DEFAULT_SECONDS = 35
 MAX_SECONDS = 3600
 HEAVY_SHARD_SECONDS = 300
 MAX_HEAVY_SHARDS = 2
-HEAVY_RUNNER = ["self-hosted", "fireactions-turbo-16"]
+HEAVY_RUNNER = ["fireactions-turbo-16", "self-hosted"]
 TEST_NAME = re.compile(r"^(?:intent|test)_[A-Za-z0-9_]+$")
 
 

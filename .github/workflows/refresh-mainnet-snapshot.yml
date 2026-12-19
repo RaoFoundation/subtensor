@@ -56,7 +56,7 @@ jobs:
     if: >-
       (github.event_name != 'workflow_dispatch' || !inputs.try_runtime_only) &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     environment:
       name: sccache-writer
       deployment: false
@@ -207,7 +207,7 @@ jobs:
     # Snapshot assembly exceeds the memory available on ubuntu-latest. This is
     # scheduled, off-critical-path work, so use the shared 8-core pool instead
     # of retaining a dedicated runner host.
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     timeout-minutes: 90
     strategy:
       fail-fast: false

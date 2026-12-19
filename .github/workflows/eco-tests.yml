@@ -85,7 +85,7 @@ jobs:
     name: run cargo test (eco-tests)
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [fireactions-turbo-8, self-hosted]
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
