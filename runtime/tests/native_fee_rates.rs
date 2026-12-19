@@ -3,7 +3,7 @@
 #![allow(clippy::expect_used)]
 
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
-use frame_support::traits::Hooks;
+use frame_support::traits::{Get, Hooks};
 use frame_support::weights::{Weight, WeightToFee};
 use node_subtensor_runtime::{
     BlockWeights, BuildStorage, MaximumMultiplier, Runtime, RuntimeCall, RuntimeGenesisConfig,
@@ -76,7 +76,6 @@ fn length_to_fee_charges_half_a_rao_per_byte() {
 
 #[test]
 fn storage_fee_parameters_apply_to_the_shared_runtime_quote_immediately() {
-    use frame_support::traits::Get;
     use pallet_transaction_payment::MultiplierUpdate;
 
     new_test_ext().execute_with(|| {
