@@ -110,7 +110,7 @@ jobs:
   # ------------------------------------------------------------------
   build:
     name: Srtool build (once per train)
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     timeout-minutes: 120
     outputs:
       spec_version: ${{ steps.spec.outputs.spec_version }}
@@ -163,7 +163,7 @@ jobs:
   deploy-devnet:
     name: Deploy devnet
     needs: build
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     environment: devnet # no required reviewers → automatic
     timeout-minutes: 60
     steps:
@@ -271,7 +271,7 @@ jobs:
   deploy-testnet:
     name: Deploy testnet
     needs: [build, check-devnet]
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     # Gate is configured on the environment: required reviewers = one-click
     # promotion; no reviewers = automatic after devnet checks.
     environment: testnet
@@ -404,7 +404,7 @@ jobs:
     name: Compute rc versions
     needs: [check-testnet, stable-python-plan]
     if: needs.stable-python-plan.outputs.needed == 'true'
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     outputs:
       sdk: ${{ steps.versions.outputs.sdk }}
       core: ${{ steps.versions.outputs.core }}
@@ -471,7 +471,7 @@ jobs:
   publish-sdk-rc:
     name: Publish SDK rc to PyPI
     needs: [rc-versions, build-core-rc, check-python-notes]
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     environment: testnet
     permissions:
       id-token: write
@@ -596,7 +596,7 @@ jobs:
   build-sdk-stable:
     name: Build the stable SDK distribution
     needs: [stable-python-plan, build-core-stable]
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -689,7 +689,7 @@ jobs:
   propose-mainnet:
     name: Propose mainnet upgrade (multisig)
     needs: [build, check-testnet, check-runtime-notes]
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     environment: mainnet
     timeout-minutes: 30
     permissions:
@@ -1081,7 +1081,7 @@ jobs:
   publish-python-on-enactment:
     name: Publish stable Python once mainnet runs this upgrade
     needs: [build, check-testnet, check-runtime-notes]
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     # PyPI trusted publishing (OIDC). `bittensor` and bittensor-core need a
     # trusted-publisher row for release-train.yml on the mainnet environment.
     environment: mainnet
@@ -1266,7 +1266,7 @@ jobs:
   deploy-docs-on-enactment:
     name: Deploy production docs once mainnet runs this upgrade
     needs: [build, check-testnet, check-runtime-notes]
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: [raofdn-ci-trial]
     # The production Vercel credentials live in the mainnet environment.
     # deploy-docs.yml can redeploy production manually if this is missed.
     environment: mainnet

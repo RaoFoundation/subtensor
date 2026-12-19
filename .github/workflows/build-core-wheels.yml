@@ -45,7 +45,7 @@ on:
           self-hosted release runner; pull request callers pass a
           GitHub-hosted label so PR code never runs on it.
         type: string
-        default: '["self-hosted","fireactions-turbo-8"]'
+        default: '["raofdn-ci-trial"]'
       built-marker-key:
         description: >-
           Cache key prefix of a marker recording that a leg already built
