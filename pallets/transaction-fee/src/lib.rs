@@ -37,7 +37,7 @@ use smallvec::smallvec;
 use sp_core::H160;
 use sp_runtime::traits::SaturatedConversion;
 use sp_std::vec::Vec;
-use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
+use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, NetUid, TaoBalance};
 
 // Tests
 #[cfg(test)]
@@ -240,20 +240,27 @@ pub trait AlphaFeeHandler<T: frame_system::Config> {
         alpha_vec: &[(AccountIdOf<T>, NetUid)],
         tao_amount: TaoBalance,
     ) -> Result<(AlphaBalance, TaoBalance, NetUid), TransactionValidityError>;
-    /// Give `tao_amount` of an alpha-paid fee back to `coldkey`, in TAO: the TAO recycled
-    /// at withdraw is re-issued to the payer's free balance, the same refund a TAO payer
-    /// gets. Returns what was refunded, or `None` (nothing changed) when the deposit cannot
-    /// land (below the existential deposit for a payer without an account), in which case
-    /// the charge stays final as before spec 469.
-    fn refund_alpha_payer(coldkey: &AccountIdOf<T>, tao_amount: TaoBalance) -> Option<TaoBalance>;
+    /// Give `tao_amount` of an alpha-paid fee back to `coldkey`, in TAO: the TAO the fee
+    /// sale left on the `netuid` subnet account moves to the payer's free balance, the same
+    /// refund a TAO payer gets. Returns what was refunded, or `None` (nothing changed) when
+    /// the deposit cannot land (below the existential deposit for a payer without an
+    /// account), in which case the charge stays final as before spec 469.
+    fn refund_alpha_payer(
+        coldkey: &AccountIdOf<T>,
+        netuid: NetUid,
+        tao_amount: TaoBalance,
+    ) -> Option<TaoBalance>;
+    /// Pay the final TAO of an alpha-paid fee, left on the `netuid` subnet account by the
+    /// fee sale, to the block author.
+    fn deposit_alpha_fee(netuid: NetUid, tao_amount: TaoBalance);
     fn get_all_netuids_for_coldkey_and_hotkey(
         coldkey: &AccountIdOf<T>,
         hotkey: &AccountIdOf<T>,
     ) -> Vec<NetUid>;
 }
 
-/// Deduct the transaction fee from the Subtensor Pallet TotalIssuance when charging the transaction
-/// fee.
+/// Pays transaction fees to the block author. Without an author that can receive them, the
+/// fees are removed under the global TAO removal mode.
 pub struct TransactionFeeHandler<T>(core::marker::PhantomData<T>);
 impl<T> Default for TransactionFeeHandler<T> {
     fn default() -> Self {
@@ -269,13 +276,26 @@ type BalancesImbalanceOf<T> = FungibleImbalance<
 
 impl<T> OnUnbalanced<BalancesImbalanceOf<T>> for TransactionFeeHandler<T>
 where
-    T: frame_system::Config + pallet_balances::Config + pallet_subtensor::Config,
+    T: frame_system::Config
+        + pallet_balances::Config
+        + pallet_subtensor::Config
+        + AuthorshipInfo<AccountIdOf<T>>,
     <T as pallet_balances::Config>::Balance: Into<TaoBalance> + Copy,
 {
     fn on_nonzero_unbalanced(imbalance: BalancesImbalanceOf<T>) {
-        // Imbalance drop already lowers Balances issuance; route Subtensor TI +
-        // counters through the global burn/recycle switch (counted once). Alpha fee
-        // path must not also call this — it already goes through recycle_or_burn_tao.
+        // Pay block author
+        let imbalance = match T::author() {
+            Some(author) => {
+                match <pallet_balances::Pallet<T> as Balanced<_>>::resolve(&author, imbalance) {
+                    Ok(()) => return,
+                    Err(imbalance) => imbalance,
+                }
+            }
+            None => imbalance,
+        };
+        // Fallback: no author, or the author account cannot receive it. Imbalance drop
+        // lowers Balances issuance; route Subtensor TI + counters through the global
+        // burn/recycle switch (counted once).
         let amount: TaoBalance = imbalance.peek().into();
         pallet_subtensor::Pallet::<T>::note_tao_removal(amount);
         drop(imbalance);
@@ -305,6 +325,7 @@ where
 /// Handle Alpha fees
 impl<T> AlphaFeeHandler<T> for TransactionFeeHandler<T>
 where
+    T: AuthorshipInfo<AccountIdOf<T>>,
     T: frame_system::Config,
     T: pallet_subtensor::Config,
     T: pallet_subtensor_swap::Config,
@@ -373,10 +394,11 @@ where
                 return Err(InvalidTransaction::Payment.into());
             }
 
-            // Sell the Alpha fee and recycle the resulting TAO directly from the subnet
-            // account. This avoids relying on the payer having enough TAO to keep an account
-            // alive. Keeping both operations in one storage transaction ensures that a failure
-            // to recycle the TAO also rolls back the Alpha withdrawal and AMM updates.
+            // Sell the Alpha fee and leave the resulting TAO on the subnet account until
+            // `correct_and_deposit_fee` refunds the unused part to the payer and pays the rest
+            // to the block author. This avoids relying on the payer having enough TAO to keep
+            // an account alive. The storage transaction rolls back the Alpha withdrawal and
+            // AMM updates if the sale fails.
             with_transaction(
                 || -> TransactionOutcome<Result<TaoBalance, DispatchError>> {
                     let Some(subnet_account) =
@@ -396,15 +418,7 @@ where
                         true,
                         true,
                     ) {
-                        Ok(tao_amount) => {
-                            match pallet_subtensor::Pallet::<T>::recycle_or_burn_tao(
-                                &subnet_account,
-                                tao_amount,
-                            ) {
-                                Ok(()) => TransactionOutcome::Commit(Ok(tao_amount)),
-                                Err(err) => TransactionOutcome::Rollback(Err(err)),
-                            }
-                        }
+                        Ok(tao_amount) => TransactionOutcome::Commit(Ok(tao_amount)),
                         Err(err) => TransactionOutcome::Rollback(Err(err)),
                     }
                 },
@@ -419,30 +433,42 @@ where
         }
     }
 
-    fn refund_alpha_payer(coldkey: &AccountIdOf<T>, tao_amount: TaoBalance) -> Option<TaoBalance> {
+    fn refund_alpha_payer(
+        coldkey: &AccountIdOf<T>,
+        netuid: NetUid,
+        tao_amount: TaoBalance,
+    ) -> Option<TaoBalance> {
         if tao_amount.is_zero() {
             return None;
         }
-        // Re-issue the over-recycled TAO to the payer, in one storage transaction so a
-        // deposit that cannot land (no account to hold it) also rolls the re-issue back.
-        with_transaction(
-            || -> TransactionOutcome<Result<TaoBalance, DispatchError>> {
-                let credit = pallet_subtensor::Pallet::<T>::mint_tao(tao_amount);
-                if credit.peek() != tao_amount {
-                    return TransactionOutcome::Rollback(Err(
-                        pallet_subtensor::Error::<T>::InsufficientTaoBalance.into(),
-                    ));
-                }
-                match pallet_subtensor::Pallet::<T>::spend_tao(coldkey, credit, tao_amount) {
-                    Ok(_) => TransactionOutcome::Commit(Ok(tao_amount)),
-                    Err(_) => TransactionOutcome::Rollback(Err(
-                        pallet_subtensor::Error::<T>::InsufficientTaoBalance.into(),
-                    )),
-                }
-            },
-        )
-        .map_err(|err| log::debug!("Alpha fee refund not applied, charge stays final: {err:?}"))
-        .ok()
+        // A deposit that cannot land (no account to hold it) fails without moving anything.
+        pallet_subtensor::Pallet::<T>::transfer_tao_from_subnet(netuid, coldkey, tao_amount)
+            .map(|()| tao_amount)
+            .map_err(|err| log::debug!("Alpha fee refund not applied, charge stays final: {err:?}"))
+            .ok()
+    }
+
+    fn deposit_alpha_fee(netuid: NetUid, tao_amount: TaoBalance) {
+        if tao_amount.is_zero() {
+            return;
+        }
+        // Pay block author
+        if let Some(author) = T::author()
+            && pallet_subtensor::Pallet::<T>::transfer_tao_from_subnet(netuid, &author, tao_amount)
+                .is_ok()
+        {
+            return;
+        }
+        // Fallback: no author, or the author account cannot receive it. Remove the TAO under
+        // the global burn/recycle switch.
+        let removed = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid)
+            .ok_or_else(|| pallet_subtensor::Error::<T>::SubnetNotExists.into())
+            .and_then(|subnet_account| {
+                pallet_subtensor::Pallet::<T>::recycle_or_burn_tao(&subnet_account, tao_amount)
+            });
+        if let Err(err) = removed {
+            log::warn!("Error removing transaction fee paid in alpha: {err:?}");
+        }
     }
 
     fn get_all_netuids_for_coldkey_and_hotkey(
@@ -677,17 +703,21 @@ where
                 }
                 WithdrawnFee::Alpha((alpha_fee, tao_amount, netuid)) => {
                     // Spec 469: alpha payers are refunded like TAO payers. The alpha sold at
-                    // withdraw covered the declared fee; the TAO the call did not use is
-                    // re-issued to the payer. A refund too small to open an account for a
-                    // payer without one rolls back and the charge stays final.
+                    // withdraw covered the declared fee; the TAO the call did not use goes
+                    // back to the payer and the rest goes to the block author. A refund too
+                    // small to open an account for a payer without one fails and the charge
+                    // stays final.
                     let refund_tao = tao_amount.saturating_sub(corrected_fee.into());
-                    let refunded = OU::refund_alpha_payer(who, refund_tao).unwrap_or_default();
+                    let refunded =
+                        OU::refund_alpha_payer(who, netuid, refund_tao).unwrap_or_default();
+                    let charged = tao_amount.saturating_sub(refunded);
+                    OU::deposit_alpha_fee(netuid, charged);
                     frame_system::Pallet::<T>::deposit_event(
                         pallet_subtensor::Event::<T>::TransactionFeePaidWithAlpha {
                             who: who.clone(),
                             netuid,
                             alpha_fee,
-                            tao_amount: tao_amount.saturating_sub(refunded),
+                            tao_amount: charged,
                         },
                     );
                 }
