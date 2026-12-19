@@ -400,9 +400,11 @@ mod tests {
     }
 
     fn remove_base() -> Weight {
-        <Runtime as pallet_subtensor::Config>::WeightInfo::remove_stake().saturating_add(
-            <Runtime as pallet_subtensor::Config>::WeightInfo::check_coldkey_swap_extension(),
-        )
+        <Runtime as pallet_subtensor::Config>::WeightInfo::remove_stake()
+            .saturating_add(SubtensorModule::lending_lock_change_weight())
+            .saturating_add(
+                <Runtime as pallet_subtensor::Config>::WeightInfo::check_coldkey_swap_extension(),
+            )
     }
 
     fn scan(keys: u64) -> Weight {
