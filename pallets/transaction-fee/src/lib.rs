@@ -20,15 +20,15 @@ use pallet_evm::{
 
 // Runtime
 use sp_runtime::{
-    DispatchError, Perbill, Saturating,
-    traits::{DispatchInfoOf, PostDispatchInfoOf},
+    DispatchError, FixedPointNumber, Perbill, Perquintill, Saturating,
+    traits::{Convert, DispatchInfoOf, PostDispatchInfoOf},
     transaction_validity::{InvalidTransaction, TransactionValidityError},
 };
 
 // Pallets
 use pallet_subtensor::Call as SubtensorCall;
 use pallet_transaction_payment::Config as PTPConfig;
-use pallet_transaction_payment::{Multiplier, OnChargeTransaction};
+use pallet_transaction_payment::{Multiplier, MultiplierUpdate, OnChargeTransaction};
 use subtensor_swap_interface::SwapHandler;
 
 // Misc
@@ -179,6 +179,83 @@ impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<Multiplie
 {
     fn get() -> Multiplier {
         transaction_fee_parameters::MinimumFeeMultiplier::<T>::get()
+    }
+}
+
+/// Congestion adjustment with a root-controlled storage floor.
+///
+/// `TargetedFeeAdjustment` rounds a zero multiplier's upward adjustment back
+/// to zero. Ensure above-target traffic makes the smallest representable
+/// increase in that case, so a root-selected zero floor does not trap fees
+/// there permanently.
+pub struct RuntimeFeeMultiplier<T, S, V, X>(PhantomData<(T, S, V, X)>);
+
+type BaseFeeMultiplier<T, S, V, X> =
+    pallet_transaction_payment::TargetedFeeAdjustment<T, S, V, RuntimeMinimumFeeMultiplier<T>, X>;
+
+impl<T, S, V, X> MultiplierUpdate for RuntimeFeeMultiplier<T, S, V, X>
+where
+    T: frame_system::Config + transaction_fee_parameters::Config,
+    S: Get<Perquintill>,
+    V: Get<Multiplier>,
+    X: Get<Multiplier>,
+{
+    fn min() -> Multiplier {
+        // FRAME's integrity check requires a recoverable lower bound even for
+        // a deliberately fixed multiplier (the release default is 1.0). The
+        // actual update floor remains the root-controlled storage value below.
+        X::get().min(Multiplier::saturating_from_rational(1, 5))
+    }
+
+    fn max() -> Multiplier {
+        X::get()
+    }
+
+    fn target() -> Perquintill {
+        S::get()
+    }
+
+    fn variability() -> Multiplier {
+        V::get()
+    }
+}
+
+impl<T, S, V, X> Convert<Multiplier, Multiplier> for RuntimeFeeMultiplier<T, S, V, X>
+where
+    T: frame_system::Config + transaction_fee_parameters::Config,
+    S: Get<Perquintill>,
+    V: Get<Multiplier>,
+    X: Get<Multiplier>,
+{
+    fn convert(previous: Multiplier) -> Multiplier {
+        let next = BaseFeeMultiplier::<T, S, V, X>::convert(previous);
+        let min = transaction_fee_parameters::MinimumFeeMultiplier::<T>::get();
+        let previous = previous.max(min);
+        if next == previous && above_target_weight::<T, S>() {
+            previous
+                .saturating_add(Multiplier::from_inner(1))
+                .clamp(min, Self::max())
+        } else {
+            next
+        }
+    }
+}
+
+fn above_target_weight<T: frame_system::Config, S: Get<Perquintill>>() -> bool {
+    let weights = T::BlockWeights::get();
+    let normal_max = weights
+        .get(DispatchClass::Normal)
+        .max_total
+        .unwrap_or(weights.max_block);
+    let normal = frame_system::Pallet::<T>::block_weight()
+        .get(DispatchClass::Normal)
+        .min(normal_max);
+    let ref_time = Perbill::from_rational(normal.ref_time(), normal_max.ref_time().max(1));
+    let proof_size = Perbill::from_rational(normal.proof_size(), normal_max.proof_size().max(1));
+    if ref_time >= proof_size {
+        u128::from(normal.ref_time()) > u128::from(S::get().mul_floor(normal_max.ref_time()))
+    } else {
+        u128::from(normal.proof_size()) > u128::from(S::get().mul_floor(normal_max.proof_size()))
     }
 }
 

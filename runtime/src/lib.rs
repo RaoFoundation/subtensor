@@ -110,7 +110,7 @@ pub use frame_system::Call as SystemCall;
 pub use pallet_balances::Call as BalancesCall;
 use pallet_commitments::GetCommitments;
 pub use pallet_timestamp::Call as TimestampCall;
-use pallet_transaction_payment::{Multiplier, TargetedFeeAdjustment};
+use pallet_transaction_payment::Multiplier;
 #[cfg(any(feature = "std", test))]
 pub use sp_runtime::BuildStorage;
 pub use sp_runtime::{Perbill, Permill};
@@ -744,11 +744,10 @@ impl pallet_transaction_payment::Config for Runtime {
     type OperationalFeeMultiplier =
         subtensor_transaction_fee::RuntimeOperationalFeeMultiplier<Runtime>;
     type LengthToFee = subtensor_transaction_fee::LinearLengthToFee<Runtime>;
-    type FeeMultiplierUpdate = TargetedFeeAdjustment<
+    type FeeMultiplierUpdate = subtensor_transaction_fee::RuntimeFeeMultiplier<
         Self,
         TargetBlockFullness,
         AdjustmentVariable,
-        subtensor_transaction_fee::RuntimeMinimumFeeMultiplier<Runtime>,
         MaximumMultiplier,
     >;
     type WeightInfo = pallet_transaction_payment::weights::SubstrateWeight<Runtime>;

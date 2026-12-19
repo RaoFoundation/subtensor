@@ -9,8 +9,9 @@ use node_subtensor_runtime::{
     BlockWeights, BuildStorage, MaximumMultiplier, Runtime, RuntimeCall, RuntimeGenesisConfig,
     System, TransactionPayment,
 };
-use pallet_transaction_payment::{Multiplier, NextFeeMultiplier};
+use pallet_transaction_payment::{Multiplier, MultiplierUpdate, NextFeeMultiplier};
 use sp_runtime::FixedPointNumber;
+use sp_runtime::traits::Zero;
 use subtensor_runtime_common::{AccountId, BlockNumber, TaoBalance};
 use subtensor_transaction_fee::{LinearLengthToFee, LinearWeightToFee};
 
@@ -76,8 +77,6 @@ fn length_to_fee_charges_half_a_rao_per_byte() {
 
 #[test]
 fn storage_fee_parameters_apply_to_the_shared_runtime_quote_immediately() {
-    use pallet_transaction_payment::MultiplierUpdate;
-
     new_test_ext().execute_with(|| {
         let call = RuntimeCall::Balances(pallet_balances::Call::<Runtime>::transfer_keep_alive {
             dest: AccountId::from([2_u8; 32]).into(),
@@ -100,7 +99,7 @@ fn storage_fee_parameters_apply_to_the_shared_runtime_quote_immediately() {
             TaoBalance::new(0)
         );
         assert_eq!(
-            <Runtime as pallet_transaction_payment::Config>::FeeMultiplierUpdate::min(),
+            subtensor_transaction_fee::RuntimeMinimumFeeMultiplier::<Runtime>::get(),
             sp_runtime::FixedU128::from_u32(0)
         );
         assert_eq!(
@@ -178,6 +177,10 @@ fn targeted_fee_adjustment_pins_threshold_step_and_bounds() {
             subtensor_transaction_fee::RuntimeMinimumFeeMultiplier::<Runtime>::get(),
             min
         );
+        assert_eq!(
+            <Runtime as pallet_transaction_payment::Config>::FeeMultiplierUpdate::min(),
+            min
+        );
         assert_eq!(MaximumMultiplier::get(), max);
 
         let finalize = |block: BlockNumber, normal_ref_time: u64| {
@@ -198,6 +201,15 @@ fn targeted_fee_adjustment_pins_threshold_step_and_bounds() {
         NextFeeMultiplier::<Runtime>::put(min);
         assert_eq!(finalize(4, 0), min);
         assert!(finalize(5, target + 1) > min);
+
+        // A zero floor must still recover under congestion, despite the
+        // proportional upstream adjustment rounding to zero at that floor.
+        subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<Runtime>::put(
+            Multiplier::zero(),
+        );
+        NextFeeMultiplier::<Runtime>::put(Multiplier::zero());
+        assert_eq!(finalize(6, target + 1), Multiplier::from_inner(1));
+        assert_eq!(finalize(6, target), Multiplier::from_inner(1));
 
         // Ceiling clamps at 1.0x even on 100%-full blocks.
         NextFeeMultiplier::<Runtime>::put(max);
