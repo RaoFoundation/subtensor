@@ -1332,12 +1332,11 @@ impl<T: Config> Pallet<T> {
                 // would clear it and bypass RootStakeLocked).
                 if netuid == NetUid::ROOT {
                     Self::migrate_root_stake_age(coldkey, old_hotkey, coldkey, new_hotkey);
-                    weight.saturating_accrue(T::DbWeight::get().reads_writes(2, 2));
-                    // Lending locks on this root stake move with it, before the old
-                    // hotkey's listing is re-checked.
-                    T::Lending::on_hotkey_swap(coldkey, old_hotkey, new_hotkey);
-                    weight.saturating_accrue(T::DbWeight::get().reads_writes(3, 2));
+                    // Short collateral bookkeeping was updated with the lock migration.
+                    T::Lending::on_hotkey_swap(coldkey, old_hotkey, new_hotkey, netuid);
+                    weight.saturating_accrue(T::DbWeight::get().reads_writes(5, 2));
                 }
+                // Buy-long positions were updated from the conviction-lock index.
 
                 Self::maybe_remove_staking_hotkey(old_hotkey, coldkey);
             }

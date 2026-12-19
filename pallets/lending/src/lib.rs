@@ -107,6 +107,11 @@ mod tests;
 pub use pallet::*;
 pub use weights::WeightInfo;
 
+/// Largest lending re-key admitted by one coldkey swap. The existing re-key weights were
+/// measured through 32 positions; a larger wallet cap does not extend those measurements.
+/// Raise this only together with reference-hardware measurements that cover the larger range.
+pub const MAX_COLDKEY_SWAP_REKEY_POSITIONS: u32 = 32;
+
 /// Builds the state the benchmarks need and that only the runtime can reach.
 #[cfg(feature = "runtime-benchmarks")]
 pub trait BenchmarkHelper {
@@ -159,8 +164,8 @@ pub mod pallet {
         type PalletId: Get<PalletId>;
 
         /// The most positions one coldkey may hold, shorts and longs together: at most one
-        /// of each side per subnet. An open enforces it; it bounds the re-key of a coldkey
-        /// swap.
+        /// of each side per subnet. An open enforces it. A coldkey swap additionally limits
+        /// its atomic re-key to [`crate::MAX_COLDKEY_SWAP_REKEY_POSITIONS`].
         #[pallet::constant]
         type MaxPositionsPerHolder: Get<u32>;
 
@@ -323,9 +328,40 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// The exact conviction state at a buying long's open. Kept separately from
+    /// `LongPosition` so existing mainnet positions need no migration. The lock decays in
+    /// place while the collateral is off-stake; collateral sales reduce it pro rata.
+    #[pallet::storage]
+    pub type BuyLongLockedCollateral<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        // The source hotkey is explicit so returning collateral never scans an unbounded
+        // lock index when its original hotkey has moved.
+        (
+            <T as frame_system::Config>::AccountId,
+            pallet_subtensor::staking::lock::LockState,
+        ),
+        OptionQuery,
+    >;
+
+    #[pallet::type_value]
+    pub fn DefaultMaxPositionsPerHolder() -> u32 {
+        256
+    }
+
+    /// Active per-wallet position limit. The encoded vector and default permit the
+    /// compile-time bound of 256; root may lower it to preserve a smaller active limit.
+    #[pallet::storage]
+    pub type MaxPositionsPerHolderStore<T> =
+        StorageValue<_, u32, ValueQuery, DefaultMaxPositionsPerHolder>;
+
     /// The positions a coldkey holds, each by its side and its subnet: at most
     /// `MaxPositionsPerHolder`, shorts and longs together. An open enforces the cap, so a
-    /// coldkey swap moves a bounded number of positions.
+    /// coldkey swap moves a bounded number of positions. Swap admission has the smaller
+    /// measured re-key cap in [`crate::MAX_COLDKEY_SWAP_REKEY_POSITIONS`].
     #[pallet::storage]
     pub type HolderPositions<T: Config> = StorageMap<
         _,
@@ -769,6 +805,8 @@ pub mod pallet {
             hotkey: T::AccountId,
             released: u64,
         },
+        /// Root changed the active per-wallet position limit.
+        MaxPositionsPerHolderSet { limit: u32 },
     }
 
     #[pallet::error]
@@ -1101,6 +1139,20 @@ pub mod pallet {
             ensure_root(origin)?;
             ShortFunding::<T>::put(kind);
             Self::deposit_event(Event::ShortFundingSet { kind });
+            Ok(())
+        }
+
+        /// Sets the active per-wallet position limit, within the encoded vector's bound.
+        #[pallet::call_index(21)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn set_max_positions_per_holder(origin: OriginFor<T>, limit: u32) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                (1..=T::MaxPositionsPerHolder::get()).contains(&limit),
+                Error::<T>::InvalidParams
+            );
+            MaxPositionsPerHolderStore::<T>::put(limit);
+            Self::deposit_event(Event::MaxPositionsPerHolderSet { limit });
             Ok(())
         }
 

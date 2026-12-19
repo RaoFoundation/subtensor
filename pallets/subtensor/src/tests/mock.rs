@@ -397,6 +397,7 @@ impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
 
 impl crate::Config for Test {
     type HotkeyOwnerPolicy = MockHotkeyOwnerPolicy;
+    type ColdkeySwapWeightBudget = ();
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;
@@ -770,9 +771,23 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         Ok(Weight::zero())
     }
 
-    fn coldkey_swap_weight() -> Weight {
+    fn coldkey_swap_weight(_budget: Weight) -> Weight {
         Weight::zero()
     }
+
+    fn coldkey_swap_source_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn coldkey_swap_actual_weight(_positions: u32) -> Weight {
+        Weight::zero()
+    }
+
+    fn coldkey_swap_positions(_old: &U256, _new: &U256) -> u32 {
+        0
+    }
+
+    fn on_coldkey_locks_migrated(_old: &U256, _new: &U256) {}
 
     fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
         (Weight::zero(), 0)
@@ -803,7 +818,9 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         })
     }
 
-    fn on_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256) {}
+    fn on_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256, _netuid: NetUid) {}
+
+    fn on_lock_change(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) {}
 }
 
 pub struct FakeProxier(pub Vec<(U256, U256)>);

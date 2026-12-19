@@ -25,8 +25,9 @@ use sp_runtime::{
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
-    BuyLongPositions, Config, Error, Event, HolderPositions, IsBuyLongingEnabled,
-    LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore, Pallet,
+    BuyLongLockedCollateral, BuyLongPositions, Config, Error, Event, HolderPositions,
+    IsBuyLongingEnabled, LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore,
+    MaxPositionsPerHolderStore, Pallet,
     longs::{DefaultCause, LongInterest, LongOf},
     params::LendingParams,
     types::{LongAccrual, Side},
@@ -124,7 +125,7 @@ impl<T: Config> Pallet<T> {
         );
         ensure!(
             HolderPositions::<T>::decode_len(who).unwrap_or(0)
-                < T::MaxPositionsPerHolder::get() as usize,
+                < MaxPositionsPerHolderStore::<T>::get() as usize,
             Error::<T>::TooManyPositions
         );
         // The pool of the start of this block. There is none in the block in which the
@@ -145,12 +146,11 @@ impl<T: Config> Pallet<T> {
 
         let lending = LendingParamsStore::<T>::get();
         let now = frame_system::Pallet::<T>::block_number();
-        pallet_subtensor::Pallet::<T>::lending_take_stake_for(
+        let conviction_collateral = pallet_subtensor::Pallet::<T>::lending_take_buy_long_stake(
             netuid,
             who,
             hotkey,
             AlphaBalance::from(collateral),
-            true,
         )
         .map_err(|_| Error::<T>::InsufficientStake)?;
         let pot = Self::buy_pot(who, netuid, now);
@@ -170,6 +170,13 @@ impl<T: Config> Pallet<T> {
             charge_by,
         };
         BuyLongPositions::<T>::insert(netuid, who, pos);
+        if !conviction_collateral.is_zero() {
+            BuyLongLockedCollateral::<T>::insert(
+                netuid,
+                who,
+                (hotkey.clone(), conviction_collateral),
+            );
+        }
         Self::add_position_records(Side::BuyLong, netuid, who, charge_by, now)?;
         LongLiftTotal::<T>::insert(
             netuid,
@@ -245,6 +252,7 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha),
         );
         let left = pos.collateral.saturating_sub(alpha_sold);
+        Self::reduce_buy_long_locked_collateral(netuid, who, alpha_sold);
         Self::return_collateral(netuid, who, &pos.hotkey, left, true)?;
         Self::lower_collateral_total(netuid, alpha_sold);
         pos.collateral = left;
@@ -363,6 +371,7 @@ impl<T: Config> Pallet<T> {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
+        Self::reduce_buy_long_locked_collateral(netuid, who, alpha_kept);
         Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded, true)?;
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,
@@ -399,6 +408,7 @@ impl<T: Config> Pallet<T> {
     /// funds and no alpha.
     pub(crate) fn retire_buy_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         BuyLongPositions::<T>::remove(netuid, who);
+        BuyLongLockedCollateral::<T>::remove(netuid, who);
         Self::drop_position_records(Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at);
         // As for a borrow: the hotkey leaves the holder's list of staking hotkeys if no
         // stake and no other open long keep it there.

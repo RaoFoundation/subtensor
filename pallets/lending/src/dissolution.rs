@@ -377,7 +377,10 @@ impl<T: Config> Pallet<T> {
             done.pot_taken = done.pot_taken.saturating_add(due);
             done.longs = done.longs.saturating_add(1);
             match side {
-                Side::BuyLong => Self::retire_buy_long(netuid, &who, &pos),
+                Side::BuyLong => {
+                    Self::reduce_buy_long_locked_collateral(netuid, &who, pos.collateral);
+                    Self::retire_buy_long(netuid, &who, &pos);
+                }
                 Side::Short | Side::Long => Self::retire_long(netuid, &who, &pos),
             }
             Self::deposit_event(Event::LongSettledOnDissolution {

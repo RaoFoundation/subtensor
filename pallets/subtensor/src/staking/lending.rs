@@ -36,6 +36,7 @@ use frame_support::{
     traits::tokens::{Preservation, fungible::Mutate},
     weights::{Weight, WeightMeter},
 };
+use safe_math::FixedExt;
 use sp_runtime::{DispatchError, traits::Zero};
 use substrate_fixed::types::U96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
@@ -468,16 +469,6 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
     ) -> DispatchResult {
-        Self::lending_take_stake_for(netuid, coldkey, hotkey, alpha, false)
-    }
-    /// Select the custody bucket for a borrow or buy long.
-    pub fn lending_take_stake_for(
-        netuid: NetUid,
-        coldkey: &T::AccountId,
-        hotkey: &T::AccountId,
-        alpha: AlphaBalance,
-        _buy: bool,
-    ) -> DispatchResult {
         let (_, _, available) = Self::stake_availability(coldkey, netuid);
         ensure!(available >= alpha, Error::<T>::StakeUnavailable);
         Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
@@ -486,6 +477,166 @@ impl<T: Config> Pallet<T> {
         ensure!(removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
         Self::cleanup_lock_if_zero(coldkey, netuid);
         Ok(())
+    }
+
+    /// Takes collateral for a buying long, including conviction-locked alpha. Returns the
+    /// exact lock state at open so the caller can preserve its decay and conviction.
+    pub fn lending_take_buy_long_stake(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+    ) -> Result<crate::staking::lock::LockState, DispatchError> {
+        ensure!(
+            Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid) >= alpha,
+            Error::<T>::NotEnoughStakeToWithdraw
+        );
+        Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
+        let now = Self::get_current_block_as_u64();
+        let mut model = Self::read_conviction_model_for_hotkey(coldkey, netuid, hotkey, now);
+        model.roll_forward(
+            now,
+            crate::UnlockRate::<T>::get(),
+            crate::MaturityRate::<T>::get(),
+        );
+        let lock = if model.individual_lock().locked_mass > alpha {
+            let whole = model.individual_lock().locked_mass;
+            let fraction = substrate_fixed::types::U64F64::saturating_from_num(alpha.to_u64())
+                .safe_div(substrate_fixed::types::U64F64::saturating_from_num(
+                    whole.to_u64(),
+                ));
+            let conviction = model.individual_lock().conviction.saturating_mul(fraction);
+            model.reduce(alpha, conviction);
+            crate::staking::lock::LockState {
+                locked_mass: alpha,
+                conviction,
+                last_update: now,
+            }
+        } else {
+            model.individual_lock().clone()
+        };
+        Self::save_conviction_model(coldkey, netuid, hotkey, model);
+        let removed =
+            Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
+        ensure!(removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
+        Ok(lock)
+    }
+
+    /// After Subtensor's generic lock migration, resynchronize the collateral record with
+    /// the individual lock already stored at its position's hotkey. No aggregate changes
+    /// are needed here: the generic migration has already moved the complete lock.
+    pub fn lending_lock_after_migration(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+        collateral_lock: &crate::staking::lock::LockState,
+    ) -> Option<crate::staking::lock::LockState> {
+        let whole = crate::Lock::<T>::get((coldkey, netuid, hotkey))?;
+        let now = Self::get_current_block_as_u64();
+        let contribution =
+            Self::lending_roll_lock(coldkey, netuid, hotkey, collateral_lock.clone());
+        // The generic move can reset conviction and then merge the complete source lock
+        // into an already-timestamped destination. Preserve both effects on the exact
+        // collateral contribution, rather than rolling from a stale timestamp a second
+        // time and recreating conviction after the reset.
+        let reset = whole.conviction == substrate_fixed::types::U64F64::from_num(0);
+        let contribution = if reset {
+            crate::staking::lock::LockState {
+                conviction: substrate_fixed::types::U64F64::from_num(0),
+                ..contribution
+            }
+        } else {
+            contribution
+        };
+        let mut contribution = Self::lending_roll_lock(coldkey, netuid, hotkey, contribution);
+        if reset {
+            contribution.conviction = substrate_fixed::types::U64F64::from_num(0);
+        }
+        contribution.last_update = contribution.last_update.max(whole.last_update).min(now);
+        contribution.locked_mass = contribution.locked_mass.min(whole.locked_mass);
+        contribution.conviction = contribution.conviction.min(whole.conviction);
+        (!contribution.is_zero()).then_some(contribution)
+    }
+
+    /// Roll only the collateral contribution, independently of other stake locked on this
+    /// hotkey. This is an arithmetic helper: it reads the hotkey's decay policy but does
+    /// not mutate storage.
+    pub fn lending_roll_lock(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+        lock: crate::staking::lock::LockState,
+    ) -> crate::staking::lock::LockState {
+        Self::roll_lending_lock(
+            lock,
+            Self::get_current_block_as_u64(),
+            crate::UnlockRate::<T>::get(),
+            crate::MaturityRate::<T>::get(),
+            Self::is_subnet_owner_hotkey(netuid, hotkey),
+            Self::is_perpetual_lock(coldkey, netuid),
+        )
+    }
+
+    /// Reduces the exact lock of an open buying long after collateral was sold. Returns the
+    /// remaining state for its side-table record; the hotkey aggregate receives the same
+    /// reduction, and no TAO is paid to the holder.
+    pub fn lending_reduce_buy_long_lock(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        collateral_lock: crate::staking::lock::LockState,
+        amount: AlphaBalance,
+    ) -> Option<crate::staking::lock::LockState> {
+        let now = Self::get_current_block_as_u64();
+        let collateral_lock = Self::roll_lending_lock(
+            collateral_lock,
+            now,
+            crate::UnlockRate::<T>::get(),
+            crate::MaturityRate::<T>::get(),
+            Self::is_subnet_owner_hotkey(netuid, hotkey),
+            Self::is_perpetual_lock(coldkey, netuid),
+        );
+        let mut model = Self::read_conviction_model_for_hotkey(coldkey, netuid, hotkey, now);
+        model.roll_forward(
+            now,
+            crate::UnlockRate::<T>::get(),
+            crate::MaturityRate::<T>::get(),
+        );
+        let lock = collateral_lock;
+        let burn = amount.min(lock.locked_mass);
+        let fraction = substrate_fixed::types::U64F64::saturating_from_num(burn.to_u64()).safe_div(
+            substrate_fixed::types::U64F64::saturating_from_num(lock.locked_mass.to_u64()),
+        );
+        let conviction = lock.conviction.saturating_mul(fraction);
+        let mut remaining = crate::staking::lock::LockState {
+            locked_mass: lock.locked_mass.saturating_sub(burn),
+            conviction: lock.conviction.saturating_sub(conviction),
+            last_update: now,
+        };
+        if !burn.is_zero() {
+            // The individual lock continues to describe the stake that will return.
+            // Only the aggregate records collateral that is currently off-stake.
+            model.reduce_aggregate(burn, conviction);
+            if model.individual_lock().locked_mass >= lock.locked_mass {
+                model.set_individual_lock(remaining.clone());
+            }
+            Self::deposit_event(crate::Event::LendingBuyLongLockReduced {
+                coldkey: coldkey.clone(),
+                hotkey: hotkey.clone(),
+                netuid,
+                amount: burn,
+            });
+        }
+
+        if remaining.is_zero() {
+            remaining = crate::staking::lock::LockState {
+                locked_mass: AlphaBalance::ZERO,
+                conviction: substrate_fixed::types::U64F64::from_num(0),
+                last_update: now,
+            };
+        }
+        Self::save_conviction_model(coldkey, netuid, hotkey, model);
+        Some(remaining)
     }
 
     /// Takes `hotkey` off the list of staking hotkeys of `coldkey` if nothing keeps it
@@ -523,18 +674,20 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
     ) -> Result<T::AccountId, DispatchError> {
-        Self::lending_return_stake_for(netuid, coldkey, hotkey, alpha, false)
+        Self::lending_return_stake_for(netuid, coldkey, hotkey, alpha, None)
+            .map(|(destination, _)| destination)
     }
-    /// Select the custody bucket for a borrow or buy long.
+    /// Select the custody bucket for a borrow or buy long. For a fallback return of
+    /// conviction-collateral, the lock is moved with it and its actual state is returned.
     pub fn lending_return_stake_for(
         netuid: NetUid,
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
-        _buy: bool,
-    ) -> Result<T::AccountId, DispatchError> {
+        collateral_lock: Option<(T::AccountId, crate::staking::lock::LockState)>,
+    ) -> Result<(T::AccountId, Option<crate::staking::lock::LockState>), DispatchError> {
         if alpha.is_zero() {
-            return Ok(hotkey.clone());
+            return Ok((hotkey.clone(), None));
         }
         // A retired hotkey becomes the holder's again, if the holder's list admits it and
         // the hotkey rules allow. If they do not, it is no hotkey account and cannot take
@@ -549,8 +702,11 @@ impl<T: Config> Pallet<T> {
                 .filter(|owner_hotkey| Self::lending_can_stake_on(coldkey, owner_hotkey))
                 .ok_or(Error::<T>::HotKeyAccountNotExists)?
         };
+        let moved = collateral_lock.map(|(source, lock)| {
+            Self::move_lending_lock_to_hotkey(coldkey, netuid, &source, &destination, &lock)
+        });
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(&destination, coldkey, netuid, alpha);
-        Ok(destination)
+        Ok((destination, moved))
     }
 
     /// Whether stake of `coldkey` on `hotkey` is a position the holder can use: `hotkey`
@@ -770,6 +926,19 @@ impl<T: Config> Pallet<T> {
     }
 }
 
+/// Runtime-specific signed-transaction overhead used to size the coldkey-swap declaration.
+/// A runtime implements this with its actual transaction-extension pipeline. Pallet mocks
+/// use `()` and retain the call-only envelope.
+pub trait ColdkeySwapWeightBudget<AccountId> {
+    fn transaction_extension_weight(announced: bool) -> Weight;
+}
+
+impl<AccountId> ColdkeySwapWeightBudget<AccountId> for () {
+    fn transaction_extension_weight(_announced: bool) -> Weight {
+        Weight::zero()
+    }
+}
+
 /// Why lending stops a coldkey swap that is being carried out: the new coldkey holds an
 /// open lending position.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -793,9 +962,19 @@ pub trait LendingInterface<AccountId> {
         old: &AccountId,
         new: &AccountId,
     ) -> Result<Weight, DestinationHoldsLendingPositions>;
-    /// Upper bound of the weight of [`Self::coldkey_swap_destination_ok`] and
-    /// [`Self::on_coldkey_swap`] together.
-    fn coldkey_swap_weight() -> Weight;
+    /// Pre-dispatch bound of the admission checks and a re-key within the supplied block
+    /// budget. The runtime sizes this to the remaining normal-extrinsic allowance.
+    fn coldkey_swap_weight(budget: Weight) -> Weight;
+    /// Weight of counting the source holder's lending positions. The destination admission
+    /// check does not read the source list.
+    fn coldkey_swap_source_weight() -> Weight;
+    /// Measured admission checks plus the re-key of `positions` source positions.
+    fn coldkey_swap_actual_weight(positions: u32) -> Weight;
+    /// Number of source positions whose re-key must fit the pre-dispatch envelope.
+    fn coldkey_swap_positions(old: &AccountId, new: &AccountId) -> u32;
+    /// Reconcile collateral contributions after the generic coldkey lock migration.
+    /// Called inside the same transaction, after `migrate_coldkey_locks`.
+    fn on_coldkey_locks_migrated(old: &AccountId, new: &AccountId);
     /// Settles every lending position of a dissolved subnet. The cleanup calls it once,
     /// when it has counted the subnet's alpha and before it pays any of the subnet's pot.
     /// `counted_alpha` is that count: the alpha value of the subnet's stakers and of the
@@ -831,10 +1010,18 @@ pub trait LendingInterface<AccountId> {
     fn root_stake_locked(coldkey: &AccountId, hotkey: &AccountId) -> u64;
     /// The root stake of `coldkey` that open shorts hold locked, on all its hotkeys.
     fn total_root_stake_locked(coldkey: &AccountId) -> u64;
-    /// A hotkey swap moved the root stake of `coldkey` from `old_hotkey` to `new_hotkey`:
-    /// the locks of its shorts on that stake follow it. Not called for stake the swap
-    /// keeps on `old_hotkey`.
-    fn on_hotkey_swap(coldkey: &AccountId, old_hotkey: &AccountId, new_hotkey: &AccountId);
+    /// A hotkey swap moved a lock of `coldkey` from `old_hotkey` to `new_hotkey` on
+    /// `netuid`: the locks of its shorts and any buy-long collateral on that stake follow
+    /// it. Not called for stake the swap keeps on `old_hotkey`.
+    fn on_hotkey_swap(
+        coldkey: &AccountId,
+        old_hotkey: &AccountId,
+        new_hotkey: &AccountId,
+        netuid: NetUid,
+    );
+    /// Keep buy-long collateral accounting attached to a conviction lock after its
+    /// natural expiry or an explicit move to another hotkey.
+    fn on_lock_change(coldkey: &AccountId, netuid: NetUid, hotkey: &AccountId);
 }
 
 impl<AccountId> LendingInterface<AccountId> for () {
@@ -853,9 +1040,23 @@ impl<AccountId> LendingInterface<AccountId> for () {
         Ok(Weight::zero())
     }
 
-    fn coldkey_swap_weight() -> Weight {
+    fn coldkey_swap_weight(_budget: Weight) -> Weight {
         Weight::zero()
     }
+
+    fn coldkey_swap_source_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn coldkey_swap_actual_weight(_positions: u32) -> Weight {
+        Weight::zero()
+    }
+
+    fn coldkey_swap_positions(_old: &AccountId, _new: &AccountId) -> u32 {
+        0
+    }
+
+    fn on_coldkey_locks_migrated(_old: &AccountId, _new: &AccountId) {}
 
     fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
         (Weight::zero(), 0)
@@ -881,5 +1082,13 @@ impl<AccountId> LendingInterface<AccountId> for () {
         0
     }
 
-    fn on_hotkey_swap(_coldkey: &AccountId, _old_hotkey: &AccountId, _new_hotkey: &AccountId) {}
+    fn on_hotkey_swap(
+        _coldkey: &AccountId,
+        _old_hotkey: &AccountId,
+        _new_hotkey: &AccountId,
+        _netuid: NetUid,
+    ) {
+    }
+
+    fn on_lock_change(_coldkey: &AccountId, _netuid: NetUid, _hotkey: &AccountId) {}
 }

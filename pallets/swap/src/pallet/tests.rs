@@ -48,6 +48,31 @@ mod dispatchables {
     }
 
     #[test]
+    fn test_default_fee_rate_preserves_subnet_overrides_and_allows_zero() {
+        new_test_ext().execute_with(|| {
+            let netuid = NetUid::from(1);
+            assert_eq!(DefaultFeeRateStore::<Test>::get(), 33);
+            assert_noop!(
+                Swap::set_default_fee_rate(RuntimeOrigin::signed(666), 0),
+                DispatchError::BadOrigin
+            );
+            assert_ok!(Swap::set_default_fee_rate(RuntimeOrigin::root(), 0));
+            assert_eq!(DefaultFeeRateStore::<Test>::get(), 0);
+            assert_eq!(Swap::effective_fee_rate(netuid), 0);
+            assert_ok!(Swap::set_fee_rate(RuntimeOrigin::root(), netuid, 500));
+            assert_ok!(Swap::set_default_fee_rate(RuntimeOrigin::root(), 22));
+            assert_eq!(Swap::effective_fee_rate(netuid), 500);
+            assert_eq!(Swap::effective_fee_rate(NetUid::from(2)), 22);
+            assert_ok!(Swap::clear_fee_rate(RuntimeOrigin::root(), netuid));
+            assert_eq!(Swap::effective_fee_rate(netuid), 22);
+            assert_noop!(
+                Swap::set_default_fee_rate(RuntimeOrigin::root(), MaxFeeRate::get() + 1),
+                Error::<Test>::FeeRateTooHigh
+            );
+        });
+    }
+
+    #[test]
     fn test_set_fee_rate() {
         new_test_ext().execute_with(|| {
             let netuid = NetUid::from(1);
@@ -61,7 +86,7 @@ mod dispatchables {
             assert_ok!(Swap::set_fee_rate(RuntimeOrigin::root(), netuid, fee_rate));
 
             // Check that fee rate was set correctly
-            assert_eq!(FeeRate::<Test>::get(netuid), fee_rate);
+            assert_eq!(Swap::effective_fee_rate(netuid), fee_rate);
 
             // Verify fee rate validation - should fail if too high
             let too_high_fee = MaxFeeRate::get() + 1;
@@ -704,7 +729,7 @@ fn test_swap_basic() {
             let alpha_reserve = AlphaReserve::reserve(netuid.into()).to_u64();
 
             // Expected fee amount
-            let fee_rate = FeeRate::<Test>::get(netuid) as f64 / u16::MAX as f64;
+            let fee_rate = Swap::effective_fee_rate(netuid) as f64 / u16::MAX as f64;
             let expected_fee = (swap_amount as f64 * fee_rate) as u64;
 
             // Calculate expected output amount using f64 math

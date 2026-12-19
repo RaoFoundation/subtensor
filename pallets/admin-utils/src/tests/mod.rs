@@ -26,6 +26,68 @@ mod swap_basket_liquidity_cap;
 use mock::*;
 
 #[test]
+fn test_sudo_set_transaction_and_key_costs() {
+    new_test_ext().execute_with(|| {
+        use subtensor_transaction_fee::transaction_fee_parameters::*;
+        assert_eq!(
+            WeightFeePerRefTime::<Test>::get(),
+            sp_runtime::Perbill::from_parts(250_000)
+        );
+        assert_eq!(
+            LengthFeePerByte::<Test>::get(),
+            sp_runtime::Perbill::from_parts(500_000_000)
+        );
+        assert_eq!(OperationalFeeMultiplier::<Test>::get(), 5);
+        assert_eq!(
+            MinimumFeeMultiplier::<Test>::get(),
+            sp_runtime::FixedU128::from_u32(1)
+        );
+        assert_eq!(ColdkeySwapCost::<Test>::get(), TaoBalance::new(100_000_000));
+        assert_eq!(HotkeySwapCost::<Test>::get(), TaoBalance::new(1_000_000));
+        assert_noop!(
+            AdminUtils::sudo_set_weight_fee(RuntimeOrigin::signed(U256::from(1)), 0),
+            DispatchError::BadOrigin
+        );
+        assert_ok!(AdminUtils::sudo_set_weight_fee(RuntimeOrigin::root(), 0));
+        assert_ok!(AdminUtils::sudo_set_length_fee(RuntimeOrigin::root(), 0));
+        assert_ok!(AdminUtils::sudo_set_operational_fee_multiplier(
+            RuntimeOrigin::root(),
+            0
+        ));
+        assert_ok!(AdminUtils::sudo_set_minimum_fee_multiplier(
+            RuntimeOrigin::root(),
+            sp_runtime::FixedU128::from_u32(0)
+        ));
+        assert_ok!(AdminUtils::sudo_set_default_swap_fee_rate(
+            RuntimeOrigin::root(),
+            0
+        ));
+        assert_ok!(AdminUtils::sudo_set_coldkey_swap_cost(
+            RuntimeOrigin::root(),
+            TaoBalance::ZERO
+        ));
+        assert_ok!(AdminUtils::sudo_set_hotkey_swap_cost(
+            RuntimeOrigin::root(),
+            TaoBalance::ZERO
+        ));
+        assert!(WeightFeePerRefTime::<Test>::get().is_zero());
+        assert!(LengthFeePerByte::<Test>::get().is_zero());
+        assert_eq!(OperationalFeeMultiplier::<Test>::get(), 0);
+        assert_eq!(
+            MinimumFeeMultiplier::<Test>::get(),
+            sp_runtime::FixedU128::from_u32(0)
+        );
+        assert_eq!(
+            pallet_transaction_payment::NextFeeMultiplier::<Test>::get(),
+            sp_runtime::FixedU128::from_u32(0)
+        );
+        assert_eq!(pallet_subtensor_swap::DefaultFeeRateStore::<Test>::get(), 0);
+        assert_eq!(ColdkeySwapCost::<Test>::get(), TaoBalance::ZERO);
+        assert_eq!(HotkeySwapCost::<Test>::get(), TaoBalance::ZERO);
+    });
+}
+
+#[test]
 fn test_sudo_set_hashed_account_registration_deposit() {
     new_test_ext().execute_with(|| {
         let default = TaoBalance::new(200_000_000);

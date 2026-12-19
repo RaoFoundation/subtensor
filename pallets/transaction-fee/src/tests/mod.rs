@@ -17,6 +17,57 @@ use mock::*;
 mod mock;
 mod recycling;
 
+#[test]
+fn operational_multiplier_metadata_default_does_not_require_externalities() {
+    use frame_support::traits::Get;
+
+    assert_eq!(crate::RuntimeOperationalFeeMultiplier::<Test>::get(), 5);
+}
+
+#[test]
+fn fee_parameters_have_spec_600_defaults_and_take_effect_immediately() {
+    new_test_ext().execute_with(|| {
+        use frame_support::traits::Get;
+        use frame_support::weights::{Weight, WeightToFee};
+        use pallet_transaction_payment::MultiplierUpdate;
+        assert_eq!(
+            crate::LinearWeightToFee::<Test>::weight_to_fee(&Weight::from_parts(1_000_000, 0)),
+            TaoBalance::new(250)
+        );
+        assert_eq!(
+            crate::LinearLengthToFee::<Test>::weight_to_fee(&Weight::from_parts(100, 0)),
+            TaoBalance::new(50)
+        );
+        assert_eq!(
+            crate::StorageFeeMultiplier::<Test>::min(),
+            sp_runtime::FixedU128::from_u32(1)
+        );
+        assert_eq!(crate::RuntimeOperationalFeeMultiplier::<Test>::get(), 5);
+        crate::transaction_fee_parameters::WeightFeePerRefTime::<Test>::put(
+            sp_runtime::Perbill::zero(),
+        );
+        crate::transaction_fee_parameters::LengthFeePerByte::<Test>::put(
+            sp_runtime::Perbill::zero(),
+        );
+        crate::transaction_fee_parameters::MinimumFeeMultiplier::<Test>::put(
+            sp_runtime::FixedU128::zero(),
+        );
+        crate::transaction_fee_parameters::OperationalFeeMultiplier::<Test>::put(0);
+        assert!(
+            crate::LinearWeightToFee::<Test>::weight_to_fee(&Weight::from_parts(1_000_000, 0))
+                .is_zero()
+        );
+        assert!(
+            crate::LinearLengthToFee::<Test>::weight_to_fee(&Weight::from_parts(100, 0)).is_zero()
+        );
+        assert_eq!(
+            crate::StorageFeeMultiplier::<Test>::min(),
+            sp_runtime::FixedU128::zero()
+        );
+        assert_eq!(crate::RuntimeOperationalFeeMultiplier::<Test>::get(), 0);
+    });
+}
+
 fn mark_collateral(netuid: NetUid, hotkey: &U256, coldkey: &U256, locked: AlphaBalance) {
     MinerCollateral::<Test>::insert(
         (netuid, hotkey, coldkey),

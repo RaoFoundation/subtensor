@@ -10062,6 +10062,7 @@ dependencies = [
  "pallet-scheduler",
  "pallet-subtensor",
  "pallet-subtensor-swap",
+ "pallet-transaction-payment",
  "parity-scale-codec",
  "scale-info",
  "sp-consensus-aura",
@@ -10078,6 +10079,7 @@ dependencies = [
  "subtensor-pq-consensus",
  "subtensor-runtime-common",
  "subtensor-swap-interface",
+ "subtensor-transaction-fee",
 ]
 
 [[package]]
@@ -20189,6 +20191,7 @@ dependencies = [
  "pallet-subtensor-proxy",
  "pallet-subtensor-swap",
  "pallet-timestamp",
+ "pallet-transaction-payment",
  "parity-scale-codec",
  "precompile-utils",
  "scale-info",
@@ -20201,6 +20204,7 @@ dependencies = [
  "subtensor-pq-consensus",
  "subtensor-runtime-common",
  "subtensor-swap-interface",
+ "subtensor-transaction-fee",
 ]
 
 [[package]]
@@ -20276,6 +20280,7 @@ dependencies = [
  "sp-consensus-aura",
  "sp-consensus-grandpa",
  "sp-core",
+ "sp-externalities",
  "sp-io",
  "sp-runtime",
  "sp-std",

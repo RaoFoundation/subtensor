@@ -37,32 +37,97 @@ fn new_test_ext() -> sp_io::TestExternalities {
 
 #[test]
 fn weight_to_fee_charges_a_quarter_rao_per_thousand_ref_time() {
-    let fee =
-        |ref_time: u64| LinearWeightToFee::weight_to_fee(&Weight::from_parts(ref_time, u64::MAX));
-    assert_eq!(fee(0), TaoBalance::new(0));
-    // One EVM gas maps to 40_000 ref_time: 10 rao, the same as the 10 gwei default gas price.
-    assert_eq!(fee(40_000), TaoBalance::new(10));
-    assert_eq!(fee(1_000_000_000), TaoBalance::new(250_000));
-    // `transfer_keep_alive` call weight on 467: 56_012.75 rounds to nearest.
-    assert_eq!(fee(224_051_000), TaoBalance::new(56_013));
-    assert_eq!(fee(u64::MAX), TaoBalance::new(4_611_686_018_427_388));
-    // proof_size never prices.
-    assert_eq!(
-        LinearWeightToFee::weight_to_fee(&Weight::from_parts(0, u64::MAX)),
-        TaoBalance::new(0)
-    );
+    new_test_ext().execute_with(|| {
+        let fee = |ref_time: u64| {
+            LinearWeightToFee::<Runtime>::weight_to_fee(&Weight::from_parts(ref_time, u64::MAX))
+        };
+        assert_eq!(fee(0), TaoBalance::new(0));
+        // One EVM gas maps to 40_000 ref_time: 10 rao, the same as the 10 gwei default gas price.
+        assert_eq!(fee(40_000), TaoBalance::new(10));
+        assert_eq!(fee(1_000_000_000), TaoBalance::new(250_000));
+        // `transfer_keep_alive` call weight on 467: 56_012.75 rounds to nearest.
+        assert_eq!(fee(224_051_000), TaoBalance::new(56_013));
+        assert_eq!(fee(u64::MAX), TaoBalance::new(4_611_686_018_427_388));
+        // proof_size never prices.
+        assert_eq!(
+            LinearWeightToFee::<Runtime>::weight_to_fee(&Weight::from_parts(0, u64::MAX)),
+            TaoBalance::new(0)
+        );
+    });
 }
 
 #[test]
 fn length_to_fee_charges_half_a_rao_per_byte() {
-    let fee = |len: u64| LinearLengthToFee::weight_to_fee(&Weight::from_parts(len, 0));
-    assert_eq!(fee(0), TaoBalance::new(0));
-    // Half a rao is a tie and rounds down.
-    assert_eq!(fee(1), TaoBalance::new(0));
-    assert_eq!(fee(3), TaoBalance::new(1));
-    assert_eq!(fee(150), TaoBalance::new(75));
-    assert_eq!(fee(151), TaoBalance::new(75));
-    assert_eq!(fee(u64::MAX), TaoBalance::new(u64::MAX / 2));
+    new_test_ext().execute_with(|| {
+        let fee =
+            |len: u64| LinearLengthToFee::<Runtime>::weight_to_fee(&Weight::from_parts(len, 0));
+        assert_eq!(fee(0), TaoBalance::new(0));
+        // Half a rao is a tie and rounds down.
+        assert_eq!(fee(1), TaoBalance::new(0));
+        assert_eq!(fee(3), TaoBalance::new(1));
+        assert_eq!(fee(150), TaoBalance::new(75));
+        assert_eq!(fee(151), TaoBalance::new(75));
+        assert_eq!(fee(u64::MAX), TaoBalance::new(u64::MAX / 2));
+    });
+}
+
+#[test]
+fn storage_fee_parameters_apply_to_the_shared_runtime_quote_immediately() {
+    use frame_support::traits::Get;
+    use pallet_transaction_payment::MultiplierUpdate;
+
+    new_test_ext().execute_with(|| {
+        let call = RuntimeCall::Balances(pallet_balances::Call::<Runtime>::transfer_keep_alive {
+            dest: AccountId::from([2_u8; 32]).into(),
+            value: TaoBalance::new(1_000_000_000),
+        });
+        let info = call.get_dispatch_info();
+        subtensor_transaction_fee::transaction_fee_parameters::WeightFeePerRefTime::<Runtime>::put(
+            sp_runtime::Perbill::zero(),
+        );
+        subtensor_transaction_fee::transaction_fee_parameters::LengthFeePerByte::<Runtime>::put(
+            sp_runtime::Perbill::zero(),
+        );
+        subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<Runtime>::put(
+            sp_runtime::FixedU128::from_u32(0),
+        );
+        subtensor_transaction_fee::transaction_fee_parameters::OperationalFeeMultiplier::<Runtime>::put(0);
+        pallet_transaction_payment::NextFeeMultiplier::<Runtime>::put(sp_runtime::FixedU128::from_u32(0));
+        assert_eq!(
+            TransactionPayment::compute_fee(147, &info, TaoBalance::new(0)),
+            TaoBalance::new(0)
+        );
+        assert_eq!(
+            <Runtime as pallet_transaction_payment::Config>::FeeMultiplierUpdate::min(),
+            sp_runtime::FixedU128::from_u32(0)
+        );
+        assert_eq!(
+            <Runtime as pallet_transaction_payment::Config>::OperationalFeeMultiplier::get(),
+            0
+        );
+        assert_eq!(
+            <Runtime as pallet_subtensor::Config>::KeySwapCost::get(),
+            TaoBalance::new(100_000_000)
+        );
+        assert_eq!(
+            <Runtime as pallet_subtensor::Config>::KeySwapOnSubnetCost::get(),
+            TaoBalance::new(1_000_000)
+        );
+        subtensor_transaction_fee::transaction_fee_parameters::ColdkeySwapCost::<Runtime>::put(
+            TaoBalance::new(0),
+        );
+        subtensor_transaction_fee::transaction_fee_parameters::HotkeySwapCost::<Runtime>::put(TaoBalance::new(
+            0,
+        ));
+        assert_eq!(
+            <Runtime as pallet_subtensor::Config>::KeySwapCost::get(),
+            TaoBalance::new(0)
+        );
+        assert_eq!(
+            <Runtime as pallet_subtensor::Config>::KeySwapOnSubnetCost::get(),
+            TaoBalance::new(0)
+        );
+    });
 }
 
 #[test]

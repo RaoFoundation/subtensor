@@ -274,7 +274,7 @@ impl<T: Config> Pallet<T> {
         let fee_rate = if drop_fees || mechanism != 1 {
             0
         } else {
-            FeeRate::<T>::get(netuid)
+            Self::effective_fee_rate(netuid)
         };
 
         let current_price = Self::price_for_state(mechanism, alpha_reserve, tao_reserve, &balancer);
@@ -349,7 +349,7 @@ impl<T: Config> Pallet<T> {
         if drop_fees || T::SubnetInfo::mechanism(netuid) != 1 {
             return C::ZERO;
         }
-        Self::fee_amount_for_rate(amount, FeeRate::<T>::get(netuid))
+        Self::fee_amount_for_rate(amount, Self::effective_fee_rate(netuid))
     }
 
     /// Returns the protocol account ID

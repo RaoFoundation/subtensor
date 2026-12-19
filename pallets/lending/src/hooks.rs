@@ -8,8 +8,8 @@ use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    BuyLongPositions, Config, Event, HolderPositions, LongPositions, Pallet, Positions,
-    RootStakeLockedTotal, ShortRootCollateral, WeightInfo, types::Side,
+    BuyLongLockedCollateral, BuyLongPositions, Config, Event, HolderPositions, LongPositions,
+    Pallet, Positions, RootStakeLockedTotal, ShortRootCollateral, WeightInfo, types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -80,6 +80,9 @@ impl<T: Config> Pallet<T> {
                     };
                     let moved = (pos.charge_by, pos.opened_at);
                     BuyLongPositions::<T>::insert(netuid, new, pos);
+                    if let Some(locked) = BuyLongLockedCollateral::<T>::take(netuid, old) {
+                        BuyLongLockedCollateral::<T>::insert(netuid, new, locked);
+                    }
                     moved
                 }
             };
@@ -104,11 +107,57 @@ impl<T: Config> Pallet<T> {
         Ok(Self::rekey_weight(moved))
     }
 
+    /// The destination-check formula was generated with the old 32-entry holder list. Increase
+    /// its proof to FRAME's current storage bound and cover the new side-table key/value read.
+    /// No generated execution-time formula is extrapolated beyond its measured range.
+    fn coldkey_swap_proof_correction() -> u64 {
+        use codec::MaxEncodedLen as _;
+        use frame_support::{StorageHasher as _, traits::StorageInfoTrait as _};
+
+        let current_holder_proof = u64::from(
+            HolderPositions::<T>::storage_info()
+                .first()
+                .and_then(|info| info.max_size)
+                .unwrap_or(u32::MAX),
+        );
+        let old_holder_proof = u64::try_from(
+            frame_support::Blake2_128Concat::max_len::<T::AccountId>()
+                .saturating_add(4usize.saturating_mul(32).saturating_add(2)),
+        )
+        .unwrap_or(u64::MAX);
+        let locked_collateral_proof = u64::try_from(
+            frame_support::Identity::max_len::<NetUid>()
+                .saturating_add(frame_support::Blake2_128Concat::max_len::<T::AccountId>())
+                .saturating_add(
+                    <(T::AccountId, pallet_subtensor::staking::lock::LockState)>::max_encoded_len(),
+                ),
+        )
+        .unwrap_or(u64::MAX);
+        current_holder_proof
+            .saturating_sub(old_holder_proof)
+            .saturating_add(locked_collateral_proof)
+    }
+
+    /// Lock reconciliation follows the moved holder list. Bound it by that list even if a
+    /// stale entry skips its own position move; the storage cap also bounds the holder-list
+    /// proof independently of the smaller swap-admission cap.
+    fn reconciliation_weight() -> Weight {
+        T::DbWeight::get().reads_writes(
+            u64::from(T::MaxPositionsPerHolder::get()).saturating_mul(4),
+            u64::from(T::MaxPositionsPerHolder::get()),
+        )
+    }
+
     /// The weight of the re-key of `moved` positions: the measured weight of that many
-    /// shorts or that many longs, whichever is larger, so it covers any mix of the two.
+    /// shorts or that many longs, whichever is larger, plus the optional locked-collateral
+    /// row moved with each buy-long. The generated formulas were measured through 32.
     fn rekey_weight(moved: u32) -> Weight {
         <T as Config>::WeightInfo::rekey_positions(moved)
             .max(<T as Config>::WeightInfo::rekey_long_positions(moved))
+            .saturating_add(
+                T::DbWeight::get()
+                    .reads_writes(u64::from(moved).saturating_mul(2), u64::from(moved)),
+            )
     }
 }
 
@@ -119,9 +168,13 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         old == new || HolderPositions::<T>::decode_len(new).unwrap_or(0) == 0
     }
 
-    /// Both holders' position lists, as measured.
+    /// Both holders' position lists, plus lock reconciliation over the moved source list.
+    /// Reconciliation reads the side table, position, migrated individual lock, and two
+    /// decay-policy rows for each holder-list entry.
     fn coldkey_swap_admission_weight() -> Weight {
         <T as Config>::WeightInfo::coldkey_swap_destination_ok()
+            .saturating_add(Weight::from_parts(0, Self::coldkey_swap_proof_correction()))
+            .saturating_add(Self::reconciliation_weight())
     }
 
     fn on_coldkey_swap(
@@ -131,11 +184,66 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         Self::rekey_positions(old, new)
     }
 
-    /// The admission check and the measured re-key of the most positions the old key can
-    /// hold, `MaxPositionsPerHolder`, all of the side that costs more to move.
-    fn coldkey_swap_weight() -> Weight {
+    fn on_coldkey_locks_migrated(_old: &T::AccountId, new: &T::AccountId) {
+        for (_, netuid) in HolderPositions::<T>::get(new) {
+            let Some((_, lock)) = BuyLongLockedCollateral::<T>::take(netuid, new) else {
+                continue;
+            };
+            let Some(pos) = BuyLongPositions::<T>::get(netuid, new) else {
+                continue;
+            };
+            if let Some(moved) = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
+                new,
+                netuid,
+                &pos.hotkey,
+                &lock,
+            ) {
+                BuyLongLockedCollateral::<T>::insert(netuid, new, (pos.hotkey.clone(), moved));
+            }
+        }
+    }
+
+    /// Fit the largest whole-position re-key into the caller's normal-extrinsic budget,
+    /// capped at the range of the existing measurements. Actual admission still uses the
+    /// source count, so combinations with other coldkey work fail closed before mutation.
+    fn coldkey_swap_weight(budget: Weight) -> Weight {
+        let empty = Self::coldkey_swap_actual_weight(0);
+        if !empty.all_lte(budget) {
+            return empty;
+        }
+        let mut low = 0;
+        let mut high = T::MaxPositionsPerHolder::get().min(crate::MAX_COLDKEY_SWAP_REKEY_POSITIONS);
+        while low < high {
+            let middle = low.saturating_add(high).saturating_add(1) / 2;
+            if Self::coldkey_swap_actual_weight(middle).all_lte(budget) {
+                low = middle;
+            } else {
+                high = middle.saturating_sub(1);
+            }
+        }
+        Self::coldkey_swap_actual_weight(low)
+    }
+
+    fn coldkey_swap_source_weight() -> Weight {
+        T::DbWeight::get().reads(1)
+    }
+
+    fn coldkey_swap_actual_weight(positions: u32) -> Weight {
         Self::coldkey_swap_admission_weight()
-            .saturating_add(Self::rekey_weight(T::MaxPositionsPerHolder::get()))
+            .saturating_add(Self::coldkey_swap_source_weight())
+            .saturating_add(if positions == 0 {
+                Weight::zero()
+            } else {
+                Self::rekey_weight(positions)
+            })
+    }
+
+    fn coldkey_swap_positions(old: &T::AccountId, new: &T::AccountId) -> u32 {
+        if old == new {
+            0
+        } else {
+            HolderPositions::<T>::decode_len(old).unwrap_or(0) as u32
+        }
     }
 
     fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128) {
@@ -197,7 +305,41 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         coldkey: &T::AccountId,
         old_hotkey: &T::AccountId,
         new_hotkey: &T::AccountId,
+        netuid: NetUid,
     ) {
         Self::swap_root_collateral_hotkey(coldkey, old_hotkey, new_hotkey);
+        if let Some(mut pos) = BuyLongPositions::<T>::get(netuid, coldkey)
+            && pos.hotkey == *old_hotkey
+        {
+            pos.hotkey = new_hotkey.clone();
+            BuyLongPositions::<T>::insert(netuid, coldkey, pos);
+        }
+        if let Some((_, lock)) = BuyLongLockedCollateral::<T>::take(netuid, coldkey)
+            && let Some(pos) = BuyLongPositions::<T>::get(netuid, coldkey)
+        {
+            // Subtensor has already moved the complete individual and aggregate lock.
+            // Synchronize the collateral contribution with the destination's stored state;
+            // do not subtract or merge the individual lock a second time.
+            if let Some(moved) = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
+                coldkey,
+                netuid,
+                &pos.hotkey,
+                &lock,
+            ) {
+                BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (new_hotkey.clone(), moved));
+            }
+        }
+    }
+
+    fn on_lock_change(coldkey: &T::AccountId, netuid: NetUid, hotkey: &T::AccountId) {
+        if let Some((source, lock)) = BuyLongLockedCollateral::<T>::take(netuid, coldkey)
+            && source == *hotkey
+        {
+            let lock =
+                pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, hotkey, lock);
+            if !lock.is_zero() {
+                BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, lock));
+            }
+        }
     }
 }

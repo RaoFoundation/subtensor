@@ -65,21 +65,157 @@ fn linear_polynomial(coeff_frac: Perbill) -> WeightToFeeCoefficients<TaoBalance>
     smallvec![coefficient] as WeightToFeeCoefficients<TaoBalance>
 }
 
-pub struct LinearWeightToFee;
-impl WeightToFeePolynomial for LinearWeightToFee {
-    type Balance = TaoBalance;
+/// No dispatchable pallet: AdminUtils writes these parameters after root authorization.
+#[allow(clippy::expect_used)] // FRAME-generated storage and metadata code.
+#[frame_support::pallet]
+pub mod transaction_fee_parameters {
+    use frame_support::pallet_prelude::*;
+    use sp_runtime::{FixedU128, Perbill};
 
-    fn polynomial() -> WeightToFeeCoefficients<Self::Balance> {
-        linear_polynomial(WEIGHT_FEE_PER_REF_TIME)
+    #[pallet::pallet]
+    #[pallet::without_storage_info]
+    pub struct Pallet<T>(_);
+    #[pallet::config]
+    pub trait Config: frame_system::Config {}
+
+    #[pallet::type_value]
+    pub fn DefaultWeightFee() -> Perbill {
+        super::WEIGHT_FEE_PER_REF_TIME
+    }
+    #[pallet::storage]
+    pub type WeightFeePerRefTime<T: Config> =
+        StorageValue<_, Perbill, ValueQuery, DefaultWeightFee>;
+    #[pallet::type_value]
+    pub fn DefaultLengthFee() -> Perbill {
+        super::LENGTH_FEE_PER_BYTE
+    }
+    #[pallet::storage]
+    pub type LengthFeePerByte<T: Config> = StorageValue<_, Perbill, ValueQuery, DefaultLengthFee>;
+    #[pallet::type_value]
+    pub fn DefaultOperationalMultiplier() -> u8 {
+        5
+    }
+    #[pallet::storage]
+    pub type OperationalFeeMultiplier<T: Config> =
+        StorageValue<_, u8, ValueQuery, DefaultOperationalMultiplier>;
+    #[pallet::type_value]
+    pub fn DefaultMinimumMultiplier() -> FixedU128 {
+        FixedU128::from_u32(1)
+    }
+    #[pallet::storage]
+    pub type MinimumFeeMultiplier<T: Config> =
+        StorageValue<_, FixedU128, ValueQuery, DefaultMinimumMultiplier>;
+
+    #[pallet::type_value]
+    pub fn DefaultColdkeySwapCost() -> subtensor_runtime_common::TaoBalance {
+        subtensor_runtime_common::TaoBalance::new(100_000_000)
+    }
+    #[pallet::storage]
+    pub type ColdkeySwapCost<T: Config> =
+        StorageValue<_, subtensor_runtime_common::TaoBalance, ValueQuery, DefaultColdkeySwapCost>;
+    #[pallet::type_value]
+    pub fn DefaultHotkeySwapCost() -> subtensor_runtime_common::TaoBalance {
+        subtensor_runtime_common::TaoBalance::new(1_000_000)
+    }
+    #[pallet::storage]
+    pub type HotkeySwapCost<T: Config> =
+        StorageValue<_, subtensor_runtime_common::TaoBalance, ValueQuery, DefaultHotkeySwapCost>;
+}
+
+pub struct RuntimeColdkeySwapCost<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<TaoBalance>
+    for RuntimeColdkeySwapCost<T>
+{
+    fn get() -> TaoBalance {
+        transaction_fee_parameters::ColdkeySwapCost::<T>::get()
     }
 }
 
-pub struct LinearLengthToFee;
-impl WeightToFeePolynomial for LinearLengthToFee {
+pub struct RuntimeHotkeySwapCost<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<TaoBalance>
+    for RuntimeHotkeySwapCost<T>
+{
+    fn get() -> TaoBalance {
+        transaction_fee_parameters::HotkeySwapCost::<T>::get()
+    }
+}
+
+pub struct StorageFeeMultiplier<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> pallet_transaction_payment::MultiplierUpdate
+    for StorageFeeMultiplier<T>
+{
+    fn min() -> pallet_transaction_payment::Multiplier {
+        transaction_fee_parameters::MinimumFeeMultiplier::<T>::get()
+    }
+    fn max() -> pallet_transaction_payment::Multiplier {
+        Self::min()
+    }
+    fn target() -> sp_runtime::Perquintill {
+        Default::default()
+    }
+    fn variability() -> pallet_transaction_payment::Multiplier {
+        Default::default()
+    }
+}
+impl<T: transaction_fee_parameters::Config>
+    sp_runtime::traits::Convert<
+        pallet_transaction_payment::Multiplier,
+        pallet_transaction_payment::Multiplier,
+    > for StorageFeeMultiplier<T>
+{
+    fn convert(
+        previous: pallet_transaction_payment::Multiplier,
+    ) -> pallet_transaction_payment::Multiplier {
+        let current = <Self as pallet_transaction_payment::MultiplierUpdate>::min();
+        // Immediate effect in both directions; this runtime has no congestion adjustment.
+        let _ = previous;
+        current
+    }
+}
+
+pub struct RuntimeOperationalFeeMultiplier<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<u8>
+    for RuntimeOperationalFeeMultiplier<T>
+{
+    fn get() -> u8 {
+        // `pallet_transaction_payment` publishes this Config type as a metadata
+        // constant. Native metadata has no externalities; when present, read directly
+        // through them instead of nesting a runtime-interface storage call.
+        #[cfg(feature = "std")]
+        {
+            use codec::Decode;
+
+            sp_externalities::with_externalities(|ext| {
+                ext.storage(
+                    &transaction_fee_parameters::OperationalFeeMultiplier::<T>::hashed_key(),
+                )
+            })
+            .flatten()
+            .and_then(|bytes| u8::decode(&mut &bytes[..]).ok())
+            .unwrap_or(5)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            transaction_fee_parameters::OperationalFeeMultiplier::<T>::get()
+        }
+    }
+}
+
+pub struct LinearWeightToFee<T = ()>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> WeightToFeePolynomial for LinearWeightToFee<T> {
     type Balance = TaoBalance;
 
     fn polynomial() -> WeightToFeeCoefficients<Self::Balance> {
-        linear_polynomial(LENGTH_FEE_PER_BYTE)
+        linear_polynomial(transaction_fee_parameters::WeightFeePerRefTime::<T>::get())
+    }
+}
+
+pub struct LinearLengthToFee<T = ()>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> WeightToFeePolynomial for LinearLengthToFee<T> {
+    type Balance = TaoBalance;
+
+    fn polynomial() -> WeightToFeeCoefficients<Self::Balance> {
+        linear_polynomial(transaction_fee_parameters::LengthFeePerByte::<T>::get())
     }
 }
 

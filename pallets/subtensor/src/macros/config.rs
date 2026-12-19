@@ -76,6 +76,10 @@ mod config {
         /// start. `()` is a runtime without lending.
         type Lending: crate::LendingInterface<Self::AccountId>;
 
+        /// Signed-transaction overhead for sizing the direct and announced coldkey swaps.
+        /// The production runtime uses its complete extension pipeline; pallet mocks use `()`.
+        type ColdkeySwapWeightBudget: crate::ColdkeySwapWeightBudget<Self::AccountId>;
+
         /// Rate limit for associating an EVM key.
         type EvmKeyAssociateRateLimit: Get<u64>;
 
@@ -248,8 +252,7 @@ mod config {
         /// Initial network creation rate limit
         #[pallet::constant]
         type InitialNetworkRateLimit: Get<u64>;
-        /// Cost of swapping a hotkey.
-        #[pallet::constant]
+        /// Current coldkey swap cost, stored in `TransactionFeeParameters`.
         type KeySwapCost: Get<TaoBalance>;
         /// The upper bound for the alpha parameter. Used for Liquid Alpha.
         #[pallet::constant]
@@ -281,8 +284,7 @@ mod config {
         /// Delay after which a new subnet can dispatch start call extrinsic.
         #[pallet::constant]
         type InitialStartCallDelay: Get<u64>;
-        /// Cost of swapping a hotkey in a subnet.
-        #[pallet::constant]
+        /// Current hotkey swap cost, stored in `TransactionFeeParameters`.
         type KeySwapOnSubnetCost: Get<TaoBalance>;
         /// Block number for a coldkey swap the hotkey in specific subnet.
         #[pallet::constant]
