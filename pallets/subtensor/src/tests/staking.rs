@@ -5688,8 +5688,9 @@ fn test_stake_into_subnet_ok() {
             large_balance.into(),
             false,
         ));
-        let fee_rate = pallet_subtensor_swap::FeeRate::<Test>::get(NetUid::from(netuid)) as f64
-            / u16::MAX as f64;
+        let fee_rate =
+            pallet_subtensor_swap::Pallet::<Test>::effective_fee_rate(NetUid::from(netuid)) as f64
+                / u16::MAX as f64;
         let expected_stake = (amount as f64) * (1. - fee_rate) / current_price;
 
         // Check if stake has increased
@@ -6017,8 +6018,9 @@ fn test_unstake_full_amount() {
         // Check if balance has increased accordingly
         let balance_after = SubtensorModule::get_coldkey_balance(&coldkey);
         let actual_balance_increase = u64::from(balance_after - balance_before) as f64;
-        let fee_rate = pallet_subtensor_swap::FeeRate::<Test>::get(NetUid::from(netuid)) as f64
-            / u16::MAX as f64;
+        let fee_rate =
+            pallet_subtensor_swap::Pallet::<Test>::effective_fee_rate(NetUid::from(netuid)) as f64
+                / u16::MAX as f64;
         let expected_balance_increase = amount as f64 * (1. - fee_rate) / (1. + fee_rate);
         assert_abs_diff_eq!(
             actual_balance_increase,
@@ -6402,8 +6404,9 @@ fn test_default_min_stake_sufficiency() {
         let netuid = add_dynamic_network(&owner_hotkey, &owner_coldkey);
         add_balance_to_coldkey_account(&owner_coldkey, owner_balance_before);
         add_balance_to_coldkey_account(&coldkey, user_balance_before);
-        let fee_rate = pallet_subtensor_swap::FeeRate::<Test>::get(NetUid::from(netuid)) as f64
-            / u16::MAX as f64;
+        let fee_rate =
+            pallet_subtensor_swap::Pallet::<Test>::effective_fee_rate(NetUid::from(netuid)) as f64
+                / u16::MAX as f64;
 
         // Set some extreme, but realistic TAO and Alpha reserves to minimize slippage
         // 1% of TAO max supply
@@ -6626,8 +6629,9 @@ fn test_staking_records_flow() {
             large_balance.into(),
             false,
         ));
-        let fee_rate = pallet_subtensor_swap::FeeRate::<Test>::get(NetUid::from(netuid)) as f64
-            / u16::MAX as f64;
+        let fee_rate =
+            pallet_subtensor_swap::Pallet::<Test>::effective_fee_rate(NetUid::from(netuid)) as f64
+                / u16::MAX as f64;
         let expected_flow = (amount as f64) * (1. - fee_rate);
 
         // Check that flow has been recorded (less unstaking fees)

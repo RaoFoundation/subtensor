@@ -259,6 +259,7 @@ parameter_types! {
 
 impl pallet_subtensor::Config for Test {
     type HotkeyOwnerPolicy = ();
+    type ColdkeySwapWeightBudget = ();
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;

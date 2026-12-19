@@ -86,15 +86,21 @@ mod pallet {
         fn register_hotkey(_hotkey: &AccountId, _coldkey: &AccountId) {}
     }
 
-    /// Default fee rate if not set
+    /// Global fallback fee rate, used where a subnet has no explicit override.
     #[pallet::type_value]
     pub fn DefaultFeeRate() -> u16 {
         33 // ~0.05 %
     }
 
-    /// The fee rate applied to swaps per subnet, normalized value between 0 and u16::MAX
     #[pallet::storage]
-    pub type FeeRate<T> = StorageMap<_, Twox64Concat, NetUid, u16, ValueQuery, DefaultFeeRate>;
+    pub type DefaultFeeRateStore<T> = StorageValue<_, u16, ValueQuery, DefaultFeeRate>;
+
+    /// Static metadata fallback. Dispatch uses `effective_fee_rate`, so absent
+    /// subnet overrides follow `DefaultFeeRateStore` instead of this constant.
+    pub type DefaultFeeRateMetadata = DefaultFeeRate;
+    /// The fee rate applied to swaps per subnet, normalized value between 0 and u16::MAX.
+    #[pallet::storage]
+    pub type FeeRate<T> = StorageMap<_, Twox64Concat, NetUid, u16, OptionQuery>;
 
     ////////////////////////////////////////////////////
     // Balancer (PalSwap) maps and variables
@@ -137,6 +143,8 @@ mod pallet {
     pub enum Event<T: Config> {
         /// Event emitted when the fee rate has been updated for a subnet
         FeeRateSet { netuid: NetUid, rate: u16 },
+        /// The global fallback fee rate changed.
+        DefaultFeeRateSet { rate: u16 },
     }
 
     #[pallet::error]
@@ -182,6 +190,13 @@ mod pallet {
         Deprecated,
     }
 
+    impl<T: Config> Pallet<T> {
+        /// Explicit subnet fees take precedence over the current global fallback.
+        pub fn effective_fee_rate(netuid: NetUid) -> u16 {
+            FeeRate::<T>::get(netuid).unwrap_or_else(DefaultFeeRateStore::<T>::get)
+        }
+    }
+
     #[pallet::call]
     impl<T: Config> Pallet<T> {
         #![deny(clippy::expect_used)]
@@ -207,6 +222,34 @@ mod pallet {
 
             Self::deposit_event(Event::FeeRateSet { netuid, rate });
 
+            Ok(())
+        }
+
+        /// Set the global fallback swap fee. Subnets with an explicit `FeeRate` keep it.
+        #[pallet::call_index(6)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn set_default_fee_rate(origin: OriginFor<T>, rate: u16) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(rate <= T::MaxFeeRate::get(), Error::<T>::FeeRateTooHigh);
+            DefaultFeeRateStore::<T>::put(rate);
+            Self::deposit_event(Event::DefaultFeeRateSet { rate });
+            Ok(())
+        }
+
+        /// Remove a subnet's explicit fee, returning it to the global fallback.
+        #[pallet::call_index(7)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(2, 1))]
+        pub fn clear_fee_rate(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                T::SubnetInfo::exists(netuid.into()),
+                Error::<T>::MechanismDoesNotExist
+            );
+            FeeRate::<T>::remove(netuid);
+            Self::deposit_event(Event::FeeRateSet {
+                netuid,
+                rate: DefaultFeeRateStore::<T>::get(),
+            });
             Ok(())
         }
 

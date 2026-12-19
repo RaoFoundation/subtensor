@@ -53,10 +53,7 @@ use frame_support::{
     dispatch::DispatchResult,
     ensure,
     storage::with_storage_layer,
-    traits::{
-        Get,
-        tokens::{Fortitude, Preservation, fungible::Inspect},
-    },
+    traits::tokens::{Fortitude, Preservation, fungible::Inspect},
 };
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
@@ -65,7 +62,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
     Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore,
-    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, MaxPositionsPerHolderStore,
+    Pallet,
     math::{RateSums, dump_cover_alpha, interest_at_cap, lifted_alpha, value_floor, within_share},
     params::{LendingParams, LongParams},
     pool::Pool,
@@ -410,7 +408,7 @@ impl<T: Config> Pallet<T> {
         pos: &mut LongOf<T>,
         rates: &RateSums,
         long: &LongParams,
-        _buy: bool,
+        buy: bool,
     ) -> LongInterest {
         let worth = Self::sale_value(netuid, pos.collateral);
         let rate_bps = pos.rate_bps(worth, Self::long_base_rate_bps(netuid), long.rate_cap_bps);
@@ -424,6 +422,9 @@ impl<T: Config> Pallet<T> {
         // few rao. The alpha offered goes into the pool either way, and the interest of
         // these blocks counts as paid.
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
+        if buy {
+            Self::reduce_buy_long_locked_collateral(netuid, who, alpha_sold);
+        }
         Self::lower_collateral_total(netuid, alpha_sold);
         if alpha_sold > 0 {
             Self::deposit_event(Event::LongInterestCharged {
@@ -441,6 +442,39 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Reduces the exact conviction state after a debt sale and advances its natural decay.
+    /// The lock stays continuous while collateral is off-stake and when it returns.
+    pub(crate) fn reduce_buy_long_locked_collateral(
+        netuid: NetUid,
+        who: &T::AccountId,
+        alpha: u64,
+    ) {
+        if alpha == 0 {
+            return;
+        }
+        let Some(pos) = crate::BuyLongPositions::<T>::get(netuid, who) else {
+            return;
+        };
+        let Some((source, collateral_lock)) = crate::BuyLongLockedCollateral::<T>::get(netuid, who)
+        else {
+            return;
+        };
+        let Some(remaining) = pallet_subtensor::Pallet::<T>::lending_reduce_buy_long_lock(
+            netuid,
+            who,
+            &pos.hotkey,
+            collateral_lock,
+            AlphaBalance::from(alpha),
+        ) else {
+            return;
+        };
+        if remaining.is_zero() {
+            crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+        } else {
+            crate::BuyLongLockedCollateral::<T>::insert(netuid, who, (source, remaining));
+        }
+    }
+
     /// Returns `alpha` of the collateral of a long, of either kind, to a stake of its
     /// holder `who`: to the hotkey of the open, or, if that hotkey cannot take the stake
     /// as a position the holder can use, to the subnet's owner hotkey, with an event.
@@ -453,13 +487,27 @@ impl<T: Config> Pallet<T> {
         alpha: u64,
         buy: bool,
     ) -> DispatchResult {
-        let taken_by = pallet_subtensor::Pallet::<T>::lending_return_stake_for(
+        let collateral_lock = buy
+            .then(|| crate::BuyLongLockedCollateral::<T>::get(netuid, who))
+            .flatten();
+        let (taken_by, moved_lock) = pallet_subtensor::Pallet::<T>::lending_return_stake_for(
             netuid,
             who,
             hotkey,
             AlphaBalance::from(alpha),
-            buy,
+            collateral_lock,
         )?;
+        if let Some(remaining) = moved_lock {
+            if remaining.is_zero() {
+                crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+            } else {
+                crate::BuyLongLockedCollateral::<T>::insert(
+                    netuid,
+                    who,
+                    (taken_by.clone(), remaining),
+                );
+            }
+        }
         if taken_by != *hotkey {
             Self::deposit_event(Event::CollateralReturnedToOwnerHotkey {
                 who: who.clone(),
@@ -675,7 +723,7 @@ impl<T: Config> Pallet<T> {
         );
         ensure!(
             HolderPositions::<T>::decode_len(who).unwrap_or(0)
-                < T::MaxPositionsPerHolder::get() as usize,
+                < MaxPositionsPerHolderStore::<T>::get() as usize,
             Error::<T>::TooManyPositions
         );
         // The pool of the start of this block. There is none in the block in which the

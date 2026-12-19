@@ -39,6 +39,8 @@ frame_support::construct_runtime!(
         Preimage: pallet_preimage::{Pallet, Call, Storage, Event<T>} = 10,
         Crowdloan: pallet_crowdloan::{Pallet, Call, Storage, Event<T>} = 11,
         CommitmentsPallet: pallet_commitments = 13,
+        TransactionPayment: pallet_transaction_payment = 14,
+        TransactionFeeParameters: subtensor_transaction_fee::transaction_fee_parameters = 15,
     }
 );
 
@@ -172,6 +174,7 @@ parameter_types! {
 
 impl pallet_subtensor::Config for Test {
     type HotkeyOwnerPolicy = ();
+    type ColdkeySwapWeightBudget = ();
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;
@@ -562,6 +565,18 @@ impl pallet_scheduler::Config for Test {
 }
 
 impl pallet_evm_chain_id::Config for Test {}
+impl subtensor_transaction_fee::transaction_fee_parameters::Config for Test {}
+impl pallet_transaction_payment::Config for Test {
+    type RuntimeEvent = RuntimeEvent;
+    type OnChargeTransaction = pallet_transaction_payment::FungibleAdapter<Balances, ()>;
+    type WeightToFee = subtensor_transaction_fee::LinearWeightToFee<Test>;
+    type OperationalFeeMultiplier =
+        subtensor_transaction_fee::RuntimeOperationalFeeMultiplier<Test>;
+    type LengthToFee = subtensor_transaction_fee::LinearLengthToFee<Test>;
+    type FeeMultiplierUpdate = subtensor_transaction_fee::StorageFeeMultiplier<Test>;
+    type WeightInfo = pallet_transaction_payment::weights::SubstrateWeight<Test>;
+}
+
 impl pallet_drand::Config for Test {
     type AuthorityId = TestAuthId;
     type Verifier = pallet_drand::verifier::QuicknetVerifier;

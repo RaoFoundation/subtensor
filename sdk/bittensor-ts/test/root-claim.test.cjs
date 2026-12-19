@@ -12,6 +12,8 @@ test('claim fee arithmetic agrees with the runtime combined-unit fee model', () 
     [[1, 0, 0, 0], 4023589n], [[1, 1, 0, 0], 4023589n],
     [[1, 0, 100, 0], 10000000n], [[10, 2, 10, 15], 10000000n],
   ]) assert.equal(rootClaimSpentFeeRao(10000000n, ...work, 130), expected)
+  assert.equal(rootClaimChargedFeeRao(256, 200000000000000000n), 1494730n)
+  assert.equal(rootClaimSpentFeeRao(1594730n, 1, 1, 0, 0, 256, 200000000000000000n), 399448n)
 })
 
 test('dust, threshold no-ops and sweep work remain distinct in claim previews', () => {

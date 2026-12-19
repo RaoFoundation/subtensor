@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -15,10 +15,16 @@ DELEGATE = ss58_encode(bytes([3] * 32))
 
 @pytest.mark.asyncio
 async def test_swap_preflight_displays_cost_and_destination_balances():
+    async def query(pallet, item, params=None, block_hash=None):
+        if (pallet, item) == ("System", "Account"):
+            return {"data": {"free": 7, "reserved": 8}}
+        assert (pallet, item) == ("TransactionFeeParameters", "ColdkeySwapCost")
+        assert params is None
+        return 100_000_000
+
     chain = SimpleNamespace(
         block_hash=AsyncMock(return_value="head"),
-        query=AsyncMock(return_value={"data": {"free": 7, "reserved": 8}}),
-        constant=AsyncMock(return_value=100_000_000),
+        query=AsyncMock(side_effect=query),
     )
     preview = await SwapColdkey(DESTINATION).preflight(chain, SOURCE, SOURCE)
     assert preview.blocks == []
@@ -27,7 +33,12 @@ async def test_swap_preflight_displays_cost_and_destination_balances():
         ("Destination free TAO", "τ0.000000007"),
         ("Destination reserved TAO", "τ0.000000008"),
     ]
-    chain.query.assert_awaited_once_with("System", "Account", [DESTINATION], "head")
+    chain.query.assert_has_awaits(
+        [
+            call("System", "Account", [DESTINATION], "head"),
+            call("TransactionFeeParameters", "ColdkeySwapCost", block_hash="head"),
+        ]
+    )
 
 
 @pytest.mark.asyncio
@@ -47,12 +58,15 @@ async def test_swap_preflight_displays_cost_and_destination_balances():
     ],
 )
 async def test_swap_preflight_checks_proxy_grant_when_proxied(grants, expect_block):
-    async def query(pallet, item, params, block_hash):
+    async def query(pallet, item, params=None, block_hash=None):
         if (pallet, item) == ("System", "Account"):
             return {"data": {"free": 0, "reserved": 0}}
         if (pallet, item) == ("Proxy", "Proxies"):
             assert params == [SOURCE]
             return (grants, 0)
+        if (pallet, item) == ("TransactionFeeParameters", "ColdkeySwapCost"):
+            assert params is None
+            return 100_000_000
         raise AssertionError((pallet, item))
 
     chain = SimpleNamespace(

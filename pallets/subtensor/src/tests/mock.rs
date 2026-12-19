@@ -397,6 +397,7 @@ impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
 
 impl crate::Config for Test {
     type HotkeyOwnerPolicy = MockHotkeyOwnerPolicy;
+    type ColdkeySwapWeightBudget = ();
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;
@@ -599,6 +600,9 @@ thread_local! {
     static BASKET_SWAP_OPS: Cell<u64> = const { Cell::new(0) };
     static BASKET_QUOTE_OPS: Cell<u64> = const { Cell::new(0) };
     static BASKET_WRITE_OPS: Cell<u64> = const { Cell::new(0) };
+    /// Deterministic AMM execution/reuse counters for swap-reuse tests.
+    static AMM_SWAP_EXECUTED: Cell<u64> = const { Cell::new(0) };
+    static AMM_SWAP_REUSED: Cell<u64> = const { Cell::new(0) };
     /// Storage steps of the deferred-dividend code that grow with the number of waiting
     /// credits: rate states read, conversion records looked up, and debts loaded or stored.
     static DEFERRED_DIVIDEND_OPS: Cell<u64> = const { Cell::new(0) };
@@ -701,6 +705,28 @@ pub(crate) fn inc_basket_write_ops() {
     BASKET_WRITE_OPS.set(BASKET_WRITE_OPS.get().saturating_add(1));
 }
 
+/// Reset AMM execution and prepared-swap reuse counters.
+pub fn reset_amm_swap_counters() {
+    AMM_SWAP_EXECUTED.set(0);
+    AMM_SWAP_REUSED.set(0);
+}
+
+pub fn amm_swap_executed() -> u64 {
+    AMM_SWAP_EXECUTED.get()
+}
+
+pub fn amm_swap_reused() -> u64 {
+    AMM_SWAP_REUSED.get()
+}
+
+pub(crate) fn inc_amm_swap_executed() {
+    AMM_SWAP_EXECUTED.set(AMM_SWAP_EXECUTED.get().saturating_add(1));
+}
+
+pub(crate) fn inc_amm_swap_reused() {
+    AMM_SWAP_REUSED.set(AMM_SWAP_REUSED.get().saturating_add(1));
+}
+
 pub fn reset_deferred_dividend_ops() {
     DEFERRED_DIVIDEND_OPS.set(0);
 }
@@ -770,9 +796,23 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         Ok(Weight::zero())
     }
 
-    fn coldkey_swap_weight() -> Weight {
+    fn coldkey_swap_weight(_budget: Weight) -> Weight {
         Weight::zero()
     }
+
+    fn coldkey_swap_source_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn coldkey_swap_actual_weight(_positions: u32) -> Weight {
+        Weight::zero()
+    }
+
+    fn coldkey_swap_positions(_old: &U256, _new: &U256) -> u32 {
+        0
+    }
+
+    fn on_coldkey_locks_migrated(_old: &U256, _new: &U256) {}
 
     fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
         (Weight::zero(), 0)
@@ -803,7 +843,9 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         })
     }
 
-    fn on_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256) {}
+    fn on_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256, _netuid: NetUid) {}
+
+    fn on_lock_change(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) {}
 }
 
 pub struct FakeProxier(pub Vec<(U256, U256)>);

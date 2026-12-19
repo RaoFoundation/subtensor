@@ -1,0 +1,13 @@
+{
+  "kind": "runtime",
+  "spec_version": 601,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v601-upgrade/page.tsx",
+  "public_path": "/releases/v601-upgrade",
+  "audiences": [
+    "stakers",
+    "lending users",
+    "subnet owners",
+    "wallets and indexers"
+  ],
+  "summary": "Release 601 advances the runtime to spec 601 and adds locked-alpha buy-long collateral, bounded wallet positions, configurable native and swap fees, dynamic congestion pricing, and block-author fee payment. Fully or partially conviction-locked alpha can collateralize buy-long positions while ordinary cash longs still require unlocked alpha. The existing LongPosition encoding remains unchanged; a separate side table tracks each position's surviving lock through close, expiry, default, dissolution, interest, collateral reductions, and coldkey or hotkey migrations. The active per-wallet position limit defaults to its compile-time maximum of 256, can be lowered by root, and coldkey swaps reject oversized atomic lending work before mutation. Root and sudo calls tune native weight and length fees, the operational multiplier, the dynamic fee floor, the global swap-fee fallback, and key-swap costs, with spec-600 defaults preserved. TargetedFeeAdjustment reduces native weight fees during quiet blocks and returns them toward the baseline under load; a zero multiplier can recover above target. Native, alpha-funded, and EVM transaction fees are paid to the block author, falling back to the global TAO-removal mode when author payment is unavailable. The release also integrates AMM swap reuse, cached basket-trading state, mobile Firefox viewport repair, generated deployed-runtime release notes, and validated docs-preview function aliases from PRs 3514, 3515, 3516, 3517, 3437, 3288, and 3222. Python SDK 11.3.16 and bittensor-core 0.1.23 expose the new storage-backed fee and position settings and use the live coldkey-swap cost in preflight."
+}

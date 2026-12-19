@@ -12,6 +12,7 @@ function reader(overrides = {}) {
     async query(pallet, item, params) {
       switch (item) {
         case 'Account': return { data: { free: 100_000_000_000n } }
+        case 'ColdkeySwapCost': return 100_000_000n
         case 'StakingHotkeys': return ['hotkey']
         case 'BasketClaimed': return -1n
         case 'DeferredBasketDebts': return {}

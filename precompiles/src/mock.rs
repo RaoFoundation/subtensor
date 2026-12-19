@@ -73,6 +73,8 @@ frame_support::construct_runtime!(
         AdminUtils: pallet_admin_utils = 13,
         EVMChainId: pallet_evm_chain_id = 14,
         CommitmentsPallet: pallet_commitments = 16,
+        TransactionPayment: pallet_transaction_payment = 17,
+        TransactionFeeParameters: subtensor_transaction_fee::transaction_fee_parameters = 18,
     }
 );
 
@@ -425,6 +427,19 @@ impl pallet_admin_utils::Config for Runtime {
     type RegistrationDeposit = MockRegistrationDeposit;
 }
 
+impl subtensor_transaction_fee::transaction_fee_parameters::Config for Runtime {}
+
+impl pallet_transaction_payment::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type OnChargeTransaction = pallet_transaction_payment::FungibleAdapter<Balances, ()>;
+    type WeightToFee = subtensor_transaction_fee::LinearWeightToFee<Runtime>;
+    type OperationalFeeMultiplier =
+        subtensor_transaction_fee::RuntimeOperationalFeeMultiplier<Runtime>;
+    type LengthToFee = subtensor_transaction_fee::LinearLengthToFee<Runtime>;
+    type FeeMultiplierUpdate = subtensor_transaction_fee::StorageFeeMultiplier<Runtime>;
+    type WeightInfo = pallet_transaction_payment::weights::SubstrateWeight<Runtime>;
+}
+
 impl pallet_drand::Config for Runtime {
     type AuthorityId = test_crypto::TestAuthId;
     type Verifier = pallet_drand::verifier::QuicknetVerifier;
@@ -526,6 +541,7 @@ impl pallet_subtensor::CommitmentsInterface<AccountId> for CommitmentsI {
 
 impl pallet_subtensor::Config for Runtime {
     type HotkeyOwnerPolicy = ();
+    type ColdkeySwapWeightBudget = ();
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;

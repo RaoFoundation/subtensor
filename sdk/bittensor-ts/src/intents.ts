@@ -439,7 +439,7 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
       plan.call = simpleCall(op, a)
       const [accountRaw, swapCostRaw] = await Promise.all([
         reader.query('System', 'Account', [a.new_coldkey_ss58]),
-        reader.constant?.('SubtensorModule', 'KeySwapCost'),
+        reader.query('TransactionFeeParameters', 'ColdkeySwapCost'),
       ])
       const accountData = rec(rec(accountRaw).data)
       const destFree = unsigned(accountData.free ?? 0, 'destination free TAO')
@@ -962,9 +962,15 @@ async function claimPreflight(plan: MutablePlan, reader: IntentReader, context: 
   if (admission.queued_exceeded) plan.violations = [...plan.violations, `root claim exceeds the 512-row pending deposit flush allowance (${queuedCredits} queued rows)`]
   const reserveAccount = reader.resolveFeePayer ? await reader.resolveFeePayer(plan.call, plan.feePayer) : plan.feePayer
   const free = await freeBalance(reader, reserveAccount)
+  let feeMultiplier: bigint | null = null
+  try {
+    const rawMultiplier = await reader.query('TransactionPayment', 'NextFeeMultiplier', [])
+    const parsedMultiplier = rawMultiplier == null ? 0n : unsigned(rec(rawMultiplier).bits ?? rawMultiplier, 'fee multiplier')
+    feeMultiplier = parsedMultiplier > 0n ? parsedMultiplier : 10n ** 18n
+  } catch { feeMultiplier = null }
   let reserved: bigint, exact = false
   try { reserved = unsigned(await required(reader.estimateFee, 'estimateFee').call(reader, plan.call, plan.feePayer), 'fee'); exact = true }
-  catch { reserved = rootClaimChargedFeeRao(limit); plan.warnings = [...plan.warnings, 'exact fee estimate unavailable; claim reserve uses the runtime allowance fee floor'] }
+  catch { reserved = rootClaimChargedFeeRao(limit, feeMultiplier ?? 10n ** 18n); plan.warnings = [...plan.warnings, 'exact fee estimate unavailable; claim reserve uses the runtime allowance fee floor'] }
   if (!evaluatePolicy<{ affordable: boolean }>('transaction.multisig_funding', { free, deposit: 0, fee: reserved }).affordable) plan.violations = [...plan.violations, `free TAO ${free} is below reserved claim fee ${reserved}`]
   plan.requiredFreeByAccount = [...plan.requiredFreeByAccount, { address: reserveAccount, requiredRao: reserved, availableRao: free }]
   if (exact) plan.estimatedFeeRao = reserved
@@ -983,7 +989,8 @@ async function claimPreflight(plan: MutablePlan, reader: IntentReader, context: 
     })
     const rawThreshold = await reader.query('SubtensorModule', 'RootClaimableThreshold', [0])
     const storedThreshold = rawThreshold == null ? 0n : signedInteger(rec(rawThreshold).bits ?? rawThreshold) >> 32n
-    const quote = quoteRootClaimPreviews(previews, reserved, storedThreshold > 0n ? storedThreshold : 500000n, scans, limit, unquotedHotkeys)
+    if (feeMultiplier == null) throw new Error('fee multiplier unavailable')
+    const quote = quoteRootClaimPreviews(previews, reserved, storedThreshold > 0n ? storedThreshold : 500000n, scans, limit, unquotedHotkeys, feeMultiplier)
     plan.preview = { ...plan.preview, rootClaim: { ...rec(plan.preview.rootClaim), ...quote } }
     if (!quote.previewComplete) plan.warnings = [...plan.warnings, 'basket-share preview excludes independently redeemable deferred alpha and cash; total redeemable value requires runtime settlement, so accruedRao and redeemableRao are unknown']
     if (quote.redeemableRao === 0n) plan.warnings = [...plan.warnings, 'claim has no currently redeemable yield; a scan fee is still charged']

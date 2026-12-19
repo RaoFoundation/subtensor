@@ -414,6 +414,9 @@ pub mod pallet {
         frame_system::Config
         + pallet_subtensor::pallet::Config
         + pallet_evm_chain_id::pallet::Config
+        + subtensor_transaction_fee::transaction_fee_parameters::Config
+        + pallet_subtensor_swap::Config
+        + pallet_transaction_payment::Config
     {
         /// Implementation of the AuraInterface
         type Aura: crate::AuraInterface<<Self as Config>::AuthorityId, Self::MaxAuthorities>;
@@ -4354,6 +4357,91 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_root(origin)?;
             pallet_subtensor::Pallet::<T>::set_tao_removal_mode(mode)
+        }
+
+        /// Set native weight fee in Perbill parts. Zero disables this component.
+        #[pallet::call_index(157)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_weight_fee(origin: OriginFor<T>, parts: u32) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::WeightFeePerRefTime::<T>::put(
+                sp_runtime::Perbill::from_parts(parts),
+            );
+            Ok(())
+        }
+
+        /// Set native length fee in Perbill parts. Zero disables this component.
+        #[pallet::call_index(158)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_length_fee(origin: OriginFor<T>, parts: u32) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::LengthFeePerByte::<T>::put(
+                sp_runtime::Perbill::from_parts(parts),
+            );
+            Ok(())
+        }
+
+        /// Set the operational-class native fee multiplier.
+        #[pallet::call_index(159)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_operational_fee_multiplier(
+            origin: OriginFor<T>,
+            multiplier: u8,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::OperationalFeeMultiplier::<T>::put(
+                multiplier,
+            );
+            Ok(())
+        }
+
+        /// Set the native fee multiplier and update the active multiplier immediately.
+        #[pallet::call_index(160)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 2))]
+        pub fn sudo_set_minimum_fee_multiplier(
+            origin: OriginFor<T>,
+            multiplier: sp_runtime::FixedU128,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<T>::put(
+                multiplier,
+            );
+            pallet_transaction_payment::NextFeeMultiplier::<T>::put(multiplier);
+            Ok(())
+        }
+
+        /// Set the global fallback swap fee. Explicit per-subnet rates are unchanged.
+        #[pallet::call_index(161)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_default_swap_fee_rate(origin: OriginFor<T>, rate: u16) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                rate <= <T as pallet_subtensor_swap::Config>::MaxFeeRate::get(),
+                Error::<T>::InvalidValue
+            );
+            pallet_subtensor_swap::DefaultFeeRateStore::<T>::put(rate);
+            Ok(())
+        }
+
+        /// Set the coldkey-swap cost. Zero makes future swaps free.
+        #[pallet::call_index(162)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_coldkey_swap_cost(
+            origin: OriginFor<T>,
+            cost: TaoBalance,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::ColdkeySwapCost::<T>::put(cost);
+            Ok(())
+        }
+
+        /// Set the per-subnet hotkey-swap cost. Zero makes future swaps free.
+        #[pallet::call_index(163)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_hotkey_swap_cost(origin: OriginFor<T>, cost: TaoBalance) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::HotkeySwapCost::<T>::put(cost);
+            Ok(())
         }
     }
 
