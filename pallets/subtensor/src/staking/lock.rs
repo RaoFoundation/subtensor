@@ -726,6 +726,20 @@ impl<T: Config> Pallet<T> {
         T::DbWeight::get().reads_writes(3, 1)
     }
 
+    /// Actual reserve when this coldkey has a conviction lock on the subnet. The lock-prefix
+    /// read is already part of the reserve; an empty prefix performs no collateral callback
+    /// and refunds the whole reserve, leaving the pre-existing stake execution weight.
+    pub fn lending_lock_actual_weight(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+    ) -> frame_support::weights::Weight {
+        if Lock::<T>::iter_prefix((coldkey, netuid)).next().is_some() {
+            Self::lending_lock_change_weight()
+        } else {
+            Weight::zero()
+        }
+    }
+
     /// Locks stake for a coldkey on a subnet to a specific hotkey.
     /// If no lock exists, creates one. If one exists, the hotkey must match.
     /// Top-up adds to locked_mass after rolling forward.

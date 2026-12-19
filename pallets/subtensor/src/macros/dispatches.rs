@@ -559,10 +559,7 @@ mod dispatches {
         // stake calls retain the pre-487 weight schedule (including refunds).
         // The release owner explicitly accepts the additional actual block work.
         #[pallet::call_index(2)]
-        #[pallet::weight(
-            <T as crate::pallet::Config>::WeightInfo::add_stake()
-                .saturating_add(Pallet::<T>::lending_lock_change_weight())
-        )]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_stake())]
         pub fn add_stake(
             origin: OriginFor<T>,
             hotkey: T::AccountId,
@@ -615,7 +612,7 @@ mod dispatches {
                 Self::do_remove_stake(origin, hotkey, netuid, amount_unstaked),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake()
                     .saturating_sub(Self::unused_root_flow_weight(netuid))
-                    .saturating_add(Self::lending_lock_change_weight())
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
