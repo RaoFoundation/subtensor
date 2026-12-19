@@ -13,7 +13,7 @@ pays no fee: the chain refuses an invalid spend before it enters a block.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.spend_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3286-L3295) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.spend_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3283-L3292) |
 
 ## Parameters
 
@@ -68,7 +68,7 @@ result = sub.execute_tool("spend_gamma", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.spend_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3288`](/code/pallets/subtensor/src/macros/dispatches.rs#L3286-L3295):
+`SubtensorModule.spend_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3285`](/code/pallets/subtensor/src/macros/dispatches.rs#L3283-L3292):
 
 ```rust
 #[pallet::call_index(168)]

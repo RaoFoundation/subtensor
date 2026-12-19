@@ -16,7 +16,7 @@ so run it as soon as the delay allows.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | subnet owner | SubtensorModule | [`SubtensorModule.start_call`](/code/pallets/subtensor/src/macros/dispatches.rs#L1766-L1771) |
+| `coldkey` | subnet owner | SubtensorModule | [`SubtensorModule.start_call`](/code/pallets/subtensor/src/macros/dispatches.rs#L1763-L1768) |
 
 ## Parameters
 
@@ -65,7 +65,7 @@ result = sub.execute_tool("start_call", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.start_call` — [`pallets/subtensor/src/macros/dispatches.rs#L1768`](/code/pallets/subtensor/src/macros/dispatches.rs#L1766-L1771):
+`SubtensorModule.start_call` — [`pallets/subtensor/src/macros/dispatches.rs#L1765`](/code/pallets/subtensor/src/macros/dispatches.rs#L1763-L1768):
 
 ```rust
 #[pallet::call_index(92)]

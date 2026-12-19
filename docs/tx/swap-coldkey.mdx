@@ -18,7 +18,7 @@ new coldkey and have its mnemonic backed up.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_coldkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L944-L971) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_coldkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L941-L968) |
 
 ## Parameters
 
@@ -68,7 +68,7 @@ result = sub.execute_tool("swap_coldkey", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.swap_coldkey` — [`pallets/subtensor/src/macros/dispatches.rs#L946`](/code/pallets/subtensor/src/macros/dispatches.rs#L944-L971):
+`SubtensorModule.swap_coldkey` — [`pallets/subtensor/src/macros/dispatches.rs#L943`](/code/pallets/subtensor/src/macros/dispatches.rs#L941-L968):
 
 ```rust
 #[pallet::call_index(200)] // Index 71 is reserved for the former Root-only layout.
