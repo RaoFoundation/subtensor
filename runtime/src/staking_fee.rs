@@ -354,6 +354,7 @@ mod tests {
     use frame_support::{
         assert_ok,
         dispatch::{GetDispatchInfo, Pays, PostDispatchInfo},
+        traits::Get,
     };
     use pallet_subtensor::weights::WeightInfo;
     use sp_runtime::traits::{DispatchTransaction, TransactionExtension};
@@ -1038,7 +1039,7 @@ mod tests {
                 extension_weight: payment.weight(&call),
                 ..call.get_dispatch_info()
             };
-            let min = crate::RuntimeMinimumFeeMultiplier::<Runtime>::get();
+            let min = subtensor_transaction_fee::RuntimeMinimumFeeMultiplier::<Runtime>::get();
 
             NextFeeMultiplier::<Runtime>::put(Multiplier::saturating_from_integer(1));
             let baseline = query_fee_details(&call, &info, 100, false)
