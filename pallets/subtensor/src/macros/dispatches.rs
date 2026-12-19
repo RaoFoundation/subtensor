@@ -1384,7 +1384,11 @@ mod dispatches {
                     alpha_amount,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::move_stake()
-                    .saturating_add(Self::lending_lock_change_weight().saturating_mul(2))
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, origin_netuid))
+                    .saturating_add(Self::lending_lock_actual_weight(
+                        &coldkey,
+                        destination_netuid,
+                    ))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -1443,7 +1447,11 @@ mod dispatches {
                     alpha_amount,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::transfer_stake()
-                    .saturating_add(Self::lending_lock_change_weight().saturating_mul(2))
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, origin_netuid))
+                    .saturating_add(Self::lending_lock_actual_weight(
+                        &coldkey,
+                        destination_netuid,
+                    ))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey))
                     // The base includes the collection check. A coldkey swap
                     // also uses that base, but moves flow only once per subnet.
@@ -1503,7 +1511,11 @@ mod dispatches {
                     alpha_amount,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::swap_stake()
-                    .saturating_add(Pallet::<T>::lending_lock_change_weight().saturating_mul(2))
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, origin_netuid))
+                    .saturating_add(Self::lending_lock_actual_weight(
+                        &coldkey,
+                        destination_netuid,
+                    ))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -1625,7 +1637,7 @@ mod dispatches {
                 ),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake_limit()
                     .saturating_sub(Self::unused_root_flow_weight(netuid))
-                    .saturating_add(Self::lending_lock_change_weight())
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -1685,7 +1697,11 @@ mod dispatches {
                     allow_partial,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::swap_stake_limit()
-                    .saturating_add(Self::lending_lock_change_weight().saturating_mul(2))
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, origin_netuid))
+                    .saturating_add(Self::lending_lock_actual_weight(
+                        &coldkey,
+                        destination_netuid,
+                    ))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -1729,7 +1745,11 @@ mod dispatches {
                     allow_partial,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::move_stake_limit()
-                    .saturating_add(Self::lending_lock_change_weight().saturating_mul(2))
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, origin_netuid))
+                    .saturating_add(Self::lending_lock_actual_weight(
+                        &coldkey,
+                        destination_netuid,
+                    ))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -1913,7 +1933,7 @@ mod dispatches {
                 Self::do_remove_stake_full_limit(origin, hotkey, netuid, limit_price),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake_full_limit()
                     .saturating_sub(Self::unused_root_flow_weight(netuid))
-                    .saturating_add(Self::lending_lock_change_weight())
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -3079,8 +3099,11 @@ mod dispatches {
                     alpha_amount,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::transfer_stake_and_hotkey()
-                    .saturating_add(Self::lending_lock_change_weight())
-                    .saturating_add(Self::lending_lock_change_weight())
+                    .saturating_add(Self::lending_lock_actual_weight(&coldkey, origin_netuid))
+                    .saturating_add(Self::lending_lock_actual_weight(
+                        &coldkey,
+                        destination_netuid,
+                    ))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
