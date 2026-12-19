@@ -60,7 +60,7 @@ class SwapColdkey(Intent):
         block_hash = await substrate.block_hash()
         account, cost = await asyncio.gather(
             substrate.query("System", "Account", [self.new_coldkey_ss58], block_hash),
-            substrate.constant("SubtensorModule", "KeySwapCost", block_hash),
+            substrate.query("TransactionFeeParameters", "ColdkeySwapCost", block_hash=block_hash),
         )
         balance = (account or {}).get("data") or {}
         facts = [

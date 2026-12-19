@@ -439,7 +439,7 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
       plan.call = simpleCall(op, a)
       const [accountRaw, swapCostRaw] = await Promise.all([
         reader.query('System', 'Account', [a.new_coldkey_ss58]),
-        reader.constant?.('SubtensorModule', 'KeySwapCost'),
+        reader.query('TransactionFeeParameters', 'ColdkeySwapCost'),
       ])
       const accountData = rec(rec(accountRaw).data)
       const destFree = unsigned(accountData.free ?? 0, 'destination free TAO')
