@@ -1244,6 +1244,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_coldkey_swap_announcement_delay', {'duration': duration})
 
     @staticmethod
+    def sudo_set_coldkey_swap_cost(cost: 'TaoBalance') -> Call:
+        'Set the coldkey-swap cost. Zero makes future swaps free.'
+        return Call('AdminUtils', 'sudo_set_coldkey_swap_cost', {'cost': cost})
+
+    @staticmethod
     def sudo_set_coldkey_swap_reannouncement_delay(duration: 'u32') -> Call:
         'Sets the coldkey swap reannouncement delay.'
         return Call('AdminUtils', 'sudo_set_coldkey_swap_reannouncement_delay', {'duration': duration})
@@ -1297,6 +1302,11 @@ class AdminUtils:
     def sudo_set_commit_reveal_weights_interval(netuid: 'NetUid', interval: 'u64') -> Call:
         'Sets the commit-reveal weights periods for a specific subnet.  This extrinsic allows the subnet owner or root account to set the duration (in epochs) during which committed weights must be revealed. The commit-reveal mechanism ensures that users commit weights in advance and reveal them only within a specified period.  # Arguments * `origin`: The origin of the call, which must be the subnet owner or the root account. * `netuid`: The unique identifier of the subnet for which the periods are being set. * `periods`: The number of epochs that define the commit-reveal period.  # Errors * `BadOrigin`: If the caller is neither the subnet owner nor the root account. * `SubnetDoesNotExist`: If the specified subnet does not exist.  # Weight Weight is handled by the `#[pallet::weight]` attribute.'
         return Call('AdminUtils', 'sudo_set_commit_reveal_weights_interval', {'netuid': netuid, 'interval': interval})
+
+    @staticmethod
+    def sudo_set_default_swap_fee_rate(rate: 'u16') -> Call:
+        'Set the global fallback swap fee. Explicit per-subnet rates are unchanged.'
+        return Call('AdminUtils', 'sudo_set_default_swap_fee_rate', {'rate': rate})
 
     @staticmethod
     def sudo_set_default_take(default_take: 'PerU16') -> Call:
@@ -1404,6 +1414,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_hashed_accounts_enabled', {'enabled': enabled})
 
     @staticmethod
+    def sudo_set_hotkey_swap_cost(cost: 'TaoBalance') -> Call:
+        'Set the per-subnet hotkey-swap cost. Zero makes future swaps free.'
+        return Call('AdminUtils', 'sudo_set_hotkey_swap_cost', {'cost': cost})
+
+    @staticmethod
     def sudo_set_immunity_period(netuid: 'NetUid', immunity_period: 'u16') -> Call:
         'The extrinsic sets the immunity period for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the immunity period.'
         return Call('AdminUtils', 'sudo_set_immunity_period', {'netuid': netuid, 'immunity_period': immunity_period})
@@ -1412,6 +1427,11 @@ class AdminUtils:
     def sudo_set_kappa(netuid: 'NetUid', kappa: 'u16') -> Call:
         'The extrinsic sets the kappa for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the kappa.'
         return Call('AdminUtils', 'sudo_set_kappa', {'netuid': netuid, 'kappa': kappa})
+
+    @staticmethod
+    def sudo_set_length_fee(parts: 'u32') -> Call:
+        'Set native length fee in Perbill parts. Zero disables this component.'
+        return Call('AdminUtils', 'sudo_set_length_fee', {'parts': parts})
 
     @staticmethod
     def sudo_set_liquid_alpha_consensus_mode(netuid: 'NetUid', mode: 'ConsensusMode') -> Call:
@@ -1514,6 +1534,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_min_non_immune_uids', {'netuid': netuid, 'min': min})
 
     @staticmethod
+    def sudo_set_minimum_fee_multiplier(multiplier: 'FixedU128') -> Call:
+        'Set the native fee multiplier and update the active multiplier immediately.'
+        return Call('AdminUtils', 'sudo_set_minimum_fee_multiplier', {'multiplier': multiplier})
+
+    @staticmethod
     def sudo_set_net_tao_flow_enabled(enabled: 'bool') -> Call:
         'Enables or disables net TAO flow (protocol cost deduction from emission shares). When enabled, emission shares use net flow = user flow - protocol cost. When disabled, emission shares use gross user flow only (current behavior).'
         return Call('AdminUtils', 'sudo_set_net_tao_flow_enabled', {'enabled': enabled})
@@ -1547,6 +1572,11 @@ class AdminUtils:
     def sudo_set_nominator_min_required_stake(min_stake: 'u64') -> Call:
         'The extrinsic sets the minimum stake required for nominators. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the minimum stake required for nominators.'
         return Call('AdminUtils', 'sudo_set_nominator_min_required_stake', {'min_stake': min_stake})
+
+    @staticmethod
+    def sudo_set_operational_fee_multiplier(multiplier: 'u8') -> Call:
+        'Set the operational-class native fee multiplier.'
+        return Call('AdminUtils', 'sudo_set_operational_fee_multiplier', {'multiplier': multiplier})
 
     @staticmethod
     def sudo_set_owner_cut_auto_lock_enabled(netuid: 'NetUid', enabled: 'bool') -> Call:
@@ -1722,6 +1752,11 @@ class AdminUtils:
     def sudo_set_tx_rate_limit(tx_rate_limit: 'u64') -> Call:
         'The extrinsic sets the transaction rate limit for the network. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the transaction rate limit.'
         return Call('AdminUtils', 'sudo_set_tx_rate_limit', {'tx_rate_limit': tx_rate_limit})
+
+    @staticmethod
+    def sudo_set_weight_fee(parts: 'u32') -> Call:
+        'Set native weight fee in Perbill parts. Zero disables this component.'
+        return Call('AdminUtils', 'sudo_set_weight_fee', {'parts': parts})
 
     @staticmethod
     def sudo_set_weights_set_rate_limit(netuid: 'NetUid', weights_set_rate_limit: 'u64') -> Call:
@@ -1948,6 +1983,11 @@ class Swap:
         return Call('Swap', 'add_liquidity', {'hotkey': hotkey, 'netuid': netuid, 'tick_low': tick_low, 'tick_high': tick_high, 'liquidity': liquidity})
 
     @staticmethod
+    def clear_fee_rate(netuid: 'NetUid') -> Call:
+        "Remove a subnet's explicit fee, returning it to the global fallback."
+        return Call('Swap', 'clear_fee_rate', {'netuid': netuid})
+
+    @staticmethod
     def disable_lp() -> Call:
         'DEPRECATED'
         return Call('Swap', 'disable_lp', {})
@@ -1961,6 +2001,11 @@ class Swap:
     def remove_liquidity(hotkey: 'AccountId32', netuid: 'NetUid', position_id: 'PositionId') -> Call:
         'DEPRECATED'
         return Call('Swap', 'remove_liquidity', {'hotkey': hotkey, 'netuid': netuid, 'position_id': position_id})
+
+    @staticmethod
+    def set_default_fee_rate(rate: 'u16') -> Call:
+        'Set the global fallback swap fee. Subnets with an explicit `FeeRate` keep it.'
+        return Call('Swap', 'set_default_fee_rate', {'rate': rate})
 
     @staticmethod
     def set_fee_rate(netuid: 'NetUid', rate: 'u16') -> Call:
@@ -2280,6 +2325,11 @@ class Lending:
     def set_long_yield_per_root_proportion(multiplier: 'u32') -> Call:
         'Sets the long-side multiplier on root proportion for the long staker yield: `y_long = multiplier × root_proportion`. Default 2.'
         return Call('Lending', 'set_long_yield_per_root_proportion', {'multiplier': multiplier})
+
+    @staticmethod
+    def set_max_positions_per_holder(limit: 'u32') -> Call:
+        "Sets the active per-wallet position limit, within the encoded vector's bound."
+        return Call('Lending', 'set_max_positions_per_holder', {'limit': limit})
 
     @staticmethod
     def set_short_funding(kind: 'ShortKind') -> Call:
