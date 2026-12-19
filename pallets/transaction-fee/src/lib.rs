@@ -28,7 +28,7 @@ use sp_runtime::{
 // Pallets
 use pallet_subtensor::Call as SubtensorCall;
 use pallet_transaction_payment::Config as PTPConfig;
-use pallet_transaction_payment::OnChargeTransaction;
+use pallet_transaction_payment::{Multiplier, OnChargeTransaction};
 use subtensor_swap_interface::SwapHandler;
 
 // Misc
