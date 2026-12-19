@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_err_ignore_postinfo, assert_noop, assert_ok, traits::Get as _};
+use frame_support::{assert_err_ignore_postinfo, assert_noop, assert_ok};
 use pallet_subtensor::{
     ColdkeySwapAnnouncements, DestinationHoldsLendingPositions, LendingInterface,
 };
