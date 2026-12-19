@@ -16,7 +16,7 @@ commit-reveal setting.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L2108-L2126), [`SubtensorModule.commit_timelocked_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3422-L3442) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L2126-L2144), [`SubtensorModule.commit_timelocked_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3446-L3466) |
 
 ## Parameters
 
@@ -72,7 +72,7 @@ result = sub.execute_tool("commit_weights", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.commit_timelocked_mechanism_weights` — [`pallets/subtensor/src/macros/dispatches.rs#L2110`](/code/pallets/subtensor/src/macros/dispatches.rs#L2108-L2126):
+`SubtensorModule.commit_timelocked_mechanism_weights` — [`pallets/subtensor/src/macros/dispatches.rs#L2128`](/code/pallets/subtensor/src/macros/dispatches.rs#L2126-L2144):
 
 ```rust
 #[pallet::call_index(118)]
@@ -98,7 +98,7 @@ pub fn commit_timelocked_mechanism_weights(
 
 Delegates to [`do_commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/subnets/weights.rs#L546).
 
-`SubtensorModule.commit_timelocked_mechanism_weights_for` — [`pallets/subtensor/src/macros/dispatches.rs#L3424`](/code/pallets/subtensor/src/macros/dispatches.rs#L3422-L3442):
+`SubtensorModule.commit_timelocked_mechanism_weights_for` — [`pallets/subtensor/src/macros/dispatches.rs#L3448`](/code/pallets/subtensor/src/macros/dispatches.rs#L3446-L3466):
 
 ```rust
 #[pallet::call_index(174)]

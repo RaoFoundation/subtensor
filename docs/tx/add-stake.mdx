@@ -23,7 +23,7 @@ larger than 1000x the pool's TAO reserve (`InsufficientLiquidity`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L561-L572), [`SubtensorModule.add_stake_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L1537-L1558) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L561-L573), [`SubtensorModule.add_stake_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L1546-L1568) |
 
 ## Parameters
 
@@ -80,12 +80,13 @@ result = sub.execute_tool("add_stake", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.add_stake` — [`pallets/subtensor/src/macros/dispatches.rs#L565`](/code/pallets/subtensor/src/macros/dispatches.rs#L561-L572):
+`SubtensorModule.add_stake` — [`pallets/subtensor/src/macros/dispatches.rs#L566`](/code/pallets/subtensor/src/macros/dispatches.rs#L561-L573):
 
 ```rust
 #[pallet::call_index(2)]
 #[pallet::weight(
     <T as crate::pallet::Config>::WeightInfo::add_stake()
+        .saturating_add(Pallet::<T>::lending_lock_change_weight())
 )]
 pub fn add_stake(
     origin: OriginFor<T>,
@@ -99,12 +100,13 @@ pub fn add_stake(
 
 Delegates to [`do_add_stake`](/code/pallets/subtensor/src/staking/add_stake.rs#L30).
 
-`SubtensorModule.add_stake_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L1541`](/code/pallets/subtensor/src/macros/dispatches.rs#L1537-L1558):
+`SubtensorModule.add_stake_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L1551`](/code/pallets/subtensor/src/macros/dispatches.rs#L1546-L1568):
 
 ```rust
 #[pallet::call_index(88)]
 #[pallet::weight(
     <T as crate::pallet::Config>::WeightInfo::add_stake_limit()
+        .saturating_add(Pallet::<T>::lending_lock_change_weight())
 )]
 pub fn add_stake_limit(
     origin: OriginFor<T>,
