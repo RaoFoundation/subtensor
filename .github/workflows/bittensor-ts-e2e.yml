@@ -304,8 +304,10 @@ jobs:
   build-bittensor-ts:
     name: Build and test bittensor-ts package
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-standard-trusted' || 'ci-standard' }}
+    # Pull requests stay in the reader environment. Trusted main pushes write
+    # the native addon and wasm objects, which no other job produces.
     environment:
-      name: sccache-reader
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -317,7 +319,9 @@ jobs:
       - name: Set up Rust build environment
         uses: ./.github/actions/rust-setup
         with:
-          sccache-credential-mode: reader
+          sccache-credential-mode: auto
+          sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -931,10 +935,12 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     # Cached runtime compile on the standard class; harness preparation and
-    # workers run on the light class.
+    # workers run on the light class. Pull requests stay in the reader
+    # environment; trusted main pushes write this feature set's objects,
+    # which no other job produces.
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-standard-trusted' || 'ci-standard' }}
     environment:
-      name: sccache-reader
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     timeout-minutes: 60
     env:
@@ -946,7 +952,9 @@ jobs:
       - name: Set up Rust build environment
         uses: ./.github/actions/rust-setup
         with:
-          sccache-credential-mode: reader
+          sccache-credential-mode: auto
+          sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
       - name: Build runtime (fast-metadata-hash)
         run: cargo build --profile release --features fast-runtime,metadata-hash -p node-subtensor-runtime
@@ -968,10 +976,12 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     # Cached runtime compile on the standard class; harness preparation and
-    # workers run on the light class.
+    # workers run on the light class. Pull requests stay in the reader
+    # environment; trusted main pushes write this feature set's objects,
+    # which no other job produces.
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-standard-trusted' || 'ci-standard' }}
     environment:
-      name: sccache-reader
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     timeout-minutes: 60
     env:
@@ -983,7 +993,9 @@ jobs:
       - name: Set up Rust build environment
         uses: ./.github/actions/rust-setup
         with:
-          sccache-credential-mode: reader
+          sccache-credential-mode: auto
+          sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
       - name: Build runtime (release-metadata-hash)
         run: cargo build --profile release --features metadata-hash -p node-subtensor-runtime
