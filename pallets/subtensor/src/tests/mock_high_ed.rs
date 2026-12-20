@@ -232,7 +232,6 @@ parameter_types! {
 
 impl crate::Config for Test {
     type HotkeyOwnerPolicy = ();
-    type ColdkeySwapWeightBudget = ();
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;

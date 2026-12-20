@@ -540,7 +540,6 @@ impl pallet_subtensor::CommitmentsInterface<AccountId> for CommitmentsI {
 
 impl pallet_subtensor::Config for Runtime {
     type HotkeyOwnerPolicy = ();
-    type ColdkeySwapWeightBudget = ();
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;

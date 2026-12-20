@@ -397,7 +397,6 @@ impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
 
 impl crate::Config for Test {
     type HotkeyOwnerPolicy = MockHotkeyOwnerPolicy;
-    type ColdkeySwapWeightBudget = ();
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
     type InitialIssuance = InitialIssuance;

@@ -1449,7 +1449,6 @@ parameter_types! {
 
 impl pallet_subtensor::Config for Runtime {
     type HotkeyOwnerPolicy = hashed_owner::HashedHotkeyOwnerPolicy;
-    type ColdkeySwapWeightBudget = RuntimeLending;
     type RuntimeCall = RuntimeCall;
     type SudoRuntimeCall = RuntimeCall;
     type Currency = Balances;

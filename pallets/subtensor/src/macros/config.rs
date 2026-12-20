@@ -76,10 +76,6 @@ mod config {
         /// start. `()` is a runtime without lending.
         type Lending: crate::LendingInterface<Self::AccountId>;
 
-        /// Legacy mock configuration for the transaction-extension weight reserve.
-        /// The runtime's production declaration uses `LendingInterface`.
-        type ColdkeySwapWeightBudget: crate::ColdkeySwapWeightBudget<Self::AccountId>;
-
         /// Rate limit for associating an EVM key.
         type EvmKeyAssociateRateLimit: Get<u64>;
 
