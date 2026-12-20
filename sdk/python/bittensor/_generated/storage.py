@@ -658,7 +658,6 @@ class Lending:
 class TransactionFeeParameters:
     WeightFeePerRefTime = Item('TransactionFeeParameters', 'WeightFeePerRefTime', 'Perbill')
     LengthFeePerByte = Item('TransactionFeeParameters', 'LengthFeePerByte', 'Perbill')
-    OperationalFeeMultiplier = Item('TransactionFeeParameters', 'OperationalFeeMultiplier', 'u8')
     MinimumFeeMultiplier = Item('TransactionFeeParameters', 'MinimumFeeMultiplier', 'FixedU128')
     ColdkeySwapCost = Item('TransactionFeeParameters', 'ColdkeySwapCost', 'TaoBalance')
     HotkeySwapCost = Item('TransactionFeeParameters', 'HotkeySwapCost', 'TaoBalance')

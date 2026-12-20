@@ -1574,11 +1574,6 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_nominator_min_required_stake', {'min_stake': min_stake})
 
     @staticmethod
-    def sudo_set_operational_fee_multiplier(multiplier: 'u8') -> Call:
-        'Set the operational-class native fee multiplier.'
-        return Call('AdminUtils', 'sudo_set_operational_fee_multiplier', {'multiplier': multiplier})
-
-    @staticmethod
     def sudo_set_owner_cut_auto_lock_enabled(netuid: 'NetUid', enabled: 'bool') -> Call:
         'Set whether subnet owner cut is auto-locked for a subnet. It is only callable by root and subnet owner.'
         return Call('AdminUtils', 'sudo_set_owner_cut_auto_lock_enabled', {'netuid': netuid, 'enabled': enabled})

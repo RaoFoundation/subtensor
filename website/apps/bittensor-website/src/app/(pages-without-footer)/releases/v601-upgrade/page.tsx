@@ -44,10 +44,10 @@ export default function Page() {
         <section className={styles.section}>
           <h2 className={styles.subtitle}>Native fees and swap costs</h2>
           <p>
-            Root and sudo calls can now tune native weight and length fees, the operational fee
-            multiplier, the minimum dynamic fee multiplier, the global swap-fee fallback, and
-            coldkey and hotkey swap costs. Their defaults preserve the spec-600 behavior. A subnet
-            fee override still takes precedence over the global swap fallback.
+            Root and sudo calls can now tune native weight and length fees, the minimum dynamic fee
+            multiplier, the global swap-fee fallback, and coldkey and hotkey swap costs. Their
+            defaults preserve the spec-600 behavior. A subnet fee override still takes precedence
+            over the global swap fallback.
           </p>
           <p>
             Dynamic native weight fees use <code>TargetedFeeAdjustment</code> inside the release’s

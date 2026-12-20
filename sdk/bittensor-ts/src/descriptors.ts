@@ -641,7 +641,6 @@ export const storage = Object.freeze({
   TransactionFeeParameters: Object.freeze({
     WeightFeePerRefTime: ["TransactionFeeParameters", "WeightFeePerRefTime"] as const,
     LengthFeePerByte: ["TransactionFeeParameters", "LengthFeePerByte"] as const,
-    OperationalFeeMultiplier: ["TransactionFeeParameters", "OperationalFeeMultiplier"] as const,
     MinimumFeeMultiplier: ["TransactionFeeParameters", "MinimumFeeMultiplier"] as const,
     ColdkeySwapCost: ["TransactionFeeParameters", "ColdkeySwapCost"] as const,
     HotkeySwapCost: ["TransactionFeeParameters", "HotkeySwapCost"] as const,
@@ -730,6 +729,7 @@ export const constants = Object.freeze({
     InitialSubnetOwnerCut: ["SubtensorModule", "InitialSubnetOwnerCut"] as const,
     InitialNetworkLockReductionInterval: ["SubtensorModule", "InitialNetworkLockReductionInterval"] as const,
     InitialNetworkRateLimit: ["SubtensorModule", "InitialNetworkRateLimit"] as const,
+    KeySwapCost: ["SubtensorModule", "KeySwapCost"] as const,
     AlphaHigh: ["SubtensorModule", "AlphaHigh"] as const,
     AlphaLow: ["SubtensorModule", "AlphaLow"] as const,
     LiquidAlphaOn: ["SubtensorModule", "LiquidAlphaOn"] as const,
@@ -740,6 +740,7 @@ export const constants = Object.freeze({
     InitialTaoWeight: ["SubtensorModule", "InitialTaoWeight"] as const,
     InitialEmaPriceHalvingPeriod: ["SubtensorModule", "InitialEmaPriceHalvingPeriod"] as const,
     InitialStartCallDelay: ["SubtensorModule", "InitialStartCallDelay"] as const,
+    KeySwapOnSubnetCost: ["SubtensorModule", "KeySwapOnSubnetCost"] as const,
     HotkeySwapOnSubnetInterval: ["SubtensorModule", "HotkeySwapOnSubnetInterval"] as const,
     LeaseDividendsDistributionInterval: ["SubtensorModule", "LeaseDividendsDistributionInterval"] as const,
     MaxImmuneUidsPercentage: ["SubtensorModule", "MaxImmuneUidsPercentage"] as const,
@@ -1390,7 +1391,6 @@ export const calls = Object.freeze({
     sudo_set_network_rate_limit(rate_limit: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_network_rate_limit", { "rate_limit": rate_limit }] },
     sudo_set_network_registration_allowed(netuid: number, registration_allowed: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_network_registration_allowed", { "netuid": netuid, "registration_allowed": registration_allowed }] },
     sudo_set_nominator_min_required_stake(min_stake: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_nominator_min_required_stake", { "min_stake": min_stake }] },
-    sudo_set_operational_fee_multiplier(multiplier: number): GeneratedCall { return ["AdminUtils", "sudo_set_operational_fee_multiplier", { "multiplier": multiplier }] },
     sudo_set_owner_cut_auto_lock_enabled(netuid: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_owner_cut_auto_lock_enabled", { "netuid": netuid, "enabled": enabled }] },
     sudo_set_owner_cut_enabled(netuid: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_owner_cut_enabled", { "netuid": netuid, "enabled": enabled }] },
     sudo_set_owner_hparam_rate_limit(epochs: number): GeneratedCall { return ["AdminUtils", "sudo_set_owner_hparam_rate_limit", { "epochs": epochs }] },
@@ -3966,13 +3966,6 @@ export const callDescriptors = [
     "function": "sudo_set_nominator_min_required_stake",
     "args": [
       "min_stake"
-    ]
-  },
-  {
-    "pallet": "AdminUtils",
-    "function": "sudo_set_operational_fee_multiplier",
-    "args": [
-      "multiplier"
     ]
   },
   {
