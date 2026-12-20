@@ -56,7 +56,7 @@ jobs:
     if: >-
       (github.event_name != 'workflow_dispatch' || !inputs.try_runtime_only) &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     environment:
       name: sccache-writer
       deployment: false
@@ -205,9 +205,9 @@ jobs:
   try-runtime-snapshot:
     name: try-runtime snapshot ${{ matrix.network.name }}
     # Snapshot assembly exceeds the memory available on ubuntu-latest. This is
-    # scheduled, off-critical-path work, so use the shared 8-core pool instead
-    # of retaining a dedicated runner host.
-    runs-on: [self-hosted, fireactions-turbo-8]
+    # scheduled, off-critical-path, network-bound work, so it runs on the
+    # light self-hosted class instead of a dedicated runner host.
+    runs-on: ci-light
     timeout-minutes: 90
     strategy:
       fail-fast: false

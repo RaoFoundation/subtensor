@@ -231,10 +231,8 @@ jobs:
   build-rust-e2e-test-binary:
     needs: [trusted-pr, plan]
     if: needs.plan.outputs.run_e2e == 'true'
-    # This producer is short and finishes well before the localnet image even
-    # on eight cores. Reserve the constrained 16-core lane for the image build
-    # that controls this workflow's wall time.
-    runs-on: [self-hosted, fireactions-turbo-8]
+    # Cached compile; runs on the standard class next to the localnet image.
+    runs-on: ci-standard
     # PR HEAD (and its local actions/scripts) execute in this job. Never attach
     # the sccache-writer environment or pass R2 write keys here — writer
     # credentials are exported into the job env for sccache and would be
@@ -301,10 +299,8 @@ jobs:
     name: Build and publish PR localnet image
     needs: [trusted-pr, plan]
     if: needs.plan.outputs.build_image == 'true'
-    # Reserve a turbo-16 lane for the image producer; the short test harness
-    # build stays on turbo-8. Together with the three TypeScript producers,
-    # a full PR can use seven of the eight turbo-16 slots during compilation.
-    runs-on: [self-hosted, fireactions-turbo-16]
+    # Cached node compile plus Docker image build; standard Docker class.
+    runs-on: ci-docker-standard
     # Same credential boundary as build-rust-e2e-test-binary: PR code runs here.
     environment:
       name: sccache-reader

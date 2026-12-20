@@ -45,7 +45,7 @@ on:
           self-hosted release runner; pull request callers pass a
           GitHub-hosted label so PR code never runs on it.
         type: string
-        default: '["self-hosted","fireactions-turbo-8"]'
+        default: '"ci-docker-heavy"'
       built-marker-key:
         description: >-
           Cache key prefix of a marker recording that a leg already built
@@ -59,7 +59,7 @@ jobs:
   linux:
     name: Linux ${{ matrix.target }}
     # aarch64 builds natively on GitHub's hosted arm runner (free on public
-    # repos; the fireactions fleet is x86_64-only). The cross gcc in the
+    # repos; the self-hosted runners are x86_64-only). The cross gcc in the
     # aarch64 manylinux cross image cannot build the RISC Zero prover's C++
     # kernels (`std::inclusive_scan` missing); the native manylinux image's
     # gcc-toolset can.
@@ -206,7 +206,7 @@ jobs:
 
   macos:
     name: macOS ${{ matrix.target }}
-    # GitHub-hosted: the fireactions fleet is Linux-only, and macOS minutes
+    # GitHub-hosted: the self-hosted runners are Linux-only, and macOS minutes
     # are free on public repos. macos-15 is arm64; the x86_64 wheel is
     # cross-compiled from the same runner.
     runs-on: macos-15

@@ -75,7 +75,7 @@ jobs:
   binary:
     name: production binary (${{ matrix.platform.arch }})
     needs: setup
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -83,8 +83,10 @@ jobs:
         platform:
           - arch: amd64
             target: x86_64-unknown-linux-gnu
+            runner: ci-heavy
           - arch: arm64
             target: aarch64-unknown-linux-gnu
+            runner: ci-docker-heavy
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,7 +106,7 @@ jobs:
   image:
     name: validate image (${{ matrix.arch }}, no push)
     needs: [setup, binary]
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-light
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -147,7 +149,7 @@ jobs:
 
   publish:
     needs: [setup, binary, image]
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-light
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

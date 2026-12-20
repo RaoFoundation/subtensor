@@ -16,7 +16,7 @@ on:
 jobs:
   build:
     name: build bittensor-core wheel
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     permissions:
       contents: read
     # Deliberately unprivileged on every event, main pushes included: the build
@@ -95,8 +95,9 @@ jobs:
             echo "- Wheel: \`$(basename "${wheels[0]}")\` ($(stat -c %s "${wheels[0]}") bytes)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Skip saving on manual runs so they cannot populate main's cache scope.
       - name: Save wheel cache
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'workflow_dispatch'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.WHEEL_DIR }}
