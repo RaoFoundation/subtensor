@@ -5,7 +5,8 @@ name: Build bittensor-core wheels
 # bittensor-core). The crate builds as an abi3-py310 extension, so one wheel
 # per platform covers every supported CPython:
 #
-#   manylinux x86_64 (self-hosted) + aarch64 (GitHub-hosted arm runner,
+#   manylinux x86_64 (ubuntu-latest for releases; ci-docker-heavy for PR
+#   checks) + aarch64 (GitHub-hosted arm runner,
 #   built natively in the manylinux_2_28 image), macOS arm64 + x86_64
 #   (GitHub-hosted macos-15; x86_64 is cross-compiled — Xcode carries both
 #   SDKs, and that wheel ships without the RISC Zero prover), plus an
@@ -39,6 +40,13 @@ on:
           must keep the names distinct.
         type: string
         default: core-dist
+      linux-x86_64-runner:
+        description: >-
+          JSON runs-on value for the Linux x86_64 leg. Defaults to
+          ubuntu-latest so release callers stay isolated from pull-request
+          runners; non-publishing PR checks pass a self-hosted label.
+        type: string
+        default: '"ubuntu-latest"'
       built-marker-key:
         description: >-
           Cache key prefix of a marker recording that a leg already built
@@ -51,12 +59,14 @@ on:
 jobs:
   linux:
     name: Linux ${{ matrix.target }}
-    # x86_64 builds in a manylinux Docker container on ci-docker-heavy: it is
-    # an uncached full build of the prover. aarch64 builds natively on GitHub's
-    # hosted arm runner (free on public repos; the self-hosted runners are
-    # x86_64-only). The cross gcc in the aarch64 manylinux cross image cannot
-    # build the RISC Zero prover's C++ kernels (`std::inclusive_scan` missing);
-    # the native manylinux image's gcc-toolset can.
+    # x86_64 defaults to ubuntu-latest for publishing release callers so
+    # published wheels stay isolated from pull-request runners; PR checks
+    # override linux-x86_64-runner to ci-docker-heavy. aarch64 builds natively
+    # on GitHub's hosted arm runner (free on public repos; the self-hosted
+    # runners are x86_64-only). The cross gcc in the aarch64 manylinux cross
+    # image cannot build the RISC Zero prover's C++ kernels
+    # (`std::inclusive_scan` missing); the native manylinux image's gcc-toolset
+    # can.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -64,7 +74,7 @@ jobs:
       matrix:
         include:
           - target: x86_64
-            runner: ci-docker-heavy
+            runner: ${{ fromJSON(inputs.linux-x86_64-runner) }}
           - target: aarch64
             runner: ubuntu-24.04-arm
     env:
