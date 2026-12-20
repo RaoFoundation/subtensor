@@ -39,13 +39,6 @@ on:
           must keep the names distinct.
         type: string
         default: core-dist
-      linux-x86_64-runner:
-        description: >-
-          JSON runs-on value for the Linux x86_64 leg. Defaults to the
-          runner class reserved for protected-branch workflows; pull request
-          callers pass a GitHub-hosted label so PR code never runs on it.
-        type: string
-        default: '"ci-heavy-trusted"'
       built-marker-key:
         description: >-
           Cache key prefix of a marker recording that a leg already built
@@ -58,6 +51,9 @@ on:
 jobs:
   linux:
     name: Linux ${{ matrix.target }}
+    # x86_64 builds on the heavy self-hosted class: it is an uncached full
+    # build of the prover. Pull requests use the shared class; pushes and the
+    # release callers use the class reserved for protected-branch workflows.
     # aarch64 builds natively on GitHub's hosted arm runner (free on public
     # repos; the self-hosted runners are x86_64-only). The cross gcc in the
     # aarch64 manylinux cross image cannot build the RISC Zero prover's C++
@@ -70,7 +66,7 @@ jobs:
       matrix:
         include:
           - target: x86_64
-            runner: ${{ fromJSON(inputs.linux-x86_64-runner) }}
+            runner: ${{ github.event_name == 'pull_request' && 'ci-heavy' || 'ci-heavy-trusted' }}
           - target: aarch64
             runner: ubuntu-24.04-arm
     env:
