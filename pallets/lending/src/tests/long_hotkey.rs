@@ -215,7 +215,7 @@ fn a_hotkey_swap_keeps_an_open_buy_longs_conviction_lock_with_its_position() {
             AlphaBalance::from(LONG_COLLATERAL),
         ));
         Kind::Buying.open(hank(), netuid, validator());
-        let old_lock = pallet_subtensor::Lock::<Test>::get((hank(), netuid, validator()))
+        let (_, old_lock) = crate::BuyLongLockedCollateral::<Test>::get(netuid, hank())
             .expect("the buy-long has the source lock");
         assert_eq!(old_lock.locked_mass.to_u64(), LONG_COLLATERAL);
 
@@ -223,7 +223,7 @@ fn a_hotkey_swap_keeps_an_open_buy_longs_conviction_lock_with_its_position() {
 
         let pos = Kind::Buying.position(hank(), netuid).unwrap();
         assert_eq!(pos.hotkey, new_validator());
-        let new_lock = pallet_subtensor::Lock::<Test>::get((hank(), netuid, new_validator()))
+        let (_, new_lock) = crate::BuyLongLockedCollateral::<Test>::get(netuid, hank())
             .expect("the hotkey swap moved the conviction lock");
         assert!(pallet_subtensor::Lock::<Test>::get((hank(), netuid, validator())).is_none());
         assert_invariants();
@@ -233,7 +233,7 @@ fn a_hotkey_swap_keeps_an_open_buy_longs_conviction_lock_with_its_position() {
                 .iter()
                 .any(|(who, _, sold, _)| *who == hank() && *sold > 0)
         );
-        let remaining = pallet_subtensor::Lock::<Test>::get((hank(), netuid, new_validator()))
+        let (_, remaining) = crate::BuyLongLockedCollateral::<Test>::get(netuid, hank())
             .expect("interest leaves the surviving conviction lock on the new hotkey");
         assert!(remaining.locked_mass < new_lock.locked_mass);
         assert_invariants();
@@ -259,11 +259,11 @@ fn a_locked_buy_long_return_to_the_owner_hotkey_preserves_its_lock() {
         reserve_as_coldkey_swap_destination(validator());
 
         assert_ok!(Kind::Buying.close(hank(), netuid));
-        let lock = pallet_subtensor::Lock::<Test>::get((hank(), netuid, owner))
-            .expect("the owner hotkey receives the surviving conviction lock");
+        let lock = pallet_subtensor::Lock::<Test>::get((hank(), netuid, validator()))
+            .expect("the source hotkey retains the surviving conviction lock");
         assert!(lock.locked_mass > AlphaBalance::ZERO);
         assert!(lock.locked_mass < AlphaBalance::from(LONG_COLLATERAL));
-        assert!(pallet_subtensor::Lock::<Test>::get((hank(), netuid, validator())).is_none());
+        assert!(pallet_subtensor::Lock::<Test>::get((hank(), netuid, owner)).is_none());
         assert!(crate::BuyLongLockedCollateral::<Test>::get(netuid, hank()).is_none());
         assert_invariants();
     });

@@ -39,7 +39,28 @@ impl<T: Config> Pallet<T> {
                 .saturating_add(T::DbWeight::get().writes(45_u64))
         };
         base.saturating_add(Self::basket_claimed_swap_weight(old_hotkey, netuid))
+            .saturating_add(Self::lending_lock_hotkey_swap_weight(old_hotkey, netuid))
+            .saturating_add(Self::lending_root_hotkey_swap_weight(
+                old_hotkey, netuid, keep_stake,
+            ))
             .saturating_add(Self::hotkey_owner_policy_weight().saturating_mul(2))
+    }
+
+    /// Root stake wallets drive the short-collateral rewrite, not the root lock index.
+    /// Count actual wallets and reserve their bounded holder/short work up front.
+    pub fn lending_root_hotkey_swap_weight(
+        old_hotkey: &T::AccountId,
+        netuid: &Option<NetUid>,
+        keep_stake: bool,
+    ) -> Weight {
+        if keep_stake || netuid.is_some_and(|n| !n.is_root()) {
+            return Weight::zero();
+        }
+        Self::alpha_iter_single_prefix(old_hotkey)
+            .filter(|(_, netuid, _)| netuid.is_root())
+            .fold(Weight::zero(), |weight, (coldkey, _, _)| {
+                weight.saturating_add(T::Lending::root_hotkey_swap_weight(&coldkey))
+            })
     }
 
     /// Pre-dispatch weight for moving basket rows on a root-touching hotkey swap.
@@ -673,8 +694,9 @@ impl<T: Config> Pallet<T> {
             Error::<T>::CannotUseSystemAccount
         );
         // 2. Swap the stake locks
-        let (reads, writes) = Self::swap_hotkey_locks(old_hotkey, new_hotkey);
+        let (reads, writes, lending) = Self::swap_hotkey_locks(old_hotkey, new_hotkey);
         weight.saturating_accrue(T::DbWeight::get().reads_writes(reads, writes));
+        weight.saturating_accrue(lending);
 
         // 3. Swap owner.
         // Owner( hotkey ) -> coldkey -- the coldkey that owns the hotkey.
@@ -853,9 +875,10 @@ impl<T: Config> Pallet<T> {
         // 9. Swap the stake locks
         let retained =
             Self::retained_swap_stakers(old_hotkey, new_hotkey, netuid, coldkey, prepared_stake);
-        let (reads, writes) =
+        let (reads, writes, lending) =
             Self::swap_hotkey_locks_on_subnet_except(old_hotkey, new_hotkey, netuid, &retained);
         weight.saturating_accrue(T::DbWeight::get().reads_writes(reads, writes));
+        weight.saturating_accrue(lending);
 
         // 10. Perform the hotkey swap using the preflight snapshot.
         let stake_coldkeys = prepared_stake
@@ -1332,8 +1355,10 @@ impl<T: Config> Pallet<T> {
                 // would clear it and bypass RootStakeLocked).
                 if netuid == NetUid::ROOT {
                     Self::migrate_root_stake_age(coldkey, old_hotkey, coldkey, new_hotkey);
-                    // Short collateral bookkeeping was updated with the lock migration.
-                    T::Lending::on_hotkey_swap(coldkey, old_hotkey, new_hotkey, netuid);
+                    // The stake, not a conviction lock on another subnet, moves root-short
+                    // collateral. This also covers wallets with no root conviction lock.
+                    T::Lending::on_root_stake_hotkey_swap(coldkey, old_hotkey, new_hotkey);
+                    weight.saturating_accrue(T::Lending::root_hotkey_swap_weight(coldkey));
                     weight.saturating_accrue(T::DbWeight::get().reads_writes(5, 2));
                 }
                 // Buy-long positions were updated from the conviction-lock index.

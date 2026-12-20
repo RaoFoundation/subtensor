@@ -1111,14 +1111,17 @@ impl<T: Config> Pallet<T> {
                 Self::transfer_staking_hotkeys(old_coldkey, new_coldkey);
                 Self::transfer_hotkeys_ownership(old_coldkey, new_coldkey)?;
 
-                Self::migrate_coldkey_locks(
+                // Check destination admission before lending re-keys its side-table locks.
+                // Reconciliation below then sees every position under its destination key.
+                let policies = Self::migrate_coldkey_locks(
                     old_coldkey,
                     new_coldkey,
                     import_source_preferences,
                     retain_active_lock_terms,
                     reject_conflicting_lock_modes,
                 )?;
-                T::Lending::on_coldkey_locks_migrated(old_coldkey, new_coldkey);
+                // The original re-key above already moved every lending position.
+                T::Lending::on_coldkey_locks_migrated(old_coldkey, new_coldkey, &policies);
 
                 // Clear source; restore the winning flags (dest when preserved).
                 AccountFlags::<T>::remove(old_coldkey);

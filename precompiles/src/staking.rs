@@ -42,6 +42,7 @@ use pallet_evm::{
     AddressMapping, BalanceConverter, EvmBalance, ExitError, PrecompileFailure, PrecompileHandle,
     SubstrateBalance,
 };
+use pallet_subtensor::LendingInterface;
 use pallet_subtensor_proxy as pallet_proxy;
 use precompile_utils::EvmResult;
 use precompile_utils::prelude::{Address, BoundedVec, RuntimeHelper, revert};
@@ -64,8 +65,9 @@ const STAKE_INFO_INPUT_GAS_PER_HOTKEY: u64 = 64;
 const MAX_STAKE_INFO_HOTKEYS: usize = 64;
 const MAX_CONVICTION_HOTKEYS: usize = 64;
 const MAX_STAKING_HOTKEYS_PAGE_SIZE: u16 = 64;
-// Individual state reads the lock row, mode, owner hotkey, global rates, and current block.
-const COLDKEY_LOCK_READS: u64 = 6;
+// Individual state reads the lock row, mode, owner hotkey, global rates, current block,
+// and the bounded lending side-collateral lookup and its policy reads.
+const COLDKEY_LOCK_READS: u64 = 11;
 // Aggregate state reads the owner hotkey, global rates, current block, and up to four buckets.
 const HOTKEY_LOCK_READS: u64 = 8;
 // Each hotkey-wide total visits every possible subnet. Besides the
@@ -655,22 +657,43 @@ where
         let netuid = NetUid::from(try_u16_from_u256(netuid)?);
         let perpetual = pallet_subtensor::DecayingLock::<R>::get(&coldkey, netuid) == Some(false);
 
-        let Some((hotkey, lock)) =
-            pallet_subtensor::Lock::<R>::iter_prefix((&coldkey, netuid)).next()
+        let now = pallet_subtensor::Pallet::<R>::get_current_block_as_u64();
+        let unlock_rate = pallet_subtensor::UnlockRate::<R>::get();
+        let maturity_rate = pallet_subtensor::MaturityRate::<R>::get();
+        let main = pallet_subtensor::Lock::<R>::iter_prefix((&coldkey, netuid)).next();
+        let side_hotkey =
+            <R as pallet_subtensor::Config>::Lending::buy_long_lock_hotkey(&coldkey, netuid);
+        let Some(hotkey) = main
+            .as_ref()
+            .map(|(hotkey, _)| hotkey.clone())
+            .or_else(|| side_hotkey.clone())
         else {
             return Ok((false, H256::zero(), U256::zero(), 0, perpetual));
         };
-
-        let now = pallet_subtensor::Pallet::<R>::get_current_block_as_u64();
         let owner_lock = hotkey == pallet_subtensor::SubnetOwnerHotkey::<R>::get(netuid);
-        let (lock, _) = pallet_subtensor::staking::lock::ConvictionModel::roll_forward_lock(
+        let lock = main.map_or_else(
+            || pallet_subtensor::staking::lock::LockState {
+                locked_mass: AlphaBalance::ZERO,
+                conviction: U64F64::from_bits(0),
+                last_update: now,
+            },
+            |(_, lock)| lock,
+        );
+        let (mut lock, _) = pallet_subtensor::staking::lock::ConvictionModel::roll_forward_lock(
             lock,
             now,
-            pallet_subtensor::UnlockRate::<R>::get(),
-            pallet_subtensor::MaturityRate::<R>::get(),
+            unlock_rate,
+            maturity_rate,
             owner_lock,
             perpetual,
         );
+        if let Some(source) = side_hotkey {
+            let side = <R as pallet_subtensor::Config>::Lending::rolled_buy_long_lock(
+                &coldkey, netuid, &source,
+            );
+            lock.locked_mass = lock.locked_mass.saturating_add(side.locked_mass);
+            lock.conviction = lock.conviction.saturating_add(side.conviction);
+        }
         let exists = !lock.is_zero();
         let hotkey: [u8; 32] = hotkey.into();
 

@@ -13,7 +13,7 @@ use pallet_subtensor::{
     ColdkeySwapAnnouncements, DestinationHoldsLendingPositions, LendingInterface,
 };
 use sp_core::U256;
-use subtensor_runtime_common::{AlphaBalance, TaoBalance};
+use subtensor_runtime_common::{AlphaBalance, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
@@ -39,6 +39,126 @@ fn try_swap(
 
 fn destination_ok(old: &U256, new: &U256) -> bool {
     <Lending as LendingInterface<U256>>::coldkey_swap_destination_ok(old, new)
+}
+
+// A coldkey swap carries an active lock's perpetual terms onto a fresh destination and
+// reconciles the separated contribution under the source policy.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn a_perpetual_buy_long_lock_keeps_its_source_terms_across_a_coldkey_swap() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL)
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+        let (_, before) = crate::BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+
+        assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &fresh()));
+
+        let (_, moved) = crate::BuyLongLockedCollateral::<Test>::get(netuid, fresh()).unwrap();
+        assert_eq!(moved.locked_mass, before.locked_mass);
+        assert_eq!(moved.conviction, before.conviction);
+        assert!(SubtensorModule::is_perpetual_lock(&fresh(), netuid));
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            long_hotkey(),
+            fresh()
+        )));
+        assert!(!pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            long_hotkey(),
+            alice()
+        )));
+        assert_eq!(
+            pallet_subtensor::HotkeyLock::<Test>::get(netuid, long_hotkey())
+                .unwrap()
+                .locked_mass,
+            moved.locked_mass
+        );
+        assert_invariants();
+    });
+}
+
+// Moving a lock away from the subnet-owner hotkey must roll its off-stake contribution
+// under the old owner policy before ordinary decay starts.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn a_buy_long_lock_moving_off_the_owner_hotkey_uses_the_source_policy() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let owner = pallet_subtensor::SubnetOwnerHotkey::<Test>::get(netuid);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &owner,
+            AlphaBalance::from(LONG_COLLATERAL)
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        begin_block(100);
+        assert_ok!(SubtensorModule::do_move_lock(
+            &alice(),
+            &long_hotkey(),
+            netuid
+        ));
+
+        let (_, moved) = crate::BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        assert!(moved.locked_mass < AlphaBalance::from(LONG_COLLATERAL));
+        assert!(moved.locked_mass > AlphaBalance::ZERO);
+        assert!(moved.conviction < substrate_fixed::types::U64F64::from_num(LONG_COLLATERAL));
+        assert!(moved.conviction > substrate_fixed::types::U64F64::from_num(0));
+        assert_invariants();
+    });
+}
+
+// An owner-hotkey stake fallback does not transfer the conviction lock to that hotkey.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn an_owner_hotkey_fallback_keeps_the_lock_on_its_source() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let fallback = U256::from(77_002);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &bob(),
+            &fallback
+        ));
+        pallet_subtensor::SubnetOwnerHotkey::<Test>::insert(netuid, fallback);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL)
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        pallet_subtensor::Owner::<Test>::remove(long_hotkey());
+        pallet_subtensor::ColdkeySwapDestinationReservations::<Test>::insert(long_hotkey(), bob());
+        pallet_subtensor::ColdkeySwapAnnouncements::<Test>::insert(
+            bob(),
+            (
+                System::block_number(),
+                <Test as frame_system::Config>::Hash::default(),
+            ),
+        );
+
+        assert_ok!(Lending::close_buy_long(
+            RuntimeOrigin::signed(alice()),
+            netuid
+        ));
+
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, fallback)).is_none());
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_some());
+        assert!(crate::BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
+        assert_invariants();
+    });
 }
 
 /// The weight of a re-key of `moved` positions: the measured weight of that many shorts or
@@ -136,7 +256,7 @@ fn reconciliation_weight(positions: u32) -> frame_support::weights::Weight {
     )
     .unwrap();
     <Test as frame_system::Config>::DbWeight::get()
-        .reads_writes(7 * u64::from(positions) + 1, u64::from(positions))
+        .reads_writes(9 * u64::from(positions) + 1, 5 * u64::from(positions))
         .saturating_add(frame_support::weights::Weight::from_parts(
             0,
             holder_proof
@@ -753,11 +873,7 @@ fn a_swap_moves_a_locked_buy_long_and_charges_the_new_key() {
             crate::BuyLongLockedCollateral::<Test>::get(netuid, fresh()),
             Some((long_hotkey(), before.clone()))
         );
-        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
-        assert_eq!(
-            pallet_subtensor::Lock::<Test>::get((fresh(), netuid, long_hotkey())),
-            Some(before)
-        );
+        assert!(pallet_subtensor::Lock::<Test>::get((fresh(), netuid, long_hotkey())).is_none());
         assert_invariants();
         run_lending_to(1_801);
         assert!(
@@ -765,11 +881,8 @@ fn a_swap_moves_a_locked_buy_long_and_charges_the_new_key() {
                 .iter()
                 .any(|(who, _, sold, _)| *who == fresh() && *sold > 0)
         );
-        let lock = pallet_subtensor::Lock::<Test>::get((fresh(), netuid, long_hotkey())).unwrap();
-        assert_eq!(
-            crate::BuyLongLockedCollateral::<Test>::get(netuid, fresh()),
-            Some((long_hotkey(), lock))
-        );
+        let (_, lock) = crate::BuyLongLockedCollateral::<Test>::get(netuid, fresh()).unwrap();
+        assert!(lock.locked_mass < before.locked_mass);
         assert_ok!(Lending::close_buy_long(
             RuntimeOrigin::signed(fresh()),
             netuid
@@ -802,11 +915,11 @@ fn a_swap_into_a_perpetual_destination_does_not_inflate_the_collateral_lock() {
         ));
         let (_, before) = crate::BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
         assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &fresh()));
-        let moved = pallet_subtensor::Lock::<Test>::get((fresh(), netuid, long_hotkey())).unwrap();
         let (_, side) = crate::BuyLongLockedCollateral::<Test>::get(netuid, fresh()).unwrap();
-        assert!(side.locked_mass <= moved.locked_mass);
-        assert!(side.conviction <= moved.conviction);
-        assert_eq!(moved.locked_mass, before.locked_mass);
+        assert!(pallet_subtensor::Lock::<Test>::get((fresh(), netuid, long_hotkey())).is_none());
+        assert!(side.locked_mass > AlphaBalance::ZERO);
+        assert!(side.conviction > substrate_fixed::types::U64F64::from_num(0));
+        assert_eq!(side.locked_mass, before.locked_mass);
         assert_invariants();
     });
 }

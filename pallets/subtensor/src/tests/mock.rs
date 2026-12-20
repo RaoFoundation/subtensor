@@ -812,7 +812,12 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         0
     }
 
-    fn on_coldkey_locks_migrated(_old: &U256, _new: &U256) {}
+    fn on_coldkey_locks_migrated(
+        _old: &U256,
+        _new: &U256,
+        _policies: &alloc::collections::BTreeMap<NetUid, (bool, bool)>,
+    ) {
+    }
 
     fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
         (Weight::zero(), 0)
@@ -843,9 +848,71 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         })
     }
 
-    fn on_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256, _netuid: NetUid) {}
+    fn lock_move_weight(_coldkey: &U256, _netuid: NetUid) -> Weight {
+        Weight::zero()
+    }
+
+    fn on_lock_move(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256, _netuid: NetUid) {}
+
+    fn move_side_buy_long_lock(
+        _coldkey: &U256,
+        _netuid: NetUid,
+        _old_hotkey: &U256,
+        _new_hotkey: &U256,
+        _preserve_conviction: bool,
+    ) -> bool {
+        false
+    }
+
+    fn buy_long_uses_hotkey(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) -> bool {
+        false
+    }
+
+    fn on_lock_policy_change(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) {}
+
+    fn on_source_lock_policy_change(
+        _coldkey: &U256,
+        _netuid: NetUid,
+        _hotkey: &U256,
+        _source_owner_lock: bool,
+    ) {
+    }
+
+    fn root_hotkey_swap_weight(_coldkey: &U256) -> Weight {
+        Weight::zero()
+    }
+
+    fn on_root_stake_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256) {}
 
     fn on_lock_change(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) {}
+
+    fn buy_long_lock_hotkey(_coldkey: &U256, _netuid: NetUid) -> Option<U256> {
+        None
+    }
+
+    fn buy_long_lock_netuids(_coldkey: &U256) -> alloc::collections::BTreeSet<NetUid> {
+        alloc::collections::BTreeSet::new()
+    }
+
+    fn rolled_buy_long_lock(
+        _coldkey: &U256,
+        _netuid: NetUid,
+        _hotkey: &U256,
+    ) -> crate::staking::lock::LockState {
+        crate::staking::lock::LockState {
+            locked_mass: AlphaBalance::ZERO,
+            conviction: substrate_fixed::types::U64F64::from_num(0),
+            last_update: 0,
+        }
+    }
+
+    fn on_perpetual_lock_change(
+        _coldkey: &U256,
+        _netuid: NetUid,
+        _old_perpetual: bool,
+        _new_perpetual: bool,
+    ) {
+    }
 }
 
 pub struct FakeProxier(pub Vec<(U256, U256)>);

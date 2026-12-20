@@ -252,7 +252,7 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha),
         );
         let left = pos.collateral.saturating_sub(alpha_sold);
-        Self::reduce_buy_long_locked_collateral(netuid, who, alpha_sold);
+        Self::reduce_buy_long_locked_collateral(netuid, who, left);
         Self::return_collateral(netuid, who, &pos.hotkey, left, true)?;
         Self::lower_collateral_total(netuid, alpha_sold);
         pos.collateral = left;
@@ -371,7 +371,7 @@ impl<T: Config> Pallet<T> {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
-        Self::reduce_buy_long_locked_collateral(netuid, who, alpha_kept);
+        Self::reduce_buy_long_locked_collateral(netuid, who, alpha_refunded);
         Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded, true)?;
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,

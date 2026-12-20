@@ -201,13 +201,30 @@ impl<T: Config> Pallet<T> {
                 locked_mass <= pos.collateral,
                 "buy-long locked collateral exceeds its collateral"
             );
-            let lock = pallet_subtensor::Lock::<T>::get((&who, netuid, &pos.hotkey))
-                .ok_or("buy-long locked collateral has no conviction lock")?;
+            let aggregate = if pallet_subtensor::Pallet::<T>::is_perpetual_lock(&who, netuid) {
+                pallet_subtensor::HotkeyLock::<T>::get(netuid, &pos.hotkey)
+            } else {
+                pallet_subtensor::DecayingHotkeyLock::<T>::get(netuid, &pos.hotkey)
+            }
+            .ok_or("buy-long collateral has no hotkey aggregate")?;
             ensure!(
-                conviction_collateral.locked_mass <= lock.locked_mass
-                    && conviction_collateral.conviction <= lock.conviction
-                    && conviction_collateral.last_update <= lock.last_update,
-                "buy-long collateral exceeds its source conviction lock"
+                conviction_collateral.locked_mass <= aggregate.locked_mass
+                    && conviction_collateral.conviction <= aggregate.conviction
+                    && conviction_collateral.last_update <= aggregate.last_update,
+                "buy-long collateral exceeds its hotkey aggregate"
+            );
+            if let Some(main) = pallet_subtensor::Lock::<T>::get((&who, netuid, &pos.hotkey)) {
+                ensure!(
+                    conviction_collateral.last_update <= main.last_update,
+                    "buy-long collateral is ahead of its individual lock"
+                );
+            }
+            let second = pallet_subtensor::Lock::<T>::iter_prefix((&who, netuid))
+                .any(|(hotkey, _)| hotkey != pos.hotkey);
+            ensure!(!second, "buy-long holder has two conviction-lock hotkeys");
+            ensure!(
+                pallet_subtensor::LockingColdkeys::<T>::contains_key((netuid, &pos.hotkey, &who)),
+                "buy-long collateral is absent from the lock-migration index"
             );
         }
         let stored_locked: BTreeMap<NetUid, u128> = LongCollateralTotal::<T>::iter()

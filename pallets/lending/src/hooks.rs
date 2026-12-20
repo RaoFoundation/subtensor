@@ -140,14 +140,15 @@ impl<T: Config> Pallet<T> {
             })
     }
 
-    /// Reconciliation reads each side-table entry and, for a locked buy-long, its position,
-    /// migrated individual lock, and four decay-policy values. At most one side-table row is
-    /// written back. These are DB bounds on new work, not invented benchmark measurements.
+    /// Reconciliation reads each side-table entry and, for a locked buy-long, its position
+    /// and the source/destination conviction models. The side row, two aggregate buckets,
+    /// and the locking-coldkey index can each be written. These are DB bounds on new work,
+    /// not invented benchmark measurements.
     fn reconciliation_weight(positions: u32) -> Weight {
         T::DbWeight::get()
             .reads_writes(
-                u64::from(positions).saturating_mul(7).saturating_add(1),
-                u64::from(positions),
+                u64::from(positions).saturating_mul(9).saturating_add(1),
+                u64::from(positions).saturating_mul(5),
             )
             .saturating_add(Weight::from_parts(
                 0,
@@ -273,20 +274,34 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         Self::rekey_positions(old, new)
     }
 
-    fn on_coldkey_locks_migrated(_old: &T::AccountId, new: &T::AccountId) {
+    fn on_coldkey_locks_migrated(
+        old: &T::AccountId,
+        new: &T::AccountId,
+        policies: &BTreeMap<NetUid, (bool, bool)>,
+    ) {
         for (_, netuid) in HolderPositions::<T>::get(new) {
-            let Some((_, lock)) = BuyLongLockedCollateral::<T>::take(netuid, new) else {
+            let Some((source, lock)) = BuyLongLockedCollateral::<T>::take(netuid, new) else {
                 continue;
             };
             let Some(pos) = BuyLongPositions::<T>::get(netuid, new) else {
+                BuyLongLockedCollateral::<T>::insert(netuid, new, (source, lock));
                 continue;
             };
-            if let Some(moved) = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
+            pallet_subtensor::Pallet::<T>::add_locking_coldkey(&pos.hotkey, netuid, new);
+            pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(&source, netuid, old);
+            let moved = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
                 new,
                 netuid,
+                &source,
                 &pos.hotkey,
                 &lock,
-            ) {
+                None,
+                Some(policies.get(&netuid).is_some_and(|policy| policy.0)),
+                Some(policies.get(&netuid).is_some_and(|policy| policy.1)),
+                Some(policies.get(&netuid).is_some_and(|policy| policy.0)),
+                true,
+            );
+            if let Some(moved) = moved {
                 BuyLongLockedCollateral::<T>::insert(netuid, new, (pos.hotkey.clone(), moved));
             }
         }
@@ -397,45 +412,257 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             .fold(0u64, |total, locked| total.saturating_add(locked))
     }
 
-    fn on_hotkey_swap(
+    /// DB reads, writes, and proof consumed by moving a conviction lock's buy-long state.
+    /// Short-root collateral is deliberately not part of this callback: moving a lock does
+    /// not move the root stake under a short.
+    fn lock_move_weight(coldkey: &T::AccountId, netuid: NetUid) -> Weight {
+        let has_position = BuyLongPositions::<T>::contains_key(netuid, coldkey);
+        let locked = BuyLongLockedCollateral::<T>::contains_key(netuid, coldkey);
+        T::DbWeight::get()
+            .reads_writes(
+                2u64.saturating_add(if locked { 7 } else { 0 }),
+                if locked { 5 } else { u64::from(has_position) },
+            )
+            .saturating_add(Weight::from_parts(
+                0,
+                Self::buy_long_proof().saturating_mul(2),
+            ))
+            .saturating_add(if locked {
+                Weight::from_parts(
+                    0,
+                    Self::locked_collateral_proof()
+                        .saturating_mul(2)
+                        .saturating_add(Self::migrated_lock_proof())
+                        .saturating_add(Self::decay_policy_proof()),
+                )
+            } else {
+                Weight::zero()
+            })
+    }
+
+    /// Move every short's root collateral after a root stake move. Reads the root pair and
+    /// the bounded holder list, then updates each of the wallet's actual short positions.
+    /// The root pair can be absent when the wallet has no shorts, but the reads still occur.
+    fn move_side_buy_long_lock(
         coldkey: &T::AccountId,
+        netuid: NetUid,
         old_hotkey: &T::AccountId,
         new_hotkey: &T::AccountId,
-        netuid: NetUid,
-    ) {
-        Self::swap_root_collateral_hotkey(coldkey, old_hotkey, new_hotkey);
+        preserve_conviction: bool,
+    ) -> bool {
+        let Some((source, lock)) = BuyLongLockedCollateral::<T>::take(netuid, coldkey) else {
+            return false;
+        };
+        if source != *old_hotkey {
+            BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, lock));
+            return false;
+        }
         if let Some(mut pos) = BuyLongPositions::<T>::get(netuid, coldkey)
             && pos.hotkey == *old_hotkey
         {
             pos.hotkey = new_hotkey.clone();
             BuyLongPositions::<T>::insert(netuid, coldkey, pos);
         }
-        if let Some((_, lock)) = BuyLongLockedCollateral::<T>::take(netuid, coldkey)
-            && let Some(pos) = BuyLongPositions::<T>::get(netuid, coldkey)
+        let moved = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
+            coldkey,
+            netuid,
+            old_hotkey,
+            new_hotkey,
+            &lock,
+            None,
+            None,
+            Some(pallet_subtensor::Pallet::<T>::is_perpetual_lock(
+                coldkey, netuid,
+            )),
+            None,
+            preserve_conviction,
+        );
+        let survived = moved.is_some();
+        if let Some(moved) = moved {
+            BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (new_hotkey.clone(), moved));
+        }
+        survived
+    }
+
+    fn buy_long_uses_hotkey(coldkey: &T::AccountId, netuid: NetUid, hotkey: &T::AccountId) -> bool {
+        BuyLongPositions::<T>::get(netuid, coldkey).is_some_and(|pos| pos.hotkey == *hotkey)
+    }
+
+    fn on_lock_policy_change(coldkey: &T::AccountId, netuid: NetUid, hotkey: &T::AccountId) {
+        let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, coldkey) else {
+            return;
+        };
+        if source != *hotkey {
+            return;
+        }
+        let rolled =
+            pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, hotkey, lock);
+        if rolled.is_zero() {
+            BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+        } else {
+            BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, rolled));
+        }
+    }
+
+    fn on_source_lock_policy_change(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+        source_owner_lock: bool,
+    ) {
+        let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, coldkey) else {
+            return;
+        };
+        if source != *hotkey {
+            return;
+        }
+        let rolled = pallet_subtensor::Pallet::<T>::lending_roll_lock_with_owner_status(
+            coldkey,
+            netuid,
+            lock,
+            source_owner_lock,
+        );
+        if rolled.is_zero() {
+            BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+        } else {
+            BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, rolled));
+        }
+    }
+
+    fn root_hotkey_swap_weight(coldkey: &T::AccountId) -> Weight {
+        use codec::MaxEncodedLen as _;
+        use frame_support::StorageHasher as _;
+        let held = HolderPositions::<T>::get(coldkey);
+        let shorts = u64::try_from(held.iter().filter(|(side, _)| *side == Side::Short).count())
+            .unwrap_or(u64::MAX);
+        let account_key = frame_support::Blake2_128Concat::max_len::<T::AccountId>();
+        let netuid_key = frame_support::Identity::max_len::<NetUid>();
+        let root_pair_proof = u64::try_from(
+            account_key
+                .saturating_mul(2)
+                .saturating_add(u64::max_encoded_len())
+                .saturating_add(2475),
+        )
+        .unwrap_or(u64::MAX);
+        let collateral_proof = u64::try_from(
+            netuid_key
+                .saturating_add(account_key)
+                .saturating_add(crate::types::ShortRootLock::<T::AccountId>::max_encoded_len())
+                .saturating_add(2475),
+        )
+        .unwrap_or(u64::MAX);
+        T::DbWeight::get()
+            .reads_writes(shorts.saturating_add(4), shorts.saturating_add(2))
+            .saturating_add(Weight::from_parts(
+                0,
+                Self::holder_positions_proof()
+                    .saturating_add(root_pair_proof)
+                    .saturating_add(collateral_proof.saturating_mul(shorts)),
+            ))
+    }
+
+    fn on_root_stake_hotkey_swap(
+        coldkey: &T::AccountId,
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+    ) {
+        Self::swap_root_collateral_hotkey(coldkey, old_hotkey, new_hotkey);
+    }
+
+    fn on_lock_move(
+        coldkey: &T::AccountId,
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        netuid: NetUid,
+    ) {
+        if let Some(mut pos) = BuyLongPositions::<T>::get(netuid, coldkey)
+            && pos.hotkey == *old_hotkey
         {
-            // Subtensor has already moved the complete individual and aggregate lock.
-            // Synchronize the collateral contribution with the destination's stored state;
-            // do not subtract or merge the individual lock a second time.
-            if let Some(moved) = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
-                coldkey,
-                netuid,
-                &pos.hotkey,
-                &lock,
-            ) {
-                BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (new_hotkey.clone(), moved));
+            pos.hotkey = new_hotkey.clone();
+            BuyLongPositions::<T>::insert(netuid, coldkey, pos);
+        }
+        if let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, coldkey)
+            && source == *old_hotkey
+        {
+            // A whole-hotkey aggregate migration carries this contribution. Advance its
+            // timestamp before an owner-policy change can re-roll old history. Explicit
+            // lock moves use `move_side_buy_long_lock` instead.
+            let rolled =
+                pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, old_hotkey, lock);
+            if rolled.is_zero() {
+                BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+            } else {
+                BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (new_hotkey.clone(), rolled));
             }
         }
     }
 
     fn on_lock_change(coldkey: &T::AccountId, netuid: NetUid, hotkey: &T::AccountId) {
-        if let Some((source, lock)) = BuyLongLockedCollateral::<T>::take(netuid, coldkey)
-            && source == *hotkey
-        {
-            let lock =
-                pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, hotkey, lock);
-            if !lock.is_zero() {
-                BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, lock));
-            }
+        let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, coldkey) else {
+            return;
+        };
+        if source != *hotkey {
+            return;
+        }
+        let lock = pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, hotkey, lock);
+        if lock.is_zero() {
+            BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+        } else {
+            BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, lock));
+        }
+    }
+
+    fn buy_long_lock_hotkey(coldkey: &T::AccountId, netuid: NetUid) -> Option<T::AccountId> {
+        BuyLongLockedCollateral::<T>::get(netuid, coldkey).map(|(hotkey, _)| hotkey)
+    }
+
+    fn buy_long_lock_netuids(coldkey: &T::AccountId) -> alloc::collections::BTreeSet<NetUid> {
+        HolderPositions::<T>::get(coldkey)
+            .into_iter()
+            .filter(|(side, _)| *side == Side::BuyLong)
+            .filter_map(|(_, netuid)| {
+                BuyLongLockedCollateral::<T>::contains_key(netuid, coldkey).then_some(netuid)
+            })
+            .collect()
+    }
+
+    fn rolled_buy_long_lock(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+    ) -> pallet_subtensor::staking::lock::LockState {
+        BuyLongLockedCollateral::<T>::get(netuid, coldkey).map_or_else(
+            || pallet_subtensor::staking::lock::LockState {
+                locked_mass: 0u64.into(),
+                conviction: substrate_fixed::types::U64F64::from_num(0),
+                last_update: 0,
+            },
+            |(_, lock)| {
+                pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, hotkey, lock)
+            },
+        )
+    }
+
+    fn on_perpetual_lock_change(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        _old_perpetual: bool,
+        new_perpetual: bool,
+    ) {
+        let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, coldkey) else {
+            return;
+        };
+        let rolled = pallet_subtensor::Pallet::<T>::lending_rebucket_buy_long_lock(
+            coldkey,
+            netuid,
+            &source,
+            lock,
+            new_perpetual,
+        );
+        if rolled.is_zero() {
+            BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+        } else {
+            BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, rolled));
         }
     }
 }

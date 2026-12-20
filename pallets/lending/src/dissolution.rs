@@ -378,7 +378,7 @@ impl<T: Config> Pallet<T> {
             done.longs = done.longs.saturating_add(1);
             match side {
                 Side::BuyLong => {
-                    Self::reduce_buy_long_locked_collateral(netuid, &who, pos.collateral);
+                    Self::reduce_buy_long_locked_collateral(netuid, &who, 0);
                     Self::retire_buy_long(netuid, &who, &pos);
                 }
                 Side::Short | Side::Long => Self::retire_long(netuid, &who, &pos),
