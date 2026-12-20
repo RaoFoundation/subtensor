@@ -232,7 +232,7 @@ jobs:
     needs: [trusted-pr, plan]
     if: needs.plan.outputs.run_e2e == 'true'
     # Cached compile; runs on the standard class next to the localnet image.
-    runs-on: ci-standard
+    runs-on: ci-standard-alt
     # PR HEAD (and its local actions/scripts) execute in this job. Never attach
     # the sccache-writer environment or pass R2 write keys here — writer
     # credentials are exported into the job env for sccache and would be
@@ -301,7 +301,7 @@ jobs:
     if: needs.plan.outputs.build_image == 'true'
     # Cached node compile; standard class (measured peak ~20 cores, well under
     # the heavy class's memory threshold).
-    runs-on: ci-standard
+    runs-on: ci-standard-alt
     # Same credential boundary as build-rust-e2e-test-binary: PR code runs here.
     environment:
       name: sccache-reader

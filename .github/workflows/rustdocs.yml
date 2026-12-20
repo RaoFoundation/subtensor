@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard-alt' || 'ci-standard-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false

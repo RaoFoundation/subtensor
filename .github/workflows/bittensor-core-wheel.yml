@@ -16,7 +16,7 @@ on:
 jobs:
   build:
     name: build bittensor-core wheel
-    runs-on: ${{ github.event_name == 'push' && 'ci-standard-trusted' || 'ci-standard' }}
+    runs-on: ${{ github.event_name == 'push' && 'ci-standard-trusted' || 'ci-standard-alt' }}
     permissions:
       contents: read
     # Pushes seed the cache that pull requests restore, so they run on the

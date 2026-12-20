@@ -114,7 +114,7 @@ jobs:
     name: cargo fmt
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-light' || 'ci-light-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-light-alt' || 'ci-light-trusted' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust-setup
@@ -139,7 +139,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     # Cached compile; standard class.
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard-alt' || 'ci-standard-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -197,7 +197,7 @@ jobs:
     # Clippy already denies warnings across the workspace and all targets on
     # PRs. Retain this narrower cargo-check policy gate on main and manual runs.
     if: github.event_name != 'pull_request'
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard-alt' || 'ci-standard-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -227,7 +227,7 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     # Longest job in this workflow and the largest memory peak (~37 GiB while
     # linking and running the test binaries): heavy class.
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-heavy' || 'ci-heavy-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-heavy-alt' || 'ci-heavy-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -276,7 +276,7 @@ jobs:
     name: bittensor-core wasm32 seam
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard-alt' || 'ci-standard-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -358,7 +358,7 @@ jobs:
     # post-merge/manual guard without spending PR critical-path capacity.
     if: github.event_name != 'pull_request'
     # Compile-bound, same reasoning as clippy.
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard-alt' || 'ci-standard-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -383,7 +383,7 @@ jobs:
     name: zepter feature propagation
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-light' || 'ci-light-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-light-alt' || 'ci-light-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false

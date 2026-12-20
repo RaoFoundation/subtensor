@@ -66,7 +66,7 @@ jobs:
       matrix:
         include:
           - target: x86_64
-            runner: ${{ github.event_name == 'pull_request' && 'ci-heavy' || 'ci-heavy-trusted' }}
+            runner: ${{ github.event_name == 'pull_request' && 'ci-heavy-alt' || 'ci-heavy-trusted' }}
           - target: aarch64
             runner: ubuntu-24.04-arm
     env:

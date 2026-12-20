@@ -11,7 +11,7 @@ concurrency:
 jobs:
   cargo-audit:
     name: cargo audit
-    runs-on: ci-light
+    runs-on: ci-light-alt
     # PR HEAD executes here; never attach sccache-writer or pass R2 write keys.
     environment:
       name: sccache-reader

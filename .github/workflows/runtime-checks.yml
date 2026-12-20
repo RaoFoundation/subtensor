@@ -163,7 +163,7 @@ jobs:
     name: build try-runtime wasm
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard-alt' || 'ci-standard-trusted' }}
     outputs:
       mbm_args: ${{ steps.mbm.outputs.args }}
     environment:
@@ -231,7 +231,7 @@ jobs:
     # Self-hosted runners probe the host-local tier and fail open to direct R2.
     # This build gates clone-upgrade and TypeScript release reuse; it is a
     # cached compile on the standard class.
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard-alt' || 'ci-standard-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -306,7 +306,7 @@ jobs:
   try-runtime:
     name: try-runtime ${{ matrix.network.name }}
     needs: build-try-runtime
-    runs-on: ci-light
+    runs-on: ci-light-alt
     timeout-minutes: 90
     permissions:
       contents: read
@@ -524,7 +524,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: ci-standard
+    runs-on: ci-standard-alt
     timeout-minutes: 60
     env:
       # A syncing `uv run` would replace the shared wheel with a source build.
@@ -562,7 +562,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: ci-light
+    runs-on: ci-light-alt
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -691,7 +691,7 @@ jobs:
   clone-upgrade:
     name: clone-upgrade (${{ matrix.phase }})
     needs: [changes, clone-plan, build-node-release, bittensor-core-wheel]
-    runs-on: ci-light
+    runs-on: ci-light-alt
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true') &&
       !contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade')
@@ -990,7 +990,7 @@ jobs:
     name: Docs and website build
     needs: [changes, bittensor-core-wheel]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs == 'true' }}
-    runs-on: ci-standard
+    runs-on: ci-standard-alt
     steps:
       - name: Require the bittensor-core wheel
         if: needs.bittensor-core-wheel.result != 'success'

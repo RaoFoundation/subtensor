@@ -43,7 +43,7 @@ env:
 jobs:
   clone-preview:
     name: Sudo-upgrade mainnet clone, expose endpoint
-    runs-on: ci-standard
+    runs-on: ci-standard-alt
     # PR HEAD executes here; never attach sccache-writer or pass R2 write keys.
     environment:
       name: sccache-reader
