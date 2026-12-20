@@ -79,3 +79,12 @@ runs:
       run: |
         cargo clean
         cargo check --locked -p node-subtensor-runtime
+
+    # The Rust SDK E2E workflow runs only on pull requests, so no trusted job
+    # writes its test binary's objects; its package and feature selection
+    # differs from the workspace test build above.
+    - name: Warm Rust SDK E2E test binary artifacts
+      shell: bash
+      env:
+        SKIP_WASM_BUILD: "1"
+      run: cargo test --locked -p bittensor-core --features pq-prover --test e2e --no-run
