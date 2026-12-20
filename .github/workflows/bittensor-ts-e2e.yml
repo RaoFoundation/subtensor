@@ -683,7 +683,6 @@ jobs:
 
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}
 
     name: "typescript-e2e-${{ matrix.test }}"
@@ -1015,7 +1014,6 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}
     steps:
       - name: Download prepared TypeScript E2E harness
@@ -1046,7 +1044,6 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
     steps:
       - name: Download prepared TypeScript E2E harness
@@ -1077,7 +1074,6 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
     steps:
       - name: Download prepared TypeScript E2E harness
