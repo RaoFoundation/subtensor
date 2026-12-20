@@ -62,6 +62,39 @@ async def _lock_record(view, coldkey_ss58: str, netuid: int, hotkey: str) -> Opt
     }
 
 
+def _is_buy_long_side(side: Any) -> bool:
+    if isinstance(side, dict):
+        return "BuyLong" in side
+    return str(side) == "BuyLong"
+
+
+async def _buy_long_lock_hotkey(view, coldkey_ss58: str, netuid: int) -> Optional[str]:
+    """Hotkey from ``Lending.BuyLongLockedCollateral(netuid, coldkey)``, or None on
+    missing entry or pre-601 runtimes where the storage does not exist."""
+    try:
+        entry = await view.query(st.Lending.BuyLongLockedCollateral, [netuid, coldkey_ss58])
+    except StorageFunctionNotFound:
+        return None
+    if isinstance(entry, (tuple, list)) and entry:
+        return str(entry[0])
+    return None
+
+
+async def _buy_long_netuids(view, coldkey_ss58: str) -> list[int]:
+    """Subnets where ``coldkey_ss58`` holds a buy-long in ``Lending.HolderPositions``."""
+    try:
+        positions = await view.query(st.Lending.HolderPositions, [coldkey_ss58])
+    except StorageFunctionNotFound:
+        return []
+    if not isinstance(positions, (list, tuple)):
+        return []
+    return [
+        int(item[1])
+        for item in positions
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and _is_buy_long_side(item[0])
+    ]
+
+
 @read(
     "coldkey_lock",
     {"coldkey_ss58": "string", "netuid": "integer"},
@@ -80,6 +113,8 @@ async def coldkey_lock(view, coldkey_ss58: str, netuid: int) -> Optional[dict]:
     rows = await view.query_map(st.SubtensorModule.Lock, [coldkey_ss58])
     hotkey = next((str(hk) for (nid, hk), _ in rows if int(nid) == netuid), None)
     if hotkey is None:
+        hotkey = await _buy_long_lock_hotkey(view, coldkey_ss58, netuid)
+    if hotkey is None:
         return None
     return await _lock_record(view, coldkey_ss58, netuid, hotkey)
 
@@ -92,8 +127,20 @@ async def coldkey_lock(view, coldkey_ss58: str, netuid: int) -> Optional[dict]:
 )
 async def locks_for_coldkey(view, coldkey_ss58: str) -> list[dict]:
     """Every lock a coldkey holds (one per subnet), rolled forward to now."""
-    rows = await view.query_map(st.SubtensorModule.Lock, [coldkey_ss58])
-    pairs = sorted((int(nid), str(hk)) for (nid, hk), _ in rows)
+    rows, buy_long_netuids = await asyncio.gather(
+        view.query_map(st.SubtensorModule.Lock, [coldkey_ss58]),
+        _buy_long_netuids(view, coldkey_ss58),
+    )
+    by_netuid: dict[int, str] = {int(nid): str(hk) for (nid, hk), _ in rows}
+    missing_netuids = sorted({nid for nid in buy_long_netuids if nid not in by_netuid})
+    if missing_netuids:
+        collateral_hotkeys = await asyncio.gather(
+            *[_buy_long_lock_hotkey(view, coldkey_ss58, nid) for nid in missing_netuids]
+        )
+        for nid, hk in zip(missing_netuids, collateral_hotkeys):
+            if hk is not None:
+                by_netuid[nid] = hk
+    pairs = sorted(by_netuid.items())
     records = await asyncio.gather(
         *[_lock_record(view, coldkey_ss58, nid, hk) for nid, hk in pairs]
     )
