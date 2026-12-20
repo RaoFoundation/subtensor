@@ -195,7 +195,22 @@ impl<T: Config> Pallet<T> {
         budget: u64,
         refill_blocks: u64,
     ) -> u64 {
-        match BasketTradeBucket::<T>::get(hotkey) {
+        Self::basket_trade_bucket_level(
+            BasketTradeBucket::<T>::get(hotkey),
+            now,
+            budget,
+            refill_blocks,
+        )
+    }
+
+    /// Compute the available turnover bucket level at block `now` from a loaded bucket row.
+    pub(crate) fn basket_trade_bucket_level(
+        bucket: Option<(u64, u64)>,
+        now: u64,
+        budget: u64,
+        refill_blocks: u64,
+    ) -> u64 {
+        match bucket {
             None => budget,
             Some((level, last_refill_block)) => {
                 let elapsed = now.saturating_sub(last_refill_block);
@@ -208,11 +223,12 @@ impl<T: Config> Pallet<T> {
     /// Capacity of a fund's `swap_basket` turnover bucket at `nav`
     /// (`nav × BasketDailyTurnoverCap / u16::MAX`).
     pub fn basket_trade_budget_tao(nav: u64) -> u64 {
-        Self::mul_div_u64(
-            nav,
-            BasketDailyTurnoverCap::<T>::get() as u64,
-            u16::MAX as u64,
-        )
+        Self::basket_trade_budget_tao_with_cap(nav, BasketDailyTurnoverCap::<T>::get() as u64)
+    }
+
+    /// Variant of [`Self::basket_trade_budget_tao`] using a previously read turnover cap.
+    pub(crate) fn basket_trade_budget_tao_with_cap(nav: u64, turnover_cap: u64) -> u64 {
+        Self::mul_div_u64(nav, turnover_cap, u16::MAX as u64)
     }
 
     /// The fund's guarded NAV: every holding at

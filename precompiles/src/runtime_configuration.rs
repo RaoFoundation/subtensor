@@ -148,8 +148,9 @@ where
     #[precompile::public("getSubtensorEconomicConstants()")]
     #[precompile::view]
     fn get_subtensor_economic_constants(
-        _handle: &mut impl PrecompileHandle,
+        handle: &mut impl PrecompileHandle,
     ) -> EvmResult<SubtensorEconomicConstants> {
+        handle.record_db_reads::<R>(2)?;
         Ok((
             tao_to_evm::<R>(<R as pallet_subtensor::Config>::InitialIssuance::get())?,
             tao_to_evm::<R>(
@@ -163,8 +164,8 @@ where
             tao_to_evm::<R>(<R as pallet_subtensor::Config>::MinBurnUpperBound::get())?,
             tao_to_evm::<R>(<R as pallet_subtensor::Config>::MaxBurnLowerBound::get())?,
             tao_to_evm::<R>(<R as pallet_subtensor::Config>::InitialNetworkMinLockCost::get())?,
-            tao_to_evm::<R>(<R as pallet_subtensor::Config>::KeySwapCost::get())?,
-            tao_to_evm::<R>(<R as pallet_subtensor::Config>::KeySwapOnSubnetCost::get())?,
+            tao_to_evm::<R>(pallet_subtensor::Pallet::<R>::get_key_swap_cost())?,
+            tao_to_evm::<R>(pallet_subtensor::Pallet::<R>::get_key_swap_on_subnet_cost())?,
             tao_to_evm::<R>(pallet_subtensor::pallet::MIN_BALANCE_TO_PERFORM_COLDKEY_SWAP)?,
         ))
     }
@@ -513,6 +514,15 @@ mod tests {
                 .with_static_call(true)
                 .expect_cost(read_cost)
                 .execute_returns_raw(encode_return_value(77u64));
+            precompiles
+                .prepare_test(
+                    caller,
+                    address,
+                    encode_with_selector(selector_u32("getSubtensorEconomicConstants()"), ()),
+                )
+                .with_static_call(true)
+                .expect_cost(read_cost * 2)
+                .execute_some();
         });
     }
 

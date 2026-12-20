@@ -11,9 +11,9 @@
 
 use frame_support::{assert_noop, assert_ok, weights::Weight};
 use pallet_subtensor::{
-    BasketShares, Error as SubtensorError, FirstEmissionBlockNumber, NetworkRegistrationAllowed,
-    PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubnetFastMovingPrice,
-    SubtokenEnabled, Uids,
+    BasketShares, Error as SubtensorError, FirstEmissionBlockNumber, LendingInterface,
+    NetworkRegistrationAllowed, PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut,
+    SubnetFastMovingPrice, SubtokenEnabled, Uids,
 };
 use sp_core::U256;
 use substrate_fixed::types::I96F32;
@@ -21,7 +21,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, RootStakeLockedTotal, ShortRootCollateral, positions::CloseBy,
+    Error, Event, HolderPositions, LendingParamsStore, RootStakeLockedTotal, ShortRootCollateral,
+    positions::CloseBy,
 };
 
 /// What Alice stakes on root before she opens.
@@ -531,5 +532,152 @@ fn a_hotkey_swap_that_moves_the_stake_moves_the_lock() {
         assert!(drawn > 0);
         assert_eq!(root_stake(alice(), new_root_hotkey()), ROOT_STAKE - drawn);
         assert_invariants();
+    });
+}
+
+fn assert_root_collateral_on(netuid: NetUid, hotkey: U256) {
+    assert_eq!(
+        RootStakeLockedTotal::<Test>::get(alice(), hotkey),
+        COLLATERAL
+    );
+    let lock = ShortRootCollateral::<Test>::get(netuid, alice()).unwrap();
+    assert_eq!(lock.hotkey, hotkey);
+    assert_eq!(lock.locked, COLLATERAL);
+}
+
+// A lock move and a non-root swap leave the root stake under every short in place.
+#[test]
+fn moving_a_nonroot_conviction_lock_does_not_move_root_short_collateral() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        give_stake(alice(), long_hotkey(), netuid, START_STAKE);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(10 * RAO),
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &new_root_hotkey()
+        ));
+        assert_root_collateral_on(netuid, root_hotkey());
+
+        assert_ok!(SubtensorModule::move_lock(
+            RuntimeOrigin::signed(alice()),
+            new_root_hotkey(),
+            netuid,
+        ));
+
+        assert_root_collateral_on(netuid, root_hotkey());
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), new_root_hotkey()),
+            0
+        );
+        assert_invariants();
+    });
+}
+
+// A single-subnet non-root hotkey swap moves no root stake or short collateral.
+#[test]
+fn nonroot_single_subnet_hotkey_swap_does_not_move_root_short_collateral() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        give_stake(alice(), long_hotkey(), netuid, START_STAKE);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(10 * RAO),
+        ));
+        fund(&alice(), 1_000_000_000_000);
+        pallet_subtensor::Owner::<Test>::insert(long_hotkey(), alice());
+        pallet_subtensor::Owner::<Test>::insert(new_root_hotkey(), alice());
+        assert_root_collateral_on(netuid, root_hotkey());
+
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(alice()),
+            long_hotkey(),
+            new_root_hotkey(),
+            Some(netuid),
+            false,
+        ));
+
+        assert_root_collateral_on(netuid, root_hotkey());
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), new_root_hotkey()),
+            0
+        );
+        assert_invariants();
+    });
+}
+
+// Root hotkey swaps must re-key the root stake lock even without a root
+// conviction lock, and its weight must cover the actual number of shorts.
+#[test]
+fn root_hotkey_swap_moves_and_prices_each_short_without_a_root_conviction_lock() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        assert!(
+            pallet_subtensor::Lock::<Test>::iter_prefix((alice(), NetUid::ROOT))
+                .next()
+                .is_none()
+        );
+        let one_short = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
+        let second = another_subnet(90);
+        assert_ok!(open_with_root(alice(), second, COLLATERAL));
+        assert!(root_stake(alice(), root_hotkey()) > COLLATERAL);
+        let two_shorts = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
+        assert!(two_shorts.ref_time() > one_short.ref_time());
+        assert!(two_shorts.proof_size() > one_short.proof_size());
+
+        let declared = SubtensorModule::swap_hotkey_v2_dispatch_weight(
+            &root_hotkey(),
+            &Some(NetUid::ROOT),
+            false,
+        );
+        assert!(declared.all_gte(two_shorts));
+        let mut actual = Weight::zero();
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
+            &root_hotkey(),
+            &new_root_hotkey(),
+            &alice(),
+            &mut actual,
+            false,
+        ));
+        assert!(actual.all_gte(two_shorts));
+        for position_netuid in [netuid, second] {
+            let lock = ShortRootCollateral::<Test>::get(position_netuid, alice()).unwrap();
+            assert_eq!(lock.hotkey, new_root_hotkey());
+        }
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), new_root_hotkey()),
+            2 * COLLATERAL
+        );
+        assert_eq!(RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()), 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn root_collateral_weight_covers_wallet_shorts_and_empty_wallets() {
+    new_test_ext().execute_with(|| {
+        let empty = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
+        assert!(empty.ref_time() > 0);
+        assert!(empty.proof_size() > 0);
+        let first = root_short();
+        let one = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
+        let second = another_subnet(91);
+        assert_ok!(open_with_root(alice(), second, COLLATERAL));
+        let two = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        assert!(two.ref_time() >= one.ref_time() + db.reads_writes(1, 1).ref_time());
+        assert!(two.proof_size() > one.proof_size());
+        assert_eq!(HolderPositions::<Test>::get(alice()).len(), 2);
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()),
+            2 * COLLATERAL
+        );
+        assert!(first != second);
     });
 }

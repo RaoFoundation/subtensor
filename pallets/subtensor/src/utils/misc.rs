@@ -834,7 +834,11 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn get_key_swap_cost() -> TaoBalance {
-        T::KeySwapCost::get().into()
+        T::Lending::coldkey_swap_cost().unwrap_or_else(T::KeySwapCost::get)
+    }
+
+    pub fn get_key_swap_on_subnet_cost() -> TaoBalance {
+        T::Lending::hotkey_swap_cost().unwrap_or_else(T::KeySwapOnSubnetCost::get)
     }
 
     pub fn get_alpha_values(netuid: NetUid) -> (u16, u16) {
@@ -954,6 +958,13 @@ impl<T: Config> Pallet<T> {
 
         let old_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
         Self::roll_forward_subnet_owner_locks(netuid);
+        if *hotkey != old_hotkey {
+            let lockers: Vec<T::AccountId> =
+                LockingColdkeys::<T>::iter_key_prefix((netuid, hotkey)).collect();
+            for coldkey in lockers {
+                T::Lending::on_lock_policy_change(&coldkey, netuid, hotkey);
+            }
+        }
         SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
         Self::retarget_auto_parent_on_owner_change(netuid, &old_hotkey, hotkey);
         Self::deposit_event(Event::SubnetOwnerHotkeySet(netuid, hotkey.clone()));

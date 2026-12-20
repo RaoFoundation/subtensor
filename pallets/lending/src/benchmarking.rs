@@ -866,7 +866,8 @@ mod benchmarks {
     }
 
     /// The re-key of a coldkey swap that moves `n` shorts, each with its custody, its
-    /// scheduled charge and its expiry entry.
+    /// scheduled charge and its expiry entry. The checked-in formula is measured through
+    /// 32; the wallet cap may be larger than the single-call swap admission cap.
     #[benchmark]
     fn rekey_positions(n: Linear<1, { T::MaxPositionsPerHolder::get() }>) {
         let old: T::AccountId = account("old", 0, 0);
@@ -889,7 +890,8 @@ mod benchmarks {
     }
 
     /// The re-key of a coldkey swap that moves `n` longs, each with its scheduled charge
-    /// and its expiry entry.
+    /// and its expiry entry. The checked-in formula is measured through 32; the wallet cap
+    /// may be larger than the single-call swap admission cap.
     #[benchmark]
     fn rekey_long_positions(n: Linear<1, { T::MaxPositionsPerHolder::get() }>) {
         let old: T::AccountId = account("old", 0, 0);

@@ -396,6 +396,34 @@ def test_spent_keeps_non_weight_base_fee():
     )
 
 
+def test_spent_scales_weight_parts_by_next_fee_multiplier():
+    mult = 200_000_000_000_000_000  # 0.2x
+    base = 100_000
+    reserved = Balance.from_rao(
+        base + fees._scale_fee_rao(fees._approx_declared_fee_rao(fees._MAX_ROOT_CLAIM_WORK), mult)
+    )
+    spent = fees._spent_fee(
+        reserved,
+        fees.RootClaimWork(hotkeys=1, redeem_holdings=1, scan_holdings=0),
+        fee_multiplier=mult,
+    )
+    assert spent.rao == 399_448
+
+
+@pytest.mark.asyncio
+async def test_fee_multiplier_preserves_zero():
+    class _StubSubstrate:
+        def __init__(self, value):
+            self._value = value
+
+        async def query(self, *_args):
+            return self._value
+
+    assert await fees._fee_multiplier(_StubSubstrate(0)) == 0
+    assert await fees._fee_multiplier(_StubSubstrate({"bits": 0})) == 0
+    assert await fees._fee_multiplier(_StubSubstrate(None)) == fees._FIXED_U128_DIV
+
+
 def test_scan_only_uses_scan_ref_time():
     reserved = Balance.from_rao(fees._approx_declared_fee_rao(fees._MAX_ROOT_CLAIM_WORK))
     spent = fees._spent_fee(

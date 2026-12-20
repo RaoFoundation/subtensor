@@ -383,6 +383,7 @@ fn there_is_no_top_up_and_no_withdrawal_for_either_side() {
             "set_lending_params",
             "set_long_params",
             "set_long_yield_per_root_proportion",
+            "set_max_positions_per_holder",
             "set_short_funding",
             "set_short_params",
             "set_short_yield_per_root_proportion",

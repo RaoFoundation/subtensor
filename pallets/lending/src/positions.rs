@@ -556,7 +556,9 @@ impl<T: Config> Pallet<T> {
         if fee.is_free() {
             return Some(net);
         }
-        let fee = u128::from(pallet_subtensor_swap::FeeRate::<T>::get(netuid));
+        let fee = u128::from(pallet_subtensor_swap::Pallet::<T>::effective_fee_rate(
+            netuid,
+        ));
         let keep = FEE_DEN.saturating_sub(fee).max(1);
         u64::try_from(
             u128::from(net)
@@ -842,7 +844,7 @@ impl<T: Config> Pallet<T> {
         );
         ensure!(
             HolderPositions::<T>::decode_len(who).unwrap_or(0)
-                < T::MaxPositionsPerHolder::get() as usize,
+                < crate::MaxPositionsPerHolderStore::<T>::get() as usize,
             Error::<T>::TooManyPositions
         );
         // The pool of the start of this block. There is none in the block in which the
