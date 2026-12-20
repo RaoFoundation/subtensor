@@ -39,13 +39,6 @@ on:
           must keep the names distinct.
         type: string
         default: core-dist
-      linux-x86_64-runner:
-        description: >-
-          JSON runs-on value for the Linux x86_64 leg. Defaults to the
-          self-hosted release runner; pull request callers pass a
-          GitHub-hosted label so PR code never runs on it.
-        type: string
-        default: '"ci-docker-heavy"'
       built-marker-key:
         description: >-
           Cache key prefix of a marker recording that a leg already built
@@ -58,11 +51,12 @@ on:
 jobs:
   linux:
     name: Linux ${{ matrix.target }}
-    # aarch64 builds natively on GitHub's hosted arm runner (free on public
-    # repos; the self-hosted runners are x86_64-only). The cross gcc in the
-    # aarch64 manylinux cross image cannot build the RISC Zero prover's C++
-    # kernels (`std::inclusive_scan` missing); the native manylinux image's
-    # gcc-toolset can.
+    # x86_64 builds in a manylinux Docker container on ci-docker-heavy: it is
+    # an uncached full build of the prover. aarch64 builds natively on GitHub's
+    # hosted arm runner (free on public repos; the self-hosted runners are
+    # x86_64-only). The cross gcc in the aarch64 manylinux cross image cannot
+    # build the RISC Zero prover's C++ kernels (`std::inclusive_scan` missing);
+    # the native manylinux image's gcc-toolset can.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -70,7 +64,7 @@ jobs:
       matrix:
         include:
           - target: x86_64
-            runner: ${{ fromJSON(inputs.linux-x86_64-runner) }}
+            runner: ci-docker-heavy
           - target: aarch64
             runner: ubuntu-24.04-arm
     env:
@@ -174,6 +168,10 @@ jobs:
       - name: Build wheel (manylinux)
         if: steps.built.outputs.cache-hit != 'true'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        env:
+          # Skip sudo in maturin-action's post-build target chown on ephemeral
+          # runners without sudo; dist/ is already owned by the runner user.
+          RUNNER_ALLOW_RUNASROOT: "1"
         with:
           working-directory: sdk/bittensor-core-py
           command: build
