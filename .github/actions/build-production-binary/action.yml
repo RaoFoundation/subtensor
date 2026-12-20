@@ -1,5 +1,5 @@
 name: "Build production node binary"
-description: "Build and validate a production node binary for one Linux architecture"
+description: "Build and validate a node binary (production profile by default) for one Linux architecture"
 
 inputs:
   arch:
@@ -8,6 +8,9 @@ inputs:
   target:
     description: "Rust target triple"
     required: true
+  profile:
+    description: "Cargo profile; published images use production"
+    default: "production"
   sccache-credential-mode:
     description: "reader, auto for trusted write-through CI, or writer for mandatory maintenance"
     default: "reader"
@@ -69,6 +72,7 @@ runs:
       env:
         ARCH: ${{ inputs.arch }}
         TARGET: ${{ inputs.target }}
+        PROFILE: ${{ inputs.profile }}
       run: |
         set -euo pipefail
         rust_sysroot=$(rustc --print sysroot)
@@ -77,7 +81,7 @@ runs:
         build_args=(
           --target "$TARGET"
           --package node-subtensor
-          --profile production
+          --profile "$PROFILE"
           --features metadata-hash
           --locked
         )
@@ -102,9 +106,10 @@ runs:
       env:
         ARCH: ${{ inputs.arch }}
         TARGET: ${{ inputs.target }}
+        PROFILE: ${{ inputs.profile }}
       run: |
         set -euo pipefail
-        binary="target/${TARGET}/production/node-subtensor"
+        binary="target/${TARGET}/${PROFILE}/node-subtensor"
         test -x "$binary"
 
         machine=$(readelf -h "$binary" | awk -F: '/Machine:/ {gsub(/^[[:space:]]+/, "", $2); print $2}')
@@ -122,4 +127,4 @@ runs:
     - name: Report production compiler cache
       if: always()
       shell: bash
-      run: .github/scripts/sccache-report.sh "Production ${{ inputs.arch }} compiler cache"
+      run: .github/scripts/sccache-report.sh "Node ${{ inputs.profile }} ${{ inputs.arch }} compiler cache"

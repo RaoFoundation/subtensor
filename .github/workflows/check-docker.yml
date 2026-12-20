@@ -67,7 +67,7 @@ permissions:
 
 jobs:
   image:
-    name: production binary + docker image (amd64, no push)
+    name: release binary + docker image (amd64, no push)
     # Job-level gating is evaluated before a self-hosted runner is assigned.
     # Keep untrusted fork code off persistent organization infrastructure
     # without serializing the production build behind a hosted guard job.
@@ -82,10 +82,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pull requests package a release-profile binary: the production
+      # profile's fat LTO link is serial and dominates this job, and it
+      # verifies nothing about the image packaging. Docker publishing on main
+      # and release builds keeps the production profile.
       - uses: ./.github/actions/build-production-binary
         with:
           arch: amd64
           target: x86_64-unknown-linux-gnu
+          profile: release
           sccache-credential-mode: reader
 
       - name: Build Docker image without publishing
