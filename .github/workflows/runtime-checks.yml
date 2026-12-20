@@ -154,7 +154,11 @@ jobs:
   # Build the try-runtime wasm independently so its consumers do not wait for
   # the unrelated release node build. The source check also makes the
   # --disable-mbm-checks optimization self-disabling when MBMs are introduced.
-  # Cached compile; standard class.
+  # Pull requests build the wasm with the release profile: try-runtime
+  # exercises migration logic and state decoding, which LTO does not change,
+  # while the production profile's single-codegen-unit LTO build is serial.
+  # Manual dispatches keep the production profile. Cached compile; standard
+  # class.
   build-try-runtime:
     name: build try-runtime wasm
     needs: changes
@@ -168,6 +172,7 @@ jobs:
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
+      TRY_RUNTIME_PROFILE: ${{ github.event_name == 'pull_request' && 'release' || 'production' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -199,8 +204,8 @@ jobs:
             echo "Multi-block migrator configured; retaining the full MBM execution path."
           fi
 
-      - name: Build runtime wasm (production, try-runtime feature)
-        run: cargo build --profile production -p node-subtensor-runtime --features try-runtime -q --locked
+      - name: Build runtime wasm (${{ env.TRY_RUNTIME_PROFILE }}, try-runtime feature)
+        run: cargo build --profile "$TRY_RUNTIME_PROFILE" -p node-subtensor-runtime --features try-runtime -q --locked
 
       - name: Report try-runtime compiler cache
         if: always()
@@ -210,7 +215,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: try-runtime-wasm
-          path: target/production/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          path: target/${{ env.TRY_RUNTIME_PROFILE }}/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
           if-no-files-found: error
           retention-days: 3
 
