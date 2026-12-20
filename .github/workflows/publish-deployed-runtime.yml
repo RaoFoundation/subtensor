@@ -43,7 +43,7 @@ env:
 jobs:
   verify:
     name: Verify build against mainnet
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     timeout-minutes: 120
     outputs:
       needed: ${{ steps.target.outputs.needed }}
