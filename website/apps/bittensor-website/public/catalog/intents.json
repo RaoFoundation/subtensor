@@ -4412,9 +4412,9 @@
         "pallet": "Commitments",
         "call": "set_commitment_to",
         "path": "pallets/commitments/src/lib.rs",
-        "line": 640,
-        "end_line": 699,
-        "url": "/code/pallets/commitments/src/lib.rs#L632-L699",
+        "line": 641,
+        "end_line": 708,
+        "url": "/code/pallets/commitments/src/lib.rs#L633-L708",
         "raw_url": "/code/raw/pallets/commitments/src/lib.rs"
       }
     ]
