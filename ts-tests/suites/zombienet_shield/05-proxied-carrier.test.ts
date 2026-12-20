@@ -15,7 +15,6 @@ import {
     getStake,
     keyringPairFromUri,
     startCall,
-    sudoSetLockReductionInterval,
     tao,
     waitForFinalizedBlocks,
     waitForTransactionCompletion,
@@ -145,8 +144,9 @@ describeSuite({
             existentialDeposit = await api.constants.Balances.ExistentialDeposit();
             const alice = keyringPairFromUri("//Alice");
 
-            // Fund every account in one sudo batch: per-account force_set_balance
-            // would cost a finalized block each under the release runtime.
+            // Batch all Alice sudo setup (balances + lock reduction interval +
+            // zero network rate limit) into a single finalized block under the
+            // release runtime.
             const balances: [string, bigint][] = [
                 [hotkey.address, tao(1e10)],
                 [subnetOwner.address, tao(1e10)],
@@ -155,42 +155,47 @@ describeSuite({
                     [delegate.address, delegateFunds === "ed" ? existentialDeposit : DELEGATE_FUNDS],
                 ]),
             ];
-            const fund = api.tx.Utility.batch_all({
-                calls: balances.map(
-                    ([who, amount]) =>
-                        api.tx.Balances.force_set_balance({ who: MultiAddress.Id(who), new_free: amount }).decodedCall
-                ),
+            const sudoSetup = api.tx.Utility.batch_all({
+                calls: [
+                    ...balances.map(
+                        ([who, amount]) =>
+                            api.tx.Balances.force_set_balance({ who: MultiAddress.Id(who), new_free: amount })
+                                .decodedCall
+                    ),
+                    api.tx.AdminUtils.sudo_set_lock_reduction_interval({ interval: 1n }).decodedCall,
+                    api.tx.AdminUtils.sudo_set_network_rate_limit({ rate_limit: 0n }).decodedCall,
+                ],
             });
-            await waitForTransactionCompletion(api.tx.Sudo.sudo({ call: fund.decodedCall }), alice);
+            await waitForTransactionCompletion(api.tx.Sudo.sudo({ call: sudoSetup.decodedCall }), alice);
 
-            await sudoSetLockReductionInterval(api, 1);
-            netuid = await addNewSubnetwork(api, hotkey, subnetOwner);
+            // Register the subnet and configure every real's Staking proxy in
+            // parallel: distinct signers and independent state. Batching
+            // add_proxy + set_real_pays_fee avoids a second finalized round.
+            const [registeredNetuid] = await Promise.all([
+                addNewSubnetwork(api, hotkey, subnetOwner),
+                ...scenarios.map(async ({ real, delegate, realPaysFee }) => {
+                    const addProxy = api.tx.Proxy.add_proxy({
+                        delegate: MultiAddress.Id(delegate.address),
+                        proxy_type: { type: "Staking", value: undefined },
+                        delay: 0,
+                    });
+                    const tx = realPaysFee
+                        ? api.tx.Utility.batch_all({
+                              calls: [
+                                  addProxy.decodedCall,
+                                  api.tx.Proxy.set_real_pays_fee({
+                                      delegate: MultiAddress.Id(delegate.address),
+                                      pays_fee: true,
+                                  }).decodedCall,
+                              ],
+                          })
+                        : addProxy;
+                    await waitForTransactionCompletion(tx, real);
+                }),
+            ]);
+            netuid = registeredNetuid;
+
             await startCall(api, netuid, subnetOwner);
-
-            // Each real grants its delegate a Staking proxy, and opts in to paying
-            // its fees where the case calls for it. Distinct signers, so in parallel.
-            await Promise.all(
-                scenarios.map(async ({ real, delegate, realPaysFee }) => {
-                    await waitForTransactionCompletion(
-                        api.tx.Proxy.add_proxy({
-                            delegate: MultiAddress.Id(delegate.address),
-                            proxy_type: { type: "Staking", value: undefined },
-                            delay: 0,
-                        }),
-                        real
-                    );
-                    if (realPaysFee) {
-                        await waitForTransactionCompletion(
-                            api.tx.Proxy.set_real_pays_fee({
-                                delegate: MultiAddress.Id(delegate.address),
-                                pays_fee: true,
-                            }),
-                            real
-                        );
-                    }
-                })
-            );
-
             await waitForFinalizedBlocks(api, 1);
         }, 600_000);
 
