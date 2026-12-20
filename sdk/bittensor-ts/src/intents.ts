@@ -439,7 +439,7 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
       plan.call = simpleCall(op, a)
       const [accountRaw, swapCostRaw] = await Promise.all([
         reader.query('System', 'Account', [a.new_coldkey_ss58]),
-        reader.query('TransactionFeeParameters', 'ColdkeySwapCost'),
+        readColdkeySwapCost(reader),
       ])
       const accountData = rec(rec(accountRaw).data)
       const destFree = unsigned(accountData.free ?? 0, 'destination free TAO')
@@ -776,6 +776,23 @@ function rao(value: unknown): bigint {
   if (!(value instanceof Balance)) throw new TypeError('expected a normalized Balance')
   return value.rao
 }
+async function readColdkeySwapCost(reader: IntentReader): Promise<unknown> {
+  if (reader.hasStorage) {
+    const block = await (reader.blockHash?.() ?? reader.finalizedHead?.())
+    if (block) {
+      return await reader.hasStorage('TransactionFeeParameters', 'ColdkeySwapCost', block)
+        ? await reader.query('TransactionFeeParameters', 'ColdkeySwapCost', [], block)
+        : await reader.constant?.('SubtensorModule', 'KeySwapCost', block)
+    }
+  }
+  try {
+    return await reader.query('TransactionFeeParameters', 'ColdkeySwapCost')
+  } catch (error) {
+    if (missingMetadataFeature(error)) return await reader.constant?.('SubtensorModule', 'KeySwapCost')
+    throw error
+  }
+}
+
 export function unsigned(value: unknown, name: string): bigint {
   if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new RangeError(`${name} requires a safe integer; use bigint or decimal string`)
   if (typeof value !== 'number' && typeof value !== 'bigint' && !(typeof value === 'string' && /^\d+$/.test(value))) throw new TypeError(`${name} must be a nonnegative integer`)
