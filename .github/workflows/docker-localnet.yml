@@ -195,7 +195,7 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - runner: [ci-light]
+          - runner: [ubuntu-latest]
             triple: x86_64-unknown-linux-gnu
             arch: amd64
           - runner: [ubuntu-24.04-arm]
@@ -278,7 +278,7 @@ jobs:
   # that passed the smoke tests above.
   docker:
     needs: [setup, validate-image]
-    runs-on: ci-light
+    runs-on: ubuntu-latest
     steps:
       # Publication tooling belongs to the workflow revision, not the selected
       # application source. Manual runs may intentionally build an older ref or

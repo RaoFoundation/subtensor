@@ -181,7 +181,7 @@ jobs:
     name: Build the stable SDK distribution
     needs: [notes, build-core]
     if: inputs.dry_run != true && needs.notes.outputs.already_published != 'true' && needs.build-core.result == 'success'
-    runs-on: ci-light
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -283,7 +283,7 @@ jobs:
           needs.notes.outputs.announce_missing == 'true'
         )
       )
-    runs-on: ci-light
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
       group: stable-python-pypi

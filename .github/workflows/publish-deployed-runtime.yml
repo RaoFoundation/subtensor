@@ -43,7 +43,7 @@ env:
 jobs:
   verify:
     name: Verify build against mainnet
-    runs-on: ci-standard
+    runs-on: ci-docker-heavy
     timeout-minutes: 120
     outputs:
       needed: ${{ steps.target.outputs.needed }}
