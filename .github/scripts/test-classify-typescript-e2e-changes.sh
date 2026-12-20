@@ -288,7 +288,6 @@ grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}' "$wo
 grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}' "$workflow"
 grep -Fq 'needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
 grep -Fq 'needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
-grep -Fq 'needs: [changes, select-release-artifact]' "$workflow"
 grep -Fq 'needs: [changes, build-fast, run-fast-e2e-tests, sharding-audit-fast]' "$workflow"
 grep -Fq 'needs: [changes, build-release, run-shield-tests, sharding-audit-release]' "$workflow"
 grep -Fq 'fast_build: ${{ steps.lanes.outputs.fast_build }}' "$workflow"

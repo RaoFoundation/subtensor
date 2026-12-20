@@ -36,7 +36,6 @@ jobs:
       release_state_matrix: ${{ steps.lanes.outputs.release_state_matrix }}
       fast_build: ${{ steps.lanes.outputs.fast_build }}
       release_build: ${{ steps.lanes.outputs.release_build }}
-      runtime_release: ${{ steps.filter.outputs.runtime_release }}
       node_reuse: ${{ steps.filter.outputs.node_reuse }}
     steps:
       # Routing decisions for pull requests must come from the trusted base
@@ -95,7 +94,6 @@ jobs:
               echo 'subnets=true'
               echo 'shield=true'
               echo 'topology_audit=true'
-              echo 'runtime_release=true'
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -126,24 +124,6 @@ jobs:
           fi
 
           printf '%s\n' "$paths" | "$classifier" "$GITHUB_OUTPUT"
-
-          # Runtime Checks is the faster canonical producer for the identical
-          # release binary. Only wait for it when its trusted classifier says
-          # that workflow will build; TypeScript-suite-only changes keep their
-          # immediate local build.
-          runtime_release=false
-          runtime_classifier=.trusted-e2e-filter/.github/scripts/classify-runtime-changes.sh
-          runtime_output=$(mktemp)
-          trap 'rm -f "$runtime_output"' EXIT
-          if [[ -x "$runtime_classifier" ]] &&
-             printf '%s\n' "$paths" | "$runtime_classifier" "$runtime_output" >/dev/null; then
-            grep -qx 'runtime=true' "$runtime_output" && runtime_release=true
-          else
-            # Runtime's own missing-classifier fallback enables all checks, so
-            # its release producer will exist in this bootstrap case as well.
-            runtime_release=true
-          fi
-          echo "runtime_release=$runtime_release" >> "$GITHUB_OUTPUT"
 
           # The fast and release nodes may come from the base commit only when
           # the trusted node classifier finds no natively compiled change.
@@ -473,45 +453,10 @@ jobs:
           node --test sdk/bittensor-ts/test/*.test.cjs
 
   # Keep each artifact producer as a separate job so consumers of the fast
-  # binary do not wait for the unrelated release lane. Runtime Checks remains
-  # the canonical producer for runtime-affecting release builds.
-  select-release-artifact:
-    name: Select Runtime release artifact
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.release_build == 'true'
-    timeout-minutes: 8
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      found: ${{ steps.shared.outputs.found }}
-      artifact_id: ${{ steps.shared.outputs.artifact_id }}
-      digest: ${{ steps.shared.outputs.digest }}
-      size: ${{ steps.shared.outputs.size }}
-      waited_seconds: ${{ steps.shared.outputs.waited_seconds }}
-    steps:
-      - name: Check-out repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-
-      - name: Select exact-merge Runtime release artifact
-        id: shared
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
-          GITHUB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RUNTIME_RELEASE: ${{ needs.changes.outputs.runtime_release }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$RUNTIME_RELEASE" == true ]]; then
-            .github/scripts/select-shared-release-artifact.sh "$GITHUB_OUTPUT"
-          else
-            {
-              echo 'found=false'
-              echo 'waited_seconds=0'
-            } >> "$GITHUB_OUTPUT"
-          fi
-
+  # binary do not wait for the unrelated release lane. The release node is
+  # built here rather than waiting for Runtime Checks' identical build: the
+  # cached build takes about as long as that wait, without coupling this
+  # workflow to another workflow's queue.
   build-release:
     name: build (release)
     runs-on: ci-standard
@@ -519,11 +464,8 @@ jobs:
     environment:
       name: sccache-reader
       deployment: false
-    needs: [changes, select-release-artifact]
-    if: >-
-      !cancelled() &&
-      needs.changes.result == 'success' &&
-      needs.changes.outputs.release_build == 'true'
+    needs: changes
+    if: needs.changes.outputs.release_build == 'true'
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
@@ -534,56 +476,19 @@ jobs:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Reuse verified Runtime release build
-        id: reuse
-        if: needs.select-release-artifact.outputs.found == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
-        run: |
-          set -euo pipefail
-          output=$(mktemp)
-          trap 'rm -f "$output"' EXIT
-          if .github/scripts/download-artifact.sh \
-              "${{ needs.select-release-artifact.outputs.artifact_id }}" \
-              "node-subtensor-release-${GITHUB_SHA}" \
-              "${{ needs.select-release-artifact.outputs.digest }}" \
-              "${{ needs.select-release-artifact.outputs.size }}" \
-              target/release "$output" &&
-             [[ -s target/release/node-subtensor ]] &&
-             [[ -s target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm ]]; then
-            cat "$output" >> "$GITHUB_OUTPUT"
-            echo "reused=true" >> "$GITHUB_OUTPUT"
-            chmod +x target/release/node-subtensor
-            {
-              echo "### E2E release node"
-              echo "- Reused exact-merge Runtime Checks artifact"
-              echo "- Producer wait: ${{ needs.select-release-artifact.outputs.waited_seconds }}s"
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            rm -rf target/release
-            echo "::warning::Shared release artifact could not be verified; rebuilding locally."
-            echo "reused=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Set up Rust build environment
-        if: steps.reuse.outputs.reused != 'true'
         uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: reader
 
       - name: Fetch base commit's release node
         id: base-node
-        if: >-
-          steps.reuse.outputs.reused != 'true' &&
-          github.event_name == 'pull_request' &&
-          needs.changes.outputs.node_reuse == 'true'
+        if: github.event_name == 'pull_request' && needs.changes.outputs.node_reuse == 'true'
         uses: ./.github/actions/fetch-base-node
         with:
           runtime: non-fast-runtime
 
       - name: Build node-subtensor (release)
-        if: steps.reuse.outputs.reused != 'true'
         env:
           BASE_NODE: ${{ steps.base-node.outputs.node }}
         run: |
@@ -594,7 +499,7 @@ jobs:
             -- cargo build --profile release -p node-subtensor
 
       - name: Report release compiler cache
-        if: always() && steps.reuse.outputs.reused != 'true'
+        if: always()
         run: .github/scripts/sccache-report.sh "E2E release compiler cache"
 
       # The wasm travels with the node: when the node came from the base
