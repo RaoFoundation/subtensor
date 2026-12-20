@@ -3,8 +3,19 @@
 # mirror without changing the deterministic srtool source context.
 FROM docker.io/library/ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
 
-LABEL maintainer="chevdor@gmail.com"
-LABEL description="This image contains tools for Substrate blockchains runtimes."
+ARG IMAGE_VERSION="dev"
+ARG IMAGE_REVISION="unknown"
+ARG IMAGE_CREATED="unknown"
+
+LABEL maintainer="chevdor@gmail.com" \
+      description="This image contains tools for Substrate blockchains runtimes." \
+      org.opencontainers.image.title="Subtensor srtool" \
+      org.opencontainers.image.description="Pinned srtool builder image for deterministic Subtensor runtime WASM builds" \
+      org.opencontainers.image.source="https://github.com/RaoFoundation/subtensor" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
+      org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.created="${IMAGE_CREATED}"
 
 ARG RUSTC_VERSION="1.84.0"
 ENV RUSTC_VERSION=$RUSTC_VERSION

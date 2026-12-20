@@ -132,6 +132,7 @@ jobs:
         if: steps.target.outputs.needed == 'true'
         env:
           SPEC: ${{ steps.target.outputs.spec }}
+          SRTOOL_USE_PREBUILT: "1"
         run: |
           set -euo pipefail
           image="srtool-publish-${SPEC}"

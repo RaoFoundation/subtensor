@@ -124,7 +124,9 @@ jobs:
           : ${spec:?could not parse spec_version}
           echo "spec_version=$spec" >> $GITHUB_OUTPUT
 
-      - name: Build srtool image
+      - name: Prepare srtool image
+        env:
+          SRTOOL_USE_PREBUILT: "1"
         run: ./scripts/srtool/build-srtool-image.sh
 
       - name: Srtool build (deterministic, metadata-hash)
