@@ -51,7 +51,9 @@ mod dispatchables {
     fn test_default_fee_rate_preserves_subnet_overrides_and_allows_zero() {
         new_test_ext().execute_with(|| {
             let netuid = NetUid::from(1);
+            let other_netuid = NetUid::from(2);
             assert_eq!(DefaultFeeRateStore::<Test>::get(), 33);
+            assert_eq!(FeeRate::<Test>::get(netuid), 33);
             assert_noop!(
                 Swap::set_default_fee_rate(RuntimeOrigin::signed(666), 0),
                 DispatchError::BadOrigin
@@ -62,9 +64,14 @@ mod dispatchables {
             assert_ok!(Swap::set_fee_rate(RuntimeOrigin::root(), netuid, 500));
             assert_ok!(Swap::set_default_fee_rate(RuntimeOrigin::root(), 22));
             assert_eq!(Swap::effective_fee_rate(netuid), 500);
-            assert_eq!(Swap::effective_fee_rate(NetUid::from(2)), 22);
+            assert_eq!(Swap::effective_fee_rate(other_netuid), 22);
+            // Explicit zero override must be distinguished from an absent override.
+            assert_ok!(Swap::set_fee_rate(RuntimeOrigin::root(), netuid, 0));
+            assert_eq!(Swap::effective_fee_rate(netuid), 0);
+            assert_eq!(Swap::effective_fee_rate(other_netuid), 22);
             assert_ok!(Swap::clear_fee_rate(RuntimeOrigin::root(), netuid));
             assert_eq!(Swap::effective_fee_rate(netuid), 22);
+            assert_eq!(FeeRate::<Test>::get(netuid), 33);
             assert_noop!(
                 Swap::set_default_fee_rate(RuntimeOrigin::root(), MaxFeeRate::get() + 1),
                 Error::<Test>::FeeRateTooHigh

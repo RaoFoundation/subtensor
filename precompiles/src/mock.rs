@@ -433,8 +433,7 @@ impl pallet_transaction_payment::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
     type OnChargeTransaction = pallet_transaction_payment::FungibleAdapter<Balances, ()>;
     type WeightToFee = subtensor_transaction_fee::LinearWeightToFee<Runtime>;
-    type OperationalFeeMultiplier =
-        subtensor_transaction_fee::RuntimeOperationalFeeMultiplier<Runtime>;
+    type OperationalFeeMultiplier = frame_support::traits::ConstU8<5>;
     type LengthToFee = subtensor_transaction_fee::LinearLengthToFee<Runtime>;
     type FeeMultiplierUpdate = subtensor_transaction_fee::StorageFeeMultiplier<Runtime>;
     type WeightInfo = pallet_transaction_payment::weights::SubstrateWeight<Runtime>;

@@ -927,7 +927,6 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_removal_mode),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_weight_fee),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_length_fee),
-        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_operational_fee_multiplier),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_minimum_fee_multiplier),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_default_swap_fee_rate),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_coldkey_swap_cost),

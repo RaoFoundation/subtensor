@@ -840,7 +840,7 @@ impl<T: Config> Pallet<T> {
         weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 0));
 
         // 3. Get the cost for swapping the key on the subnet
-        let swap_cost = T::KeySwapOnSubnetCost::get();
+        let swap_cost = Self::get_key_swap_on_subnet_cost();
         log::debug!("Swap cost in subnet {netuid:?}: {swap_cost:?}");
         weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 0));
 

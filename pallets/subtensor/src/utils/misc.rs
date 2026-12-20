@@ -834,7 +834,11 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn get_key_swap_cost() -> TaoBalance {
-        T::KeySwapCost::get().into()
+        T::Lending::coldkey_swap_cost().unwrap_or_else(T::KeySwapCost::get)
+    }
+
+    pub fn get_key_swap_on_subnet_cost() -> TaoBalance {
+        T::Lending::hotkey_swap_cost().unwrap_or_else(T::KeySwapOnSubnetCost::get)
     }
 
     pub fn get_alpha_values(netuid: NetUid) -> (u16, u16) {

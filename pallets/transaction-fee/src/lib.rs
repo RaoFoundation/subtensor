@@ -92,13 +92,6 @@ pub mod transaction_fee_parameters {
     #[pallet::storage]
     pub type LengthFeePerByte<T: Config> = StorageValue<_, Perbill, ValueQuery, DefaultLengthFee>;
     #[pallet::type_value]
-    pub fn DefaultOperationalMultiplier() -> u8 {
-        5
-    }
-    #[pallet::storage]
-    pub type OperationalFeeMultiplier<T: Config> =
-        StorageValue<_, u8, ValueQuery, DefaultOperationalMultiplier>;
-    #[pallet::type_value]
     pub fn DefaultMinimumMultiplier() -> FixedU128 {
         FixedU128::from_u32(1)
     }
@@ -190,8 +183,22 @@ impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<Multiplie
 /// there permanently.
 pub struct RuntimeFeeMultiplier<T, S, V, X>(PhantomData<(T, S, V, X)>);
 
-type BaseFeeMultiplier<T, S, V, X> =
-    pallet_transaction_payment::TargetedFeeAdjustment<T, S, V, RuntimeMinimumFeeMultiplier<T>, X>;
+struct ClampedMinimumFeeMultiplier<T, X>(PhantomData<(T, X)>);
+impl<T: transaction_fee_parameters::Config, X: Get<Multiplier>>
+    frame_support::traits::Get<Multiplier> for ClampedMinimumFeeMultiplier<T, X>
+{
+    fn get() -> Multiplier {
+        transaction_fee_parameters::MinimumFeeMultiplier::<T>::get().min(X::get())
+    }
+}
+
+type BaseFeeMultiplier<T, S, V, X> = pallet_transaction_payment::TargetedFeeAdjustment<
+    T,
+    S,
+    V,
+    ClampedMinimumFeeMultiplier<T, X>,
+    X,
+>;
 
 impl<T, S, V, X> MultiplierUpdate for RuntimeFeeMultiplier<T, S, V, X>
 where
@@ -229,7 +236,7 @@ where
 {
     fn convert(previous: Multiplier) -> Multiplier {
         let next = BaseFeeMultiplier::<T, S, V, X>::convert(previous);
-        let min = transaction_fee_parameters::MinimumFeeMultiplier::<T>::get();
+        let min = transaction_fee_parameters::MinimumFeeMultiplier::<T>::get().min(Self::max());
         let previous = previous.max(min);
         if next == previous && above_target_weight::<T, S>() {
             previous
@@ -256,34 +263,6 @@ fn above_target_weight<T: frame_system::Config, S: Get<Perquintill>>() -> bool {
         u128::from(normal.ref_time()) > u128::from(S::get().mul_floor(normal_max.ref_time()))
     } else {
         u128::from(normal.proof_size()) > u128::from(S::get().mul_floor(normal_max.proof_size()))
-    }
-}
-
-pub struct RuntimeOperationalFeeMultiplier<T>(PhantomData<T>);
-impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<u8>
-    for RuntimeOperationalFeeMultiplier<T>
-{
-    fn get() -> u8 {
-        // `pallet_transaction_payment` publishes this Config type as a metadata
-        // constant. Native metadata has no externalities; when present, read directly
-        // through them instead of nesting a runtime-interface storage call.
-        #[cfg(feature = "std")]
-        {
-            use codec::Decode;
-
-            sp_externalities::with_externalities(|ext| {
-                ext.storage(
-                    &transaction_fee_parameters::OperationalFeeMultiplier::<T>::hashed_key(),
-                )
-            })
-            .flatten()
-            .and_then(|bytes| u8::decode(&mut &bytes[..]).ok())
-            .unwrap_or(5)
-        }
-        #[cfg(not(feature = "std"))]
-        {
-            transaction_fee_parameters::OperationalFeeMultiplier::<T>::get()
-        }
     }
 }
 

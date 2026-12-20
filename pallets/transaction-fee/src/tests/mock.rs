@@ -136,7 +136,7 @@ impl pallet_transaction_payment::Config for Test {
     type OnChargeTransaction = SubtensorTxFeeHandler<Balances, TransactionFeeHandler<Test>>;
     // Convert dispatch weight to a chargeable fee.
     type WeightToFee = crate::LinearWeightToFee<Test>;
-    type OperationalFeeMultiplier = crate::RuntimeOperationalFeeMultiplier<Test>;
+    type OperationalFeeMultiplier = frame_support::traits::ConstU8<5>;
     type LengthToFee = crate::LinearLengthToFee<Test>;
     type FeeMultiplierUpdate = crate::StorageFeeMultiplier<Test>;
     type WeightInfo = pallet_transaction_payment::weights::SubstrateWeight<Test>;

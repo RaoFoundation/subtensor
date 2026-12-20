@@ -8,6 +8,7 @@
 use frame_system as system;
 use pallet_subtensor::*;
 use pallet_subtensor_proxy::{Proxies, RealPaysFee};
+use pallet_subtensor_swap::FeeRate;
 use pallet_subtensor_swap_runtime_api::SwapRuntimeApi;
 use sp_core::U256;
 use sp_runtime::PerU16;
@@ -144,7 +145,7 @@ fn indexer_swap_fee_rate() {
     new_test_ext(1).execute_with(|| {
         let netuid = NetUid::from(1u16);
 
-        let _: u16 = pallet_subtensor_swap::Pallet::<Test>::effective_fee_rate(netuid);
+        let _: u16 = FeeRate::<Test>::get(netuid);
     });
 }
 

@@ -1026,8 +1026,7 @@ impl<T: Config> Pallet<T> {
 }
 
 /// Runtime-specific signed-transaction overhead used to size the coldkey-swap declaration.
-/// A runtime implements this with its actual transaction-extension pipeline. Pallet mocks
-/// use `()` and retain the call-only envelope.
+/// Mocks implement this with `()`; runtime swap execution uses the lending callback below.
 pub trait ColdkeySwapWeightBudget<AccountId> {
     fn transaction_extension_weight(announced: bool) -> Weight;
 }
@@ -1175,6 +1174,18 @@ pub trait LendingInterface<AccountId> {
         old_perpetual: bool,
         new_perpetual: bool,
     );
+    /// Signed-transaction overhead reserved by the coldkey-swap lending declaration.
+    fn coldkey_swap_transaction_extension_weight(_announced: bool) -> Weight {
+        Weight::zero()
+    }
+    /// Root-tunable coldkey swap cost override, if provided by the runtime.
+    fn coldkey_swap_cost() -> Option<TaoBalance> {
+        None
+    }
+    /// Root-tunable per-subnet hotkey swap cost override, if provided by the runtime.
+    fn hotkey_swap_cost() -> Option<TaoBalance> {
+        None
+    }
 }
 
 impl<AccountId> LendingInterface<AccountId> for () {

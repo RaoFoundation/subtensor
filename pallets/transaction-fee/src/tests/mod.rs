@@ -18,16 +18,8 @@ mod block_author;
 mod mock;
 
 #[test]
-fn operational_multiplier_metadata_default_does_not_require_externalities() {
-    use frame_support::traits::Get;
-
-    assert_eq!(crate::RuntimeOperationalFeeMultiplier::<Test>::get(), 5);
-}
-
-#[test]
 fn fee_parameters_have_spec_600_defaults_and_take_effect_immediately() {
     new_test_ext().execute_with(|| {
-        use frame_support::traits::Get;
         use frame_support::weights::{Weight, WeightToFee};
         use pallet_transaction_payment::MultiplierUpdate;
         assert_eq!(
@@ -42,7 +34,6 @@ fn fee_parameters_have_spec_600_defaults_and_take_effect_immediately() {
             crate::StorageFeeMultiplier::<Test>::min(),
             sp_runtime::FixedU128::from_u32(1)
         );
-        assert_eq!(crate::RuntimeOperationalFeeMultiplier::<Test>::get(), 5);
         crate::transaction_fee_parameters::WeightFeePerRefTime::<Test>::put(
             sp_runtime::Perbill::zero(),
         );
@@ -52,7 +43,6 @@ fn fee_parameters_have_spec_600_defaults_and_take_effect_immediately() {
         crate::transaction_fee_parameters::MinimumFeeMultiplier::<Test>::put(
             sp_runtime::FixedU128::zero(),
         );
-        crate::transaction_fee_parameters::OperationalFeeMultiplier::<Test>::put(0);
         assert!(
             crate::LinearWeightToFee::<Test>::weight_to_fee(&Weight::from_parts(1_000_000, 0))
                 .is_zero()
@@ -64,7 +54,50 @@ fn fee_parameters_have_spec_600_defaults_and_take_effect_immediately() {
             crate::StorageFeeMultiplier::<Test>::min(),
             sp_runtime::FixedU128::zero()
         );
-        assert_eq!(crate::RuntimeOperationalFeeMultiplier::<Test>::get(), 0);
+    });
+}
+
+#[test]
+fn runtime_fee_multiplier_clamps_floor_above_max_without_panicking() {
+    new_test_ext().execute_with(|| {
+        use frame_support::parameter_types;
+        use frame_support::traits::Get;
+        use sp_runtime::traits::Convert;
+        use sp_runtime::{FixedPointNumber, Perquintill};
+
+        parameter_types! {
+            pub const TestTarget: Perquintill = Perquintill::from_percent(25);
+            pub TestVariability: pallet_transaction_payment::Multiplier =
+                pallet_transaction_payment::Multiplier::saturating_from_rational(5, 1_000);
+            pub TestMax: pallet_transaction_payment::Multiplier =
+                pallet_transaction_payment::Multiplier::saturating_from_integer(1);
+        }
+
+        type TestMultiplier =
+            crate::RuntimeFeeMultiplier<Test, TestTarget, TestVariability, TestMax>;
+
+        let above_max = pallet_transaction_payment::Multiplier::saturating_from_rational(3, 2); // 1.5
+        crate::transaction_fee_parameters::MinimumFeeMultiplier::<Test>::put(above_max);
+
+        // Below-target block weight: must not panic, clamps to max (1.0).
+        System::set_block_consumed_resources(frame_support::weights::Weight::zero(), 0);
+        assert_eq!(
+            TestMultiplier::convert(above_max),
+            pallet_transaction_payment::Multiplier::saturating_from_integer(1)
+        );
+
+        // Above-target block weight: must not panic, clamps to max (1.0).
+        let block_weights: frame_system::limits::BlockWeights =
+            <Test as frame_system::Config>::BlockWeights::get();
+        let max_normal = block_weights
+            .get(frame_support::dispatch::DispatchClass::Normal)
+            .max_total
+            .unwrap_or(block_weights.max_block);
+        System::set_block_consumed_resources(max_normal, 0);
+        assert_eq!(
+            TestMultiplier::convert(above_max),
+            pallet_transaction_payment::Multiplier::saturating_from_integer(1)
+        );
     });
 }
 

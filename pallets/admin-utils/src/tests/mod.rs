@@ -37,7 +37,6 @@ fn test_sudo_set_transaction_and_key_costs() {
             LengthFeePerByte::<Test>::get(),
             sp_runtime::Perbill::from_parts(500_000_000)
         );
-        assert_eq!(OperationalFeeMultiplier::<Test>::get(), 5);
         assert_eq!(
             MinimumFeeMultiplier::<Test>::get(),
             sp_runtime::FixedU128::from_u32(1)
@@ -48,12 +47,19 @@ fn test_sudo_set_transaction_and_key_costs() {
             AdminUtils::sudo_set_weight_fee(RuntimeOrigin::signed(U256::from(1)), 0),
             DispatchError::BadOrigin
         );
+        assert_noop!(
+            AdminUtils::sudo_set_minimum_fee_multiplier(
+                RuntimeOrigin::root(),
+                sp_runtime::FixedU128::from_rational(3, 2)
+            ),
+            Error::<Test>::InvalidValue
+        );
+        assert_eq!(
+            MinimumFeeMultiplier::<Test>::get(),
+            sp_runtime::FixedU128::from_u32(1)
+        );
         assert_ok!(AdminUtils::sudo_set_weight_fee(RuntimeOrigin::root(), 0));
         assert_ok!(AdminUtils::sudo_set_length_fee(RuntimeOrigin::root(), 0));
-        assert_ok!(AdminUtils::sudo_set_operational_fee_multiplier(
-            RuntimeOrigin::root(),
-            0
-        ));
         assert_ok!(AdminUtils::sudo_set_minimum_fee_multiplier(
             RuntimeOrigin::root(),
             sp_runtime::FixedU128::from_u32(0)
@@ -72,7 +78,6 @@ fn test_sudo_set_transaction_and_key_costs() {
         ));
         assert!(WeightFeePerRefTime::<Test>::get().is_zero());
         assert!(LengthFeePerByte::<Test>::get().is_zero());
-        assert_eq!(OperationalFeeMultiplier::<Test>::get(), 0);
         assert_eq!(
             MinimumFeeMultiplier::<Test>::get(),
             sp_runtime::FixedU128::from_u32(0)

@@ -95,12 +95,9 @@ mod pallet {
     #[pallet::storage]
     pub type DefaultFeeRateStore<T> = StorageValue<_, u16, ValueQuery, DefaultFeeRate>;
 
-    /// Static metadata fallback. Dispatch uses `effective_fee_rate`, so absent
-    /// subnet overrides follow `DefaultFeeRateStore` instead of this constant.
-    pub type DefaultFeeRateMetadata = DefaultFeeRate;
     /// The fee rate applied to swaps per subnet, normalized value between 0 and u16::MAX.
     #[pallet::storage]
-    pub type FeeRate<T> = StorageMap<_, Twox64Concat, NetUid, u16, OptionQuery>;
+    pub type FeeRate<T> = StorageMap<_, Twox64Concat, NetUid, u16, ValueQuery, DefaultFeeRate>;
 
     ////////////////////////////////////////////////////
     // Balancer (PalSwap) maps and variables
@@ -193,7 +190,11 @@ mod pallet {
     impl<T: Config> Pallet<T> {
         /// Explicit subnet fees take precedence over the current global fallback.
         pub fn effective_fee_rate(netuid: NetUid) -> u16 {
-            FeeRate::<T>::get(netuid).unwrap_or_else(DefaultFeeRateStore::<T>::get)
+            if FeeRate::<T>::contains_key(netuid) {
+                FeeRate::<T>::get(netuid)
+            } else {
+                DefaultFeeRateStore::<T>::get()
+            }
         }
     }
 

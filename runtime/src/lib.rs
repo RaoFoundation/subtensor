@@ -384,11 +384,202 @@ parameter_types! {
 
 pub struct NoNestingCallFilter;
 
-/// Signed-transaction overhead reserved by the coldkey-swap lending declaration.
-pub struct RuntimeColdkeySwapWeightBudget;
+/// Runtime adapter for `pallet_subtensor::LendingInterface`: delegates lending hooks to
+/// `pallet_lending` while providing runtime-specific coldkey-swap extension weight and
+/// root-tunable key-swap costs from `TransactionFeeParameters`.
+pub struct RuntimeLending;
 
-impl pallet_subtensor::ColdkeySwapWeightBudget<AccountId> for RuntimeColdkeySwapWeightBudget {
-    fn transaction_extension_weight(_announced: bool) -> Weight {
+impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
+    fn coldkey_swap_destination_ok(old: &AccountId, new: &AccountId) -> bool {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::coldkey_swap_destination_ok(
+            old, new,
+        )
+    }
+
+    fn coldkey_swap_admission_weight() -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::coldkey_swap_admission_weight()
+    }
+
+    fn on_coldkey_swap(
+        old: &AccountId,
+        new: &AccountId,
+    ) -> Result<Weight, pallet_subtensor::DestinationHoldsLendingPositions> {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_coldkey_swap(old, new)
+    }
+
+    fn coldkey_swap_weight(budget: Weight) -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::coldkey_swap_weight(budget)
+    }
+
+    fn coldkey_swap_source_weight() -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::coldkey_swap_source_weight()
+    }
+
+    fn coldkey_swap_actual_weight(positions: u32) -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::coldkey_swap_actual_weight(
+            positions,
+        )
+    }
+
+    fn coldkey_swap_positions(old: &AccountId, new: &AccountId) -> u32 {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::coldkey_swap_positions(old, new)
+    }
+
+    fn on_coldkey_locks_migrated(
+        old: &AccountId,
+        new: &AccountId,
+        policies: &alloc::collections::BTreeMap<NetUid, (bool, bool)>,
+    ) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_coldkey_locks_migrated(
+            old, new, policies,
+        )
+    }
+
+    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_dissolve(
+            netuid,
+            counted_alpha,
+        )
+    }
+
+    fn on_trading_start(netuid: NetUid) -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_trading_start(netuid)
+    }
+
+    fn uses_staking_hotkey(coldkey: &AccountId, hotkey: &AccountId) -> bool {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::uses_staking_hotkey(
+            coldkey, hotkey,
+        )
+    }
+
+    fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::alpha_held_per_subnet()
+    }
+
+    fn root_stake_locked(coldkey: &AccountId, hotkey: &AccountId) -> u64 {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::root_stake_locked(
+            coldkey, hotkey,
+        )
+    }
+
+    fn total_root_stake_locked(coldkey: &AccountId) -> u64 {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::total_root_stake_locked(coldkey)
+    }
+
+    fn lock_move_weight(coldkey: &AccountId, netuid: NetUid) -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::lock_move_weight(
+            coldkey, netuid,
+        )
+    }
+
+    fn on_lock_move(
+        coldkey: &AccountId,
+        old_hotkey: &AccountId,
+        new_hotkey: &AccountId,
+        netuid: NetUid,
+    ) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_lock_move(
+            coldkey, old_hotkey, new_hotkey, netuid,
+        )
+    }
+
+    fn move_side_buy_long_lock(
+        coldkey: &AccountId,
+        netuid: NetUid,
+        old_hotkey: &AccountId,
+        new_hotkey: &AccountId,
+        preserve_conviction: bool,
+    ) -> bool {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::move_side_buy_long_lock(
+            coldkey,
+            netuid,
+            old_hotkey,
+            new_hotkey,
+            preserve_conviction,
+        )
+    }
+
+    fn buy_long_uses_hotkey(coldkey: &AccountId, netuid: NetUid, hotkey: &AccountId) -> bool {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::buy_long_uses_hotkey(
+            coldkey, netuid, hotkey,
+        )
+    }
+
+    fn on_lock_policy_change(coldkey: &AccountId, netuid: NetUid, hotkey: &AccountId) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_lock_policy_change(
+            coldkey, netuid, hotkey,
+        )
+    }
+
+    fn on_source_lock_policy_change(
+        coldkey: &AccountId,
+        netuid: NetUid,
+        hotkey: &AccountId,
+        source_owner_lock: bool,
+    ) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_source_lock_policy_change(
+            coldkey,
+            netuid,
+            hotkey,
+            source_owner_lock,
+        )
+    }
+
+    fn root_hotkey_swap_weight(coldkey: &AccountId) -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::root_hotkey_swap_weight(coldkey)
+    }
+
+    fn on_root_stake_hotkey_swap(
+        coldkey: &AccountId,
+        old_hotkey: &AccountId,
+        new_hotkey: &AccountId,
+    ) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_root_stake_hotkey_swap(
+            coldkey, old_hotkey, new_hotkey,
+        )
+    }
+
+    fn on_lock_change(coldkey: &AccountId, netuid: NetUid, hotkey: &AccountId) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_lock_change(
+            coldkey, netuid, hotkey,
+        )
+    }
+
+    fn buy_long_lock_hotkey(coldkey: &AccountId, netuid: NetUid) -> Option<AccountId> {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::buy_long_lock_hotkey(
+            coldkey, netuid,
+        )
+    }
+
+    fn buy_long_lock_netuids(coldkey: &AccountId) -> alloc::collections::BTreeSet<NetUid> {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::buy_long_lock_netuids(coldkey)
+    }
+
+    fn rolled_buy_long_lock(
+        coldkey: &AccountId,
+        netuid: NetUid,
+        hotkey: &AccountId,
+    ) -> pallet_subtensor::staking::lock::LockState {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::rolled_buy_long_lock(
+            coldkey, netuid, hotkey,
+        )
+    }
+
+    fn on_perpetual_lock_change(
+        coldkey: &AccountId,
+        netuid: NetUid,
+        old_perpetual: bool,
+        new_perpetual: bool,
+    ) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_perpetual_lock_change(
+            coldkey,
+            netuid,
+            old_perpetual,
+            new_perpetual,
+        )
+    }
+
+    fn coldkey_swap_transaction_extension_weight(_announced: bool) -> Weight {
         // Keep this flat: SubtensorTransactionExtension::weight consults dispatch info for
         // fee-free wrappers, which would recursively evaluate this coldkey declaration.
         // Mortal transaction checking conservatively covers both immortal and mortal eras.
@@ -412,6 +603,20 @@ impl pallet_subtensor::ColdkeySwapWeightBudget<AccountId> for RuntimeColdkeySwap
             .saturating_add(shield)
             .saturating_add(subtensor)
             .saturating_add(pq)
+    }
+
+    fn coldkey_swap_cost() -> Option<TaoBalance> {
+        Some(subtensor_transaction_fee::RuntimeColdkeySwapCost::<Runtime>::get())
+    }
+
+    fn hotkey_swap_cost() -> Option<TaoBalance> {
+        Some(subtensor_transaction_fee::RuntimeHotkeySwapCost::<Runtime>::get())
+    }
+}
+
+impl pallet_subtensor::ColdkeySwapWeightBudget<AccountId> for RuntimeLending {
+    fn transaction_extension_weight(announced: bool) -> Weight {
+        <Self as pallet_subtensor::LendingInterface<AccountId>>::coldkey_swap_transaction_extension_weight(announced)
     }
 }
 
@@ -741,8 +946,7 @@ impl pallet_transaction_payment::Config for Runtime {
     type OnChargeTransaction = SubtensorTxFeeHandler<Balances, TransactionFeeHandler<Runtime>>;
     // Convert dispatch weight to a chargeable fee.
     type WeightToFee = subtensor_transaction_fee::LinearWeightToFee<Runtime>;
-    type OperationalFeeMultiplier =
-        subtensor_transaction_fee::RuntimeOperationalFeeMultiplier<Runtime>;
+    type OperationalFeeMultiplier = ConstU8<5>;
     type LengthToFee = subtensor_transaction_fee::LinearLengthToFee<Runtime>;
     type FeeMultiplierUpdate = subtensor_transaction_fee::RuntimeFeeMultiplier<
         Self,
@@ -1245,7 +1449,7 @@ parameter_types! {
 
 impl pallet_subtensor::Config for Runtime {
     type HotkeyOwnerPolicy = hashed_owner::HashedHotkeyOwnerPolicy;
-    type ColdkeySwapWeightBudget = RuntimeColdkeySwapWeightBudget;
+    type ColdkeySwapWeightBudget = RuntimeLending;
     type RuntimeCall = RuntimeCall;
     type SudoRuntimeCall = RuntimeCall;
     type Currency = Balances;
@@ -1302,7 +1506,7 @@ impl pallet_subtensor::Config for Runtime {
     type InitialNetworkLockReductionInterval = SubtensorInitialNetworkLockReductionInterval;
     type InitialSubnetOwnerCut = SubtensorInitialSubnetOwnerCut;
     type InitialNetworkRateLimit = SubtensorInitialNetworkRateLimit;
-    type KeySwapCost = subtensor_transaction_fee::RuntimeColdkeySwapCost<Runtime>;
+    type KeySwapCost = SubtensorInitialKeySwapCost;
     type AlphaHigh = InitialAlphaHigh;
     type AlphaLow = InitialAlphaLow;
     type LiquidAlphaOn = InitialLiquidAlphaOn;
@@ -1315,7 +1519,7 @@ impl pallet_subtensor::Config for Runtime {
     type InitialEmaPriceHalvingPeriod = InitialEmaPriceHalvingPeriod;
     type InitialStartCallDelay = InitialStartCallDelay;
     type SwapInterface = Swap;
-    type KeySwapOnSubnetCost = subtensor_transaction_fee::RuntimeHotkeySwapCost<Runtime>;
+    type KeySwapOnSubnetCost = SubtensorInitialKeySwapOnSubnetCost;
     type HotkeySwapOnSubnetInterval = HotkeySwapOnSubnetInterval;
     type ProxyInterface = Proxier;
     type LeaseDividendsDistributionInterval = LeaseDividendsDistributionInterval;
@@ -1323,7 +1527,7 @@ impl pallet_subtensor::Config for Runtime {
     type MaxImmuneUidsPercentage = MaxImmuneUidsPercentage;
     type CommitmentsInterface = CommitmentsI;
     type AlphaAssets = AlphaAssets;
-    type Lending = Lending;
+    type Lending = RuntimeLending;
     type EvmKeyAssociateRateLimit = EvmKeyAssociateRateLimit;
     type AuthorshipProvider = BlockAuthorFromAura<Aura>;
     type SubtensorPalletId = SubtensorPalletId;

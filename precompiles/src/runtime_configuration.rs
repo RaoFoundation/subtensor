@@ -163,8 +163,8 @@ where
             tao_to_evm::<R>(<R as pallet_subtensor::Config>::MinBurnUpperBound::get())?,
             tao_to_evm::<R>(<R as pallet_subtensor::Config>::MaxBurnLowerBound::get())?,
             tao_to_evm::<R>(<R as pallet_subtensor::Config>::InitialNetworkMinLockCost::get())?,
-            tao_to_evm::<R>(<R as pallet_subtensor::Config>::KeySwapCost::get())?,
-            tao_to_evm::<R>(<R as pallet_subtensor::Config>::KeySwapOnSubnetCost::get())?,
+            tao_to_evm::<R>(pallet_subtensor::Pallet::<R>::get_key_swap_cost())?,
+            tao_to_evm::<R>(pallet_subtensor::Pallet::<R>::get_key_swap_on_subnet_cost())?,
             tao_to_evm::<R>(pallet_subtensor::pallet::MIN_BALANCE_TO_PERFORM_COLDKEY_SWAP)?,
         ))
     }

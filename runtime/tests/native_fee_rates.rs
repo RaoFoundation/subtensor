@@ -7,7 +7,7 @@ use frame_support::traits::{Get, Hooks};
 use frame_support::weights::{Weight, WeightToFee};
 use node_subtensor_runtime::{
     BlockWeights, BuildStorage, MaximumMultiplier, Runtime, RuntimeCall, RuntimeGenesisConfig,
-    System, TransactionPayment,
+    SubtensorModule, System, TransactionPayment,
 };
 use pallet_transaction_payment::{Multiplier, MultiplierUpdate, NextFeeMultiplier};
 use sp_runtime::FixedPointNumber;
@@ -92,8 +92,9 @@ fn storage_fee_parameters_apply_to_the_shared_runtime_quote_immediately() {
         subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<Runtime>::put(
             sp_runtime::FixedU128::from_u32(0),
         );
-        subtensor_transaction_fee::transaction_fee_parameters::OperationalFeeMultiplier::<Runtime>::put(0);
-        pallet_transaction_payment::NextFeeMultiplier::<Runtime>::put(sp_runtime::FixedU128::from_u32(0));
+        pallet_transaction_payment::NextFeeMultiplier::<Runtime>::put(
+            sp_runtime::FixedU128::from_u32(0),
+        );
         assert_eq!(
             TransactionPayment::compute_fee(147, &info, TaoBalance::new(0)),
             TaoBalance::new(0)
@@ -103,8 +104,10 @@ fn storage_fee_parameters_apply_to_the_shared_runtime_quote_immediately() {
             sp_runtime::FixedU128::from_u32(0)
         );
         assert_eq!(
-            <Runtime as pallet_transaction_payment::Config>::OperationalFeeMultiplier::get(),
-            0
+            <<Runtime as pallet_transaction_payment::Config>::OperationalFeeMultiplier as Get<
+                u8,
+            >>::get(),
+            5_u8
         );
         assert_eq!(
             <Runtime as pallet_subtensor::Config>::KeySwapCost::get(),
@@ -114,18 +117,33 @@ fn storage_fee_parameters_apply_to_the_shared_runtime_quote_immediately() {
             <Runtime as pallet_subtensor::Config>::KeySwapOnSubnetCost::get(),
             TaoBalance::new(1_000_000)
         );
+        assert_eq!(
+            SubtensorModule::get_key_swap_cost(),
+            TaoBalance::new(100_000_000)
+        );
+        assert_eq!(
+            SubtensorModule::get_key_swap_on_subnet_cost(),
+            TaoBalance::new(1_000_000)
+        );
         subtensor_transaction_fee::transaction_fee_parameters::ColdkeySwapCost::<Runtime>::put(
             TaoBalance::new(0),
         );
-        subtensor_transaction_fee::transaction_fee_parameters::HotkeySwapCost::<Runtime>::put(TaoBalance::new(
-            0,
-        ));
+        subtensor_transaction_fee::transaction_fee_parameters::HotkeySwapCost::<Runtime>::put(
+            TaoBalance::new(0),
+        );
+        // Metadata constants stay static for CheckMetadataHash / SDK compatibility.
         assert_eq!(
             <Runtime as pallet_subtensor::Config>::KeySwapCost::get(),
-            TaoBalance::new(0)
+            TaoBalance::new(100_000_000)
         );
         assert_eq!(
             <Runtime as pallet_subtensor::Config>::KeySwapOnSubnetCost::get(),
+            TaoBalance::new(1_000_000)
+        );
+        // Runtime execution reads the root-tunable storage immediately.
+        assert_eq!(SubtensorModule::get_key_swap_cost(), TaoBalance::new(0));
+        assert_eq!(
+            SubtensorModule::get_key_swap_on_subnet_cost(),
             TaoBalance::new(0)
         );
     });
@@ -215,6 +233,21 @@ fn targeted_fee_adjustment_pins_threshold_step_and_bounds() {
         NextFeeMultiplier::<Runtime>::put(max);
         assert_eq!(finalize(6, max_normal), max);
 
+        // Even if storage somehow holds a floor above 1.0x (1.5x), on_finalize must not panic.
+        let above_max = Multiplier::saturating_from_rational(3, 2);
+        subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<Runtime>::put(
+            above_max,
+        );
+        NextFeeMultiplier::<Runtime>::put(above_max);
+        assert_eq!(finalize(7, max_normal), max);
+        assert_eq!(finalize(8, 0), max);
+
+        // Restore floor to min before the remaining decay check.
+        subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<Runtime>::put(
+            min,
+        );
+        NextFeeMultiplier::<Runtime>::put(max);
+
         // Heavy Mandatory/Operational load with zero Normal weight still decays the multiplier.
         System::set_block_consumed_resources(Weight::zero(), 0);
         System::register_extra_weight_unchecked(
@@ -225,7 +258,7 @@ fn targeted_fee_adjustment_pins_threshold_step_and_bounds() {
             Weight::from_parts(500_000_000_000, 0),
             DispatchClass::Operational,
         );
-        <TransactionPayment as Hooks<BlockNumber>>::on_finalize(7);
+        <TransactionPayment as Hooks<BlockNumber>>::on_finalize(9);
         assert_eq!(NextFeeMultiplier::<Runtime>::get(), first_empty);
     });
 }

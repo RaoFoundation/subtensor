@@ -304,7 +304,7 @@ impl<T: Config> Pallet<T> {
     fn coldkey_swap_lending_budget(base: Weight, extra: Weight, announced: bool) -> Weight {
         let fixed = Self::coldkey_swap_weight(base, Self::coldkey_swap_max_work(), 0)
             .saturating_add(extra)
-            .saturating_add(T::ColdkeySwapWeightBudget::transaction_extension_weight(
+            .saturating_add(T::Lending::coldkey_swap_transaction_extension_weight(
                 announced,
             ));
         T::BlockWeights::get()

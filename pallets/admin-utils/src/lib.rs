@@ -4381,20 +4381,6 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Set the operational-class native fee multiplier.
-        #[pallet::call_index(159)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
-        pub fn sudo_set_operational_fee_multiplier(
-            origin: OriginFor<T>,
-            multiplier: u8,
-        ) -> DispatchResult {
-            ensure_root(origin)?;
-            subtensor_transaction_fee::transaction_fee_parameters::OperationalFeeMultiplier::<T>::put(
-                multiplier,
-            );
-            Ok(())
-        }
-
         /// Set the native fee multiplier and update the active multiplier immediately.
         #[pallet::call_index(160)]
         #[pallet::weight(T::DbWeight::get().reads_writes(0, 2))]
@@ -4403,6 +4389,10 @@ pub mod pallet {
             multiplier: sp_runtime::FixedU128,
         ) -> DispatchResult {
             ensure_root(origin)?;
+            ensure!(
+                multiplier <= sp_runtime::FixedU128::from_u32(1),
+                Error::<T>::InvalidValue
+            );
             subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<T>::put(
                 multiplier,
             );
