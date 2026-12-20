@@ -76,9 +76,10 @@ export default function Page() {
           <p>
             Python SDK 11.3.16 and bittensor-core 0.1.23 ship the spec-601 bindings. Generated
             clients expose the new fee storage and administrative calls. Coldkey-swap preflight now
-            reads <code>TransactionFeeParameters.ColdkeySwapCost</code> at the preview block rather
-            than the retired constant. TypeScript descriptors have been regenerated from the same
-            metadata snapshot.
+            reads <code>TransactionFeeParameters.ColdkeySwapCost</code> at the preview block,
+            falling back to the spec-600 <code>SubtensorModule.KeySwapCost</code> runtime constant
+            when the storage value is absent. TypeScript descriptors have been regenerated from the
+            same metadata snapshot.
           </p>
           <p>Wallets should sign with runtime spec 601 and transaction version 3.</p>
         </section>
