@@ -991,6 +991,12 @@ impl<T: Config> Pallet<T> {
             .collect();
         if prepared.is_some() {
             candidates.extend(AutoStakeDestinationColdkeys::<T>::get(old_hotkey, netuid));
+            candidates.extend(
+                LockingColdkeys::<T>::iter_key_prefix((netuid, old_hotkey)).filter(|ck| {
+                    T::Lending::buy_long_uses_hotkey(ck, netuid, old_hotkey)
+                        || T::Lending::buy_long_lock_hotkey(ck, netuid).as_ref() == Some(old_hotkey)
+                }),
+            );
         }
         candidates
             .into_iter()

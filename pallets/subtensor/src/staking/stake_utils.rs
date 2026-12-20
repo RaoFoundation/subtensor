@@ -1827,6 +1827,14 @@ impl<T: Config> Pallet<T> {
             || (!netuid.is_root() && BasketClaimed::<T>::get(old_hotkey, coldkey) != 0)
             || AutoStakeDestination::<T>::iter_prefix(coldkey)
                 .any(|(other, target)| other != netuid && target == *old_hotkey)
+            || T::Lending::buy_long_lock_netuids(coldkey)
+                .into_iter()
+                .any(|other| {
+                    other != netuid
+                        && (T::Lending::buy_long_uses_hotkey(coldkey, other, old_hotkey)
+                            || T::Lending::buy_long_lock_hotkey(coldkey, other).as_ref()
+                                == Some(old_hotkey))
+                })
     }
 
     pub(crate) fn hotkey_swap_stake_can_follow(

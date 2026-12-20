@@ -835,3 +835,138 @@ fn audit_fix_9_retained_buy_long_stakers_stay_on_old_hotkey_and_cap_enforced() {
         );
     });
 }
+
+#[test]
+fn single_subnet_hotkey_swap_retains_buy_long_only_lockers_that_cannot_follow() {
+    new_test_ext().execute_with(|| {
+        let netuid = subnet_with_hank();
+        let other_netuid = another_subnet(1);
+        fund(&validator_coldkey(), START_BALANCE);
+        fund(&victim(), START_BALANCE);
+
+        // hank: buy-long-only on (validator, netuid), ordinary stake on (validator, other_netuid),
+        // and rejects staking-hotkey growth -> cannot follow the single-subnet swap.
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &hank(),
+            netuid,
+            &validator(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        Kind::Buying.open(hank(), netuid, validator());
+        assert_eq!(stake_on(hank(), validator(), netuid), 0);
+        give_stake(hank(), validator(), other_netuid, LONG_COLLATERAL);
+        assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
+            RuntimeOrigin::signed(hank()),
+            true,
+        ));
+
+        // victim: buy-long-only on (validator, netuid) AND buy-long-only on
+        // (validator, other_netuid), with zero ordinary stake on both subnets, and rejects
+        // staking-hotkey growth -> needs a split because of the surviving buy-long on
+        // other_netuid, so also cannot follow.
+        for n in [netuid, other_netuid] {
+            give_stake(victim(), validator(), n, LONG_COLLATERAL);
+            assert_ok!(SubtensorModule::do_lock_stake(
+                &victim(),
+                n,
+                &validator(),
+                AlphaBalance::from(LONG_COLLATERAL),
+            ));
+            Kind::Buying.open(victim(), n, validator());
+            assert_eq!(stake_on(victim(), validator(), n), 0);
+        }
+        assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
+            RuntimeOrigin::signed(victim()),
+            true,
+        ));
+
+        // alice: buy-long-only on (validator, netuid), stake on (validator, other_netuid),
+        // does NOT reject growth and is under the cap -> CAN follow the swap.
+        give_stake(alice(), validator(), netuid, LONG_COLLATERAL);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &validator(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        Kind::Buying.open(alice(), netuid, validator());
+        assert_eq!(stake_on(alice(), validator(), netuid), 0);
+        give_stake(alice(), validator(), other_netuid, LONG_COLLATERAL);
+
+        // Execute the real single-subnet hotkey swap extrinsic.
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(validator_coldkey()),
+            validator(),
+            new_validator(),
+            Some(netuid),
+            false,
+        ));
+
+        // hank and victim must stay on validator() with their locks and aggregate contributions.
+        for retained in [hank(), victim()] {
+            assert_eq!(
+                crate::BuyLongPositions::<Test>::get(netuid, retained)
+                    .unwrap()
+                    .hotkey,
+                validator()
+            );
+            assert_eq!(
+                crate::BuyLongLockedCollateral::<Test>::get(netuid, retained)
+                    .unwrap()
+                    .0,
+                validator()
+            );
+            assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+                netuid,
+                validator(),
+                retained,
+            )));
+            assert!(!pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+                netuid,
+                new_validator(),
+                retained,
+            )));
+        }
+
+        // alice can follow and must move to new_validator().
+        assert_eq!(
+            crate::BuyLongPositions::<Test>::get(netuid, alice())
+                .unwrap()
+                .hotkey,
+            new_validator()
+        );
+        assert_eq!(
+            crate::BuyLongLockedCollateral::<Test>::get(netuid, alice())
+                .unwrap()
+                .0,
+            new_validator()
+        );
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            new_validator(),
+            alice(),
+        )));
+        assert!(!pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            validator(),
+            alice(),
+        )));
+
+        // Aggregate lock masses split cleanly between validator() (hank + victim) and
+        // new_validator() (alice).
+        assert_eq!(
+            pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, validator())
+                .unwrap()
+                .locked_mass,
+            AlphaBalance::from(2 * LONG_COLLATERAL)
+        );
+        assert_eq!(
+            pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, new_validator())
+                .unwrap()
+                .locked_mass,
+            AlphaBalance::from(LONG_COLLATERAL)
+        );
+
+        assert_invariants();
+    });
+}
