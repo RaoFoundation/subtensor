@@ -11,8 +11,8 @@ on:
       # node binary's native code and build configuration, and the image
       # packaging. Runtime logic (pallets, runtime, precompiles, chain
       # extensions, primitives) ships as the on-chain wasm, which Runtime
-      # Checks builds with the production profile; Check Rust and the release
-      # node builds compile the node against every such change. The node
+      # Checks builds for try-runtime; Check Rust and the release node builds
+      # compile the node against every such change. The node
       # runs only the pallet RPC and runtime-API crates natively.
       - "node/**"
       - "common/**"

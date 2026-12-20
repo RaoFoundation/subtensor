@@ -51,11 +51,12 @@ runs:
         rustup target add wasm32-unknown-unknown
         rustup component add rust-src
 
+    # Pull requests build the try-runtime wasm with the release profile.
     - name: Warm try-runtime wasm artifacts
       shell: bash
       run: |
         unset SKIP_WASM_BUILD
-        cargo build --profile production -p node-subtensor-runtime --features try-runtime -q --locked
+        cargo build --profile release -p node-subtensor-runtime --features try-runtime -q --locked
 
     - name: Warm release node artifacts
       shell: bash
