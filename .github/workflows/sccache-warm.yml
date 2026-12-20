@@ -160,6 +160,37 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The pull-request Docker check packages a release-profile binary built for
+  # an explicit target with metadata-hash; no trusted job builds that variant.
+  release-amd64:
+    name: Populate amd64 Docker check cache
+    if: >-
+      (github.event_name == 'push' &&
+       (github.ref == 'refs/heads/devnet' || github.ref == 'refs/heads/testnet')) ||
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    environment:
+      name: sccache-writer
+      deployment: false
+    runs-on: ci-standard-trusted
+    timeout-minutes: 120
+    steps:
+      - name: Check out trusted cache source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || github.sha }}
+
+      - name: Warm amd64 release binary artifacts
+        uses: ./.github/actions/build-production-binary
+        with:
+          arch: amd64
+          target: x86_64-unknown-linux-gnu
+          profile: release
+          sccache-credential-mode: writer
+          sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          sccache-local-tier: disabled
+
   # The Rust SDK E2E localnet image builds a patched node with its own feature
   # set, target, and linker, so no other job produces its compiler objects.
   localnet:
