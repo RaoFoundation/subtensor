@@ -207,18 +207,23 @@ impl<T: Config> Pallet<T> {
                 pallet_subtensor::DecayingHotkeyLock::<T>::get(netuid, &pos.hotkey)
             }
             .ok_or("buy-long collateral has no hotkey aggregate")?;
+            let rolled_collateral = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                &who,
+                netuid,
+                &pos.hotkey,
+                conviction_collateral.clone(),
+            );
+            let rolled_aggregate = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                &who,
+                netuid,
+                &pos.hotkey,
+                aggregate,
+            );
             ensure!(
-                conviction_collateral.locked_mass <= aggregate.locked_mass
-                    && conviction_collateral.conviction <= aggregate.conviction
-                    && conviction_collateral.last_update <= aggregate.last_update,
+                rolled_collateral.locked_mass <= rolled_aggregate.locked_mass
+                    && rolled_collateral.conviction <= rolled_aggregate.conviction,
                 "buy-long collateral exceeds its hotkey aggregate"
             );
-            if let Some(main) = pallet_subtensor::Lock::<T>::get((&who, netuid, &pos.hotkey)) {
-                ensure!(
-                    conviction_collateral.last_update <= main.last_update,
-                    "buy-long collateral is ahead of its individual lock"
-                );
-            }
             let second = pallet_subtensor::Lock::<T>::iter_prefix((&who, netuid))
                 .any(|(hotkey, _)| hotkey != pos.hotkey);
             ensure!(!second, "buy-long holder has two conviction-lock hotkeys");

@@ -570,7 +570,7 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         netuid: NetUid,
         old_perpetual: bool,
         new_perpetual: bool,
-    ) {
+    ) -> Option<(AccountId, pallet_subtensor::staking::lock::LockState)> {
         <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_perpetual_lock_change(
             coldkey,
             netuid,

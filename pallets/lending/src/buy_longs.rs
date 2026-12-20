@@ -221,6 +221,14 @@ impl<T: Config> Pallet<T> {
             Error::<T>::DissolutionInProgress
         );
         let mut pos = BuyLongPositions::<T>::get(netuid, who).ok_or(Error::<T>::NoPosition)?;
+        // Snapshot the rolled locked collateral before interest settlement or sale so a
+        // voluntary close cannot burn any conviction-locked collateral (via loss or interest).
+        let pre_close_locked =
+            BuyLongLockedCollateral::<T>::get(netuid, who).map(|(source, lock)| {
+                pallet_subtensor::Pallet::<T>::lending_roll_lock(who, netuid, &source, lock)
+                    .locked_mass
+                    .to_u64()
+            });
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let rates = Self::rate_sums(netuid, now, &lending);
@@ -242,6 +250,10 @@ impl<T: Config> Pallet<T> {
         // still counts as paid, the rule of every sale of a long's alpha
         // (`Self::alpha_to_raise`). The short buy-back's safety margin is not applied.
         let alpha_sold = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
+        let left = pos.collateral.saturating_sub(alpha_sold);
+        if let Some(required_locked) = pre_close_locked {
+            ensure!(left >= required_locked, Error::<T>::CloseInsolvent);
+        }
         let (sold, paid) =
             pallet_subtensor::Pallet::<T>::lending_sell(netuid, AlphaBalance::from(alpha_sold))?;
         ensure!(sold.to_u64() == alpha_sold, Error::<T>::CloseInsolvent);
@@ -251,7 +263,6 @@ impl<T: Config> Pallet<T> {
             netuid,
             AlphaBalance::from(pos.lifted_alpha),
         );
-        let left = pos.collateral.saturating_sub(alpha_sold);
         Self::reduce_buy_long_locked_collateral(netuid, who, left);
         Self::return_collateral(netuid, who, &pos.hotkey, left, true)?;
         Self::lower_collateral_total(netuid, alpha_sold);

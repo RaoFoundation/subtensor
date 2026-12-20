@@ -958,12 +958,14 @@ impl<T: Config> Pallet<T> {
 
         let old_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
         Self::roll_forward_subnet_owner_locks(netuid);
-        SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
-        let lockers: Vec<T::AccountId> =
-            LockingColdkeys::<T>::iter_key_prefix((netuid, hotkey)).collect();
-        for coldkey in lockers {
-            T::Lending::on_lock_policy_change(&coldkey, netuid, hotkey);
+        if *hotkey != old_hotkey {
+            let lockers: Vec<T::AccountId> =
+                LockingColdkeys::<T>::iter_key_prefix((netuid, hotkey)).collect();
+            for coldkey in lockers {
+                T::Lending::on_lock_policy_change(&coldkey, netuid, hotkey);
+            }
         }
+        SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
         Self::retarget_auto_parent_on_owner_change(netuid, &old_hotkey, hotkey);
         Self::deposit_event(Event::SubnetOwnerHotkeySet(netuid, hotkey.clone()));
         Ok(())

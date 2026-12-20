@@ -982,8 +982,7 @@ async function claimPreflight(plan: MutablePlan, reader: IntentReader, context: 
   let feeMultiplier: bigint | null = null
   try {
     const rawMultiplier = await reader.query('TransactionPayment', 'NextFeeMultiplier', [])
-    const parsedMultiplier = rawMultiplier == null ? 0n : unsigned(rec(rawMultiplier).bits ?? rawMultiplier, 'fee multiplier')
-    feeMultiplier = parsedMultiplier > 0n ? parsedMultiplier : 10n ** 18n
+    feeMultiplier = rawMultiplier == null ? 10n ** 18n : unsigned(rec(rawMultiplier).bits ?? rawMultiplier, 'fee multiplier')
   } catch { feeMultiplier = null }
   let reserved: bigint, exact = false
   try { reserved = unsigned(await required(reader.estimateFee, 'estimateFee').call(reader, plan.call, plan.feePayer), 'fee'); exact = true }

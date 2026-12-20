@@ -910,7 +910,8 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         _netuid: NetUid,
         _old_perpetual: bool,
         _new_perpetual: bool,
-    ) {
+    ) -> Option<(U256, crate::staking::lock::LockState)> {
+        None
     }
 }
 

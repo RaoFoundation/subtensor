@@ -467,6 +467,9 @@ impl<T: Config> Pallet<T> {
         };
         if remaining.is_zero() {
             crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+            if !pallet_subtensor::Lock::<T>::contains_key((who, netuid, &source)) {
+                pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(&source, netuid, who);
+            }
         } else {
             crate::BuyLongLockedCollateral::<T>::insert(netuid, who, (source, remaining));
         }
@@ -497,19 +500,43 @@ impl<T: Config> Pallet<T> {
         if let Some(remaining) = moved_lock {
             if remaining.is_zero() {
                 crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+                if !pallet_subtensor::Lock::<T>::contains_key((who, netuid, hotkey)) {
+                    pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(
+                        hotkey, netuid, who,
+                    );
+                }
             } else if taken_by == *hotkey {
-                pallet_subtensor::Pallet::<T>::lending_merge_returned_buy_long_lock(
-                    who,
-                    netuid,
-                    hotkey,
-                    remaining.clone(),
-                );
-                crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
-            } else {
                 pallet_subtensor::Pallet::<T>::lending_merge_returned_buy_long_lock(
                     who, netuid, hotkey, remaining,
                 );
                 crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+            } else {
+                let preserve_conviction =
+                    pallet_subtensor::Pallet::<T>::conviction_survives_hotkey_change(
+                        hotkey, &taken_by,
+                    );
+                if let Some(moved) = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
+                    who,
+                    netuid,
+                    hotkey,
+                    &taken_by,
+                    &remaining,
+                    None,
+                    None,
+                    None,
+                    None,
+                    preserve_conviction,
+                ) {
+                    pallet_subtensor::Pallet::<T>::lending_merge_returned_buy_long_lock(
+                        who, netuid, &taken_by, moved,
+                    );
+                }
+                crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+                if !pallet_subtensor::Lock::<T>::contains_key((who, netuid, hotkey)) {
+                    pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(
+                        hotkey, netuid, who,
+                    );
+                }
             }
         }
         if taken_by != *hotkey {

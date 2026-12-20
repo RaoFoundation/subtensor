@@ -149,13 +149,20 @@ fn an_owner_hotkey_fallback_keeps_the_lock_on_its_source() {
             ),
         );
 
+        // Raise pool price so voluntary close does not burn locked collateral.
+        let alpha = pool_alpha(netuid);
+        pallet_subtensor::SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
+
         assert_ok!(Lending::close_buy_long(
             RuntimeOrigin::signed(alice()),
             netuid
         ));
 
-        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, fallback)).is_none());
-        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_some());
+        // Fallback return moves the lock and its aggregate to `fallback` (taken_by).
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, fallback)).is_some());
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+        assert!(pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, fallback).is_some());
+        assert!(pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, long_hotkey()).is_none());
         assert!(crate::BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
         assert_invariants();
     });
@@ -1099,6 +1106,56 @@ fn a_custody_write_down_into_the_lift_lowers_the_short_lift_total() {
             proceeds_total - before.proceeds
         );
         assert_eq!(ShortLiftTotal::<Test>::get(netuid), lift_total - shortfall);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn audit_fix_6_coldkey_swap_preserves_buy_long_policy_with_short_on_same_subnet() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        // Open BOTH a short and a perpetual conviction-locked buy-long on the same subnet.
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            1_000 * RAO,
+            400 * RAO,
+            0,
+        ));
+        let (_, before_lock) =
+            crate::BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+
+        assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &fresh()));
+
+        // Perpetual policy must follow the buy-long lock (read before re-keying), and the
+        // multi-position subnet must not double-debit/double-credit the aggregate.
+        assert!(SubtensorModule::is_perpetual_lock(&fresh(), netuid));
+        let (_, after_lock) = crate::BuyLongLockedCollateral::<Test>::get(netuid, fresh()).unwrap();
+        assert_eq!(after_lock.locked_mass, before_lock.locked_mass);
+        let agg = pallet_subtensor::HotkeyLock::<Test>::get(netuid, long_hotkey()).unwrap();
+        assert_eq!(agg.locked_mass, after_lock.locked_mass);
+        assert!(pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, long_hotkey()).is_none());
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            long_hotkey(),
+            fresh()
+        )));
         assert_invariants();
     });
 }

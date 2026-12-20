@@ -279,7 +279,10 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         new: &T::AccountId,
         policies: &BTreeMap<NetUid, (bool, bool)>,
     ) {
-        for (_, netuid) in HolderPositions::<T>::get(new) {
+        for (side, netuid) in HolderPositions::<T>::get(new) {
+            if side != Side::BuyLong || Self::is_dissolving(netuid) {
+                continue;
+            }
             let Some((source, lock)) = BuyLongLockedCollateral::<T>::take(netuid, new) else {
                 continue;
             };
@@ -647,22 +650,23 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         coldkey: &T::AccountId,
         netuid: NetUid,
         _old_perpetual: bool,
-        new_perpetual: bool,
-    ) {
-        let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, coldkey) else {
-            return;
-        };
+        _new_perpetual: bool,
+    ) -> Option<(T::AccountId, pallet_subtensor::staking::lock::LockState)> {
+        let (source, lock) = BuyLongLockedCollateral::<T>::get(netuid, coldkey)?;
         let rolled = pallet_subtensor::Pallet::<T>::lending_rebucket_buy_long_lock(
-            coldkey,
-            netuid,
-            &source,
-            lock,
-            new_perpetual,
+            coldkey, netuid, &source, lock,
         );
         if rolled.is_zero() {
             BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+            if !pallet_subtensor::Lock::<T>::contains_key((coldkey, netuid, &source)) {
+                pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(
+                    &source, netuid, coldkey,
+                );
+            }
+            None
         } else {
-            BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, rolled));
+            BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source.clone(), rolled.clone()));
+            Some((source, rolled))
         }
     }
 }

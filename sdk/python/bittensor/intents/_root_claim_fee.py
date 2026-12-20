@@ -904,7 +904,7 @@ async def _fee_multiplier(substrate: Any) -> Optional[int]:
     if raw is None:
         return _FIXED_U128_DIV
     value = int(raw.get("bits", raw) if isinstance(raw, dict) else raw)
-    return value if value > 0 else _FIXED_U128_DIV
+    return value if value >= 0 else _FIXED_U128_DIV
 
 
 def _scale_fee_rao(rao: int, fee_multiplier: int = _FIXED_U128_DIV) -> int:

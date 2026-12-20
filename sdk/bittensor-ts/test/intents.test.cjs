@@ -264,6 +264,18 @@ test('root claim reserves use the actual sponsored fee account while retaining s
   assert.deepEqual(plan.violations, [])
 })
 
+test('root claim fee preview preserves a 0 NextFeeMultiplier instead of coercing to 1x', async () => {
+  const base = reader()
+  for (const zeroMultiplier of [0n, { bits: 0n }]) {
+    const view = reader({
+      query: async (pallet, item, params) => item === 'NextFeeMultiplier' ? zeroMultiplier : base.query(pallet, item, params),
+      estimateFee: async () => { throw new Error('rpc estimate unavailable') },
+    })
+    const plan = await buildIntent('claim_root_with_hotkey', { hotkey_ss58: 'hotkey' }).prepare(view, context)
+    assert.equal(plan.preview.rootClaim.reservedFeeRao, 0n)
+  }
+})
+
 test('claim and full root unstake use the post-claim u64 cap atomically', async () => {
   const plan = await buildIntent('remove_stake', { hotkey_ss58: 'hotkey', netuid: 0, amount_alpha: 'all', claim: true }).prepare(reader(), context)
   assert.equal(plan.call.call, 'batch_all')

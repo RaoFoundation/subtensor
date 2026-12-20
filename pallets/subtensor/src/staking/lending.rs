@@ -500,12 +500,22 @@ impl<T: Config> Pallet<T> {
             Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid);
         ensure!(source_stake >= alpha, Error::<T>::NotEnoughStakeToWithdraw);
         let now = Self::get_current_block_as_u64();
-        if let Some((lock_hotkey, other)) = Self::read_conviction_model(coldkey, netuid, now)
+        if let Some((lock_hotkey, mut other)) = Self::read_conviction_model(coldkey, netuid, now)
             && lock_hotkey != *hotkey
         {
+            other.roll_forward(
+                now,
+                crate::UnlockRate::<T>::get(),
+                crate::MaturityRate::<T>::get(),
+            );
             let other_locked = other.individual_lock().locked_mass;
+            let other_collateral = Self::total_miner_collateral_for_coldkey(coldkey, netuid)
+                .saturating_sub(Self::get_miner_collateral_locked(netuid, hotkey, coldkey));
             ensure!(
-                total.saturating_sub(source_stake) >= other_locked,
+                total
+                    .saturating_sub(source_stake)
+                    .saturating_sub(other_collateral)
+                    >= other_locked,
                 Error::<T>::StakeUnavailable
             );
         }
@@ -574,7 +584,7 @@ impl<T: Config> Pallet<T> {
             .unwrap_or_else(|| Self::is_subnet_owner_hotkey(netuid, source_hotkey));
         let perpetual_lock =
             source_perpetual_lock.unwrap_or_else(|| Self::is_perpetual_lock(coldkey, netuid));
-        let mut moved = Self::roll_lending_lock(
+        let rolled = Self::roll_lending_lock(
             collateral_lock.clone(),
             now,
             unlock_rate,
@@ -582,11 +592,14 @@ impl<T: Config> Pallet<T> {
             owner_lock,
             perpetual_lock,
         );
+        if rolled.locked_mass.is_zero()
+            && rolled.conviction == substrate_fixed::types::U64F64::from_num(0)
+        {
+            return None;
+        }
+        let mut moved = rolled.clone();
         if !preserve_conviction {
             moved.conviction = substrate_fixed::types::U64F64::from_num(0);
-        }
-        if moved.is_zero() {
-            return None;
         }
         // Coldkey migration can change the mode before lending is notified. Reconcile the
         // aggregate explicitly rather than deriving its source bucket from the new flag.
@@ -600,22 +613,17 @@ impl<T: Config> Pallet<T> {
                 .unwrap_or_else(|| Self::empty_lock(now)),
         );
         source.roll_forward_aggregate(now, unlock_rate, maturity_rate);
-        if source_hotkey == destination_hotkey {
-            if source_aggregate_perpetual_lock != destination_perpetual_lock {
-                source.reduce_aggregate(moved.locked_mass, moved.conviction);
-                Self::save_conviction_model(coldkey, netuid, source_hotkey, source);
-                Self::add_aggregate_lock_with_policy(
-                    coldkey,
-                    destination_hotkey,
-                    netuid,
-                    moved.clone(),
-                    destination_perpetual_lock,
-                );
-            }
-            return Some(moved);
+        if source_hotkey == destination_hotkey
+            && source_aggregate_perpetual_lock == destination_perpetual_lock
+            && preserve_conviction
+        {
+            return (!moved.is_zero()).then_some(moved);
         }
-        source.reduce_aggregate(moved.locked_mass, moved.conviction);
+        source.reduce_aggregate(rolled.locked_mass, rolled.conviction);
         Self::save_conviction_model(coldkey, netuid, source_hotkey, source);
+        if moved.is_zero() {
+            return None;
+        }
         Self::add_aggregate_lock_with_policy(
             coldkey,
             destination_hotkey,
@@ -687,32 +695,48 @@ impl<T: Config> Pallet<T> {
             conviction: lock.conviction.saturating_sub(conviction),
             last_update: now,
         };
+        let (burn_agg, conviction_agg, remaining) = if remaining.is_zero() {
+            (
+                lock.locked_mass,
+                lock.conviction,
+                crate::staking::lock::LockState {
+                    locked_mass: AlphaBalance::ZERO,
+                    conviction: substrate_fixed::types::U64F64::from_num(0),
+                    last_update: now,
+                },
+            )
+        } else {
+            (burn, conviction, remaining)
+        };
         let mut model = Self::read_conviction_model_for_hotkey(coldkey, netuid, hotkey, now);
         model.roll_forward_aggregate(
             now,
             crate::UnlockRate::<T>::get(),
             crate::MaturityRate::<T>::get(),
         );
-        if !burn.is_zero() {
-            model.reduce_aggregate(burn, conviction);
-            Self::deposit_event(crate::Event::LendingBuyLongLockReduced {
-                coldkey: coldkey.clone(),
-                hotkey: hotkey.clone(),
-                netuid,
-                amount: burn,
-            });
+        if !burn_agg.is_zero() || conviction_agg > substrate_fixed::types::U64F64::from_num(0) {
+            model.reduce_aggregate(burn_agg, conviction_agg);
+            if !burn.is_zero() {
+                Self::deposit_event(crate::Event::LendingBuyLongLockReduced {
+                    coldkey: coldkey.clone(),
+                    hotkey: hotkey.clone(),
+                    netuid,
+                    amount: burn,
+                });
+            }
         }
         Self::save_conviction_model(coldkey, netuid, hotkey, model);
         Some(remaining)
     }
 
-    /// Re-bucket a separated buy-long contribution before the wallet's decay mode flips.
+    /// Roll and debit a separated buy-long contribution from the old aggregate bucket
+    /// before the wallet's decay mode flips. The caller flips `DecayingLock` once and
+    /// credits the returned rolled lock into the new aggregate bucket.
     pub fn lending_rebucket_buy_long_lock(
         coldkey: &T::AccountId,
         netuid: NetUid,
         hotkey: &T::AccountId,
         collateral_lock: crate::staking::lock::LockState,
-        new_perpetual: bool,
     ) -> crate::staking::lock::LockState {
         let now = Self::get_current_block_as_u64();
         let unlock_rate = crate::UnlockRate::<T>::get();
@@ -722,12 +746,6 @@ impl<T: Config> Pallet<T> {
         model.roll_forward_aggregate(now, unlock_rate, maturity_rate);
         model.reduce_aggregate(rolled.locked_mass, rolled.conviction);
         Self::save_conviction_model(coldkey, netuid, hotkey, model);
-        if new_perpetual {
-            crate::DecayingLock::<T>::insert(coldkey, netuid, false);
-        } else {
-            crate::DecayingLock::<T>::remove(coldkey, netuid);
-        }
-        Self::add_aggregate_lock(coldkey, hotkey, netuid, rolled.clone());
         rolled
     }
 
@@ -781,11 +799,12 @@ impl<T: Config> Pallet<T> {
         if alpha.is_zero() {
             return Ok((hotkey.clone(), None));
         }
-        // Only a retired/reserved source needs an owner-hotkey fallback. An existing source
-        // keeps both alpha and conviction there; a merely retired source can be restored.
-        let restored = Self::hotkey_account_exists(hotkey)
-            || (Self::lending_list_admits(coldkey, hotkey)
-                && Self::create_account_if_non_existent(coldkey, hotkey).is_ok());
+        // Only a retired/reserved source or full staking-hotkey list needs an owner-hotkey
+        // fallback. An existing admitted source keeps both alpha and conviction there; a
+        // merely retired source can be restored when the staking-hotkey list admits it.
+        let restored = Self::lending_list_admits(coldkey, hotkey)
+            && (Self::hotkey_account_exists(hotkey)
+                || Self::create_account_if_non_existent(coldkey, hotkey).is_ok());
         let destination = if restored {
             hotkey.clone()
         } else {
@@ -1167,13 +1186,15 @@ pub trait LendingInterface<AccountId> {
         netuid: NetUid,
         hotkey: &AccountId,
     ) -> crate::staking::lock::LockState;
-    /// Reconcile the separated contribution before and after a decay-mode transition.
+    /// Roll and debit the separated contribution from the old aggregate bucket before a
+    /// decay-mode transition, returning `(hotkey, rolled)` for the caller to credit to the
+    /// new aggregate bucket after flipping `DecayingLock`.
     fn on_perpetual_lock_change(
         coldkey: &AccountId,
         netuid: NetUid,
         old_perpetual: bool,
         new_perpetual: bool,
-    );
+    ) -> Option<(AccountId, crate::staking::lock::LockState)>;
     /// Signed-transaction overhead reserved by the coldkey-swap lending declaration.
     fn coldkey_swap_transaction_extension_weight(_announced: bool) -> Weight {
         Weight::zero()
@@ -1325,6 +1346,7 @@ impl<AccountId> LendingInterface<AccountId> for () {
         _netuid: NetUid,
         _old_perpetual: bool,
         _new_perpetual: bool,
-    ) {
+    ) -> Option<(AccountId, crate::staking::lock::LockState)> {
+        None
     }
 }

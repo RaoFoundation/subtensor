@@ -1014,14 +1014,6 @@ impl<T: Config> Pallet<T> {
         }
         with_transaction(|| {
             let result = (|| -> DispatchResult {
-                // Lending: every position of `old_coldkey`, with its interest schedule, its
-                // expiry entry and its custody, follows it to `new_coldkey`. If `new_coldkey`
-                // holds any open lending position, the hook moves nothing and fails, and this
-                // transaction rolls the whole swap back: nothing moves. Its weight is the
-                // bound the dispatch declares (`T::Lending::coldkey_swap_weight`).
-                T::Lending::on_coldkey_swap(old_coldkey, new_coldkey)
-                    .map_err(|_| Error::<T>::ColdkeySwapDestinationHasLendingPositions)?;
-
                 // Decide which destination policies to preserve before moving any state.
                 let saved_dest_flags = AccountFlags::<T>::get(new_coldkey);
                 let saved_source_flags = AccountFlags::<T>::get(old_coldkey);
@@ -1111,7 +1103,8 @@ impl<T: Config> Pallet<T> {
                 Self::transfer_staking_hotkeys(old_coldkey, new_coldkey);
                 Self::transfer_hotkeys_ownership(old_coldkey, new_coldkey)?;
 
-                // Check destination admission before lending re-keys its side-table locks.
+                // Migrate locks BEFORE lending re-keys its side-table locks so
+                // `buy_long_lock_netuids` and `buy_long_uses_hotkey` still find `old_coldkey`.
                 // Reconciliation below then sees every position under its destination key.
                 let policies = Self::migrate_coldkey_locks(
                     old_coldkey,
@@ -1120,7 +1113,13 @@ impl<T: Config> Pallet<T> {
                     retain_active_lock_terms,
                     reject_conflicting_lock_modes,
                 )?;
-                // The original re-key above already moved every lending position.
+                // Lending: every position of `old_coldkey`, with its interest schedule, its
+                // expiry entry and its custody, follows it to `new_coldkey`. If `new_coldkey`
+                // holds any open lending position, the hook moves nothing and fails, and this
+                // transaction rolls the whole swap back: nothing moves. Its weight is the
+                // bound the dispatch declares (`T::Lending::coldkey_swap_weight`).
+                T::Lending::on_coldkey_swap(old_coldkey, new_coldkey)
+                    .map_err(|_| Error::<T>::ColdkeySwapDestinationHasLendingPositions)?;
                 T::Lending::on_coldkey_locks_migrated(old_coldkey, new_coldkey, &policies);
 
                 // Clear source; restore the winning flags (dest when preserved).
