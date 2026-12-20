@@ -834,10 +834,17 @@ jobs:
   # metadata-hash changes only runtime WASM. Reuse the matching same-run
   # fast/release executable and verify its runtime API compatibility in the
   # consumer instead of recompiling the node and all its native dependencies.
+  #
+  # On pull requests the metadata-hash variant runs only on the release lane:
+  # the dev suite submits through the SDK client with its default embedded
+  # metadata hash, and the Shield suites submit SDK-sealed signed extrinsics
+  # that the runtime decrypts and validates. The fast lane (EVM, staking,
+  # coldkey swap, subnets) signs ordinary extrinsics the same way as the
+  # plain run, so its metadata-hash rerun is left to pushes.
   build-fast-metadata-hash:
     name: Build runtime (fast-metadata-hash)
     needs: [changes]
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.e2e == 'true' && github.event_name != 'pull_request'
     # Cached runtime compile on the standard class; harness preparation and
     # workers run on the light class. Pull requests stay in the reader
     # environment; trusted main pushes write this feature set's objects,
@@ -919,7 +926,7 @@ jobs:
   run-fast-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
     needs: [changes, build-fast, build-fast-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
-    if: needs.changes.outputs.fast_state_count != '0'
+    if: needs.changes.outputs.fast_state_count != '0' && github.event_name != 'pull_request'
     runs-on: ci-light
     timeout-minutes: 30
     strategy:
