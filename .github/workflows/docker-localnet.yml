@@ -135,20 +135,35 @@ jobs:
             arch: arm64
         runtime: [fast-runtime, non-fast-runtime]
     runs-on: ${{ matrix.platform.runner }}
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
+      deployment: false
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
-      - name: Install Rust + dependencies
+      - name: Set up cached Rust build environment (amd64)
+        if: matrix.platform.arch == 'amd64'
+        uses: ./.github/actions/rust-setup
+        with:
+          fast-linker: "false"
+          sccache-credential-mode: auto
+          sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+
+      - name: Install Rust + dependencies (arm64)
+        if: matrix.platform.arch == 'arm64'
         run: |
           chmod +x ./scripts/install_build_env.sh
           ./scripts/install_build_env.sh
 
-      - name: Add Rust target triple
+      - name: Add Rust targets
         run: |
-          source "$HOME/.cargo/env"
-          rustup target add ${{ matrix.platform.triple }}
+          if [ -f "$HOME/.cargo/env" ]; then
+            source "$HOME/.cargo/env"
+          fi
+          rustup target add wasm32v1-none ${{ matrix.platform.triple }}
 
       - name: Patch limits for local run
         run: |
@@ -164,6 +179,10 @@ jobs:
           else
             ./scripts/localnet.sh False --build-only
           fi
+
+      - name: Report localnet compiler cache
+        if: always() && matrix.platform.arch == 'amd64'
+        run: .github/scripts/sccache-report.sh "Localnet ${{ matrix.runtime }} amd64 compiler cache"
 
       # Use ci_target because .dockerignore excludes target.
       - name: Prepare artifacts for upload

@@ -133,8 +133,10 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
             rustup toolchain install
           fi
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          export PATH="$HOME/.local/bin:$PATH"
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
+            export PATH="$HOME/.local/bin:$PATH"
+          fi
           uv build --sdist --out-dir ../../dist
 
           # Maturin prunes crates outside the bindings' graph, but Cargo
@@ -175,13 +177,28 @@ jobs:
       # __ARM_ARCH") and the RISC Zero kernels; the 2_28 image carries a
       # modern gcc. x86_64 stays on auto (manylinux2014) for the wider glibc
       # floor.
+      # Hosted arm64 runners have no R2 sccache access; cache Cargo target
+      # artifacts across runs keyed by Cargo.lock and rust-toolchain.toml.
+      - name: Cache Cargo build artifacts (aarch64)
+        if: matrix.target == 'aarch64' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+          key: core-wheel-build-linux-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            core-wheel-build-linux-${{ matrix.target }}-
+
       - name: Build wheel (manylinux)
         if: steps.built.outputs.cache-hit != 'true'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         env:
-          # Skip sudo in maturin-action's post-build target chown on ephemeral
-          # runners without sudo; dist/ is already owned by the runner user.
-          RUNNER_ALLOW_RUNASROOT: "1"
+          # Skip sudo in maturin-action's post-build target chown on sudo-less
+          # x86_64 runners; keep chown on hosted aarch64 so actions/cache can
+          # archive target/ cleanly.
+          RUNNER_ALLOW_RUNASROOT: ${{ matrix.target == 'x86_64' && '1' || '' }}
+          CARGO_INCREMENTAL: "0"
         with:
           working-directory: sdk/bittensor-core-py
           command: build
@@ -278,9 +295,22 @@ jobs:
       # feature). The SDK detects the missing prover and reports it.
       # pyo3/extension-module is listed again because CLI features replace
       # the pyproject [tool.maturin] features.
+      - name: Cache Cargo build artifacts (macOS)
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+          key: core-wheel-build-macos-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            core-wheel-build-macos-${{ matrix.target }}-
+
       - name: Build wheel
         if: steps.built.outputs.cache-hit != 'true'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        env:
+          CARGO_INCREMENTAL: "0"
         with:
           working-directory: sdk/bittensor-core-py
           command: build

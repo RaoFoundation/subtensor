@@ -539,8 +539,10 @@ jobs:
 
       - name: Install uv
         run: |
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: SDK offline checks (same as just check)
         working-directory: sdk/python
@@ -551,7 +553,7 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
           uv run ty check --exit-zero-on-warning bittensor
-          uv run pytest -n auto --dist worksteal
+          uv run pytest -n 8 --dist worksteal
           uv run python -m codegen.check --coverage
           uv run python -m codegen.check --names
           uv run python scripts/export_beta_baselines_rs.py --check
@@ -577,8 +579,10 @@ jobs:
       # test_protected_cli.sh runs pytest with `uv run --no-sync`.
       - name: Install uv and SDK dependencies
         run: |
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
           PATH="$HOME/.local/bin:$PATH" .github/scripts/sync-sdk-with-core-wheel.sh \
             "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
       - name: Test protected-account CLI on a disposable chain
