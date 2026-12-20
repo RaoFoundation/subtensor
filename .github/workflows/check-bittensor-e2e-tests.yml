@@ -234,7 +234,7 @@ jobs:
     # This producer is short and finishes well before the localnet image even
     # on eight cores. Reserve the constrained 16-core lane for the image build
     # that controls this workflow's wall time.
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     # PR HEAD (and its local actions/scripts) execute in this job. Never attach
     # the sccache-writer environment or pass R2 write keys here — writer
     # credentials are exported into the job env for sccache and would be
@@ -304,7 +304,7 @@ jobs:
     # Reserve a turbo-16 lane for the image producer; the short test harness
     # build stays on turbo-8. Together with the three TypeScript producers,
     # a full PR can use seven of the eight turbo-16 slots during compilation.
-    runs-on: [fireactions-turbo-16, self-hosted]
+    runs-on: [raofdn-ci-trial-heavy]
     # Same credential boundary as build-rust-e2e-test-binary: PR code runs here.
     environment:
       name: sccache-reader

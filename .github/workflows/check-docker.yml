@@ -72,7 +72,7 @@ jobs:
     # Keep untrusted fork code off persistent organization infrastructure
     # without serializing the production build behind a hosted guard job.
     if: github.event.pull_request.head.repo.fork == false
-    runs-on: [fireactions-turbo-16, self-hosted]
+    runs-on: [raofdn-ci-trial-heavy]
     # PR HEAD executes here, including the local build action; never attach
     # sccache-writer or pass R2 write keys. Pull requests are always readers.
     environment:

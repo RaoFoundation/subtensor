@@ -41,7 +41,7 @@ jobs:
     environment:
       name: sccache-writer
       deployment: false
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     timeout-minutes: 120
     env:
       SKIP_WASM_BUILD: 1
@@ -113,7 +113,7 @@ jobs:
     environment:
       name: sccache-writer
       deployment: false
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     timeout-minutes: 120
     env:
       CAPTURE_HOST_WARM_SET: >-
@@ -172,7 +172,7 @@ jobs:
     environment:
       name: sccache-writer
       deployment: false
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     timeout-minutes: 120
     env:
       BUILD_TRIPLE: x86_64-unknown-linux-gnu

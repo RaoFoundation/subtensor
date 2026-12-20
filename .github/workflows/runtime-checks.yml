@@ -160,7 +160,7 @@ jobs:
     name: build try-runtime wasm
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true'
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     outputs:
       mbm_args: ${{ steps.mbm.outputs.args }}
     environment:
@@ -227,7 +227,7 @@ jobs:
     # Turbo runners probe the host-local tier and fail open to direct R2.
     # This build gates clone-upgrade and TypeScript release reuse, so it takes
     # the turbo-16 slot freed by the try-runtime wasm build.
-    runs-on: [fireactions-turbo-16, self-hosted]
+    runs-on: [raofdn-ci-trial-heavy]
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -302,7 +302,7 @@ jobs:
   try-runtime:
     name: try-runtime ${{ matrix.network.name }}
     needs: build-try-runtime
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     timeout-minutes: 90
     permissions:
       contents: read
@@ -520,7 +520,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     timeout-minutes: 60
     env:
       # A syncing `uv run` would replace the shared wheel with a source build.
@@ -558,7 +558,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -687,7 +687,7 @@ jobs:
   clone-upgrade:
     name: clone-upgrade (${{ matrix.phase }})
     needs: [changes, clone-plan, build-node-release, bittensor-core-wheel]
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true') &&
       !contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade')
@@ -986,7 +986,7 @@ jobs:
     name: Docs and website build
     needs: [changes, bittensor-core-wheel]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs == 'true' }}
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     steps:
       - name: Require the bittensor-core wheel
         if: needs.bittensor-core-wheel.result != 'success'

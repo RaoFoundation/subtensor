@@ -30,7 +30,7 @@ concurrency:
 jobs:
   deploy:
     name: Deploy docs to Vercel
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     # Production deploys only run from main (a dispatch on any other ref would
     # otherwise ship unreviewed code) and are gated behind the same environment
     # approval as the post-upgrade promotion in watch-mainnet-release.yml.

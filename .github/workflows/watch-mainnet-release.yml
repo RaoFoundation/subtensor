@@ -67,7 +67,7 @@ permissions:
 jobs:
   check:
     name: Compare chain spec_version with main
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     permissions:
       contents: read
       actions: read # find and download the release-train artifact
@@ -282,7 +282,7 @@ jobs:
     name: Cut GitHub release v${{ needs.check.outputs.spec_version }}
     needs: check
     if: inputs.announce_dry_run != true && needs.check.outputs.release_needed == 'true'
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     # Scheduled runs can overlap, so finalize one at a time. A run that finds
     # the release already final reports finalized=false and leaves the
     # approval-gated jobs below to the run that finalized it.
@@ -495,7 +495,7 @@ jobs:
     name: Publish Python packages to PyPI
     needs: [check, build-core, check-python-notes]
     if: ${{ !cancelled() && needs.build-core.result == 'success' && needs.check-python-notes.result == 'success' }}
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     # One stable upload at a time, shared with publish-python-stable.yml.
     concurrency:
       group: stable-python-pypi
@@ -639,7 +639,7 @@ jobs:
     if: >-
       needs.release.outputs.finalized == 'true' &&
       needs.check.outputs.train_deploys_docs != 'true'
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     # The production Vercel credentials live in the mainnet environment.
     # deploy-docs.yml can redeploy production manually if this is missed.
     environment: mainnet

@@ -16,7 +16,7 @@ on:
 jobs:
   build:
     name: build bittensor-core wheel
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     permissions:
       contents: read
     # Deliberately unprivileged on every event, main pushes included: the build

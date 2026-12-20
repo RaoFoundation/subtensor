@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     name: build ${{ matrix.version.name }}
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     # PR HEAD executes here; never attach sccache-writer or pass R2 write keys.
     environment:
       name: sccache-reader
@@ -77,7 +77,7 @@ jobs:
   test:
     name: run compat harness
     needs: build
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 

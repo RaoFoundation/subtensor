@@ -108,7 +108,7 @@ jobs:
     name: cargo fmt
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust-setup
@@ -134,7 +134,7 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     # Compile-bound; the shared 8-core pool avoids the legacy 2-core cold-cache
     # path without consuming the 16-core critical-path lane.
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -192,7 +192,7 @@ jobs:
     # Clippy already denies warnings across the workspace and all targets on
     # PRs. Retain this narrower cargo-check policy gate on main and manual runs.
     if: github.event_name != 'pull_request'
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -221,7 +221,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     # Longest job in this workflow; retain the reserved 16-core turbo lane.
-    runs-on: [fireactions-turbo-16, self-hosted]
+    runs-on: [raofdn-ci-trial-heavy]
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -270,7 +270,7 @@ jobs:
     name: bittensor-core wasm32 seam
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -352,7 +352,7 @@ jobs:
     # post-merge/manual guard without spending PR critical-path capacity.
     if: github.event_name != 'pull_request'
     # Compile-bound, same reasoning as clippy.
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -377,7 +377,7 @@ jobs:
     name: zepter feature propagation
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false

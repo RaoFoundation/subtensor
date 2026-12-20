@@ -21,7 +21,7 @@ jobs:
 
   comment_on_breaking_change:
     needs: trusted-pr
-    runs-on: [fireactions-turbo-8, self-hosted]
+    runs-on: [raofdn-ci-trial]
     steps:
       - name: Check if 'breaking change' label is added
         if: github.event.label.name == 'breaking-change'
