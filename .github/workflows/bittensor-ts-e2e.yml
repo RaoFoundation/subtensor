@@ -13,6 +13,11 @@ permissions:
   contents: read
 
 jobs:
+  # Rust build jobs run on the runner class reserved for protected-branch
+  # workflows on pushes to main, where they write shared caches (compiler
+  # objects for writer jobs, the Cargo registry for all), and on the shared
+  # class otherwise. Pull requests never resolve to a reserved class.
+  #
   # typescript-formatting is a required merge check, so the workflow must
   # always trigger and that job always runs (it is cheap). The expensive node
   # builds and zombienet suites skip themselves when the PR touches nothing
@@ -298,7 +303,7 @@ jobs:
 
   build-bittensor-ts:
     name: Build and test bittensor-ts package
-    runs-on: ci-standard
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-standard-trusted' || 'ci-standard' }}
     environment:
       name: sccache-reader
       deployment: false
@@ -510,7 +515,7 @@ jobs:
 
   build-release:
     name: build (release)
-    runs-on: ci-standard
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-standard-trusted' || 'ci-standard' }}
     # PR HEAD executes here; never attach sccache-writer / pass R2 write keys.
     environment:
       name: sccache-reader
@@ -609,7 +614,7 @@ jobs:
     name: build (fast, --features fast-runtime)
     # Cached compile on the standard class. This gates every fast-runtime
     # shard and both canonical state suites.
-    runs-on: ci-standard
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-standard-trusted' || 'ci-standard' }}
     # Pull requests execute PR HEAD here and therefore stay in the reader
     # environment without R2 write keys. Trusted main pushes write the
     # fast-runtime objects through, so PRs hit them before the daily warm.
@@ -927,7 +932,7 @@ jobs:
     if: needs.changes.outputs.e2e == 'true'
     # Cached runtime compile on the standard class; harness preparation and
     # workers run on the light class.
-    runs-on: ci-standard
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-standard-trusted' || 'ci-standard' }}
     environment:
       name: sccache-reader
       deployment: false
@@ -964,7 +969,7 @@ jobs:
     if: needs.changes.outputs.e2e == 'true'
     # Cached runtime compile on the standard class; harness preparation and
     # workers run on the light class.
-    runs-on: ci-standard
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-standard-trusted' || 'ci-standard' }}
     environment:
       name: sccache-reader
       deployment: false

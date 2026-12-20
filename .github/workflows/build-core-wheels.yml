@@ -42,10 +42,10 @@ on:
       linux-x86_64-runner:
         description: >-
           JSON runs-on value for the Linux x86_64 leg. Defaults to the
-          self-hosted release runner; pull request callers pass a
-          GitHub-hosted label so PR code never runs on it.
+          runner class reserved for protected-branch workflows; pull request
+          callers pass a GitHub-hosted label so PR code never runs on it.
         type: string
-        default: '"ci-heavy"'
+        default: '"ci-heavy-trusted"'
       built-marker-key:
         description: >-
           Cache key prefix of a marker recording that a leg already built

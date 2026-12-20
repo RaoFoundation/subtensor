@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   update-chainspecs:
-    runs-on: ci-standard
+    runs-on: ci-standard-trusted
     permissions:
       contents: write
     env:

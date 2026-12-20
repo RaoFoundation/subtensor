@@ -1,7 +1,11 @@
 self-hosted-runner:
-  # Self-hosted runner classes plus the dedicated benchmarking box.
+  # Self-hosted runner classes, their twins reserved for protected-branch
+  # workflows, plus the dedicated benchmarking box.
   labels:
     - ci-heavy
+    - ci-heavy-trusted
     - ci-light
+    - ci-light-trusted
     - ci-standard
+    - ci-standard-trusted
     - Benchmarking

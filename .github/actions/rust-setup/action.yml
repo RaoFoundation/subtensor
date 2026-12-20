@@ -109,14 +109,17 @@ runs:
     # off: compiled objects are shared per-crate through R2 sccache below.
     # Every job needs the same registry, so one shared entry saved from main
     # replaces per-job ~760 MB copies that exhausted the repository quota and
-    # evicted main's cache; pull requests restore main's entry.
+    # evicted main's cache; pull requests restore main's entry. Only pushes to
+    # main save it: those jobs run on the runner classes reserved for
+    # protected-branch workflows, while manual and scheduled runs may share
+    # runners with pull requests or need no save.
     - name: Cargo registry cache
       uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       with:
         shared-key: cargo-registry
         cache-targets: false
         cache-on-failure: true
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
     # sccache hashes every inherited CARGO_* variable into Rust cache keys.
     # Do not set cosmetic ones such as CARGO_TERM_COLOR in workflows: keys

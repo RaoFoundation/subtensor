@@ -160,7 +160,7 @@ jobs:
     name: build try-runtime wasm
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true'
-    runs-on: ci-standard
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
     outputs:
       mbm_args: ${{ steps.mbm.outputs.args }}
     environment:
@@ -227,7 +227,7 @@ jobs:
     # Self-hosted runners probe the host-local tier and fail open to direct R2.
     # This build gates clone-upgrade and TypeScript release reuse; it is a
     # cached compile on the standard class.
-    runs-on: ci-standard
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'ci-standard' || 'ci-standard-trusted' }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false

@@ -16,9 +16,12 @@ on:
 jobs:
   build:
     name: build bittensor-core wheel
-    runs-on: ci-standard
+    runs-on: ${{ github.event_name == 'push' && 'ci-standard-trusted' || 'ci-standard' }}
     permissions:
       contents: read
+    # Pushes seed the cache that pull requests restore, so they run on the
+    # runner class reserved for protected-branch workflows; Runtime Checks
+    # callers (pull requests and manual runs) use the shared class.
     # Deliberately unprivileged on every event, main pushes included: the build
     # runs a PyPI build backend and crate build scripts, so it never receives
     # the R2 writer credentials. Compiler output reaches later runs through the
@@ -95,8 +98,11 @@ jobs:
             echo "- Wheel: \`$(basename "${wheels[0]}")\` ($(stat -c %s "${wheels[0]}") bytes)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # A manual Runtime Checks run on main would save into main's scope, which
+      # every pull request restores, from a shared-class runner; only pushes
+      # (trusted class) and pull requests (their own scope) save.
       - name: Save wheel cache
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'workflow_dispatch'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.WHEEL_DIR }}
