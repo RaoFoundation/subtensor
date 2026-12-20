@@ -22,8 +22,6 @@ on:
       - ".github/scripts/test-classify-bittensor-e2e-changes.sh"
       - ".github/scripts/download-artifact.sh"
       - ".github/scripts/test-download-artifact.sh"
-      - ".github/scripts/select-shared-release-artifact.sh"
-      - ".github/scripts/test-select-shared-release-artifact.sh"
       - ".github/scripts/split-typescript-e2e-plan.sh"
       - ".github/scripts/test-split-typescript-e2e-plan.sh"
       - ".github/scripts/prewarm-exact-runtime.sh"
@@ -81,7 +79,6 @@ jobs:
         run: |
           .github/scripts/test-snapshot-artifact.sh
           .github/scripts/test-download-artifact.sh
-          .github/scripts/test-select-shared-release-artifact.sh
           .github/scripts/test-split-typescript-e2e-plan.sh
           .github/scripts/test-r2-artifact-mirror.py
           .github/scripts/test-r2-sccache-warmset.py
