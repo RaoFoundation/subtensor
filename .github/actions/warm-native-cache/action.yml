@@ -40,7 +40,10 @@ runs:
         SKIP_WASM_BUILD: "1"
       run: cargo test --workspace --all-features --locked --no-run
 
+    # eco-tests is outside the workspace lockfile; an upstream crate MSRV bump
+    # must not abort warming the rest of the workspace.
     - name: Warm eco-tests artifacts
+      continue-on-error: true
       shell: bash
       working-directory: eco-tests
       run: cargo test --no-run
@@ -81,6 +84,20 @@ runs:
         cargo clean
         cargo check --locked -p node-subtensor-runtime
 
+    # The TypeScript E2E workflow builds metadata-hash runtimes separately from
+    # the plain release and fast-runtime node builds above.
+    - name: Warm release-metadata-hash runtime artifacts
+      shell: bash
+      run: |
+        unset SKIP_WASM_BUILD
+        cargo build --profile release --features metadata-hash -p node-subtensor-runtime --locked
+
+    - name: Warm fast-metadata-hash runtime artifacts
+      shell: bash
+      run: |
+        unset SKIP_WASM_BUILD
+        cargo build --profile release --features fast-runtime,metadata-hash -p node-subtensor-runtime --locked
+
     # The Rust SDK E2E workflow runs only on pull requests, so no trusted job
     # writes its test binary's objects; its package and feature selection
     # differs from the workspace test build above.
@@ -89,3 +106,28 @@ runs:
       env:
         SKIP_WASM_BUILD: "1"
       run: cargo test --locked -p bittensor-core --features pq-prover --test e2e --no-run
+
+    # The TypeScript SDK native addon and wasm bindings have their own manifest
+    # and feature set; warming them here keeps PR builds hot even when no recent
+    # main push touched sdk/bittensor-ts.
+    - name: Setup Node.js for bittensor-ts cache warm
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version-file: ts-tests/.nvmrc
+
+    - name: Warm bittensor-ts native and wasm artifacts
+      shell: bash
+      run: |
+        contract=/etc/fireactions-runner-image/image-contract.env
+        system_bin=/usr/local/bin/wasm-pack
+        if [[ -r "$contract" ]] && \
+            grep -Fxq 'WASM_PACK_VERSION=0.13.1' "$contract" && \
+            [[ -x "$system_bin" ]] && \
+            "$system_bin" --version 2>/dev/null | grep -Fq 'wasm-pack 0.13.1'; then
+          install -D -m 0755 "$system_bin" "$RUNNER_TEMP/wasm-pack/bin/wasm-pack"
+        else
+          cargo install --locked --version 0.13.1 --root "$RUNNER_TEMP/wasm-pack" --force wasm-pack
+        fi
+        export PATH="$RUNNER_TEMP/wasm-pack/bin:$PATH"
+        npm --prefix sdk/bittensor-ts ci
+        npm --prefix sdk/bittensor-ts run build
