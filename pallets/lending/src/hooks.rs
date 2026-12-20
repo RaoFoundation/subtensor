@@ -465,6 +465,9 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         {
             pos.hotkey = new_hotkey.clone();
             BuyLongPositions::<T>::insert(netuid, coldkey, pos);
+            if old_hotkey != new_hotkey {
+                pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(coldkey, old_hotkey);
+            }
         }
         let moved = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
             coldkey,
@@ -501,7 +504,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         let rolled =
             pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, hotkey, lock);
         if rolled.is_zero() {
-            BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+            Self::remove_buy_long_locked_collateral(netuid, coldkey, &source);
         } else {
             BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, rolled));
         }
@@ -526,7 +529,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             source_owner_lock,
         );
         if rolled.is_zero() {
-            BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+            Self::remove_buy_long_locked_collateral(netuid, coldkey, &source);
         } else {
             BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, rolled));
         }
@@ -593,7 +596,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             let rolled =
                 pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, old_hotkey, lock);
             if rolled.is_zero() {
-                BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+                Self::remove_buy_long_locked_collateral(netuid, coldkey, &source);
             } else {
                 BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (new_hotkey.clone(), rolled));
             }
@@ -609,7 +612,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         }
         let lock = pallet_subtensor::Pallet::<T>::lending_roll_lock(coldkey, netuid, hotkey, lock);
         if lock.is_zero() {
-            BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
+            Self::remove_buy_long_locked_collateral(netuid, coldkey, &source);
         } else {
             BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source, lock));
         }
@@ -657,12 +660,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             coldkey, netuid, &source, lock,
         );
         if rolled.is_zero() {
-            BuyLongLockedCollateral::<T>::remove(netuid, coldkey);
-            if !pallet_subtensor::Lock::<T>::contains_key((coldkey, netuid, &source)) {
-                pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(
-                    &source, netuid, coldkey,
-                );
-            }
+            Self::remove_buy_long_locked_collateral(netuid, coldkey, &source);
             None
         } else {
             BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (source.clone(), rolled.clone()));

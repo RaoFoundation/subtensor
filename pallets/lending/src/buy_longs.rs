@@ -419,7 +419,9 @@ impl<T: Config> Pallet<T> {
     /// funds and no alpha.
     pub(crate) fn retire_buy_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         BuyLongPositions::<T>::remove(netuid, who);
-        BuyLongLockedCollateral::<T>::remove(netuid, who);
+        if let Some((source, _)) = BuyLongLockedCollateral::<T>::take(netuid, who) {
+            Self::reconcile_buy_long_locking_coldkey(netuid, who, &source);
+        }
         Self::drop_position_records(Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at);
         // As for a borrow: the hotkey leaves the holder's list of staking hotkeys if no
         // stake and no other open long keep it there.

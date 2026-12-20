@@ -442,6 +442,33 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Removes `BuyLongLockedCollateral(netuid, who)` and reconciles `LockingColdkeys`
+    /// for `hotkey`, removing the reverse entry only when neither an ordinary `Lock`
+    /// nor a surviving `BuyLongLockedCollateral` references `hotkey`.
+    pub(crate) fn remove_buy_long_locked_collateral(
+        netuid: NetUid,
+        who: &T::AccountId,
+        hotkey: &T::AccountId,
+    ) {
+        crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+        Self::reconcile_buy_long_locking_coldkey(netuid, who, hotkey);
+    }
+
+    /// Removes `LockingColdkeys(netuid, hotkey, who)` when neither an ordinary `Lock`
+    /// nor a surviving `BuyLongLockedCollateral` references `hotkey`.
+    pub(crate) fn reconcile_buy_long_locking_coldkey(
+        netuid: NetUid,
+        who: &T::AccountId,
+        hotkey: &T::AccountId,
+    ) {
+        let has_ordinary_lock = pallet_subtensor::Lock::<T>::contains_key((who, netuid, hotkey));
+        let has_buy_long_lock = crate::BuyLongLockedCollateral::<T>::get(netuid, who)
+            .is_some_and(|(source, _)| source == *hotkey);
+        if !has_ordinary_lock && !has_buy_long_lock {
+            pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(hotkey, netuid, who);
+        }
+    }
+
     /// Reduces the separated conviction state to its shortfall below `remaining_collateral`.
     /// Debt sales consume unlocked and levered alpha before conviction-backed collateral.
     pub(crate) fn reduce_buy_long_locked_collateral(
@@ -466,10 +493,7 @@ impl<T: Config> Pallet<T> {
             return;
         };
         if remaining.is_zero() {
-            crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
-            if !pallet_subtensor::Lock::<T>::contains_key((who, netuid, &source)) {
-                pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(&source, netuid, who);
-            }
+            Self::remove_buy_long_locked_collateral(netuid, who, &source);
         } else {
             crate::BuyLongLockedCollateral::<T>::insert(netuid, who, (source, remaining));
         }
@@ -499,12 +523,7 @@ impl<T: Config> Pallet<T> {
         )?;
         if let Some(remaining) = moved_lock {
             if remaining.is_zero() {
-                crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
-                if !pallet_subtensor::Lock::<T>::contains_key((who, netuid, hotkey)) {
-                    pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(
-                        hotkey, netuid, who,
-                    );
-                }
+                Self::remove_buy_long_locked_collateral(netuid, who, hotkey);
             } else if taken_by == *hotkey {
                 pallet_subtensor::Pallet::<T>::lending_merge_returned_buy_long_lock(
                     who, netuid, hotkey, remaining,
@@ -531,12 +550,7 @@ impl<T: Config> Pallet<T> {
                         who, netuid, &taken_by, moved,
                     );
                 }
-                crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
-                if !pallet_subtensor::Lock::<T>::contains_key((who, netuid, hotkey)) {
-                    pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(
-                        hotkey, netuid, who,
-                    );
-                }
+                Self::remove_buy_long_locked_collateral(netuid, who, hotkey);
             }
         }
         if taken_by != *hotkey {
