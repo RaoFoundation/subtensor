@@ -11,6 +11,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   # typescript-formatting is a required merge check, so the workflow must
@@ -228,6 +229,9 @@ jobs:
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ci-light
     timeout-minutes: 15
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -235,6 +239,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/run-typescript-e2e
+            .github/scripts/download-run-artifact.sh
             .github/scripts/verify-base-node-runtime.py
             ts-tests
             sdk/bittensor-ts/package.json
@@ -261,6 +266,7 @@ jobs:
         run: |
           tar -I 'gzip -1' -cf "$RUNNER_TEMP/typescript-e2e-harness.tar.gz" \
             .github/actions/run-typescript-e2e \
+            .github/scripts/download-run-artifact.sh \
             .github/scripts/verify-base-node-runtime.py \
             ts-tests \
             sdk/bittensor-ts/package.json \
@@ -268,6 +274,7 @@ jobs:
             sdk/bittensor-ts/node_modules
 
       - name: Upload TypeScript E2E harness
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: typescript-e2e-harness
@@ -287,6 +294,9 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 60
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -350,6 +360,7 @@ jobs:
           grep -qx 'native.cjs' "$RUNNER_TEMP/bittensor-ts-build.files"
 
       - name: Upload bittensor-ts build
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bittensor-ts
@@ -469,6 +480,9 @@ jobs:
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     permissions:
       contents: read
       actions: read
@@ -505,6 +519,7 @@ jobs:
       # The wasm travels with the node: when the node came from the base
       # commit, suites boot it with this wasm via SUBTENSOR_LOCALNET_RUNTIME_WASM.
       - name: Upload node and runtime wasm
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-subtensor-release
@@ -530,6 +545,9 @@ jobs:
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     permissions:
       contents: read
       actions: read
@@ -566,6 +584,7 @@ jobs:
         run: .github/scripts/sccache-report.sh "E2E fast compiler cache"
 
       - name: Upload node and runtime wasm
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-subtensor-fast
@@ -593,7 +612,32 @@ jobs:
     name: "typescript-e2e-${{ matrix.test }}"
 
     steps:
+      - name: Try host cache for prepared TypeScript E2E harness
+        id: harness-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
+          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
+          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
+          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          t0=$(date -u +%s)
+          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
+            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
+            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
+            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
+            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "local=false" >> "$GITHUB_OUTPUT"
+
       - name: Download prepared TypeScript E2E harness
+        if: steps.harness-cache.outputs.local != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: typescript-e2e-harness
@@ -612,6 +656,11 @@ jobs:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
+          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
+          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
+          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
+          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
+          github-token: ${{ github.token }}
 
   run-release-e2e-tests:
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
@@ -623,7 +672,32 @@ jobs:
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
     name: "typescript-e2e-${{ matrix.test }}"
     steps:
+      - name: Try host cache for prepared TypeScript E2E harness
+        id: harness-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
+          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
+          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
+          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          t0=$(date -u +%s)
+          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
+            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
+            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
+            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
+            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "local=false" >> "$GITHUB_OUTPUT"
+
       - name: Download prepared TypeScript E2E harness
+        if: steps.harness-cache.outputs.local != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: typescript-e2e-harness
@@ -642,6 +716,11 @@ jobs:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
+          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
+          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
+          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
+          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
+          github-token: ${{ github.token }}
 
   # Keep the historical EVM check context stable while the implementation is
   # split into balanced _a/_b/_c jobs. This also reports success when path routing
@@ -699,7 +778,32 @@ jobs:
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
     name: "typescript-e2e-${{ matrix.test }}"
     steps:
+      - name: Try host cache for prepared TypeScript E2E harness
+        id: harness-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
+          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
+          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
+          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          t0=$(date -u +%s)
+          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
+            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
+            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
+            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
+            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "local=false" >> "$GITHUB_OUTPUT"
+
       - name: Download prepared TypeScript E2E harness
+        if: steps.harness-cache.outputs.local != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: typescript-e2e-harness
@@ -717,6 +821,11 @@ jobs:
         with:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
+          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
+          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
+          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
+          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
+          github-token: ${{ github.token }}
 
   # Only topology/matrix changes pay for this audit. It proves that the fast
   # file shards remain equivalent to the original canonical environments and
@@ -736,7 +845,32 @@ jobs:
           - test: zombienet_staking
             binary: fast
     steps:
+      - name: Try host cache for prepared TypeScript E2E harness
+        id: harness-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
+          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
+          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
+          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          t0=$(date -u +%s)
+          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
+            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
+            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
+            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
+            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "local=false" >> "$GITHUB_OUTPUT"
+
       - name: Download prepared TypeScript E2E harness
+        if: steps.harness-cache.outputs.local != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: typescript-e2e-harness
@@ -754,6 +888,11 @@ jobs:
         with:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
+          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
+          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
+          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
+          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
+          github-token: ${{ github.token }}
 
   sharding-audit-release:
     name: Audit canonical unsharded ${{ matrix.test }}
@@ -768,7 +907,32 @@ jobs:
           - test: zombienet_shield
             binary: release
     steps:
+      - name: Try host cache for prepared TypeScript E2E harness
+        id: harness-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
+          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
+          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
+          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          t0=$(date -u +%s)
+          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
+            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
+            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
+            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
+            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "local=false" >> "$GITHUB_OUTPUT"
+
       - name: Download prepared TypeScript E2E harness
+        if: steps.harness-cache.outputs.local != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: typescript-e2e-harness
@@ -786,6 +950,11 @@ jobs:
         with:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
+          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
+          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
+          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
+          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
+          github-token: ${{ github.token }}
 
   shield-result:
     name: typescript-e2e-zombienet_shield
@@ -849,6 +1018,9 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     timeout-minutes: 60
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     env:
       RUST_BACKTRACE: full
     steps:
@@ -870,6 +1042,7 @@ jobs:
         run: .github/scripts/sccache-report.sh "E2E metadata-hash compiler cache"
 
       - name: Upload metadata-hash runtime wasm
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-fast-metadata-hash
@@ -890,6 +1063,9 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     timeout-minutes: 60
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     env:
       RUST_BACKTRACE: full
     steps:
@@ -911,6 +1087,7 @@ jobs:
         run: .github/scripts/sccache-report.sh "E2E metadata-hash compiler cache"
 
       - name: Upload metadata-hash runtime wasm
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-release-metadata-hash
@@ -928,7 +1105,32 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}
     steps:
+      - name: Try host cache for prepared TypeScript E2E harness
+        id: harness-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
+          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
+          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
+          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          t0=$(date -u +%s)
+          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
+            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
+            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
+            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
+            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "local=false" >> "$GITHUB_OUTPUT"
+
       - name: Download prepared TypeScript E2E harness
+        if: steps.harness-cache.outputs.local != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: typescript-e2e-harness
@@ -947,6 +1149,13 @@ jobs:
           binary: ${{ matrix.binary }}-metadata-hash
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
+          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
+          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
+          runtime-artifact-id: ${{ needs.build-fast-metadata-hash.outputs.artifact_id }}
+          runtime-artifact-digest: ${{ needs.build-fast-metadata-hash.outputs.artifact_digest }}
+          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
+          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
+          github-token: ${{ github.token }}
 
   run-release-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
@@ -958,7 +1167,32 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
     steps:
+      - name: Try host cache for prepared TypeScript E2E harness
+        id: harness-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
+          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
+          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
+          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          t0=$(date -u +%s)
+          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
+            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
+            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
+            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
+            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "local=false" >> "$GITHUB_OUTPUT"
+
       - name: Download prepared TypeScript E2E harness
+        if: steps.harness-cache.outputs.local != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: typescript-e2e-harness
@@ -977,6 +1211,13 @@ jobs:
           binary: ${{ matrix.binary }}-metadata-hash
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
+          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
+          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
+          runtime-artifact-id: ${{ needs.build-release-metadata-hash.outputs.artifact_id }}
+          runtime-artifact-digest: ${{ needs.build-release-metadata-hash.outputs.artifact_digest }}
+          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
+          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
+          github-token: ${{ github.token }}
 
   run-shield-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
@@ -988,7 +1229,32 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
     steps:
+      - name: Try host cache for prepared TypeScript E2E harness
+        id: harness-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
+          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
+          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
+          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          t0=$(date -u +%s)
+          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
+            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
+            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
+            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
+            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "local=false" >> "$GITHUB_OUTPUT"
+
       - name: Download prepared TypeScript E2E harness
+        if: steps.harness-cache.outputs.local != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: typescript-e2e-harness
@@ -1006,3 +1272,10 @@ jobs:
         with:
           binary: ${{ matrix.binary }}-metadata-hash
           test: ${{ matrix.test }}
+          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
+          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
+          runtime-artifact-id: ${{ needs.build-release-metadata-hash.outputs.artifact_id }}
+          runtime-artifact-digest: ${{ needs.build-release-metadata-hash.outputs.artifact_digest }}
+          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
+          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
+          github-token: ${{ github.token }}
