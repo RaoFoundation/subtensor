@@ -1038,7 +1038,7 @@ fn migration_v9_backfills_hotkey_and_root_indexes_from_v8_idempotently() {
         // First migration run (v8 -> v9): rebuilds maps and clears stale entries.
         #[cfg(feature = "try-runtime")]
         let before = crate::migrations::before::<Test>();
-        Lending::on_runtime_upgrade();
+        let w_v8_to_v9 = Lending::on_runtime_upgrade();
         #[cfg(feature = "try-runtime")]
         assert_ok!(crate::migrations::ensure_initialized::<Test>(before));
 
@@ -1083,12 +1083,29 @@ fn migration_v9_backfills_hotkey_and_root_indexes_from_v8_idempotently() {
         );
         assert_invariants();
 
-        // Second migration run (already at v9): idempotent and leaves all state intact.
+        // Second migration run (already at v9): skips the index rebuild scan, leaves all
+        // state intact, and reports strictly lower weight than the v8 -> v9 backfill.
         #[cfg(feature = "try-runtime")]
         let before2 = crate::migrations::before::<Test>();
-        Lending::on_runtime_upgrade();
+        let w_at_v9 = Lending::on_runtime_upgrade();
         #[cfg(feature = "try-runtime")]
         assert_ok!(crate::migrations::ensure_initialized::<Test>(before2));
+        assert!(
+            w_at_v9.ref_time() < w_v8_to_v9.ref_time(),
+            "upgrade already at v9 ({w_at_v9:?}) must skip index scan and weigh less than v8->v9 ({w_v8_to_v9:?})"
+        );
+
+        // Prove the v9+ upgrade genuinely skips scanning/rebuilding the three index maps:
+        // remove an entry at v9 and run `on_runtime_upgrade()` again; it must NOT rebuild it.
+        HolderHotkeyUseCount::<Test>::remove(alice(), long_hotkey());
+        let w_at_v9_after_corrupt = Lending::on_runtime_upgrade();
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), long_hotkey()), 0);
+        assert!(
+            w_at_v9_after_corrupt.ref_time() < w_v8_to_v9.ref_time(),
+            "subsequent v9 upgrade must not include index scan weight"
+        );
+        // Restore entry so final invariant check passes cleanly.
+        HolderHotkeyUseCount::<Test>::insert(alice(), long_hotkey(), 2);
 
         assert_eq!(
             RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()),

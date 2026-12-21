@@ -49,9 +49,10 @@
 //! Version 9 backfills the O(1) hotkey-use and root-stake-lock indexes
 //! ([`RootStakeLockedTotal`], [`ColdkeyRootStakeLockedTotal`], and
 //! [`HolderHotkeyUseCount`]) from live [`ShortRootCollateral`], [`LongPositions`], and
-//! [`BuyLongPositions`]. The backfill always runs (idempotent) so chains already at
-//! storage version 8 (such as mainnet) populate the maps cleanly without touching
-//! `Positions` (whose layout was finalized at version 8).
+//! [`BuyLongPositions`]. The backfill is gated on
+//! `StorageVersion::get::<Pallet<T>>() < StorageVersion::new(VERSION)` so it runs once on
+//! the v8 -> v9 upgrade (and fresh genesis) without touching `Positions` (whose layout was
+//! finalized at version 8), and is skipped on every subsequent upgrade once at version 9.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -371,9 +372,9 @@ fn migrate_settle_averages<T: Config>() -> (u64, u64) {
 /// [`BuyLongPositions`]. Matches the exact counting rules of `try_state` invariants `3r`
 /// and `3h`.
 ///
-/// Always runs (idempotent): removes any stale or zero entries and writes the rebuilt
-/// totals so chains already at storage version 8 (such as mainnet) populate the maps
-/// cleanly.
+/// Called from [`initialize`] only when `StorageVersion::get::<Pallet<T>>() < VERSION`
+/// (i.e. once on the v8 -> v9 upgrade and on fresh genesis) so subsequent upgrades at v9+
+/// do not re-scan position storage.
 fn migrate_hotkey_and_root_indexes<T: Config>() -> (u64, u64) {
     let mut locked = BTreeMap::<(T::AccountId, T::AccountId), u64>::new();
     let mut locked_by_coldkey = BTreeMap::<T::AccountId, u64>::new();
@@ -523,9 +524,12 @@ pub fn initialize<T: Config>() -> Weight {
     let (settle_read, settle_written) = migrate_settle_averages::<T>();
     reads = reads.saturating_add(settle_read);
     writes = writes.saturating_add(settle_written);
-    let (index_read, index_written) = migrate_hotkey_and_root_indexes::<T>();
-    reads = reads.saturating_add(index_read);
-    writes = writes.saturating_add(index_written);
+    reads = reads.saturating_add(1);
+    if StorageVersion::get::<Pallet<T>>() < StorageVersion::new(VERSION) {
+        let (index_read, index_written) = migrate_hotkey_and_root_indexes::<T>();
+        reads = reads.saturating_add(index_read);
+        writes = writes.saturating_add(index_written);
+    }
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
         REMOVED_WORK_BUDGETS,
