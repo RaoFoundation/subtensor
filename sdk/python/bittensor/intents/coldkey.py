@@ -12,11 +12,22 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .._generated import calls
+from .._transport.errors import StorageFunctionNotFound
 from ..balance import Balance
 from ..sp_core import ss58_decode
 from ._money import UNBOUNDED, Spend
 from .base import Intent, IntentPreflight
 from .registry import register
+
+
+async def _coldkey_swap_cost(substrate, block_hash: Optional[str]) -> int:
+    try:
+        cost = await substrate.query(
+            "TransactionFeeParameters", "ColdkeySwapCost", block_hash=block_hash
+        )
+    except StorageFunctionNotFound:
+        cost = await substrate.constant("SubtensorModule", "KeySwapCost", block_hash)
+    return int(cost)
 
 
 @register
@@ -60,11 +71,11 @@ class SwapColdkey(Intent):
         block_hash = await substrate.block_hash()
         account, cost = await asyncio.gather(
             substrate.query("System", "Account", [self.new_coldkey_ss58], block_hash),
-            substrate.constant("SubtensorModule", "KeySwapCost", block_hash),
+            _coldkey_swap_cost(substrate, block_hash),
         )
         balance = (account or {}).get("data") or {}
         facts = [
-            ("Key swap cost", f"{Balance.from_rao(int(cost))} recycled on success"),
+            ("Key swap cost", f"{Balance.from_rao(cost)} recycled on success"),
             ("Destination free TAO", str(Balance.from_rao(int(balance.get("free", 0))))),
             ("Destination reserved TAO", str(Balance.from_rao(int(balance.get("reserved", 0))))),
         ]

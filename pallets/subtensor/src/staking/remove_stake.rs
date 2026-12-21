@@ -10,7 +10,7 @@ use sp_std::collections::btree_map::BTreeMap;
 use sp_std::collections::btree_set::BTreeSet;
 use substrate_fixed::types::U96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
-use subtensor_swap_interface::{Order, SwapHandler};
+use subtensor_swap_interface::{Order, PreparedSwap, SwapHandler};
 
 /// Storage reads spent on a subnet that `unstake_all` visits but does not unstake from: the
 /// subtoken flag, the position quote, pool value, denominator and the subnet-existence
@@ -82,7 +82,7 @@ impl<T: Config> Pallet<T> {
         Self::ensure_remove_stake_input_within_swap_limit(netuid, alpha_unstaked)?;
 
         // 2. Validate the user input
-        Self::validate_remove_stake(
+        let prepared_swap = Self::validate_remove_stake_with_prepared(
             &coldkey,
             &hotkey,
             netuid,
@@ -92,7 +92,7 @@ impl<T: Config> Pallet<T> {
         )?;
 
         // 3. Swap the alpba to tao and update counters for this subnet.
-        Self::unstake_from_subnet(
+        Self::unstake_from_subnet_with_prepared(
             &hotkey,
             &coldkey,
             &coldkey,
@@ -101,6 +101,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::min_price(),
             false,
             true,
+            prepared_swap,
         )?;
 
         // 5. If the stake is below the minimum, we clear the nomination from storage.
@@ -179,12 +180,12 @@ impl<T: Config> Pallet<T> {
             if work.validated >= crate::MAX_UNSTAKE_ALL_LEGS {
                 break;
             }
-            if let Some(alpha_unstaked) =
+            if let Some((alpha_unstaked, prepared_swap)) =
                 Self::unstake_all_consider_subnet(work, &coldkey, &hotkey, netuid)
             {
                 work.legs = work.legs.saturating_add(1);
                 work.root_checked |= netuid.is_root();
-                let (_, flush) = Self::unstake_from_subnet_with_flush_work(
+                let (_, flush) = Self::unstake_from_subnet_with_flush_work_and_prepared(
                     &hotkey,
                     &coldkey,
                     &coldkey,
@@ -193,6 +194,7 @@ impl<T: Config> Pallet<T> {
                     T::SwapInterface::min_price(),
                     false,
                     true,
+                    prepared_swap,
                 )?;
                 work.flush = work.flush.saturating_add(flush);
                 Self::clear_small_nomination_if_required(&hotkey, &coldkey, netuid);
@@ -215,7 +217,7 @@ impl<T: Config> Pallet<T> {
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
         netuid: NetUid,
-    ) -> Option<AlphaBalance> {
+    ) -> Option<(AlphaBalance, Option<PreparedSwap<AlphaBalance, TaoBalance>>)> {
         work.scanned = work.scanned.saturating_add(1);
         if !SubtokenEnabled::<T>::get(netuid) {
             return None;
@@ -225,10 +227,10 @@ impl<T: Config> Pallet<T> {
             return None;
         }
         work.validated = work.validated.saturating_add(1);
-        if Self::validate_remove_stake(coldkey, hotkey, netuid, alpha, alpha, false).is_err() {
-            return None;
-        }
-        Some(alpha)
+        let prepared_swap =
+            Self::validate_remove_stake_with_prepared(coldkey, hotkey, netuid, alpha, alpha, false)
+                .ok()?;
+        Some((alpha, prepared_swap))
     }
 
     /// Weight of an `unstake_all`-style dispatch over `base` (the benchmarked fixed part of
@@ -398,11 +400,11 @@ impl<T: Config> Pallet<T> {
                 work.scanned = work.scanned.saturating_add(1);
                 continue;
             }
-            if let Some(alpha_unstaked) =
+            if let Some((alpha_unstaked, prepared_swap)) =
                 Self::unstake_all_consider_subnet(work, &coldkey, &hotkey, netuid)
             {
                 work.legs = work.legs.saturating_add(1);
-                let tao_unstaked = Self::unstake_from_subnet(
+                let tao_unstaked = Self::unstake_from_subnet_with_prepared(
                     &hotkey,
                     &coldkey,
                     &coldkey,
@@ -411,6 +413,7 @@ impl<T: Config> Pallet<T> {
                     T::SwapInterface::min_price(),
                     false,
                     true,
+                    prepared_swap,
                 )?;
                 total_tao_unstaked = total_tao_unstaked.saturating_add(tao_unstaked);
                 Self::clear_small_nomination_if_required(&hotkey, &coldkey, netuid);
@@ -493,7 +496,7 @@ impl<T: Config> Pallet<T> {
         }
 
         // 3. Validate the user input
-        Self::validate_remove_stake(
+        let prepared_swap = Self::validate_remove_stake_with_prepared(
             &coldkey,
             &hotkey,
             netuid,
@@ -503,7 +506,7 @@ impl<T: Config> Pallet<T> {
         )?;
 
         // 4. Swap the alpha to tao and update counters for this subnet.
-        Self::unstake_from_subnet(
+        Self::unstake_from_subnet_with_prepared(
             &hotkey,
             &coldkey,
             &coldkey,
@@ -512,6 +515,7 @@ impl<T: Config> Pallet<T> {
             limit_price,
             false,
             true,
+            prepared_swap,
         )?;
 
         // 5. If the stake is below the minimum, we clear the nomination from storage.

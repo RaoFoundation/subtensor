@@ -12,7 +12,7 @@
 //! accrued past its subnet's sums.
 
 use alloc::collections::BTreeMap;
-use frame_support::ensure;
+use frame_support::{ensure, traits::Get};
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::{SaturatedConversion, TryRuntimeError};
 use subtensor_runtime_common::NetUid;
@@ -21,11 +21,11 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
-    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
-    RootStakeLockedTotal, Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore,
-    ShortProceedsTotal, ShortRootCollateral, ShortSettleAlpha, ShortSettlePrice,
-    SyntheticOutstanding, TotalPositions,
+    BlockStartPools, BuyLongLockedCollateral, BuyLongPositions, Config, DebtIndexes,
+    HolderPositions, LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore,
+    LongPositions, MaxPositionsPerHolderStore, Pallet, Positions, RootStakeLockedTotal, Schedule,
+    ScheduleTicket, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal, ShortRootCollateral,
+    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::Lane,
@@ -88,6 +88,10 @@ impl<T: Config> Pallet<T> {
         ensure!(
             LendingParamsStore::<T>::try_get().is_ok(),
             "13: LendingParams absent or undecodable"
+        );
+        ensure!(
+            (1..=T::MaxPositionsPerHolder::get()).contains(&MaxPositionsPerHolderStore::<T>::get()),
+            "the active position limit is outside its encoded bound"
         );
         Ok(())
     }
@@ -178,6 +182,55 @@ impl<T: Config> Pallet<T> {
         for (netuid, _, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
             let total = locked.entry(netuid).or_default();
             *total = total.saturating_add(u128::from(pos.collateral));
+        }
+        for (netuid, who, (source_hotkey, conviction_collateral)) in
+            BuyLongLockedCollateral::<T>::iter()
+        {
+            let pos = BuyLongPositions::<T>::get(netuid, &who)
+                .ok_or("buy-long locked collateral without an open position")?;
+            ensure!(
+                source_hotkey == pos.hotkey,
+                "buy-long collateral has a stale source hotkey"
+            );
+            let locked_mass = conviction_collateral.locked_mass.to_u64();
+            ensure!(
+                !conviction_collateral.is_zero(),
+                "empty buy-long lock record"
+            );
+            ensure!(
+                locked_mass <= pos.collateral,
+                "buy-long locked collateral exceeds its collateral"
+            );
+            let aggregate = if pallet_subtensor::Pallet::<T>::is_perpetual_lock(&who, netuid) {
+                pallet_subtensor::HotkeyLock::<T>::get(netuid, &pos.hotkey)
+            } else {
+                pallet_subtensor::DecayingHotkeyLock::<T>::get(netuid, &pos.hotkey)
+            }
+            .ok_or("buy-long collateral has no hotkey aggregate")?;
+            let rolled_collateral = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                &who,
+                netuid,
+                &pos.hotkey,
+                conviction_collateral.clone(),
+            );
+            let rolled_aggregate = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                &who,
+                netuid,
+                &pos.hotkey,
+                aggregate,
+            );
+            ensure!(
+                rolled_collateral.locked_mass <= rolled_aggregate.locked_mass
+                    && rolled_collateral.conviction <= rolled_aggregate.conviction,
+                "buy-long collateral exceeds its hotkey aggregate"
+            );
+            let second = pallet_subtensor::Lock::<T>::iter_prefix((&who, netuid))
+                .any(|(hotkey, _)| hotkey != pos.hotkey);
+            ensure!(!second, "buy-long holder has two conviction-lock hotkeys");
+            ensure!(
+                pallet_subtensor::LockingColdkeys::<T>::contains_key((netuid, &pos.hotkey, &who)),
+                "buy-long collateral is absent from the lock-migration index"
+            );
         }
         let stored_locked: BTreeMap<NetUid, u128> = LongCollateralTotal::<T>::iter()
             .map(|(netuid, total)| (netuid, u128::from(total)))

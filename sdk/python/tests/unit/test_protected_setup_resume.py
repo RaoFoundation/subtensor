@@ -123,6 +123,9 @@ class _SetupChain:
         raise AssertionError(f"unexpected read {name}")
 
     async def query(self, item, params=None):
+        if (item[0], item[1]) == ("TransactionFeeParameters", "ColdkeySwapCost"):
+            assert params is None
+            return KEY_SWAP_COST
         assert params == [self.controller]
         if (item[0], item[1]) == ("System", "Account"):
             return {"data": {"free": self.free}}

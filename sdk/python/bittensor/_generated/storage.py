@@ -545,6 +545,7 @@ class Crowdloan:
     PreimageOwned = Item('Crowdloan', 'PreimageOwned', '()')
 
 class Swap:
+    DefaultFeeRateStore = Item('Swap', 'DefaultFeeRateStore', 'u16')
     FeeRate = Item('Swap', 'FeeRate', 'u16')
     SwapBalancer = Item('Swap', 'SwapBalancer', 'Balancer')
     PalSwapInitialized = Item('Swap', 'PalSwapInitialized', 'bool')
@@ -634,6 +635,8 @@ class Lending:
     RootStakeLockedTotal = Item('Lending', 'RootStakeLockedTotal', 'u64')
     LongPositions = Item('Lending', 'LongPositions', 'LongPosition')
     BuyLongPositions = Item('Lending', 'BuyLongPositions', 'LongPosition')
+    BuyLongLockedCollateral = Item('Lending', 'BuyLongLockedCollateral', '(AccountId32, LockState)')
+    MaxPositionsPerHolderStore = Item('Lending', 'MaxPositionsPerHolderStore', 'u32')
     HolderPositions = Item('Lending', 'HolderPositions', 'BoundedVec')
     TotalPositions = Item('Lending', 'TotalPositions', 'u32')
     SyntheticOutstanding = Item('Lending', 'SyntheticOutstanding', 'u64')
@@ -651,3 +654,10 @@ class Lending:
     BlockStartPools = Item('Lending', 'BlockStartPools', 'BlockStartPool')
     Schedule = Item('Lending', 'Schedule', '()')
     ScheduleTicket = Item('Lending', 'ScheduleTicket', '([u8; 8], [u8; 8])')
+
+class TransactionFeeParameters:
+    WeightFeePerRefTime = Item('TransactionFeeParameters', 'WeightFeePerRefTime', 'Perbill')
+    LengthFeePerByte = Item('TransactionFeeParameters', 'LengthFeePerByte', 'Perbill')
+    MinimumFeeMultiplier = Item('TransactionFeeParameters', 'MinimumFeeMultiplier', 'FixedU128')
+    ColdkeySwapCost = Item('TransactionFeeParameters', 'ColdkeySwapCost', 'TaoBalance')
+    HotkeySwapCost = Item('TransactionFeeParameters', 'HotkeySwapCost', 'TaoBalance')

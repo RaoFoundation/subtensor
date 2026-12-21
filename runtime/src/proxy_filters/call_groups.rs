@@ -177,6 +177,16 @@ call_filter_group!(
     ]
 );
 
+// Swap's root calls. Inventory-only: every one needs `ensure_root`, and no restricted
+// proxy lists them.
+call_filter_group!(
+    SwapRootCalls,
+    [
+        RuntimeCall::Swap(SwapCall::set_default_fee_rate),
+        RuntimeCall::Swap(SwapCall::clear_fee_rate),
+    ]
+);
+
 call_filter_group!(
     ContractsCalls,
     [
@@ -269,6 +279,7 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::set_short_funding),
         RuntimeCall::Lending(LendingCall::set_short_yield_per_root_proportion),
         RuntimeCall::Lending(LendingCall::set_long_yield_per_root_proportion),
+        RuntimeCall::Lending(LendingCall::set_max_positions_per_holder),
     ]
 );
 
@@ -914,6 +925,12 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_pool_liquidity_tax_bps),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_staker_yield_half_life_blocks),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_removal_mode),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_weight_fee),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_length_fee),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_minimum_fee_multiplier),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_default_swap_fee_rate),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_coldkey_swap_cost),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_hotkey_swap_cost),
     ]
 );
 
@@ -1033,6 +1050,7 @@ type WholesalePalletCalls = (
     ContractsCalls,
     LendingCalls,
     LendingRootCalls,
+    SwapRootCalls,
 );
 
 // Balances + pallet-subtensor, split by proxy membership.

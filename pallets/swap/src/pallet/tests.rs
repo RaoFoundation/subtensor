@@ -48,6 +48,38 @@ mod dispatchables {
     }
 
     #[test]
+    fn test_default_fee_rate_preserves_subnet_overrides_and_allows_zero() {
+        new_test_ext().execute_with(|| {
+            let netuid = NetUid::from(1);
+            let other_netuid = NetUid::from(2);
+            assert_eq!(DefaultFeeRateStore::<Test>::get(), 33);
+            assert_eq!(FeeRate::<Test>::get(netuid), 33);
+            assert_noop!(
+                Swap::set_default_fee_rate(RuntimeOrigin::signed(666), 0),
+                DispatchError::BadOrigin
+            );
+            assert_ok!(Swap::set_default_fee_rate(RuntimeOrigin::root(), 0));
+            assert_eq!(DefaultFeeRateStore::<Test>::get(), 0);
+            assert_eq!(Swap::effective_fee_rate(netuid), 0);
+            assert_ok!(Swap::set_fee_rate(RuntimeOrigin::root(), netuid, 500));
+            assert_ok!(Swap::set_default_fee_rate(RuntimeOrigin::root(), 22));
+            assert_eq!(Swap::effective_fee_rate(netuid), 500);
+            assert_eq!(Swap::effective_fee_rate(other_netuid), 22);
+            // Explicit zero override must be distinguished from an absent override.
+            assert_ok!(Swap::set_fee_rate(RuntimeOrigin::root(), netuid, 0));
+            assert_eq!(Swap::effective_fee_rate(netuid), 0);
+            assert_eq!(Swap::effective_fee_rate(other_netuid), 22);
+            assert_ok!(Swap::clear_fee_rate(RuntimeOrigin::root(), netuid));
+            assert_eq!(Swap::effective_fee_rate(netuid), 22);
+            assert_eq!(FeeRate::<Test>::get(netuid), 33);
+            assert_noop!(
+                Swap::set_default_fee_rate(RuntimeOrigin::root(), MaxFeeRate::get() + 1),
+                Error::<Test>::FeeRateTooHigh
+            );
+        });
+    }
+
+    #[test]
     fn test_set_fee_rate() {
         new_test_ext().execute_with(|| {
             let netuid = NetUid::from(1);
@@ -61,7 +93,7 @@ mod dispatchables {
             assert_ok!(Swap::set_fee_rate(RuntimeOrigin::root(), netuid, fee_rate));
 
             // Check that fee rate was set correctly
-            assert_eq!(FeeRate::<Test>::get(netuid), fee_rate);
+            assert_eq!(Swap::effective_fee_rate(netuid), fee_rate);
 
             // Verify fee rate validation - should fail if too high
             let too_high_fee = MaxFeeRate::get() + 1;
@@ -704,7 +736,7 @@ fn test_swap_basic() {
             let alpha_reserve = AlphaReserve::reserve(netuid.into()).to_u64();
 
             // Expected fee amount
-            let fee_rate = FeeRate::<Test>::get(netuid) as f64 / u16::MAX as f64;
+            let fee_rate = Swap::effective_fee_rate(netuid) as f64 / u16::MAX as f64;
             let expected_fee = (swap_amount as f64 * fee_rate) as u64;
 
             // Calculate expected output amount using f64 math
@@ -1455,5 +1487,243 @@ fn test_near_depletion_limit_swap_clamps_and_equal_weight_limit_delta() {
             ),
             2_000_000_000_u64
         );
+    });
+}
+
+#[test]
+fn test_prepare_commit_and_reuse_parity() {
+    use subtensor_swap_interface::SwapHandler;
+
+    // 1. Uninitialized pool: prepare_swap writes zero keys; commit_prepared_swap matches
+    //    do_swap(..., simulate = false) writes and final state bit-for-bit.
+    let mut ext_prepared = new_test_ext();
+    let mut ext_direct = new_test_ext();
+    let netuid = NetUid::from(91);
+    let tao = TaoBalance::from(1_000_000_000_000_u64);
+    let alpha = AlphaBalance::from(2_000_000_000_000_u64);
+    let amount_in = TaoBalance::from(10_000_000_000_u64);
+    let max_limit = Pallet::<Test>::max_price_inner::<TaoBalance>();
+    let order = GetAlphaForTao::with_amount(amount_in);
+
+    for ext in [&mut ext_prepared, &mut ext_direct] {
+        ext.execute_with(|| {
+            TaoReserve::set_mock_reserve(netuid, tao);
+            AlphaReserve::set_mock_reserve(netuid, alpha);
+            FeeRate::<Test>::insert(netuid, 196);
+        });
+        ext.commit_all().unwrap();
+    }
+
+    let mut prepared_out = None;
+    ext_prepared.execute_with(|| {
+        prepared_out =
+            Some(Pallet::<Test>::prepare_swap(netuid, order.clone(), max_limit, false).unwrap());
+    });
+    assert!(
+        ext_prepared.overlayed_changes().changes().next().is_none(),
+        "prepare_swap must not write storage"
+    );
+    let prepared = prepared_out.unwrap();
+    assert!(!prepared.initialized);
+    assert!(prepared.full_fill_target_price.is_some());
+
+    ext_prepared.execute_with(|| {
+        Pallet::<Test>::commit_prepared_swap(&prepared);
+    });
+    let direct_result = ext_direct.execute_with(|| {
+        <Pallet<Test> as SwapHandler>::swap(netuid, order.clone(), max_limit, false, false).unwrap()
+    });
+
+    assert_eq!(prepared.result, direct_result);
+    let mut prep_keys: Vec<_> = ext_prepared
+        .overlayed_changes()
+        .changes()
+        .map(|(k, _)| k.clone())
+        .collect();
+    let mut direct_keys: Vec<_> = ext_direct
+        .overlayed_changes()
+        .changes()
+        .map(|(k, _)| k.clone())
+        .collect();
+    prep_keys.sort();
+    direct_keys.sort();
+    assert_eq!(prep_keys, direct_keys);
+    assert!(!prep_keys.is_empty());
+    for key in &prep_keys {
+        let prep_val = ext_prepared.execute_with(|| sp_io::storage::get(key));
+        let direct_val = ext_direct.execute_with(|| sp_io::storage::get(key));
+        assert_eq!(prep_val, direct_val);
+    }
+
+    // 2. Reuse checks for buy and sell orders (same limit, looser limit, tighter valid limit,
+    //    tighter invalid limit, beyond current price, mismatched amount/netuid/drop_fees,
+    //    and clamped partial fill).
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(92);
+        let other_netuid = NetUid::from(93);
+        TaoReserve::set_mock_reserve(netuid, tao);
+        AlphaReserve::set_mock_reserve(netuid, alpha);
+        SwapBalancer::<Test>::insert(
+            netuid,
+            Balancer::new(Perquintill::from_percent(40)).unwrap(),
+        );
+        PalSwapInitialized::<Test>::insert(netuid, true);
+        FeeRate::<Test>::insert(netuid, 196);
+
+        let buy_order = GetAlphaForTao::with_amount(TaoBalance::from(5_000_000_000_u64));
+        let buy_prep =
+            Pallet::<Test>::prepare_swap(netuid, buy_order.clone(), max_limit, false).unwrap();
+        let buy_target = buy_prep.full_fill_target_price.unwrap();
+        let buy_target_scaled = buy_target
+            .saturating_mul(U64F64::from_num(1_000_000_000_u64))
+            .saturating_to_num::<u64>();
+        let buy_curr_scaled = buy_prep
+            .current_price
+            .saturating_mul(U64F64::from_num(1_000_000_000_u64))
+            .saturating_to_num::<u64>();
+
+        assert!(Pallet::<Test>::can_reuse_prepared_swap(
+            &buy_prep, netuid, &buy_order, max_limit, false
+        ));
+        assert!(Pallet::<Test>::can_reuse_prepared_swap(
+            &buy_prep,
+            netuid,
+            &buy_order,
+            TaoBalance::from(buy_target_scaled.saturating_add(1)),
+            false
+        ));
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &buy_prep,
+            netuid,
+            &buy_order,
+            TaoBalance::from(buy_target_scaled.saturating_sub(1)),
+            false
+        ));
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &buy_prep,
+            netuid,
+            &buy_order,
+            TaoBalance::from(buy_curr_scaled),
+            false
+        ));
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &buy_prep,
+            other_netuid,
+            &buy_order,
+            max_limit,
+            false
+        ));
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &buy_prep,
+            netuid,
+            &GetAlphaForTao::with_amount(TaoBalance::from(4_999_999_999_u64)),
+            max_limit,
+            false
+        ));
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &buy_prep, netuid, &buy_order, max_limit, true
+        ));
+
+        // Clamped buy: reusable ONLY for the exact same price limit.
+        let tight_buy_limit = TaoBalance::from(buy_target_scaled.saturating_sub(1));
+        let clamped_buy =
+            Pallet::<Test>::prepare_swap(netuid, buy_order.clone(), tight_buy_limit, false)
+                .unwrap();
+        assert!(clamped_buy.full_fill_target_price.is_none());
+        assert!(Pallet::<Test>::can_reuse_prepared_swap(
+            &clamped_buy,
+            netuid,
+            &buy_order,
+            tight_buy_limit,
+            false
+        ));
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &clamped_buy,
+            netuid,
+            &buy_order,
+            max_limit,
+            false
+        ));
+
+        // Full-fill sell prepared at min_price: reusable at 0 ("no floor"), min_price,
+        // and any floor <= target_price (below current_price); rejected above target_price.
+        let min_limit = Pallet::<Test>::min_price_inner::<TaoBalance>();
+        let sell_order = GetTaoForAlpha::with_amount(AlphaBalance::from(5_000_000_000_u64));
+        let sell_prep =
+            Pallet::<Test>::prepare_swap(netuid, sell_order.clone(), min_limit, false).unwrap();
+        let sell_target = sell_prep.full_fill_target_price.unwrap();
+        let sell_target_scaled = sell_target
+            .saturating_mul(U64F64::from_num(1_000_000_000_u64))
+            .saturating_to_num::<u64>();
+        let sell_curr_scaled = sell_prep
+            .current_price
+            .saturating_mul(U64F64::from_num(1_000_000_000_u64))
+            .saturating_to_num::<u64>();
+
+        assert!(Pallet::<Test>::can_reuse_prepared_swap(
+            &sell_prep,
+            netuid,
+            &sell_order,
+            TaoBalance::ZERO,
+            false
+        ));
+        assert!(Pallet::<Test>::can_reuse_prepared_swap(
+            &sell_prep,
+            netuid,
+            &sell_order,
+            min_limit,
+            false
+        ));
+        assert!(Pallet::<Test>::can_reuse_prepared_swap(
+            &sell_prep,
+            netuid,
+            &sell_order,
+            TaoBalance::from(sell_target_scaled),
+            false
+        ));
+        let direct_zero_floor = <Pallet<Test> as SwapHandler>::swap(
+            netuid,
+            sell_order.clone(),
+            TaoBalance::ZERO,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(sell_prep.result, direct_zero_floor);
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &sell_prep,
+            netuid,
+            &sell_order,
+            TaoBalance::from(sell_target_scaled.saturating_add(10)),
+            false
+        ));
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &sell_prep,
+            netuid,
+            &sell_order,
+            TaoBalance::from(sell_curr_scaled.saturating_add(1)),
+            false
+        ));
+
+        // Clamped sell: rejected when limit changes to 0 ("no floor").
+        let tight_sell_limit = TaoBalance::from(sell_target_scaled.saturating_add(10));
+        let clamped_sell =
+            Pallet::<Test>::prepare_swap(netuid, sell_order.clone(), tight_sell_limit, false)
+                .unwrap();
+        assert!(clamped_sell.full_fill_target_price.is_none());
+        assert!(!Pallet::<Test>::can_reuse_prepared_swap(
+            &clamped_sell,
+            netuid,
+            &sell_order,
+            TaoBalance::ZERO,
+            false
+        ));
+        assert!(Pallet::<Test>::can_reuse_prepared_swap(
+            &clamped_sell,
+            netuid,
+            &sell_order,
+            tight_sell_limit,
+            false
+        ));
     });
 }

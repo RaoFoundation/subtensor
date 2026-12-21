@@ -10,7 +10,8 @@ use sp_runtime::traits::AccountIdConversion;
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, SubnetInfo, TaoBalance, Token, TokenReserve};
 use subtensor_swap_interface::{
-    DefaultPriceLimit, Order as OrderT, SwapEngine, SwapFailureKind, SwapHandler, SwapResult,
+    DefaultPriceLimit, Order as OrderT, PreparedSwap, SwapEngine, SwapFailureKind, SwapHandler,
+    SwapResult,
 };
 
 use super::pallet::*;
@@ -251,13 +252,25 @@ impl<T: Config> Pallet<T> {
     /// without persisting any state changes (i.e., performs a dry run).
     ///
     /// Use simulation mode to preview the outcome of a swap without modifying the blockchain state.
-    pub(crate) fn do_swap<Order>(
+    fn scale_price_limit(price_limit: TaoBalance) -> U64F64 {
+        U64F64::saturating_from_num(price_limit.to_u64())
+            .safe_div(U64F64::saturating_from_num(1_000_000_000_u64))
+    }
+
+    fn prepare_swap_core<Order>(
         netuid: NetUid,
         order: Order,
         limit_price: U64F64,
         drop_fees: bool,
-        simulate: bool,
-    ) -> Result<SwapResult<Order::PaidIn, Order::PaidOut>, DispatchError>
+    ) -> Result<
+        (
+            SwapResult<Order::PaidIn, Order::PaidOut>,
+            bool,
+            U64F64,
+            Option<U64F64>,
+        ),
+        DispatchError,
+    >
     where
         Order: OrderT,
         BasicSwapStep<T, Order::PaidIn, Order::PaidOut>: SwapStep<T, Order::PaidIn, Order::PaidOut>,
@@ -274,7 +287,7 @@ impl<T: Config> Pallet<T> {
         let fee_rate = if drop_fees || mechanism != 1 {
             0
         } else {
-            FeeRate::<T>::get(netuid)
+            Self::effective_fee_rate(netuid)
         };
 
         let current_price = Self::price_for_state(mechanism, alpha_reserve, tao_reserve, &balancer);
@@ -312,22 +325,110 @@ impl<T: Config> Pallet<T> {
 
         let swap_result = step.execute(requested_delta_in, fee, limit_price, reserve_out)?;
 
+        log::trace!("Delta out: {}", swap_result.delta_out);
+        log::trace!("Fees: {}", swap_result.fee_paid);
+        log::trace!("======== End Swap ========");
+
+        Ok((
+            SwapResult {
+                amount_paid_in: swap_result.delta_in,
+                amount_paid_out: swap_result.delta_out,
+                fee_paid: swap_result.fee_paid,
+                fee_to_block_author: swap_result.fee_to_block_author,
+            },
+            initialized,
+            current_price,
+            swap_result.full_fill_target_price,
+        ))
+    }
+
+    pub(crate) fn prepare_swap<Order>(
+        netuid: NetUid,
+        order: Order,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> Result<PreparedSwap<Order::PaidIn, Order::PaidOut>, DispatchError>
+    where
+        Order: OrderT,
+        BasicSwapStep<T, Order::PaidIn, Order::PaidOut>: SwapStep<T, Order::PaidIn, Order::PaidOut>,
+    {
+        let amount_in = order.amount();
+        let limit_price = Self::scale_price_limit(price_limit);
+        let (result, initialized, current_price, full_fill_target_price) =
+            Self::prepare_swap_core(netuid, order, limit_price, drop_fees)?;
+        Ok(PreparedSwap {
+            result,
+            netuid,
+            amount_in,
+            price_limit,
+            drop_fees,
+            initialized,
+            current_price,
+            full_fill_target_price,
+        })
+    }
+
+    pub(crate) fn can_reuse_prepared_swap<Order>(
+        prepared: &PreparedSwap<Order::PaidIn, Order::PaidOut>,
+        netuid: NetUid,
+        order: &Order,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> bool
+    where
+        Order: OrderT,
+        BasicSwapStep<T, Order::PaidIn, Order::PaidOut>: SwapStep<T, Order::PaidIn, Order::PaidOut>,
+    {
+        if prepared.netuid != netuid
+            || prepared.amount_in != order.amount()
+            || prepared.drop_fees != drop_fees
+        {
+            return false;
+        }
+        if prepared.price_limit == price_limit {
+            return true;
+        }
+        let Some(target_price) = prepared.full_fill_target_price else {
+            return false;
+        };
+        let limit_price = Self::scale_price_limit(price_limit);
+        order.is_beyond_price_limit(prepared.current_price, limit_price)
+            && <BasicSwapStep<T, Order::PaidIn, Order::PaidOut> as SwapStep<
+                T,
+                Order::PaidIn,
+                Order::PaidOut,
+            >>::price_is_closer(&target_price, &limit_price)
+    }
+
+    pub(crate) fn commit_prepared_swap<PaidIn: Token, PaidOut: Token>(
+        prepared: &PreparedSwap<PaidIn, PaidOut>,
+    ) {
+        if !prepared.initialized {
+            let _ = Self::maybe_initialize_palswap(prepared.netuid, None);
+        }
+    }
+
+    pub(crate) fn do_swap<Order>(
+        netuid: NetUid,
+        order: Order,
+        limit_price: U64F64,
+        drop_fees: bool,
+        simulate: bool,
+    ) -> Result<SwapResult<Order::PaidIn, Order::PaidOut>, DispatchError>
+    where
+        Order: OrderT,
+        BasicSwapStep<T, Order::PaidIn, Order::PaidOut>: SwapStep<T, Order::PaidIn, Order::PaidOut>,
+    {
+        let (result, initialized, _, _) =
+            Self::prepare_swap_core(netuid, order, limit_price, drop_fees)?;
+
         // `do_swap` runs without a `transactional` rollback layer; keep all storage writes after
         // the last fallible check so hook-invoked failed swaps cannot leave stray writes behind.
         if !simulate && !initialized {
             let _ = Self::maybe_initialize_palswap(netuid, None);
         }
 
-        log::trace!("Delta out: {}", swap_result.delta_out);
-        log::trace!("Fees: {}", swap_result.fee_paid);
-        log::trace!("======== End Swap ========");
-
-        Ok(SwapResult {
-            amount_paid_in: swap_result.delta_in,
-            amount_paid_out: swap_result.delta_out,
-            fee_paid: swap_result.fee_paid,
-            fee_to_block_author: swap_result.fee_to_block_author,
-        })
+        Ok(result)
     }
 
     fn fee_amount_for_rate<C: Token>(amount: C, fee_rate: u16) -> C {
@@ -349,7 +450,7 @@ impl<T: Config> Pallet<T> {
         if drop_fees || T::SubnetInfo::mechanism(netuid) != 1 {
             return C::ZERO;
         }
-        Self::fee_amount_for_rate(amount, FeeRate::<T>::get(netuid))
+        Self::fee_amount_for_rate(amount, Self::effective_fee_rate(netuid))
     }
 
     /// Returns the protocol account ID
@@ -430,8 +531,7 @@ where
         drop_fees: bool,
         should_rollback: bool,
     ) -> Result<SwapResult<O::PaidIn, O::PaidOut>, DispatchError> {
-        let limit_price = U64F64::saturating_from_num(price_limit.to_u64())
-            .safe_div(U64F64::saturating_from_num(1_000_000_000_u64));
+        let limit_price = Self::scale_price_limit(price_limit);
 
         Self::do_swap::<O>(
             NetUid::from(netuid),
@@ -441,6 +541,25 @@ where
             should_rollback,
         )
         .map_err(Into::into)
+    }
+
+    fn prepare_swap(
+        netuid: NetUid,
+        order: O,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> Result<PreparedSwap<O::PaidIn, O::PaidOut>, DispatchError> {
+        Self::prepare_swap(netuid, order, price_limit, drop_fees)
+    }
+
+    fn can_reuse_prepared_swap(
+        prepared: &PreparedSwap<O::PaidIn, O::PaidOut>,
+        netuid: NetUid,
+        order: &O,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> bool {
+        Self::can_reuse_prepared_swap(prepared, netuid, order, price_limit, drop_fees)
     }
 }
 
@@ -471,7 +590,8 @@ impl<T: Config> SwapHandler for Pallet<T> {
             1 => {
                 let price_limit = Self::default_price_limit::<TaoBalance>();
 
-                <Self as SwapEngine<O>>::swap(netuid, order, price_limit, false, true)
+                <Self as SwapEngine<O>>::prepare_swap(netuid, order, price_limit, false)
+                    .map(|p| p.result)
             }
             _ => {
                 let actual_amount = if T::SubnetInfo::exists(netuid) {
@@ -487,6 +607,45 @@ impl<T: Config> SwapHandler for Pallet<T> {
                 })
             }
         }
+    }
+
+    fn prepare_swap<O>(
+        netuid: NetUid,
+        order: O,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> Result<PreparedSwap<O::PaidIn, O::PaidOut>, DispatchError>
+    where
+        O: OrderT,
+        Self: SwapEngine<O>,
+    {
+        <Self as SwapEngine<O>>::prepare_swap(netuid, order, price_limit, drop_fees)
+    }
+
+    fn can_reuse_prepared_swap<O>(
+        prepared: &PreparedSwap<O::PaidIn, O::PaidOut>,
+        netuid: NetUid,
+        order: &O,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+    ) -> bool
+    where
+        O: OrderT,
+        Self: SwapEngine<O>,
+    {
+        <Self as SwapEngine<O>>::can_reuse_prepared_swap(
+            prepared,
+            netuid,
+            order,
+            price_limit,
+            drop_fees,
+        )
+    }
+
+    fn commit_prepared_swap<PaidIn: Token, PaidOut: Token>(
+        prepared: &PreparedSwap<PaidIn, PaidOut>,
+    ) {
+        Self::commit_prepared_swap(prepared)
     }
 
     fn approx_fee_amount<C: Token>(netuid: NetUid, amount: C) -> C {

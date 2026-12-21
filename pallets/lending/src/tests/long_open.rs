@@ -20,7 +20,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Error, Event, HolderPositions, IsLongingEnabled, IsShortingEnabled,
-    LendingParamsStore, LongParamsStore, TotalPositions,
+    LendingParamsStore, LongParamsStore, MaxPositionsPerHolderStore, TotalPositions,
     math::{RateSums, lifted_alpha, within_share},
     params::{LendingParams, LongParams},
     types::{DebtIndex, LongAccrual, LongPosition},
@@ -276,12 +276,81 @@ fn check_4_one_long_per_coldkey_per_subnet_and_a_short_does_not_block_it() {
 #[test]
 fn check_4_the_per_holder_limit_is_shared_with_shorts() {
     new_test_ext().execute_with(|| {
+        assert_eq!(MaxPositionsPerHolderStore::<Test>::get(), 256);
+        assert_eq!(MAX_POSITIONS_PER_HOLDER, 256);
+        assert_ok!(Lending::set_max_positions_per_holder(
+            RuntimeOrigin::root(),
+            32
+        ));
+        pallet_subtensor::SubnetLimit::<Test>::put(64);
+        pallet_subtensor::NetworkMinLockCost::<Test>::put(TaoBalance::new(0));
+        pallet_subtensor::NetworkLastLockCost::<Test>::put(TaoBalance::new(0));
+        fund(&alice(), 64 * LONG_COLLATERAL + 1_000 * RAO);
+        let first = long_subnet();
+        give_stake(alice(), long_hotkey(), first, LONG_COLLATERAL);
+        let mut subnets = vec![first];
+        for index in 1..64 {
+            subnets.push(another_subnet(index));
+        }
+        for index in 0..32 {
+            let netuid = subnets[index as usize];
+            give_stake(alice(), long_hotkey(), netuid, LONG_COLLATERAL);
+            open_standard_long(alice(), netuid);
+        }
+        assert_noop!(
+            open_long(alice(), subnets[32], LIFT, LONG_COLLATERAL),
+            Error::<Test>::TooManyPositions
+        );
+        assert_noop!(
+            Lending::set_max_positions_per_holder(RuntimeOrigin::root(), 0),
+            Error::<Test>::InvalidParams
+        );
+        assert_noop!(
+            Lending::set_max_positions_per_holder(
+                RuntimeOrigin::root(),
+                MAX_POSITIONS_PER_HOLDER + 1
+            ),
+            Error::<Test>::InvalidParams
+        );
+        assert_ok!(Lending::set_max_positions_per_holder(
+            RuntimeOrigin::root(),
+            33
+        ));
+        give_stake(alice(), long_hotkey(), subnets[32], LONG_COLLATERAL);
+        assert_ok!(open_long(alice(), subnets[32], LIFT, LONG_COLLATERAL));
+        assert_noop!(
+            Lending::open_short(
+                RuntimeOrigin::signed(alice()),
+                subnets[33],
+                Q,
+                COLLATERAL,
+                0
+            ),
+            Error::<Test>::TooManyPositions
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn check_4_the_per_holder_limit_at_the_compile_time_cap() {
+    new_test_ext().execute_with(|| {
+        fund(
+            &alice(),
+            MAX_POSITIONS_PER_HOLDER as u64 * COLLATERAL + 1_000 * RAO,
+        );
+        pallet_subtensor::SubnetLimit::<Test>::put((MAX_POSITIONS_PER_HOLDER + 1) as u16);
+        pallet_subtensor::NetworkMinLockCost::<Test>::put(TaoBalance::new(0));
+        pallet_subtensor::NetworkLastLockCost::<Test>::put(TaoBalance::new(0));
         let first = long_subnet();
         let mut subnets = vec![first];
         for index in 1..MAX_POSITIONS_PER_HOLDER as u64 {
             subnets.push(another_subnet(index));
         }
-        // Shorts on every subnet but the last, and one long: the list is full.
+        assert_ok!(Lending::set_max_positions_per_holder(
+            RuntimeOrigin::root(),
+            MAX_POSITIONS_PER_HOLDER
+        ));
         for netuid in &subnets[..subnets.len() - 1] {
             open_standard(alice(), *netuid);
         }
