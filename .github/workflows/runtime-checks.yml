@@ -553,7 +553,7 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
           uv run ty check --exit-zero-on-warning bittensor
-          uv run pytest -n 8 --dist worksteal
+          uv run pytest -n 20 --dist worksteal
           uv run python -m codegen.check --coverage
           uv run python -m codegen.check --names
           uv run python scripts/export_beta_baselines_rs.py --check

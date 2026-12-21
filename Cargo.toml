@@ -332,7 +332,16 @@ rstest = "0.27.0"
 panic = "unwind"
 
 [profile.test]
+opt-level = 1
+
+# Keep external and vendored dependencies optimized so crypto-heavy and
+# property tests execute at full speed, while leaving build scripts and
+# proc-macros unoptimized so they do not pay O3 compile time.
+[profile.test.package."*"]
 opt-level = 3
+
+[profile.test.build-override]
+opt-level = 0
 
 [profile.production]
 inherits = "release"
