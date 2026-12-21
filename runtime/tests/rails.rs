@@ -764,6 +764,9 @@ fn basket_staked() -> u64 {
 #[test]
 fn canonical_tao_is_staked_on_root_at_a_hotkey_registered_nowhere() {
     rails_ext().execute_with(|| {
+        // Root, as on the chain: it exists and takes stake.
+        SubtensorModule::init_new_network(NetUid::ROOT, 1);
+        pallet_subtensor::SubtokenEnabled::<Runtime>::insert(NetUid::ROOT, true);
         let vault = Rails::tao_vault();
         let hotkey = Rails::tao_hotkey();
         // Both are off both curves: no key of a classical scheme signs for them.
@@ -778,7 +781,12 @@ fn canonical_tao_is_staked_on_root_at_a_hotkey_registered_nowhere() {
 
         let (status, shares, gas) =
             deliver(&order(0, 4_000 * UNIT, Destination::Tao { to: wallet() }));
-        assert_eq!(status, 1);
+        assert_eq!(
+            status,
+            1,
+            "{:?}",
+            pallet_rails::Receipts::<Runtime>::get(BASE, 0)
+        );
         assert!(gas < GAS_LIMIT, "{gas}");
         assert!(shares > 9 * UNIT && shares < 10 * UNIT, "{shares}");
         // Staked on root at the hotkey, which the vault owns and which is registered on no
