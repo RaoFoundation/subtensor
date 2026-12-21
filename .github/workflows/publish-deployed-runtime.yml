@@ -8,6 +8,9 @@ name: Publish Deployed Runtime
 # No approval is required because nothing is deployed: the release is only
 # published when a fresh srtool build of the commit is byte-identical
 # (BLAKE2b-256) to the :code that mainnet finalized for that spec_version.
+# The srtool verification job rebuilds the same commit on a GitHub-hosted
+# runner, with the srtool image built from source, and fails if its wasm
+# differs from verify's. It is an advisory canary: nothing needs it.
 # If mainnet still runs that runtime, the mainnet mirror branch (and with it
 # the :mainnet Docker images) also moves to the commit, as the watcher does
 # for train releases.
@@ -28,6 +31,10 @@ on:
         description: "Commit on main to build (default: first commit on main with that spec_version)"
         required: false
         type: string
+      skip_srtool_verification:
+        description: "Skip the advisory srtool verification build"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,6 +53,7 @@ jobs:
     runs-on: ci-docker-heavy
     timeout-minutes: 120
     outputs:
+      wasm_sha256: ${{ steps.compare.outputs.wasm_sha256 }}
       needed: ${{ steps.target.outputs.needed }}
       spec: ${{ steps.target.outputs.spec }}
       commit: ${{ steps.target.outputs.commit }}
@@ -151,11 +159,12 @@ jobs:
               tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
           mkdir -p wasm
           wasm_path=$(find source/runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
-          : ${wasm_path:?srtool wasm not found}
+          : "${wasm_path:?srtool wasm not found}"
           cp -v "$wasm_path" wasm/subtensor.wasm
           cp -v source/runtime/subtensor-digest.json wasm/subtensor-digest.json
 
       - name: Compare with the finalized runtime
+        id: compare
         if: steps.target.outputs.needed == 'true'
         env:
           SPEC: ${{ steps.target.outputs.spec }}
@@ -169,6 +178,7 @@ jobs:
           echo "finalized: $CODE_HASH"
           [ "$built" = "$CODE_HASH" ] \
             || { echo "build of $COMMIT does not match runtime $SPEC on mainnet; refusing to publish"; exit 1; }
+          echo "wasm_sha256=$(sha256sum wasm/subtensor.wasm | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           jq -n --arg spec "$SPEC" --arg commit "$COMMIT" --arg code_hash "$CODE_HASH" \
             --arg block "$FIRST_BLOCK" \
             '{spec_version: ($spec | tonumber), commit: $commit, code_hash: $code_hash,
@@ -182,6 +192,55 @@ jobs:
           path: wasm/
           if-no-files-found: error
           retention-days: 90
+
+  # Advisory canary: check it is green before relying on the release.
+  # The same commit, built on a GitHub-hosted runner with the srtool image
+  # built from source; nothing needs this job.
+  srtool-verification:
+    name: srtool verification
+    needs: verify
+    if: needs.verify.outputs.needed == 'true' && !inputs.skip_srtool_verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          path: source
+          persist-credentials: false
+
+      - name: Srtool build of the commit
+        run: |
+          set -euo pipefail
+          ( cd source && ./scripts/srtool/build-srtool-image.sh srtool-verification )
+          ( cd source/runtime && { [ -L node-subtensor ] || ln -s . node-subtensor; } )
+          mkdir -p "$RUNNER_TEMP/cargo-home"
+          docker run --rm --user root --platform=linux/amd64 \
+            -e PACKAGE=node-subtensor-runtime \
+            -e BUILD_OPTS="--features=metadata-hash" \
+            -e PROFILE=production \
+            -e CONST_RANDOM_SEED=subtensor-runtime \
+            -v "$RUNNER_TEMP/cargo-home":/cargo-home \
+            -v "$PWD/source":/build \
+            srtool-verification bash -c "git config --global --add safe.directory /build && \
+              /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \
+              code=\$?; [ \$code -ne 0 ] && cat /build/runtime/node-subtensor/srtool-output.log && exit \$code; \
+              tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
+
+      - name: Compare with verify's build
+        env:
+          VERIFY_WASM_SHA256: ${{ needs.verify.outputs.wasm_sha256 }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          wasm_path=$(find source/runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
+          : "${wasm_path:?srtool wasm not found}"
+          verified=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)
+          if [ "$verified" != "$VERIFY_WASM_SHA256" ]; then
+            echo "::error::subtensor.wasm of $COMMIT differs: verify build sha256 ${VERIFY_WASM_SHA256:-<none>}, GitHub-hosted build sha256 $verified"
+            exit 1
+          fi
+          echo "verify build and GitHub-hosted build are identical: $verified"
 
   # Tag, release, and (only while mainnet still runs this runtime) the mainnet
   # mirror in one job, seconds apart, so the watcher never sees a published
