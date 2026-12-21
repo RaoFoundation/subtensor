@@ -170,7 +170,7 @@ jobs:
       contents: read
     steps:
       - name: Check out workflow scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -194,14 +194,14 @@ jobs:
           fi
           { echo "spec=$spec"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ steps.target.outputs.commit }}
           path: source
           persist-credentials: false
 
       # The same artifact, by the same name from this run, that publish uploads.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: deployed-runtime-${{ steps.target.outputs.spec }}
           path: published
