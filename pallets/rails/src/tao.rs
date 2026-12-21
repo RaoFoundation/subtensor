@@ -33,6 +33,7 @@
 //! ([`Config::BasketPeriod`]), as for a basket: a buyer who comes just before a harvest
 //! and leaves just after takes no part of what the earlier holders earned.
 
+use alloc::vec::Vec;
 use codec::Decode;
 use frame_support::{
     ensure,
