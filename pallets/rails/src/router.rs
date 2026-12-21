@@ -56,9 +56,8 @@ use subtensor_runtime_common::{
 
 use crate::{
     AlphaSupply, BasketSupply, BetaAllowlist, BetaAllowlistEnabled, Config, CurrencyOf,
-    Destination, Error, Event, Markets, Message,
-    NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoShares,
-    TaoSupply, Tokens, limits::Carried,
+    Destination, Error, Event, Markets, Message, NativeAsset, Order, Pallet, Payer, RailsStaking,
+    SpokeAsset, SubnetStatus, TaoShares, TaoSupply, Tokens, limits::Carried,
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.

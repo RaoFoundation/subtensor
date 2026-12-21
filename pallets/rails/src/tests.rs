@@ -2565,13 +2565,8 @@ fn while_the_beta_allowlist_is_on_only_its_payers_are_served_and_the_others_refu
         let payers: frame_support::BoundedVec<
             H160,
             frame_support::traits::ConstU32<{ crate::MAX_BETA_PAYERS }>,
-        > =
-            vec![payer(), H160::repeat_byte(7)].try_into().unwrap();
-        assert_ok!(Rails::set_beta_payers(
-            RuntimeOrigin::root(),
-            payers,
-            true
-        ));
+        > = vec![payer(), H160::repeat_byte(7)].try_into().unwrap();
+        assert_ok!(Rails::set_beta_payers(RuntimeOrigin::root(), payers, true));
         assert!(crate::BetaAllowlist::<Test>::contains_key(payer()));
         settled(
             SpokeAsset::Stable,
@@ -2586,7 +2581,9 @@ fn while_the_beta_allowlist_is_on_only_its_payers_are_served_and_the_others_refu
             false
         ));
         assert!(!crate::BetaAllowlist::<Test>::contains_key(payer()));
-        assert!(crate::BetaAllowlist::<Test>::contains_key(H160::repeat_byte(7)));
+        assert!(crate::BetaAllowlist::<Test>::contains_key(
+            H160::repeat_byte(7)
+        ));
         assert_eq!(
             refunded(
                 SpokeAsset::Stable,

@@ -1045,6 +1045,18 @@ undone, and the answer is a refund: the vault releases the USDC to the payer.
 If the route fails at any step, the hub discards the changes and answers with a
 refund. The vault releases the same USDC to the payer. The receipt names the reason.
 
+### The beta allowlist
+
+For the soft launch, root can have the hub serve only the payers on an allowlist
+(`Rails.set_beta_allowlist`, `Rails.set_beta_payers`): EVM addresses that sign orders
+on a spoke. The hub refunds an order of any other payer, as every order that it cannot
+settle (`NotAllowlisted`). The portals do not check the list, so nothing changes on a
+spoke when the list goes away. The page reads the list and lets no other wallet send an
+order. The list does not bind payments from Bittensor.
+
+The relayer pays the gas of such a refund on the spoke. That is no cheap attack: the
+payer paid about as much gas to send the order.
+
 ### Leave Bittensor
 
 1. An account calls `Rails.bridge_out` with tUSD or TAO. It also pays the reserve for
@@ -1114,6 +1126,7 @@ refund. The vault releases the same USDC to the payer. The receipt names the rea
 | --- | --- | --- |
 | The hub (`Rails.set_paused`) | root, guardian | root |
 | A bridge (`Tusd.set_bridge_enabled`) | root, guardian | root |
+| The beta allowlist (`Rails.set_beta_allowlist`): off by default | root | root |
 | The pool (`CanonicalPool.set_enabled`) | root, guardian | root |
 | The gateway contract | owner, guardian | owner (timelock) |
 | The portal contract | owner, guardian | owner (timelock) |
