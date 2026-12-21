@@ -11,8 +11,8 @@ on:
       # node binary's native code and build configuration, and the image
       # packaging. Runtime logic (pallets, runtime, precompiles, chain
       # extensions, primitives) ships as the on-chain wasm, which Runtime
-      # Checks builds with the production profile; Check Rust and the release
-      # node builds compile the node against every such change. The node
+      # Checks builds for try-runtime; Check Rust and the release node builds
+      # compile the node against every such change. The node
       # runs only the pallet RPC and runtime-API crates natively.
       - "node/**"
       - "common/**"
@@ -67,12 +67,12 @@ permissions:
 
 jobs:
   image:
-    name: production binary + docker image (amd64, no push)
+    name: release binary + docker image (amd64, no push)
     # Job-level gating is evaluated before a self-hosted runner is assigned.
     # Keep untrusted fork code off persistent organization infrastructure
     # without serializing the production build behind a hosted guard job.
     if: github.event.pull_request.head.repo.fork == false
-    runs-on: [self-hosted, fireactions-turbo-16]
+    runs-on: ci-docker-heavy
     # PR HEAD executes here, including the local build action; never attach
     # sccache-writer or pass R2 write keys. Pull requests are always readers.
     environment:
@@ -82,10 +82,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pull requests package a release-profile binary: the production
+      # profile's fat LTO link is serial and dominates this job, and it
+      # verifies nothing about the image packaging. Docker publishing on main
+      # and release builds keeps the production profile.
       - uses: ./.github/actions/build-production-binary
         with:
           arch: amd64
           target: x86_64-unknown-linux-gnu
+          profile: release
           sccache-credential-mode: reader
 
       - name: Build Docker image without publishing

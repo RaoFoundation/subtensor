@@ -8,6 +8,11 @@ name: Publish Deployed Runtime
 # No approval is required because nothing is deployed: the release is only
 # published when a fresh srtool build of the commit is byte-identical
 # (BLAKE2b-256) to the :code that mainnet finalized for that spec_version.
+# The srtool verification job rebuilds the same commit on a GitHub-hosted
+# runner, with the srtool image built from source, and fails if its wasm
+# differs from the artifact the release publishes or from the finalized
+# code it reads from mainnet itself. It is an advisory canary: nothing
+# needs it.
 # If mainnet still runs that runtime, the mainnet mirror branch (and with it
 # the :mainnet Docker images) also moves to the commit, as the watcher does
 # for train releases.
@@ -28,6 +33,10 @@ on:
         description: "Commit on main to build (default: first commit on main with that spec_version)"
         required: false
         type: string
+      skip_srtool_verification:
+        description: "Skip the advisory srtool verification build"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,7 +52,7 @@ env:
 jobs:
   verify:
     name: Verify build against mainnet
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-docker-heavy
     timeout-minutes: 120
     outputs:
       needed: ${{ steps.target.outputs.needed }}
@@ -65,46 +74,7 @@ jobs:
           INPUT_COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
-          [ "$GITHUB_REF" = refs/heads/main ] || { echo "dispatch from main"; exit 1; }
-          spec_of() { git show "$1:runtime/src/lib.rs" | grep -Eo 'spec_version: *[0-9]+' | head -n 1 | grep -Eo '[0-9]+'; }
-
-          spec="$INPUT_SPEC"
-          if [ -z "$spec" ]; then
-            spec=$(.github/scripts/mainnet-finalized-runtime.sh | sed -n 's/^spec_version=//p')
-            echo "mainnet runs spec_version $spec"
-          fi
-          [[ "$spec" =~ ^[0-9]+$ ]] || { echo "spec_version must be an integer"; exit 1; }
-          echo "spec=$spec" >> "$GITHUB_OUTPUT"
-
-          # Runtimes from the release train (and anything this workflow already
-          # published) have their release; nothing to rebuild.
-          if release_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${spec}" 2>/dev/null); then
-            if [ "$(jq -r '.prerelease' <<<"$release_json")" = false ]; then
-              echo "Release v${spec} is already published; nothing to do."
-              echo "needed=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "v${spec} is a release-train pre-release; the watcher finalizes it."
-            exit 1
-          fi
-
-          commit="$INPUT_COMMIT"
-          if [ -z "$commit" ]; then
-            # Oldest first-parent commit on main whose runtime declares $spec.
-            mapfile -t candidates < <(git log --first-parent --reverse --format=%H \
-              -G "spec_version: *${spec}," origin/main -- runtime/src/lib.rs)
-            for sha in "${candidates[@]}"; do
-              if [ "$(spec_of "$sha")" = "$spec" ]; then commit=$sha; break; fi
-            done
-            : "${commit:?no commit on main sets spec_version $spec}"
-          fi
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "commit must be a full lowercase SHA"; exit 1; }
-          git merge-base --is-ancestor "$commit" origin/main || { echo "$commit is not on main"; exit 1; }
-          [ "$(spec_of "$commit")" = "$spec" ] \
-            || { echo "$commit carries spec_version $(spec_of "$commit"), not $spec"; exit 1; }
-
-          echo "Publishing runtime $spec from $commit"
-          { echo "commit=$commit"; echo "needed=true"; } >> "$GITHUB_OUTPUT"
+          .github/scripts/resolve-deployed-runtime.sh | tee -a "$GITHUB_OUTPUT"
 
       - name: Read the finalized runtime from mainnet
         id: chain
@@ -151,7 +121,7 @@ jobs:
               tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
           mkdir -p wasm
           wasm_path=$(find source/runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
-          : ${wasm_path:?srtool wasm not found}
+          : "${wasm_path:?srtool wasm not found}"
           cp -v "$wasm_path" wasm/subtensor.wasm
           cp -v source/runtime/subtensor-digest.json wasm/subtensor-digest.json
 
@@ -182,6 +152,121 @@ jobs:
           path: wasm/
           if-no-files-found: error
           retention-days: 90
+
+  # Advisory canary: check it is green before relying on the release.
+  # The same commit, built on a GitHub-hosted runner with the srtool image
+  # built from source, compared with the exact files the publish job
+  # releases and with the code mainnet finalized. The spec_version, commit
+  # and finalized code are resolved here again rather than taken from
+  # verify, and no source is executed until the commit agrees with verify's.
+  # Nothing needs this job.
+  srtool-verification:
+    name: srtool verification
+    needs: verify
+    if: needs.verify.outputs.needed == 'true' && !inputs.skip_srtool_verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve spec_version and commit independently
+        id: target
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_SPEC: ${{ inputs.spec_version }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          VERIFY_SPEC: ${{ needs.verify.outputs.spec }}
+          VERIFY_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          resolved=$(.github/scripts/resolve-deployed-runtime.sh --no-release-check)
+          spec=$(sed -n 's/^spec=//p' <<<"$resolved")
+          commit=$(sed -n 's/^commit=//p' <<<"$resolved")
+          if [ "$spec" != "$VERIFY_SPEC" ] || [ "$commit" != "$VERIFY_COMMIT" ]; then
+            echo "::error::verify resolved spec_version $VERIFY_SPEC at $VERIFY_COMMIT; this runner resolved $spec at $commit"
+            exit 1
+          fi
+          { echo "spec=$spec"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ steps.target.outputs.commit }}
+          path: source
+          persist-credentials: false
+
+      # The same artifact, by the same name from this run, that publish uploads.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: deployed-runtime-${{ steps.target.outputs.spec }}
+          path: published
+
+      - name: Read the finalized runtime from mainnet
+        id: chain
+        env:
+          SPEC: ${{ steps.target.outputs.spec }}
+        run: |
+          set -euo pipefail
+          .github/scripts/deployed-runtime.sh "$SPEC" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Srtool build of the commit
+        run: |
+          set -euo pipefail
+          ( cd source && ./scripts/srtool/build-srtool-image.sh srtool-verification )
+          ( cd source/runtime && { [ -L node-subtensor ] || ln -s . node-subtensor; } )
+          mkdir -p "$RUNNER_TEMP/cargo-home"
+          docker run --rm --user root --platform=linux/amd64 \
+            -e PACKAGE=node-subtensor-runtime \
+            -e BUILD_OPTS="--features=metadata-hash" \
+            -e PROFILE=production \
+            -e CONST_RANDOM_SEED=subtensor-runtime \
+            -v "$RUNNER_TEMP/cargo-home":/cargo-home \
+            -v "$PWD/source":/build \
+            srtool-verification bash -c "git config --global --add safe.directory /build && \
+              /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \
+              code=\$?; [ \$code -ne 0 ] && cat /build/runtime/node-subtensor/srtool-output.log && exit \$code; \
+              tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
+
+      - name: Compare with the published files and mainnet
+        env:
+          COMMIT: ${{ steps.target.outputs.commit }}
+          CODE_HASH: ${{ steps.chain.outputs.code_hash }}
+        run: |
+          set -euo pipefail
+          wasm_path=$(find source/runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
+          : "${wasm_path:?srtool wasm not found}"
+          blake2() { python3 -c 'import hashlib,sys; print("0x" + hashlib.blake2b(open(sys.argv[1],"rb").read(), digest_size=32).hexdigest())' "$1"; }
+          built=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)
+          published=$(sha256sum published/subtensor.wasm | cut -d ' ' -f 1)
+          built_code=$(blake2 "$wasm_path")
+          published_code=$(jq -r '.code_hash // empty' published/deployment.json)
+          {
+            echo "srtool verification of $COMMIT"
+            echo
+            echo "- GitHub-hosted build: sha256 \`$built\`, blake2_256 \`$built_code\`"
+            echo "- published subtensor.wasm: sha256 \`$published\`"
+            echo "- mainnet finalized code: blake2_256 \`$CODE_HASH\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          if [ "$built" != "$published" ]; then
+            echo "::error::subtensor.wasm of $COMMIT differs: published sha256 $published, GitHub-hosted build sha256 $built"
+            status=1
+          fi
+          if [ "$built_code" != "$CODE_HASH" ]; then
+            echo "::error::the GitHub-hosted build of $COMMIT does not match mainnet: finalized code $CODE_HASH, build blake2_256 $built_code"
+            status=1
+          fi
+          if [ "$published_code" != "$CODE_HASH" ]; then
+            echo "::error::published deployment.json names code hash ${published_code:-<none>}, mainnet finalized $CODE_HASH"
+            status=1
+          fi
+          [ "$status" -eq 0 ] && echo "GitHub-hosted build, published files and mainnet agree: sha256 $built, blake2_256 $built_code"
+          exit "$status"
 
   # Tag, release, and (only while mainnet still runs this runtime) the mainnet
   # mirror in one job, seconds apart, so the watcher never sees a published

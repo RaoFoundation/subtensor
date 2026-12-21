@@ -1740,7 +1740,7 @@ fn test_commit_reveal_multiple_commits() {
 
         System::set_block_number(0);
 
-        let tempo: u16 = 7200;
+        let tempo: u16 = 100;
         add_network(netuid, tempo, 0);
 
         // Setup the network and neurons
@@ -2343,7 +2343,7 @@ fn test_reveal_at_exact_epoch() {
         let version_key: u64 = 0;
         let uids: Vec<u16> = vec![0, 1];
         let weight_values: Vec<u16> = vec![10, 10];
-        let tempo: u16 = 100;
+        let tempo: u16 = 10;
 
         System::set_block_number(0);
         add_network(netuid, tempo, 0);

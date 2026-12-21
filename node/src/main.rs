@@ -9,25 +9,8 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-#[cfg(feature = "runtime-benchmarks")]
-mod benchmarking;
-mod chain_spec;
-mod cli;
-mod client;
-mod clone_spec;
-mod command;
-mod conditional_evm_block_import;
-mod consensus;
-mod dev_keystore;
-mod ethereum;
-mod evm_storage_override;
-mod pq_author_rpc;
-mod pq_keystore;
-mod rpc;
-mod service;
-
 fn main() -> sc_cli::Result<()> {
-    command::run()
+    node_subtensor::command::run()
 }
 
 // Regression guard for the optional `jemalloc-allocator` feature.

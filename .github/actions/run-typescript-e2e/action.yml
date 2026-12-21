@@ -12,6 +12,34 @@ inputs:
     description: Optional second Moonwall environment to run after the first one exits.
     required: false
     default: ""
+  node-artifact-id:
+    description: Optional same-run artifact ID for the node artifact (enables host artifact cache).
+    required: false
+    default: ""
+  node-artifact-digest:
+    description: Optional SHA-256 digest for node-artifact-id.
+    required: false
+    default: ""
+  runtime-artifact-id:
+    description: Optional same-run artifact ID for the metadata-hash runtime artifact.
+    required: false
+    default: ""
+  runtime-artifact-digest:
+    description: Optional SHA-256 digest for runtime-artifact-id.
+    required: false
+    default: ""
+  sdk-artifact-id:
+    description: Optional same-run artifact ID for the bittensor-ts artifact.
+    required: false
+    default: ""
+  sdk-artifact-digest:
+    description: Optional SHA-256 digest for sdk-artifact-id.
+    required: false
+    default: ""
+  github-token:
+    description: Short-lived token for host artifact cache validation.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -28,14 +56,43 @@ runs:
         esac
         echo "node=${VARIANT%-metadata-hash}" >> "$GITHUB_OUTPUT"
 
+    - name: Try host cache for binary
+      id: node-cache
+      if: inputs.node-artifact-id != '' && inputs.github-token != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        .github/scripts/download-run-artifact.sh \
+          "${{ inputs.node-artifact-id }}" \
+          "node-subtensor-${{ steps.artifacts.outputs.node }}" \
+          "${{ inputs.node-artifact-digest }}" \
+          target/release \
+          "$GITHUB_OUTPUT"
+
     - name: Download binary
+      if: steps.node-cache.outputs.local != 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         name: node-subtensor-${{ steps.artifacts.outputs.node }}
         path: target/release
 
+    - name: Try host cache for metadata-hash runtime
+      id: runtime-cache
+      if: endsWith(inputs.binary, '-metadata-hash') && inputs.runtime-artifact-id != '' && inputs.github-token != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        .github/scripts/download-run-artifact.sh \
+          "${{ inputs.runtime-artifact-id }}" \
+          "runtime-${{ inputs.binary }}" \
+          "${{ inputs.runtime-artifact-digest }}" \
+          target/release/wbuild/node-subtensor-runtime \
+          "$GITHUB_OUTPUT"
+
     - name: Download metadata-hash runtime
-      if: endsWith(inputs.binary, '-metadata-hash')
+      if: endsWith(inputs.binary, '-metadata-hash') && steps.runtime-cache.outputs.local != 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         name: runtime-${{ inputs.binary }}
@@ -59,7 +116,22 @@ runs:
           --node "$PWD/target/release/node-subtensor" \
           --wasm "$SUBTENSOR_LOCALNET_RUNTIME_WASM"
 
+    - name: Try host cache for bittensor-ts build
+      id: sdk-cache
+      if: inputs.sdk-artifact-id != '' && inputs.github-token != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        .github/scripts/download-run-artifact.sh \
+          "${{ inputs.sdk-artifact-id }}" \
+          bittensor-ts \
+          "${{ inputs.sdk-artifact-digest }}" \
+          "${{ runner.temp }}/bittensor-ts" \
+          "$GITHUB_OUTPUT"
+
     - name: Download bittensor-ts build
+      if: steps.sdk-cache.outputs.local != 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         name: bittensor-ts
@@ -81,6 +153,53 @@ runs:
     - name: Use prepared package manager
       shell: bash
       run: echo "$GITHUB_WORKSPACE/ts-tests/node_modules/.bin" >> "$GITHUB_PATH"
+
+    - name: Compute PAPI descriptor cache key
+      id: papi-key
+      shell: bash
+      env:
+        TEST_ENV: ${{ inputs.test }}
+        EXTRA_ENV: ${{ inputs.additional-test }}
+      run: |
+        set -euo pipefail
+        # Descriptors are generated from the runtime metadata, the locked
+        # polkadot-api toolchain, and (for ink) the contract metadata. Key on
+        # the metadata rather than the wasm, so runtime changes that keep the
+        # metadata (most of them) restore main's descriptors.
+        (cd ts-tests && pnpm exec polkadot-api add subtensor \
+          --wasm "$SUBTENSOR_LOCALNET_RUNTIME_WASM" --skip-codegen >/dev/null)
+        variant=subtensor
+        files=(ts-tests/.papi/metadata/subtensor.scale ts-tests/pnpm-lock.yaml)
+        if [[ "$TEST_ENV" == *evm* || "$EXTRA_ENV" == *evm* ]]; then
+          variant=ink
+          files+=(ts-tests/ink/bittensor.json)
+        fi
+        digest=$(cat "${files[@]}" | sha256sum | cut -c1-24)
+        echo "variant=$variant" >> "$GITHUB_OUTPUT"
+        echo "key=papi-descriptors-v2-${variant}-${digest}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache PAPI descriptors
+      id: papi-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ts-tests/.papi
+          ts-tests/node_modules/@polkadot-api/descriptors
+        key: ${{ steps.papi-key.outputs.key }}
+
+    - name: Validate restored PAPI descriptors
+      if: steps.papi-cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        VARIANT: ${{ steps.papi-key.outputs.variant }}
+      run: |
+        set -euo pipefail
+        if [[ ! -s ts-tests/.papi/metadata/subtensor.scale ]] \
+          || [[ ! -s ts-tests/.papi/descriptors/dist/index.mjs ]] \
+          || [[ ! -e ts-tests/node_modules/@polkadot-api/descriptors ]] \
+          || [[ "$VARIANT" == "ink" && ! -d ts-tests/.papi/contracts ]]; then
+          rm -rf ts-tests/.papi ts-tests/node_modules/@polkadot-api/descriptors
+        fi
 
     - name: Install lsof (dev foundation RPC port discovery)
       if: inputs.test == 'dev'

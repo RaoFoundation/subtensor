@@ -22,11 +22,11 @@ BUCKET = "subtensor-ci-sccache"
 REGION = "auto"
 COMPILER_PREFIX = "subtensor/v1"
 MANIFEST_PREFIX = "sccache-warmsets/v1"
-MAX_WARM_BYTES = 4 * 1024 * 1024 * 1024
-MAX_OBJECTS = 50_000
-MAX_KEY_FILE_BYTES = 8 * 1024 * 1024
+MAX_WARM_BYTES = 12 * 1024 * 1024 * 1024
+MAX_OBJECTS = 100_000
+MAX_KEY_FILE_BYTES = 16 * 1024 * 1024
 MAX_INVENTORY_BYTES = 256 * 1024 * 1024
-MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MANIFEST_TTL_SECONDS = 36 * 60 * 60
 # Captured keys that have no durable object are skipped. A few are expected:
 # compilations that hit an object R2's 30-day creation-time lifecycle removes

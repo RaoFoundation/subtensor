@@ -113,16 +113,14 @@ class ProtectedCLI:
         return bt.Wallet(name, path=self.path).coldkey
 
     async def wait(self, client, block):
-        for _ in range(120):
+        for _ in range(400):
             if await client.block() >= block:
                 return
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.15)
         pytest.fail(f"chain did not reach block {block}")
 
 
-@pytest.mark.parametrize("multisig", [False, True], ids=["coldkey", "multisig"])
-async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multisig):
-    run = ProtectedCLI(tmp_path)
+async def _setup_protected_account(run, client, multisig, *, verify_low_funding=False):
     owner, reserve, successor = [await run.create(name) for name in ("owner", "reserve", "next")]
     controller, controller_address = "owner", owner.ss58_address
     signatories = []
@@ -139,9 +137,12 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
         )
         controller, controller_address = "team", result["multisig_address"]
         signatories = ["--signatory", "owner", "--signatory", "reserve"]
+    execute_signer = ["--signatory", "owner"] if multisig else []
 
-    async with bt.Client(ENDPOINT, fallback_endpoints=[], archive_endpoints=[]) as client:
-        assert await client.query(bt.storage.Sudo.Key) == dev_wallet().coldkey.ss58_address
+    assert await client.query(bt.storage.Sudo.Key) == dev_wallet().coldkey.ss58_address
+    hot = Keypair.create_from_seed(os.urandom(32), 1).ss58_address
+    sudo_calls = [
+        await client.compose(call)
         for call in (
             bt.calls.AdminUtils.sudo_set_admin_freeze_window(window=0),
             bt.calls.AdminUtils.sudo_set_tx_rate_limit(tx_rate_limit=0),
@@ -150,56 +151,56 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
                 netuid=0, registration_allowed=True
             ),
             bt.calls.AdminUtils.sudo_set_subtoken_enabled(netuid=0, subtoken_enabled=True),
-        ):
-            result = await client.submit_call(
-                bt.calls.Sudo.sudo(call=await client.compose(call)),
-                dev_wallet(),
-                shielded=False,
+        )
+    ]
+    setup_calls = [
+        bt.calls.Sudo.sudo(call=await client.compose(bt.calls.Utility.batch_all(calls=sudo_calls))),
+        *(
+            bt.calls.Balances.transfer_keep_alive(dest=address, value=50 * 10**9)
+            for address in sorted(
+                {
+                    owner.ss58_address,
+                    reserve.ss58_address,
+                    successor.ss58_address,
+                    controller_address,
+                }
             )
-            assert result.success, result.to_dict()
-        for address in {
-            owner.ss58_address,
-            reserve.ss58_address,
-            successor.ss58_address,
-            controller_address,
-        }:
-            result = await client.execute(
-                bt.intents.Transfer(address, 50),
-                dev_wallet(),
-                shielded=False,
-            )
-            assert result.success, result.to_dict()
+        ),
+        bt.calls.SubtensorModule.root_register(hotkey=hot),
+    ]
+    result = await client.submit_call(
+        bt.calls.Utility.batch_all(calls=[await client.compose(call) for call in setup_calls]),
+        dev_wallet(),
+        shielded=False,
+    )
+    assert result.success, result.to_dict()
+    await run.cli(
+        controller,
+        "stake",
+        "add",
+        "--hotkey",
+        hot,
+        "--netuid",
+        "0",
+        "--amount",
+        "2",
+        *signatories,
+    )
+    migrated_stake = (
+        await client.read("stake", coldkey_ss58=controller_address, hotkey_ss58=hot, netuid=0)
+    ).rao
+    assert migrated_stake > 0
+    await run.cli(controller, "proxy", "protect", "--delay", "4b", *signatories)
+    shown = await run.cli(controller, "proxy", "show")
+    pure = shown["protected"]["protected_ss58"]
+    assert (
+        await client.read("stake", coldkey_ss58=pure, hotkey_ss58=hot, netuid=0)
+    ).rao == migrated_stake
+    assert (
+        await client.read("stake", coldkey_ss58=controller_address, hotkey_ss58=hot, netuid=0)
+    ).rao == 0
 
-        hot = Keypair.create_from_seed(os.urandom(32), 1).ss58_address
-        result = await client.submit_call(
-            bt.calls.SubtensorModule.root_register(hotkey=hot), dev_wallet(), shielded=False
-        )
-        assert result.success, result.to_dict()
-        await run.cli(
-            controller,
-            "stake",
-            "add",
-            "--hotkey",
-            hot,
-            "--netuid",
-            "0",
-            "--amount",
-            "2",
-            *signatories,
-        )
-        migrated_stake = (
-            await client.read("stake", coldkey_ss58=controller_address, hotkey_ss58=hot, netuid=0)
-        ).rao
-        assert migrated_stake > 0
-        await run.cli(controller, "proxy", "protect", "--delay", "4b", *signatories)
-        shown = await run.cli(controller, "proxy", "show")
-        pure = shown["protected"]["protected_ss58"]
-        assert (
-            await client.read("stake", coldkey_ss58=pure, hotkey_ss58=hot, netuid=0)
-        ).rao == migrated_stake
-        assert (
-            await client.read("stake", coldkey_ss58=controller_address, hotkey_ss58=hot, netuid=0)
-        ).rao == 0
+    if verify_low_funding:
         before_funding = await run.cli(controller, "proxy", "show")
         if not before_funding["controller_funding"]["low"]:
             # Post-dispatch fee refunds return to the original fee payer. Set up
@@ -220,24 +221,39 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
             assert result.success, result.to_dict()
             before_funding = await run.cli(controller, "proxy", "show")
         assert before_funding["controller_funding"]["low"]
-        await run.cli(controller, "proxy", "fund", "--from-wallet", "reserve")
-        shown = await run.cli(controller, "proxy", "show")
-        assert shown["controller_funding"]["can_announce"]
-        assert not shown["controller_funding"]["low"]
+    await run.cli(controller, "proxy", "fund", "--from-wallet", "reserve")
+    shown = await run.cli(controller, "proxy", "show")
+    assert shown["controller_funding"]["can_announce"]
+    assert not shown["controller_funding"]["low"]
 
-        await run.cli(controller, "proxy", "protect", "--allow", "staking", *signatories)
-        allow_row = (await run.cli(controller, "proxy", "show"))["pending"][0]
-        await run.wait(client, allow_row["executable_at_block"])
-        execute_signer = ["--signatory", "owner"] if multisig else []
-        await run.cli(
-            controller, "proxy", "execute", "--index", str(allow_row["index"]), *execute_signer
-        )
-        assert any(
-            grant["delegate"] == controller_address
-            and grant["proxy_type"] == "Staking"
-            and grant["delay"] == 0
-            for grant in (await client.read("proxies", coldkey_ss58=pure))["proxies"]
-        )
+    await run.cli(controller, "proxy", "protect", "--allow", "staking", *signatories)
+    allow_row = (await run.cli(controller, "proxy", "show"))["pending"][0]
+    await run.wait(client, allow_row["executable_at_block"])
+    await run.cli(
+        controller, "proxy", "execute", "--index", str(allow_row["index"]), *execute_signer
+    )
+    assert any(
+        grant["delegate"] == controller_address
+        and grant["proxy_type"] == "Staking"
+        and grant["delay"] == 0
+        for grant in (await client.read("proxies", coldkey_ss58=pure))["proxies"]
+    )
+    return controller, controller_address, signatories, execute_signer, hot, pure, successor
+
+
+@pytest.mark.parametrize("multisig", [False, True], ids=["coldkey", "multisig"])
+async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multisig):
+    run = ProtectedCLI(tmp_path)
+    async with bt.Client(ENDPOINT, fallback_endpoints=[], archive_endpoints=[]) as client:
+        (
+            controller,
+            controller_address,
+            signatories,
+            execute_signer,
+            _hot,
+            pure,
+            successor,
+        ) = await _setup_protected_account(run, client, multisig, verify_low_funding=True)
 
         async def queue():
             await run.cli(
@@ -266,6 +282,33 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
         assert (
             await client.read("balance", coldkey_ss58=successor.ss58_address)
         ).rao == before + 10**9
+
+        await run.cli(controller, "proxy", "rotate", "--to", "next", *signatories)
+        state = await run.cli(controller, "proxy", "show")
+        row = next(item for item in state["pending"] if item["category"] == "rotate-controller")
+        await run.wait(client, row["executable_at_block"])
+        await run.cli(controller, "proxy", "execute", "--index", str(row["index"]), *execute_signer)
+        grants = (await client.read("proxies", coldkey_ss58=pure))["proxies"]
+        assert any(
+            g["delegate"] == successor.ss58_address and g["proxy_type"] == "Any" for g in grants
+        )
+        assert not any(g["delegate"] == controller_address for g in grants)
+        assert not (await run.cli("next", "proxy", "show"))["pending"]
+
+
+@pytest.mark.parametrize("multisig", [False, True], ids=["coldkey", "multisig"])
+async def test_cli_protected_controller_refill(tmp_path, multisig):
+    run = ProtectedCLI(tmp_path)
+    async with bt.Client(ENDPOINT, fallback_endpoints=[], archive_endpoints=[]) as client:
+        (
+            controller,
+            controller_address,
+            signatories,
+            execute_signer,
+            hot,
+            pure,
+            successor,
+        ) = await _setup_protected_account(run, client, multisig)
 
         for operation in ("transfer", "stake", "unstake"):
             # Use disposable-chain root authority only to reproduce a low
@@ -339,14 +382,3 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
                 assert (
                     await client.read("stake", coldkey_ss58=pure, hotkey_ss58=hot, netuid=0)
                 ).rao < before_stake
-        await run.cli(controller, "proxy", "rotate", "--to", "next", *signatories)
-        state = await run.cli(controller, "proxy", "show")
-        row = next(item for item in state["pending"] if item["category"] == "rotate-controller")
-        await run.wait(client, row["executable_at_block"])
-        await run.cli(controller, "proxy", "execute", "--index", str(row["index"]), *execute_signer)
-        grants = (await client.read("proxies", coldkey_ss58=pure))["proxies"]
-        assert any(
-            g["delegate"] == successor.ss58_address and g["proxy_type"] == "Any" for g in grants
-        )
-        assert not any(g["delegate"] == controller_address for g in grants)
-        assert not (await run.cli("next", "proxy", "show"))["pending"]
