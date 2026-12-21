@@ -1200,6 +1200,7 @@ export const calls = Object.freeze({
     spend_gamma(service: string | Uint8Array, netuid: number, amount: ScaleValue): GeneratedCall { return ["SubtensorModule", "spend_gamma", { "service": service, "netuid": netuid, "amount": amount }] },
     stake_into_basket(hotkey: string | Uint8Array, amount_staked: bigint | number | string): GeneratedCall { return ["SubtensorModule", "stake_into_basket", { "hotkey": hotkey, "amount_staked": amount_staked }] },
     start_call(netuid: number): GeneratedCall { return ["SubtensorModule", "start_call", { "netuid": netuid }] },
+    subnet_owner_remark(netuid: number, remark: ScaleValue): GeneratedCall { return ["SubtensorModule", "subnet_owner_remark", { "netuid": netuid, "remark": remark }] },
     sudo_set_max_childkey_take(take: number): GeneratedCall { return ["SubtensorModule", "sudo_set_max_childkey_take", { "take": take }] },
     sudo_set_min_childkey_take(take: number): GeneratedCall { return ["SubtensorModule", "sudo_set_min_childkey_take", { "take": take }] },
     sudo_set_root_claim_threshold(netuid: number, new_value: bigint | number | string): GeneratedCall { return ["SubtensorModule", "sudo_set_root_claim_threshold", { "netuid": netuid, "new_value": new_value }] },
@@ -2527,6 +2528,14 @@ export const callDescriptors = [
     "function": "start_call",
     "args": [
       "netuid"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "subnet_owner_remark",
+    "args": [
+      "netuid",
+      "remark"
     ]
   },
   {

@@ -653,12 +653,13 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::set_service),]
 );
 
-// A subnet's public identity and token symbol.
+// A subnet's public identity, token symbol, and bounded owner remarks.
 call_filter_group!(
     SubnetIdentityCalls,
     [
         RuntimeCall::SubtensorModule(SubtensorCall::set_subnet_identity),
         RuntimeCall::SubtensorModule(SubtensorCall::update_symbol),
+        RuntimeCall::SubtensorModule(SubtensorCall::subnet_owner_remark),
     ]
 );
 

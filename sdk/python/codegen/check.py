@@ -90,6 +90,8 @@ RAW_ONLY: dict[str, set[str]] = {
     "SubtensorModule": {
         # Both the mapped H160 wallet and its hotkey approve this call via Multisig.
         "associate_pq_evm_key",
+        # Bounded, per-subnet rate-limited owner remark for ownership challenges.
+        "subnet_owner_remark",
         # sudo/admin/root-origin operations — deliberately not agent-executable
         "sudo_set_max_childkey_take",
         "sudo_set_min_childkey_take",

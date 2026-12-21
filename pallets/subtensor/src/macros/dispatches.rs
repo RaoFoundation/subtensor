@@ -3512,5 +3512,26 @@ mod dispatches {
             let coldkey = ensure_signed(origin)?;
             Self::do_disassociate_hotkey(&coldkey, &hotkey)
         }
+
+        /// Emit a bounded (at most 256 bytes), per-subnet rate-limited remark scoped to `netuid`.
+        ///
+        /// Signed origin must be the current owner coldkey of `netuid` (including via
+        /// `ProxyType::Owner`). Enforces a 100-block cooldown per subnet.
+        #[pallet::call_index(181)]
+        #[pallet::weight((
+            T::DbWeight::get()
+                .reads_writes(3, 1)
+                .saturating_add(Weight::from_parts(20_000_000, 0)),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        pub fn subnet_owner_remark(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            remark: Vec<u8>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_subnet_owner_remark(&who, netuid, remark)
+        }
     }
 }

@@ -642,6 +642,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'start_call', {'netuid': netuid})
 
     @staticmethod
+    def subnet_owner_remark(netuid: 'NetUid', remark: 'Any') -> Call:
+        'Emit a bounded (at most 256 bytes), per-subnet rate-limited remark scoped to `netuid`.  Signed origin must be the current owner coldkey of `netuid` (including via `ProxyType::Owner`). Enforces a 100-block cooldown per subnet.'
+        return Call('SubtensorModule', 'subnet_owner_remark', {'netuid': netuid, 'remark': remark})
+
+    @staticmethod
     def sudo_set_max_childkey_take(take: 'PerU16') -> Call:
         'Sets the maximum allowed childkey take.  This function can only be called by the root origin.  # Arguments * `origin`: The origin of the call, must be root. * `take`: The new maximum childkey take value.  # Errors * `BadOrigin`: If the origin is not root.'
         return Call('SubtensorModule', 'sudo_set_max_childkey_take', {'take': take})
