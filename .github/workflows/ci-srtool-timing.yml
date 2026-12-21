@@ -1,0 +1,146 @@
+name: CI srtool timing
+
+# Temporary timing harness on PR #3528 (do not merge): measures the
+# deterministic srtool runtime build on ci-docker-srtool and verifies
+# byte-for-bit identity against Release Train 50903163686 (spec 601).
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-srtool-timing-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  srtool-timing:
+    name: Srtool timing & digest check
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == 3528
+    runs-on: ci-docker-srtool
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      image_secs: ${{ steps.image.outputs.secs }}
+      build_secs: ${{ steps.build.outputs.secs }}
+      total_secs: ${{ steps.build.outputs.total_secs }}
+      nproc: ${{ steps.prep.outputs.nproc }}
+      cargo_crates: ${{ steps.prep.outputs.cargo_crates }}
+      wasm_sha256: ${{ steps.verify.outputs.wasm_sha256 }}
+      matches_baseline: ${{ steps.verify.outputs.matches_baseline }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Record environment and start time
+        id: prep
+        run: |
+          set -euo pipefail
+          t_start=$(date +%s)
+          cpus=$(nproc)
+          crates=$(find "$HOME/.cargo/registry/cache" -name '*.crate' 2>/dev/null | wc -l | tr -d ' ')
+          git_dbs=$(find "$HOME/.cargo/git/db" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+          echo "t_start=$t_start" >> "$GITHUB_OUTPUT"
+          echo "nproc=$cpus" >> "$GITHUB_OUTPUT"
+          echo "cargo_crates=$crates" >> "$GITHUB_OUTPUT"
+          echo "cpus=$cpus pre-seeded_crates=$crates pre-seeded_git_dbs=$git_dbs"
+
+      - name: Prepare srtool image
+        id: image
+        env:
+          SRTOOL_USE_PREBUILT: "1"
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          ./scripts/srtool/build-srtool-image.sh
+          t1=$(date +%s)
+          echo "secs=$((t1 - t0))" >> "$GITHUB_OUTPUT"
+          echo "Prepare srtool image: $((t1 - t0))s"
+
+      - name: Srtool build (deterministic, metadata-hash)
+        id: build
+        env:
+          T_START: ${{ steps.prep.outputs.t_start }}
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          cd runtime && [ -L node-subtensor ] || ln -s . node-subtensor && cd ..
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
+          docker run --rm --user root --platform=linux/amd64 \
+            -e PACKAGE=node-subtensor-runtime \
+            -e BUILD_OPTS="--features=metadata-hash" \
+            -e PROFILE=production \
+            -e CONST_RANDOM_SEED=subtensor-runtime \
+            -v "$HOME/.cargo/registry":/home/builder/cargo/registry \
+            -v "$HOME/.cargo/git":/home/builder/cargo/git \
+            -v "$(pwd)":/build \
+            srtool bash -c "git config --global --add safe.directory /build && \
+              /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \
+              code=\$?; [ \$code -ne 0 ] && cat /build/runtime/node-subtensor/srtool-output.log && exit \$code; \
+              tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
+          t1=$(date +%s)
+          echo "secs=$((t1 - t0))" >> "$GITHUB_OUTPUT"
+          echo "total_secs=$((t1 - T_START))" >> "$GITHUB_OUTPUT"
+          echo "Srtool build step: $((t1 - t0))s (total since checkout: $((t1 - T_START))s)"
+
+      - name: Verify byte-for-bit identity against Release Train 50903163686
+        id: verify
+        run: |
+          set -euo pipefail
+          wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
+          : "${wasm_path:?srtool wasm not found}"
+          expected="8cfb23df0fc2a2fbc149c81744fd9f16c96c80ed0144cd4d00fd72f8a5a96528"
+          actual=$(sha256sum "$wasm_path" | awk '{print $1}')
+          echo "wasm_sha256=$actual" >> "$GITHUB_OUTPUT"
+          echo "expected=$expected"
+          echo "actual=$actual"
+          echo "=== subtensor-digest.json ==="
+          cat runtime/subtensor-digest.json
+          echo ""
+          echo "=== srtool-output.log summary ==="
+          grep -E "Finished|Compiling node-subtensor-runtime|Downloading|Updating|duration|Time" runtime/node-subtensor/srtool-output.log | tail -n 30 || true
+          if [ "$actual" = "$expected" ]; then
+            echo "matches_baseline=true" >> "$GITHUB_OUTPUT"
+            echo "MATCH: byte-for-bit identical to Release Train 50903163686"
+          else
+            echo "matches_baseline=false" >> "$GITHUB_OUTPUT"
+            echo "::error::WASM SHA-256 mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+
+  post-result:
+    name: Post srtool timing result
+    needs: [srtool-timing]
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == 3528
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment timing summary on PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESULT: ${{ needs.srtool-timing.result }}
+          IMAGE_SECS: ${{ needs.srtool-timing.outputs.image_secs }}
+          BUILD_SECS: ${{ needs.srtool-timing.outputs.build_secs }}
+          TOTAL_SECS: ${{ needs.srtool-timing.outputs.total_secs }}
+          NPROC: ${{ needs.srtool-timing.outputs.nproc }}
+          CARGO_CRATES: ${{ needs.srtool-timing.outputs.cargo_crates }}
+          WASM_SHA256: ${{ needs.srtool-timing.outputs.wasm_sha256 }}
+          MATCHES_BASELINE: ${{ needs.srtool-timing.outputs.matches_baseline }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          body=$(printf '%s\n' \
+            "### srtool timing check (\`${HEAD_SHA:0:9}\`)" \
+            "- **Result:** \`${RESULT}\`" \
+            "- **Prepare image:** \`${IMAGE_SECS}s\`" \
+            "- **Srtool build:** \`${BUILD_SECS}s\`" \
+            "- **Total (checkout -> wasm):** \`${TOTAL_SECS}s\`" \
+            "- **Runner:** \`nproc=${NPROC}\`, pre-seeded crates: \`${CARGO_CRATES}\`" \
+            "- **WASM SHA-256:** \`${WASM_SHA256}\`" \
+            "- **Byte-for-bit match vs Release Train 50903163686:** \`${MATCHES_BASELINE}\`")
+          gh pr comment 3528 --repo "$GITHUB_REPOSITORY" --body "$body"
