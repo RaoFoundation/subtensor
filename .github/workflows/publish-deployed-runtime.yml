@@ -74,46 +74,7 @@ jobs:
           INPUT_COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
-          [ "$GITHUB_REF" = refs/heads/main ] || { echo "dispatch from main"; exit 1; }
-          spec_of() { git show "$1:runtime/src/lib.rs" | grep -Eo 'spec_version: *[0-9]+' | head -n 1 | grep -Eo '[0-9]+'; }
-
-          spec="$INPUT_SPEC"
-          if [ -z "$spec" ]; then
-            spec=$(.github/scripts/mainnet-finalized-runtime.sh | sed -n 's/^spec_version=//p')
-            echo "mainnet runs spec_version $spec"
-          fi
-          [[ "$spec" =~ ^[0-9]+$ ]] || { echo "spec_version must be an integer"; exit 1; }
-          echo "spec=$spec" >> "$GITHUB_OUTPUT"
-
-          # Runtimes from the release train (and anything this workflow already
-          # published) have their release; nothing to rebuild.
-          if release_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${spec}" 2>/dev/null); then
-            if [ "$(jq -r '.prerelease' <<<"$release_json")" = false ]; then
-              echo "Release v${spec} is already published; nothing to do."
-              echo "needed=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "v${spec} is a release-train pre-release; the watcher finalizes it."
-            exit 1
-          fi
-
-          commit="$INPUT_COMMIT"
-          if [ -z "$commit" ]; then
-            # Oldest first-parent commit on main whose runtime declares $spec.
-            mapfile -t candidates < <(git log --first-parent --reverse --format=%H \
-              -G "spec_version: *${spec}," origin/main -- runtime/src/lib.rs)
-            for sha in "${candidates[@]}"; do
-              if [ "$(spec_of "$sha")" = "$spec" ]; then commit=$sha; break; fi
-            done
-            : "${commit:?no commit on main sets spec_version $spec}"
-          fi
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "commit must be a full lowercase SHA"; exit 1; }
-          git merge-base --is-ancestor "$commit" origin/main || { echo "$commit is not on main"; exit 1; }
-          [ "$(spec_of "$commit")" = "$spec" ] \
-            || { echo "$commit carries spec_version $(spec_of "$commit"), not $spec"; exit 1; }
-
-          echo "Publishing runtime $spec from $commit"
-          { echo "commit=$commit"; echo "needed=true"; } >> "$GITHUB_OUTPUT"
+          .github/scripts/resolve-deployed-runtime.sh | tee -a "$GITHUB_OUTPUT"
 
       - name: Read the finalized runtime from mainnet
         id: chain
@@ -195,8 +156,10 @@ jobs:
   # Advisory canary: check it is green before relying on the release.
   # The same commit, built on a GitHub-hosted runner with the srtool image
   # built from source, compared with the exact files the publish job
-  # releases and with the code mainnet finalized, read here again rather
-  # than taken from verify. Nothing needs this job.
+  # releases and with the code mainnet finalized. The spec_version, commit
+  # and finalized code are resolved here again rather than taken from
+  # verify, and no source is executed until the commit agrees with verify's.
+  # Nothing needs this job.
   srtool-verification:
     name: srtool verification
     needs: verify
@@ -209,24 +172,44 @@ jobs:
       - name: Check out workflow scripts
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Resolve spec_version and commit independently
+        id: target
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_SPEC: ${{ inputs.spec_version }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          VERIFY_SPEC: ${{ needs.verify.outputs.spec }}
+          VERIFY_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          resolved=$(.github/scripts/resolve-deployed-runtime.sh --no-release-check)
+          spec=$(sed -n 's/^spec=//p' <<<"$resolved")
+          commit=$(sed -n 's/^commit=//p' <<<"$resolved")
+          if [ "$spec" != "$VERIFY_SPEC" ] || [ "$commit" != "$VERIFY_COMMIT" ]; then
+            echo "::error::verify resolved spec_version $VERIFY_SPEC at $VERIFY_COMMIT; this runner resolved $spec at $commit"
+            exit 1
+          fi
+          { echo "spec=$spec"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.verify.outputs.commit }}
+          ref: ${{ steps.target.outputs.commit }}
           path: source
           persist-credentials: false
 
       # The same artifact, by the same name from this run, that publish uploads.
       - uses: actions/download-artifact@v4
         with:
-          name: deployed-runtime-${{ needs.verify.outputs.spec }}
+          name: deployed-runtime-${{ steps.target.outputs.spec }}
           path: published
 
       - name: Read the finalized runtime from mainnet
         id: chain
         env:
-          SPEC: ${{ needs.verify.outputs.spec }}
+          SPEC: ${{ steps.target.outputs.spec }}
         run: |
           set -euo pipefail
           .github/scripts/deployed-runtime.sh "$SPEC" | tee -a "$GITHUB_OUTPUT"
@@ -251,7 +234,7 @@ jobs:
 
       - name: Compare with the published files and mainnet
         env:
-          COMMIT: ${{ needs.verify.outputs.commit }}
+          COMMIT: ${{ steps.target.outputs.commit }}
           CODE_HASH: ${{ steps.chain.outputs.code_hash }}
         run: |
           set -euo pipefail
