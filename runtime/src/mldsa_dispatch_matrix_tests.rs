@@ -424,6 +424,9 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                         ext().execute_with(|| {
                             System::set_block_number(1);
                             pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+                            hashed_auth::TestVerificationWeight::set(Weight::from_parts(
+                                10_000_000, 0,
+                            ));
 
                             let (account, tx) = signed(call.clone(), mode);
                             let protected =
