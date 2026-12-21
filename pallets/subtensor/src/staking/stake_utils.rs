@@ -1827,14 +1827,7 @@ impl<T: Config> Pallet<T> {
             || (!netuid.is_root() && BasketClaimed::<T>::get(old_hotkey, coldkey) != 0)
             || AutoStakeDestination::<T>::iter_prefix(coldkey)
                 .any(|(other, target)| other != netuid && target == *old_hotkey)
-            || T::Lending::buy_long_lock_netuids(coldkey)
-                .into_iter()
-                .any(|other| {
-                    other != netuid
-                        && (T::Lending::buy_long_uses_hotkey(coldkey, other, old_hotkey)
-                            || T::Lending::buy_long_lock_hotkey(coldkey, other).as_ref()
-                                == Some(old_hotkey))
-                })
+            || T::Lending::has_non_moving_hotkey_use(coldkey, old_hotkey, Some(netuid))
     }
 
     pub(crate) fn hotkey_swap_stake_can_follow(
@@ -1945,7 +1938,8 @@ impl<T: Config> Pallet<T> {
             | Call::swap_stake { .. }
             | Call::swap_stake_limit { .. }
             | Call::add_collateral { .. }
-            | Call::lock_stake { .. } => 1,
+            | Call::lock_stake { .. }
+            | Call::add_stake_and_lock { .. } => 1,
             Call::unstake_all { .. } | Call::unstake_all_alpha { .. } => {
                 Self::unstake_all_declared_walks()
             }

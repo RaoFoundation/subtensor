@@ -911,52 +911,68 @@ fn open_short_with_root_stake_declares_walk_bound_and_refunds_to_actual() {
 }
 
 #[test]
-fn on_initialize_caps_per_block_retirements_and_continues_next_block() {
+fn admission_caps_bound_per_block_and_global_opens_and_oversized_validator_flush_skips() {
     new_test_ext().execute_with(|| {
-        use crate::{MAX_ON_INITIALIZE_ACTIONS, Schedule, ScheduleTicket, schedule::Lane, types::Side};
-        use frame_support::traits::{Get as _, Hooks};
+        let netuid = lending_subnet();
+        uncap(netuid);
+        ensure_block_began(netuid);
+        let now = System::block_number();
 
-        let total = MAX_ON_INITIALIZE_ACTIONS + 10;
-        let netuid = NetUid::from(1);
-        // Schedule `total` already-ended orphan expiry entries in block window 0.
-        for i in 0..total {
-            let who = U256::from(50_000 + i as u64);
-            let window = 0u64.to_be_bytes();
-            let place = (i as u64).to_be_bytes();
-            Schedule::<Test>::insert((Lane::ShortEnd, window, place, (Side::Short, netuid, who)), ());
-            ScheduleTicket::<Test>::insert((Lane::ShortEnd, Side::Short, netuid, who), (window, place));
+        // Per-block cap: once OpensInBlock hits MAX_OPENS_PER_BLOCK, further opens in the
+        // same block are rejected with TooManyPositions, and next block resets.
+        crate::OpensInBlock::<Test>::put((now, crate::MAX_OPENS_PER_BLOCK));
+        assert_noop!(
+            Lending::open_short(RuntimeOrigin::signed(alice()), netuid, Q, COLLATERAL, 0),
+            Error::<Test>::TooManyPositions
+        );
+        // Next block resets the per-block open counter.
+        step_lending(1);
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            Q,
+            COLLATERAL,
+            0
+        ));
+
+        // Global cap: once TotalPositions hits MAX_TOTAL_POSITIONS, new opens are rejected.
+        let saved_total = crate::TotalPositions::<Test>::get();
+        crate::TotalPositions::<Test>::put(crate::MAX_TOTAL_POSITIONS);
+        assert_noop!(
+            Lending::open_short(RuntimeOrigin::signed(bob()), netuid, Q, COLLATERAL, 0),
+            Error::<Test>::TooManyPositions
+        );
+        crate::TotalPositions::<Test>::put(saved_total);
+
+        // Oversized validator basket (> 4 pending deposits) skips synchronous flush in
+        // `lending_draw_root_stake` while still drawing the root stake cleanly.
+        ensure_root_network();
+        stake_on_root(bob());
+        for i in 0..6u16 {
+            PendingBasketDeposits::<Test>::insert(
+                root_hotkey(),
+                NetUid::from(100 + i),
+                AlphaBalance::from(1_000_000),
+            );
         }
-        assert_eq!(Schedule::<Test>::iter().count(), total);
-
-        // Block 1 (well past end window 0): must cap retirements (both count and weight budget).
-        let now = 1_000_000u64;
-        let w1 = Lending::on_initialize(now);
-        let remaining_after_1 = Schedule::<Test>::iter().count();
+        let stake_before = root_stake(bob(), root_hotkey());
+        let (drawn, flush_weight) = SubtensorModule::lending_draw_root_stake_for_burn(
+            &bob(),
+            &root_hotkey(),
+            AlphaBalance::from(10 * RAO),
+        );
+        assert_eq!(drawn.to_u64(), 10 * RAO);
+        assert_eq!(root_stake(bob(), root_hotkey()), stake_before - 10 * RAO);
+        // Skipped flush only charges the bounded lookahead reads, not a full basket flush.
         assert!(
-            remaining_after_1 > 0 && remaining_after_1 < total,
-            "first block must cap retirements below {total} while making progress (remaining={remaining_after_1})"
+            flush_weight.ref_time() < SubtensorModule::basket_flush_weight_bound().ref_time(),
+            "oversized basket must not run full synchronous flush in hook draw"
         );
-        let block_weights: frame_system::limits::BlockWeights =
-            <Test as frame_system::Config>::BlockWeights::get();
-        let max_block = block_weights.max_block;
-        assert!(
-            w1.all_lte(max_block),
-            "on_initialize weight {w1:?} must not exceed max_block {max_block:?}"
-        );
-
-        // Subsequent blocks must finish all remaining due entries cleanly.
-        for offset in 1..=5u64 {
-            if Schedule::<Test>::iter().next().is_none() {
-                break;
-            }
-            let w = Lending::on_initialize(now + offset);
-            assert!(w.all_lte(max_block));
-        }
-        assert_eq!(
-            Schedule::<Test>::iter().count(),
-            0,
-            "subsequent blocks must finish remaining due retirements"
-        );
+        assert!(PendingBasketDeposits::<Test>::contains_key(
+            root_hotkey(),
+            NetUid::from(100)
+        ));
+        assert_invariants();
     });
 }
 
@@ -1086,5 +1102,105 @@ fn migration_v9_backfills_hotkey_and_root_indexes_from_v8_idempotently() {
         assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), long_hotkey()), 2);
         assert_eq!(HolderHotkeyUseCount::<Test>::get(bob(), long_hotkey()), 1);
         assert_invariants();
+    });
+}
+
+#[test]
+fn open_long_and_open_buy_long_declare_walk_bound_and_refund_to_actual() {
+    new_test_ext().execute_with(|| {
+        use frame_support::dispatch::GetDispatchInfo;
+
+        let sn_long = another_subnet(98);
+        let sn_buy = another_subnet(99);
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        give_stake(alice(), long_hotkey(), sn_long, START_STAKE);
+        give_stake(alice(), long_hotkey(), sn_buy, START_STAKE);
+        ensure_block_began(sn_long);
+        ensure_block_began(sn_buy);
+
+        let long_call = crate::Call::<Test>::open_long {
+            netuid: sn_long,
+            lifted_tao: LIFT,
+            collateral_alpha: LONG_COLLATERAL,
+            hotkey: long_hotkey(),
+        };
+        let long_declared = long_call.get_dispatch_info().call_weight;
+        assert!(
+            long_declared.all_gte(SubtensorModule::staking_hotkeys_walk_bound()),
+            "open_long declared weight {long_declared:?} must include staking_hotkeys_walk_bound"
+        );
+        let long_post = Lending::open_long(
+            RuntimeOrigin::signed(alice()),
+            sn_long,
+            LIFT,
+            LONG_COLLATERAL,
+            long_hotkey(),
+        )
+        .expect("open_long succeeds");
+        let long_actual = long_post.actual_weight.expect("post-dispatch weight");
+        assert!(
+            long_actual.ref_time() < long_declared.ref_time(),
+            "open_long actual {long_actual:?} must refund unused walk bound from {long_declared:?}"
+        );
+
+        let buy_call = crate::Call::<Test>::open_buy_long {
+            netuid: sn_buy,
+            lifted_tao: LIFT,
+            collateral_alpha: LONG_COLLATERAL,
+            hotkey: long_hotkey(),
+            min_alpha_out: 0,
+        };
+        let buy_declared = buy_call.get_dispatch_info().call_weight;
+        assert!(
+            buy_declared.all_gte(SubtensorModule::staking_hotkeys_walk_bound()),
+            "open_buy_long declared weight {buy_declared:?} must include staking_hotkeys_walk_bound"
+        );
+        let buy_post = Lending::open_buy_long(
+            RuntimeOrigin::signed(alice()),
+            sn_buy,
+            LIFT,
+            LONG_COLLATERAL,
+            long_hotkey(),
+            0,
+        )
+        .expect("open_buy_long succeeds");
+        let buy_actual = buy_post.actual_weight.expect("post-dispatch weight");
+        assert!(
+            buy_actual.ref_time() < buy_declared.ref_time(),
+            "open_buy_long actual {buy_actual:?} must refund unused walk bound from {buy_declared:?}"
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn swap_hotkey_basket_weight_is_storage_free_and_zero_on_keep_stake() {
+    new_test_ext().execute_with(|| {
+        let old_hk = root_hotkey();
+        let w_keep_before =
+            SubtensorModule::basket_claimed_swap_weight(&old_hk, &Some(NetUid::ROOT), true);
+        assert_eq!(w_keep_before, Weight::zero());
+
+        let w_move_before =
+            SubtensorModule::basket_claimed_swap_weight(&old_hk, &Some(NetUid::ROOT), false);
+        assert!(w_move_before.ref_time() > 0);
+
+        // Populate 2,500 basket claimed rows (> MAX_SWAP_HOTKEY_BASKET_ROWS):
+        // pre-dispatch weight must stay identical (storage-free, no prefix scans).
+        for i in 0..2_500u64 {
+            pallet_subtensor::BasketClaimed::<Test>::insert(old_hk, U256::from(200_000 + i), 1i128);
+        }
+        assert_eq!(
+            SubtensorModule::basket_claimed_swap_weight(&old_hk, &Some(NetUid::ROOT), true),
+            Weight::zero()
+        );
+        assert_eq!(
+            SubtensorModule::basket_claimed_swap_weight(&old_hk, &Some(NetUid::ROOT), false),
+            w_move_before
+        );
     });
 }

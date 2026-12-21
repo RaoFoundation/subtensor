@@ -632,3 +632,65 @@ fn followup_7_check_books_handles_pruned_zero_collateral_and_dt_rounding_slack()
         assert_ok!(Lending::do_try_state());
     });
 }
+
+#[test]
+fn check_books_handles_decaying_dt0_drift_pruned_threshold_and_dissolving_perpetual_swap() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+
+        // Scenario 1: Decaying buy-long with cumulative rounding drift at `dt == 0`
+        // (aggregate and collateral share the same `last_update`, aggregate is 5 rao lower).
+        let now = System::block_number() + 20;
+        System::set_block_number(now);
+        crate::BuyLongLockedCollateral::<Test>::mutate(netuid, alice(), |entry| {
+            let (_, lock) = entry.as_mut().unwrap();
+            lock.last_update = now;
+        });
+        pallet_subtensor::DecayingHotkeyLock::<Test>::mutate(netuid, long_hotkey(), |agg| {
+            let agg = agg.as_mut().unwrap();
+            agg.last_update = now;
+            agg.locked_mass = AlphaBalance::from(u64::from(agg.locked_mass).saturating_sub(5));
+        });
+        assert_ok!(Lending::do_try_state());
+
+        // Scenario 2: Decaying aggregate decayed from 101 -> 99 (< 100 rao) and was pruned
+        // to `None`, while untouched buy-long collateral still reads 101 rao.
+        crate::BuyLongLockedCollateral::<Test>::mutate(netuid, alice(), |entry| {
+            let (_, lock) = entry.as_mut().unwrap();
+            lock.locked_mass = AlphaBalance::from(101);
+            lock.last_update = now;
+        });
+        pallet_subtensor::DecayingHotkeyLock::<Test>::remove(netuid, long_hotkey());
+        assert_ok!(Lending::do_try_state());
+
+        // Scenario 3: Dissolving-subnet perpetual buy-long coldkey swap passes `do_try_state()`
+        // and preserves the perpetual aggregate bucket for Phase 2.1 `on_dissolve`.
+        let sn2 = another_subnet(88);
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        give_stake(bob(), long_hotkey(), sn2, START_STAKE);
+        assert_ok!(SubtensorModule::do_set_perpetual_lock(&bob(), sn2, true));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &bob(),
+            sn2,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        begin_block_on(sn2);
+        assert_ok!(open_buy_long(bob(), sn2, LIFT, LONG_COLLATERAL));
+        assert_ok!(SubtensorModule::do_dissolve_network(sn2));
+        let dest = U256::from(88_001);
+        assert_ok!(SubtensorModule::do_swap_coldkey(&bob(), &dest));
+        assert!(SubtensorModule::is_perpetual_lock(&dest, sn2));
+        assert_ok!(Lending::do_try_state());
+    });
+}

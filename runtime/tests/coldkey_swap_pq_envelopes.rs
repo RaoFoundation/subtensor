@@ -160,58 +160,41 @@ fn coldkey_swap_fits_under_normal_max_extrinsic_for_pq_hashed_evm_and_wrappers()
                 falcon1024_gen0_ext,
             );
 
-            // 4. Single-layer Utility::as_protected_derivative with worst-case auth
-            let one_layer =
-                RuntimeCall::Utility(pallet_subtensor_utility::Call::as_protected_derivative {
-                    index: 0,
-                    call: Box::new(swap_call.clone()),
-                });
-            let one_layer_len = one_layer.encoded_size() as u32;
-            let one_layer_ext = base_extension_weight(&one_layer)
-                .saturating_add(PqW::slh_dsa_shake_128s_signature_verify(one_layer_len))
+            // 4. Proxy::proxy wrapper with worst-case auth
+            let proxy_wrapped = RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                real: sp_runtime::MultiAddress::Id(dest.clone()),
+                force_proxy_type: None,
+                call: Box::new(swap_call.clone()),
+            });
+            let proxy_len = proxy_wrapped.encoded_size() as u32;
+            let proxy_ext = base_extension_weight(&proxy_wrapped)
+                .saturating_add(PqW::slh_dsa_shake_128s_signature_verify(proxy_len))
                 .saturating_add(PqW::reveal_ml_dsa_commitment());
             assert_fits(
-                &format!("{name} + Utility::as_protected_derivative + SLH"),
-                one_layer.get_dispatch_info().call_weight,
-                one_layer_ext,
+                &format!("{name} + Proxy::proxy + SLH"),
+                proxy_wrapped.get_dispatch_info().call_weight,
+                proxy_ext,
             );
 
-            // 5. Two-layer Hashed wrappers: as_protected_derivative(as_protected_derivative(swap))
-            let two_layer =
-                RuntimeCall::Utility(pallet_subtensor_utility::Call::as_protected_derivative {
-                    index: 1,
-                    call: Box::new(one_layer.clone()),
-                });
-            let two_layer_len = two_layer.encoded_size() as u32;
-            let two_layer_ext = base_extension_weight(&two_layer)
+            // 5. Multisig::as_multi wrapper with worst-case Hashed auth
+            let multisig_wrapped = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+                threshold: 2,
+                other_signatories: vec![AccountId::new([9u8; 32])],
+                maybe_timepoint: None,
+                call: Box::new(swap_call.clone()),
+                max_weight: swap_info.call_weight,
+            });
+            let multisig_len = multisig_wrapped.encoded_size() as u32;
+            let multisig_ext = base_extension_weight(&multisig_wrapped)
                 .saturating_add(
-                    HashedW::authorize_falcon1024(two_layer_len)
-                        .max(HashedW::authorize_falcon1024_invalid(two_layer_len)),
+                    HashedW::authorize_falcon1024(multisig_len)
+                        .max(HashedW::authorize_falcon1024_invalid(multisig_len)),
                 )
                 .saturating_add(HashedW::register_falcon());
             assert_fits(
-                &format!("{name} + 2-layer as_protected_derivative + Hashed Falcon-1024 gen0"),
-                two_layer.get_dispatch_info().call_weight,
-                two_layer_ext,
-            );
-
-            // 6. Two-layer Proxy::proxy(Utility::as_protected_derivative(swap))
-            let proxy_two_layer = RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
-                real: sp_runtime::MultiAddress::Id(dest.clone()),
-                force_proxy_type: None,
-                call: Box::new(one_layer),
-            });
-            let proxy_len = proxy_two_layer.encoded_size() as u32;
-            let proxy_ext = base_extension_weight(&proxy_two_layer)
-                .saturating_add(
-                    HashedW::authorize_mldsa65(proxy_len)
-                        .max(HashedW::authorize_mldsa65_invalid(proxy_len)),
-                )
-                .saturating_add(HashedW::register_mldsa65());
-            assert_fits(
-                &format!("{name} + Proxy(as_protected_derivative) + Hashed ML-DSA-65 gen0"),
-                proxy_two_layer.get_dispatch_info().call_weight,
-                proxy_ext,
+                &format!("{name} + Multisig::as_multi + Hashed Falcon-1024 gen0"),
+                multisig_wrapped.get_dispatch_info().call_weight,
+                multisig_ext,
             );
         }
     });

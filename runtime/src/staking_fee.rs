@@ -147,7 +147,11 @@ fn staking_walks(call: &RuntimeCall) -> u64 {
         RuntimeCall::SubtensorModule(subtensor_call) => {
             pallet_subtensor::Pallet::<Runtime>::declared_staking_hotkeys_walks(subtensor_call)
         }
-        RuntimeCall::Lending(pallet_lending::Call::open_short_with_root_stake { .. }) => 1,
+        RuntimeCall::Lending(
+            pallet_lending::Call::open_short_with_root_stake { .. }
+            | pallet_lending::Call::open_long { .. }
+            | pallet_lending::Call::open_buy_long { .. },
+        ) => 1,
         _ => 0,
     }
 }
@@ -208,11 +212,16 @@ pub fn leaf_fee_weight(call: &RuntimeCall, declared: Weight) -> Weight {
             RuntimeCall::SubtensorModule(SubtensorCall::root_register { .. }) => {
                 <Runtime as frame_system::Config>::DbWeight::get().reads(2)
             }
-            RuntimeCall::SubtensorModule(SubtensorCall::lock_stake { .. }) => {
+            RuntimeCall::SubtensorModule(
+                SubtensorCall::lock_stake { .. } | SubtensorCall::add_stake_and_lock { .. },
+            )
+            | RuntimeCall::Lending(
+                pallet_lending::Call::open_long { .. } | pallet_lending::Call::open_buy_long { .. },
+            ) => {
                 // `staking_scan_discount` already discounts `MAX_STAKING_HOTKEYS -
-                // STAKING_HOTKEYS_FEE_ALLOWANCE` entries; preserve `lock_stake`'s
-                // pre-walk fee baseline for the remaining `STAKING_HOTKEYS_FEE_ALLOWANCE`
-                // entries while keeping the full walk bound in dispatch weight.
+                // STAKING_HOTKEYS_FEE_ALLOWANCE` entries; preserve the pre-walk fee
+                // baseline for the remaining `STAKING_HOTKEYS_FEE_ALLOWANCE` entries
+                // while keeping the full walk bound in dispatch weight.
                 pallet_subtensor::Pallet::<Runtime>::staking_hotkeys_walk_bound()
                     .saturating_sub(staking_scan_discount(call))
             }

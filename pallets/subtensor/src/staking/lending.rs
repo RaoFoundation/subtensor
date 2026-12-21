@@ -686,7 +686,9 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         lock: crate::staking::lock::LockState,
     ) -> crate::staking::lock::LockState {
-        Self::roll_lending_lock(
+        Self::roll_forward_lock_for_hotkey(
+            netuid,
+            hotkey,
             lock,
             Self::get_current_block_as_u64(),
             crate::UnlockRate::<T>::get(),
@@ -694,6 +696,7 @@ impl<T: Config> Pallet<T> {
             Self::is_subnet_owner_hotkey(netuid, hotkey),
             Self::is_perpetual_lock(coldkey, netuid),
         )
+        .0
     }
 
     pub fn lending_roll_lock_with_owner_status(
@@ -1012,10 +1015,29 @@ impl<T: Config> Pallet<T> {
             return (AlphaBalance::ZERO, Weight::zero());
         }
         // Best-effort flush before the draw transaction (Jacob 2026-12-16): same as a
-        // normal root unstake. Incomplete flush does not abort the draw — never
-        // `BasketDepositPending` from a block-hook path.
-        let (flush_work, _, _completed) = Self::flush_basket_deposits_for_hotkey(hotkey);
-        let flush_weight = Self::basket_flush_weight(flush_work);
+        // normal root unstake, but bounded so large root-validator baskets cannot push
+        // mandatory `Lending::on_initialize` past `MAXIMUM_BLOCK_WEIGHT`. Oversized
+        // validator baskets continue draining via the normal per-block basket drain.
+        use frame_support::traits::Get as _;
+        const MAX_HOOK_FLUSH_PENDING: usize = 4;
+        const MAX_HOOK_FLUSH_HOLDINGS: usize = 8;
+        let pending_count = crate::PendingBasketDeposits::<T>::iter_key_prefix(hotkey)
+            .take(MAX_HOOK_FLUSH_PENDING.saturating_add(1))
+            .count();
+        let flush_weight = if pending_count == 0 {
+            T::DbWeight::get().reads(1)
+        } else if pending_count <= MAX_HOOK_FLUSH_PENDING {
+            let holdings_count = Self::get_basket_holdings(hotkey).len();
+            if holdings_count <= MAX_HOOK_FLUSH_HOLDINGS {
+                let (flush_work, _, _completed) = Self::flush_basket_deposits_for_hotkey(hotkey);
+                Self::basket_flush_weight(flush_work)
+            } else {
+                T::DbWeight::get()
+                    .reads((pending_count as u64).saturating_add(holdings_count as u64))
+            }
+        } else {
+            T::DbWeight::get().reads(pending_count as u64)
+        };
         let drawn = with_transaction(|| {
             match Self::try_lending_draw_root_stake(coldkey, hotkey, to, amount) {
                 Ok(drawn) => TransactionOutcome::Commit(Ok(drawn)),
@@ -1167,6 +1189,17 @@ pub trait LendingInterface<AccountId> {
     /// hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
     /// on it, so that a coldkey swap counts it among the hotkeys it moves. Read-only.
     fn uses_staking_hotkey(coldkey: &AccountId, hotkey: &AccountId) -> bool;
+    /// True if `coldkey` holds any live lending position referencing `hotkey` that will
+    /// NOT move during a hotkey swap on `moving_netuid` (`None` = all-subnet swap).
+    /// Implemented O(1) via `HolderHotkeyUseCount` so `hotkey_swap_needs_split` and
+    /// `rename_all` never scan `HolderPositions` or `buy_long_lock_netuids` unnecessarily.
+    fn has_non_moving_hotkey_use(
+        _coldkey: &AccountId,
+        _hotkey: &AccountId,
+        _moving_netuid: Option<NetUid>,
+    ) -> bool {
+        false
+    }
     /// Alpha currently held outside `TotalAlphaStaked` by open longs (collateral plus
     /// lifted alpha) per subnet, together with the storage reads spent counting it.
     fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64);

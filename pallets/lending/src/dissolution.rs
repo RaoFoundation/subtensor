@@ -226,16 +226,9 @@ impl<T: Config> Pallet<T> {
         );
 
         if !longs.is_empty() {
-            // Only walk-away `Side::Long` positions took lifted TAO out of `SubnetTAO`;
-            // `Side::BuyLong` spent its lifted TAO back into `SubnetTAO` at open, so its
-            // notional must not be double-counted in `split.lifted`.
-            let borrow_lifted = longs
-                .iter()
-                .filter(|(side, _, _)| *side == Side::Long)
-                .fold(0u64, |sum, (_, _, pos)| sum.saturating_add(pos.lifted_tao));
             let split = PotSplit {
                 pot: SubnetTAO::<T>::get(netuid).to_u64(),
-                lifted: borrow_lifted,
+                lifted: LongLiftTotal::<T>::get(netuid),
                 alpha: counted_alpha
                     .saturating_add(u128::from(LongCollateralTotal::<T>::get(netuid))),
                 returned_alpha: if pallet_subtensor::Pallet::<T>::dissolution_counts_pool_alpha(
@@ -338,44 +331,70 @@ impl<T: Config> Pallet<T> {
     ) {
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
         done.returned_alpha = split.returned_alpha;
-        // Iteratively compute the solvent/collectible set of longs:
-        // - `Side::BuyLong` spent its lifted TAO back into `SubnetTAO`, so its `lifted_tao`
-        //   is already in `split.pot` and is excluded from `effective_lifted`.
-        // - Any long whose pro-rata share is below its `lifted_tao` is underwater (`owed = 0`):
-        //   its uncollectable `lifted_tao` must not inflate `with_lifts` and drain honest
-        //   stakers' `SubnetTAO`.
+        // Compute the solvent/collectible set of longs in O(N log N):
+        // - Both `Side::Long` and `Side::BuyLong` have their collateral in the denominator
+        //   and their `lifted_tao` deducted from their share, so both must be included in
+        //   `effective_lifted` to preserve double-entry conservation and monotonicity.
+        // - Sort by `lifted_tao / collateral` descending (exact u128 cross-multiplication)
+        //   and peel underwater longs in a single O(N) pass: since `floor(P*C/D) < L` iff
+        //   `P/D < L/C` (L is integer) and peeling a long with `L/C > P/D` strictly lowers
+        //   `P/D`, stopping at the first solvent long finds the exact fixed point.
         let mut active = vec![true; longs.len()];
-        let (effective_lifted, denominator) = loop {
-            let mut lifted_sum = 0u64;
-            let mut active_col = 0u128;
-            for ((side, _, pos), &is_active) in longs.iter().zip(&active) {
-                if !is_active {
-                    continue;
+        let mut order: Vec<(usize, u64, u64)> = longs
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, _, pos))| (idx, pos.lifted_tao, pos.collateral))
+            .collect();
+        order.sort_by(
+            |&(_, a_lift, a_col), &(_, b_lift, b_col)| match (a_col == 0, b_col == 0) {
+                (true, true) => b_lift.cmp(&a_lift),
+                (true, false) => {
+                    if a_lift > 0 {
+                        core::cmp::Ordering::Less
+                    } else if b_lift > 0 {
+                        core::cmp::Ordering::Greater
+                    } else {
+                        core::cmp::Ordering::Equal
+                    }
                 }
-                if *side == Side::Long {
-                    lifted_sum = lifted_sum.saturating_add(pos.lifted_tao);
+                (false, true) => {
+                    if b_lift > 0 {
+                        core::cmp::Ordering::Greater
+                    } else if a_lift > 0 {
+                        core::cmp::Ordering::Less
+                    } else {
+                        core::cmp::Ordering::Equal
+                    }
                 }
-                active_col = active_col.saturating_add(u128::from(pos.collateral));
-            }
-            let denom = counted_alpha
-                .saturating_add(split.returned_alpha)
-                .saturating_add(active_col);
+                (false, false) => {
+                    let lhs = u128::from(a_lift).saturating_mul(u128::from(b_col));
+                    let rhs = u128::from(b_lift).saturating_mul(u128::from(a_col));
+                    rhs.cmp(&lhs)
+                }
+            },
+        );
+        let base_denom = counted_alpha.saturating_add(split.returned_alpha);
+        let mut lifted_sum = longs
+            .iter()
+            .fold(0u64, |sum, (_, _, pos)| sum.saturating_add(pos.lifted_tao));
+        let mut active_col = longs.iter().fold(0u128, |sum, (_, _, pos)| {
+            sum.saturating_add(u128::from(pos.collateral))
+        });
+        for (idx, lift, col) in order {
+            let denom = base_denom.saturating_add(active_col);
             let with_lifts = split.pot.saturating_add(lifted_sum);
-            let mut removed_any = false;
-            for ((_, _, pos), is_active) in longs.iter().zip(&mut active) {
-                if !*is_active {
-                    continue;
+            if pro_rata_floor(with_lifts, col, denom) < lift {
+                if let Some(slot) = active.get_mut(idx) {
+                    *slot = false;
                 }
-                let share = pro_rata_floor(with_lifts, pos.collateral, denom);
-                if share < pos.lifted_tao {
-                    *is_active = false;
-                    removed_any = true;
-                }
+                lifted_sum = lifted_sum.saturating_sub(lift);
+                active_col = active_col.saturating_sub(u128::from(col));
+            } else {
+                break;
             }
-            if !removed_any {
-                break (lifted_sum, denom);
-            }
-        };
+        }
+        let effective_lifted = lifted_sum;
+        let denominator = base_denom.saturating_add(active_col);
         let with_lifts = split.pot.saturating_add(effective_lifted);
         let price = pot_price(with_lifts, denominator);
         // The first pass: what each long is owed. Nothing moves.

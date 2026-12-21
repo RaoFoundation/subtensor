@@ -318,12 +318,40 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
                 continue;
             }
             if Self::is_dissolving(netuid) {
-                if let Some((source, _)) = BuyLongLockedCollateral::<T>::get(netuid, new) {
+                if let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, new) {
                     pallet_subtensor::Pallet::<T>::add_locking_coldkey(&source, netuid, new);
                     if !pallet_subtensor::Lock::<T>::contains_key((old, netuid, &source)) {
                         pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(
                             &source, netuid, old,
                         );
+                    }
+                    // Preserve or re-bucket the aggregate policy so Phase 2.1 `on_dissolve`
+                    // debits the same aggregate bucket that holds this buy-long's mass.
+                    let source_perpetual =
+                        pallet_subtensor::Pallet::<T>::is_perpetual_lock(old, netuid);
+                    let dest_explicit = pallet_subtensor::DecayingLock::<T>::get(new, netuid);
+                    if dest_explicit.is_none() && source_perpetual {
+                        pallet_subtensor::DecayingLock::<T>::insert(new, netuid, false);
+                    } else if dest_explicit.is_some_and(|decaying| decaying == source_perpetual) {
+                        let dest_perpetual =
+                            pallet_subtensor::Pallet::<T>::is_perpetual_lock(new, netuid);
+                        let moved = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
+                            new,
+                            netuid,
+                            &source,
+                            &source,
+                            &lock,
+                            None,
+                            Some(source_perpetual),
+                            Some(dest_perpetual),
+                            Some(source_perpetual),
+                            true,
+                        );
+                        if let Some(moved) = moved {
+                            BuyLongLockedCollateral::<T>::insert(netuid, new, (source, moved));
+                        } else {
+                            Self::remove_buy_long_locked_collateral(netuid, new, &source);
+                        }
                     }
                 }
                 continue;
@@ -422,6 +450,61 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
     /// O(1) lookup of whether any live position of `coldkey` references `hotkey`.
     fn uses_staking_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
         HolderHotkeyUseCount::<T>::get(coldkey, hotkey) > 0
+    }
+
+    fn has_non_moving_hotkey_use(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        moving_netuid: Option<NetUid>,
+    ) -> bool {
+        let total = HolderHotkeyUseCount::<T>::get(coldkey, hotkey);
+        if total == 0 {
+            return false;
+        }
+        match moving_netuid {
+            Some(netuid) if !netuid.is_root() => {
+                // On a non-root single-subnet swap, only a locked buy-long on `netuid`
+                // moves to `new_hotkey`. Any long, unlocked buy-long, other-subnet
+                // buy-long, or root-collateral short remains on `hotkey`.
+                let moving = u32::from(
+                    BuyLongLockedCollateral::<T>::get(netuid, coldkey)
+                        .is_some_and(|(source, _)| source == *hotkey),
+                );
+                total > moving
+            }
+            Some(_) => {
+                // Root-only swap moves root-collateral shorts; any long or buy-long stays.
+                if RootStakeLockedTotal::<T>::get(coldkey, hotkey) == 0 {
+                    return true;
+                }
+                let moving_shorts = HolderPositions::<T>::get(coldkey)
+                    .into_iter()
+                    .filter(|(side, n)| {
+                        *side == Side::Short
+                            && crate::ShortRootCollateral::<T>::get(*n, coldkey)
+                                .is_some_and(|lock| lock.hotkey == *hotkey)
+                    })
+                    .count() as u32;
+                total > moving_shorts
+            }
+            None => {
+                // All-subnet swap moves root-collateral shorts and locked buy-longs, but
+                // never moves `LongPositions` or unlocked `BuyLongPositions`.
+                HolderPositions::<T>::get(coldkey)
+                    .into_iter()
+                    .any(|(side, n)| match side {
+                        Side::Short => false,
+                        Side::Long => LongPositions::<T>::get(n, coldkey)
+                            .is_some_and(|pos| pos.hotkey == *hotkey),
+                        Side::BuyLong => {
+                            BuyLongPositions::<T>::get(n, coldkey)
+                                .is_some_and(|pos| pos.hotkey == *hotkey)
+                                && BuyLongLockedCollateral::<T>::get(n, coldkey)
+                                    .is_none_or(|(source, _)| source != *hotkey)
+                        }
+                    })
+            }
+        }
     }
 
     fn alpha_held_per_subnet() -> (BTreeMap<NetUid, u128>, u64) {
@@ -634,6 +717,17 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             pos.hotkey = new_hotkey.clone();
             BuyLongPositions::<T>::insert(netuid, coldkey, pos);
             Self::move_holder_hotkey_use(coldkey, old_hotkey, new_hotkey);
+            if old_hotkey != new_hotkey {
+                // Release `old_hotkey` first when no stake or remaining lending position
+                // keeps it, so adding `new_hotkey` does not grow `StakingHotkeys` for
+                // buy-long-only holders at the hotkey limit or with growth-rejection set.
+                pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(coldkey, old_hotkey);
+                pallet_subtensor::StakingHotkeys::<T>::mutate(coldkey, |hotkeys| {
+                    if !hotkeys.contains(new_hotkey) {
+                        hotkeys.push(new_hotkey.clone());
+                    }
+                });
+            }
         }
         if let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, coldkey)
             && source == *old_hotkey

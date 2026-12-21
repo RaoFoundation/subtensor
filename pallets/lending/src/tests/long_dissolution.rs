@@ -119,13 +119,11 @@ fn begin(netuid: NetUid) -> PotSplit {
     let (effective_lifted, active_col) = loop {
         let mut lifted_sum = 0u64;
         let mut col_sum = 0u128;
-        for ((side, col, lift), &is_active) in longs.iter().zip(&active) {
+        for ((_, col, lift), &is_active) in longs.iter().zip(&active) {
             if !is_active {
                 continue;
             }
-            if *side == crate::types::Side::Long {
-                lifted_sum = lifted_sum.saturating_add(*lift);
-            }
+            lifted_sum = lifted_sum.saturating_add(*lift);
             col_sum = col_sum.saturating_add(u128::from(*col));
         }
         let denom = counted.saturating_add(ret).saturating_add(col_sum);
@@ -1341,38 +1339,168 @@ fn legacy_dissolution_does_not_count_lifted_alpha_back() {
 }
 
 #[test]
-fn followup_13_buy_long_dissolution_does_not_double_count_lifted_tao() {
+fn followup_13_buy_long_dissolution_preserves_double_entry_conservation() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
+        // Legacy subnet (returned_alpha == 0) where the buyer is the sole staker so
+        // double-entry conservation requires the entire pot to be paid back to the buyer.
+        for who in [alice(), bob(), carol(), dave()] {
+            let s = stake(who, netuid);
+            SubtensorModule::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+                &long_hotkey(),
+                &who,
+                netuid,
+                subtensor_runtime_common::AlphaBalance::from(s),
+            );
+            pallet_subtensor::SubnetAlphaOut::<Test>::mutate(netuid, |t| {
+                *t -= subtensor_runtime_common::AlphaBalance::from(s)
+            });
+        }
         let buyer = holder(1, netuid, 10_000 * RAO);
         begin_block_on(netuid);
         assert_ok!(open_buy_long(buyer, netuid, LIFT, 10_000 * RAO));
         let pos = buy_long(buyer, netuid).unwrap();
         let pot_before = pot(netuid);
-        let before = staker_balances();
 
+        // Make legacy dissolution (does not count pool alpha).
+        pallet_subtensor::NetworkRegisteredAt::<Test>::insert(netuid, 0u64);
         let split = begin(netuid);
-        // BuyLong spent its lifted TAO back into SubnetTAO, so `split.lifted` must be 0
-        // (not double-counting `pos.lifted_tao` on top of `split.pot`).
-        assert_eq!(split.lifted, 0);
-        assert_eq!(split.with_lifts(), pot_before);
+        assert_eq!(split.returned_alpha, 0);
+        // Double-entry conservation: BuyLong's `lifted_tao` is included in `split.lifted`
+        // because its collateral is in `split.alpha` and `lifted_tao` is deducted from its share.
+        assert_eq!(split.lifted, pos.lifted_tao);
+        assert_eq!(split.with_lifts(), pot_before + pos.lifted_tao);
 
+        let pot_acct = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        let payable = SubtensorModule::get_keep_alive_balance(&pot_acct)
+            .to_u64()
+            .min(pot_before);
         System::reset_events();
         let done = settle_now(netuid);
         let seen = settled_longs(&lending_events());
         assert_eq!(seen.len(), 1);
-        let expected_share = pro_rata_floor(
-            pot_before,
-            pos.collateral,
-            split.alpha + split.returned_alpha,
-        );
+        let expected_share =
+            pro_rata_floor(pot_before + pos.lifted_tao, pos.collateral, split.alpha);
         let expected_owed = expected_share.saturating_sub(pos.lifted_tao);
-        assert_eq!(seen[0].3, expected_owed);
-        assert_eq!(done.pot_taken, expected_owed);
+        // Sole staker on legacy subnet: buyer gets the entire payable pot (pot_before - ED),
+        // not shortchanged by `lifted_tao`.
+        let expected_paid = expected_owed.min(payable);
+        assert_eq!(seen[0].3, expected_paid);
+        assert_eq!(done.pot_taken, expected_paid);
+        assert!(
+            done.pot_taken.abs_diff(payable) <= 1,
+            "sole-staker BuyLong must conserve the pot: paid={}, payable={}",
+            done.pot_taken,
+            payable
+        );
+        assert_invariants();
+    });
+}
 
-        dissolve_rest(netuid);
-        let staker_total: u64 = staker_gains(&before).iter().sum();
-        assert!(staker_total > 0);
+#[test]
+fn dissolution_peel_preserves_coresident_solvent_long_with_underwater_buy_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        uncap_longs();
+        uncover_longs();
+        // Configure exact parameters: P = 1_000 RAO, C0 = 100_000 RAO (single staker alice),
+        // underwater BuyLong(col = 40_000 RAO, lift = 500 RAO),
+        // solvent Long(col = 12_000 RAO, lift = 100 RAO).
+        for who in [bob(), carol(), dave()] {
+            let s = stake(who, netuid);
+            SubtensorModule::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+                &long_hotkey(),
+                &who,
+                netuid,
+                subtensor_runtime_common::AlphaBalance::from(s),
+            );
+            pallet_subtensor::SubnetAlphaOut::<Test>::mutate(netuid, |t| {
+                *t -= subtensor_runtime_common::AlphaBalance::from(s)
+            });
+        }
+        assert_eq!(stake(alice(), netuid), 100_000 * RAO);
+        let uw_buyer = holder(1, netuid, 40_000 * RAO);
+        let sv_long = holder(2, netuid, 12_000 * RAO);
+        begin_block_on(netuid);
+        assert_ok!(open_buy_long(uw_buyer, netuid, 500 * RAO, 40_000 * RAO));
+        assert_ok!(open_long(sv_long, netuid, 100 * RAO, 12_000 * RAO));
+
+        // Pin exact collateral of the BuyLong to 40_000 RAO (updating LongCollateralTotal too)
+        // and set SubnetTAO = 1_000 RAO on a legacy subnet (returned_alpha = 0).
+        let bl = buy_long(uw_buyer, netuid).unwrap();
+        let extra_col = bl.collateral.saturating_sub(40_000 * RAO);
+        crate::BuyLongPositions::<Test>::mutate(netuid, uw_buyer, |p| {
+            p.as_mut().unwrap().collateral = 40_000 * RAO;
+        });
+        crate::LongCollateralTotal::<Test>::mutate(netuid, |t| *t -= extra_col);
+        pallet_subtensor::SubnetAlphaOut::<Test>::mutate(netuid, |t| {
+            *t -= subtensor_runtime_common::AlphaBalance::from(extra_col)
+        });
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(1_000 * RAO));
+        let pot_acct = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        let cur = balance(&pot_acct);
+        if cur < 1_000 * RAO + EXISTENTIAL_DEPOSIT {
+            fund(&pot_acct, 1_000 * RAO + EXISTENTIAL_DEPOSIT - cur);
+        }
+        pallet_subtensor::NetworkRegisteredAt::<Test>::insert(netuid, 0u64);
+
+        flag(netuid);
+        System::reset_events();
+        let done = settle_now(netuid);
+        let seen = settled_longs(&lending_events());
+        let uw = seen.iter().find(|e| e.0 == uw_buyer).unwrap();
+        let sv = seen.iter().find(|e| e.0 == sv_long).unwrap();
+
+        // BuyLong (500/40k = 0.0125 > 1100/112k = 0.00982) is peeled as underwater (refund = 0).
+        assert_eq!(uw.3, 0);
+        // Solvent Long (100/12k = 0.00833 < 1100/112k = 0.00982) gets its exact pro-rata share
+        // of (1000 + 100) / (100_000 + 12_000) * 12_000 - 100 = 117.857... - 100 = 17.857... RAO!
+        let expected_share = pro_rata_floor(1_100 * RAO, 12_000 * RAO, u128::from(112_000 * RAO));
+        let expected_refund = expected_share - 100 * RAO;
+        assert!(expected_refund > 17 * RAO);
+        assert_eq!(sv.3, expected_refund);
+        assert_eq!(done.pot_taken, expected_refund);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn dissolution_peel_handles_large_n_in_single_pass_matching_fixed_point() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        uncap_longs();
+        uncover_longs();
+        // Open 120 longs with strictly increasing leverage so peeling cascades across dozens
+        // of positions in a single O(N log N) sort + O(N) pass.
+        let mut holders = Vec::new();
+        for i in 0..120u32 {
+            let lift = (10 + u64::from(i) * 2) * RAO;
+            let col = 10_000 * RAO;
+            let who = open_for(u64::from(i) + 10, netuid, lift, col);
+            holders.push((who, lift, col));
+        }
+        // Shrink pot so the highest-leverage subset is underwater and cascades.
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(2_000 * RAO));
+        let split = begin(netuid);
+        System::reset_events();
+        let done = settle_now(netuid);
+        let seen = settled_longs(&lending_events());
+        assert_eq!(seen.len(), 120);
+        let mut solvent_count = 0usize;
+        let mut underwater_count = 0usize;
+        for (who, lift, col) in &holders {
+            let (_, _, _, refund) = seen.iter().find(|e| e.0 == *who).unwrap();
+            let expected_share = share(&split, *col);
+            if expected_share < *lift {
+                assert_eq!(*refund, 0);
+                underwater_count += 1;
+            } else {
+                assert_eq!(*refund, expected_share - *lift);
+                solvent_count += 1;
+            }
+        }
+        assert!(solvent_count > 0 && underwater_count > 0);
+        assert_eq!(done.longs, 120);
         assert_invariants();
     });
 }

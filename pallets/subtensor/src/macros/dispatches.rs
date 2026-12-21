@@ -2791,7 +2791,10 @@ mod dispatches {
         /// and partial fill) and locks 100% of the newly bought alpha under the existing
         /// conviction lock system, earning `FlowLockBonusBps` on the actual TAO swapped.
         #[pallet::call_index(180)]
-        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_stake_and_lock())]
+        #[pallet::weight(
+            <T as crate::pallet::Config>::WeightInfo::add_stake_and_lock()
+                .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound())
+        )]
         pub fn add_stake_and_lock(
             origin: OriginFor<T>,
             hotkey: T::AccountId,
@@ -2799,14 +2802,20 @@ mod dispatches {
             amount_staked: TaoBalance,
             limit_price: Option<TaoBalance>,
             allow_partial: bool,
-        ) -> DispatchResult {
-            Self::do_add_stake_and_lock(
+        ) -> DispatchResultWithPostInfo {
+            let coldkey = ensure_signed(origin.clone())?;
+            let result = Self::do_add_stake_and_lock(
                 origin,
                 hotkey,
                 netuid,
                 amount_staked,
                 limit_price,
                 allow_partial,
+            );
+            Self::with_actual_weight(
+                result,
+                <T as crate::pallet::Config>::WeightInfo::add_stake_and_lock()
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
 

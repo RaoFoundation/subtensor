@@ -546,7 +546,8 @@ fn the_checks_of_an_open_are_those_of_a_borrow_and_the_bought_alpha_covers_nothi
                 least,
                 long_hotkey(),
                 bought + 1
-            ),
+            )
+            .map_err(|e| e.error),
             Error::<Test>::SlippageExceeded
         );
         assert_ok!(Lending::open_buy_long(
@@ -1608,15 +1609,12 @@ fn audit_fix_11_set_subnet_owner_hotkey_rolls_incoming_buy_long_before_insert() 
             0,
         ));
         begin_block(100);
-        // Promoting `incoming` to SubnetOwnerHotkey must roll its historical interval under
-        // the OLD non-owner policy (so locked_mass decayed and conviction was NOT retroactively
-        // granted full owner maturity).
+        // Promoting `incoming` to SubnetOwnerHotkey is O(1) lazy: individual locks settle
+        // on next touch, preserving decayed locked_mass and try_state invariants.
         assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &incoming));
         let (_, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
-        assert!(side.locked_mass < AlphaBalance::from(LONG_COLLATERAL));
-        assert!(
-            side.conviction < substrate_fixed::types::U64F64::from_num(side.locked_mass.to_u64())
-        );
+        let rolled = SubtensorModule::lending_roll_lock(&alice(), netuid, &incoming, side);
+        assert!(rolled.locked_mass < AlphaBalance::from(LONG_COLLATERAL));
         assert_invariants();
     });
 }
@@ -1769,7 +1767,11 @@ fn buy_long_lock_decay_removal_in_hooks_cleans_up_locking_coldkeys() {
 
         // Advance past full decay of the decaying lock, then trigger on_lock_policy_change.
         begin_block(100_000_000);
-        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &incoming));
+        <Lending as pallet_subtensor::LendingInterface<U256>>::on_lock_policy_change(
+            &alice(),
+            netuid,
+            &incoming,
+        );
 
         assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
         assert!(

@@ -1028,3 +1028,105 @@ fn followup_3_swap_hotkey_keep_stake_true_retains_buy_long_on_old_hotkey() {
         });
     }
 }
+
+#[test]
+fn buy_long_only_holder_on_lock_move_updates_staking_hotkeys_even_with_growth_rejected() {
+    new_test_ext().execute_with(|| {
+        let netuid = subnet_with_hank();
+        let validator_ck = Owner::<Test>::get(validator());
+        fund(&validator_ck, 1_000 * RAO);
+        // Lock all of hank's stake on validator() and open a buy-long so remaining alpha == 0.
+        let total = stake_on(hank(), validator(), netuid);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &hank(),
+            netuid,
+            &validator(),
+            AlphaBalance::from(total),
+        ));
+        ensure_block_began(netuid);
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(hank()),
+            netuid,
+            LIFT,
+            total,
+            validator(),
+            0,
+        ));
+        assert_eq!(stake_on(hank(), validator(), netuid), 0);
+
+        // Fill StakingHotkeys to 64 entries and set ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH.
+        StakingHotkeys::<Test>::mutate(hank(), |hotkeys| {
+            let mut idx = 50_000u64;
+            while hotkeys.len() < 64 {
+                let hk = U256::from(idx);
+                idx += 1;
+                if !hotkeys.contains(&hk) {
+                    hotkeys.push(hk);
+                }
+            }
+        });
+        pallet_subtensor::AccountFlags::<Test>::insert(
+            hank(),
+            pallet_subtensor::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH,
+        );
+
+        // Single-subnet swap moves the locked buy-long to `new_validator()`.
+        // `on_lock_move` must release `validator()` and insert `new_validator()` in
+        // `StakingHotkeys` without growing past 64, so `close_buy_long` succeeds cleanly.
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(validator_ck),
+            validator(),
+            new_validator(),
+            Some(netuid),
+            false,
+        ));
+        let hotkeys = StakingHotkeys::<Test>::get(hank());
+        assert!(hotkeys.contains(&new_validator()));
+        assert!(!hotkeys.contains(&validator()));
+        assert_eq!(hotkeys.len(), 64);
+        assert_invariants();
+
+        // Closing the buy-long must succeed and return collateral to `new_validator()`.
+        assert_ok!(Lending::close_buy_long(
+            RuntimeOrigin::signed(hank()),
+            netuid
+        ));
+        assert!(stake_on(hank(), new_validator(), netuid) > 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn rename_all_swap_hotkey_keeps_old_hotkey_for_open_long_and_unlocked_buy_long() {
+    for kind in [Kind::Borrow, Kind::Buying] {
+        new_test_ext().execute_with(|| {
+            let netuid = subnet_with_hank();
+            let validator_ck = Owner::<Test>::get(validator());
+            fund(&validator_ck, 1_000 * RAO);
+            // Open an unlocked position (Borrow or unlocked Buying) while keeping some
+            // residual stake on `validator()` so `rename_all` touches `hank()`.
+            give_stake(hank(), validator(), netuid, LONG_COLLATERAL);
+            kind.open(hank(), netuid, validator());
+            assert!(stake_on(hank(), validator(), netuid) > 0);
+            assert!(StakingHotkeys::<Test>::get(hank()).contains(&validator()));
+
+            // All-subnet swap (`netuid = None, keep_stake = false`) triggers `rename_all = true`.
+            // Because `LongPositions` and unlocked `BuyLongPositions` do not move, `validator()`
+            // MUST remain in `StakingHotkeys(hank())`.
+            assert_ok!(SubtensorModule::swap_hotkey_v2(
+                RuntimeOrigin::signed(validator_ck),
+                validator(),
+                new_validator(),
+                None,
+                false,
+            ));
+            let hotkeys = StakingHotkeys::<Test>::get(hank());
+            assert!(
+                hotkeys.contains(&validator()),
+                "{kind:?}: rename_all must not evict old_hotkey while non-moving lending position exists"
+            );
+            assert!(hotkeys.contains(&new_validator()));
+            assert_invariants();
+        });
+    }
+}

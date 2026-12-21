@@ -397,6 +397,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type TotalPositions<T> = StorageValue<_, u32, ValueQuery>;
 
+    /// `(block_number, count)` of new positions opened in the current block, used to bound
+    /// per-block schedule spam at extrinsic admission so `on_initialize` stays atomic.
+    #[pallet::storage]
+    pub type OpensInBlock<T: Config> = StorageValue<_, (BlockNumberFor<T>, u32), ValueQuery>;
+
     /// The alpha the open shorts of a subnet sold and owe, in rao: the sum of their `q`,
     /// minted and lift-funded alike.
     #[pallet::storage]
@@ -944,10 +949,9 @@ pub mod pallet {
         /// `Self::long_expiries_weight`). The keys the walks read are charged at the
         /// database weight (`Self::schedule_reads_weight`), the always-on slow cover price
         /// walk (`Self::short_slow_price_update_weight`), and the switch-gated pool records
-        /// (`Self::block_start_weight`). Per-block expiry and charge work is bounded by
-        /// both `MAX_ON_INITIALIZE_ACTIONS` and `on_initialize_retirement_budget()` so
-        /// `on_initialize` can never exhaust `Normal::max_total` or `MAXIMUM_BLOCK_WEIGHT`;
-        /// remaining due entries stay in `Schedule` and continue on subsequent blocks.
+        /// (`Self::block_start_weight`). Schedule spam is bounded at extrinsic admission
+        /// (`MAX_OPENS_PER_BLOCK` and `MAX_TOTAL_POSITIONS`) so every due expiry and charge
+        /// runs atomically in its block.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             // Room freed by closes in the previous block is available from this block.
             Self::clear_short_closed_counted_this_block();
@@ -955,6 +959,8 @@ pub mod pallet {
             // (always-on), and BlockStartPools (switch-gated).
             let (short_settle_price, slow_updated, recorded) = Self::step_pools_and_averages(now);
             let indexed = Self::step_debt_indexes(now);
+            let expired = Self::expire_due(now);
+            let collected = Self::collect_due(now);
             // The measured weight of `count` items of one part, or nothing for none.
             let part = |count: u32, weight: fn(u32) -> Weight| {
                 if count == 0 {
@@ -963,39 +969,20 @@ pub mod pallet {
                     weight(count)
                 }
             };
-            let base_weight = <T as Config>::WeightInfo::on_initialize_idle()
+            <T as Config>::WeightInfo::on_initialize_idle()
                 .saturating_add(short_settle_price)
                 .saturating_add(Self::short_slow_price_update_weight(slow_updated))
                 .saturating_add(Self::block_start_weight(recorded))
-                .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes));
-
-            let budget = Self::on_initialize_retirement_budget();
-            let max_actions = crate::MAX_ON_INITIALIZE_ACTIONS;
-
-            let expired = Self::expire_due_bounded(now, budget, max_actions);
-            let expired_weight = part(expired.shorts, Self::short_expiries_weight)
+                .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
+                .saturating_add(part(expired.shorts, Self::short_expiries_weight))
                 .saturating_add(part(expired.longs, Self::long_expiries_weight))
-                .saturating_add(Self::schedule_reads_weight(expired.reads))
-                .saturating_add(expired.flush_weight);
-
-            let remaining_budget = budget.saturating_sub(expired_weight);
-            let remaining_actions = if expired.taken() > 0
-                && (expired_weight.ref_time() >= budget.ref_time()
-                    || expired_weight.proof_size() >= budget.proof_size())
-            {
-                0
-            } else {
-                max_actions.saturating_sub(expired.taken() as usize)
-            };
-            let collected = Self::collect_due_bounded(now, remaining_budget, remaining_actions);
-            let collected_weight = part(collected.charges, Self::short_charges_weight)
+                .saturating_add(part(collected.charges, Self::short_charges_weight))
                 .saturating_add(part(collected.long_charges, Self::long_charges_weight))
-                .saturating_add(Self::schedule_reads_weight(collected.reads))
-                .saturating_add(collected.flush_weight);
-
-            base_weight
-                .saturating_add(expired_weight)
-                .saturating_add(collected_weight)
+                .saturating_add(Self::schedule_reads_weight(
+                    expired.reads.saturating_add(collected.reads),
+                ))
+                .saturating_add(collected.flush_weight)
+                .saturating_add(expired.flush_weight)
         }
 
         fn on_runtime_upgrade() -> Weight {
@@ -1055,16 +1042,25 @@ pub mod pallet {
         /// `hotkey`, lifts `lifted_tao` and the matching alpha out of the pool and pays the
         /// TAO to the caller. The collateral is fixed here: it is never topped up.
         #[pallet::call_index(2)]
-        #[pallet::weight(<T as Config>::WeightInfo::open_long())]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::open_long()
+                .saturating_add(pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_bound())
+        )]
         pub fn open_long(
             origin: OriginFor<T>,
             netuid: NetUid,
             lifted_tao: u64,
             collateral_alpha: u64,
             hotkey: T::AccountId,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
-            Self::do_open_long(&who, netuid, lifted_tao, collateral_alpha, &hotkey)
+            let result = Self::do_open_long(&who, netuid, lifted_tao, collateral_alpha, &hotkey);
+            pallet_subtensor::Pallet::<T>::with_actual_weight(
+                result,
+                <T as Config>::WeightInfo::open_long().saturating_add(
+                    pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_actual(&who),
+                ),
+            )
         }
 
         /// Closes the caller's whole long on `netuid`: settles the accrued interest from the
@@ -1131,7 +1127,10 @@ pub mod pallet {
         /// locked with the collateral. The caller does not receive the TAO. Refused if the
         /// buy returns less than `min_alpha_out`.
         #[pallet::call_index(4)]
-        #[pallet::weight(<T as Config>::WeightInfo::open_buy_long())]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::open_buy_long()
+                .saturating_add(pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_bound())
+        )]
         pub fn open_buy_long(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -1139,15 +1138,21 @@ pub mod pallet {
             collateral_alpha: u64,
             hotkey: T::AccountId,
             min_alpha_out: u64,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
-            Self::do_open_buy_long(
+            let result = Self::do_open_buy_long(
                 &who,
                 netuid,
                 lifted_tao,
                 collateral_alpha,
                 &hotkey,
                 min_alpha_out,
+            );
+            pallet_subtensor::Pallet::<T>::with_actual_weight(
+                result,
+                <T as Config>::WeightInfo::open_buy_long().saturating_add(
+                    pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_actual(&who),
+                ),
             )
         }
 
@@ -1257,31 +1262,15 @@ pub mod pallet {
     }
 }
 
-/// Maximum number of position expiries + interest charges `on_initialize` will
-/// process in a single block. Remaining due entries stay in `Schedule` and are
-/// picked up on subsequent blocks.
-pub const MAX_ON_INITIALIZE_ACTIONS: usize = 64;
+/// Global cap on total live lending positions across all subnets, enforced at extrinsic
+/// admission to bound `on_initialize` schedule work without paginating expiry/charge hooks.
+pub const MAX_TOTAL_POSITIONS: u32 = 2_048;
+
+/// Per-block cap on newly opened lending positions, enforced at extrinsic admission so no
+/// single `END_SET_BLOCKS` expiry window can be spammed unboundedly.
+pub const MAX_OPENS_PER_BLOCK: u32 = 512;
 
 impl<T: Config> Pallet<T> {
-    /// Per-block weight budget for `on_initialize` expiries and interest charges so
-    /// retirement work can never exhaust `Normal::max_total` or `MAXIMUM_BLOCK_WEIGHT`.
-    #[must_use]
-    pub fn on_initialize_retirement_budget() -> frame_support::weights::Weight {
-        use frame_support::traits::Get as _;
-        let weights = <T as frame_system::Config>::BlockWeights::get();
-        let normal_max = weights
-            .get(frame_support::dispatch::DispatchClass::Normal)
-            .max_total
-            .unwrap_or(weights.max_block);
-        let cap_ref_time = (weights.max_block.ref_time() / 20)
-            .saturating_mul(3)
-            .min(normal_max.ref_time() / 4);
-        let cap_proof_size = (weights.max_block.proof_size() / 20)
-            .saturating_mul(3)
-            .min(normal_max.proof_size() / 4);
-        frame_support::weights::Weight::from_parts(cap_ref_time, cap_proof_size)
-    }
-
     pub(crate) fn inc_holder_hotkey_use(coldkey: &T::AccountId, hotkey: &T::AccountId) {
         HolderHotkeyUseCount::<T>::mutate(coldkey, hotkey, |count| {
             *count = count.saturating_add(1);

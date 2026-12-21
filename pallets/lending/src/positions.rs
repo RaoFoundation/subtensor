@@ -511,11 +511,26 @@ impl<T: Config> Pallet<T> {
         charge_by: BlockNumberFor<T>,
         opened_at: BlockNumberFor<T>,
     ) -> DispatchResult {
-        Self::schedule_charge(side, netuid, who, charge_by);
-        Self::schedule_end(side, netuid, who, opened_at);
+        ensure!(
+            TotalPositions::<T>::get() < crate::MAX_TOTAL_POSITIONS,
+            Error::<T>::TooManyPositions
+        );
+        let (last_block, opens_count) = crate::OpensInBlock::<T>::get();
+        let current_opens = if last_block == opened_at {
+            opens_count
+        } else {
+            0
+        };
+        ensure!(
+            current_opens < crate::MAX_OPENS_PER_BLOCK,
+            Error::<T>::TooManyPositions
+        );
         HolderPositions::<T>::try_append(who, (side, netuid))
             .map_err(|()| Error::<T>::TooManyPositions)?;
+        Self::schedule_charge(side, netuid, who, charge_by);
+        Self::schedule_end(side, netuid, who, opened_at);
         TotalPositions::<T>::mutate(|count| *count = count.saturating_add(1));
+        crate::OpensInBlock::<T>::put((opened_at, current_opens.saturating_add(1)));
         Ok(())
     }
 

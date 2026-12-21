@@ -295,21 +295,9 @@ fn a_cut_that_makes_many_shorts_due_ends_them_all_in_the_next_block() {
         System::set_block_number(15_000);
         set_duration(7_200);
         assert!(Lending::ends_by(Side::Short, 1) < 15_000);
-        // Per-block retirement budget caps how many shorts end in a single block,
-        // and subsequent blocks finish the remaining due shorts.
+        // There is no per-block budget: the next block ends all 150.
         System::reset_events();
         step_lending(1);
-        let first_block = expiries().len();
-        assert!(
-            first_block > 0 && first_block < 150,
-            "first block must make progress while capping retirements (got {first_block})"
-        );
-        for _ in 0..10 {
-            if TotalPositions::<Test>::get() == 0 {
-                break;
-            }
-            step_lending(1);
-        }
         assert_eq!(expiries().len(), 150);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid).0, 0);
@@ -717,19 +705,7 @@ fn property_ends_are_in_their_window_ordered_and_bounded() {
                 let past = open.iter().filter(|(_, _, ended)| *ended).count();
                 System::reset_events();
                 jump_lending_to(now);
-                let mut expired = expiries();
-                if expired.len() < past {
-                    // Per-block retirement cap may defer excess past-window shorts to
-                    // subsequent blocks; step until all past-window shorts are retired.
-                    assert!(
-                        !expired.is_empty(),
-                        "seed {seed}: must make progress on due expiries"
-                    );
-                    while expired.len() < past {
-                        step_lending(1);
-                        expired = expiries();
-                    }
-                }
+                let expired = expiries();
                 assert!(expired.len() >= past, "seed {seed}");
                 ended_in_all += expired.len();
                 // The oldest set first; shorts of one set in the order of their tickets.

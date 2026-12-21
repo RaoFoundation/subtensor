@@ -953,11 +953,11 @@ impl<T: Config> Pallet<T> {
         Self::set_subnet_owner_hotkey_weighing(netuid, hotkey).map(|_| ())
     }
 
-    /// Bounded, weight-reporting variant of [`Self::set_subnet_owner_hotkey`].
+    /// O(1), weight-reporting variant of [`Self::set_subnet_owner_hotkey`].
     ///
-    /// Caps the number of `LockingColdkeys` entries rolled on each of the outgoing and
-    /// incoming hotkeys to `MAX_OWNER_HOTKEY_LOCKER_ROLLS` before mutating state so
-    /// neither `sudo_set_sn_owner_hotkey` nor `block_step` can blow the block weight limit.
+    /// Rolls only the two hotkey aggregates on the outgoing and incoming hotkeys and records
+    /// `LastOwnerHotkeyLostBlock` so individual locks settle lazily on next touch. Never
+    /// rejects on locker count.
     pub fn set_subnet_owner_hotkey_weighing(
         netuid: NetUid,
         hotkey: &T::AccountId,
@@ -968,37 +968,8 @@ impl<T: Config> Pallet<T> {
             Error::<T>::CannotUseSystemAccount
         );
 
-        let limit = Self::MAX_OWNER_HOTKEY_LOCKER_ROLLS as usize;
         let old_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
-        let old_lockers: Vec<T::AccountId> =
-            LockingColdkeys::<T>::iter_key_prefix((netuid, &old_hotkey))
-                .take(limit.saturating_add(1))
-                .collect();
-        ensure!(
-            old_lockers.len() <= limit,
-            sp_runtime::DispatchError::Other("TooManyLockingColdkeys")
-        );
-
-        let new_lockers: Vec<T::AccountId> = if *hotkey != old_hotkey {
-            let lockers: Vec<T::AccountId> =
-                LockingColdkeys::<T>::iter_key_prefix((netuid, hotkey))
-                    .take(limit.saturating_add(1))
-                    .collect();
-            ensure!(
-                lockers.len() <= limit,
-                sp_runtime::DispatchError::Other("TooManyLockingColdkeys")
-            );
-            lockers
-        } else {
-            Vec::new()
-        };
-
-        let mut weight =
-            Self::roll_forward_subnet_owner_locks_for(netuid, &old_hotkey, &old_lockers);
-        for coldkey in &new_lockers {
-            T::Lending::on_lock_policy_change(coldkey, netuid, hotkey);
-            weight.saturating_accrue(Self::lending_lock_change_weight());
-        }
+        let weight = Self::roll_forward_subnet_owner_aggregates(netuid, &old_hotkey, hotkey);
         SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
         Self::retarget_auto_parent_on_owner_change(netuid, &old_hotkey, hotkey);
         Self::deposit_event(Event::SubnetOwnerHotkeySet(netuid, hotkey.clone()));

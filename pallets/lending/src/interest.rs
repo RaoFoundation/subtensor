@@ -247,24 +247,10 @@ impl<T: Config> Pallet<T> {
         <T as Config>::WeightInfo::expire_longs(count)
     }
 
-    /// Unbounded test/benchmark helper calling [`Self::collect_due_bounded`].
-    #[cfg(any(test, feature = "runtime-benchmarks"))]
+    /// Runs every charge that fires at `now`, shorts and longs as the walk finds them, with
+    /// no per-block budget. A default is part of its charge.
     pub(crate) fn collect_due(now: BlockNumberFor<T>) -> Collected {
-        Self::collect_due_bounded(now, Weight::MAX, usize::MAX)
-    }
-
-    /// Runs scheduled charges that fire at `now`, bounded by `weight_budget` and
-    /// `max_actions`. Any remaining due entries stay in `Schedule` and continue on
-    /// subsequent blocks. A default is part of its charge.
-    pub(crate) fn collect_due_bounded(
-        now: BlockNumberFor<T>,
-        weight_budget: Weight,
-        max_actions: usize,
-    ) -> Collected {
-        if max_actions == 0 {
-            return Collected::default();
-        }
-        let fired = Self::fired_bounded(Lane::Charge, now, max_actions);
+        let fired = Self::fired(Lane::Charge, now);
         let mut collected = Collected {
             reads: fired.reads,
             ..Default::default()
@@ -272,50 +258,24 @@ impl<T: Config> Pallet<T> {
         if fired.entries.is_empty() {
             return collected;
         }
-        let part = |count: u32, weight: fn(u32) -> Weight| {
-            if count == 0 {
-                Weight::zero()
-            } else {
-                weight(count)
-            }
-        };
-        let reads_weight = Self::schedule_reads_weight(collected.reads);
         let lending = LendingParamsStore::<T>::get();
-        let mut actions = 0usize;
         for entry in fired.entries {
-            if actions >= max_actions {
-                break;
-            }
-            let (next_charges, next_long_charges) = match entry.side {
-                Side::Short => (collected.charges.saturating_add(1), collected.long_charges),
-                Side::Long | Side::BuyLong => {
-                    (collected.charges, collected.long_charges.saturating_add(1))
-                }
-            };
-            let candidate_weight = reads_weight
-                .saturating_add(part(next_charges, Self::short_charges_weight))
-                .saturating_add(part(next_long_charges, Self::long_charges_weight))
-                .saturating_add(collected.flush_weight);
-            if actions > 0 && !candidate_weight.all_lte(weight_budget) {
-                break;
-            }
             Self::take_fired(Lane::Charge, &entry);
-            actions = actions.saturating_add(1);
             let (netuid, who) = (entry.netuid, &entry.who);
             let (defaulted, flush_weight) = match entry.side {
                 Side::Short => {
-                    collected.charges = next_charges;
+                    collected.charges = collected.charges.saturating_add(1);
                     Self::charge_due(netuid, who, now, &lending)
                 }
                 Side::Long => {
-                    collected.long_charges = next_long_charges;
+                    collected.long_charges = collected.long_charges.saturating_add(1);
                     (
                         Self::charge_long_due(netuid, who, now, &lending),
                         Weight::zero(),
                     )
                 }
                 Side::BuyLong => {
-                    collected.long_charges = next_long_charges;
+                    collected.long_charges = collected.long_charges.saturating_add(1);
                     (
                         Self::charge_buy_long_due(netuid, who, now, &lending),
                         Weight::zero(),

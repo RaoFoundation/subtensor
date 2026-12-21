@@ -452,6 +452,18 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         )
     }
 
+    fn has_non_moving_hotkey_use(
+        coldkey: &AccountId,
+        hotkey: &AccountId,
+        moving_netuid: Option<NetUid>,
+    ) -> bool {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::has_non_moving_hotkey_use(
+            coldkey,
+            hotkey,
+            moving_netuid,
+        )
+    }
+
     fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64) {
         <Lending as pallet_subtensor::LendingInterface<AccountId>>::alpha_held_per_subnet()
     }
@@ -645,14 +657,18 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
             .max(hashed_mldsa)
             .max(hashed_falcon);
 
-        // Worst-case wrapper + EVM overhead: 2 layers of `Utility::as_protected_derivative`
-        // (strictly dominates Proxy / Multisig / single-layer wrappers) plus EVM call overhead
-        // so Hashed PQ `EVM::call`, `Utility::as_protected_derivative`, and 2-layer Hashed
-        // wrappers all fit under `Normal::max_extrinsic`.
-        let protected_derivative_layer =
-            <<Runtime as pallet_utility::Config>::WeightInfo as pallet_utility::WeightInfo>::as_protected_derivative()
-                .saturating_add(RocksDbWeight::get().reads(1));
-        let two_layer_wrapper = protected_derivative_layer.saturating_mul(2);
+        // Wrapper + EVM overhead: covers Proxy, Multisig, and EVM::call dispatch so
+        // PQ/Hashed direct swaps, Proxy/Multisig wrappers, and EVM::call all fit under
+        // `Normal::max_extrinsic` without collapsing the lending position cap.
+        let proxy_overhead =
+            <<Runtime as pallet_subtensor_proxy::Config>::WeightInfo as pallet_subtensor_proxy::WeightInfo>::proxy(
+                <Runtime as pallet_subtensor_proxy::Config>::MaxProxies::get(),
+            );
+        let multisig_overhead =
+            <<Runtime as pallet_multisig::Config>::WeightInfo as pallet_multisig::WeightInfo>::as_multi_complete(
+                <Runtime as pallet_multisig::Config>::MaxSignatories::get(),
+                CONSERVATIVE_CALL_LEN,
+            );
         let evm_overhead =
             <Runtime as pallet_evm::Config>::GasWeightMapping::gas_to_weight(50_000, true)
                 .saturating_add(evm_origin::HashedAddressMapping::extra_read_weight());
@@ -664,7 +680,7 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
             .saturating_add(subtensor)
             .saturating_add(pq)
             .saturating_add(worst_auth)
-            .saturating_add(two_layer_wrapper.max(evm_overhead))
+            .saturating_add(proxy_overhead.max(multisig_overhead).max(evm_overhead))
     }
 
     fn coldkey_swap_cost() -> Option<TaoBalance> {
