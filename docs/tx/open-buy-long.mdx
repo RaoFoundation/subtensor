@@ -42,7 +42,7 @@ decimal strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_buy_long`](/code/pallets/lending/src/lib.rs#L1054-L1073) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_buy_long`](/code/pallets/lending/src/lib.rs#L1129-L1157) |
 
 ## Parameters
 
@@ -98,11 +98,14 @@ result = sub.execute_tool("open_buy_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_buy_long` — [`pallets/lending/src/lib.rs#L1056`](/code/pallets/lending/src/lib.rs#L1054-L1073):
+`Lending.open_buy_long` — [`pallets/lending/src/lib.rs#L1134`](/code/pallets/lending/src/lib.rs#L1129-L1157):
 
 ```rust
 #[pallet::call_index(4)]
-#[pallet::weight(<T as Config>::WeightInfo::open_buy_long())]
+#[pallet::weight(
+    <T as Config>::WeightInfo::open_buy_long()
+        .saturating_add(pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_bound())
+)]
 pub fn open_buy_long(
     origin: OriginFor<T>,
     netuid: NetUid,
@@ -110,19 +113,25 @@ pub fn open_buy_long(
     collateral_alpha: u64,
     hotkey: T::AccountId,
     min_alpha_out: u64,
-) -> DispatchResult {
+) -> DispatchResultWithPostInfo {
     let who = ensure_signed(origin)?;
-    Self::do_open_buy_long(
+    let result = Self::do_open_buy_long(
         &who,
         netuid,
         lifted_tao,
         collateral_alpha,
         &hotkey,
         min_alpha_out,
+    );
+    pallet_subtensor::Pallet::<T>::with_actual_weight(
+        result,
+        <T as Config>::WeightInfo::open_buy_long().saturating_add(
+            pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_actual(&who),
+        ),
     )
 }
 ```
 
-Delegates to [`do_open_buy_long`](/code/pallets/lending/src/buy_longs.rs#L99).
+Delegates to [`do_open_buy_long`](/code/pallets/lending/src/buy_longs.rs#L111).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

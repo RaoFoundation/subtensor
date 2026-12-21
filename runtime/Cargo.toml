@@ -402,6 +402,7 @@ try-runtime = [
 	"pallet-commitments/try-runtime",
 	"pallet-crowdloan/try-runtime",
 	"pallet-lending/try-runtime",
+	"subtensor-transaction-fee/try-runtime",
 	"pallet-babe/try-runtime",
 	"pallet-session/try-runtime",
 	"pallet-staking/try-runtime",

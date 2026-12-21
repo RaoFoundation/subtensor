@@ -284,7 +284,9 @@ fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         accrual: LongAccrual { seen, remainder: 0 },
         charge_by,
     };
+    let hotkey = pos.hotkey.clone();
     LongPositions::<T>::insert(netuid, who, pos);
+    Pallet::<T>::inc_holder_hotkey_use(who, &hotkey);
     Pallet::<T>::add_position_records(Side::Long, netuid, who, charge_by, now)
         .expect("the holder has room");
     LongLiftTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(LONG_LIFT));
@@ -866,7 +868,8 @@ mod benchmarks {
     }
 
     /// The re-key of a coldkey swap that moves `n` shorts, each with its custody, its
-    /// scheduled charge and its expiry entry.
+    /// scheduled charge and its expiry entry. The checked-in formula is measured through
+    /// 32; the wallet cap may be larger than the single-call swap admission cap.
     #[benchmark]
     fn rekey_positions(n: Linear<1, { T::MaxPositionsPerHolder::get() }>) {
         let old: T::AccountId = account("old", 0, 0);
@@ -889,7 +892,8 @@ mod benchmarks {
     }
 
     /// The re-key of a coldkey swap that moves `n` longs, each with its scheduled charge
-    /// and its expiry entry.
+    /// and its expiry entry. The checked-in formula is measured through 32; the wallet cap
+    /// may be larger than the single-call swap admission cap.
     #[benchmark]
     fn rekey_long_positions(n: Linear<1, { T::MaxPositionsPerHolder::get() }>) {
         let old: T::AccountId = account("old", 0, 0);

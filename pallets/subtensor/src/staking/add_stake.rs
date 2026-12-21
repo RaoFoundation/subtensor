@@ -42,7 +42,7 @@ impl<T: Config> Pallet<T> {
         Self::ensure_add_stake_input_within_swap_limit(netuid, stake_to_be_added)?;
 
         // 2. Validate user input
-        Self::validate_add_stake(
+        let prepared_swap = Self::validate_add_stake_with_prepared(
             &coldkey,
             &hotkey,
             netuid,
@@ -53,13 +53,14 @@ impl<T: Config> Pallet<T> {
 
         // 3. Swap the stake into alpha on the subnet and increase counters.
         // Emit the staking event.
-        Self::stake_into_subnet(
+        Self::stake_into_subnet_with_prepared(
             &hotkey,
             &coldkey,
             netuid,
             stake_to_be_added,
             T::SwapInterface::max_price(),
             false,
+            prepared_swap,
         )
     }
 
@@ -116,7 +117,7 @@ impl<T: Config> Pallet<T> {
         }
 
         // 3. Validate user input
-        Self::validate_add_stake(
+        let prepared_swap = Self::validate_add_stake_with_prepared(
             &coldkey,
             &hotkey,
             netuid,
@@ -132,13 +133,14 @@ impl<T: Config> Pallet<T> {
 
         // 5. Swap the stake into alpha on the subnet and increase counters.
         // Emit the staking event.
-        Self::stake_into_subnet(
+        Self::stake_into_subnet_with_prepared(
             &hotkey,
             &coldkey,
             netuid,
             possible_stake,
             limit_price,
             false,
+            prepared_swap,
         )
     }
 
@@ -163,7 +165,7 @@ impl<T: Config> Pallet<T> {
                 let (tao_spent, alpha_out) = if let Some(limit) = limit_price {
                     let max_amount: TaoBalance = Self::get_max_amount_add(netuid, limit)?.into();
                     let possible_stake = amount_staked.min(max_amount);
-                    Self::validate_add_stake(
+                    let prepared_swap = Self::validate_add_stake_with_prepared(
                         &coldkey,
                         &hotkey,
                         netuid,
@@ -174,16 +176,17 @@ impl<T: Config> Pallet<T> {
                     if Self::get_owning_coldkey_for_hotkey(&hotkey) != coldkey {
                         Self::maybe_become_delegate(&hotkey);
                     }
-                    Self::stake_into_subnet_with_paid(
+                    Self::stake_into_subnet_with_paid_and_prepared(
                         &hotkey,
                         &coldkey,
                         netuid,
                         possible_stake,
                         limit,
                         false,
+                        prepared_swap,
                     )?
                 } else {
-                    Self::validate_add_stake(
+                    let prepared_swap = Self::validate_add_stake_with_prepared(
                         &coldkey,
                         &hotkey,
                         netuid,
@@ -191,13 +194,14 @@ impl<T: Config> Pallet<T> {
                         amount_staked,
                         false,
                     )?;
-                    Self::stake_into_subnet_with_paid(
+                    Self::stake_into_subnet_with_paid_and_prepared(
                         &hotkey,
                         &coldkey,
                         netuid,
                         amount_staked,
                         T::SwapInterface::max_price(),
                         false,
+                        prepared_swap,
                     )?
                 };
                 ensure!(!alpha_out.is_zero(), Error::<T>::AmountTooLow);

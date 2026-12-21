@@ -20,15 +20,15 @@ use pallet_evm::{
 
 // Runtime
 use sp_runtime::{
-    DispatchError, Perbill, Saturating,
-    traits::{DispatchInfoOf, PostDispatchInfoOf},
+    DispatchError, FixedPointNumber, Perbill, Perquintill, Saturating,
+    traits::{Convert, DispatchInfoOf, PostDispatchInfoOf},
     transaction_validity::{InvalidTransaction, TransactionValidityError},
 };
 
 // Pallets
 use pallet_subtensor::Call as SubtensorCall;
 use pallet_transaction_payment::Config as PTPConfig;
-use pallet_transaction_payment::OnChargeTransaction;
+use pallet_transaction_payment::{Multiplier, MultiplierUpdate, OnChargeTransaction};
 use subtensor_swap_interface::SwapHandler;
 
 // Misc
@@ -37,7 +37,7 @@ use smallvec::smallvec;
 use sp_core::H160;
 use sp_runtime::traits::SaturatedConversion;
 use sp_std::vec::Vec;
-use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
+use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, NetUid, TaoBalance};
 
 // Tests
 #[cfg(test)]
@@ -65,21 +65,232 @@ fn linear_polynomial(coeff_frac: Perbill) -> WeightToFeeCoefficients<TaoBalance>
     smallvec![coefficient] as WeightToFeeCoefficients<TaoBalance>
 }
 
-pub struct LinearWeightToFee;
-impl WeightToFeePolynomial for LinearWeightToFee {
-    type Balance = TaoBalance;
+/// No dispatchable pallet: AdminUtils writes these parameters after root authorization.
+#[allow(clippy::expect_used)] // FRAME-generated storage and metadata code.
+#[frame_support::pallet]
+pub mod transaction_fee_parameters {
+    use frame_support::pallet_prelude::*;
+    use sp_runtime::{FixedU128, Perbill};
 
-    fn polynomial() -> WeightToFeeCoefficients<Self::Balance> {
-        linear_polynomial(WEIGHT_FEE_PER_REF_TIME)
+    #[pallet::pallet]
+    #[pallet::without_storage_info]
+    pub struct Pallet<T>(_);
+    #[pallet::config]
+    pub trait Config: frame_system::Config {}
+
+    #[pallet::type_value]
+    pub fn DefaultWeightFee() -> Perbill {
+        super::WEIGHT_FEE_PER_REF_TIME
+    }
+    #[pallet::storage]
+    pub type WeightFeePerRefTime<T: Config> =
+        StorageValue<_, Perbill, ValueQuery, DefaultWeightFee>;
+    #[pallet::type_value]
+    pub fn DefaultLengthFee() -> Perbill {
+        super::LENGTH_FEE_PER_BYTE
+    }
+    #[pallet::storage]
+    pub type LengthFeePerByte<T: Config> = StorageValue<_, Perbill, ValueQuery, DefaultLengthFee>;
+    #[pallet::type_value]
+    pub fn DefaultMinimumMultiplier() -> FixedU128 {
+        FixedU128::from_u32(1)
+    }
+    #[pallet::storage]
+    pub type MinimumFeeMultiplier<T: Config> =
+        StorageValue<_, FixedU128, ValueQuery, DefaultMinimumMultiplier>;
+
+    #[pallet::type_value]
+    pub fn DefaultColdkeySwapCost() -> subtensor_runtime_common::TaoBalance {
+        subtensor_runtime_common::TaoBalance::new(100_000_000)
+    }
+    #[pallet::storage]
+    pub type ColdkeySwapCost<T: Config> =
+        StorageValue<_, subtensor_runtime_common::TaoBalance, ValueQuery, DefaultColdkeySwapCost>;
+    #[pallet::type_value]
+    pub fn DefaultHotkeySwapCost() -> subtensor_runtime_common::TaoBalance {
+        subtensor_runtime_common::TaoBalance::new(1_000_000)
+    }
+    #[pallet::storage]
+    pub type HotkeySwapCost<T: Config> =
+        StorageValue<_, subtensor_runtime_common::TaoBalance, ValueQuery, DefaultHotkeySwapCost>;
+}
+
+pub struct RuntimeColdkeySwapCost<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<TaoBalance>
+    for RuntimeColdkeySwapCost<T>
+{
+    fn get() -> TaoBalance {
+        transaction_fee_parameters::ColdkeySwapCost::<T>::get()
     }
 }
 
-pub struct LinearLengthToFee;
-impl WeightToFeePolynomial for LinearLengthToFee {
+pub struct RuntimeHotkeySwapCost<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<TaoBalance>
+    for RuntimeHotkeySwapCost<T>
+{
+    fn get() -> TaoBalance {
+        transaction_fee_parameters::HotkeySwapCost::<T>::get()
+    }
+}
+
+pub struct StorageFeeMultiplier<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> pallet_transaction_payment::MultiplierUpdate
+    for StorageFeeMultiplier<T>
+{
+    fn min() -> pallet_transaction_payment::Multiplier {
+        transaction_fee_parameters::MinimumFeeMultiplier::<T>::get()
+    }
+    fn max() -> pallet_transaction_payment::Multiplier {
+        Self::min()
+    }
+    fn target() -> sp_runtime::Perquintill {
+        Default::default()
+    }
+    fn variability() -> pallet_transaction_payment::Multiplier {
+        Default::default()
+    }
+}
+impl<T: transaction_fee_parameters::Config>
+    sp_runtime::traits::Convert<
+        pallet_transaction_payment::Multiplier,
+        pallet_transaction_payment::Multiplier,
+    > for StorageFeeMultiplier<T>
+{
+    fn convert(
+        previous: pallet_transaction_payment::Multiplier,
+    ) -> pallet_transaction_payment::Multiplier {
+        let current = <Self as pallet_transaction_payment::MultiplierUpdate>::min();
+        // Immediate effect in both directions; this runtime has no congestion adjustment.
+        let _ = previous;
+        current
+    }
+}
+
+pub struct RuntimeMinimumFeeMultiplier<T>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<Multiplier>
+    for RuntimeMinimumFeeMultiplier<T>
+{
+    fn get() -> Multiplier {
+        transaction_fee_parameters::MinimumFeeMultiplier::<T>::get()
+    }
+}
+
+/// Congestion adjustment with a root-controlled storage floor.
+///
+/// `TargetedFeeAdjustment` is multiplicative, so when the multiplier sits at
+/// zero or a tiny sub-floor value (`from_inner(1)`), proportional upward
+/// adjustments round back to zero and stall recovery indefinitely. On
+/// above-target blocks below `Self::min()`, step using the proportional delta
+/// evaluated at `step_base = previous.max(Self::min())` so fees recover
+/// promptly instead of stalling at `10^-18`.
+pub struct RuntimeFeeMultiplier<T, S, V, X>(PhantomData<(T, S, V, X)>);
+
+struct ClampedMinimumFeeMultiplier<T, X>(PhantomData<(T, X)>);
+impl<T: transaction_fee_parameters::Config, X: Get<Multiplier>>
+    frame_support::traits::Get<Multiplier> for ClampedMinimumFeeMultiplier<T, X>
+{
+    fn get() -> Multiplier {
+        transaction_fee_parameters::MinimumFeeMultiplier::<T>::get().min(X::get())
+    }
+}
+
+type BaseFeeMultiplier<T, S, V, X> = pallet_transaction_payment::TargetedFeeAdjustment<
+    T,
+    S,
+    V,
+    ClampedMinimumFeeMultiplier<T, X>,
+    X,
+>;
+
+impl<T, S, V, X> MultiplierUpdate for RuntimeFeeMultiplier<T, S, V, X>
+where
+    T: frame_system::Config + transaction_fee_parameters::Config,
+    S: Get<Perquintill>,
+    V: Get<Multiplier>,
+    X: Get<Multiplier>,
+{
+    fn min() -> Multiplier {
+        // FRAME's integrity check requires a recoverable lower bound even for
+        // a deliberately fixed multiplier (the release default is 1.0). The
+        // actual update floor remains the root-controlled storage value below.
+        X::get().min(Multiplier::saturating_from_rational(1, 5))
+    }
+
+    fn max() -> Multiplier {
+        X::get()
+    }
+
+    fn target() -> Perquintill {
+        S::get()
+    }
+
+    fn variability() -> Multiplier {
+        V::get()
+    }
+}
+
+impl<T, S, V, X> Convert<Multiplier, Multiplier> for RuntimeFeeMultiplier<T, S, V, X>
+where
+    T: frame_system::Config + transaction_fee_parameters::Config,
+    S: Get<Perquintill>,
+    V: Get<Multiplier>,
+    X: Get<Multiplier>,
+{
+    fn convert(previous: Multiplier) -> Multiplier {
+        let min = transaction_fee_parameters::MinimumFeeMultiplier::<T>::get().min(Self::max());
+        let previous = previous.max(min);
+        let next = BaseFeeMultiplier::<T, S, V, X>::convert(previous);
+        if above_target_weight::<T, S>() {
+            let step_base = previous.max(Self::min());
+            let stepped = if step_base > previous {
+                let delta =
+                    BaseFeeMultiplier::<T, S, V, X>::convert(step_base).saturating_sub(step_base);
+                previous.saturating_add(delta.max(Multiplier::from_inner(1)))
+            } else if next == previous {
+                previous.saturating_add(Multiplier::from_inner(1))
+            } else {
+                next
+            };
+            stepped.max(next).clamp(min, Self::max())
+        } else {
+            next
+        }
+    }
+}
+
+fn above_target_weight<T: frame_system::Config, S: Get<Perquintill>>() -> bool {
+    let weights = T::BlockWeights::get();
+    let normal_max = weights
+        .get(DispatchClass::Normal)
+        .max_total
+        .unwrap_or(weights.max_block);
+    let normal = frame_system::Pallet::<T>::block_weight()
+        .get(DispatchClass::Normal)
+        .min(normal_max);
+    let ref_time = Perbill::from_rational(normal.ref_time(), normal_max.ref_time().max(1));
+    let proof_size = Perbill::from_rational(normal.proof_size(), normal_max.proof_size().max(1));
+    if ref_time >= proof_size {
+        u128::from(normal.ref_time()) > u128::from(S::get().mul_floor(normal_max.ref_time()))
+    } else {
+        u128::from(normal.proof_size()) > u128::from(S::get().mul_floor(normal_max.proof_size()))
+    }
+}
+
+pub struct LinearWeightToFee<T = ()>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> WeightToFeePolynomial for LinearWeightToFee<T> {
     type Balance = TaoBalance;
 
     fn polynomial() -> WeightToFeeCoefficients<Self::Balance> {
-        linear_polynomial(LENGTH_FEE_PER_BYTE)
+        linear_polynomial(transaction_fee_parameters::WeightFeePerRefTime::<T>::get())
+    }
+}
+
+pub struct LinearLengthToFee<T = ()>(PhantomData<T>);
+impl<T: transaction_fee_parameters::Config> WeightToFeePolynomial for LinearLengthToFee<T> {
+    type Balance = TaoBalance;
+
+    fn polynomial() -> WeightToFeeCoefficients<Self::Balance> {
+        linear_polynomial(transaction_fee_parameters::LengthFeePerByte::<T>::get())
     }
 }
 
@@ -95,20 +306,27 @@ pub trait AlphaFeeHandler<T: frame_system::Config> {
         alpha_vec: &[(AccountIdOf<T>, NetUid)],
         tao_amount: TaoBalance,
     ) -> Result<(AlphaBalance, TaoBalance, NetUid), TransactionValidityError>;
-    /// Give `tao_amount` of an alpha-paid fee back to `coldkey`, in TAO: the TAO recycled
-    /// at withdraw is re-issued to the payer's free balance, the same refund a TAO payer
-    /// gets. Returns what was refunded, or `None` (nothing changed) when the deposit cannot
-    /// land (below the existential deposit for a payer without an account), in which case
-    /// the charge stays final as before spec 469.
-    fn refund_alpha_payer(coldkey: &AccountIdOf<T>, tao_amount: TaoBalance) -> Option<TaoBalance>;
+    /// Give `tao_amount` of an alpha-paid fee back to `coldkey`, in TAO: the TAO the fee
+    /// sale left on the `netuid` subnet account moves to the payer's free balance, the same
+    /// refund a TAO payer gets. Returns what was refunded, or `None` (nothing changed) when
+    /// the deposit cannot land (below the existential deposit for a payer without an
+    /// account), in which case the charge stays final as before spec 469.
+    fn refund_alpha_payer(
+        coldkey: &AccountIdOf<T>,
+        netuid: NetUid,
+        tao_amount: TaoBalance,
+    ) -> Option<TaoBalance>;
+    /// Pay the final TAO of an alpha-paid fee, left on the `netuid` subnet account by the
+    /// fee sale, to the block author.
+    fn deposit_alpha_fee(netuid: NetUid, tao_amount: TaoBalance);
     fn get_all_netuids_for_coldkey_and_hotkey(
         coldkey: &AccountIdOf<T>,
         hotkey: &AccountIdOf<T>,
     ) -> Vec<NetUid>;
 }
 
-/// Deduct the transaction fee from the Subtensor Pallet TotalIssuance when charging the transaction
-/// fee.
+/// Pays transaction fees to the block author. Without an author that can receive them, the
+/// fees are removed under the global TAO removal mode.
 pub struct TransactionFeeHandler<T>(core::marker::PhantomData<T>);
 impl<T> Default for TransactionFeeHandler<T> {
     fn default() -> Self {
@@ -124,13 +342,26 @@ type BalancesImbalanceOf<T> = FungibleImbalance<
 
 impl<T> OnUnbalanced<BalancesImbalanceOf<T>> for TransactionFeeHandler<T>
 where
-    T: frame_system::Config + pallet_balances::Config + pallet_subtensor::Config,
+    T: frame_system::Config
+        + pallet_balances::Config
+        + pallet_subtensor::Config
+        + AuthorshipInfo<AccountIdOf<T>>,
     <T as pallet_balances::Config>::Balance: Into<TaoBalance> + Copy,
 {
     fn on_nonzero_unbalanced(imbalance: BalancesImbalanceOf<T>) {
-        // Imbalance drop already lowers Balances issuance; route Subtensor TI +
-        // counters through the global burn/recycle switch (counted once). Alpha fee
-        // path must not also call this — it already goes through recycle_or_burn_tao.
+        // Pay block author
+        let imbalance = match T::author() {
+            Some(author) => {
+                match <pallet_balances::Pallet<T> as Balanced<_>>::resolve(&author, imbalance) {
+                    Ok(()) => return,
+                    Err(imbalance) => imbalance,
+                }
+            }
+            None => imbalance,
+        };
+        // Fallback: no author, or the author account cannot receive it. Imbalance drop
+        // lowers Balances issuance; route Subtensor TI + counters through the global
+        // burn/recycle switch (counted once).
         let amount: TaoBalance = imbalance.peek().into();
         pallet_subtensor::Pallet::<T>::note_tao_removal(amount);
         drop(imbalance);
@@ -160,6 +391,7 @@ where
 /// Handle Alpha fees
 impl<T> AlphaFeeHandler<T> for TransactionFeeHandler<T>
 where
+    T: AuthorshipInfo<AccountIdOf<T>>,
     T: frame_system::Config,
     T: pallet_subtensor::Config,
     T: pallet_subtensor_swap::Config,
@@ -228,10 +460,11 @@ where
                 return Err(InvalidTransaction::Payment.into());
             }
 
-            // Sell the Alpha fee and recycle the resulting TAO directly from the subnet
-            // account. This avoids relying on the payer having enough TAO to keep an account
-            // alive. Keeping both operations in one storage transaction ensures that a failure
-            // to recycle the TAO also rolls back the Alpha withdrawal and AMM updates.
+            // Sell the Alpha fee and leave the resulting TAO on the subnet account until
+            // `correct_and_deposit_fee` refunds the unused part to the payer and pays the rest
+            // to the block author. This avoids relying on the payer having enough TAO to keep
+            // an account alive. The storage transaction rolls back the Alpha withdrawal and
+            // AMM updates if the sale fails.
             with_transaction(
                 || -> TransactionOutcome<Result<TaoBalance, DispatchError>> {
                     let Some(subnet_account) =
@@ -251,15 +484,7 @@ where
                         true,
                         true,
                     ) {
-                        Ok(tao_amount) => {
-                            match pallet_subtensor::Pallet::<T>::recycle_or_burn_tao(
-                                &subnet_account,
-                                tao_amount,
-                            ) {
-                                Ok(()) => TransactionOutcome::Commit(Ok(tao_amount)),
-                                Err(err) => TransactionOutcome::Rollback(Err(err)),
-                            }
-                        }
+                        Ok(tao_amount) => TransactionOutcome::Commit(Ok(tao_amount)),
                         Err(err) => TransactionOutcome::Rollback(Err(err)),
                     }
                 },
@@ -274,30 +499,42 @@ where
         }
     }
 
-    fn refund_alpha_payer(coldkey: &AccountIdOf<T>, tao_amount: TaoBalance) -> Option<TaoBalance> {
+    fn refund_alpha_payer(
+        coldkey: &AccountIdOf<T>,
+        netuid: NetUid,
+        tao_amount: TaoBalance,
+    ) -> Option<TaoBalance> {
         if tao_amount.is_zero() {
             return None;
         }
-        // Re-issue the over-recycled TAO to the payer, in one storage transaction so a
-        // deposit that cannot land (no account to hold it) also rolls the re-issue back.
-        with_transaction(
-            || -> TransactionOutcome<Result<TaoBalance, DispatchError>> {
-                let credit = pallet_subtensor::Pallet::<T>::mint_tao(tao_amount);
-                if credit.peek() != tao_amount {
-                    return TransactionOutcome::Rollback(Err(
-                        pallet_subtensor::Error::<T>::InsufficientTaoBalance.into(),
-                    ));
-                }
-                match pallet_subtensor::Pallet::<T>::spend_tao(coldkey, credit, tao_amount) {
-                    Ok(_) => TransactionOutcome::Commit(Ok(tao_amount)),
-                    Err(_) => TransactionOutcome::Rollback(Err(
-                        pallet_subtensor::Error::<T>::InsufficientTaoBalance.into(),
-                    )),
-                }
-            },
-        )
-        .map_err(|err| log::debug!("Alpha fee refund not applied, charge stays final: {err:?}"))
-        .ok()
+        // A deposit that cannot land (no account to hold it) fails without moving anything.
+        pallet_subtensor::Pallet::<T>::transfer_tao_from_subnet(netuid, coldkey, tao_amount)
+            .map(|()| tao_amount)
+            .map_err(|err| log::debug!("Alpha fee refund not applied, charge stays final: {err:?}"))
+            .ok()
+    }
+
+    fn deposit_alpha_fee(netuid: NetUid, tao_amount: TaoBalance) {
+        if tao_amount.is_zero() {
+            return;
+        }
+        // Pay block author
+        if let Some(author) = T::author()
+            && pallet_subtensor::Pallet::<T>::transfer_tao_from_subnet(netuid, &author, tao_amount)
+                .is_ok()
+        {
+            return;
+        }
+        // Fallback: no author, or the author account cannot receive it. Remove the TAO under
+        // the global burn/recycle switch.
+        let removed = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid)
+            .ok_or_else(|| pallet_subtensor::Error::<T>::SubnetNotExists.into())
+            .and_then(|subnet_account| {
+                pallet_subtensor::Pallet::<T>::recycle_or_burn_tao(&subnet_account, tao_amount)
+            });
+        if let Err(err) = removed {
+            log::warn!("Error removing transaction fee paid in alpha: {err:?}");
+        }
     }
 
     fn get_all_netuids_for_coldkey_and_hotkey(
@@ -532,17 +769,21 @@ where
                 }
                 WithdrawnFee::Alpha((alpha_fee, tao_amount, netuid)) => {
                     // Spec 469: alpha payers are refunded like TAO payers. The alpha sold at
-                    // withdraw covered the declared fee; the TAO the call did not use is
-                    // re-issued to the payer. A refund too small to open an account for a
-                    // payer without one rolls back and the charge stays final.
+                    // withdraw covered the declared fee; the TAO the call did not use goes
+                    // back to the payer and the rest goes to the block author. A refund too
+                    // small to open an account for a payer without one fails and the charge
+                    // stays final.
                     let refund_tao = tao_amount.saturating_sub(corrected_fee.into());
-                    let refunded = OU::refund_alpha_payer(who, refund_tao).unwrap_or_default();
+                    let refunded =
+                        OU::refund_alpha_payer(who, netuid, refund_tao).unwrap_or_default();
+                    let charged = tao_amount.saturating_sub(refunded);
+                    OU::deposit_alpha_fee(netuid, charged);
                     frame_system::Pallet::<T>::deposit_event(
                         pallet_subtensor::Event::<T>::TransactionFeePaidWithAlpha {
                             who: who.clone(),
                             netuid,
                             alpha_fee,
-                            tao_amount: tao_amount.saturating_sub(refunded),
+                            tao_amount: charged,
                         },
                     );
                 }

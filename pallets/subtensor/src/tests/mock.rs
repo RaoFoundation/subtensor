@@ -599,6 +599,9 @@ thread_local! {
     static BASKET_SWAP_OPS: Cell<u64> = const { Cell::new(0) };
     static BASKET_QUOTE_OPS: Cell<u64> = const { Cell::new(0) };
     static BASKET_WRITE_OPS: Cell<u64> = const { Cell::new(0) };
+    /// Deterministic AMM execution/reuse counters for swap-reuse tests.
+    static AMM_SWAP_EXECUTED: Cell<u64> = const { Cell::new(0) };
+    static AMM_SWAP_REUSED: Cell<u64> = const { Cell::new(0) };
     /// Storage steps of the deferred-dividend code that grow with the number of waiting
     /// credits: rate states read, conversion records looked up, and debts loaded or stored.
     static DEFERRED_DIVIDEND_OPS: Cell<u64> = const { Cell::new(0) };
@@ -701,6 +704,28 @@ pub(crate) fn inc_basket_write_ops() {
     BASKET_WRITE_OPS.set(BASKET_WRITE_OPS.get().saturating_add(1));
 }
 
+/// Reset AMM execution and prepared-swap reuse counters.
+pub fn reset_amm_swap_counters() {
+    AMM_SWAP_EXECUTED.set(0);
+    AMM_SWAP_REUSED.set(0);
+}
+
+pub fn amm_swap_executed() -> u64 {
+    AMM_SWAP_EXECUTED.get()
+}
+
+pub fn amm_swap_reused() -> u64 {
+    AMM_SWAP_REUSED.get()
+}
+
+pub(crate) fn inc_amm_swap_executed() {
+    AMM_SWAP_EXECUTED.set(AMM_SWAP_EXECUTED.get().saturating_add(1));
+}
+
+pub(crate) fn inc_amm_swap_reused() {
+    AMM_SWAP_REUSED.set(AMM_SWAP_REUSED.get().saturating_add(1));
+}
+
 pub fn reset_deferred_dividend_ops() {
     DEFERRED_DIVIDEND_OPS.set(0);
 }
@@ -770,8 +795,27 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         Ok(Weight::zero())
     }
 
-    fn coldkey_swap_weight() -> Weight {
+    fn coldkey_swap_weight(_budget: Weight) -> Weight {
         Weight::zero()
+    }
+
+    fn coldkey_swap_source_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn coldkey_swap_actual_weight(_positions: u32) -> Weight {
+        Weight::zero()
+    }
+
+    fn coldkey_swap_positions(_old: &U256, _new: &U256) -> u32 {
+        0
+    }
+
+    fn on_coldkey_locks_migrated(
+        _old: &U256,
+        _new: &U256,
+        _policies: &alloc::collections::BTreeMap<NetUid, (bool, bool)>,
+    ) {
     }
 
     fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
@@ -803,7 +847,72 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         })
     }
 
-    fn on_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256) {}
+    fn lock_move_weight(_coldkey: &U256, _netuid: NetUid) -> Weight {
+        Weight::zero()
+    }
+
+    fn on_lock_move(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256, _netuid: NetUid) {}
+
+    fn move_side_buy_long_lock(
+        _coldkey: &U256,
+        _netuid: NetUid,
+        _old_hotkey: &U256,
+        _new_hotkey: &U256,
+        _preserve_conviction: bool,
+    ) -> bool {
+        false
+    }
+
+    fn buy_long_uses_hotkey(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) -> bool {
+        false
+    }
+
+    fn on_lock_policy_change(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) {}
+
+    fn on_source_lock_policy_change(
+        _coldkey: &U256,
+        _netuid: NetUid,
+        _hotkey: &U256,
+        _source_owner_lock: bool,
+    ) {
+    }
+
+    fn root_hotkey_swap_weight(_coldkey: &U256, _old_hotkey: &U256) -> Weight {
+        Weight::zero()
+    }
+
+    fn on_root_stake_hotkey_swap(_coldkey: &U256, _old_hotkey: &U256, _new_hotkey: &U256) {}
+
+    fn on_lock_change(_coldkey: &U256, _netuid: NetUid, _hotkey: &U256) {}
+
+    fn buy_long_lock_hotkey(_coldkey: &U256, _netuid: NetUid) -> Option<U256> {
+        None
+    }
+
+    fn buy_long_lock_netuids(_coldkey: &U256) -> alloc::collections::BTreeSet<NetUid> {
+        alloc::collections::BTreeSet::new()
+    }
+
+    fn rolled_buy_long_lock(
+        _coldkey: &U256,
+        _netuid: NetUid,
+        _hotkey: &U256,
+    ) -> crate::staking::lock::LockState {
+        crate::staking::lock::LockState {
+            locked_mass: AlphaBalance::ZERO,
+            conviction: substrate_fixed::types::U64F64::from_num(0),
+            last_update: 0,
+        }
+    }
+
+    fn on_perpetual_lock_change(
+        _coldkey: &U256,
+        _netuid: NetUid,
+        _old_perpetual: bool,
+        _new_perpetual: bool,
+    ) -> Option<(U256, crate::staking::lock::LockState)> {
+        None
+    }
 }
 
 pub struct FakeProxier(pub Vec<(U256, U256)>);

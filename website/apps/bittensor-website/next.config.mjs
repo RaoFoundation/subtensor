@@ -148,6 +148,22 @@ const nextConfig = {
         destination: 'https://taostats.io',
         permanent: true,
       },
+      // Discord application install redirects
+      {
+        source: '/discord/install/raofoundation',
+        destination: 'https://discord.com/oauth2/authorize?client_id=1575592378448871664',
+        permanent: false,
+      },
+      {
+        source: '/discord/install/subtensor',
+        destination: 'https://discord.com/oauth2/authorize?client_id=1489892116204224542',
+        permanent: false,
+      },
+      {
+        source: '/discord/install/bittensor',
+        destination: 'https://discord.com/oauth2/authorize?client_id=1584386983558520864',
+        permanent: false,
+      },
     ];
   },
 

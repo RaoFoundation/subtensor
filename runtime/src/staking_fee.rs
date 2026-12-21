@@ -147,6 +147,11 @@ fn staking_walks(call: &RuntimeCall) -> u64 {
         RuntimeCall::SubtensorModule(subtensor_call) => {
             pallet_subtensor::Pallet::<Runtime>::declared_staking_hotkeys_walks(subtensor_call)
         }
+        RuntimeCall::Lending(
+            pallet_lending::Call::open_short_with_root_stake { .. }
+            | pallet_lending::Call::open_long { .. }
+            | pallet_lending::Call::open_buy_long { .. },
+        ) => 1,
         _ => 0,
     }
 }
@@ -207,6 +212,22 @@ pub fn leaf_fee_weight(call: &RuntimeCall, declared: Weight) -> Weight {
             RuntimeCall::SubtensorModule(SubtensorCall::root_register { .. }) => {
                 <Runtime as frame_system::Config>::DbWeight::get().reads(2)
             }
+            RuntimeCall::SubtensorModule(
+                SubtensorCall::lock_stake { .. } | SubtensorCall::add_stake_and_lock { .. },
+            )
+            | RuntimeCall::Lending(
+                pallet_lending::Call::open_long { .. } | pallet_lending::Call::open_buy_long { .. },
+            ) => {
+                // `staking_scan_discount` already discounts `MAX_STAKING_HOTKEYS -
+                // STAKING_HOTKEYS_FEE_ALLOWANCE` entries; preserve the pre-walk fee
+                // baseline for the remaining `STAKING_HOTKEYS_FEE_ALLOWANCE` entries
+                // while keeping the full walk bound in dispatch weight.
+                pallet_subtensor::Pallet::<Runtime>::staking_hotkeys_walk_bound()
+                    .saturating_sub(staking_scan_discount(call))
+            }
+            RuntimeCall::AdminUtils(pallet_admin_utils::Call::sudo_set_sn_owner_hotkey {
+                ..
+            }) => pallet_subtensor::Pallet::<Runtime>::set_sn_owner_hotkey_locks_weight_bound(),
             RuntimeCall::SubtensorModule(
                 SubtensorCall::register_network { .. }
                 | SubtensorCall::register_network_with_identity { .. },
@@ -354,6 +375,7 @@ mod tests {
     use frame_support::{
         assert_ok,
         dispatch::{GetDispatchInfo, Pays, PostDispatchInfo},
+        traits::Get,
     };
     use pallet_subtensor::weights::WeightInfo;
     use sp_runtime::traits::{DispatchTransaction, TransactionExtension};
@@ -400,9 +422,11 @@ mod tests {
     }
 
     fn remove_base() -> Weight {
-        <Runtime as pallet_subtensor::Config>::WeightInfo::remove_stake().saturating_add(
-            <Runtime as pallet_subtensor::Config>::WeightInfo::check_coldkey_swap_extension(),
-        )
+        <Runtime as pallet_subtensor::Config>::WeightInfo::remove_stake()
+            .saturating_add(SubtensorModule::lending_lock_change_weight())
+            .saturating_add(
+                <Runtime as pallet_subtensor::Config>::WeightInfo::check_coldkey_swap_extension(),
+            )
     }
 
     fn scan(keys: u64) -> Weight {
@@ -1022,6 +1046,65 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn floor_multiplier_scales_only_weight_fee_in_quotes_and_settlement() {
+        new_test_ext().execute_with(|| {
+            use pallet_transaction_payment::{Multiplier, NextFeeMultiplier};
+            use sp_runtime::FixedPointNumber;
+
+            let call = remove_stake();
+            let payment = ChargeTransactionPaymentWrapper::<Runtime>::new(Balance::ZERO);
+            let info = DispatchInfo {
+                extension_weight: payment.weight(&call),
+                ..call.get_dispatch_info()
+            };
+            let min = subtensor_transaction_fee::RuntimeMinimumFeeMultiplier::<Runtime>::get();
+
+            NextFeeMultiplier::<Runtime>::put(Multiplier::saturating_from_integer(1));
+            let baseline = query_fee_details(&call, &info, 100, false)
+                .inclusion_fee
+                .unwrap();
+
+            NextFeeMultiplier::<Runtime>::put(min);
+            let floored = query_fee_details(&call, &info, 100, false)
+                .inclusion_fee
+                .unwrap();
+            assert_eq!(floored.base_fee, baseline.base_fee);
+            assert_eq!(floored.len_fee, baseline.len_fee);
+            assert_eq!(
+                floored.adjusted_weight_fee,
+                min.saturating_mul_int(baseline.adjusted_weight_fee)
+            );
+
+            let before = Balances::free_balance(signer());
+            let execution_weight = remove_base().saturating_add(scan(256));
+            let post = payment
+                .test_run(
+                    RuntimeOrigin::signed(signer()),
+                    &call,
+                    &info,
+                    100,
+                    0,
+                    |_| {
+                        Ok(PostDispatchInfo {
+                            actual_weight: Some(execution_weight),
+                            pays_fee: Pays::Yes,
+                        })
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                before.saturating_sub(Balances::free_balance(signer())),
+                floored.inclusion_fee()
+            );
+            assert_eq!(
+                post.actual_weight,
+                Some(execution_weight.saturating_add(info.extension_weight))
+            );
+        });
     }
 
     #[test]

@@ -44,6 +44,14 @@ def violations(tree: str) -> list[str]:
             failures.add(
                 "RUSTSEC-2026-0344: affected ruzstd is in the active build graph"
             )
+        if name == "wasmtime" and any(
+            feature in {"async", "gc"} or feature.startswith("gc-")
+            for feature in re.split(r"[,\s]+", features)
+        ):
+            failures.add(
+                "RUSTSEC-2026-0691/0693: Wasmtime async or GC enabled; "
+                "reassess the executor exclusions"
+            )
         if name == "wasmtime" and "component-model" in re.split(r"[,\s]+", features):
             failures.add(
                 "Wasmtime component-model is enabled; reassess RustSec exclusions"

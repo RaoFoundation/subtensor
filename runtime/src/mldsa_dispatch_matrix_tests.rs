@@ -5,7 +5,8 @@ use fp_self_contained::SelfContainedCall;
 use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use sp_core::ed25519;
 use sp_runtime::traits::TransactionExtension;
-use subtensor_hashed::mldsa;
+use std::sync::LazyLock;
+use subtensor_hashed::{falcon, mldsa};
 
 /// Construct finite canonical values from metadata, trying other enum variants
 /// when a recursive branch cannot terminate. Unknown or uninhabited types are
@@ -71,60 +72,186 @@ enum Mode {
     Falcon(u8),
 }
 
+struct FalconFixture {
+    wallet: super::falcon::Wallet,
+    public_key: Vec<u8>,
+    next_commitment: mldsa::Commitment,
+}
+
+impl FalconFixture {
+    fn new(profile: u8) -> Self {
+        let wallet = super::falcon::Wallet::new(91, profile);
+        let public_key = falcon::public_key_from_seed(profile, &wallet.seed).unwrap();
+        let next_commitment = if wallet.descriptor.is_stateless() {
+            wallet.descriptor.initial_commitment
+        } else {
+            let mut next_seed = wallet.seed;
+            next_seed[8..16].copy_from_slice(&1u64.to_le_bytes());
+            falcon::commitment(
+                profile,
+                &falcon::public_key_from_seed(profile, &next_seed).unwrap(),
+            )
+            .unwrap()
+        };
+        Self {
+            wallet,
+            public_key,
+            next_commitment,
+        }
+    }
+
+    fn sign_gen0(&self, call: RuntimeCall) -> UncheckedExtrinsic {
+        let extra = extra(System::account_nonce(&self.wallet.account));
+        let header = falcon::Header {
+            account: *self.wallet.account.as_ref(),
+            version: falcon::VERSION,
+            algorithm: self.wallet.descriptor.algorithm,
+            generation: 0,
+            public_key: self.public_key.clone(),
+            next_commitment: self.next_commitment,
+        };
+        let payload = (&call, &extra, extra.implicit().unwrap()).encode();
+        let proof = header.sign(&self.wallet.seed, &payload, &[1; 32]).unwrap();
+        UncheckedExtrinsic::new_signed(
+            call,
+            Address::Raw(proof.encode()),
+            Signature::Ed25519(ed25519::Signature::from_raw(mldsa::CARRIER_SIGNATURE)),
+            extra,
+        )
+    }
+}
+
+struct MatrixFixtures {
+    sr_account: AccountId,
+    ed_account: AccountId,
+    sponsor: AccountId,
+    hashed_ms_descriptor: mldsa::Descriptor,
+    hashed_ms_account: AccountId,
+    hashed_ms_public_key: mldsa::PublicKeyBytes,
+    hashed_ms_next_commitment: mldsa::Commitment,
+    fixed_ms_wallet: super::mldsa::stateless::Wallet,
+    fixed_ms_public_key: mldsa::PublicKeyBytes,
+    falcon_6: FalconFixture,
+    falcon_7: FalconFixture,
+    falcon_8: FalconFixture,
+    falcon_9: FalconFixture,
+}
+
+impl MatrixFixtures {
+    fn new() -> Self {
+        let key = [91; 32];
+        let hashed_ms_public_key = mldsa::public_key_from_seed(&key).unwrap();
+        let hashed_ms_descriptor = mldsa::Descriptor {
+            version: mldsa::VERSION,
+            algorithm: mldsa::ALGORITHM,
+            initial_commitment: mldsa::commitment(&hashed_ms_public_key),
+        };
+        let hashed_ms_account = AccountId::new(mldsa::account_id(&hashed_ms_descriptor));
+        let hashed_ms_next_commitment =
+            mldsa::commitment(&mldsa::public_key_from_seed(&[92; 32]).unwrap());
+        let fixed_ms_wallet = super::mldsa::stateless::Wallet::new(91);
+        let fixed_ms_public_key = mldsa::public_key_from_seed(&fixed_ms_wallet.seed).unwrap();
+        Self {
+            sr_account: AccountId::from(pair(91).public()),
+            ed_account: AccountId::new(ed25519::Pair::from_seed(&key).public().0),
+            sponsor: AccountId::from(pair(70).public()),
+            hashed_ms_descriptor,
+            hashed_ms_account,
+            hashed_ms_public_key,
+            hashed_ms_next_commitment,
+            fixed_ms_wallet,
+            fixed_ms_public_key,
+            falcon_6: FalconFixture::new(6),
+            falcon_7: FalconFixture::new(7),
+            falcon_8: FalconFixture::new(8),
+            falcon_9: FalconFixture::new(9),
+        }
+    }
+
+    fn get() -> &'static Self {
+        static FIXTURES: LazyLock<MatrixFixtures> = LazyLock::new(MatrixFixtures::new);
+        &FIXTURES
+    }
+
+    fn falcon(&self, profile: u8) -> Option<&FalconFixture> {
+        match profile {
+            6 => Some(&self.falcon_6),
+            7 => Some(&self.falcon_7),
+            8 => Some(&self.falcon_8),
+            9 => Some(&self.falcon_9),
+            _ => None,
+        }
+    }
+}
+
 fn signed(call: RuntimeCall, mode: Mode) -> (AccountId, UncheckedExtrinsic) {
+    let fixtures = MatrixFixtures::get();
     if let Mode::Falcon(profile) = mode {
+        if let Some(fixture) = fixtures.falcon(profile) {
+            fixture.wallet.prepare();
+            return (fixture.wallet.account.clone(), fixture.sign_gen0(call));
+        }
         let wallet = super::falcon::Wallet::new(91, profile);
         wallet.prepare();
         return (wallet.account.clone(), wallet.sign(call));
     }
     if matches!(mode, Mode::FixedMs) {
         pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
-        let wallet = super::mldsa::stateless::Wallet::new(91);
         hashed_auth::TestVerificationWeight::set(Weight::from_parts(10_000_000, 0));
-        let _ =
-            Balances::make_free_balance_be(&wallet.account, TaoBalance::new(1_000_000_000_000_000));
-        return (wallet.account.clone(), wallet.sign(call));
+        let _ = Balances::make_free_balance_be(
+            &fixtures.fixed_ms_wallet.account,
+            TaoBalance::new(1_000_000_000_000_000),
+        );
+        let extra = extra(System::account_nonce(&fixtures.fixed_ms_wallet.account));
+        let header = mldsa::Header {
+            account: *fixtures.fixed_ms_wallet.account.as_ref(),
+            version: mldsa::VERSION,
+            algorithm: mldsa::FIXED_ALGORITHM,
+            generation: 0,
+            public_key: fixtures.fixed_ms_public_key,
+            next_commitment: fixtures.fixed_ms_wallet.descriptor.initial_commitment,
+        };
+        let payload = (&call, &extra, extra.implicit().unwrap()).encode();
+        let address = header
+            .sign(&fixtures.fixed_ms_wallet.seed, &payload, &[0; 32])
+            .unwrap();
+        let xt = UncheckedExtrinsic::new_signed(
+            call,
+            Address::Raw(address.encode()),
+            Signature::Ed25519(ed25519::Signature::from_raw(mldsa::CARRIER_SIGNATURE)),
+            extra,
+        );
+        return (fixtures.fixed_ms_wallet.account.clone(), xt);
     }
     let key = [91; 32];
-    let (account, ms) = match mode {
-        Mode::Sr => (AccountId::from(pair(91).public()), None),
-        Mode::Ed => (
-            AccountId::new(ed25519::Pair::from_seed(&key).public().0),
-            None,
-        ),
+    let (account, is_hashed_ms) = match mode {
+        Mode::Sr => (fixtures.sr_account.clone(), false),
+        Mode::Ed => (fixtures.ed_account.clone(), false),
         Mode::FixedMs | Mode::Falcon(_) => unreachable!("handled before registered signing modes"),
         Mode::HashedMs => {
             pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
-
             hashed_auth::TestVerificationWeight::set(Weight::from_parts(10_000_000, 0));
-            let public_key = mldsa::public_key_from_seed(&key).unwrap();
-            let descriptor = mldsa::Descriptor {
-                version: mldsa::VERSION,
-                algorithm: mldsa::ALGORITHM,
-                initial_commitment: mldsa::commitment(&public_key),
-            };
-            let account = AccountId::new(mldsa::account_id(&descriptor));
-            let sponsor = AccountId::from(pair(70).public());
-            let _ =
-                Balances::make_free_balance_be(&sponsor, TaoBalance::new(1_000_000_000_000_000));
+            let _ = Balances::make_free_balance_be(
+                &fixtures.sponsor,
+                TaoBalance::new(1_000_000_000_000_000),
+            );
             frame_support::assert_ok!(HashedAccounts::register(
-                RuntimeOrigin::signed(sponsor),
-                descriptor.into()
+                RuntimeOrigin::signed(fixtures.sponsor.clone()),
+                fixtures.hashed_ms_descriptor.into()
             ));
-            (account, Some((descriptor, public_key)))
+            (fixtures.hashed_ms_account.clone(), true)
         }
     };
     let _ = Balances::make_free_balance_be(&account, TaoBalance::new(1_000_000_000_000_000));
     let extra = extra(System::account_nonce(&account));
-    let xt = if let Some((descriptor, public_key)) = ms {
-        let next_commitment = mldsa::commitment(&mldsa::public_key_from_seed(&[92; 32]).unwrap());
+    let xt = if is_hashed_ms {
         let header = mldsa::Header {
             account: *account.as_ref(),
             version: mldsa::VERSION,
-            algorithm: descriptor.algorithm,
+            algorithm: fixtures.hashed_ms_descriptor.algorithm,
             generation: 0,
-            public_key,
-            next_commitment,
+            public_key: fixtures.hashed_ms_public_key,
+            next_commitment: fixtures.hashed_ms_next_commitment,
         };
         let payload = (&call, &extra, extra.implicit().unwrap()).encode();
         let address = header.sign(&key, &payload, &[0; 32]).unwrap();
@@ -160,6 +287,7 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
     let mut uninhabited = Vec::new();
     let mut registration_deposit_setter_covered = false;
     let mut registration_deposit_guard_covered = false;
+    let mut cases = Vec::new();
     for pallet in &metadata.pallets {
         let Some(calls) = &pallet.calls else { continue };
         let TypeDef::Variant(calls) = &metadata.types.resolve(calls.ty.id).unwrap().type_def else {
@@ -251,206 +379,263 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
             covered += 1;
             let ethereum = call.is_self_contained();
             self_contained += <usize as From<bool>>::from(ethereum);
-            let mut outcomes = Vec::new();
-            for mode in [
-                Mode::Sr,
-                Mode::Ed,
-                Mode::HashedMs,
-                Mode::FixedMs,
-                Mode::Falcon(6),
-                Mode::Falcon(7),
-                Mode::Falcon(8),
-                Mode::Falcon(9),
-            ] {
-                ext().execute_with(|| {
-                    System::set_block_number(1);
-                    pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
-
-                    let (account, tx) = signed(call.clone(), mode);
-                    let protected = matches!(mode, Mode::HashedMs | Mode::Falcon(6 | 8));
-                    let checked = tx.clone().check(&ChainContext::default());
-                    if ethereum {
-                        assert!(
-                            checked.is_err(),
-                            "{name} {mode:?}: signed Ethereum wrapper accepted"
-                        );
-                        println!("MS_MATRIX {name} {mode:?} self-contained-signature-required");
-                        return;
-                    }
-                    assert!(
-                        checked.is_ok(),
-                        "{name} {mode:?}: signature/envelope rejected"
-                    );
-                    let before = System::account_nonce(&account);
-                    let validity = frame_support::storage::with_transaction_unchecked(|| {
-                        frame_support::storage::TransactionOutcome::Rollback(
-                            Executive::validate_transaction(
-                                sp_runtime::transaction_validity::TransactionSource::External,
-                                tx.clone(),
-                                System::parent_hash(),
-                            ),
-                        )
-                    });
-                    // BlockBuilder rolls back an extrinsic rejected by Executive,
-                    // including a signed mandatory call whose dispatch failure is
-                    // classified as BadMandatory after extension preparation.
-                    let result = frame_support::storage::with_transaction_unchecked(|| {
-                        let result = Executive::apply_extrinsic(tx);
-                        if result.is_ok() {
-                            frame_support::storage::TransactionOutcome::Commit(result)
-                        } else {
-                            frame_support::storage::TransactionOutcome::Rollback(result)
-                        }
-                    });
-                    if is_registration_deposit_setter {
-                        assert_eq!(result, Ok(Err(sp_runtime::DispatchError::BadOrigin)));
-                        assert!(!pallet_hashed_accounts::HashedAccountRegistrationDeposit::<
-                            Runtime,
-                        >::exists());
-                    }
-                    if is_registration_deposit_guard {
-                        assert_eq!(result, Ok(Err(pallet_hashed_accounts::Error::<Runtime>::RegistrationDepositTooHigh.into())));
-                    }
-                    if protected {
-                        let generation =
-                            HashedAccounts::mldsa_accounts(&account).unwrap().generation;
-                        assert_eq!(
-                            generation,
-                            <u64 as From<bool>>::from(result.is_ok()),
-                            "{name} {mode:?}"
-                        );
-                        assert_eq!(
-                            System::account_nonce(&account),
-                            before + <u32 as From<bool>>::from(result.is_ok()),
-                            "{name} {mode:?}"
-                        );
-                    }
-                    if matches!(mode, Mode::FixedMs | Mode::Falcon(7 | 9)) {
-                        assert!(HashedAccounts::mldsa_accounts(&account).is_none());
-                        assert_eq!(
-                            System::account_nonce(&account),
-                            before + <u32 as From<bool>>::from(result.is_ok()),
-                            "{name} {mode:?}"
-                        );
-                    }
-                    println!("MS_MATRIX {name} {mode:?} {result:?} pool={validity:?}");
-                    outcomes.push((result, validity.map(|_| ())));
-                });
-            }
-            if !ethereum {
-                let [
-                    sr,
-                    ed,
-                    hashed_ms,
-                    fixed_ms,
-                    hashed512,
-                    fixed512,
-                    hashed1024,
-                    fixed1024,
-                ] = outcomes.as_slice()
-                else {
-                    panic!("{name}: missing wallet result");
-                };
-                assert_eq!(sr, ed, "{name}: ordinary SR/ED outcome differs");
-                assert_eq!(
-                    fixed512, fixed_ms,
-                    "{name}: fixed Falcon512 vs MS outcome differs"
-                );
-                assert_eq!(
-                    fixed1024, fixed_ms,
-                    "{name}: fixed Falcon1024 vs MS outcome differs"
-                );
-                assert_eq!(
-                    hashed_ms, hashed512,
-                    "{name}: hashed Falcon512 outcome differs"
-                );
-                assert_eq!(
-                    hashed_ms, hashed1024,
-                    "{name}: hashed Falcon1024 outcome differs"
-                );
-                let expected_fixed = if matches!(
-                    name.as_str(),
-                    "Utility.as_protected_derivative" | "Proxy.create_protected_pure"
-                ) {
-                    hashed_ms
-                } else {
-                    sr
-                };
-                assert_eq!(
-                    expected_fixed, fixed_ms,
-                    "{name}: registrationless fixed PQ outcome differs"
-                );
-                assert_eq!(sr.1, hashed_ms.1, "{name}: pool validity differs");
-                // These are the only expected dispatch differences for the
-                // common minimal fixture. Enforce their exact authority errors
-                // rather than allowing a whole pallet to escape parity checks.
-                let expected: Option<(sp_runtime::DispatchResult, sp_runtime::DispatchResult)> =
-                    match name.as_str() {
-                        "SubtensorModule.swap_coldkey" => Some((
-                            Ok(()),
-                            Err(
-                                pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
-                                    .into(),
-                            ),
-                        )),
-                        "PqKeys.bind_with_ec_signature" | "PqKeys.bind_with_commitment" => {
-                            // Hashed accounts are never eligible for a permanent PQ binding.
-                            let classical = if name == "PqKeys.bind_with_commitment" {
-                                Ok(())
-                            } else {
-                                Err(pallet_pq_keys::Error::<Runtime>::InvalidPqSignature.into())
-                            };
-                            Some((
-                                classical,
-                                Err(pallet_pq_keys::Error::<Runtime>::BindingNotAllowed.into()),
-                            ))
-                        }
-                        "Utility.as_derivative" => Some((
-                            Ok(()),
-                            Err(sp_runtime::DispatchError::Other(
-                                "ProtectedDerivativeRequired",
-                            )),
-                        )),
-                        "Utility.as_protected_derivative" => Some((
-                            Err(sp_runtime::DispatchError::Other("PqParentRequired")),
-                            Ok(()),
-                        )),
-                        "Proxy.add_proxy" | "Proxy.create_pure" => Some((
-                            Ok(()),
-                            Err(
-                                crate::pallet_proxy::Error::<Runtime>::AccountPolicyViolation
-                                    .into(),
-                            ),
-                        )),
-                        "Proxy.set_real_pays_fee" => Some((
-                            Err(crate::pallet_proxy::Error::<Runtime>::NotProxy.into()),
-                            Err(
-                                crate::pallet_proxy::Error::<Runtime>::AccountPolicyViolation
-                                    .into(),
-                            ),
-                        )),
-                        "Proxy.create_protected_pure" => Some((
-                            Err(
-                                crate::pallet_proxy::Error::<Runtime>::AccountPolicyViolation
-                                    .into(),
-                            ),
-                            Ok(()),
-                        )),
-                        _ => None,
-                    };
-                if let Some((classical, protected)) = expected {
-                    assert_eq!(sr.0, Ok(classical), "{name}: classical policy changed");
-                    assert_eq!(
-                        hashed_ms.0,
-                        Ok(protected),
-                        "{name}: protected policy changed"
-                    );
-                } else {
-                    assert_eq!(sr.0, hashed_ms.0, "{name}: dispatch parity failed");
-                }
-            }
+            cases.push((
+                name,
+                call,
+                ethereum,
+                is_registration_deposit_setter,
+                is_registration_deposit_guard,
+            ));
         }
     }
+    // Warm the shared read-only PQ fixtures once before fanning out across threads.
+    let _ = MatrixFixtures::get();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(16)
+        .min(cases.len().max(1));
+    let chunk_size = cases.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in cases.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                for (
+                    name,
+                    call,
+                    ethereum,
+                    is_registration_deposit_setter,
+                    is_registration_deposit_guard,
+                ) in chunk
+                {
+                    let ethereum = *ethereum;
+                    let is_registration_deposit_setter = *is_registration_deposit_setter;
+                    let is_registration_deposit_guard = *is_registration_deposit_guard;
+                    let mut outcomes = Vec::new();
+                    for mode in [
+                        Mode::Sr,
+                        Mode::Ed,
+                        Mode::HashedMs,
+                        Mode::FixedMs,
+                        Mode::Falcon(6),
+                        Mode::Falcon(7),
+                        Mode::Falcon(8),
+                        Mode::Falcon(9),
+                    ] {
+                        ext().execute_with(|| {
+                            System::set_block_number(1);
+                            pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+                            hashed_auth::TestVerificationWeight::set(Weight::from_parts(
+                                10_000_000, 0,
+                            ));
+
+                            let (account, tx) = signed(call.clone(), mode);
+                            let protected =
+                                matches!(mode, Mode::HashedMs | Mode::Falcon(6 | 8));
+                            let checked = tx.clone().check(&ChainContext::default());
+                            if ethereum {
+                                assert!(
+                                    checked.is_err(),
+                                    "{name} {mode:?}: signed Ethereum wrapper accepted"
+                                );
+                                println!(
+                                    "MS_MATRIX {name} {mode:?} self-contained-signature-required"
+                                );
+                                return;
+                            }
+                            assert!(
+                                checked.is_ok(),
+                                "{name} {mode:?}: signature/envelope rejected"
+                            );
+                            let before = System::account_nonce(&account);
+                            let validity =
+                                frame_support::storage::with_transaction_unchecked(|| {
+                                    frame_support::storage::TransactionOutcome::Rollback(
+                                        Executive::validate_transaction(
+                                            sp_runtime::transaction_validity::TransactionSource::External,
+                                            tx.clone(),
+                                            System::parent_hash(),
+                                        ),
+                                    )
+                                });
+                            // BlockBuilder rolls back an extrinsic rejected by Executive,
+                            // including a signed mandatory call whose dispatch failure is
+                            // classified as BadMandatory after extension preparation.
+                            let result = frame_support::storage::with_transaction_unchecked(|| {
+                                let result = Executive::apply_extrinsic(tx);
+                                if result.is_ok() {
+                                    frame_support::storage::TransactionOutcome::Commit(result)
+                                } else {
+                                    frame_support::storage::TransactionOutcome::Rollback(result)
+                                }
+                            });
+                            if is_registration_deposit_setter {
+                                assert_eq!(
+                                    result,
+                                    Ok(Err(sp_runtime::DispatchError::BadOrigin))
+                                );
+                                assert!(!pallet_hashed_accounts::HashedAccountRegistrationDeposit::<
+                                    Runtime,
+                                >::exists());
+                            }
+                            if is_registration_deposit_guard {
+                                assert_eq!(
+                                    result,
+                                    Ok(Err(pallet_hashed_accounts::Error::<Runtime>::RegistrationDepositTooHigh.into()))
+                                );
+                            }
+                            if protected {
+                                let generation =
+                                    HashedAccounts::mldsa_accounts(&account).unwrap().generation;
+                                assert_eq!(
+                                    generation,
+                                    <u64 as From<bool>>::from(result.is_ok()),
+                                    "{name} {mode:?}"
+                                );
+                                assert_eq!(
+                                    System::account_nonce(&account),
+                                    before + <u32 as From<bool>>::from(result.is_ok()),
+                                    "{name} {mode:?}"
+                                );
+                            }
+                            if matches!(mode, Mode::FixedMs | Mode::Falcon(7 | 9)) {
+                                assert!(HashedAccounts::mldsa_accounts(&account).is_none());
+                                assert_eq!(
+                                    System::account_nonce(&account),
+                                    before + <u32 as From<bool>>::from(result.is_ok()),
+                                    "{name} {mode:?}"
+                                );
+                            }
+                            println!("MS_MATRIX {name} {mode:?} {result:?} pool={validity:?}");
+                            outcomes.push((result, validity.map(|_| ())));
+                        });
+                    }
+                    if !ethereum {
+                        let [
+                            sr,
+                            ed,
+                            hashed_ms,
+                            fixed_ms,
+                            hashed512,
+                            fixed512,
+                            hashed1024,
+                            fixed1024,
+                        ] = outcomes.as_slice()
+                        else {
+                            panic!("{name}: missing wallet result");
+                        };
+                        assert_eq!(sr, ed, "{name}: ordinary SR/ED outcome differs");
+                        assert_eq!(
+                            fixed512, fixed_ms,
+                            "{name}: fixed Falcon512 vs MS outcome differs"
+                        );
+                        assert_eq!(
+                            fixed1024, fixed_ms,
+                            "{name}: fixed Falcon1024 vs MS outcome differs"
+                        );
+                        assert_eq!(
+                            hashed_ms, hashed512,
+                            "{name}: hashed Falcon512 outcome differs"
+                        );
+                        assert_eq!(
+                            hashed_ms, hashed1024,
+                            "{name}: hashed Falcon1024 outcome differs"
+                        );
+                        let expected_fixed = if matches!(
+                            name.as_str(),
+                            "Utility.as_protected_derivative" | "Proxy.create_protected_pure"
+                        ) {
+                            hashed_ms
+                        } else {
+                            sr
+                        };
+                        assert_eq!(
+                            expected_fixed, fixed_ms,
+                            "{name}: registrationless fixed PQ outcome differs"
+                        );
+                        assert_eq!(sr.1, hashed_ms.1, "{name}: pool validity differs");
+                        // These are the only expected dispatch differences for the
+                        // common minimal fixture. Enforce their exact authority errors
+                        // rather than allowing a whole pallet to escape parity checks.
+                        let expected: Option<(
+                            sp_runtime::DispatchResult,
+                            sp_runtime::DispatchResult,
+                        )> = match name.as_str() {
+                            "SubtensorModule.swap_coldkey" => Some((
+                                Ok(()),
+                                Err(
+                                    pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
+                                        .into(),
+                                ),
+                            )),
+                            "PqKeys.bind_with_ec_signature" | "PqKeys.bind_with_commitment" => {
+                                // Hashed accounts are never eligible for a permanent PQ binding.
+                                let classical = if name == "PqKeys.bind_with_commitment" {
+                                    Ok(())
+                                } else {
+                                    Err(
+                                        pallet_pq_keys::Error::<Runtime>::InvalidPqSignature.into(),
+                                    )
+                                };
+                                Some((
+                                    classical,
+                                    Err(
+                                        pallet_pq_keys::Error::<Runtime>::BindingNotAllowed.into(),
+                                    ),
+                                ))
+                            }
+                            "Utility.as_derivative" => Some((
+                                Ok(()),
+                                Err(sp_runtime::DispatchError::Other(
+                                    "ProtectedDerivativeRequired",
+                                )),
+                            )),
+                            "Utility.as_protected_derivative" => Some((
+                                Err(sp_runtime::DispatchError::Other("PqParentRequired")),
+                                Ok(()),
+                            )),
+                            "Proxy.add_proxy" | "Proxy.create_pure" => Some((
+                                Ok(()),
+                                Err(
+                                    crate::pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+                                        .into(),
+                                ),
+                            )),
+                            "Proxy.set_real_pays_fee" => Some((
+                                Err(crate::pallet_proxy::Error::<Runtime>::NotProxy.into()),
+                                Err(
+                                    crate::pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+                                        .into(),
+                                ),
+                            )),
+                            "Proxy.create_protected_pure" => Some((
+                                Err(
+                                    crate::pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+                                        .into(),
+                                ),
+                                Ok(()),
+                            )),
+                            _ => None,
+                        };
+                        if let Some((classical, protected)) = expected {
+                            assert_eq!(sr.0, Ok(classical), "{name}: classical policy changed");
+                            assert_eq!(
+                                hashed_ms.0,
+                                Ok(protected),
+                                "{name}: protected policy changed"
+                            );
+                        } else {
+                            assert_eq!(sr.0, hashed_ms.0, "{name}: dispatch parity failed");
+                        }
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            if let Err(payload) = handle.join() {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    });
     println!(
         "MS_MATRIX covered={covered} self_contained={self_contained} uninhabited={uninhabited:?} unresolved={unresolved:?}"
     );

@@ -26,7 +26,7 @@ pub use subtensor_runtime_common::{
 use subtensor_swap_interface::{Order, SwapHandler};
 
 use crate::SubtensorTxFeeHandler;
-use pallet_transaction_payment::{ConstFeeMultiplier, Multiplier};
+use pallet_transaction_payment::Multiplier;
 
 pub const TAO: u64 = 1_000_000_000;
 
@@ -47,6 +47,7 @@ frame_support::construct_runtime!(
         Preimage: pallet_preimage::{Pallet, Call, Storage, Event<T>} = 10,
         Crowdloan: pallet_crowdloan::{Pallet, Call, Storage, Event<T>} = 11,
         TransactionPayment: pallet_transaction_payment = 12,
+        TransactionFeeParameters: crate::transaction_fee_parameters = 14,
         CommitmentsPallet: pallet_commitments = 13,
     }
 );
@@ -128,14 +129,16 @@ parameter_types! {
     pub FeeMultiplier: Multiplier = Multiplier::one();
 }
 
+impl crate::transaction_fee_parameters::Config for Test {}
+
 impl pallet_transaction_payment::Config for Test {
     type RuntimeEvent = RuntimeEvent;
     type OnChargeTransaction = SubtensorTxFeeHandler<Balances, TransactionFeeHandler<Test>>;
     // Convert dispatch weight to a chargeable fee.
-    type WeightToFee = crate::LinearWeightToFee;
-    type OperationalFeeMultiplier = OperationalFeeMultiplier;
-    type LengthToFee = crate::LinearLengthToFee;
-    type FeeMultiplierUpdate = ConstFeeMultiplier<FeeMultiplier>;
+    type WeightToFee = crate::LinearWeightToFee<Test>;
+    type OperationalFeeMultiplier = frame_support::traits::ConstU8<5>;
+    type LengthToFee = crate::LinearLengthToFee<Test>;
+    type FeeMultiplierUpdate = crate::StorageFeeMultiplier<Test>;
     type WeightInfo = pallet_transaction_payment::weights::SubstrateWeight<Test>;
 }
 

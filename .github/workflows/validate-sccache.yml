@@ -22,8 +22,6 @@ on:
       - ".github/scripts/test-classify-bittensor-e2e-changes.sh"
       - ".github/scripts/download-artifact.sh"
       - ".github/scripts/test-download-artifact.sh"
-      - ".github/scripts/select-shared-release-artifact.sh"
-      - ".github/scripts/test-select-shared-release-artifact.sh"
       - ".github/scripts/split-typescript-e2e-plan.sh"
       - ".github/scripts/test-split-typescript-e2e-plan.sh"
       - ".github/scripts/prewarm-exact-runtime.sh"
@@ -49,7 +47,7 @@ on:
   workflow_dispatch:
     inputs:
       benchmark_host_cache:
-        description: "Run paired cache benchmarks on the turbo-8 production pool"
+        description: "Run paired cache benchmarks on the ci-standard runner class"
         type: boolean
         default: false
       benchmark_artifact_cache:
@@ -81,7 +79,6 @@ jobs:
         run: |
           .github/scripts/test-snapshot-artifact.sh
           .github/scripts/test-download-artifact.sh
-          .github/scripts/test-select-shared-release-artifact.sh
           .github/scripts/test-split-typescript-e2e-plan.sh
           .github/scripts/test-r2-artifact-mirror.py
           .github/scripts/test-r2-sccache-warmset.py
@@ -96,7 +93,7 @@ jobs:
 
   benchmark-sccache-paired:
     if: github.event_name == 'workflow_dispatch' && inputs.benchmark_host_cache
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -117,7 +114,7 @@ jobs:
   benchmark-sccache-fleet:
     name: fleet cache sample ${{ matrix.sample }}/20
     if: github.event_name == 'workflow_dispatch' && inputs.benchmark_fleet_cache
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -259,7 +256,7 @@ jobs:
       inputs.benchmark_host_cache &&
       inputs.benchmark_artifact_cache
     needs: benchmark-sccache-paired
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-light
     timeout-minutes: 45
     permissions:
       contents: read

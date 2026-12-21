@@ -337,6 +337,71 @@ panic = "unwind"
 [profile.test]
 opt-level = 3
 
+# Keep external/vendored dependencies at opt-level = 3 (fast crypto/property
+# execution and shared sccache keys) and build-scripts/proc-macros at Cargo's
+# default opt-level = 0, while compiling heavy workspace test binaries at
+# opt-level = 1 to avoid paying uncacheable O3 LLVM codegen on every PR.
+[profile.test.package.node-subtensor]
+opt-level = 1
+[profile.test.package.node-subtensor-runtime]
+opt-level = 1
+[profile.test.package.pallet-subtensor]
+opt-level = 1
+[profile.test.package.pallet-lending]
+opt-level = 1
+[profile.test.package.pallet-admin-utils]
+opt-level = 1
+[profile.test.package.pallet-subtensor-swap]
+opt-level = 1
+[profile.test.package.pallet-limit-orders]
+opt-level = 1
+[profile.test.package.pallet-crowdloan]
+opt-level = 1
+[profile.test.package.pallet-shield]
+opt-level = 1
+[profile.test.package.pallet-pq-keys]
+opt-level = 1
+[profile.test.package.pallet-commitments]
+opt-level = 1
+[profile.test.package.pallet-drand]
+opt-level = 1
+[profile.test.package.pallet-alpha-assets]
+opt-level = 1
+[profile.test.package.pallet-hashed-accounts]
+opt-level = 1
+[profile.test.package.subtensor-precompiles]
+opt-level = 1
+[profile.test.package.subtensor-transaction-fee]
+opt-level = 1
+[profile.test.package.subtensor-custom-rpc]
+opt-level = 1
+[profile.test.package.subtensor-runtime-common]
+opt-level = 1
+[profile.test.package.subtensor-chain-extensions]
+opt-level = 1
+[profile.test.package.subtensor-hashed]
+opt-level = 1
+[profile.test.package.bittensor-core]
+opt-level = 1
+[profile.test.package.bittensor-core-py]
+opt-level = 1
+[profile.test.package.bittensor-core-wasm]
+opt-level = 1
+[profile.test.package.pallet-multisig]
+opt-level = 1
+[profile.test.package.pallet-subtensor-proxy]
+opt-level = 1
+[profile.test.package.pallet-subtensor-utility]
+opt-level = 1
+[profile.test.package.subtensor-tools]
+opt-level = 1
+[profile.test.package.subtensor-weight-tools]
+opt-level = 1
+[profile.test.package.safe-math]
+opt-level = 1
+[profile.test.package.share-pool]
+opt-level = 1
+
 [profile.production]
 inherits = "release"
 lto = true

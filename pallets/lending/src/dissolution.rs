@@ -76,7 +76,7 @@
 //!
 //! A subnet with no position costs a few reads and writes.
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use frame_support::{traits::Get, weights::Weight};
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::SubnetTAO;
@@ -241,7 +241,7 @@ impl<T: Config> Pallet<T> {
                     0
                 },
             };
-            Self::settle_longs(netuid, longs, &split, &mut done);
+            Self::settle_longs(netuid, longs, counted_alpha, &split, &mut done);
             // What the holders of the longs were paid is no longer in the pot the cleanup
             // distributes.
             pallet_subtensor::Pallet::<T>::decrease_provided_tao_reserve(
@@ -325,27 +325,97 @@ impl<T: Config> Pallet<T> {
     fn settle_longs(
         netuid: NetUid,
         longs: Vec<(Side, T::AccountId, LongOf<T>)>,
+        counted_alpha: u128,
         split: &PotSplit,
         done: &mut Dissolved,
     ) {
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
-        // Only a subnet whose split counts the pool's own alpha lost that alpha to the lift.
-        let denominator = split.alpha.saturating_add(split.returned_alpha);
         done.returned_alpha = split.returned_alpha;
-        let price = pot_price(split.with_lifts(), denominator);
+        // Compute the solvent/collectible set of longs in O(N log N):
+        // - Both `Side::Long` and `Side::BuyLong` have their collateral in the denominator
+        //   and their `lifted_tao` deducted from their share, so both must be included in
+        //   `effective_lifted` to preserve double-entry conservation and monotonicity.
+        // - Sort by `lifted_tao / collateral` descending (exact u128 cross-multiplication)
+        //   and peel underwater longs in a single O(N) pass: since `floor(P*C/D) < L` iff
+        //   `P/D < L/C` (L is integer) and peeling a long with `L/C > P/D` strictly lowers
+        //   `P/D`, stopping at the first solvent long finds the exact fixed point.
+        let mut active = vec![true; longs.len()];
+        let mut order: Vec<(usize, u64, u64)> = longs
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, _, pos))| (idx, pos.lifted_tao, pos.collateral))
+            .collect();
+        order.sort_by(
+            |&(_, a_lift, a_col), &(_, b_lift, b_col)| match (a_col == 0, b_col == 0) {
+                (true, true) => b_lift.cmp(&a_lift),
+                (true, false) => {
+                    if a_lift > 0 {
+                        core::cmp::Ordering::Less
+                    } else if b_lift > 0 {
+                        core::cmp::Ordering::Greater
+                    } else {
+                        core::cmp::Ordering::Equal
+                    }
+                }
+                (false, true) => {
+                    if b_lift > 0 {
+                        core::cmp::Ordering::Greater
+                    } else if a_lift > 0 {
+                        core::cmp::Ordering::Less
+                    } else {
+                        core::cmp::Ordering::Equal
+                    }
+                }
+                (false, false) => {
+                    let lhs = u128::from(a_lift).saturating_mul(u128::from(b_col));
+                    let rhs = u128::from(b_lift).saturating_mul(u128::from(a_col));
+                    rhs.cmp(&lhs)
+                }
+            },
+        );
+        let base_denom = counted_alpha.saturating_add(split.returned_alpha);
+        let mut lifted_sum = longs
+            .iter()
+            .fold(0u64, |sum, (_, _, pos)| sum.saturating_add(pos.lifted_tao));
+        let mut active_col = longs.iter().fold(0u128, |sum, (_, _, pos)| {
+            sum.saturating_add(u128::from(pos.collateral))
+        });
+        for (idx, lift, col) in order {
+            let denom = base_denom.saturating_add(active_col);
+            let with_lifts = split.pot.saturating_add(lifted_sum);
+            if pro_rata_floor(with_lifts, col, denom) < lift {
+                if let Some(slot) = active.get_mut(idx) {
+                    *slot = false;
+                }
+                lifted_sum = lifted_sum.saturating_sub(lift);
+                active_col = active_col.saturating_sub(u128::from(col));
+            } else {
+                break;
+            }
+        }
+        let effective_lifted = lifted_sum;
+        let denominator = base_denom.saturating_add(active_col);
+        let with_lifts = split.pot.saturating_add(effective_lifted);
+        let price = pot_price(with_lifts, denominator);
         // The first pass: what each long is owed. Nothing moves.
         let claims: Vec<LongClaim> = longs
             .iter()
-            .map(|(_, _, pos)| {
-                // The share of the collateral: what the same alpha gets as stake of the
-                // pot with the lifted TAO in it, rounded down. The long owes its lifted
-                // TAO: the holder has that TAO, so it is deducted.
-                let share = pro_rata_floor(split.with_lifts(), pos.collateral, denominator);
-                let debt = pos.lifted_tao.min(share);
-                LongClaim {
-                    share,
-                    debt,
-                    owed: share.saturating_sub(debt),
+            .zip(&active)
+            .map(|((_, _, pos), &is_active)| {
+                let share = pro_rata_floor(with_lifts, pos.collateral, denominator);
+                if !is_active {
+                    LongClaim {
+                        share,
+                        debt: pos.lifted_tao.min(share),
+                        owed: 0,
+                    }
+                } else {
+                    let debt = pos.lifted_tao.min(share);
+                    LongClaim {
+                        share,
+                        debt,
+                        owed: share.saturating_sub(debt),
+                    }
                 }
             })
             .collect();
@@ -377,7 +447,10 @@ impl<T: Config> Pallet<T> {
             done.pot_taken = done.pot_taken.saturating_add(due);
             done.longs = done.longs.saturating_add(1);
             match side {
-                Side::BuyLong => Self::retire_buy_long(netuid, &who, &pos),
+                Side::BuyLong => {
+                    Self::reduce_buy_long_locked_collateral(netuid, &who, 0);
+                    Self::retire_buy_long(netuid, &who, &pos);
+                }
                 Side::Short | Side::Long => Self::retire_long(netuid, &who, &pos),
             }
             Self::deposit_event(Event::LongSettledOnDissolution {

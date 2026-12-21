@@ -1,8 +1,51 @@
 use super::*;
 use alloc::collections::BTreeMap;
+use core::cmp::Ordering;
 use safe_math::FixedExt;
+use sp_core::U256;
 use substrate_fixed::transcendental::{exp, ln};
 use substrate_fixed::types::{I32F32, I64F64, U64F64, U96F32};
+
+/// Sort signed credited flow / sqrt(SubnetTAO) highest first.
+pub(crate) struct FlowRankKey {
+    net: NetUid,
+    sign: i128,
+    squared: U256,
+    reserve: u64,
+}
+
+impl FlowRankKey {
+    pub(crate) fn new(net: NetUid, bits: i128, reserve: u64) -> Self {
+        // Even i128::MIN has unsigned magnitude <= 2^127. Its square fits
+        // in 254+1 bits and the cross product with a u64 fits in U512.
+        let magnitude = U256::from(bits.unsigned_abs());
+        Self {
+            net,
+            sign: bits.signum(),
+            squared: magnitude.saturating_mul(magnitude),
+            reserve,
+        }
+    }
+
+    pub(crate) fn compare(&self, other: &Self) -> Ordering {
+        other
+            .sign
+            .cmp(&self.sign)
+            .then_with(|| {
+                // Cross multiplication also handles zero reserves: nonzero flows
+                // become signed infinities, with equal infinities tied. Zero flow
+                // always scores zero, including when the reserve is zero.
+                let left = self.squared.full_mul(other.reserve.into());
+                let right = other.squared.full_mul(self.reserve.into());
+                if self.sign < 0 {
+                    left.cmp(&right)
+                } else {
+                    right.cmp(&left)
+                }
+            })
+            .then_with(|| self.net.cmp(&other.net))
+    }
+}
 
 impl<T: Config> Pallet<T> {
     /// Returns the subnets that are eligible to receive emissions.
@@ -366,7 +409,7 @@ impl<T: Config> Pallet<T> {
     //   3. `maybe_gated_flow(flow)`: when `FlowGateEnabled` (default false),
     //      excludes emission-disabled subnets from ranking, multiplies Stage-2
     //      weights by `g(r) = 1 / (1 + exp((r - K) / T))` using 1-based
-    //      credited-flow rank `r`, and renormalizes (restoring Stage-2 weights
+    //      reserve-adjusted flow rank `r`, and renormalizes (restoring Stage-2 weights
     //      on zero denominator).
     // Upgrade default `(lambda=0, PriceGateEnabled=true, FlowGateEnabled=false)`
     // is bit-for-bit identical to release 508.
@@ -444,6 +487,7 @@ impl<T: Config> Pallet<T> {
         let mut unmatured_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
         let mut funding_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
         let mut eff_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
+        let mut reserves = BTreeMap::new();
         let mut eff_total = zero;
 
         for &netuid in subnets_to_emit_to {
@@ -458,7 +502,11 @@ impl<T: Config> Pallet<T> {
                 let u_liq = Self::unmatured_liquid_at(netuid, now);
                 let u_seed = Self::pending_initial_funding_at(netuid, now);
                 let u = u_liq.saturating_add(u_seed);
-                let tau = U64F64::saturating_from_num(SubnetTAO::<T>::get(netuid).to_u64());
+                let reserve = SubnetTAO::<T>::get(netuid).to_u64();
+                if flow_gate || !mutate_bar {
+                    reserves.insert(netuid, reserve);
+                }
+                let tau = U64F64::saturating_from_num(reserve);
                 let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
                 let factor = one.saturating_sub(lambda.saturating_mul(ratio));
                 if !mutate_bar {
@@ -506,20 +554,25 @@ impl<T: Config> Pallet<T> {
         // Stage 3: maybe_gated_flow(flow) — filter !SubnetEmissionEnabled ONLY here (Audit #4).
         let mut flow_rank_map: BTreeMap<NetUid, u16> = BTreeMap::new();
         let mut flow_mult_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
+        let mut ranked = Vec::new();
+        if flow_gate || !mutate_bar {
+            for (&net, &price) in &shares {
+                if price > zero && SubnetEmissionEnabled::<T>::get(net) {
+                    let reserve = reserves
+                        .get(&net)
+                        .copied()
+                        .unwrap_or_else(|| SubnetTAO::<T>::get(net).to_u64());
+                    let bits = Self::credited_flow_at(net, now).2.to_bits();
+                    ranked.push((FlowRankKey::new(net, bits, reserve), price));
+                }
+            }
+            ranked.sort_unstable_by(|(a, _), (b, _)| a.compare(b));
+        }
         if flow_gate {
             let k = u64::from(EmissionBarRank::<T>::get());
             let temperature = FlowGateTemperature::<T>::get();
-            let mut ranked: Vec<_> = shares
-                .iter()
-                .filter(|&(&net, s)| *s > zero && SubnetEmissionEnabled::<T>::get(net))
-                .map(|(&net, &price)| {
-                    let flow = Self::credited_flow_at(net, now).2.to_bits();
-                    ((core::cmp::Reverse(flow), net), price)
-                })
-                .collect();
-            ranked.sort_unstable_by_key(|(key, _)| *key);
             let mut total = zero;
-            for (i, ((_, net), price)) in ranked.iter_mut().enumerate() {
+            for (i, (FlowRankKey { net, .. }, price)) in ranked.iter_mut().enumerate() {
                 let rank = (i as u64).saturating_add(1);
                 let mult = Self::flow_multiplier(rank, k, temperature);
                 if !mutate_bar {
@@ -530,7 +583,7 @@ impl<T: Config> Pallet<T> {
                 total = total.saturating_add(*price);
             }
             if total > zero {
-                for ((_, net), weighted) in ranked {
+                for (FlowRankKey { net, .. }, weighted) in ranked {
                     shares.insert(net, weighted.safe_div(total));
                 }
             } else {
@@ -561,18 +614,7 @@ impl<T: Config> Pallet<T> {
         } else if !mutate_bar {
             // Even when FlowGateEnabled is false, report each enabled positive-weight subnet's
             // flow rank for inspection (Audit #6).
-            let mut ranked: Vec<_> = shares
-                .iter()
-                .filter(|&(&net, s)| *s > zero && SubnetEmissionEnabled::<T>::get(net))
-                .map(|(&net, _)| {
-                    (
-                        core::cmp::Reverse(Self::credited_flow_at(net, now).2.to_bits()),
-                        net,
-                    )
-                })
-                .collect();
-            ranked.sort_unstable();
-            for (i, (_, net)) in ranked.into_iter().enumerate() {
+            for (i, (FlowRankKey { net, .. }, _)) in ranked.into_iter().enumerate() {
                 flow_rank_map.insert(net, u16::try_from(i.saturating_add(1)).unwrap_or(u16::MAX));
             }
         }

@@ -39,10 +39,15 @@ type LockAllowed = LockCalls;
 /// `Registration`: acquire a slot (POW or by burn).
 type RegistrationAllowed = (PowRegistrationCalls, BurnedRegistrationCalls);
 
-/// `Owner`: run a subnet you own — subnet identity plus the owner-settable
-/// admin config. Excludes root-only admin (it can't pass `ensure_root`) and
-/// owner-key rotation.
-type OwnerAllowed = (SubnetIdentityCalls, SubnetManagementCalls);
+/// `Owner`: run a subnet you own — subnet identity, the owner-settable admin
+/// config, and `System::remark` / `remark_with_event` (for remark-based
+/// ownership challenges). Excludes root-only admin (it can't pass `ensure_root`),
+/// owner-key rotation, and privileged `System` calls.
+type OwnerAllowed = (
+    SubnetIdentityCalls,
+    SubnetManagementCalls,
+    SystemRemarkCalls,
+);
 
 /// `SubnetLeaseBeneficiary`: operate a leased subnet (activation, identity, the
 /// owner-settable subnet management config, and the subnet's service).
@@ -749,7 +754,7 @@ mod tests {
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
-        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls, SwapRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonTransfer),
             &all_runtime_calls() - &denied
@@ -788,7 +793,7 @@ mod tests {
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
-        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls, SwapRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonFungible),
             &all_runtime_calls() - &denied
@@ -1094,7 +1099,7 @@ mod tests {
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
-        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls, SwapRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonCritical),
             &all_runtime_calls() - &denied
@@ -1316,15 +1321,22 @@ mod tests {
         assert!(owner.contains("AdminUtils::sudo_set_activity_cutoff_factor"));
         assert!(owner.contains("SubtensorModule::set_tempo"));
         assert!(owner.contains("SubtensorModule::set_activity_cutoff_factor"));
+        // Remark calls for remark-based ownership challenges.
+        assert!(owner.contains("System::remark"));
+        assert!(owner.contains("System::remark_with_event"));
+        // Privileged System calls remain denied.
+        assert!(!owner.contains("System::set_code"));
+        assert!(!owner.contains("System::set_storage"));
         // Root-only admin is not owner-settable (gated by `ensure_root`).
         assert!(!owner.contains("AdminUtils::sudo_set_kappa"));
         assert!(!owner.contains("AdminUtils::sudo_set_total_issuance"));
         assert!(!owner.contains("AdminUtils::swap_authorities"));
         // Never owner-key rotation.
         assert!(!owner.contains("AdminUtils::sudo_set_sn_owner_hotkey"));
-        // Exactly subnet identity plus the owner-settable management config.
-        let expected =
-            &group_calls::<SubnetIdentityCalls>() | &group_calls::<SubnetManagementCalls>();
+        // Exactly subnet identity, owner-settable management config, and System remark calls.
+        let expected = &(&group_calls::<SubnetIdentityCalls>()
+            | &group_calls::<SubnetManagementCalls>())
+            | &group_calls::<SystemRemarkCalls>();
         assert_eq!(owner, &expected | &group_calls::<UniversalGrantCalls>());
     }
 
@@ -1373,7 +1385,6 @@ mod tests {
                 "SubtensorModule::add_collateral",
                 "SubtensorModule::add_stake",
                 "SubtensorModule::add_stake_limit",
-                "SubtensorModule::add_stake_and_lock",
                 "SubtensorModule::remove_stake",
                 "SubtensorModule::remove_stake_limit",
                 "SubtensorModule::remove_stake_full_limit",
@@ -1392,6 +1403,7 @@ mod tests {
         assert_eq!(
             allowed_calls(ProxyType::Lock),
             expected(&[
+                "SubtensorModule::add_stake_and_lock",
                 "SubtensorModule::lock_stake",
                 "SubtensorModule::move_lock",
                 "SubtensorModule::set_perpetual_lock",

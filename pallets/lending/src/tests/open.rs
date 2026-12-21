@@ -18,7 +18,7 @@ use pallet_subtensor::{
 };
 use sp_core::U256;
 use sp_runtime::DispatchError;
-use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
@@ -282,6 +282,17 @@ fn check_4_one_short_per_coldkey_per_subnet() {
 #[test]
 fn check_4_the_per_holder_limit() {
     new_test_ext().execute_with(|| {
+        fund(
+            &alice(),
+            MAX_POSITIONS_PER_HOLDER as u64 * COLLATERAL + 1_000 * RAO,
+        );
+        pallet_subtensor::SubnetLimit::<Test>::put((MAX_POSITIONS_PER_HOLDER + 1) as u16);
+        pallet_subtensor::NetworkMinLockCost::<Test>::put(TaoBalance::new(0));
+        pallet_subtensor::NetworkLastLockCost::<Test>::put(TaoBalance::new(0));
+        assert_ok!(Lending::set_max_positions_per_holder(
+            RuntimeOrigin::root(),
+            MAX_POSITIONS_PER_HOLDER
+        ));
         let first = lending_subnet();
         let mut subnets = vec![first];
         for index in 1..MAX_POSITIONS_PER_HOLDER as u64 {

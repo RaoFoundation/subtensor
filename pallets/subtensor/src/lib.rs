@@ -50,7 +50,9 @@ use macros::{config, dispatches, errors, events, genesis, hooks};
 
 pub use extensions::*;
 pub use guards::*;
-pub use staking::lending::{DestinationHoldsLendingPositions, LendingInterface};
+pub use staking::lending::{
+    ColdkeySwapWeightBudget, DestinationHoldsLendingPositions, LendingInterface,
+};
 pub use subnets::emission_weights::{
     EMISSION_WEIGHT_ONE, EMISSION_WEIGHT_SLOTS, EMISSION_WEIGHTS_VIEW_READS, EmissionIndex,
     EmissionSlot, EmissionSplit, EmissionWeights, EmissionWeightsVec, EmissionWeightsView,
@@ -3185,6 +3187,13 @@ pub mod pallet {
     #[pallet::storage]
     pub type SubnetOwnerHotkey<T: Config> =
         StorageMap<_, Identity, NetUid, T::AccountId, ValueQuery, DefaultSubnetOwner<T>>;
+
+    /// DOUBLE MAP ( netuid, hotkey ) --> last block at which `hotkey` stopped being the
+    /// subnet owner hotkey on `netuid`. Enables O(1) owner-hotkey handovers by letting
+    /// individual conviction locks settle lazily across the owner-policy transition block.
+    #[pallet::storage]
+    pub type LastOwnerHotkeyLostBlock<T: Config> =
+        StorageDoubleMap<_, Identity, NetUid, Blake2_128Concat, T::AccountId, u64, OptionQuery>;
 
     /// MAP ( netuid ) --> recycle_or_burn
     #[pallet::storage]

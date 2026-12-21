@@ -2,7 +2,7 @@ use super::*;
 use frame_support::transactional;
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
-use subtensor_swap_interface::{Order, OrderSwapInterface, SwapHandler, SwapResult};
+use subtensor_swap_interface::{Order, OrderSwapInterface, SwapHandler};
 
 impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
     #[transactional]
@@ -35,17 +35,33 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
         // Pass it directly without any scaling.  u64::MAX means "no ceiling".
         let amm_limit = limit_price;
         // Stable subnets (mechanism_id != 1) are always 1:1 and never stop early.
-        if SubnetMechanism::<T>::get(netuid) == 1 {
+        let prepared_swap = if SubnetMechanism::<T>::get(netuid) == 1 {
             let sim_order = GetAlphaForTao::<T>::with_amount(tao_amount);
-            let sim: SwapResult<TaoBalance, AlphaBalance> =
-                T::SwapInterface::swap(netuid.into(), sim_order, amm_limit, false, true)?;
+            #[cfg(test)]
+            crate::tests::mock::inc_amm_swap_executed();
+            let prepared =
+                T::SwapInterface::prepare_swap(netuid.into(), sim_order, amm_limit, false)?;
             ensure!(
-                sim.amount_paid_in.saturating_add(sim.fee_paid) >= tao_amount,
+                prepared
+                    .result
+                    .amount_paid_in
+                    .saturating_add(prepared.result.fee_paid)
+                    >= tao_amount,
                 Error::<T>::SlippageTooHigh
             );
-        }
-        let alpha_out =
-            Self::stake_into_subnet(hotkey, coldkey, netuid, tao_amount, amm_limit, false)?;
+            (!netuid.is_root()).then_some(prepared)
+        } else {
+            None
+        };
+        let alpha_out = Self::stake_into_subnet_with_prepared(
+            hotkey,
+            coldkey,
+            netuid,
+            tao_amount,
+            amm_limit,
+            false,
+            prepared_swap,
+        )?;
         Ok(alpha_out)
     }
 
@@ -60,31 +76,74 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
     ) -> Result<TaoBalance, DispatchError> {
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
         Self::ensure_subtoken_enabled(netuid)?;
-        if validate {
-            Self::validate_remove_stake(
+        let validated_prepared = if validate {
+            Some(Self::validate_remove_stake_with_prepared(
                 coldkey,
                 hotkey,
                 netuid,
                 alpha_amount,
                 alpha_amount,
                 false,
-            )?;
-        }
+            )?)
+        } else {
+            None
+        };
         // `limit_price` is already in ×10⁹ scale (same as the `current_alpha_price` RPC
         // endpoint), which is also the scale the AMM uses for its price_limit argument.
         // Pass it directly without any scaling.  0 means "no floor".
         let amm_limit = limit_price;
         // Stable subnets (mechanism_id != 1) are always 1:1 and never stop early.
-        if SubnetMechanism::<T>::get(netuid) == 1 {
-            let sim_order = GetTaoForAlpha::<T>::with_amount(alpha_amount);
-            let sim: SwapResult<AlphaBalance, TaoBalance> =
-                T::SwapInterface::swap(netuid.into(), sim_order, amm_limit, false, true)?;
-            ensure!(
-                sim.amount_paid_in.saturating_add(sim.fee_paid) >= alpha_amount,
-                Error::<T>::SlippageTooHigh
-            );
-        }
-        let tao_out = Self::unstake_from_subnet(
+        let prepared_swap = match validated_prepared {
+            Some(None) => None,
+            Some(Some(prepared)) => {
+                let sim_order = GetTaoForAlpha::<T>::with_amount(alpha_amount);
+                let prepared = if T::SwapInterface::can_reuse_prepared_swap(
+                    &prepared,
+                    netuid.into(),
+                    &sim_order,
+                    amm_limit,
+                    false,
+                ) {
+                    #[cfg(test)]
+                    crate::tests::mock::inc_amm_swap_reused();
+                    prepared
+                } else {
+                    #[cfg(test)]
+                    crate::tests::mock::inc_amm_swap_executed();
+                    T::SwapInterface::prepare_swap(netuid.into(), sim_order, amm_limit, false)?
+                };
+                ensure!(
+                    prepared
+                        .result
+                        .amount_paid_in
+                        .saturating_add(prepared.result.fee_paid)
+                        >= alpha_amount,
+                    Error::<T>::SlippageTooHigh
+                );
+                Some(prepared)
+            }
+            None => {
+                if SubnetMechanism::<T>::get(netuid) == 1 {
+                    let sim_order = GetTaoForAlpha::<T>::with_amount(alpha_amount);
+                    #[cfg(test)]
+                    crate::tests::mock::inc_amm_swap_executed();
+                    let prepared =
+                        T::SwapInterface::prepare_swap(netuid.into(), sim_order, amm_limit, false)?;
+                    ensure!(
+                        prepared
+                            .result
+                            .amount_paid_in
+                            .saturating_add(prepared.result.fee_paid)
+                            >= alpha_amount,
+                        Error::<T>::SlippageTooHigh
+                    );
+                    Some(prepared)
+                } else {
+                    None
+                }
+            }
+        };
+        let tao_out = Self::unstake_from_subnet_with_prepared(
             hotkey,
             coldkey,
             coldkey,
@@ -93,6 +152,7 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
             amm_limit,
             false,
             true,
+            prepared_swap,
         )?;
         Ok(tao_out)
     }

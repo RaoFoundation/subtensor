@@ -76,7 +76,7 @@
   color: #a12942;
 }
 .panel .tableBox table {
-  min-width: 805px;
+  min-width: 935px;
   table-layout: auto;
   font-size: 13px;
 }
@@ -150,16 +150,25 @@
 }
 .stats {
   display: grid;
-  grid-template-columns: 2fr 1fr auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin: 24px 0 0;
   color: #666;
   font-size: 13px;
 }
+.assumptions {
+  color: #555;
+  font-size: 13px;
+  margin-top: 6px;
+}
+.stats div:first-child {
+  grid-column: span 2;
+}
 .stats strong {
   display: block;
   color: #202020;
-  font-size: clamp(20px, 3vw, 30px);
+  font-size: clamp(18px, 3vw, 28px);
+  overflow-wrap: anywhere;
   font-weight: 400;
   line-height: 1.35;
   letter-spacing: -0.04em;
@@ -331,14 +340,14 @@
 }
 @media (max-width: 600px) {
   .stats {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 15px;
   }
   .stats div:first-child {
     grid-column: 1/-1;
   }
   .stats div:first-child strong {
-    font-size: 28px;
+    font-size: clamp(19px, 5.5vw, 28px);
   }
   .controls label:first-child {
     flex-basis: 100%;

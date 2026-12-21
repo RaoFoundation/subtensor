@@ -1,6 +1,9 @@
 self-hosted-runner:
-  # Fireactions-provisioned runner pools plus the dedicated benchmarking box.
+  # Self-hosted runner classes plus the dedicated benchmarking box.
   labels:
-    - fireactions-turbo-16
-    - fireactions-turbo-8
+    - ci-docker-heavy
+    - ci-docker-standard
+    - ci-heavy
+    - ci-light
+    - ci-standard
     - Benchmarking

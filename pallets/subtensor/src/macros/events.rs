@@ -1199,5 +1199,16 @@ mod events {
             /// EMA'd yearly yield in bps after this sample.
             ema_bps: u32,
         },
+        /// A buying long's collateral sale reduced its conviction lock.
+        LendingBuyLongLockReduced {
+            /// Owner of the buying long.
+            coldkey: T::AccountId,
+            /// Hotkey whose individual and aggregate lock were reduced.
+            hotkey: T::AccountId,
+            /// Subnet of the position.
+            netuid: NetUid,
+            /// Conviction-locked collateral consumed by the sale.
+            amount: AlphaBalance,
+        },
     }
 }

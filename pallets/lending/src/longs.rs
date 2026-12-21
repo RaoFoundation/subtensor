@@ -53,10 +53,7 @@ use frame_support::{
     dispatch::DispatchResult,
     ensure,
     storage::with_storage_layer,
-    traits::{
-        Get,
-        tokens::{Fortitude, Preservation, fungible::Inspect},
-    },
+    traits::tokens::{Fortitude, Preservation, fungible::Inspect},
 };
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
@@ -65,7 +62,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
     Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore,
-    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, MaxPositionsPerHolderStore,
+    Pallet,
     math::{RateSums, dump_cover_alpha, interest_at_cap, lifted_alpha, value_floor, within_share},
     params::{LendingParams, LongParams},
     pool::Pool,
@@ -410,7 +408,7 @@ impl<T: Config> Pallet<T> {
         pos: &mut LongOf<T>,
         rates: &RateSums,
         long: &LongParams,
-        _buy: bool,
+        buy: bool,
     ) -> LongInterest {
         let worth = Self::sale_value(netuid, pos.collateral);
         let rate_bps = pos.rate_bps(worth, Self::long_base_rate_bps(netuid), long.rate_cap_bps);
@@ -424,6 +422,9 @@ impl<T: Config> Pallet<T> {
         // few rao. The alpha offered goes into the pool either way, and the interest of
         // these blocks counts as paid.
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
+        if buy {
+            Self::reduce_buy_long_locked_collateral(netuid, who, pos.collateral);
+        }
         Self::lower_collateral_total(netuid, alpha_sold);
         if alpha_sold > 0 {
             Self::deposit_event(Event::LongInterestCharged {
@@ -441,6 +442,107 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Settles accrued interest for a voluntary buy-long close strictly from the
+    /// unlocked/levered portion (`pos.collateral - min_collateral`), never burning from
+    /// conviction-locked principal or `who`'s free liquid TAO balance. Fails with
+    /// `CloseInsolvent` if the sellable alpha cannot raise the full accrued interest due.
+    pub(crate) fn settle_buy_long_close_interest(
+        netuid: NetUid,
+        who: &T::AccountId,
+        pos: &mut LongOf<T>,
+        rates: &RateSums,
+        long: &LongParams,
+        min_collateral: u64,
+    ) -> Result<LongInterest, DispatchError> {
+        let worth = Self::sale_value(netuid, pos.collateral);
+        let rate_bps = pos.rate_bps(worth, Self::long_base_rate_bps(netuid), long.rate_cap_bps);
+        let due = pos.accrue_to(rates, worth);
+        if due == 0 {
+            return Ok(LongInterest::default());
+        }
+        let sellable = pos.collateral.saturating_sub(min_collateral);
+        let sellable_worth = Self::sale_value(netuid, sellable);
+        ensure!(
+            sellable > 0 && sellable_worth >= due,
+            Error::<T>::CloseInsolvent
+        );
+        let alpha_sold = Self::alpha_to_raise(netuid, sellable, sellable_worth, due);
+        let burned = Self::sell_and_burn(netuid, alpha_sold);
+        pos.collateral = pos.collateral.saturating_sub(alpha_sold);
+        Self::lower_collateral_total(netuid, alpha_sold);
+        if alpha_sold > 0 || burned > 0 {
+            Self::deposit_event(Event::LongInterestCharged {
+                who: who.clone(),
+                netuid,
+                burned,
+                alpha_sold,
+                rate_bps,
+            });
+        }
+        Ok(LongInterest {
+            due,
+            alpha_sold,
+            burned,
+        })
+    }
+
+    /// Removes `BuyLongLockedCollateral(netuid, who)` and reconciles `LockingColdkeys`
+    /// for `hotkey`, removing the reverse entry only when neither an ordinary `Lock`
+    /// nor a surviving `BuyLongLockedCollateral` references `hotkey`.
+    pub(crate) fn remove_buy_long_locked_collateral(
+        netuid: NetUid,
+        who: &T::AccountId,
+        hotkey: &T::AccountId,
+    ) {
+        crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+        Self::reconcile_buy_long_locking_coldkey(netuid, who, hotkey);
+    }
+
+    /// Removes `LockingColdkeys(netuid, hotkey, who)` when neither an ordinary `Lock`
+    /// nor a surviving `BuyLongLockedCollateral` references `hotkey`.
+    pub(crate) fn reconcile_buy_long_locking_coldkey(
+        netuid: NetUid,
+        who: &T::AccountId,
+        hotkey: &T::AccountId,
+    ) {
+        let has_ordinary_lock = pallet_subtensor::Lock::<T>::contains_key((who, netuid, hotkey));
+        let has_buy_long_lock = crate::BuyLongLockedCollateral::<T>::get(netuid, who)
+            .is_some_and(|(source, _)| source == *hotkey);
+        if !has_ordinary_lock && !has_buy_long_lock {
+            pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(hotkey, netuid, who);
+        }
+    }
+
+    /// Reduces the separated conviction state to its shortfall below `remaining_collateral`.
+    /// Debt sales consume unlocked and levered alpha before conviction-backed collateral.
+    pub(crate) fn reduce_buy_long_locked_collateral(
+        netuid: NetUid,
+        who: &T::AccountId,
+        remaining_collateral: u64,
+    ) {
+        let Some(pos) = crate::BuyLongPositions::<T>::get(netuid, who) else {
+            return;
+        };
+        let Some((source, collateral_lock)) = crate::BuyLongLockedCollateral::<T>::get(netuid, who)
+        else {
+            return;
+        };
+        let Some(remaining) = pallet_subtensor::Pallet::<T>::lending_reduce_buy_long_lock(
+            netuid,
+            who,
+            &pos.hotkey,
+            collateral_lock,
+            AlphaBalance::from(remaining_collateral),
+        ) else {
+            return;
+        };
+        if remaining.is_zero() {
+            Self::remove_buy_long_locked_collateral(netuid, who, &source);
+        } else {
+            crate::BuyLongLockedCollateral::<T>::insert(netuid, who, (source, remaining));
+        }
+    }
+
     /// Returns `alpha` of the collateral of a long, of either kind, to a stake of its
     /// holder `who`: to the hotkey of the open, or, if that hotkey cannot take the stake
     /// as a position the holder can use, to the subnet's owner hotkey, with an event.
@@ -453,13 +555,51 @@ impl<T: Config> Pallet<T> {
         alpha: u64,
         buy: bool,
     ) -> DispatchResult {
-        let taken_by = pallet_subtensor::Pallet::<T>::lending_return_stake_for(
+        let collateral_lock = buy
+            .then(|| crate::BuyLongLockedCollateral::<T>::get(netuid, who))
+            .flatten();
+        let (taken_by, moved_lock) = pallet_subtensor::Pallet::<T>::lending_return_stake_for(
             netuid,
             who,
             hotkey,
             AlphaBalance::from(alpha),
-            buy,
+            collateral_lock,
         )?;
+        if let Some(remaining) = moved_lock {
+            if remaining.is_zero() {
+                Self::remove_buy_long_locked_collateral(netuid, who, hotkey);
+            } else if taken_by == *hotkey {
+                pallet_subtensor::Pallet::<T>::lending_merge_returned_buy_long_lock(
+                    who, netuid, hotkey, remaining,
+                );
+                crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
+            } else {
+                pallet_subtensor::Pallet::<T>::lending_migrate_existing_locks_to_hotkey(
+                    who, netuid, &taken_by,
+                );
+                let preserve_conviction =
+                    pallet_subtensor::Pallet::<T>::conviction_survives_hotkey_change(
+                        hotkey, &taken_by,
+                    );
+                if let Some(moved) = pallet_subtensor::Pallet::<T>::lending_lock_after_migration(
+                    who,
+                    netuid,
+                    hotkey,
+                    &taken_by,
+                    &remaining,
+                    None,
+                    None,
+                    None,
+                    None,
+                    preserve_conviction,
+                ) {
+                    pallet_subtensor::Pallet::<T>::lending_merge_returned_buy_long_lock(
+                        who, netuid, &taken_by, moved,
+                    );
+                }
+                Self::remove_buy_long_locked_collateral(netuid, who, hotkey);
+            }
+        }
         if taken_by != *hotkey {
             Self::deposit_event(Event::CollateralReturnedToOwnerHotkey {
                 who: who.clone(),
@@ -486,6 +626,7 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn retire_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         crate::LongFlowOpened::<T>::remove(netuid, who);
         LongPositions::<T>::remove(netuid, who);
+        Self::dec_holder_hotkey_use(who, &pos.hotkey);
         Self::drop_position_records(Side::Long, netuid, who, pos.charge_by, pos.opened_at);
         // The long no longer uses its hotkey: the hotkey leaves the holder's list of
         // staking hotkeys if no stake and no other open long keep it there.
@@ -675,7 +816,7 @@ impl<T: Config> Pallet<T> {
         );
         ensure!(
             HolderPositions::<T>::decode_len(who).unwrap_or(0)
-                < T::MaxPositionsPerHolder::get() as usize,
+                < MaxPositionsPerHolderStore::<T>::get() as usize,
             Error::<T>::TooManyPositions
         );
         // The pool of the start of this block. There is none in the block in which the
@@ -728,6 +869,7 @@ impl<T: Config> Pallet<T> {
             charge_by,
         };
         LongPositions::<T>::insert(netuid, who, pos);
+        Self::inc_holder_hotkey_use(who, hotkey);
         Self::add_position_records(Side::Long, netuid, who, charge_by, now)?;
         LongLiftTotal::<T>::insert(
             netuid,

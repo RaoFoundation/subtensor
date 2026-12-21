@@ -14,8 +14,158 @@ use subtensor_runtime_common::AlphaBalance;
 use subtensor_swap_interface::SwapHandler;
 
 use mock::*;
+mod block_author;
 mod mock;
-mod recycling;
+
+#[test]
+fn fee_parameters_have_spec_600_defaults_and_take_effect_immediately() {
+    new_test_ext().execute_with(|| {
+        use frame_support::weights::{Weight, WeightToFee};
+        use pallet_transaction_payment::MultiplierUpdate;
+        assert_eq!(
+            crate::LinearWeightToFee::<Test>::weight_to_fee(&Weight::from_parts(1_000_000, 0)),
+            TaoBalance::new(250)
+        );
+        assert_eq!(
+            crate::LinearLengthToFee::<Test>::weight_to_fee(&Weight::from_parts(100, 0)),
+            TaoBalance::new(50)
+        );
+        assert_eq!(
+            crate::StorageFeeMultiplier::<Test>::min(),
+            sp_runtime::FixedU128::from_u32(1)
+        );
+        crate::transaction_fee_parameters::WeightFeePerRefTime::<Test>::put(
+            sp_runtime::Perbill::zero(),
+        );
+        crate::transaction_fee_parameters::LengthFeePerByte::<Test>::put(
+            sp_runtime::Perbill::zero(),
+        );
+        crate::transaction_fee_parameters::MinimumFeeMultiplier::<Test>::put(
+            sp_runtime::FixedU128::zero(),
+        );
+        assert!(
+            crate::LinearWeightToFee::<Test>::weight_to_fee(&Weight::from_parts(1_000_000, 0))
+                .is_zero()
+        );
+        assert!(
+            crate::LinearLengthToFee::<Test>::weight_to_fee(&Weight::from_parts(100, 0)).is_zero()
+        );
+        assert_eq!(
+            crate::StorageFeeMultiplier::<Test>::min(),
+            sp_runtime::FixedU128::zero()
+        );
+    });
+}
+
+#[test]
+fn runtime_fee_multiplier_clamps_floor_above_max_without_panicking() {
+    new_test_ext().execute_with(|| {
+        use frame_support::parameter_types;
+        use frame_support::traits::Get;
+        use sp_runtime::traits::Convert;
+        use sp_runtime::{FixedPointNumber, Perquintill};
+
+        parameter_types! {
+            pub const TestTarget: Perquintill = Perquintill::from_percent(25);
+            pub TestVariability: pallet_transaction_payment::Multiplier =
+                pallet_transaction_payment::Multiplier::saturating_from_rational(5, 1_000);
+            pub TestMax: pallet_transaction_payment::Multiplier =
+                pallet_transaction_payment::Multiplier::saturating_from_integer(1);
+        }
+
+        type TestMultiplier =
+            crate::RuntimeFeeMultiplier<Test, TestTarget, TestVariability, TestMax>;
+
+        let above_max = pallet_transaction_payment::Multiplier::saturating_from_rational(3, 2); // 1.5
+        crate::transaction_fee_parameters::MinimumFeeMultiplier::<Test>::put(above_max);
+
+        // Below-target block weight: must not panic, clamps to max (1.0).
+        System::set_block_consumed_resources(frame_support::weights::Weight::zero(), 0);
+        assert_eq!(
+            TestMultiplier::convert(above_max),
+            pallet_transaction_payment::Multiplier::saturating_from_integer(1)
+        );
+
+        // Above-target block weight: must not panic, clamps to max (1.0).
+        let block_weights: frame_system::limits::BlockWeights =
+            <Test as frame_system::Config>::BlockWeights::get();
+        let max_normal = block_weights
+            .get(frame_support::dispatch::DispatchClass::Normal)
+            .max_total
+            .unwrap_or(block_weights.max_block);
+        System::set_block_consumed_resources(max_normal, 0);
+        assert_eq!(
+            TestMultiplier::convert(above_max),
+            pallet_transaction_payment::Multiplier::saturating_from_integer(1)
+        );
+    });
+}
+
+#[test]
+fn runtime_fee_multiplier_recovers_promptly_from_zero_and_tiny_values() {
+    new_test_ext().execute_with(|| {
+        use frame_support::parameter_types;
+        use frame_support::traits::Get;
+        use pallet_transaction_payment::MultiplierUpdate;
+        use sp_runtime::traits::Convert;
+        use sp_runtime::{FixedPointNumber, Perquintill};
+
+        parameter_types! {
+            pub const TestTarget: Perquintill = Perquintill::from_percent(25);
+            pub TestVariability: pallet_transaction_payment::Multiplier =
+                pallet_transaction_payment::Multiplier::saturating_from_rational(5, 1_000);
+            pub TestMax: pallet_transaction_payment::Multiplier =
+                pallet_transaction_payment::Multiplier::saturating_from_integer(1);
+        }
+
+        type TestMultiplier =
+            crate::RuntimeFeeMultiplier<Test, TestTarget, TestVariability, TestMax>;
+
+        crate::transaction_fee_parameters::MinimumFeeMultiplier::<Test>::put(
+            pallet_transaction_payment::Multiplier::zero(),
+        );
+
+        let block_weights: frame_system::limits::BlockWeights =
+            <Test as frame_system::Config>::BlockWeights::get();
+        let max_normal = block_weights
+            .get(frame_support::dispatch::DispatchClass::Normal)
+            .max_total
+            .unwrap_or(block_weights.max_block);
+        System::set_block_consumed_resources(max_normal, 0);
+
+        // Starting from 0 or from_inner(1) (10^-18), a single full block must
+        // advance by a substantial step (~0.00075x) rather than stalling at 10^-18.
+        let after_one_from_zero =
+            TestMultiplier::convert(pallet_transaction_payment::Multiplier::zero());
+        let after_one_from_tiny =
+            TestMultiplier::convert(pallet_transaction_payment::Multiplier::from_inner(1));
+        let expected_min_step =
+            pallet_transaction_payment::Multiplier::saturating_from_rational(1, 10_000);
+        assert!(
+            after_one_from_zero >= expected_min_step,
+            "expected prompt step from 0, got {after_one_from_zero:?}"
+        );
+        assert!(
+            after_one_from_tiny > after_one_from_zero,
+            "expected from_inner(1) to advance past 0 step, got {after_one_from_tiny:?}"
+        );
+
+        // Sustained full blocks recover from from_inner(1) all the way to Self::min() (0.2x)
+        // within 300 blocks (and to 1.0x within 800 blocks).
+        let mut current = pallet_transaction_payment::Multiplier::from_inner(1);
+        for _ in 0..300 {
+            current = TestMultiplier::convert(current);
+        }
+        assert!(
+            current >= TestMultiplier::min(),
+            "expected recovery to Self::min() within 300 full blocks, got {current:?}"
+        );
+        for _ in 0..500 {
+            current = TestMultiplier::convert(current);
+        }
+        assert_eq!(current, TestMax::get());
+    });
+}
 
 fn mark_collateral(netuid: NetUid, hotkey: &U256, coldkey: &U256, locked: AlphaBalance) {
     MinerCollateral::<Test>::insert(
@@ -400,6 +550,8 @@ fn test_remove_stake_fees_alpha() {
             current_balance - ExistentialDeposit::get(),
         );
 
+        let block_builder = U256::from(MOCK_BLOCK_BUILDER);
+        let block_builder_balance_before = Balances::free_balance(block_builder);
         let burn_account: U256 = BurnAccountId::get().into_account_truncating();
         let burn_balance_before = Balances::free_balance(burn_account);
         let balances_issuance_before = Balances::total_issuance();
@@ -448,7 +600,7 @@ fn test_remove_stake_fees_alpha() {
         assert!(actual_alpha_fee > 0.into());
 
         let events = System::events();
-        let (alpha_event, recycled_tao) = events
+        let (alpha_event, fee_tao) = events
             .iter()
             .enumerate()
             .find_map(|(index, event_record)| match &event_record.event {
@@ -466,13 +618,12 @@ fn test_remove_stake_fees_alpha() {
                 _ => None,
             })
             .expect("expected TransactionFeePaidWithAlpha event");
-        assert!(!recycled_tao.is_zero());
+        assert!(!fee_tao.is_zero());
+        // The block author receives the TAO from the alpha fee on top of the unstake's
+        // AMM swap fee; nothing is burned or recycled.
+        assert!(Balances::free_balance(block_builder) >= block_builder_balance_before + fee_tao);
         assert_eq!(Balances::free_balance(burn_account), burn_balance_before);
-        assert_eq!(
-            balances_issuance_before - Balances::total_issuance(),
-            recycled_tao
-        );
-        // Default Burn mode: Subtensor TI unchanged; burned counter tracks the fee once.
+        assert_eq!(Balances::total_issuance(), balances_issuance_before);
         assert_eq!(
             SubtensorModule::get_total_issuance(),
             subtensor_issuance_before
@@ -1088,6 +1239,8 @@ fn test_failed_alpha_fee_is_refunded_to_actual_weight() {
             sn.subnets[0].netuid,
         );
         let tao_before = Balances::free_balance(sn.coldkey);
+        let block_builder = U256::from(MOCK_BLOCK_BUILDER);
+        let block_builder_balance_before = Balances::free_balance(block_builder);
         let issuance_before = pallet_subtensor::TotalIssuance::<Test>::get();
         let balances_issuance_before = Balances::total_issuance();
         // A limit price the pool cannot meet fails the sell at dispatch (`SlippageTooHigh`)
@@ -1159,15 +1312,15 @@ fn test_failed_alpha_fee_is_refunded_to_actual_weight() {
             refund > full_refund * 9.into() / 10.into(),
             "{refund:?} vs {full_refund:?}"
         );
-        // Burn mode: destroy `declared` without lowering Subtensor TI, then mint the
-        // unused refund back. Net Balances drop = actual_fee; Subtensor TI rises by refund.
+        // The block author receives the actual fee; issuance does not move.
         assert_eq!(
-            balances_issuance_before - Balances::total_issuance(),
-            actual_fee
+            Balances::free_balance(block_builder),
+            block_builder_balance_before + actual_fee
         );
+        assert_eq!(Balances::total_issuance(), balances_issuance_before);
         assert_eq!(
             pallet_subtensor::TotalIssuance::<Test>::get(),
-            issuance_before.saturating_add(refund)
+            issuance_before
         );
         assert!(SubtensorModule::issuance_accounting_holds());
         // The event reports the net TAO charge.
@@ -2255,13 +2408,15 @@ fn test_alpha_fee_only_from_free_stake_above_collateral() {
         assert_eq!(fee_netuid, netuid);
         assert_eq!(taken, alpha_for_small);
         assert!(!tao_out.is_zero());
+        // The sale leaves the TAO on the subnet account until the fee is settled.
         assert_eq!(Balances::free_balance(block_builder), block_builder_balance_before);
-        assert_eq!(Balances::free_balance(burn_account), burn_balance_before);
+        <TransactionFeeHandler<Test> as AlphaFeeHandler<Test>>::deposit_alpha_fee(netuid, tao_out);
         assert_eq!(
-            balances_issuance_before - Balances::total_issuance(),
-            tao_out
+            Balances::free_balance(block_builder),
+            block_builder_balance_before + tao_out
         );
-        // Default Burn mode: Subtensor TI unchanged; fee counted once in TotalTaoBurned.
+        assert_eq!(Balances::free_balance(burn_account), burn_balance_before);
+        assert_eq!(Balances::total_issuance(), balances_issuance_before);
         assert_eq!(
             SubtensorModule::get_total_issuance(),
             subtensor_issuance_before

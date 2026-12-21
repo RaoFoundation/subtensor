@@ -13,13 +13,11 @@ const HIGH_QUOTE_WEIGHT = 990_000_000_000_000_000n;
 const LOW_QUOTE_WEIGHT = 10_000_000_000_000_000n;
 const HIGH_EDGE_FLOOR = 980_000_000_000_000_000n;
 const LOW_EDGE_CEILING = 20_000_000_000_000_000n;
-// Keep alpha ≫ TAO so forced 0.99/0.01 balancer weights still park the
-// mismatched side in the reservoir. Epoch forcing + preferring a subnet with
-// recent SubnetTaoInEmission keeps `price * alpha_in` from truncating to 0
-// even at price≈1e-3 (the prior hang was starvation / zero alpha_in, not the
-// reserve ratio itself).
-const EDGE_TAO_RESERVE = 1_000_000_000n;
-const EDGE_ALPHA_RESERVE = 1_000_000_000_000n;
+// Preserve live pool reserves: the price-maturity gate uses SubnetTAO as its
+// denominator, so forcing a tiny TAO reserve can zero the subnet's emission
+// weight before the balancer edge path is exercised. The forced extreme quote
+// weights themselves exercise the reservoir boundary without manufacturing
+// an emission-ineligible reserve ratio.
 
 const keyring = new Keyring({ type: "sr25519" });
 const alice = keyring.addFromUri(process.env.SUDO_URI ?? "//Alice");
@@ -167,8 +165,6 @@ async function runEdgeWeightScenario(netuid, quoteWeight, label) {
   const { blockHash } = await sudoSetStorage(
     [
       [api.query.swap.swapBalancer.key(netuid), balancerValueHex(quoteWeight)],
-      [api.query.subtensorModule.subnetTAO.key(netuid), storageValueHex("u64", EDGE_TAO_RESERVE)],
-      [api.query.subtensorModule.subnetAlphaIn.key(netuid), storageValueHex("u64", EDGE_ALPHA_RESERVE)],
       [api.query.swap.balancerTaoReservoir.key(netuid), storageValueHex("u64", 0n)],
       [api.query.swap.balancerAlphaReservoir.key(netuid), storageValueHex("u64", 0n)],
       [api.query.subtensorModule.pendingEpochAt.key(netuid), storageValueHex("u64", now + 1n)],

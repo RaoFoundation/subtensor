@@ -26,6 +26,73 @@ mod swap_basket_liquidity_cap;
 use mock::*;
 
 #[test]
+fn test_sudo_set_transaction_and_key_costs() {
+    new_test_ext().execute_with(|| {
+        use subtensor_transaction_fee::transaction_fee_parameters::*;
+        assert_eq!(
+            WeightFeePerRefTime::<Test>::get(),
+            sp_runtime::Perbill::from_parts(250_000)
+        );
+        assert_eq!(
+            LengthFeePerByte::<Test>::get(),
+            sp_runtime::Perbill::from_parts(500_000_000)
+        );
+        assert_eq!(
+            MinimumFeeMultiplier::<Test>::get(),
+            sp_runtime::FixedU128::from_u32(1)
+        );
+        assert_eq!(ColdkeySwapCost::<Test>::get(), TaoBalance::new(100_000_000));
+        assert_eq!(HotkeySwapCost::<Test>::get(), TaoBalance::new(1_000_000));
+        assert_noop!(
+            AdminUtils::sudo_set_weight_fee(RuntimeOrigin::signed(U256::from(1)), 0),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
+            AdminUtils::sudo_set_minimum_fee_multiplier(
+                RuntimeOrigin::root(),
+                sp_runtime::FixedU128::from_rational(3, 2)
+            ),
+            Error::<Test>::InvalidValue
+        );
+        assert_eq!(
+            MinimumFeeMultiplier::<Test>::get(),
+            sp_runtime::FixedU128::from_u32(1)
+        );
+        assert_ok!(AdminUtils::sudo_set_weight_fee(RuntimeOrigin::root(), 0));
+        assert_ok!(AdminUtils::sudo_set_length_fee(RuntimeOrigin::root(), 0));
+        assert_ok!(AdminUtils::sudo_set_minimum_fee_multiplier(
+            RuntimeOrigin::root(),
+            sp_runtime::FixedU128::from_u32(0)
+        ));
+        assert_ok!(AdminUtils::sudo_set_default_swap_fee_rate(
+            RuntimeOrigin::root(),
+            0
+        ));
+        assert_ok!(AdminUtils::sudo_set_coldkey_swap_cost(
+            RuntimeOrigin::root(),
+            TaoBalance::ZERO
+        ));
+        assert_ok!(AdminUtils::sudo_set_hotkey_swap_cost(
+            RuntimeOrigin::root(),
+            TaoBalance::ZERO
+        ));
+        assert!(WeightFeePerRefTime::<Test>::get().is_zero());
+        assert!(LengthFeePerByte::<Test>::get().is_zero());
+        assert_eq!(
+            MinimumFeeMultiplier::<Test>::get(),
+            sp_runtime::FixedU128::from_u32(0)
+        );
+        assert_eq!(
+            pallet_transaction_payment::NextFeeMultiplier::<Test>::get(),
+            sp_runtime::FixedU128::from_u32(0)
+        );
+        assert_eq!(pallet_subtensor_swap::DefaultFeeRateStore::<Test>::get(), 0);
+        assert_eq!(ColdkeySwapCost::<Test>::get(), TaoBalance::ZERO);
+        assert_eq!(HotkeySwapCost::<Test>::get(), TaoBalance::ZERO);
+    });
+}
+
+#[test]
 fn test_sudo_set_hashed_account_registration_deposit() {
     new_test_ext().execute_with(|| {
         let default = TaoBalance::new(200_000_000);
@@ -2344,13 +2411,13 @@ fn test_set_sn_owner_hotkey_owner() {
         pallet_subtensor::SubnetOwner::<Test>::insert(netuid, owner);
 
         // Non-owner and non-root cannot set the sn owner hotkey
-        assert_eq!(
+        frame_support::assert_err_ignore_postinfo!(
             AdminUtils::sudo_set_sn_owner_hotkey(
                 <<Test as Config>::RuntimeOrigin>::signed(bad_origin_coldkey),
                 netuid,
                 hotkey
             ),
-            Err(DispatchError::BadOrigin)
+            DispatchError::BadOrigin
         );
 
         // SN owner can set the hotkey
@@ -2365,7 +2432,7 @@ fn test_set_sn_owner_hotkey_owner() {
         assert_eq!(actual_hotkey, hotkey);
 
         // Cannot set again (rate limited)
-        assert_err!(
+        frame_support::assert_err_ignore_postinfo!(
             AdminUtils::sudo_set_sn_owner_hotkey(
                 <<Test as Config>::RuntimeOrigin>::signed(owner),
                 netuid,

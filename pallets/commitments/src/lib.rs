@@ -330,7 +330,7 @@ pub mod pallet {
         OptionQuery,
     >;
 
-    /// Per-target and hotkey tempo usage.
+    /// Per-target and hotkey tempo usage for free channel commitments.
     #[pallet::storage]
     pub type ChannelUsedSpaceOf<T: Config> = StorageNMap<
         _,
@@ -442,9 +442,10 @@ pub mod pallet {
     pub type ChannelNeuronPurgeQueue<T: Config> =
         StorageDoubleMap<_, Identity, NetUid, Twox64Concat, T::AccountId, (), OptionQuery>;
 
-    /// Per-block cap on mechanism-retirement rows. Each channel allows at most
-    /// `MaxSpace / 100` writes per neuron per tempo. The per-block cap bounds the
-    /// drain work even when many channels have retained state.
+    /// Per-block cap on mechanism-retirement rows. Each free channel allows at most
+    /// `MaxSpace / 100` writes per neuron per tempo; paid channels are rate-limited
+    /// by burn cost. The per-block cap bounds the drain work even when many channels
+    /// have retained state.
     pub const MAX_CHANNEL_PURGE_ROWS_PER_BLOCK: u32 = 256;
 
     /// Last `TimelockedIndex` entry visited by a reveal pass that hit the per-block
@@ -678,7 +679,15 @@ pub mod pallet {
                 (TaoBalance::ZERO, AlphaBalance::ZERO, TaoBalance::ZERO, 0)
             };
 
-            Self::put_channel_commitment(netuid, mecid, channel, &hotkey, &coldkey, *info.clone())?;
+            Self::put_channel_commitment(
+                netuid,
+                mecid,
+                channel,
+                &hotkey,
+                &coldkey,
+                *info.clone(),
+                burn_config.is_some(),
+            )?;
             let content_hash = BlakeTwo256::hash(&info.encode()).to_fixed_bytes();
             Self::deposit_event(Event::CommitmentBurned {
                 netuid,
@@ -1045,6 +1054,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Same field validation, deposit and last-write-wins logic as `set_commitment`.
+    /// Free channel commitments enforce the per-epoch `MaxSpace` rate limit; paid
+    /// burn commitments bypass it because the burn itself rate-limits writes.
+    #[allow(clippy::too_many_arguments)]
     fn put_channel_commitment(
         netuid: NetUid,
         mecid: MechId,
@@ -1052,6 +1064,7 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         payer: &T::AccountId,
         info: CommitmentInfo<T::MaxFields>,
+        paid: bool,
     ) -> DispatchResult {
         ensure!(
             info.fields.len() <= T::MaxFields::get() as usize,
@@ -1074,25 +1087,27 @@ impl<T: Config> Pallet<T> {
         let index = Self::target_index(netuid, mecid);
         let key = (index, hotkey.clone(), channel);
         let current_block = <frame_system::Pallet<T>>::block_number();
-        let current_epoch =
-            T::TempoInterface::get_epoch_index(netuid, current_block.saturated_into::<u64>());
-        let required_space = info
-            .fields
-            .iter()
-            .map(Data::len_for_rate_limit)
-            .sum::<u64>()
-            .max(100);
-        let mut usage = ChannelUsedSpaceOf::<T>::get(&key).unwrap_or_default();
-        if usage.last_epoch != current_epoch {
-            usage.last_epoch = current_epoch;
-            usage.used_space = 0;
+        if !paid {
+            let current_epoch =
+                T::TempoInterface::get_epoch_index(netuid, current_block.saturated_into::<u64>());
+            let required_space = info
+                .fields
+                .iter()
+                .map(Data::len_for_rate_limit)
+                .sum::<u64>()
+                .max(100);
+            let mut usage = ChannelUsedSpaceOf::<T>::get(&key).unwrap_or_default();
+            if usage.last_epoch != current_epoch {
+                usage.last_epoch = current_epoch;
+                usage.used_space = 0;
+            }
+            ensure!(
+                usage.used_space.saturating_add(required_space) <= u64::from(MaxSpace::<T>::get()),
+                Error::<T>::SpaceLimitExceeded
+            );
+            usage.used_space = usage.used_space.saturating_add(required_space);
+            ChannelUsedSpaceOf::<T>::insert(&key, usage);
         }
-        ensure!(
-            usage.used_space.saturating_add(required_space) <= u64::from(MaxSpace::<T>::get()),
-            Error::<T>::SpaceLimitExceeded
-        );
-        usage.used_space = usage.used_space.saturating_add(required_space);
-        ChannelUsedSpaceOf::<T>::insert(&key, usage);
 
         let mut registration =
             ChannelCommitmentOf::<T>::get(&key).unwrap_or_else(|| Registration {

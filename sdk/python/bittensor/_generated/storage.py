@@ -256,6 +256,7 @@ class SubtensorModule:
     SavedYumaMaxAllowedValidators = Item('SubtensorModule', 'SavedYumaMaxAllowedValidators', 'u16')
     SubnetOwner = Item('SubtensorModule', 'SubnetOwner', 'AccountId32')
     SubnetOwnerHotkey = Item('SubtensorModule', 'SubnetOwnerHotkey', 'AccountId32')
+    LastOwnerHotkeyLostBlock = Item('SubtensorModule', 'LastOwnerHotkeyLostBlock', 'u64')
     RecycleOrBurn = Item('SubtensorModule', 'RecycleOrBurn', 'RecycleOrBurnEnum')
     ServingRateLimit = Item('SubtensorModule', 'ServingRateLimit', 'u64')
     Rho = Item('SubtensorModule', 'Rho', 'u16')
@@ -545,6 +546,7 @@ class Crowdloan:
     PreimageOwned = Item('Crowdloan', 'PreimageOwned', '()')
 
 class Swap:
+    DefaultFeeRateStore = Item('Swap', 'DefaultFeeRateStore', 'u16')
     FeeRate = Item('Swap', 'FeeRate', 'u16')
     SwapBalancer = Item('Swap', 'SwapBalancer', 'Balancer')
     PalSwapInitialized = Item('Swap', 'PalSwapInitialized', 'bool')
@@ -632,10 +634,15 @@ class Lending:
     LongFlowOpened = Item('Lending', 'LongFlowOpened', 'FixedU128')
     ShortRootCollateral = Item('Lending', 'ShortRootCollateral', 'ShortRootLock')
     RootStakeLockedTotal = Item('Lending', 'RootStakeLockedTotal', 'u64')
+    ColdkeyRootStakeLockedTotal = Item('Lending', 'ColdkeyRootStakeLockedTotal', 'u64')
+    HolderHotkeyUseCount = Item('Lending', 'HolderHotkeyUseCount', 'u32')
     LongPositions = Item('Lending', 'LongPositions', 'LongPosition')
     BuyLongPositions = Item('Lending', 'BuyLongPositions', 'LongPosition')
+    BuyLongLockedCollateral = Item('Lending', 'BuyLongLockedCollateral', '(AccountId32, LockState)')
+    MaxPositionsPerHolderStore = Item('Lending', 'MaxPositionsPerHolderStore', 'u32')
     HolderPositions = Item('Lending', 'HolderPositions', 'BoundedVec')
     TotalPositions = Item('Lending', 'TotalPositions', 'u32')
+    OpensInBlock = Item('Lending', 'OpensInBlock', '(u32, u32)')
     SyntheticOutstanding = Item('Lending', 'SyntheticOutstanding', 'u64')
     ShortSettlePrice = Item('Lending', 'ShortSettlePrice', 'FixedU128')
     ShortSettleAlpha = Item('Lending', 'ShortSettleAlpha', 'u64')
@@ -651,3 +658,10 @@ class Lending:
     BlockStartPools = Item('Lending', 'BlockStartPools', 'BlockStartPool')
     Schedule = Item('Lending', 'Schedule', '()')
     ScheduleTicket = Item('Lending', 'ScheduleTicket', '([u8; 8], [u8; 8])')
+
+class TransactionFeeParameters:
+    WeightFeePerRefTime = Item('TransactionFeeParameters', 'WeightFeePerRefTime', 'Perbill')
+    LengthFeePerByte = Item('TransactionFeeParameters', 'LengthFeePerByte', 'Perbill')
+    MinimumFeeMultiplier = Item('TransactionFeeParameters', 'MinimumFeeMultiplier', 'FixedU128')
+    ColdkeySwapCost = Item('TransactionFeeParameters', 'ColdkeySwapCost', 'TaoBalance')
+    HotkeySwapCost = Item('TransactionFeeParameters', 'HotkeySwapCost', 'TaoBalance')

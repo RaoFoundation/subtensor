@@ -86,10 +86,11 @@ export async function readRootClaimRelationships(reader: RootClaimStateReader, c
   }
   return result
 }
-export function rootClaimChargedFeeRao(limit = 256): bigint { return BigInt(evaluatePolicy<string>('financial.root_claim.charged_fee', { limit })) }
-export function rootClaimSpentFeeRao(reserved: bigint, hotkeys: number, redeemHoldings: number, scanHoldings: number, selectionScans: number, limit = 256): bigint { return BigInt(evaluatePolicy<string>('financial.root_claim.spent_fee', { reserved, hotkeys, redeem: redeemHoldings, scan: scanHoldings, selection: selectionScans, limit })) }
-export function quoteRootClaimPreviews(previews: readonly (RootClaimPreview | null)[], reserved: bigint, threshold: bigint, selectionScans: number, limit = 256, unquotedHotkeys = 0): RootClaimFeeQuote {
-  const result = evaluatePolicy<any>('financial.root_claim.preview', { previews, reserved, threshold, selection: selectionScans, limit, unquoted: unquotedHotkeys })
+const FIXED_U128_DIV = 10n ** 18n
+export function rootClaimChargedFeeRao(limit = 256, feeMultiplier = FIXED_U128_DIV): bigint { return BigInt(evaluatePolicy<string>('financial.root_claim.charged_fee', { limit, fee_multiplier: feeMultiplier })) }
+export function rootClaimSpentFeeRao(reserved: bigint, hotkeys: number, redeemHoldings: number, scanHoldings: number, selectionScans: number, limit = 256, feeMultiplier = FIXED_U128_DIV): bigint { return BigInt(evaluatePolicy<string>('financial.root_claim.spent_fee', { reserved, hotkeys, redeem: redeemHoldings, scan: scanHoldings, selection: selectionScans, limit, fee_multiplier: feeMultiplier })) }
+export function quoteRootClaimPreviews(previews: readonly (RootClaimPreview | null)[], reserved: bigint, threshold: bigint, selectionScans: number, limit = 256, unquotedHotkeys = 0, feeMultiplier = FIXED_U128_DIV): RootClaimFeeQuote {
+  const result = evaluatePolicy<any>('financial.root_claim.preview', { previews, reserved, threshold, selection: selectionScans, limit, unquoted: unquotedHotkeys, fee_multiplier: feeMultiplier })
   for (const key of ['reservedFeeRao', 'spentFeeFloorRao', 'possibleRefundRao', 'accruedRao', 'redeemableRao', 'basketAccruedRao', 'basketRedeemableRao', 'forfeitedRao', 'thresholdRao']) if (result[key] != null) result[key] = BigInt(result[key])
   return Object.freeze(result)
 }

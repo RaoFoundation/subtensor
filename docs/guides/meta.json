@@ -16,6 +16,7 @@
     "rails",
     "bridge-operations",
     "bridge-signers",
+    "subnet-discord-gateway",
     "subnets",
     "mechanisms",
     "multisig",

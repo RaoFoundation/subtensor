@@ -21,7 +21,7 @@ SPEC.loader.exec_module(MODULE)
 first = "a" * 64
 second = "b" * 64
 third = "c" * 64
-assert MODULE.MAX_WARM_BYTES == 4 * 1024 * 1024 * 1024
+assert MODULE.MAX_WARM_BYTES == 12 * 1024 * 1024 * 1024
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
