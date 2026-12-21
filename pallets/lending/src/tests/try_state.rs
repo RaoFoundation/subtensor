@@ -601,3 +601,34 @@ fn long_invariant_11_the_long_parameters() {
         "L11: LongParams absent or undecodable",
     );
 }
+
+#[test]
+fn followup_7_check_books_handles_pruned_zero_collateral_and_dt_rounding_slack() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+
+        // Case 1: aggregate has a newer `last_update` (dt = 5) and 2 rao less mass due to
+        // intermediate fixed-point truncation -> within dt-bounded slack, check_books passes.
+        pallet_subtensor::DecayingHotkeyLock::<Test>::mutate(netuid, long_hotkey(), |agg| {
+            let agg = agg.as_mut().unwrap();
+            agg.last_update = agg.last_update.saturating_add(5);
+            agg.locked_mass = AlphaBalance::from(u64::from(agg.locked_mass).saturating_sub(2));
+        });
+        System::set_block_number(System::block_number() + 5);
+        assert_ok!(Lending::do_try_state());
+
+        // Case 2: decaying collateral has rolled to zero while the hotkey aggregate was
+        // already pruned to None -> check_books rolls collateral first and skips cleanly.
+        pallet_subtensor::UnlockRate::<Test>::put(1);
+        System::set_block_number(System::block_number() + 10_000_000);
+        pallet_subtensor::DecayingHotkeyLock::<Test>::remove(netuid, long_hotkey());
+        assert_ok!(Lending::do_try_state());
+    });
+}

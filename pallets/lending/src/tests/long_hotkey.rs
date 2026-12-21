@@ -428,10 +428,22 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                 );
                 assert_eq!(kind.position(hank(), netuid), Some(opened.clone()));
 
-                // The expiry is refused: the long stays open, out of the expiry index.
+                // For borrows, expiry is refused: the long stays open, out of the expiry
+                // index, and ends at a later scheduled charge once a hotkey can take it.
+                // For buying longs, expiry is unblockable and settles atomically.
                 run_lending_to(expiry - 1);
                 System::reset_events();
                 run_lending_to(expiry);
+                if kind == Kind::Buying {
+                    assert!(refused_returns().is_empty());
+                    assert!(kind.position(hank(), netuid).is_none());
+                    for address in [validator(), owner, placeholder] {
+                        assert_eq!(stake_on(hank(), address, netuid), 0);
+                    }
+                    assert!(!listed(hank(), validator()));
+                    assert_invariants();
+                    return;
+                }
                 assert_eq!(refused_returns(), vec![(hank(), validator())]);
                 assert!(returned_to_owner_hotkey().is_empty());
                 let open = kind.position(hank(), netuid).expect("the long stays open");
@@ -969,4 +981,50 @@ fn single_subnet_hotkey_swap_retains_buy_long_only_lockers_that_cannot_follow() 
 
         assert_invariants();
     });
+}
+
+#[test]
+fn followup_3_swap_hotkey_keep_stake_true_retains_buy_long_on_old_hotkey() {
+    for single_subnet in [true, false] {
+        new_test_ext().execute_with(|| {
+            let netuid = subnet_with_hank();
+            let validator_ck = Owner::<Test>::get(validator());
+            fund(&validator_ck, 1_000 * RAO);
+            assert_ok!(SubtensorModule::do_lock_stake(
+                &hank(),
+                netuid,
+                &validator(),
+                AlphaBalance::from(LONG_COLLATERAL),
+            ));
+            Kind::Buying.open(hank(), netuid, validator());
+
+            let scope = single_subnet.then_some(netuid);
+            assert_ok!(SubtensorModule::do_swap_hotkey(
+                RuntimeOrigin::signed(validator_ck),
+                &validator(),
+                &new_validator(),
+                scope,
+                true,
+            ));
+
+            // With `keep_stake = true`, the buy-long position and its conviction lock must
+            // remain on `old_hotkey` (`validator()`), not move to `new_validator()`.
+            let pos = Kind::Buying.position(hank(), netuid).unwrap();
+            assert_eq!(pos.hotkey, validator());
+            let (source, _) = crate::BuyLongLockedCollateral::<Test>::get(netuid, hank())
+                .expect("buy-long lock must remain intact");
+            assert_eq!(source, validator());
+            assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+                netuid,
+                validator(),
+                hank()
+            )));
+            assert!(!pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+                netuid,
+                new_validator(),
+                hank()
+            )));
+            assert_invariants();
+        });
+    }
 }

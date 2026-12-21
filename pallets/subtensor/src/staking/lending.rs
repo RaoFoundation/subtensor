@@ -492,8 +492,9 @@ impl<T: Config> Pallet<T> {
         // The collateral remains off-stake for the life of the position; charging its
         // conviction against the remaining stake would lock the same alpha twice.
         let total = Self::total_coldkey_alpha_on_subnet(coldkey, netuid);
+        let miner_collateral = Self::total_miner_collateral_for_coldkey(coldkey, netuid);
         ensure!(
-            total >= Self::get_current_locked(coldkey, netuid),
+            total.saturating_sub(miner_collateral) >= Self::get_current_locked(coldkey, netuid),
             Error::<T>::StakeUnavailable
         );
         let source_stake =
@@ -509,13 +510,14 @@ impl<T: Config> Pallet<T> {
                 crate::MaturityRate::<T>::get(),
             );
             let other_locked = other.individual_lock().locked_mass;
-            let other_collateral = Self::total_miner_collateral_for_coldkey(coldkey, netuid)
+            let other_collateral = miner_collateral
                 .saturating_sub(Self::get_miner_collateral_locked(netuid, hotkey, coldkey));
             ensure!(
                 total
                     .saturating_sub(source_stake)
                     .saturating_sub(other_collateral)
-                    >= other_locked,
+                    >= other_locked
+                    && total.saturating_sub(alpha).saturating_sub(miner_collateral) >= other_locked,
                 Error::<T>::StakeUnavailable
             );
         }
@@ -632,6 +634,47 @@ impl<T: Config> Pallet<T> {
             destination_perpetual_lock,
         );
         Some(moved)
+    }
+
+    /// Atomically migrates any existing individual `Lock(coldkey, netuid, other_hotkey)` rows
+    /// (with `other_hotkey != destination_hotkey`) and their aggregate/index bookkeeping onto
+    /// `destination_hotkey` so a fallback collateral return can never leave dual `Lock` rows.
+    pub fn lending_migrate_existing_locks_to_hotkey(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        destination_hotkey: &T::AccountId,
+    ) {
+        let existing: alloc::vec::Vec<(T::AccountId, crate::staking::lock::LockState)> =
+            crate::Lock::<T>::iter_prefix((coldkey, netuid))
+                .filter(|(hk, _)| hk != destination_hotkey)
+                .collect();
+        for (source_hotkey, existing_lock) in existing {
+            crate::Lock::<T>::remove((coldkey, netuid, &source_hotkey));
+            let preserve_conviction =
+                Self::conviction_survives_hotkey_change(&source_hotkey, destination_hotkey);
+            if let Some(moved) = Self::lending_lock_after_migration(
+                coldkey,
+                netuid,
+                &source_hotkey,
+                destination_hotkey,
+                &existing_lock,
+                None,
+                None,
+                None,
+                None,
+                preserve_conviction,
+            ) {
+                Self::lending_merge_returned_buy_long_lock(
+                    coldkey,
+                    netuid,
+                    destination_hotkey,
+                    moved,
+                );
+            }
+            if T::Lending::buy_long_lock_hotkey(coldkey, netuid).as_ref() != Some(&source_hotkey) {
+                Self::maybe_remove_locking_coldkey(&source_hotkey, netuid, coldkey);
+            }
+        }
     }
 
     /// Roll only the collateral contribution, independently of other stake locked on this

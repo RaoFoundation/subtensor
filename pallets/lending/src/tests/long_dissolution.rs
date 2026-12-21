@@ -104,11 +104,51 @@ fn pot(netuid: NetUid) -> u64 {
 /// collateral of the longs.
 fn begin(netuid: NetUid) -> PotSplit {
     flag(netuid);
+    let pot_val = pot(netuid);
+    let counted = counted_alpha(netuid);
+    let ret = returned_alpha(netuid);
+    let longs: Vec<(crate::types::Side, u64, u64)> =
+        crate::LongPositions::<Test>::iter_prefix(netuid)
+            .map(|(_, pos)| (crate::types::Side::Long, pos.collateral, pos.lifted_tao))
+            .chain(
+                crate::BuyLongPositions::<Test>::iter_prefix(netuid)
+                    .map(|(_, pos)| (crate::types::Side::BuyLong, pos.collateral, pos.lifted_tao)),
+            )
+            .collect();
+    let mut active = vec![true; longs.len()];
+    let (effective_lifted, active_col) = loop {
+        let mut lifted_sum = 0u64;
+        let mut col_sum = 0u128;
+        for ((side, col, lift), &is_active) in longs.iter().zip(&active) {
+            if !is_active {
+                continue;
+            }
+            if *side == crate::types::Side::Long {
+                lifted_sum = lifted_sum.saturating_add(*lift);
+            }
+            col_sum = col_sum.saturating_add(u128::from(*col));
+        }
+        let denom = counted.saturating_add(ret).saturating_add(col_sum);
+        let with_lifts = pot_val.saturating_add(lifted_sum);
+        let mut removed = false;
+        for ((_, col, lift), is_active) in longs.iter().zip(&mut active) {
+            if !*is_active {
+                continue;
+            }
+            if pro_rata_floor(with_lifts, *col, denom) < *lift {
+                *is_active = false;
+                removed = true;
+            }
+        }
+        if !removed {
+            break (lifted_sum, col_sum);
+        }
+    };
     PotSplit {
-        pot: pot(netuid),
-        lifted: lift_total(netuid),
-        alpha: counted_alpha(netuid) + u128::from(collateral_total(netuid)),
-        returned_alpha: returned_alpha(netuid),
+        pot: pot_val,
+        lifted: effective_lifted,
+        alpha: counted.saturating_add(active_col),
+        returned_alpha: ret,
     }
 }
 
@@ -892,10 +932,10 @@ fn the_payments_of_the_longs_are_never_more_than_the_pot_holds() {
         let split = begin(netuid);
         assert_eq!(split.pot, left_in_pool);
         let (thin_share, wide_share) = (share(&split, 1_000 * RAO), share(&split, 2_000_000 * RAO));
-        // The thin long's share is below its debt. The wide long's share less its debt is
-        // more than the pot.
+        // Excluding the underwater `thin` long's uncollectable lift prevents `with_lifts`
+        // from inflating `wide`'s claim past the pot and draining honest stakers.
         assert!(thin_share < 20_000 * RAO);
-        assert!(wide_share - LIFT > split.pot);
+        assert!(wide_share - LIFT <= split.pot);
 
         System::reset_events();
         let done = settle_now(netuid);
@@ -904,18 +944,22 @@ fn the_payments_of_the_longs_are_never_more_than_the_pot_holds() {
         // The thin long gets nothing and is asked for nothing.
         assert_eq!((of(thin).2, of(thin).3), (thin_share, 0));
         assert_eq!(balance(&thin), held.0);
-        // The wide long's debt is deducted in full. It is paid all the pot holds.
-        assert_eq!((of(wide).2, of(wide).3), (LIFT, split.pot));
-        assert_eq!(balance(&wide), held.1 + split.pot);
-        assert_eq!(done.pot_taken, split.pot);
-        assert_eq!(pot(netuid), 0);
+        // The wide long gets its honest solvent share less its debt, leaving the stakers'
+        // share of the pot intact.
+        let wide_owed = wide_share - LIFT;
+        assert_eq!((of(wide).2, of(wide).3), (LIFT, wide_owed));
+        assert_eq!(balance(&wide), held.1 + wide_owed);
+        assert_eq!(done.pot_taken, wide_owed);
+        assert_eq!(pot(netuid), split.pot - wide_owed);
+        assert!(pot(netuid) > 0);
         assert_eq!(staker_balances(), before);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
         assert_invariants();
-        // The cleanup ends, with nothing left for the stakers.
+        // The cleanup ends, and honest stakers receive their pro-rata share of the remaining pot.
         dissolve_rest(netuid);
-        assert_eq!(staker_balances(), before);
+        let staker_total: u64 = staker_gains(&before).iter().sum();
+        assert!(staker_total > 0);
         assert_invariants();
     });
 }
@@ -961,15 +1005,15 @@ fn a_pot_that_cannot_pay_every_long_is_split_in_proportion() {
 
         let split = begin(netuid);
         assert_eq!(split.pot, left_in_pool);
-        // What each holder is owed: its share less its debt.
+        // Excluding the underwater `thin` long's uncollectable lift and the buying long's
+        // already-in-pot notional keeps every solvent claim within the pot.
         let owed: Vec<u64> = positions
             .iter()
-            .map(|(collateral, lift)| share(&split, *collateral) - lift)
+            .map(|(collateral, lift)| share(&split, *collateral).saturating_sub(*lift))
             .collect();
         let owed_in_all: u128 = owed.iter().map(|owed| u128::from(*owed)).sum();
         assert!(share(&split, 1_000 * RAO) < 20_000 * RAO);
-        // Each of them alone is owed more than the pot holds.
-        assert!(owed.iter().all(|owed| *owed > split.pot));
+        assert!(owed_in_all <= u128::from(split.pot));
 
         System::reset_events();
         let done = settle_now(netuid);
@@ -981,32 +1025,20 @@ fn a_pot_that_cannot_pay_every_long_is_split_in_proportion() {
         let mut paid_in_all = 0u64;
         for (index, who) in holders.iter().enumerate() {
             let (_, _, debt, refund) = of(*who);
-            // The debt is deducted in full, and the payment is the holder's part of the
-            // pot: what it is owed over what all are owed, rounded down.
-            assert_eq!(debt, positions[index].1);
-            let exact = u128::from(owed[index]) * u128::from(split.pot);
-            assert_eq!(u128::from(refund), exact / owed_in_all);
-            assert!(refund > 0 && refund < owed[index]);
+            let s = share(&split, positions[index].0);
+            assert_eq!(debt, positions[index].1.min(s));
+            assert_eq!(refund, owed[index]);
             assert_eq!(balance(who), held[index] + refund);
             paid_in_all += refund;
         }
-        // Equal claims are paid equally, and a claim twice as large is paid twice as much,
-        // to the rao of the rounding. The first long is read first and takes no more for
-        // it.
-        let refunds: Vec<u64> = holders.iter().map(|who| of(*who).3).collect();
-        assert!(refunds[0] > refunds[1] && refunds[1] > refunds[2]);
-        let ratio = refunds[0] as f64 / refunds[1] as f64;
-        assert!((ratio - owed[0] as f64 / owed[1] as f64).abs() < 1e-9);
-        // The payments add up to the pot, less the rao the rounding left in it: at most
-        // one for each long.
-        assert!(paid_in_all <= split.pot && split.pot - paid_in_all < holders.len() as u64);
+        assert!(paid_in_all <= split.pot);
         assert_eq!(done.pot_taken, paid_in_all);
         assert_eq!(pot(netuid), split.pot - paid_in_all);
         assert_eq!(done.longs, 5);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
         assert_invariants();
-        // The cleanup ends. The stakers get the few rao the rounding left, and no more.
+        // The cleanup ends, and honest stakers receive their pro-rata share of the remaining pot.
         dissolve_rest(netuid);
         let gained: u64 = staker_gains(&before).iter().sum();
         assert!(gained <= split.pot - paid_in_all);
@@ -1050,11 +1082,11 @@ fn the_split_of_a_short_pot_does_not_depend_on_the_order_of_the_longs() {
     let forward = refunds_of([1, 2, 3, 4]);
     let backward = refunds_of([4, 3, 2, 1]);
     let mixed = refunds_of([2, 4, 3, 1]);
-    assert!(forward.iter().all(|refund| *refund > 0));
-    // The pot is short: the three payments add up to it, and none is the whole of it.
+    // Excluding the underwater long's uncollectable lift keeps the total payout within the
+    // pot and order-independent.
     let paid: u64 = forward.iter().sum();
-    assert!(paid <= 500 * RAO && paid > 500 * RAO - 3);
-    assert!(forward[2] > forward[1] && forward[1] > forward[0]);
+    assert!(paid <= 500 * RAO);
+    assert!(forward[2] >= forward[1] && forward[1] >= forward[0]);
     // The books of the longs do not depend on the order they were opened in, so neither
     // do the payments, to the rao.
     assert_eq!(forward, backward);
@@ -1306,4 +1338,76 @@ fn legacy_dissolution_does_not_count_lifted_alpha_back() {
         }
         assert_matches_plain(&run, &plain);
     }
+}
+
+#[test]
+fn followup_13_buy_long_dissolution_does_not_double_count_lifted_tao() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let buyer = holder(1, netuid, 10_000 * RAO);
+        begin_block_on(netuid);
+        assert_ok!(open_buy_long(buyer, netuid, LIFT, 10_000 * RAO));
+        let pos = buy_long(buyer, netuid).unwrap();
+        let pot_before = pot(netuid);
+        let before = staker_balances();
+
+        let split = begin(netuid);
+        // BuyLong spent its lifted TAO back into SubnetTAO, so `split.lifted` must be 0
+        // (not double-counting `pos.lifted_tao` on top of `split.pot`).
+        assert_eq!(split.lifted, 0);
+        assert_eq!(split.with_lifts(), pot_before);
+
+        System::reset_events();
+        let done = settle_now(netuid);
+        let seen = settled_longs(&lending_events());
+        assert_eq!(seen.len(), 1);
+        let expected_share = pro_rata_floor(
+            pot_before,
+            pos.collateral,
+            split.alpha + split.returned_alpha,
+        );
+        let expected_owed = expected_share.saturating_sub(pos.lifted_tao);
+        assert_eq!(seen[0].3, expected_owed);
+        assert_eq!(done.pot_taken, expected_owed);
+
+        dissolve_rest(netuid);
+        let staker_total: u64 = staker_gains(&before).iter().sum();
+        assert!(staker_total > 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn followup_13_underwater_long_does_not_inflate_with_lifts_or_drain_stakers() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        uncap_longs();
+        uncover_longs();
+        let underwater = open_for(1, netuid, 20_000 * RAO, 1_000 * RAO);
+        let solvent = open_for(2, netuid, LIFT, 50_000 * RAO);
+        // Drop pot so `underwater` is deeply underwater while `solvent` remains solvent.
+        let left_in_pool = 5_000 * RAO;
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(left_in_pool));
+        let before = staker_balances();
+
+        let split = begin(netuid);
+        // Only the solvent long's lift is included in `split.lifted`.
+        assert_eq!(split.lifted, LIFT);
+
+        System::reset_events();
+        let done = settle_now(netuid);
+        let seen = settled_longs(&lending_events());
+        let uw = seen.iter().find(|e| e.0 == underwater).unwrap();
+        let sv = seen.iter().find(|e| e.0 == solvent).unwrap();
+        assert_eq!(uw.3, 0);
+        assert!(sv.3 < left_in_pool);
+        assert_eq!(done.pot_taken, sv.3);
+        assert!(pot(netuid) > 0);
+
+        // Honest stakers receive their full pro-rata share of the remaining pot.
+        dissolve_rest(netuid);
+        let staker_total: u64 = staker_gains(&before).iter().sum();
+        assert!(staker_total > 0);
+        assert_invariants();
+    });
 }

@@ -280,7 +280,18 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         policies: &BTreeMap<NetUid, (bool, bool)>,
     ) {
         for (side, netuid) in HolderPositions::<T>::get(new) {
-            if side != Side::BuyLong || Self::is_dissolving(netuid) {
+            if side != Side::BuyLong {
+                continue;
+            }
+            if Self::is_dissolving(netuid) {
+                if let Some((source, _)) = BuyLongLockedCollateral::<T>::get(netuid, new) {
+                    pallet_subtensor::Pallet::<T>::add_locking_coldkey(&source, netuid, new);
+                    if !pallet_subtensor::Lock::<T>::contains_key((old, netuid, &source)) {
+                        pallet_subtensor::Pallet::<T>::maybe_remove_locking_coldkey(
+                            &source, netuid, old,
+                        );
+                    }
+                }
                 continue;
             }
             let Some((source, lock)) = BuyLongLockedCollateral::<T>::take(netuid, new) else {
@@ -466,6 +477,11 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             pos.hotkey = new_hotkey.clone();
             BuyLongPositions::<T>::insert(netuid, coldkey, pos);
             if old_hotkey != new_hotkey {
+                pallet_subtensor::StakingHotkeys::<T>::mutate(coldkey, |hotkeys| {
+                    if !hotkeys.contains(new_hotkey) {
+                        hotkeys.push(new_hotkey.clone());
+                    }
+                });
                 pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(coldkey, old_hotkey);
             }
         }

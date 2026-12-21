@@ -1447,8 +1447,22 @@ impl<T: Config> Pallet<T> {
             let source_perpetual = source_policies.get(&netuid).copied().unwrap_or(false);
             let destination_perpetual =
                 DecayingLock::<T>::get(new_coldkey, netuid).map(|decays| !decays);
-            if retain_active_lock_terms {
-                retained_lock_terms.insert(netuid);
+            let active = T::Lending::buy_long_lock_hotkey(old_coldkey, netuid)
+                .map(|hotkey| {
+                    let rolled = T::Lending::rolled_buy_long_lock(old_coldkey, netuid, &hotkey);
+                    !rolled.is_zero()
+                })
+                .unwrap_or(false);
+            if active {
+                ensure!(
+                    !reject_conflicting_lock_modes
+                        || destination_perpetual
+                            .is_none_or(|perpetual| perpetual == source_perpetual),
+                    Error::<T>::AccountRejectsLockedAlpha
+                );
+                if retain_active_lock_terms {
+                    retained_lock_terms.insert(netuid);
+                }
             }
             let dest_perpetual = destination_perpetual.unwrap_or(
                 (import_source_policies || retained_lock_terms.contains(&netuid))
@@ -1591,11 +1605,20 @@ impl<T: Config> Pallet<T> {
         old_hotkey: &T::AccountId,
         new_hotkey: &T::AccountId,
     ) -> (u64, u64, Weight) {
+        Self::swap_hotkey_locks_with_keep_stake(old_hotkey, new_hotkey, false)
+    }
+
+    pub fn swap_hotkey_locks_with_keep_stake(
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        keep_stake: bool,
+    ) -> (u64, u64, Weight) {
         Self::swap_hotkey_locks_for_netuids(
             old_hotkey,
             new_hotkey,
             Self::get_all_subnet_netuids(),
             &BTreeSet::new(),
+            keep_stake,
         )
     }
 
@@ -1614,7 +1637,25 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         retained: &BTreeSet<T::AccountId>,
     ) -> (u64, u64, Weight) {
-        Self::swap_hotkey_locks_for_netuids(old_hotkey, new_hotkey, vec![netuid], retained)
+        Self::swap_hotkey_locks_on_subnet_except_with_keep_stake(
+            old_hotkey, new_hotkey, netuid, retained, false,
+        )
+    }
+
+    pub fn swap_hotkey_locks_on_subnet_except_with_keep_stake(
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        netuid: NetUid,
+        retained: &BTreeSet<T::AccountId>,
+        keep_stake: bool,
+    ) -> (u64, u64, Weight) {
+        Self::swap_hotkey_locks_for_netuids(
+            old_hotkey,
+            new_hotkey,
+            vec![netuid],
+            retained,
+            keep_stake,
+        )
     }
 
     fn swap_hotkey_locks_for_netuids(
@@ -1622,6 +1663,7 @@ impl<T: Config> Pallet<T> {
         new_hotkey: &T::AccountId,
         netuids: Vec<NetUid>,
         retained: &BTreeSet<T::AccountId>,
+        retain_buy_longs: bool,
     ) -> (u64, u64, Weight) {
         let mut locks_to_transfer: Vec<(T::AccountId, NetUid, LockState)> = Vec::new();
         let mut netuids_to_transfer: Vec<(NetUid, bool, bool)> = Vec::new();
@@ -1661,7 +1703,7 @@ impl<T: Config> Pallet<T> {
                 if let Some(lock) = Lock::<T>::get((coldkey.clone(), *netuid, old_hotkey.clone())) {
                     locks_to_transfer.push((coldkey, *netuid, lock));
                 } else if T::Lending::buy_long_uses_hotkey(&coldkey, *netuid, old_hotkey) {
-                    if retained.contains(&coldkey) {
+                    if retain_buy_longs || retained.contains(&coldkey) {
                         if T::Lending::buy_long_lock_hotkey(&coldkey, *netuid).as_ref()
                             == Some(old_hotkey)
                         {
@@ -1720,7 +1762,12 @@ impl<T: Config> Pallet<T> {
                 perpetual_lock,
             )
             .0;
-            if retained.contains(&coldkey) {
+            let keep_on_old = retained.contains(&coldkey)
+                || (retain_buy_longs
+                    && (T::Lending::buy_long_uses_hotkey(&coldkey, netuid, old_hotkey)
+                        || T::Lending::buy_long_lock_hotkey(&coldkey, netuid).as_ref()
+                            == Some(old_hotkey)));
+            if keep_on_old {
                 Self::reduce_aggregate_lock(
                     &coldkey,
                     old_hotkey,
@@ -1871,6 +1918,14 @@ impl<T: Config> Pallet<T> {
             Self::hotkey_account_exists(destination_hotkey),
             Error::<T>::HotKeyAccountNotExists
         );
+        if !StakingHotkeys::<T>::get(coldkey).contains(destination_hotkey) {
+            ensure!(
+                !Self::account_rejects_staking_hotkey_growth(coldkey)
+                    || Self::coldkey_owns_hotkey(coldkey, destination_hotkey),
+                Error::<T>::AccountRejectsStakingHotkeyGrowth
+            );
+            Self::ensure_staking_hotkeys_can_grow(coldkey, destination_hotkey)?;
+        }
         let now = Self::get_current_block_as_u64();
 
         // The entire individual contribution of an open buy-long can live in the lending

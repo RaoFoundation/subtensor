@@ -76,7 +76,7 @@
 //!
 //! A subnet with no position costs a few reads and writes.
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use frame_support::{traits::Get, weights::Weight};
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::SubnetTAO;
@@ -226,9 +226,16 @@ impl<T: Config> Pallet<T> {
         );
 
         if !longs.is_empty() {
+            // Only walk-away `Side::Long` positions took lifted TAO out of `SubnetTAO`;
+            // `Side::BuyLong` spent its lifted TAO back into `SubnetTAO` at open, so its
+            // notional must not be double-counted in `split.lifted`.
+            let borrow_lifted = longs
+                .iter()
+                .filter(|(side, _, _)| *side == Side::Long)
+                .fold(0u64, |sum, (_, _, pos)| sum.saturating_add(pos.lifted_tao));
             let split = PotSplit {
                 pot: SubnetTAO::<T>::get(netuid).to_u64(),
-                lifted: LongLiftTotal::<T>::get(netuid),
+                lifted: borrow_lifted,
                 alpha: counted_alpha
                     .saturating_add(u128::from(LongCollateralTotal::<T>::get(netuid))),
                 returned_alpha: if pallet_subtensor::Pallet::<T>::dissolution_counts_pool_alpha(
@@ -241,7 +248,7 @@ impl<T: Config> Pallet<T> {
                     0
                 },
             };
-            Self::settle_longs(netuid, longs, &split, &mut done);
+            Self::settle_longs(netuid, longs, counted_alpha, &split, &mut done);
             // What the holders of the longs were paid is no longer in the pot the cleanup
             // distributes.
             pallet_subtensor::Pallet::<T>::decrease_provided_tao_reserve(
@@ -325,27 +332,71 @@ impl<T: Config> Pallet<T> {
     fn settle_longs(
         netuid: NetUid,
         longs: Vec<(Side, T::AccountId, LongOf<T>)>,
+        counted_alpha: u128,
         split: &PotSplit,
         done: &mut Dissolved,
     ) {
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
-        // Only a subnet whose split counts the pool's own alpha lost that alpha to the lift.
-        let denominator = split.alpha.saturating_add(split.returned_alpha);
         done.returned_alpha = split.returned_alpha;
-        let price = pot_price(split.with_lifts(), denominator);
+        // Iteratively compute the solvent/collectible set of longs:
+        // - `Side::BuyLong` spent its lifted TAO back into `SubnetTAO`, so its `lifted_tao`
+        //   is already in `split.pot` and is excluded from `effective_lifted`.
+        // - Any long whose pro-rata share is below its `lifted_tao` is underwater (`owed = 0`):
+        //   its uncollectable `lifted_tao` must not inflate `with_lifts` and drain honest
+        //   stakers' `SubnetTAO`.
+        let mut active = vec![true; longs.len()];
+        let (effective_lifted, denominator) = loop {
+            let mut lifted_sum = 0u64;
+            let mut active_col = 0u128;
+            for ((side, _, pos), &is_active) in longs.iter().zip(&active) {
+                if !is_active {
+                    continue;
+                }
+                if *side == Side::Long {
+                    lifted_sum = lifted_sum.saturating_add(pos.lifted_tao);
+                }
+                active_col = active_col.saturating_add(u128::from(pos.collateral));
+            }
+            let denom = counted_alpha
+                .saturating_add(split.returned_alpha)
+                .saturating_add(active_col);
+            let with_lifts = split.pot.saturating_add(lifted_sum);
+            let mut removed_any = false;
+            for ((_, _, pos), is_active) in longs.iter().zip(&mut active) {
+                if !*is_active {
+                    continue;
+                }
+                let share = pro_rata_floor(with_lifts, pos.collateral, denom);
+                if share < pos.lifted_tao {
+                    *is_active = false;
+                    removed_any = true;
+                }
+            }
+            if !removed_any {
+                break (lifted_sum, denom);
+            }
+        };
+        let with_lifts = split.pot.saturating_add(effective_lifted);
+        let price = pot_price(with_lifts, denominator);
         // The first pass: what each long is owed. Nothing moves.
         let claims: Vec<LongClaim> = longs
             .iter()
-            .map(|(_, _, pos)| {
-                // The share of the collateral: what the same alpha gets as stake of the
-                // pot with the lifted TAO in it, rounded down. The long owes its lifted
-                // TAO: the holder has that TAO, so it is deducted.
-                let share = pro_rata_floor(split.with_lifts(), pos.collateral, denominator);
-                let debt = pos.lifted_tao.min(share);
-                LongClaim {
-                    share,
-                    debt,
-                    owed: share.saturating_sub(debt),
+            .zip(&active)
+            .map(|((_, _, pos), &is_active)| {
+                let share = pro_rata_floor(with_lifts, pos.collateral, denominator);
+                if !is_active {
+                    LongClaim {
+                        share,
+                        debt: pos.lifted_tao.min(share),
+                        owed: 0,
+                    }
+                } else {
+                    let debt = pos.lifted_tao.min(share);
+                    LongClaim {
+                        share,
+                        debt,
+                        owed: share.saturating_sub(debt),
+                    }
                 }
             })
             .collect();

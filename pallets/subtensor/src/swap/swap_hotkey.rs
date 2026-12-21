@@ -694,7 +694,8 @@ impl<T: Config> Pallet<T> {
             Error::<T>::CannotUseSystemAccount
         );
         // 2. Swap the stake locks
-        let (reads, writes, lending) = Self::swap_hotkey_locks(old_hotkey, new_hotkey);
+        let (reads, writes, lending) =
+            Self::swap_hotkey_locks_with_keep_stake(old_hotkey, new_hotkey, keep_stake);
         weight.saturating_accrue(T::DbWeight::get().reads_writes(reads, writes));
         weight.saturating_accrue(lending);
 
@@ -875,8 +876,9 @@ impl<T: Config> Pallet<T> {
         // 9. Swap the stake locks
         let retained =
             Self::retained_swap_stakers(old_hotkey, new_hotkey, netuid, coldkey, prepared_stake);
-        let (reads, writes, lending) =
-            Self::swap_hotkey_locks_on_subnet_except(old_hotkey, new_hotkey, netuid, &retained);
+        let (reads, writes, lending) = Self::swap_hotkey_locks_on_subnet_except_with_keep_stake(
+            old_hotkey, new_hotkey, netuid, &retained, keep_stake,
+        );
         weight.saturating_accrue(T::DbWeight::get().reads_writes(reads, writes));
         weight.saturating_accrue(lending);
 

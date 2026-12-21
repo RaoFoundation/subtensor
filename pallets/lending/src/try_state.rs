@@ -15,7 +15,8 @@ use alloc::collections::BTreeMap;
 use frame_support::{ensure, traits::Get};
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::{SaturatedConversion, TryRuntimeError};
-use subtensor_runtime_common::NetUid;
+use substrate_fixed::types::U64F64;
+use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
@@ -201,29 +202,38 @@ impl<T: Config> Pallet<T> {
                 locked_mass <= pos.collateral,
                 "buy-long locked collateral exceeds its collateral"
             );
-            let aggregate = if pallet_subtensor::Pallet::<T>::is_perpetual_lock(&who, netuid) {
-                pallet_subtensor::HotkeyLock::<T>::get(netuid, &pos.hotkey)
-            } else {
-                pallet_subtensor::DecayingHotkeyLock::<T>::get(netuid, &pos.hotkey)
-            }
-            .ok_or("buy-long collateral has no hotkey aggregate")?;
             let rolled_collateral = pallet_subtensor::Pallet::<T>::lending_roll_lock(
                 &who,
                 netuid,
                 &pos.hotkey,
                 conviction_collateral.clone(),
             );
-            let rolled_aggregate = pallet_subtensor::Pallet::<T>::lending_roll_lock(
-                &who,
-                netuid,
-                &pos.hotkey,
-                aggregate,
-            );
-            ensure!(
-                rolled_collateral.locked_mass <= rolled_aggregate.locked_mass
-                    && rolled_collateral.conviction <= rolled_aggregate.conviction,
-                "buy-long collateral exceeds its hotkey aggregate"
-            );
+            if !rolled_collateral.is_zero() {
+                let aggregate = if pallet_subtensor::Pallet::<T>::is_perpetual_lock(&who, netuid) {
+                    pallet_subtensor::HotkeyLock::<T>::get(netuid, &pos.hotkey)
+                } else {
+                    pallet_subtensor::DecayingHotkeyLock::<T>::get(netuid, &pos.hotkey)
+                }
+                .ok_or("buy-long collateral has no hotkey aggregate")?;
+                let rolled_aggregate = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                    &who,
+                    netuid,
+                    &pos.hotkey,
+                    aggregate.clone(),
+                );
+                let dt = aggregate
+                    .last_update
+                    .abs_diff(conviction_collateral.last_update);
+                let mass_slack = AlphaBalance::from(dt);
+                let conv_slack = U64F64::saturating_from_num(dt);
+                ensure!(
+                    rolled_collateral.locked_mass
+                        <= rolled_aggregate.locked_mass.saturating_add(mass_slack)
+                        && rolled_collateral.conviction
+                            <= rolled_aggregate.conviction.saturating_add(conv_slack),
+                    "buy-long collateral exceeds its hotkey aggregate"
+                );
+            }
             let second = pallet_subtensor::Lock::<T>::iter_prefix((&who, netuid))
                 .any(|(hotkey, _)| hotkey != pos.hotkey);
             ensure!(!second, "buy-long holder has two conviction-lock hotkeys");

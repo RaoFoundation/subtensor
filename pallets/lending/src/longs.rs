@@ -442,6 +442,67 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Settles accrued interest for a voluntary buy-long close without burning below
+    /// `min_collateral` (the rolled conviction-locked principal). Any interest shortfall
+    /// beyond what the unlocked/levered portion raises is burned from `who`'s free liquid
+    /// TAO balance (respecting keep-alive), failing with `CloseInsolvent` if `who` cannot
+    /// cover it.
+    pub(crate) fn settle_buy_long_close_interest(
+        netuid: NetUid,
+        who: &T::AccountId,
+        pos: &mut LongOf<T>,
+        rates: &RateSums,
+        long: &LongParams,
+        min_collateral: u64,
+    ) -> Result<LongInterest, DispatchError> {
+        let worth = Self::sale_value(netuid, pos.collateral);
+        let rate_bps = pos.rate_bps(worth, Self::long_base_rate_bps(netuid), long.rate_cap_bps);
+        let due = pos.accrue_to(rates, worth);
+        if due == 0 {
+            return Ok(LongInterest::default());
+        }
+        let sellable = pos.collateral.saturating_sub(min_collateral);
+        let alpha_sold = if sellable == 0 {
+            0
+        } else {
+            let sellable_worth = Self::sale_value(netuid, sellable);
+            if sellable_worth >= due {
+                Self::alpha_to_raise(netuid, sellable, sellable_worth, due)
+            } else {
+                sellable
+            }
+        };
+        let mut burned = Self::sell_and_burn(netuid, alpha_sold);
+        pos.collateral = pos.collateral.saturating_sub(alpha_sold);
+        Self::lower_collateral_total(netuid, alpha_sold);
+        let shortfall = due.saturating_sub(burned);
+        if shortfall > 0 && alpha_sold == sellable {
+            ensure!(
+                CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
+                    .to_u64()
+                    >= shortfall,
+                Error::<T>::CloseInsolvent
+            );
+            let paid_extra = Self::burn(who, shortfall);
+            ensure!(paid_extra == shortfall, Error::<T>::CloseInsolvent);
+            burned = burned.saturating_add(paid_extra);
+        }
+        if alpha_sold > 0 || burned > 0 {
+            Self::deposit_event(Event::LongInterestCharged {
+                who: who.clone(),
+                netuid,
+                burned,
+                alpha_sold,
+                rate_bps,
+            });
+        }
+        Ok(LongInterest {
+            due,
+            alpha_sold,
+            burned,
+        })
+    }
+
     /// Removes `BuyLongLockedCollateral(netuid, who)` and reconciles `LockingColdkeys`
     /// for `hotkey`, removing the reverse entry only when neither an ordinary `Lock`
     /// nor a surviving `BuyLongLockedCollateral` references `hotkey`.
@@ -530,6 +591,9 @@ impl<T: Config> Pallet<T> {
                 );
                 crate::BuyLongLockedCollateral::<T>::remove(netuid, who);
             } else {
+                pallet_subtensor::Pallet::<T>::lending_migrate_existing_locks_to_hotkey(
+                    who, netuid, &taken_by,
+                );
                 let preserve_conviction =
                     pallet_subtensor::Pallet::<T>::conviction_survives_hotkey_change(
                         hotkey, &taken_by,
