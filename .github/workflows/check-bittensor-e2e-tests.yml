@@ -32,7 +32,7 @@ env:
   LOCALNET_IMAGE_REPOSITORY: ghcr.io/raofoundation/subtensor-localnet
   # Per-commit tag in the CI-only package: built once, pulled by every test
   # job. Keep these transport artifacts out of the public release package.
-  LOCALNET_IMAGE_CI: ghcr.io/raofoundation/subtensor-localnet-ci:ci-${{ github.event.pull_request.head.sha || github.sha }}
+  LOCALNET_IMAGE_CI: ghcr.io/raofoundation/subtensor-localnet-ci:ci-${{ github.sha }}
 
 jobs:
   trusted-pr:
@@ -164,8 +164,6 @@ jobs:
         if: steps.filter.outputs.e2e == 'true'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           sparse-checkout: |
             sdk/bittensor-core/tests/e2e-manifest.json
             .github/scripts/build-bittensor-e2e-matrix.py
@@ -244,9 +242,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up cached Rust build environment
         uses: ./.github/actions/rust-setup
@@ -314,9 +309,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up cached Rust build environment
         uses: ./.github/actions/rust-setup
@@ -357,9 +349,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up cached Rust build environment
         uses: ./.github/actions/rust-setup
@@ -443,8 +432,6 @@ jobs:
       - name: Check out image inputs
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           sparse-checkout: |
             /sdk/bittensor-core/tests/Dockerfile.localnet-fast
             /snapshot.json
@@ -466,7 +453,7 @@ jobs:
 
       - name: Build Docker Image
         env:
-          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_SHA: ${{ github.sha }}
         run: |
           docker info >/dev/null
           docker build \
