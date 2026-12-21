@@ -92,8 +92,8 @@ impl<T: Config> Pallet<T> {
         Self::ends_from(Side::Long, opened_at)
     }
 
-    /// Unbounded test helper calling [`Self::expire_due_bounded`].
-    #[cfg(test)]
+    /// Unbounded test/benchmark helper calling [`Self::expire_due_bounded`].
+    #[cfg(any(test, feature = "runtime-benchmarks"))]
     pub(crate) fn expire_due(now: BlockNumberFor<T>) -> Expired {
         Self::expire_due_bounded(now, Weight::MAX, usize::MAX)
     }

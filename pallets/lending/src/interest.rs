@@ -247,8 +247,8 @@ impl<T: Config> Pallet<T> {
         <T as Config>::WeightInfo::expire_longs(count)
     }
 
-    /// Unbounded test helper calling [`Self::collect_due_bounded`].
-    #[cfg(test)]
+    /// Unbounded test/benchmark helper calling [`Self::collect_due_bounded`].
+    #[cfg(any(test, feature = "runtime-benchmarks"))]
     pub(crate) fn collect_due(now: BlockNumberFor<T>) -> Collected {
         Self::collect_due_bounded(now, Weight::MAX, usize::MAX)
     }
