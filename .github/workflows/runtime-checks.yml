@@ -163,7 +163,7 @@ jobs:
     name: build try-runtime wasm
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true'
-    runs-on: ci-standard
+    runs-on: ci-heavy
     outputs:
       mbm_args: ${{ steps.mbm.outputs.args }}
     environment:
@@ -205,7 +205,9 @@ jobs:
           fi
 
       - name: Build runtime wasm (${{ env.TRY_RUNTIME_PROFILE }}, try-runtime feature)
-        run: cargo build --profile "$TRY_RUNTIME_PROFILE" -p node-subtensor-runtime --features try-runtime -q --locked
+        run: >-
+          .github/scripts/build-node-reusing-base.py --wasm-only --
+          cargo build --profile "$TRY_RUNTIME_PROFILE" -p node-subtensor-runtime --features try-runtime -q --locked
 
       - name: Report try-runtime compiler cache
         if: always()
@@ -230,8 +232,8 @@ jobs:
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     # Self-hosted runners probe the host-local tier and fail open to direct R2.
     # This build gates clone-upgrade and TypeScript release reuse; it is a
-    # cached compile on the standard class.
-    runs-on: ci-standard
+    # cached compile on the heavy class.
+    runs-on: ci-heavy
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -549,7 +551,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: ci-standard
+    runs-on: ci-heavy
     timeout-minutes: 60
     env:
       # A syncing `uv run` would replace the shared wheel with a source build.
@@ -589,7 +591,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: ci-light
+    runs-on: ci-standard
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -720,7 +722,7 @@ jobs:
   clone-upgrade:
     name: clone-upgrade (${{ matrix.phase }})
     needs: [changes, clone-plan, build-node-release, bittensor-core-wheel]
-    runs-on: ci-light
+    runs-on: ci-standard
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true') &&
       !contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade')
@@ -881,14 +883,18 @@ jobs:
           BUILD: ${{ needs.build-node-release.result }}
           RUNTIME_RELEVANT: ${{ needs.changes.outputs.runtime }}
           LABEL_SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade') }}
+          TRY_RUNTIME_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.try_runtime_only == true }}
         run: |
-          echo "changes=$CHANGES clone=$CLONE build=$BUILD runtime=$RUNTIME_RELEVANT label-skip=$LABEL_SKIP"
+          echo "changes=$CHANGES clone=$CLONE build=$BUILD runtime=$RUNTIME_RELEVANT label-skip=$LABEL_SKIP try-runtime-only=$TRY_RUNTIME_ONLY"
           # A failed path-filter job must not read as "nothing runtime-related
           # changed" — that would let build+clone skip and the gate pass.
           if [ "$CHANGES" != "success" ]; then
             exit 1
           fi
           if [ "$CLONE" = "success" ]; then
+            exit 0
+          fi
+          if [ "$CLONE" = "skipped" ] && [ "$TRY_RUNTIME_ONLY" = "true" ] && [ "$BUILD" = "skipped" ]; then
             exit 0
           fi
           if [ "$CLONE" = "skipped" ] && [ "$LABEL_SKIP" = "true" ]; then
