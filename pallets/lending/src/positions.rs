@@ -149,6 +149,8 @@ pub struct Closed {
     pub cost: u64,
     /// TAO refunded to the holder.
     pub refund: u64,
+    /// Basket-flush weight incurred by root-collateral draws during this close.
+    pub flush_weight: Weight,
 }
 
 impl<T: Config> Pallet<T> {
@@ -511,10 +513,6 @@ impl<T: Config> Pallet<T> {
         charge_by: BlockNumberFor<T>,
         opened_at: BlockNumberFor<T>,
     ) -> DispatchResult {
-        ensure!(
-            TotalPositions::<T>::get() < crate::MAX_TOTAL_POSITIONS,
-            Error::<T>::TooManyPositions
-        );
         let (last_block, opens_count) = crate::OpensInBlock::<T>::get();
         let current_opens = if last_block == opened_at {
             opens_count
@@ -1034,7 +1032,7 @@ impl<T: Config> Pallet<T> {
         let lending = LendingParamsStore::<T>::get();
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, &lending);
-        let (mut interest, _flush_weight) =
+        let (mut interest, mut flush_weight) =
             Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
         // Only new positions agreed to the minimum term. Charge the
         // unserved blocks at the base APR, never the squeeze premium.
@@ -1053,7 +1051,9 @@ impl<T: Config> Pallet<T> {
             .unwrap_or(u64::MAX);
             if due > 0 {
                 let tao = if Self::is_root_backed(netuid, who) {
-                    Self::burn_root_interest(netuid, who, &mut pos, due).0
+                    let (burned, w) = Self::burn_root_interest(netuid, who, &mut pos, due);
+                    flush_weight = flush_weight.saturating_add(w);
+                    burned
                 } else {
                     Self::burn_short_interest(&custody, due)
                 };
@@ -1091,12 +1091,13 @@ impl<T: Config> Pallet<T> {
             .ok_or(Error::<T>::Overflow)?;
         // A root-backed short moves into custody only the locked stake the payment needs.
         // `retire` releases the rest of the lock as free stake.
-        let _ = Self::materialize_root_collateral(
+        let (_, materialize_flush) = Self::materialize_root_collateral(
             netuid,
             who,
             &custody,
             to_subnet.saturating_sub(Self::balance(&custody)),
         );
+        flush_weight = flush_weight.saturating_add(materialize_flush);
         let (paid, refund) = Self::pay_out(&custody, Some(&subnet), to_subnet, who);
         ensure!(paid == to_subnet, Error::<T>::CloseInsolvent);
         // Measure SubnetTAO before the buy-back (and before a lift's L is deposited) so a
@@ -1172,6 +1173,7 @@ impl<T: Config> Pallet<T> {
             interest,
             cost,
             refund,
+            flush_weight,
         })
     }
 }

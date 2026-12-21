@@ -949,9 +949,10 @@ pub mod pallet {
         /// `Self::long_expiries_weight`). The keys the walks read are charged at the
         /// database weight (`Self::schedule_reads_weight`), the always-on slow cover price
         /// walk (`Self::short_slow_price_update_weight`), and the switch-gated pool records
-        /// (`Self::block_start_weight`). Schedule spam is bounded at extrinsic admission
-        /// (`MAX_OPENS_PER_BLOCK` and `MAX_TOTAL_POSITIONS`) so every due expiry and charge
-        /// runs atomically in its block.
+        /// (`Self::block_start_weight`). Per-block due work is capped by
+        /// `MAX_DUE_EXPIRIES_PER_BLOCK` and `MAX_DUE_CHARGES_PER_BLOCK` so `on_initialize`
+        /// stays safely below `MAXIMUM_BLOCK_WEIGHT` without a global position-count DoS cap;
+        /// any remaining due items drain on the next block.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             // Room freed by closes in the previous block is available from this block.
             Self::clear_short_closed_counted_this_block();
@@ -1280,9 +1281,14 @@ pub mod pallet {
     }
 }
 
-/// Global cap on total live lending positions across all subnets, enforced at extrinsic
-/// admission to bound `on_initialize` schedule work without paginating expiry/charge hooks.
-pub const MAX_TOTAL_POSITIONS: u32 = 2_048;
+/// Maximum due expiries (shorts + longs combined) processed in one `on_initialize` hook.
+/// Remaining due expiries stay in `Schedule` and drain on the next block, keeping
+/// `Lending::on_initialize` safely below `MAXIMUM_BLOCK_WEIGHT` without a global position cap.
+pub const MAX_DUE_EXPIRIES_PER_BLOCK: usize = 64;
+
+/// Maximum due interest charges (shorts + longs combined) processed in one `on_initialize` hook.
+/// Remaining due charges stay in `Schedule` and drain on the next block.
+pub const MAX_DUE_CHARGES_PER_BLOCK: usize = 64;
 
 /// Per-block cap on newly opened lending positions, enforced at extrinsic admission so no
 /// single `END_SET_BLOCKS` expiry window can be spammed unboundedly.

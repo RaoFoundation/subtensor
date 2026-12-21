@@ -1055,7 +1055,11 @@ impl<T: Config> Pallet<T> {
         let flush_weight = if pending_count == 0 {
             T::DbWeight::get().reads(1)
         } else if pending_count <= MAX_HOOK_FLUSH_PENDING {
-            let holdings_count = Self::get_basket_holdings(hotkey).len();
+            let escrow = Self::get_beta_escrow_account_id();
+            let holdings_count = Self::alpha_iter_prefix((hotkey, &escrow))
+                .filter(|(_, shares)| !shares.is_zero())
+                .take(MAX_HOOK_FLUSH_HOLDINGS.saturating_add(1))
+                .count();
             if holdings_count <= MAX_HOOK_FLUSH_HOLDINGS {
                 let (flush_work, _, _completed) = Self::flush_basket_deposits_for_hotkey(hotkey);
                 Self::basket_flush_weight(flush_work)
