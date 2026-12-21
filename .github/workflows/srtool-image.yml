@@ -1,0 +1,156 @@
+name: Publish srtool Builder Image
+
+# Builds and checks the pinned srtool builder image from scripts/srtool/ on
+# pull requests, and publishes it to GHCR on pushes to main (or a manual
+# dispatch from main). Every job runs on GitHub-hosted runners.
+#
+# Consumers only use the image by immutable digest: after a publication, copy
+# the printed ghcr.io/raofoundation/subtensor-srtool@sha256:<digest> reference
+# into scripts/srtool/prebuilt-image. With SRTOOL_USE_PREBUILT=1,
+# build-srtool-image.sh pulls that digest only when its recipe label matches
+# the current Dockerfile and script, and builds from source otherwise. The
+# release train's main build uses it; the srtool verification jobs,
+# publish-deployed-runtime.yml, and scripts/verify-upgrade.sh always build
+# the image from source.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/srtool/Dockerfile
+      - scripts/srtool/build-srtool-image.sh
+      - .github/scripts/check-srtool-image.sh
+      - .github/workflows/srtool-image.yml
+  push:
+    branches: [main]
+    paths:
+      - scripts/srtool/Dockerfile
+      - scripts/srtool/build-srtool-image.sh
+      - .github/scripts/check-srtool-image.sh
+      - .github/workflows/srtool-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: srtool-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_NAME: ghcr.io/raofoundation/subtensor-srtool
+  LOCAL_IMAGE: subtensor-srtool:check
+
+jobs:
+  validate:
+    name: Validate srtool image (PR, no push)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Lint scripts
+        run: shellcheck scripts/srtool/build-srtool-image.sh .github/scripts/check-srtool-image.sh
+
+      - name: Build srtool image from source
+        env:
+          SRTOOL_USE_PREBUILT: "0"
+          SRTOOL_IMAGE_VERSION: pr-${{ github.event.pull_request.number }}
+          SRTOOL_IMAGE_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          SRTOOL_IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            ./scripts/srtool/build-srtool-image.sh "${LOCAL_IMAGE}"
+
+      - name: Check srtool image
+        run: .github/scripts/check-srtool-image.sh "${LOCAL_IMAGE}"
+
+  publish:
+    name: Build, validate, and publish srtool image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.push.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Lint scripts
+        run: shellcheck scripts/srtool/build-srtool-image.sh .github/scripts/check-srtool-image.sh
+
+      - name: Build srtool image from source
+        id: build
+        env:
+          SRTOOL_USE_PREBUILT: "0"
+        run: |
+          set -euo pipefail
+          rustc_ver="$(grep -Eo 'RUSTC_VERSION="[0-9.]+"' scripts/srtool/build-srtool-image.sh | head -n 1 | grep -Eo '[0-9.]+')"
+          test -n "${rustc_ver}"
+          img_ver="rustc-${rustc_ver}-${GITHUB_SHA::12}-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          echo "image_version=${img_ver}" >> "${GITHUB_OUTPUT}"
+          SRTOOL_IMAGE_VERSION="${img_ver}" \
+          SRTOOL_IMAGE_REVISION="${GITHUB_SHA}" \
+          SRTOOL_IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            ./scripts/srtool/build-srtool-image.sh "${LOCAL_IMAGE}"
+
+      - name: Check srtool image
+        run: .github/scripts/check-srtool-image.sh "${LOCAL_IMAGE}"
+
+      # The tag is for browsing only; consumers pin the digest printed here.
+      - name: Push image to GHCR
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.image_version }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          docker tag "${LOCAL_IMAGE}" "${IMAGE_TAG}"
+          docker push "${IMAGE_TAG}" | tee "${RUNNER_TEMP}/push.log"
+          digest="$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' "${RUNNER_TEMP}/push.log" | tail -n 1)"
+          test -n "${digest}"
+          image_ref="${IMAGE_NAME}@${digest}"
+          docker buildx imagetools inspect "${image_ref}"
+          echo "image_ref=${image_ref}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "### srtool builder image"
+            echo
+            echo "Tag: \`${IMAGE_TAG}\`"
+            echo
+            echo "Pin it by putting this line in \`scripts/srtool/prebuilt-image\`:"
+            echo
+            echo '```'
+            echo "${image_ref}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "prebuilt-image: ${image_ref}"
+
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io
+
+  # Runners and verifiers pull without registry credentials.
+  verify-public:
+    name: Verify public GHCR pull
+    needs: [publish]
+    if: needs.publish.outputs.image_ref != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Pull the published digest anonymously
+        env:
+          IMAGE_REF: ${{ needs.publish.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "${IMAGE_REF}"
+          docker pull --platform linux/amd64 "${IMAGE_REF}"
