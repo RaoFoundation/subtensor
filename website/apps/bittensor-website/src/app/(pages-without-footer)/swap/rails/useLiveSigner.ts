@@ -1,6 +1,7 @@
 'use client';
 
-import {BrowserProvider, type Signer} from 'ethers';
+import {BrowserProvider, type Eip1193Provider, type Signer} from 'ethers';
+import {authorizing} from './authorize';
 import {useEffect, useRef, useState} from 'react';
 import {useAccount, useConnectorClient, type Config} from 'wagmi';
 
@@ -61,7 +62,12 @@ export function useLiveSigner(): {
         return;
       }
       try {
-        const provider = new BrowserProvider(client.transport as never, client.chain.id);
+        // The wallet's requests, re-authorized once if the wallet says the page lost access.
+        const request = authorizing(
+          client.transport.request as Parameters<typeof authorizing>[0],
+          client.chain.id,
+        );
+        const provider = new BrowserProvider({request} as Eip1193Provider, client.chain.id);
         const next = await provider.getSigner(address);
         const nextAddress = await next.getAddress();
         if (cancelled || gen !== generation.current) return;

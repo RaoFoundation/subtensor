@@ -7,17 +7,44 @@ import {
   useDisconnect,
   useSwitchChain,
   useBalance,
-  useWaitForTransactionReceipt,
-  useWriteContract,
   type Connector,
 } from 'wagmi';
+import {Contract} from 'ethers';
+import {isUnauthorized} from '../rails/authorize';
+import {useLiveSigner} from '../rails/useLiveSigner';
 import {stablesOf, type RailsConfig} from '../config';
 import styles from '../page.module.css';
 
-const DRIP = [
-  {type: 'function', name: 'drip', stateMutability: 'nonpayable', inputs: [], outputs: []},
-  {type: 'error', name: 'TooSoon', inputs: [{name: 'next', type: 'uint256'}]},
-] as const;
+const DRIP = ['function drip()', 'error TooSoon(uint256 next)'];
+const MINT = ['function mint(address to, uint256 amount)'];
+
+/** Where the faucet's request is: the coin it is for and how far it got. */
+type Faucet = {
+  symbol: string;
+  phase: 'signing' | 'sending' | 'arrived' | 'failed';
+  problem?: string;
+};
+
+/** Why a faucet request failed, in words. */
+function faucetProblem(symbol: string, error: unknown): string {
+  const e = error as {
+    code?: unknown;
+    revert?: {name?: string};
+    message?: string;
+    shortMessage?: string;
+  };
+  if (e.revert?.name === 'TooSoon' || /TooSoon/.test(e.message ?? '')) {
+    return `The ${symbol} faucet gives once an hour. Try again later.`;
+  }
+  if (e.code === 'ACTION_REJECTED' || e.code === 4001) return 'You declined in the wallet.';
+  if (e.code === 'INSUFFICIENT_FUNDS' || /insufficient funds/i.test(e.message ?? '')) {
+    return 'Not enough ETH for gas. Get some test ETH first.';
+  }
+  if (isUnauthorized(error) || isUnauthorized((error as {info?: {error?: unknown}}).info?.error)) {
+    return 'Your wallet has not let this page use the account. Disconnect here and connect again.';
+  }
+  return `The ${symbol} faucet failed: ${(e.shortMessage ?? e.message ?? 'unknown error').split('\n')[0]}`;
+}
 
 /**
  * The connectors that can work in this browser. A wallet extension that announces itself
@@ -42,19 +69,6 @@ function connectProblem(error: Error): string {
   if (/rejected|denied/i.test(error.message)) return 'The wallet declined the connection.';
   return 'The wallet could not connect. Try again, or try another wallet.';
 }
-
-const FAUCET = [
-  {
-    type: 'function',
-    name: 'mint',
-    stateMutability: 'nonpayable',
-    inputs: [
-      {name: 'to', type: 'address'},
-      {name: 'amount', type: 'uint256'},
-    ],
-    outputs: [],
-  },
-] as const;
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
@@ -141,8 +155,9 @@ export function MockConnectBar({
                 href={`${config.spoke.explorer}/address/${account}`}
                 target='_blank'
                 rel='noreferrer'
+                title='Your address and its transactions on the block explorer'
               >
-                Explorer
+                My transactions ↗
               </a>
             )}
             <button type='button' className={styles.ghost} onClick={onWrongNetwork}>
@@ -173,25 +188,30 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
   const [open, setOpen] = useState(false);
   const wrong = isConnected && chain && chain.id !== config.spoke.chainId;
   const hasWc = Boolean(process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID);
-  // A test deployment's stablecoin mints to anyone: the faucet asks for 1,000 of it.
-  const {
-    writeContract,
-    data: faucetTx,
-    error: faucetError,
-    isPending: signing,
-    variables: faucetCall,
-  } = useWriteContract();
-  // The faucet's transaction, until Base includes it: the balance changes only then.
-  const {isLoading: confirming, isSuccess: dripped} = useWaitForTransactionReceipt({
-    hash: faucetTx,
-  });
-  const minting = signing || confirming;
+  // A test deployment's stablecoins have faucets: one mints to anyone, one drips hourly.
+  // They are sent through the same signer as orders, which re-authorizes a lapsed wallet.
+  const {signer} = useLiveSigner();
+  const [faucet, setFaucet] = useState<Faucet | null>(null);
+  const minting = faucet?.phase === 'signing' || faucet?.phase === 'sending';
   const faucets = config.contracts ? stablesOf(config).filter((coin) => coin.faucet) : [];
-  const faucetCoin = faucets.find(
-    (coin) =>
-      faucetCall?.address?.toLowerCase() === coin.address.toLowerCase() ||
-      faucetCall?.address?.toLowerCase() === String(coin.faucet).toLowerCase(),
-  );
+  const ask = async (coin: (typeof faucets)[number]) => {
+    if (!signer || !address) return;
+    setFaucet({symbol: coin.symbol, phase: 'signing'});
+    try {
+      const tx =
+        coin.faucet === 'mint'
+          ? await new Contract(coin.address, MINT, signer).mint(
+              address,
+              BigInt(1_000) * BigInt(10) ** BigInt(coin.decimals),
+            )
+          : await new Contract(coin.faucet as string, DRIP, signer).drip();
+      setFaucet({symbol: coin.symbol, phase: 'sending'});
+      await tx.wait();
+      setFaucet({symbol: coin.symbol, phase: 'arrived'});
+    } catch (error) {
+      setFaucet({symbol: coin.symbol, phase: 'failed', problem: faucetProblem(coin.symbol, error)});
+    }
+  };
 
   useEffect(() => {
     if (isConnected) setOpen(false);
@@ -296,8 +316,9 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
                 href={`${config.spoke.explorer}/address/${address}`}
                 target='_blank'
                 rel='noreferrer'
+                title='Your address and its transactions on the block explorer'
               >
-                Explorer
+                My transactions ↗
               </a>
             )}
             {faucets.map((coin) => (
@@ -305,38 +326,55 @@ export function LiveConnectBar({config}: {config: RailsConfig}) {
                 key={coin.address}
                 type='button'
                 className={styles.ghost}
-                disabled={minting}
-                onClick={() =>
-                  coin.faucet === 'mint'
-                    ? writeContract({
-                        address: coin.address,
-                        abi: FAUCET,
-                        functionName: 'mint',
-                        args: [address, BigInt(1_000) * BigInt(10) ** BigInt(coin.decimals)],
-                      })
-                    : writeContract({
-                        address: coin.faucet as `0x${string}`,
-                        abi: DRIP,
-                        functionName: 'drip',
-                      })
-                }
+                disabled={minting || !signer}
+                onClick={() => void ask(coin)}
               >
-                {minting ? 'Minting…' : `Get 1,000 test ${coin.symbol}`}
+                {minting && faucet?.symbol === coin.symbol
+                  ? 'Sending…'
+                  : `Get 1,000 test ${coin.symbol}`}
               </button>
             ))}
             <button type='button' className={styles.ghost} onClick={() => disconnect()}>
               Disconnect
             </button>
           </div>
-          {faucetCoin && (confirming || dripped || faucetError) && (
-            <p className={faucetError ? styles.problem : styles.note} role='status'>
-              {faucetError
-                ? /TooSoon/.test(faucetError.message)
-                  ? `The ${faucetCoin.symbol} faucet gives once an hour. Try again later.`
-                  : `The ${faucetCoin.symbol} faucet failed: ${faucetError.message.split('\n')[0]}`
-                : confirming
-                  ? `Sending 1,000 test ${faucetCoin.symbol}…`
-                  : `1,000 test ${faucetCoin.symbol} arrived.`}
+          {eth?.value === BigInt(0) && (
+            <p className={styles.problem}>
+              This wallet has no ETH on {config.spoke.name}, and every transaction here, the faucets
+              too, pays a little gas in ETH.
+              {config.spoke.chainId === 84532 && (
+                <>
+                  {' '}
+                  Get free test ETH from the{' '}
+                  <a
+                    href='https://portal.cdp.coinbase.com/products/faucet'
+                    target='_blank'
+                    rel='noreferrer'
+                  >
+                    Coinbase faucet
+                  </a>{' '}
+                  or the{' '}
+                  <a
+                    href='https://www.alchemy.com/faucets/base-sepolia'
+                    target='_blank'
+                    rel='noreferrer'
+                  >
+                    Alchemy faucet
+                  </a>
+                  .
+                </>
+              )}
+            </p>
+          )}
+          {faucet && (
+            <p className={faucet.phase === 'failed' ? styles.problem : styles.note} role='status'>
+              {faucet.phase === 'failed'
+                ? faucet.problem
+                : faucet.phase === 'signing'
+                  ? `Confirm the ${faucet.symbol} faucet in your wallet…`
+                  : faucet.phase === 'sending'
+                    ? `Sending 1,000 test ${faucet.symbol}…`
+                    : `1,000 test ${faucet.symbol} arrived.`}
             </p>
           )}
         </>

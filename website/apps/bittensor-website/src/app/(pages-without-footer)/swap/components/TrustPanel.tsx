@@ -103,7 +103,7 @@ export function TrustPanel({config, caps}: {config: RailsConfig; caps: CapsSnaps
                 </span>
               </p>
               <p className={styles.row}>
-                <span className={styles.label}>Per message</span>
+                <span className={styles.label}>Per order</span>
                 <span className={styles.value}>${caps.messageCapUsd}</span>
               </p>
               <p className={styles.row}>
@@ -131,35 +131,37 @@ export function CapsMeter({caps}: {caps: CapsSnapshot | null}) {
     caps.hourlyUsedUsd === null
       ? null
       : Math.min(100, (caps.hourlyUsedUsd / Math.max(1, caps.hourlyCapUsd)) * 100);
+  const usd = (value: number) => `$${Math.round(value).toLocaleString('en-US')}`;
   return (
-    <div className={styles.capsMeter} aria-label='Live safety caps'>
-      <div className={styles.capRow}>
-        <span>Escrow</span>
+    <div className={styles.capsMeter} aria-label='Bridge limits'>
+      <div className={styles.capTitle}>Bridge limits, for everyone together</div>
+      <div className={styles.capRow} title='All the money the bridge holds now, and the most it may hold'>
+        <span>Held</span>
         <span className={styles.capTrack}>
           <span className={styles.capFill} style={{width: `${escrowPct}%`}} />
         </span>
         <span>
-          ${caps.escrowUsedUsd.toFixed(0)}/{caps.escrowCapUsd}
+          {usd(caps.escrowUsedUsd)} of {usd(caps.escrowCapUsd)}
         </span>
       </div>
-      <div className={styles.capRow}>
-        <span>Hour</span>
+      <div className={styles.capRow} title='The most that all orders together may move in one hour'>
+        <span>Per hour</span>
         {hourPct === null || caps.hourlyUsedUsd === null ? (
-          <span>${caps.hourlyCapUsd} max</span>
+          <span className={styles.capWide}>up to {usd(caps.hourlyCapUsd)}</span>
         ) : (
           <>
             <span className={styles.capTrack}>
               <span className={styles.capFill} style={{width: `${hourPct}%`}} />
             </span>
             <span>
-              ${caps.hourlyUsedUsd.toFixed(0)}/{caps.hourlyCapUsd}
+              {usd(caps.hourlyUsedUsd)} of {usd(caps.hourlyCapUsd)}
             </span>
           </>
         )}
       </div>
-      <div className={styles.capRow}>
-        <span>Message</span>
-        <span>${caps.messageCapUsd} max</span>
+      <div className={styles.capRow} title='The most that one order may move'>
+        <span>Per order</span>
+        <span className={styles.capWide}>up to {usd(caps.messageCapUsd)}</span>
       </div>
     </div>
   );

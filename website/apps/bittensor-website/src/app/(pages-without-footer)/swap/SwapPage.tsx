@@ -978,9 +978,26 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 tusd={tusdHeld}
               />
               <CapsMeter caps={caps} />
-              {kind === 'live' && rails && account && live.signer && coins.length > 1 && (
-                <label className={styles.field}>
-                  <span className={styles.label}>Payments to you arrive in</span>
+              <hr className={styles.rule} />
+              {mode !== 'credits' && mode !== 'tusd' && (
+                <Segmented
+                  value={side}
+                  onChange={(next) => {
+                    setSide(next);
+                    setAmountText('');
+                  }}
+                  options={[
+                    {value: 'buy', label: 'Buy'},
+                    {value: 'sell', label: 'Sell'},
+                  ]}
+                />
+              )}
+              {side === 'sell' &&
+                mode !== 'credits' &&
+                mode !== 'tusd' &&
+                kind === 'live' && rails && account && live.signer && coins.length > 1 && (
+                <div className={styles.field}>
+                  <span className={styles.label}>You receive</span>
                   <Segmented
                     value={
                       coins.find((c) => c.address.toLowerCase() === payout?.toLowerCase())
@@ -997,21 +1014,11 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                     }}
                     options={coins.map((c) => ({value: c.address, label: c.symbol}))}
                   />
-                </label>
-              )}
-              <hr className={styles.rule} />
-              {mode !== 'credits' && mode !== 'tusd' && (
-                <Segmented
-                  value={side}
-                  onChange={(next) => {
-                    setSide(next);
-                    setAmountText('');
-                  }}
-                  options={[
-                    {value: 'buy', label: 'Buy'},
-                    {value: 'sell', label: 'Sell'},
-                  ]}
-                />
+                  <span className={styles.note}>
+                    Kept for your address in the bridge vault. Changing it takes one wallet
+                    transaction.
+                  </span>
+                </div>
               )}
               <label className={styles.field}>
                 <span className={styles.label}>

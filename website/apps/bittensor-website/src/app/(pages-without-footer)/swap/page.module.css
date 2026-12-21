@@ -947,3 +947,21 @@
     animation: none;
   }
 }
+
+/* A link in the account's row looks and lines up like the buttons next to it. */
+.chipRow a.ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.capTitle {
+  color: var(--ink);
+}
+
+/* A limit with no meter: its text takes the meter's place and the value column. */
+.capWide {
+  grid-column: 2 / -1;
+  text-align: right;
+}

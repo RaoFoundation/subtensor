@@ -1,3 +1,4 @@
+import {isUnauthorized} from './authorize';
 /**
  * Plain-language errors with a recovery action. Maps wallet, RPC, revert and cap
  * failures to copy the user can act on, plus a copyable support id.
@@ -41,6 +42,16 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
   const message =
     error.shortMessage ?? error.reason ?? error.data?.message ?? error.message ?? '';
 
+  if (isUnauthorized(error) || isUnauthorized(error.info?.error)) {
+    return {
+      title: 'Your wallet has not let this page use the account',
+      detail:
+        'Open the wallet, allow this site to use your account on Base (or disconnect here and connect again), then try again.',
+      action: {label: 'Try again', kind: 'retry'},
+      supportId: supportId('auth'),
+      code,
+    };
+  }
   if (code === '4001' || code === 'ACTION_REJECTED' || /user rejected|declined/i.test(message)) {
     return {
       title: 'You closed the wallet prompt',
