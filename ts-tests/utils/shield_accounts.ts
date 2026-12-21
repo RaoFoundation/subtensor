@@ -21,18 +21,28 @@ export function shieldAccount(suite: ShieldSuite, name: string): KeyringPair {
     return keyringPairFromUri(`//${funders[suite]}//Shield//${name}`);
 }
 
+const SHIELD_INITIAL_BALANCE = 100_000_000_000n;
+
 export async function fundShieldAccounts(
     api: TypedApi<typeof subtensor>,
     suite: ShieldSuite,
     accounts: KeyringPair[]
 ): Promise<number> {
+    const accountInfos = await Promise.all(
+        accounts.map((account) => api.query.System.Account.getValue(account.address, { at: "finalized" }))
+    );
+    const unfunded = accounts.filter((_, index) => accountInfos[index].data.free < SHIELD_INITIAL_BALANCE);
+    if (unfunded.length === 0) {
+        return 0;
+    }
+
     const { blockHash } = await waitForTransactionCompletion(
         api.tx.Utility.batch_all({
-            calls: accounts.map(
+            calls: unfunded.map(
                 (account) =>
                     api.tx.Balances.transfer_keep_alive({
                         dest: MultiAddress.Id(account.address),
-                        value: 100_000_000_000n,
+                        value: SHIELD_INITIAL_BALANCE,
                     }).decodedCall
             ),
         }),
