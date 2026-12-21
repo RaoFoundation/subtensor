@@ -133,6 +133,7 @@ jobs:
               --output "$signature"
             cat > "$key_file" <<'KEY'
           -----BEGIN PGP PUBLIC KEY BLOCK-----
+
           mQINBF2Cr7UBEADJZHcgusOJl7ENSyumXh85z0TRV0xJorM2B/JL0kHOyigQluUG
           ZMLhENaG0bYatdrKP+3H91lvK050pXwnO/R7fB/FSTouki4ciIx5OuLlnJZIxSzx
           PqGl0mkxImLNbGWoi6Lto0LYxqHN2iQtzlwTVmq9733zd3XfcXrZ3+LblHAgEt5G
@@ -147,16 +148,17 @@ jobs:
           tCFBV1MgQ0xJIFRlYW0gPGF3cy1jbGlAYW1hem9uLmNvbT6JAlQEEwEIAD4CGwMF
           CwkIBwIGFQoJCAsCBBYCAwECHgECF4AWIQT7Xbd/1cEYuAURraimMQrMRnJHXAUC
           akV0ygUJDqP4lQAKCRCmMQrMRnJHXFHjD/9eyZLYcKuQOlLvtqSDtUBiEZf6ZZjM
+          i3ygYH8rJNtuToUH+HvSpe819urJCquXhDrlK6N+aqW0hCLtNABJG/vsafIgvIYJ
           hSGgpgtNnQyMV1jViRWqPjbouw8OkYKBThUfT1i2Y+wn58ifs6ODBCmTexWtXspA
           Si+Gt49xDOW0APmbOPnI+a4HJW6tVEo6MWS0WjzpiBayR3d1A4pt4YrPfSdDgpLo
           h2SLQqlRqvvVZJaWBjhkErNFpfsBA06sDcPEOb0G8LBUbR4WOcdvhe5LubJbZuxC
           AG9kNPCVeQP1ixwjgjXKysaxeQ6rv0VzIQgRp6tLVLWhy6AKDNvLjFSsmXZ1Wl08
           Y/RlOHXlzLuQMRE6sR1wOdRxc9TsrNWTGiBK65cvSWOy03JeBkQQ8pesqltiyxI9
           U21kkgiXtTSKNGfKK8pO27D81YANhRqPK7iTp6kuFiY2WtOg90KTMNlIT+Ff85Y2
-          XPKL2Hjk6ZrKkCjJujhWk3IBPic/wJgz01LEc/OAdUPlby90RJZcIBhSlWhT7mXnXIO
+          b1rHj6Z0SrCkJujhWk3IBPic/wJgz01LEc/OAdUPlby90RJZcIBhSlWhT7mXnXIO
           c0HWlNQrns2s3CTyYwZSiSlYe9ApeLwhjDo8NhbFuCAy61l6O5UsR4AfZxx/rGKv
-          2wFb1/RN/P4gNe6vmZAPjR0AQcwD3tc2McimOLr/22kmPz8IH3I0X7WoSFr0Biz
-          E91G7bb0hObcA==
+          2wFb1/RN/P4gNe6vmxZAPjR0AQcwD3tc2McimOLr/22kmPz8IH3I0X7WoSFr0Biz
+          E91G7bb0hOb/cA==
           =knv7
           -----END PGP PUBLIC KEY BLOCK-----
           KEY
@@ -231,6 +233,10 @@ jobs:
             uri: wss://dev.chain.opentensor.ai:443
             genesis: "0x077899043eb684c5277b6814a39161f4ce072b45e782e12c81a521c63fb4f3e5"
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          sparse-checkout: .github/scripts
+
       - name: Resolve and verify finalized source state
         id: source
         run: |
@@ -292,10 +298,29 @@ jobs:
           snapshot="${{ matrix.network.name }}.snap"
           manifest="${{ matrix.network.name }}.manifest.json"
           create_log="$RUNNER_TEMP/${{ matrix.network.name }}-create-snapshot.log"
+          proxy_log="$RUNNER_TEMP/${{ matrix.network.name }}-keys-proxy.log"
+          # try-runtime-cli v0.10.1 expects state_getKeysPaged to return its
+          # start key, but nodes exclude it, so keys that sit exactly on one of
+          # its range starts would be missing from the snapshot. Scrape through
+          # a local proxy that returns existing start keys (see the script).
+          proxy_port=9944
+          uv run --quiet --locked --script .github/scripts/try-runtime-keys-proxy.py \
+            "${{ matrix.network.uri }}" "$proxy_port" > "$proxy_log" 2>&1 &
+          proxy_pid=$!
+          trap 'kill "$proxy_pid" 2>/dev/null || true; grep -v "^listening on " "$proxy_log" || true' EXIT
+          for _ in $(seq 120); do
+            grep -q '^listening on ' "$proxy_log" && break
+            kill -0 "$proxy_pid" 2>/dev/null || break
+            sleep 1
+          done
+          if ! grep -q '^listening on ' "$proxy_log"; then
+            echo "::error::state_getKeysPaged proxy did not start"
+            exit 1
+          fi
           # The positional path must precede --uri because --uri is variadic.
           # Each client creates four remote-externalities value-fetch workers;
           # the archive endpoint is dedicated to this workload.
-          rpc_uri="${{ matrix.network.uri }}"
+          rpc_uri="ws://127.0.0.1:$proxy_port"
           [[ "$SNAPSHOT_RPC_CLIENTS" =~ ^[1-9][0-9]*$ ]] || {
             echo "invalid SNAPSHOT_RPC_CLIENTS: $SNAPSHOT_RPC_CLIENTS" >&2
             exit 2

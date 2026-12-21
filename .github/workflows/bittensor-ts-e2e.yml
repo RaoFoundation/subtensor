@@ -519,6 +519,9 @@ jobs:
 
       # The wasm travels with the node: when the node came from the base
       # commit, suites boot it with this wasm via SUBTENSOR_LOCALNET_RUNTIME_WASM.
+      # Main pushes always build from source; fetch-base-node offers that node
+      # to pull requests based on this commit, so keep it for as long as such
+      # a pull request is likely to stay open.
       - name: Upload node and runtime wasm
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -528,7 +531,7 @@ jobs:
             target/release/node-subtensor
             target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 3 }}
 
   build-fast:
     name: build (fast, --features fast-runtime)
@@ -584,6 +587,8 @@ jobs:
         if: always()
         run: .github/scripts/sccache-report.sh "E2E fast compiler cache"
 
+      # Like the release node, main's fast node is the base node for pull
+      # requests based on this commit.
       - name: Upload node and runtime wasm
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -593,7 +598,7 @@ jobs:
             target/release/node-subtensor
             target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 3 }}
 
   # State-focused suites do not exercise multi-validator consensus. They use a
   # single immediately-finalized node; EVM and staking are split by measured
@@ -666,7 +671,9 @@ jobs:
   run-release-e2e-tests:
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.release_state_count != '0'
-    runs-on: ci-light
+    # The dev suite runs up to three test files in parallel, and each starts its
+    # own node with a 30 s startup limit; one CPU is not enough under load.
+    runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1035,8 +1042,16 @@ jobs:
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
+      # Only the wasm is consumed, so cargo stops once the runtime build script
+      # has produced it. Naming the node package keeps the native dependencies
+      # on the node build's feature set, which the hydrated target directory
+      # already holds; `-p node-subtensor-runtime` alone unifies features
+      # differently and recompiles about a hundred more native crates plus
+      # the native runtime crate.
       - name: Build runtime (fast-metadata-hash)
-        run: cargo build --profile release --features fast-runtime,metadata-hash -p node-subtensor-runtime
+        run: |
+          .github/scripts/build-node-reusing-base.py --wasm-only \
+            -- cargo build --profile release --features fast-runtime,metadata-hash -p node-subtensor
 
       - name: Report metadata-hash compiler cache
         if: always()
@@ -1080,8 +1095,11 @@ jobs:
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
+      # Only the wasm is consumed; see build-fast-metadata-hash.
       - name: Build runtime (release-metadata-hash)
-        run: cargo build --profile release --features metadata-hash -p node-subtensor-runtime
+        run: |
+          .github/scripts/build-node-reusing-base.py --wasm-only \
+            -- cargo build --profile release --features metadata-hash -p node-subtensor
 
       - name: Report metadata-hash compiler cache
         if: always()
@@ -1162,7 +1180,8 @@ jobs:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
     needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.release_state_count != '0'
-    runs-on: ci-light
+    # See run-release-e2e-tests: the dev suite needs more than one CPU.
+    runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
