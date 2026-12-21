@@ -161,6 +161,7 @@ echo "*** Chainspec built and output to file"
 "$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path /tmp/one || true
 "$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path /tmp/two || true
 "$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path /tmp/three || true
+"$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path /tmp/four || true
 
 if [ $NO_PURGE -eq 1 ]; then
   echo "*** Purging previous state skipped..."
@@ -169,6 +170,7 @@ else
   "$NODE_BINARY" purge-chain -y --base-path /tmp/two --chain="$FULL_PATH" >/dev/null 2>&1
   "$NODE_BINARY" purge-chain -y --base-path /tmp/one --chain="$FULL_PATH" >/dev/null 2>&1
   "$NODE_BINARY" purge-chain -y --base-path /tmp/three --chain="$FULL_PATH" >/dev/null 2>&1
+  "$NODE_BINARY" purge-chain -y --base-path /tmp/four --chain="$FULL_PATH" >/dev/null 2>&1
   echo "*** Previous chainstate purged"
 fi
 
@@ -270,11 +272,41 @@ if [ $BUILD_ONLY -eq 0 ]; then
     --unsafe-force-node-key-generation
   )
 
+  # Insert //Four keys manually so every genesis authority in localnet.rs
+  # authors its slots and announces MEV Shield keys without skipped turns.
+  "$NODE_BINARY" key insert \
+    --base-path /tmp/four \
+    --chain="$FULL_PATH" \
+    --scheme Sr25519 \
+    --suri "//Four" \
+    --key-type aura
+  "$NODE_BINARY" key insert \
+    --base-path /tmp/four \
+    --chain="$FULL_PATH" \
+    --scheme Ed25519 \
+    --suri "//Four" \
+    --key-type gran
+
+  four_start=(
+    "$NODE_BINARY"
+    --base-path /tmp/four
+    --chain="$FULL_PATH"
+    --name Four
+    --port 30337
+    --rpc-port 9947
+    --validator
+    --rpc-cors=all
+    --allow-private-ipv4
+    --discover-local
+    --unsafe-force-node-key-generation
+  )
+
   # Provide RUN_IN_DOCKER local environment variable if run script in the docker image
   if [ "${RUN_IN_DOCKER:-}" == "1" ]; then
     one_start+=(--unsafe-rpc-external)
     two_start+=(--unsafe-rpc-external)
     three_start+=(--unsafe-rpc-external)
+    four_start+=(--unsafe-rpc-external)
   fi
 
   trap shutdown_nodes EXIT
@@ -285,6 +317,8 @@ if [ $BUILD_ONLY -eq 0 ]; then
   "${two_start[@]}" 2>&1 &
   NODE_PIDS+=("$!")
   "${three_start[@]}" 2>&1 &
+  NODE_PIDS+=("$!")
+  "${four_start[@]}" 2>&1 &
   NODE_PIDS+=("$!")
   printf '%s\n' "${NODE_PIDS[@]}" >"$PID_FILE"
 
