@@ -2,6 +2,7 @@
 //!
 //! Every enum is append-only: a variant keeps its codec index for ever.
 
+use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::{BoundedVec, pallet_prelude::*};
 use scale_info::TypeInfo;
