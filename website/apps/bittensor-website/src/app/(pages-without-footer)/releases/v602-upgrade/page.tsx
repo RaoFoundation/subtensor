@@ -37,8 +37,9 @@ export default function Page() {
         <section className={styles.section}>
           <h2 className={styles.subtitle}>Direct beta-basket redemption</h2>
           <p>
-            PR #3507 adds <code>SubtensorModule::redeem_basket</code> (call index 181, keeping 180
-            reserved for <code>add_stake_and_lock</code>). Holders can burn an exact raw beta share
+            PR #3507 adds <code>SubtensorModule::redeem_basket</code> (call index 182, keeping 180
+            reserved for <code>add_stake_and_lock</code> and 181 for{' '}
+            <code>subnet_owner_remark</code>). Holders can burn an exact raw beta share
             count—or all owed shares when passing <code>None</code>—from a single validator’s basket
             and receive realized TAO directly into their free balance, leaving root stake, the root
             withdrawal hold, and separately owed deferred dividends untouched.

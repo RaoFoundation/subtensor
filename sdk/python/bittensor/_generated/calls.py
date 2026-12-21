@@ -647,6 +647,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'start_call', {'netuid': netuid})
 
     @staticmethod
+    def subnet_owner_remark(netuid: 'NetUid', remark: 'Any') -> Call:
+        'Emit a bounded (at most 256 bytes), per-subnet rate-limited remark scoped to `netuid`.  Signed origin must be the current owner coldkey of `netuid` (including via `ProxyType::Owner`). Enforces a 100-block cooldown per subnet.'
+        return Call('SubtensorModule', 'subnet_owner_remark', {'netuid': netuid, 'remark': remark})
+
+    @staticmethod
     def sudo_set_max_childkey_take(take: 'PerU16') -> Call:
         'Sets the maximum allowed childkey take.  This function can only be called by the root origin.  # Arguments * `origin`: The origin of the call, must be root. * `take`: The new maximum childkey take value.  # Errors * `BadOrigin`: If the origin is not root.'
         return Call('SubtensorModule', 'sudo_set_max_childkey_take', {'take': take})
@@ -2265,6 +2270,11 @@ class Lending:
     def close_buy_long(netuid: 'NetUid') -> Call:
         "Closes the caller's buying long: sells locked alpha to put the lifted TAO back into the pool and returns the rest to the caller's stake. No TAO is taken from the caller's free balance."
         return Call('Lending', 'close_buy_long', {'netuid': netuid})
+
+    @staticmethod
+    def close_buy_long_v2(netuid: 'NetUid', max_tao_in: 'u64') -> Call:
+        "Closes the caller's buying long with an opt-in free-TAO top-up cap (`max_tao_in`) to cover any interest or principal shortfall when unlocked/sellable alpha is insufficient to repay `lifted_tao` + accrued interest without burning conviction-locked collateral."
+        return Call('Lending', 'close_buy_long_v2', {'netuid': netuid, 'max_tao_in': max_tao_in})
 
     @staticmethod
     def close_long(netuid: 'NetUid') -> Call:

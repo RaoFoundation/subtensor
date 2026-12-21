@@ -46,7 +46,11 @@ runs:
       continue-on-error: true
       shell: bash
       working-directory: eco-tests
-      run: cargo test --no-run
+      run: |
+        # This crate intentionally has no committed lockfile. Tokio 1.55 selects
+        # parking_lot 0.13 and lock_api 0.5, which require Rust 1.95.
+        cargo update tokio --precise 1.54.2
+        cargo test --no-run
 
     - name: Install runtime wasm toolchain components
       shell: bash

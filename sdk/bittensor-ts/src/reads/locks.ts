@@ -1,6 +1,36 @@
 import { evaluatePolicy } from '../policy'
-import { type ReadView, type ChainRecord, st, api, num, integer, fixed, fixedBits, bal, blockOf, max, keyOf } from './base'
+import { type ReadView, type ChainRecord, st, api, num, integer, fixed, fixedBits, bal, blockOf, max, keyOf, missingMetadataFeature } from './base'
 const lockApi = (name: string) => api('StakeInfoRuntimeApi', name)
+const BUY_LONG_LOCKED_COLLATERAL = ['Lending', 'BuyLongLockedCollateral'] as const
+const HOLDER_POSITIONS = ['Lending', 'HolderPositions'] as const
+function isBuyLongSide(side: unknown): boolean {
+  return side === 'BuyLong' || (side != null && typeof side === 'object' && 'BuyLong' in (side as Record<string, unknown>))
+}
+async function buyLongLockHotkey(view: ReadView, coldkey: string, netuid: number): Promise<string | null> {
+  if (view.hasStorage && await view.hasStorage(BUY_LONG_LOCKED_COLLATERAL) === false) return null
+  try {
+    const entry = await view.query(BUY_LONG_LOCKED_COLLATERAL, [netuid, coldkey])
+    return Array.isArray(entry) && entry.length > 0 && entry[0] != null ? String(entry[0]) : null
+  } catch (error) {
+    if (missingMetadataFeature(error)) return null
+    throw error
+  }
+}
+async function buyLongNetuids(view: ReadView, coldkey: string): Promise<number[]> {
+  if (view.hasStorage && await view.hasStorage(HOLDER_POSITIONS) === false) return []
+  try {
+    const positions = await view.query(HOLDER_POSITIONS, [coldkey])
+    if (!Array.isArray(positions)) return []
+    const netuids: number[] = []
+    for (const item of positions) {
+      if (Array.isArray(item) && item.length >= 2 && isBuyLongSide(item[0])) netuids.push(num(item[1]))
+    }
+    return netuids
+  } catch (error) {
+    if (missingMetadataFeature(error)) return []
+    throw error
+  }
+}
 async function lockRecord(view: ReadView, coldkey: string, netuid: number, hotkey: string) {
   const [state, decaying] = await Promise.all([view.runtime(lockApi('get_coldkey_lock'), [coldkey, netuid]), view.query(st('DecayingLock'), [coldkey, netuid])])
   return state ? { hotkey, netuid, locked_alpha: bal(view, state.locked_mass, netuid), is_perpetual: decaying != null && !decaying } : null
@@ -44,12 +74,25 @@ export async function subnetConvictions(view: ReadView, netuid: number) {
 }
 export const lockReads = {
   coldkey_lock: async (view: ReadView, p: { coldkey_ss58: string; netuid: number }) => {
-    const rows = await view.queryMap(st('Lock'), [p.coldkey_ss58]); const key = rows.find(([key]) => num(key[0]) === p.netuid)?.[0]
-    return key ? lockRecord(view, p.coldkey_ss58, p.netuid, String(key[1])) : null
+    const rows = await view.queryMap(st('Lock'), [p.coldkey_ss58])
+    const key = rows.find(([key]) => num(key[0]) === p.netuid)?.[0]
+    const hotkey = key ? String(key[1]) : await buyLongLockHotkey(view, p.coldkey_ss58, p.netuid)
+    return hotkey ? lockRecord(view, p.coldkey_ss58, p.netuid, hotkey) : null
   },
   locks_for_coldkey: async (view: ReadView, p: { coldkey_ss58: string }) => {
-    const rows = await view.queryMap(st('Lock'), [p.coldkey_ss58])
-    const values = await Promise.all(rows.sort(([a], [b]) => num(a[0]) - num(b[0]) || String(a[1]).localeCompare(String(b[1]))).map(([key]) => lockRecord(view, p.coldkey_ss58, num(key[0]), String(key[1]))))
+    const [rows, buyLongSubnets] = await Promise.all([
+      view.queryMap(st('Lock'), [p.coldkey_ss58]),
+      buyLongNetuids(view, p.coldkey_ss58),
+    ])
+    const byNetuid = new Map<number, string>()
+    for (const [key] of rows) byNetuid.set(num(key[0]), String(key[1]))
+    const missing = [...new Set(buyLongSubnets.filter(netuid => !byNetuid.has(netuid)))].sort((a, b) => a - b)
+    if (missing.length > 0) {
+      const hotkeys = await Promise.all(missing.map(netuid => buyLongLockHotkey(view, p.coldkey_ss58, netuid)))
+      missing.forEach((netuid, i) => { if (hotkeys[i] != null) byNetuid.set(netuid, hotkeys[i]!) })
+    }
+    const pairs = [...byNetuid.entries()].sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]))
+    const values = await Promise.all(pairs.map(([netuid, hotkey]) => lockRecord(view, p.coldkey_ss58, netuid, hotkey)))
     return values.filter((value): value is NonNullable<typeof value> => value != null)
   },
   locks_for_hotkey: async (view: ReadView, p: { hotkey_ss58: string; netuid: number }) => {

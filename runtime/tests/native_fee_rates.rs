@@ -220,14 +220,15 @@ fn targeted_fee_adjustment_pins_threshold_step_and_bounds() {
         assert_eq!(finalize(4, 0), min);
         assert!(finalize(5, target + 1) > min);
 
-        // A zero floor must still recover under congestion, despite the
-        // proportional upstream adjustment rounding to zero at that floor.
+        // A zero floor must still recover promptly under congestion, despite
+        // the proportional upstream adjustment rounding to zero at that floor.
         subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<Runtime>::put(
             Multiplier::zero(),
         );
         NextFeeMultiplier::<Runtime>::put(Multiplier::zero());
-        assert_eq!(finalize(6, target + 1), Multiplier::from_inner(1));
-        assert_eq!(finalize(6, target), Multiplier::from_inner(1));
+        let recovered = finalize(6, target + 1);
+        assert!(recovered > Multiplier::from_inner(1));
+        assert_eq!(finalize(6, target), recovered);
 
         // Ceiling clamps at 1.0x even on 100%-full blocks.
         NextFeeMultiplier::<Runtime>::put(max);

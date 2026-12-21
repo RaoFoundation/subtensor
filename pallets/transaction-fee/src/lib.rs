@@ -177,10 +177,12 @@ impl<T: transaction_fee_parameters::Config> frame_support::traits::Get<Multiplie
 
 /// Congestion adjustment with a root-controlled storage floor.
 ///
-/// `TargetedFeeAdjustment` rounds a zero multiplier's upward adjustment back
-/// to zero. Ensure above-target traffic makes the smallest representable
-/// increase in that case, so a root-selected zero floor does not trap fees
-/// there permanently.
+/// `TargetedFeeAdjustment` is multiplicative, so when the multiplier sits at
+/// zero or a tiny sub-floor value (`from_inner(1)`), proportional upward
+/// adjustments round back to zero and stall recovery indefinitely. On
+/// above-target blocks below `Self::min()`, step using the proportional delta
+/// evaluated at `step_base = previous.max(Self::min())` so fees recover
+/// promptly instead of stalling at `10^-18`.
 pub struct RuntimeFeeMultiplier<T, S, V, X>(PhantomData<(T, S, V, X)>);
 
 struct ClampedMinimumFeeMultiplier<T, X>(PhantomData<(T, X)>);
@@ -235,13 +237,21 @@ where
     X: Get<Multiplier>,
 {
     fn convert(previous: Multiplier) -> Multiplier {
-        let next = BaseFeeMultiplier::<T, S, V, X>::convert(previous);
         let min = transaction_fee_parameters::MinimumFeeMultiplier::<T>::get().min(Self::max());
         let previous = previous.max(min);
-        if next == previous && above_target_weight::<T, S>() {
-            previous
-                .saturating_add(Multiplier::from_inner(1))
-                .clamp(min, Self::max())
+        let next = BaseFeeMultiplier::<T, S, V, X>::convert(previous);
+        if above_target_weight::<T, S>() {
+            let step_base = previous.max(Self::min());
+            let stepped = if step_base > previous {
+                let delta =
+                    BaseFeeMultiplier::<T, S, V, X>::convert(step_base).saturating_sub(step_base);
+                previous.saturating_add(delta.max(Multiplier::from_inner(1)))
+            } else if next == previous {
+                previous.saturating_add(Multiplier::from_inner(1))
+            } else {
+                next
+            };
+            stepped.max(next).clamp(min, Self::max())
         } else {
             next
         }

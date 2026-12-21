@@ -2791,7 +2791,10 @@ mod dispatches {
         /// and partial fill) and locks 100% of the newly bought alpha under the existing
         /// conviction lock system, earning `FlowLockBonusBps` on the actual TAO swapped.
         #[pallet::call_index(180)]
-        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_stake_and_lock())]
+        #[pallet::weight(
+            <T as crate::pallet::Config>::WeightInfo::add_stake_and_lock()
+                .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound())
+        )]
         pub fn add_stake_and_lock(
             origin: OriginFor<T>,
             hotkey: T::AccountId,
@@ -2799,14 +2802,20 @@ mod dispatches {
             amount_staked: TaoBalance,
             limit_price: Option<TaoBalance>,
             allow_partial: bool,
-        ) -> DispatchResult {
-            Self::do_add_stake_and_lock(
+        ) -> DispatchResultWithPostInfo {
+            let coldkey = ensure_signed(origin.clone())?;
+            let result = Self::do_add_stake_and_lock(
                 origin,
                 hotkey,
                 netuid,
                 amount_staked,
                 limit_price,
                 allow_partial,
+            );
+            Self::with_actual_weight(
+                result,
+                <T as crate::pallet::Config>::WeightInfo::add_stake_and_lock()
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
 
@@ -2911,15 +2920,22 @@ mod dispatches {
         /// * `amount`: The alpha amount to lock.
         #[pallet::call_index(136)]
         #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::lock_stake()
-            .saturating_add(Pallet::<T>::lending_lock_change_weight()))]
+            .saturating_add(Pallet::<T>::lending_lock_change_weight())
+            .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()))]
         pub fn lock_stake(
             origin: OriginFor<T>,
             hotkey: T::AccountId,
             netuid: NetUid,
             amount: AlphaBalance,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             let coldkey = ensure_signed(origin)?;
-            Self::do_lock_stake(&coldkey, netuid, &hotkey, amount)
+            let result = Self::do_lock_stake(&coldkey, netuid, &hotkey, amount);
+            Self::with_actual_weight(
+                result,
+                <T as crate::pallet::Config>::WeightInfo::lock_stake()
+                    .saturating_add(Pallet::<T>::lending_lock_change_weight())
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
+            )
         }
 
         /// Moves an existing lock for a coldkey on a subnet from one hotkey to another.
@@ -2952,7 +2968,8 @@ mod dispatches {
         /// does not unlock through locked-mass decay. Passing `false` returns
         /// the caller's lock to normal decay.
         #[pallet::call_index(138)]
-        #[pallet::weight(<T as Config>::WeightInfo::set_perpetual_lock())]
+        #[pallet::weight(<T as Config>::WeightInfo::set_perpetual_lock()
+            .saturating_add(Pallet::<T>::lending_lock_change_weight()))]
         pub fn set_perpetual_lock(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3497,10 +3514,31 @@ mod dispatches {
             Self::do_disassociate_hotkey(&coldkey, &hotkey)
         }
 
+        /// Emit a bounded (at most 256 bytes), per-subnet rate-limited remark scoped to `netuid`.
+        ///
+        /// Signed origin must be the current owner coldkey of `netuid` (including via
+        /// `ProxyType::Owner`). Enforces a 100-block cooldown per subnet.
+        #[pallet::call_index(181)]
+        #[pallet::weight((
+            T::DbWeight::get()
+                .reads_writes(3, 1)
+                .saturating_add(Weight::from_parts(20_000_000, 0)),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        pub fn subnet_owner_remark(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            remark: Vec<u8>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_subnet_owner_remark(&who, netuid, remark)
+        }
+
         /// Redeems `shares` (or all owed shares when `None`) of a validator's beta basket directly
         /// to the caller's free TAO balance, leaving root stake, the root withdrawal hold, and
         /// separately owed deferred dividends untouched.
-        #[pallet::call_index(181)]
+        #[pallet::call_index(182)]
         #[pallet::weight(Pallet::<T>::redeem_basket_declared_weight_for(&hotkey, *shares))]
         pub fn redeem_basket(
             origin: OriginFor<T>,

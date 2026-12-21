@@ -257,6 +257,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (7, 214): ErrorInfo('SubtensorModule', 'BasketSellAllowanceExceeded', "A validator `swap_basket` sale of this subnet's alpha would extract more TAO than the fund's remaining inflation-matched sell allowance (banked while the fund held live alpha as subnet inflation accrued; see `SubnetBasketSellRate`). Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount. Staker `claim_root` claims are not blocked by this allowance (they still debit realized TAO from it, saturating at 0); dissolution is exempt."),
     (7, 215): ErrorInfo('SubtensorModule', 'InvalidPoolLiquidityTaxBps', 'Pool liquidity tax bps exceeds 10_000 (100%/yr).'),
     (7, 216): ErrorInfo('SubtensorModule', 'InvalidStakerYieldHalfLife', 'Staker-yield EMA half-life must be at least one block.'),
+    (7, 217): ErrorInfo('SubtensorModule', 'SubnetOwnerRemarkTooLong', 'The subnet owner remark exceeds the maximum allowed byte length (256 bytes).'),
     (11, 0): ErrorInfo('Utility', 'TooManyCalls', 'Too many calls batched.'),
     (11, 1): ErrorInfo('Utility', 'InvalidDerivedAccount', 'Bad input data for derived account ID'),
     (11, 2): ErrorInfo('Utility', 'SafeDerivationFailed', 'No full-width off-curve account could be derived within the fixed bound.'),

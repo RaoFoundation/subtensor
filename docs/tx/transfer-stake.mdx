@@ -37,7 +37,7 @@ weight.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.transfer_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L1422-L1464), [`SubtensorModule.transfer_stake_and_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L3072-L3109) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.transfer_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L1422-L1464), [`SubtensorModule.transfer_stake_and_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L3089-L3126) |
 
 ## Parameters
 
@@ -147,9 +147,9 @@ pub fn transfer_stake(
 }
 ```
 
-Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1960), [`do_transfer_stake`](/code/pallets/subtensor/src/staking/move_stake.rs#L202), [`lending_lock_actual_weight`](/code/pallets/subtensor/src/staking/lock.rs#L753).
+Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L2001), [`do_transfer_stake`](/code/pallets/subtensor/src/staking/move_stake.rs#L202), [`lending_lock_actual_weight`](/code/pallets/subtensor/src/staking/lock.rs#L862).
 
-`SubtensorModule.transfer_stake_and_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L3081`](/code/pallets/subtensor/src/macros/dispatches.rs#L3072-L3109):
+`SubtensorModule.transfer_stake_and_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L3098`](/code/pallets/subtensor/src/macros/dispatches.rs#L3089-L3126):
 
 ```rust
 #[pallet::call_index(143)]
@@ -192,6 +192,6 @@ pub fn transfer_stake_and_hotkey(
 }
 ```
 
-Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1960), [`do_transfer_stake_and_hotkey`](/code/pallets/subtensor/src/staking/move_stake.rs#L277), [`lending_lock_actual_weight`](/code/pallets/subtensor/src/staking/lock.rs#L753).
+Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L2001), [`do_transfer_stake_and_hotkey`](/code/pallets/subtensor/src/staking/move_stake.rs#L277), [`lending_lock_actual_weight`](/code/pallets/subtensor/src/staking/lock.rs#L862).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
