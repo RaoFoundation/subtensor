@@ -464,16 +464,28 @@ contract PortalTest is Fixture {
         validators[0] = Wire.Constituent(bytes32(uint256(1)), 600_000);
         validators[1] = Wire.Constituent(bytes32(uint256(2)), 400_000);
         uint64 nonce = hubNonce++;
-        bytes memory body = abi.encode(Wire.KIND_BASKET, nonce, uint16(3), validators);
+        bytes memory body = Wire.encodeBasket(nonce, uint16(3), validators);
         vm.expectEmit(address(portal));
         emit BasketComposition(nonce, body);
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, body);
         assertTrue(portal.processed(nonce));
-        (, uint64 decodedNonce, uint16 basket, Wire.Constituent[] memory decoded) =
-            abi.decode(body, (uint8, uint64, uint16, Wire.Constituent[]));
+        // Three words, then 36 bytes a validator: as the hub packs it.
+        assertEq(body.length, 96 + 2 * 36);
+        (uint64 decodedNonce, uint16 basket, Wire.Constituent[] memory decoded) =
+            this.decodeBasket(body);
         assertEq(decodedNonce, nonce);
         assertEq(basket, 3);
+        assertEq(decoded.length, 2);
+        assertEq(decoded[0].hotkey, bytes32(uint256(1)));
         assertEq(decoded[1].weight, 400_000);
+    }
+
+    function decodeBasket(bytes calldata body)
+        external
+        pure
+        returns (uint64 nonce, uint16 basket, Wire.Constituent[] memory validators)
+    {
+        return Wire.decodeBasket(body);
     }
 
     function test_AMessageThePortalDoesNotKnowIsRefused() public {

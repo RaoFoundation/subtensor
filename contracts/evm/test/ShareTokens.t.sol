@@ -10,14 +10,14 @@ import {Fixture} from "./Fixture.sol";
 /// hub's totals of all chains: lazy accounting, no write per holder. A basket token is a
 /// minimal proxy of one code.
 contract ShareTokensTest is Fixture {
-    function totals(uint8 asset, uint16 netuid, uint128 stake, uint128 shares)
+    function totals(uint8 asset, uint16 netuid, uint64 stake, uint64 shares)
         internal
         returns (uint64 nonce)
     {
         nonce = hubNonce++;
         Wire.Totals[] memory batch = new Wire.Totals[](1);
         batch[0] = Wire.Totals(asset, netuid, stake, shares);
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_TOTALS, nonce, batch));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, Wire.encodeTotals(nonce, batch));
     }
 
     function test_TaoIsMintedAsSharesAtTheHubsRate() public {
@@ -30,7 +30,7 @@ contract ShareTokensTest is Fixture {
 
     function test_TheHubsTotalsSetWhatAShareIsWorth() public {
         credit(Wire.ASSET_TAO, 0, alice, uint64(4 * UNIT), 1e18);
-        totals(Wire.ASSET_TAO, 0, uint128(110 * UNIT), uint128(100 * UNIT));
+        totals(Wire.ASSET_TAO, 0, uint64(110 * UNIT), uint64(100 * UNIT));
         assertEq(tao.hubStake(), 110 * UNIT);
         assertEq(tao.hubShares(), 100 * UNIT);
         assertEq(tao.rate(), 1.1e18);
@@ -41,30 +41,42 @@ contract ShareTokensTest is Fixture {
 
     function test_LateTotalsChangeNothing() public {
         uint64 early = hubNonce++;
-        totals(Wire.ASSET_TAO, 0, uint128(120 * UNIT), uint128(100 * UNIT));
+        totals(Wire.ASSET_TAO, 0, uint64(120 * UNIT), uint64(100 * UNIT));
         Wire.Totals[] memory batch = new Wire.Totals[](1);
-        batch[0] = Wire.Totals(Wire.ASSET_TAO, 0, uint128(UNIT), uint128(UNIT));
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_TOTALS, early, batch));
+        batch[0] = Wire.Totals(Wire.ASSET_TAO, 0, uint64(UNIT), uint64(UNIT));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, Wire.encodeTotals(early, batch));
         assertEq(tao.rate(), 1.2e18);
+    }
+
+    function test_TotalsAreNineteenBytesAToken_AndAPartOfOneIsRefused() public {
+        Wire.Totals[] memory batch = new Wire.Totals[](2);
+        batch[0] = Wire.Totals(Wire.ASSET_TAO, 0, uint64(UNIT), uint64(UNIT));
+        batch[1] = Wire.Totals(Wire.ASSET_ALPHA, 64, uint64(UNIT), uint64(UNIT));
+        bytes memory body = Wire.encodeTotals(hubNonce++, batch);
+        assertEq(body.length, 64 + 2 * 19);
+        bytes memory cut = new bytes(body.length - 1);
+        for (uint256 i = 0; i < cut.length; ++i) cut[i] = body[i];
+        vm.expectRevert();
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, cut);
     }
 
     function test_OneMessageCarriesTheTotalsOfManyTokens() public {
         credit(Wire.ASSET_TAO, 0, alice, uint64(UNIT), 1e18);
         BasketToken basket = registerBasket(1, "Root Top 10", "TOP10");
         Wire.Totals[] memory batch = new Wire.Totals[](3);
-        batch[0] = Wire.Totals(Wire.ASSET_TAO, 0, uint128(130 * UNIT), uint128(100 * UNIT));
+        batch[0] = Wire.Totals(Wire.ASSET_TAO, 0, uint64(130 * UNIT), uint64(100 * UNIT));
         // A token that is not here is passed over.
-        batch[1] = Wire.Totals(Wire.ASSET_ALPHA, 64, uint128(UNIT), uint128(UNIT));
-        batch[2] = Wire.Totals(Wire.ASSET_BASKET, 1, uint128(150 * UNIT), uint128(100 * UNIT));
+        batch[1] = Wire.Totals(Wire.ASSET_ALPHA, 64, uint64(UNIT), uint64(UNIT));
+        batch[2] = Wire.Totals(Wire.ASSET_BASKET, 1, uint64(150 * UNIT), uint64(100 * UNIT));
         uint64 nonce = hubNonce++;
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_TOTALS, nonce, batch));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, Wire.encodeTotals(nonce, batch));
         assertTrue(portal.processed(nonce));
         assertEq(tao.rate(), 1.3e18);
         assertEq(basket.rate(), 1.5e18);
     }
 
     function test_TotalsOfATokenThatIsNotHereChangeNothing() public {
-        totals(Wire.ASSET_ALPHA, 64, uint128(UNIT), uint128(UNIT));
+        totals(Wire.ASSET_ALPHA, 64, uint64(UNIT), uint64(UNIT));
         assertTrue(portal.processed(hubNonce - 1));
     }
 

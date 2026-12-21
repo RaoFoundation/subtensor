@@ -629,15 +629,25 @@ contract Portal is
             _renameToken(nonce, netuid, name);
         } else if (kind == Wire.KIND_BASKET) {
             // For explorers only: they read the validators and weights from the body
-            // (`Wire.decodeBasket`). The first two words are the kind and the nonce.
+            // (`Wire.decodeBasket`: three words, then 36 bytes a validator). The first two
+            // words are the kind and the nonce.
             uint64 nonce = Wire.decodeStart(body);
             _markProcessed(nonce);
             emit BasketComposition(nonce, body);
         } else if (kind == Wire.KIND_TOTALS) {
-            (uint64 nonce, Wire.Totals[] memory totals) = Wire.decodeTotals(body);
+            // Two words, then 19 bytes a token (`Wire.decodeTotals`). A slice past the end
+            // reverts, so a body that is not whole entries is refused.
+            uint64 nonce = Wire.decodeStart(body);
             _markProcessed(nonce);
-            for (uint256 i = 0; i < totals.length; ++i) {
-                _report(nonce, totals[i]);
+            for (uint256 at = 64; at < body.length; at += Wire.TOTALS_SIZE) {
+                bytes calldata entry = body[at:at + Wire.TOTALS_SIZE];
+                _report(
+                    nonce,
+                    uint8(entry[0]),
+                    uint16(bytes2(entry[1:3])),
+                    uint64(bytes8(entry[3:11])),
+                    uint64(bytes8(entry[11:19]))
+                );
             }
         } else if (kind == Wire.KIND_START) {
             uint64 nonce = Wire.decodeStart(body);
@@ -752,14 +762,16 @@ contract Portal is
 
     /// @dev Hands the hub's totals to the token that they are of. A token that does not
     /// exist here has no holders to show them to: they change nothing.
-    function _report(uint64 nonce, Wire.Totals memory totals) private {
+    function _report(uint64 nonce, uint8 asset, uint16 netuid, uint64 stake, uint64 shares)
+        private
+    {
         address token;
-        if (totals.asset == Wire.ASSET_TAO) token = address(tao);
-        else if (totals.asset == Wire.ASSET_ALPHA) token = address(alphaTokens[totals.netuid]);
-        else if (totals.asset == Wire.ASSET_BASKET) token = address(basketTokens[totals.netuid]);
-        else revert UnknownAsset(totals.asset);
+        if (asset == Wire.ASSET_TAO) token = address(tao);
+        else if (asset == Wire.ASSET_ALPHA) token = address(alphaTokens[netuid]);
+        else if (asset == Wire.ASSET_BASKET) token = address(basketTokens[netuid]);
+        else revert UnknownAsset(asset);
         if (token == address(0)) return;
-        AlphaToken(token).report(totals.stake, totals.shares, nonce);
+        AlphaToken(token).report(stake, shares, nonce);
     }
 
     /// @dev Gives back the `amount` dollars that the deposit of `order` used of the

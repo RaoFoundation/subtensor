@@ -263,6 +263,11 @@ fn account_bytes<AccountId: Encode>(account: &AccountId) -> [u8; 32] {
 }
 
 /// Writes the words of an encoding.
+/// A 64-bit amount of a packed entry. No amount of the hub exceeds it.
+fn saturate(value: u128) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
 #[derive(Default)]
 struct Encoder(Vec<u8>);
 
@@ -476,38 +481,35 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .0
         }
         Message::BasketComposition { basket, validators } => {
-            // Four words of head, then the array: its length and two words for each
-            // validator, its hotkey and its weight in millionths.
-            let mut encoder = Encoder::default()
+            // Three words of head, then each validator packed in 36 bytes: its hotkey and
+            // its weight in millionths, a big-endian `uint32`.
+            let mut body = Encoder::default()
                 .uint(KIND_BASKET.into())
                 .uint(outbound.nonce.into())
                 .uint((*basket).into())
-                .uint(WORD.saturating_mul(4) as u128)
-                .uint(validators.len() as u128);
+                .0;
             for (validator, weight) in validators.iter() {
-                encoder = encoder
-                    .bytes32(validator.0)
-                    .uint(weight.deconstruct().into());
+                body.extend_from_slice(validator.as_bytes());
+                body.extend_from_slice(&weight.deconstruct().to_be_bytes());
             }
-            encoder.0
+            body
         }
         Message::Totals { entries } => {
-            // Three words of head, then the array: its length and four words for each
-            // token.
-            let mut encoder = Encoder::default()
+            // Two words of head, then each token packed in 19 bytes: the asset (1), the
+            // netuid or the basket (2), the stake (8) and the shares (8), big-endian. Both
+            // amounts have 9 decimals and fit 64 bits: all of an asset's supply does.
+            let mut body = Encoder::default()
                 .uint(KIND_TOTALS.into())
                 .uint(outbound.nonce.into())
-                .uint(WORD.saturating_mul(3) as u128)
-                .uint(entries.len() as u128);
+                .0;
             for entry in entries.iter() {
                 let (asset, netuid) = asset_code(entry.asset);
-                encoder = encoder
-                    .uint(asset.into())
-                    .uint(netuid.into())
-                    .uint(entry.stake)
-                    .uint(entry.shares);
+                body.push(asset);
+                body.extend_from_slice(&netuid.to_be_bytes());
+                body.extend_from_slice(&saturate(entry.stake).to_be_bytes());
+                body.extend_from_slice(&saturate(entry.shares).to_be_bytes());
             }
-            encoder.0
+            body
         }
         Message::RenameToken { netuid, name } => {
             // Four words of head; the name follows.
@@ -756,9 +758,10 @@ mod tests {
         );
     }
 
-    /// As `Wire.decodeTotals` reads it: (kind, nonce, (asset, netuid, stake, shares)[]).
+    /// As `Wire.decodeTotals` reads it: the kind and the nonce in two words, then each
+    /// token packed in 19 bytes.
     #[test]
-    fn totals_are_the_abi_encoding_of_their_fields() {
+    fn totals_are_packed_in_19_bytes_a_token() {
         let entry = |asset, stake, shares| crate::TotalsEntry {
             asset,
             stake,
@@ -774,19 +777,22 @@ mod tests {
                 ]),
             },
         };
-        assert_eq!(
-            encode_message(&totals),
-            encode_arguments((
-                KIND_TOTALS,
-                4u64,
-                vec![(1u8, 0u16, 110u128, 100u128), (2u8, 64u16, 7u128, 5u128)],
-            ))
-        );
+        let mut expected = encode_arguments((KIND_TOTALS, 4u64));
+        for (asset, netuid, stake, shares) in [(1u8, 0u16, 110u64, 100u64), (2, 64, 7, 5)] {
+            expected.push(asset);
+            expected.extend_from_slice(&netuid.to_be_bytes());
+            expected.extend_from_slice(&stake.to_be_bytes());
+            expected.extend_from_slice(&shares.to_be_bytes());
+        }
+        let body = encode_message(&totals);
+        assert_eq!(body.len(), 64 + 2 * 19);
+        assert_eq!(body, expected);
     }
 
-    /// As `Wire.decodeBasket` reads it: (kind, nonce, basket, (hotkey, weight)[]).
+    /// As `Wire.decodeBasket` reads it: the kind, the nonce and the basket in three words,
+    /// then each validator packed in 36 bytes.
     #[test]
-    fn a_basket_composition_is_the_abi_encoding_of_its_fields() {
+    fn a_basket_composition_is_packed_in_36_bytes_a_validator() {
         let message = Outbound {
             bridge: 8453,
             nonce: 6,
@@ -798,18 +804,14 @@ mod tests {
                 ]),
             },
         };
-        assert_eq!(
-            encode_message(&message),
-            encode_arguments((
-                KIND_BASKET,
-                6u64,
-                3u16,
-                vec![
-                    (H256::repeat_byte(1), 600_000u32),
-                    (H256::repeat_byte(2), 400_000u32)
-                ],
-            ))
-        );
+        let mut expected = encode_arguments((KIND_BASKET, 6u64, 3u16));
+        for (hotkey, weight) in [(1u8, 600_000u32), (2, 400_000)] {
+            expected.extend_from_slice(&[hotkey; 32]);
+            expected.extend_from_slice(&weight.to_be_bytes());
+        }
+        let body = encode_message(&message);
+        assert_eq!(body.len(), 96 + 2 * 36);
+        assert_eq!(body, expected);
     }
 
     #[test]

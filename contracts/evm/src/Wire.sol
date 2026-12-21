@@ -185,14 +185,20 @@ library Wire {
     struct Totals {
         uint8 asset;
         uint16 netuid;
-        uint128 stake;
-        uint128 shares;
+        uint64 stake;
+        uint64 shares;
     }
+
+    /// @dev The bytes of one packed token of a totals message, and of one packed validator
+    /// of a basket's composition.
+    uint256 internal constant TOTALS_SIZE = 19;
+    uint256 internal constant CONSTITUENT_SIZE = 36;
 
     error NotAnAddress(bytes32 recipient);
     error NoRecipient();
     error UnknownDestination(uint8 kind);
     error UnusedField();
+    error BadPacking();
 
     /// @notice Reverts unless `destination` is one the hub can decode and the spoke can pay:
     /// the hub accepts an order in exactly one encoding, with every unused field zero, and
@@ -285,22 +291,70 @@ library Wire {
         (, nonce) = abi.decode(body, (uint8, uint64));
     }
 
-    /// @dev The kind, the hub's sequence number, and the totals of one token or more, each
-    /// four words.
+    /// @dev The kind and the hub's sequence number in two words, then the totals of one
+    /// token or more, each packed in 19 bytes: the asset (1), the netuid or the basket
+    /// (2), the stake (8) and the shares (8), big-endian.
     function decodeTotals(bytes calldata body)
         internal
         pure
         returns (uint64 nonce, Totals[] memory totals)
     {
-        (, nonce, totals) = abi.decode(body, (uint8, uint64, Totals[]));
+        (, nonce) = abi.decode(body, (uint8, uint64));
+        bytes calldata packed = body[64:];
+        if (packed.length % TOTALS_SIZE != 0) revert BadPacking();
+        totals = new Totals[](packed.length / TOTALS_SIZE);
+        for (uint256 i = 0; i < totals.length; ++i) {
+            bytes calldata entry = packed[i * TOTALS_SIZE:(i + 1) * TOTALS_SIZE];
+            totals[i] = Totals(
+                uint8(entry[0]),
+                uint16(bytes2(entry[1:3])),
+                uint64(bytes8(entry[3:11])),
+                uint64(bytes8(entry[11:19]))
+            );
+        }
     }
 
+    /// @dev The kind, the hub's sequence number and the basket in three words, then each
+    /// validator packed in 36 bytes: its hotkey (32) and its weight in millionths (4).
     function decodeBasket(bytes calldata body)
         internal
         pure
         returns (uint64 nonce, uint16 basket, Constituent[] memory validators)
     {
-        (, nonce, basket, validators) = abi.decode(body, (uint8, uint64, uint16, Constituent[]));
+        (, nonce, basket) = abi.decode(body, (uint8, uint64, uint16));
+        bytes calldata packed = body[96:];
+        if (packed.length % CONSTITUENT_SIZE != 0) revert BadPacking();
+        validators = new Constituent[](packed.length / CONSTITUENT_SIZE);
+        for (uint256 i = 0; i < validators.length; ++i) {
+            bytes calldata entry = packed[i * CONSTITUENT_SIZE:(i + 1) * CONSTITUENT_SIZE];
+            validators[i] = Constituent(bytes32(entry[0:32]), uint32(bytes4(entry[32:36])));
+        }
+    }
+
+    /// @dev The hub's encoding of a totals message, for tests and tools.
+    function encodeTotals(uint64 nonce, Totals[] memory totals)
+        internal
+        pure
+        returns (bytes memory body)
+    {
+        body = abi.encode(KIND_TOTALS, nonce);
+        for (uint256 i = 0; i < totals.length; ++i) {
+            body = abi.encodePacked(
+                body, totals[i].asset, totals[i].netuid, totals[i].stake, totals[i].shares
+            );
+        }
+    }
+
+    /// @dev The hub's encoding of a basket's composition, for tests and tools.
+    function encodeBasket(uint64 nonce, uint16 basket, Constituent[] memory validators)
+        internal
+        pure
+        returns (bytes memory body)
+    {
+        body = abi.encode(KIND_BASKET, nonce, basket);
+        for (uint256 i = 0; i < validators.length; ++i) {
+            body = abi.encodePacked(body, validators[i].hotkey, validators[i].weight);
+        }
     }
 
     function decodeNetuidLimit(bytes calldata body)

@@ -644,7 +644,8 @@ The rails depend on no more than this from the transport:
 
 ### 3.9 The wire format
 
-Both directions use the Solidity ABI encoding. The contracts never read SCALE.
+Both directions use the Solidity ABI encoding, except the lists of messages 11 and 12,
+which are packed big-endian after their ABI head. The contracts never read SCALE.
 `pallets/rails/src/wire.rs` is the only code that converts, and `contracts/evm/src/Wire.sol`
 reads it. An order is 12 words and has exactly one valid encoding: a field that its
 kind does not use must be zero. The first word is a version. The Rust and the Solidity
@@ -662,8 +663,8 @@ tests share golden vectors.
 | 8 | The validator set and the threshold from the next nonce on | 5 and the addresses |
 | 9 | Start the portal | 2 |
 | 10 | The new name of a subnet's alpha token | 4 and a string |
-| 11 | Totals: `(kind, nonce, (asset, netuid, stake, shares)[])`, up to 64 tokens | 5 + 4 a token |
-| 12 | The composition of a basket: `(kind, nonce, basket, (hotkey, weight)[])` | 6 + 2 a validator |
+| 11 | Totals of up to 64 tokens: two words (kind, nonce), then each token packed in 19 bytes: asset (1), netuid or basket (2), stake (8), shares (8) | 2 words + 19 bytes a token |
+| 12 | The composition of a basket: three words (kind, nonce, basket), then each validator packed in 36 bytes: hotkey (32), weight in millionths (4) | 3 words + 36 bytes a validator |
 
 An asset is `0` the stablecoin, `1` canonical TAO, `2` an alpha token with its netuid,
 `3` a basket token with the basket's id. A destination is `0` to `2` those tokens, `3`
