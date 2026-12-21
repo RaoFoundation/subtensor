@@ -5947,3 +5947,103 @@ fn test_sub_threshold_transfer_and_move_rejected() {
         assert!(DecayingHotkeyLock::<Test>::get(netuid, hk1).is_some());
     });
 }
+
+#[test]
+fn test_set_perpetual_lock_lock_stake_and_auto_lock_weight_accounting() {
+    new_test_ext(1).execute_with(|| {
+        use frame_support::dispatch::GetDispatchInfo;
+
+        let coldkey = U256::from(10);
+        let hotkey = U256::from(11);
+        let netuid = setup_subnet_with_stake(coldkey, hotkey, 10_000_000_000);
+
+        // 1. set_perpetual_lock declared weight includes lending_lock_change_weight().
+        let perpetual_call = crate::Call::<Test>::set_perpetual_lock {
+            netuid,
+            enabled: true,
+        };
+        let perpetual_weight = perpetual_call.get_dispatch_info().call_weight;
+        assert!(
+            perpetual_weight.all_gte(SubtensorModule::lending_lock_change_weight()),
+            "set_perpetual_lock weight {perpetual_weight:?} must include lending_lock_change_weight"
+        );
+
+        // 2. lock_stake declared weight includes staking_hotkeys_walk_bound() and refunds post-dispatch.
+        let lock_call = crate::Call::<Test>::lock_stake {
+            hotkey,
+            netuid,
+            amount: 1_000_000u64.into(),
+        };
+        let lock_declared = lock_call.get_dispatch_info().call_weight;
+        assert!(
+            lock_declared.all_gte(
+                SubtensorModule::lending_lock_change_weight()
+                    .saturating_add(SubtensorModule::staking_hotkeys_walk_bound())
+            ),
+            "lock_stake declared weight {lock_declared:?} must include walk bound + lending lock change"
+        );
+        let post = SubtensorModule::lock_stake(
+            RuntimeOrigin::signed(coldkey),
+            hotkey,
+            netuid,
+            1_000_000u64.into(),
+        )
+        .expect("lock_stake succeeds");
+        let actual = post.actual_weight.expect("post-dispatch weight returned");
+        assert!(
+            actual.ref_time() < lock_declared.ref_time(),
+            "lock_stake actual weight {actual:?} must refund unused walk bound from {lock_declared:?}"
+        );
+
+        // 3. auto_lock_owner_cut_weighing returns 0 when disabled and lending_lock_change_weight when enabled.
+        OwnerCutAutoLockEnabled::<Test>::insert(netuid, false);
+        assert_eq!(
+            SubtensorModule::auto_lock_owner_cut_weighing(netuid, 1_000u64.into()),
+            Weight::zero()
+        );
+        OwnerCutAutoLockEnabled::<Test>::insert(netuid, true);
+        assert_eq!(
+            SubtensorModule::auto_lock_owner_cut_weighing(netuid, 1_000u64.into()),
+            SubtensorModule::lending_lock_change_weight()
+        );
+    });
+}
+
+#[test]
+fn test_set_subnet_owner_hotkey_bounds_locking_coldkeys_and_reports_weight() {
+    new_test_ext(1).execute_with(|| {
+        let owner = U256::from(20);
+        let old_hk = U256::from(21);
+        let new_hk = U256::from(22);
+        let netuid = setup_subnet_with_stake(owner, old_hk, 10_000_000_000);
+        SubnetOwnerHotkey::<Test>::insert(netuid, old_hk);
+
+        // With 0 lockers, weight is small.
+        let w_empty = SubtensorModule::set_subnet_owner_hotkey_weighing(netuid, &new_hk)
+            .expect("0 lockers succeeds");
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), new_hk);
+
+        // Swap back with 5 lockers on new_hk: weight must increase by at least 5 * per_old_owner_locker_weight.
+        for i in 0..5u64 {
+            LockingColdkeys::<Test>::insert((netuid, new_hk, U256::from(500 + i)), ());
+        }
+        let w_five = SubtensorModule::set_subnet_owner_hotkey_weighing(netuid, &old_hk)
+            .expect("5 lockers succeeds");
+        assert!(
+            w_five.ref_time() > w_empty.ref_time(),
+            "5 lockers ({w_five:?}) must report more weight than 0 lockers ({w_empty:?})"
+        );
+        assert!(w_five.all_lte(SubtensorModule::set_sn_owner_hotkey_locks_weight_bound()));
+
+        // Exceeding MAX_OWNER_HOTKEY_LOCKER_ROLLS must fail closed without mutating SubnetOwnerHotkey.
+        let cap = SubtensorModule::MAX_OWNER_HOTKEY_LOCKER_ROLLS as u64;
+        for i in 0..=cap {
+            LockingColdkeys::<Test>::insert((netuid, old_hk, U256::from(10_000 + i)), ());
+        }
+        assert_noop!(
+            SubtensorModule::set_subnet_owner_hotkey_weighing(netuid, &new_hk),
+            sp_runtime::DispatchError::Other("TooManyLockingColdkeys")
+        );
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), old_hk);
+    });
+}

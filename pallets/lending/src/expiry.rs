@@ -92,12 +92,26 @@ impl<T: Config> Pallet<T> {
         Self::ends_from(Side::Long, opened_at)
     }
 
-    /// Ends the positions whose end fires at `now`, shorts and longs as one queue, oldest
-    /// set of opening blocks first and of one set the shorts first, and returns what it
-    /// took: every end that fires, with no budget. Nothing here can fail.
+    /// Unbounded test helper calling [`Self::expire_due_bounded`].
+    #[cfg(test)]
     pub(crate) fn expire_due(now: BlockNumberFor<T>) -> Expired {
-        let shorts = Self::fired(Lane::ShortEnd, now);
-        let longs = Self::fired(Lane::LongEnd, now);
+        Self::expire_due_bounded(now, Weight::MAX, usize::MAX)
+    }
+
+    /// Ends the positions whose end fires at `now`, shorts and longs as one queue, oldest
+    /// set of opening blocks first and of one set the shorts first, bounded by
+    /// `weight_budget` and `max_actions`. Any remaining due entries stay in `Schedule`
+    /// and continue on subsequent blocks. Nothing here can fail.
+    pub(crate) fn expire_due_bounded(
+        now: BlockNumberFor<T>,
+        weight_budget: Weight,
+        max_actions: usize,
+    ) -> Expired {
+        if max_actions == 0 {
+            return Expired::default();
+        }
+        let shorts = Self::fired_bounded(Lane::ShortEnd, now, max_actions);
+        let longs = Self::fired_bounded(Lane::LongEnd, now, max_actions);
         let mut expired = Expired {
             reads: shorts.reads.saturating_add(longs.reads),
             ..Default::default()
@@ -119,8 +133,20 @@ impl<T: Config> Pallet<T> {
         if queue.is_empty() {
             return expired;
         }
+        let part = |count: u32, weight: fn(u32) -> Weight| {
+            if count == 0 {
+                Weight::zero()
+            } else {
+                weight(count)
+            }
+        };
+        let reads_weight = Self::schedule_reads_weight(expired.reads);
         let lending = LendingParamsStore::<T>::get();
+        let mut actions = 0usize;
         for (lane, entry) in queue {
+            if actions >= max_actions {
+                break;
+            }
             let FiredEntry {
                 window,
                 side,
@@ -128,10 +154,20 @@ impl<T: Config> Pallet<T> {
                 ref who,
                 ..
             } = entry;
-            match side {
-                Side::Short => expired.shorts = expired.shorts.saturating_add(1),
-                Side::Long | Side::BuyLong => expired.longs = expired.longs.saturating_add(1),
+            let (next_shorts, next_longs) = match side {
+                Side::Short => (expired.shorts.saturating_add(1), expired.longs),
+                Side::Long | Side::BuyLong => (expired.shorts, expired.longs.saturating_add(1)),
+            };
+            let candidate_weight = reads_weight
+                .saturating_add(part(next_shorts, Self::short_expiries_weight))
+                .saturating_add(part(next_longs, Self::long_expiries_weight))
+                .saturating_add(expired.flush_weight);
+            if actions > 0 && !candidate_weight.all_lte(weight_budget) {
+                break;
             }
+            expired.shorts = next_shorts;
+            expired.longs = next_longs;
+            actions = actions.saturating_add(1);
             if Self::is_dissolving(netuid) {
                 // The dissolution settles this position.
                 Self::take_fired(lane, &entry);

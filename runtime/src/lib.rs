@@ -525,8 +525,18 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         )
     }
 
-    fn root_hotkey_swap_weight(coldkey: &AccountId) -> Weight {
-        <Lending as pallet_subtensor::LendingInterface<AccountId>>::root_hotkey_swap_weight(coldkey)
+    fn lock_move_weight_bound() -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::lock_move_weight_bound()
+    }
+
+    fn root_hotkey_swap_weight(coldkey: &AccountId, old_hotkey: &AccountId) -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::root_hotkey_swap_weight(
+            coldkey, old_hotkey,
+        )
+    }
+
+    fn root_hotkey_swap_bound() -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::root_hotkey_swap_bound()
     }
 
     fn on_root_stake_hotkey_swap(
@@ -580,6 +590,7 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
     }
 
     fn coldkey_swap_transaction_extension_weight(_announced: bool) -> Weight {
+        use pallet_evm::{AddressMapping as _, GasWeightMapping as _};
         // Keep this flat: SubtensorTransactionExtension::weight consults dispatch info for
         // fee-free wrappers, which would recursively evaluate this coldkey declaration.
         // Mortal transaction checking conservatively covers both immortal and mortal eras.
@@ -597,12 +608,63 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         let subtensor = <<Runtime as pallet_subtensor::Config>::WeightInfo as pallet_subtensor::weights::WeightInfo>::check_coldkey_swap_extension();
         let pq = <<Runtime as pallet_pq_keys::Config>::WeightInfo as pallet_pq_keys::WeightInfo>::check_pq_binding();
 
+        // Worst-case PQ / Hashed authorization overhead (conservative 1024-byte wrapped call):
+        // covers SLH-DSA-SHAKE-128s (+ commitment reveal) and gen-0 Hashed V1 / ML-DSA-65 / Falcon.
+        const CONSERVATIVE_CALL_LEN: u32 = 1024;
+        let slh_verify = <<Runtime as pallet_pq_keys::Config>::WeightInfo as pallet_pq_keys::WeightInfo>::slh_dsa_shake_128s_signature_verify(
+            CONSERVATIVE_CALL_LEN,
+        )
+        .saturating_add(<<Runtime as pallet_pq_keys::Config>::WeightInfo as pallet_pq_keys::WeightInfo>::reveal_ml_dsa_commitment());
+        let hashed_v1 = hashed_auth::v1_authorization_weight(
+            subtensor_hashed::Scheme::Sr25519,
+            0,
+            CONSERVATIVE_CALL_LEN,
+        )
+        .max(hashed_auth::v1_authorization_weight(
+            subtensor_hashed::Scheme::Ed25519,
+            0,
+            CONSERVATIVE_CALL_LEN,
+        ));
+        let hashed_mldsa = hashed_auth::mldsa_authorization_weight(
+            subtensor_hashed::mldsa::ALGORITHM,
+            0,
+            CONSERVATIVE_CALL_LEN,
+        );
+        let hashed_falcon = hashed_auth::falcon_authorization_weight(
+            subtensor_hashed::falcon::ALGORITHM_1024,
+            0,
+            CONSERVATIVE_CALL_LEN,
+        )
+        .max(hashed_auth::falcon_authorization_weight(
+            subtensor_hashed::falcon::ALGORITHM_512,
+            0,
+            CONSERVATIVE_CALL_LEN,
+        ));
+        let worst_auth = slh_verify
+            .max(hashed_v1)
+            .max(hashed_mldsa)
+            .max(hashed_falcon);
+
+        // Worst-case wrapper + EVM overhead: 2 layers of `Utility::as_protected_derivative`
+        // (strictly dominates Proxy / Multisig / single-layer wrappers) plus EVM call overhead
+        // so Hashed PQ `EVM::call`, `Utility::as_protected_derivative`, and 2-layer Hashed
+        // wrappers all fit under `Normal::max_extrinsic`.
+        let protected_derivative_layer =
+            <<Runtime as pallet_utility::Config>::WeightInfo as pallet_utility::WeightInfo>::as_protected_derivative()
+                .saturating_add(RocksDbWeight::get().reads(1));
+        let two_layer_wrapper = protected_derivative_layer.saturating_mul(2);
+        let evm_overhead =
+            <Runtime as pallet_evm::Config>::GasWeightMapping::gas_to_weight(50_000, true)
+                .saturating_add(evm_origin::HashedAddressMapping::extra_read_weight());
+
         system
             .saturating_add(nonce)
             .saturating_add(payment)
             .saturating_add(shield)
             .saturating_add(subtensor)
             .saturating_add(pq)
+            .saturating_add(worst_auth)
+            .saturating_add(two_layer_wrapper.max(evm_overhead))
     }
 
     fn coldkey_swap_cost() -> Option<TaoBalance> {

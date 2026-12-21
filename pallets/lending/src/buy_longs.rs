@@ -195,6 +195,7 @@ impl<T: Config> Pallet<T> {
             charge_by,
         };
         BuyLongPositions::<T>::insert(netuid, who, pos);
+        Self::inc_holder_hotkey_use(who, hotkey);
         if !conviction_collateral.is_zero() {
             BuyLongLockedCollateral::<T>::insert(
                 netuid,
@@ -547,6 +548,7 @@ impl<T: Config> Pallet<T> {
     /// funds and no alpha.
     pub(crate) fn retire_buy_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         BuyLongPositions::<T>::remove(netuid, who);
+        Self::dec_holder_hotkey_use(who, &pos.hotkey);
         if let Some((source, _)) = BuyLongLockedCollateral::<T>::take(netuid, who) {
             Self::reconcile_buy_long_locking_coldkey(netuid, who, &source);
         }

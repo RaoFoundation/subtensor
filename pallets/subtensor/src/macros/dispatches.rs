@@ -2911,15 +2911,22 @@ mod dispatches {
         /// * `amount`: The alpha amount to lock.
         #[pallet::call_index(136)]
         #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::lock_stake()
-            .saturating_add(Pallet::<T>::lending_lock_change_weight()))]
+            .saturating_add(Pallet::<T>::lending_lock_change_weight())
+            .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()))]
         pub fn lock_stake(
             origin: OriginFor<T>,
             hotkey: T::AccountId,
             netuid: NetUid,
             amount: AlphaBalance,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             let coldkey = ensure_signed(origin)?;
-            Self::do_lock_stake(&coldkey, netuid, &hotkey, amount)
+            let result = Self::do_lock_stake(&coldkey, netuid, &hotkey, amount);
+            Self::with_actual_weight(
+                result,
+                <T as crate::pallet::Config>::WeightInfo::lock_stake()
+                    .saturating_add(Pallet::<T>::lending_lock_change_weight())
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
+            )
         }
 
         /// Moves an existing lock for a coldkey on a subnet from one hotkey to another.
@@ -2952,7 +2959,8 @@ mod dispatches {
         /// does not unlock through locked-mass decay. Passing `false` returns
         /// the caller's lock to normal decay.
         #[pallet::call_index(138)]
-        #[pallet::weight(<T as Config>::WeightInfo::set_perpetual_lock())]
+        #[pallet::weight(<T as Config>::WeightInfo::set_perpetual_lock()
+            .saturating_add(Pallet::<T>::lending_lock_change_weight()))]
         pub fn set_perpetual_lock(
             origin: OriginFor<T>,
             netuid: NetUid,

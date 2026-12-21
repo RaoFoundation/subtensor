@@ -284,7 +284,9 @@ fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         accrual: LongAccrual { seen, remainder: 0 },
         charge_by,
     };
+    let hotkey = pos.hotkey.clone();
     LongPositions::<T>::insert(netuid, who, pos);
+    Pallet::<T>::inc_holder_hotkey_use(who, &hotkey);
     Pallet::<T>::add_position_records(Side::Long, netuid, who, charge_by, now)
         .expect("the holder has room");
     LongLiftTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(LONG_LIFT));

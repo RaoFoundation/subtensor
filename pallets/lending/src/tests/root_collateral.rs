@@ -85,6 +85,8 @@ fn open_with_root(who: U256, netuid: NetUid, collateral: u64) -> sp_runtime::Dis
         0,
         root_hotkey(),
     )
+    .map(|_| ())
+    .map_err(|e| e.error)
 }
 
 /// A lending subnet on which Alice holds the standard short with `COLLATERAL` of her root
@@ -623,13 +625,24 @@ fn root_hotkey_swap_moves_and_prices_each_short_without_a_root_conviction_lock()
                 .next()
                 .is_none()
         );
-        let one_short = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
+        let one_short =
+            <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice(), &root_hotkey());
         let second = another_subnet(90);
         assert_ok!(open_with_root(alice(), second, COLLATERAL));
         assert!(root_stake(alice(), root_hotkey()) > COLLATERAL);
-        let two_shorts = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
+        let two_shorts =
+            <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice(), &root_hotkey());
         assert!(two_shorts.ref_time() > one_short.ref_time());
         assert!(two_shorts.proof_size() > one_short.proof_size());
+
+        // An unrelated hotkey with RootStakeLockedTotal == 0 must short-circuit to 1 read.
+        let zero_locked = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(
+            &alice(),
+            &new_root_hotkey(),
+        );
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        assert_eq!(zero_locked.ref_time(), db.reads(1).ref_time());
+        assert!(zero_locked.ref_time() < one_short.ref_time());
 
         let declared = SubtensorModule::swap_hotkey_v2_dispatch_weight(
             &root_hotkey(),
@@ -662,15 +675,19 @@ fn root_hotkey_swap_moves_and_prices_each_short_without_a_root_conviction_lock()
 #[test]
 fn root_collateral_weight_covers_wallet_shorts_and_empty_wallets() {
     new_test_ext().execute_with(|| {
-        let empty = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
-        assert!(empty.ref_time() > 0);
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        let empty =
+            <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice(), &root_hotkey());
+        assert_eq!(empty.ref_time(), db.reads(1).ref_time());
         assert!(empty.proof_size() > 0);
         let first = root_short();
-        let one = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
+        let one =
+            <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice(), &root_hotkey());
+        assert!(one.ref_time() > empty.ref_time());
         let second = another_subnet(91);
         assert_ok!(open_with_root(alice(), second, COLLATERAL));
-        let two = <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice());
-        let db = <Test as frame_system::Config>::DbWeight::get();
+        let two =
+            <Lending as LendingInterface<U256>>::root_hotkey_swap_weight(&alice(), &root_hotkey());
         assert!(two.ref_time() >= one.ref_time() + db.reads_writes(1, 1).ref_time());
         assert!(two.proof_size() > one.proof_size());
         assert_eq!(HolderPositions::<Test>::get(alice()).len(), 2);
@@ -679,5 +696,266 @@ fn root_collateral_weight_covers_wallet_shorts_and_empty_wallets() {
             2 * COLLATERAL
         );
         assert!(first != second);
+    });
+}
+
+#[test]
+fn swap_hotkey_weight_is_storage_free_and_post_dispatch_short_circuits_when_root_locked_zero() {
+    new_test_ext().execute_with(|| {
+        let declared_before = SubtensorModule::swap_hotkey_v2_dispatch_weight(
+            &root_hotkey(),
+            &Some(NetUid::ROOT),
+            false,
+        );
+        // Open two root-collateral shorts on root_hotkey().
+        let _first = root_short();
+        let second = another_subnet(92);
+        assert_ok!(open_with_root(alice(), second, COLLATERAL));
+
+        // Pre-dispatch declared weight must NOT depend on storage scans.
+        let declared_after = SubtensorModule::swap_hotkey_v2_dispatch_weight(
+            &root_hotkey(),
+            &Some(NetUid::ROOT),
+            false,
+        );
+        assert_eq!(declared_before, declared_after);
+
+        // Post-dispatch weight with RootStakeLockedTotal > 0 exceeds weight with == 0.
+        let mut actual_with_lock = Weight::zero();
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
+            &root_hotkey(),
+            &new_root_hotkey(),
+            &alice(),
+            &mut actual_with_lock,
+            false,
+        ));
+        // Now close both shorts so RootStakeLockedTotal(alice, new_root_hotkey) == 0,
+        // then swap new_root_hotkey -> another fresh hotkey and compare weight.
+        let third_hotkey = U256::from(77_001);
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            NetUid::from(1),
+            u64::MAX,
+        ));
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            second,
+            u64::MAX,
+        ));
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), new_root_hotkey()),
+            0
+        );
+        let mut actual_without_lock = Weight::zero();
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
+            &new_root_hotkey(),
+            &third_hotkey,
+            &alice(),
+            &mut actual_without_lock,
+            false,
+        ));
+        assert!(
+            actual_with_lock.ref_time() > actual_without_lock.ref_time(),
+            "swap with locked root shorts ({actual_with_lock:?}) must charge more than without ({actual_without_lock:?})"
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn o1_maps_stay_consistent_across_open_swap_rekey_and_close() {
+    new_test_ext().execute_with(|| {
+        use crate::{ColdkeyRootStakeLockedTotal, HolderHotkeyUseCount};
+
+        assert_eq!(ColdkeyRootStakeLockedTotal::<Test>::get(alice()), 0);
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), root_hotkey()), 0);
+        assert!(!<Lending as LendingInterface<U256>>::uses_staking_hotkey(
+            &alice(),
+            &root_hotkey()
+        ));
+        assert_eq!(
+            <Lending as LendingInterface<U256>>::total_root_stake_locked(&alice()),
+            0
+        );
+
+        let first = root_short();
+        let second = another_subnet(93);
+        assert_ok!(open_with_root(alice(), second, COLLATERAL));
+
+        assert_eq!(
+            ColdkeyRootStakeLockedTotal::<Test>::get(alice()),
+            2 * COLLATERAL
+        );
+        assert_eq!(
+            <Lending as LendingInterface<U256>>::total_root_stake_locked(&alice()),
+            2 * COLLATERAL
+        );
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), root_hotkey()), 2);
+        assert!(<Lending as LendingInterface<U256>>::uses_staking_hotkey(
+            &alice(),
+            &root_hotkey()
+        ));
+        assert_invariants();
+
+        // Root hotkey swap moves HolderHotkeyUseCount to new_root_hotkey while keeping
+        // ColdkeyRootStakeLockedTotal unchanged.
+        let mut w = Weight::zero();
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
+            &root_hotkey(),
+            &new_root_hotkey(),
+            &alice(),
+            &mut w,
+            false,
+        ));
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), root_hotkey()), 0);
+        assert_eq!(
+            HolderHotkeyUseCount::<Test>::get(alice(), new_root_hotkey()),
+            2
+        );
+        assert_eq!(
+            ColdkeyRootStakeLockedTotal::<Test>::get(alice()),
+            2 * COLLATERAL
+        );
+
+        // Coldkey swap moves both maps (and root stake) from alice() to fresh().
+        fund(&alice(), 10 * RAO);
+        assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &fresh()));
+        assert_eq!(ColdkeyRootStakeLockedTotal::<Test>::get(alice()), 0);
+        assert_eq!(
+            ColdkeyRootStakeLockedTotal::<Test>::get(fresh()),
+            2 * COLLATERAL
+        );
+        assert_eq!(
+            HolderHotkeyUseCount::<Test>::get(alice(), new_root_hotkey()),
+            0
+        );
+        assert_eq!(
+            HolderHotkeyUseCount::<Test>::get(fresh(), new_root_hotkey()),
+            2
+        );
+
+        // Closing both shorts zeroes and removes both map entries.
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(fresh()),
+            first,
+            u64::MAX
+        ));
+        assert_eq!(
+            ColdkeyRootStakeLockedTotal::<Test>::get(fresh()),
+            COLLATERAL
+        );
+        assert_eq!(
+            HolderHotkeyUseCount::<Test>::get(fresh(), new_root_hotkey()),
+            1
+        );
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(fresh()),
+            second,
+            u64::MAX
+        ));
+        assert_eq!(ColdkeyRootStakeLockedTotal::<Test>::get(fresh()), 0);
+        assert_eq!(
+            HolderHotkeyUseCount::<Test>::get(fresh(), new_root_hotkey()),
+            0
+        );
+        assert!(!<Lending as LendingInterface<U256>>::uses_staking_hotkey(
+            &fresh(),
+            &new_root_hotkey()
+        ));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn open_short_with_root_stake_declares_walk_bound_and_refunds_to_actual() {
+    new_test_ext().execute_with(|| {
+        use frame_support::dispatch::GetDispatchInfo;
+
+        let netuid = another_subnet(94);
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        stake_on_root(alice());
+        ensure_block_began(netuid);
+
+        let call = crate::Call::<Test>::open_short_with_root_stake {
+            netuid,
+            q: Q,
+            collateral: COLLATERAL,
+            min_tao_out: 0,
+            hotkey: root_hotkey(),
+        };
+        let declared = call.get_dispatch_info().call_weight;
+        assert!(
+            declared.all_gte(SubtensorModule::staking_hotkeys_walk_bound()),
+            "declared weight {declared:?} must include staking_hotkeys_walk_bound"
+        );
+
+        let post = Lending::open_short_with_root_stake(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            Q,
+            COLLATERAL,
+            0,
+            root_hotkey(),
+        )
+        .expect("open_short_with_root_stake succeeds");
+        let actual = post.actual_weight.expect("post-dispatch weight returned");
+        assert!(
+            actual.ref_time() < declared.ref_time(),
+            "actual weight {actual:?} must refund unused walk bound from {declared:?}"
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn on_initialize_caps_per_block_retirements_and_continues_next_block() {
+    new_test_ext().execute_with(|| {
+        use crate::{MAX_ON_INITIALIZE_ACTIONS, Schedule, ScheduleTicket, schedule::Lane, types::Side};
+        use frame_support::traits::{Get as _, Hooks};
+
+        let total = MAX_ON_INITIALIZE_ACTIONS + 10;
+        let netuid = NetUid::from(1);
+        // Schedule `total` already-ended orphan expiry entries in block window 0.
+        for i in 0..total {
+            let who = U256::from(50_000 + i as u64);
+            let window = 0u64.to_be_bytes();
+            let place = (i as u64).to_be_bytes();
+            Schedule::<Test>::insert((Lane::ShortEnd, window, place, (Side::Short, netuid, who)), ());
+            ScheduleTicket::<Test>::insert((Lane::ShortEnd, Side::Short, netuid, who), (window, place));
+        }
+        assert_eq!(Schedule::<Test>::iter().count(), total);
+
+        // Block 1 (well past end window 0): must cap retirements (both count and weight budget).
+        let now = 1_000_000u64;
+        let w1 = Lending::on_initialize(now);
+        let remaining_after_1 = Schedule::<Test>::iter().count();
+        assert!(
+            remaining_after_1 > 0 && remaining_after_1 < total,
+            "first block must cap retirements below {total} while making progress (remaining={remaining_after_1})"
+        );
+        let block_weights: frame_system::limits::BlockWeights =
+            <Test as frame_system::Config>::BlockWeights::get();
+        let max_block = block_weights.max_block;
+        assert!(
+            w1.all_lte(max_block),
+            "on_initialize weight {w1:?} must not exceed max_block {max_block:?}"
+        );
+
+        // Subsequent blocks must finish all remaining due entries cleanly.
+        for offset in 1..=5u64 {
+            if Schedule::<Test>::iter().next().is_none() {
+                break;
+            }
+            let w = Lending::on_initialize(now + offset);
+            assert!(w.all_lte(max_block));
+        }
+        assert_eq!(
+            Schedule::<Test>::iter().count(),
+            0,
+            "subsequent blocks must finish remaining due retirements"
+        );
     });
 }

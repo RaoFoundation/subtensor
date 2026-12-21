@@ -8,8 +8,9 @@ use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    BuyLongLockedCollateral, BuyLongPositions, Config, Event, HolderPositions, LongPositions,
-    Pallet, Positions, RootStakeLockedTotal, ShortRootCollateral, WeightInfo, types::Side,
+    BuyLongLockedCollateral, BuyLongPositions, ColdkeyRootStakeLockedTotal, Config, Event,
+    HolderHotkeyUseCount, HolderPositions, LongPositions, Pallet, Positions, RootStakeLockedTotal,
+    WeightInfo, types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -68,6 +69,8 @@ impl<T: Config> Pallet<T> {
                         continue;
                     };
                     let moved = (pos.charge_by, pos.opened_at);
+                    Self::dec_holder_hotkey_use(old, &pos.hotkey);
+                    Self::inc_holder_hotkey_use(new, &pos.hotkey);
                     if let Some(opened) = crate::LongFlowOpened::<T>::take(netuid, old) {
                         crate::LongFlowOpened::<T>::insert(netuid, new, opened);
                     }
@@ -79,6 +82,8 @@ impl<T: Config> Pallet<T> {
                         continue;
                     };
                     let moved = (pos.charge_by, pos.opened_at);
+                    Self::dec_holder_hotkey_use(old, &pos.hotkey);
+                    Self::inc_holder_hotkey_use(new, &pos.hotkey);
                     BuyLongPositions::<T>::insert(netuid, new, pos);
                     if let Some(locked) = BuyLongLockedCollateral::<T>::take(netuid, old) {
                         BuyLongLockedCollateral::<T>::insert(netuid, new, locked);
@@ -243,6 +248,35 @@ impl<T: Config> Pallet<T> {
         .unwrap_or(u64::MAX)
     }
 
+    fn root_hotkey_swap_weight_for_shorts(shorts: u64) -> Weight {
+        use codec::MaxEncodedLen as _;
+        use frame_support::StorageHasher as _;
+        let account_key = frame_support::Blake2_128Concat::max_len::<T::AccountId>();
+        let netuid_key = frame_support::Identity::max_len::<NetUid>();
+        let root_pair_proof = u64::try_from(
+            account_key
+                .saturating_mul(2)
+                .saturating_add(u64::max_encoded_len())
+                .saturating_add(2475),
+        )
+        .unwrap_or(u64::MAX);
+        let collateral_proof = u64::try_from(
+            netuid_key
+                .saturating_add(account_key)
+                .saturating_add(crate::types::ShortRootLock::<T::AccountId>::max_encoded_len())
+                .saturating_add(2475),
+        )
+        .unwrap_or(u64::MAX);
+        T::DbWeight::get()
+            .reads_writes(shorts.saturating_add(4), shorts.saturating_add(2))
+            .saturating_add(Weight::from_parts(
+                0,
+                Self::holder_positions_proof()
+                    .saturating_add(root_pair_proof)
+                    .saturating_add(collateral_proof.saturating_mul(shorts)),
+            ))
+    }
+
     /// Weight of the optional collateral row moved with each of `positions` buy-longs.
     fn rekey_collateral_weight(positions: u32) -> Weight {
         T::DbWeight::get()
@@ -385,20 +419,9 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         T::DbWeight::get().reads_writes(5, if wrote { 2 } else { 0 })
     }
 
-    /// One read of the holder's list of positions, at most `MaxPositionsPerHolder`
-    /// entries, and one read for each position on it. A holder with no position costs the
-    /// one read.
+    /// O(1) lookup of whether any live position of `coldkey` references `hotkey`.
     fn uses_staking_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
-        HolderPositions::<T>::get(coldkey)
-            .into_iter()
-            .any(|(side, netuid)| match side {
-                Side::Short => ShortRootCollateral::<T>::get(netuid, coldkey)
-                    .is_some_and(|lock| lock.hotkey == *hotkey),
-                Side::Long => LongPositions::<T>::get(netuid, coldkey)
-                    .is_some_and(|pos| pos.hotkey == *hotkey),
-                Side::BuyLong => BuyLongPositions::<T>::get(netuid, coldkey)
-                    .is_some_and(|pos| pos.hotkey == *hotkey),
-            })
+        HolderHotkeyUseCount::<T>::get(coldkey, hotkey) > 0
     }
 
     fn alpha_held_per_subnet() -> (BTreeMap<NetUid, u128>, u64) {
@@ -419,11 +442,22 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         RootStakeLockedTotal::<T>::get(coldkey, hotkey)
     }
 
-    /// The coldkey's entries of [`RootStakeLockedTotal`]: one per hotkey its shorts lock
-    /// stake on, so at most `MaxPositionsPerHolder`.
+    /// O(1) lookup of total root stake locked across all hotkeys for `coldkey`.
     fn total_root_stake_locked(coldkey: &T::AccountId) -> u64 {
-        RootStakeLockedTotal::<T>::iter_prefix_values(coldkey)
-            .fold(0u64, |total, locked| total.saturating_add(locked))
+        ColdkeyRootStakeLockedTotal::<T>::get(coldkey)
+    }
+
+    fn lock_move_weight_bound() -> Weight {
+        T::DbWeight::get()
+            .reads_writes(9, 5)
+            .saturating_add(Weight::from_parts(
+                0,
+                Self::buy_long_proof()
+                    .saturating_mul(2)
+                    .saturating_add(Self::locked_collateral_proof().saturating_mul(2))
+                    .saturating_add(Self::migrated_lock_proof())
+                    .saturating_add(Self::decay_policy_proof()),
+            ))
     }
 
     /// DB reads, writes, and proof consumed by moving a conviction lock's buy-long state.
@@ -476,6 +510,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         {
             pos.hotkey = new_hotkey.clone();
             BuyLongPositions::<T>::insert(netuid, coldkey, pos);
+            Self::move_holder_hotkey_use(coldkey, old_hotkey, new_hotkey);
             if old_hotkey != new_hotkey {
                 pallet_subtensor::StakingHotkeys::<T>::mutate(coldkey, |hotkeys| {
                     if !hotkeys.contains(new_hotkey) {
@@ -551,14 +586,10 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         }
     }
 
-    fn root_hotkey_swap_weight(coldkey: &T::AccountId) -> Weight {
+    fn root_hotkey_swap_weight(coldkey: &T::AccountId, old_hotkey: &T::AccountId) -> Weight {
         use codec::MaxEncodedLen as _;
         use frame_support::StorageHasher as _;
-        let held = HolderPositions::<T>::get(coldkey);
-        let shorts = u64::try_from(held.iter().filter(|(side, _)| *side == Side::Short).count())
-            .unwrap_or(u64::MAX);
         let account_key = frame_support::Blake2_128Concat::max_len::<T::AccountId>();
-        let netuid_key = frame_support::Identity::max_len::<NetUid>();
         let root_pair_proof = u64::try_from(
             account_key
                 .saturating_mul(2)
@@ -566,21 +597,21 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
                 .saturating_add(2475),
         )
         .unwrap_or(u64::MAX);
-        let collateral_proof = u64::try_from(
-            netuid_key
-                .saturating_add(account_key)
-                .saturating_add(crate::types::ShortRootLock::<T::AccountId>::max_encoded_len())
-                .saturating_add(2475),
-        )
-        .unwrap_or(u64::MAX);
-        T::DbWeight::get()
-            .reads_writes(shorts.saturating_add(4), shorts.saturating_add(2))
-            .saturating_add(Weight::from_parts(
-                0,
-                Self::holder_positions_proof()
-                    .saturating_add(root_pair_proof)
-                    .saturating_add(collateral_proof.saturating_mul(shorts)),
-            ))
+        // Short-circuit immediately when no root stake is locked on (coldkey, old_hotkey):
+        // `swap_root_collateral_hotkey` does 1 read of `RootStakeLockedTotal` and returns.
+        if RootStakeLockedTotal::<T>::get(coldkey, old_hotkey) == 0 {
+            return T::DbWeight::get()
+                .reads(1)
+                .saturating_add(Weight::from_parts(0, root_pair_proof));
+        }
+        let held = HolderPositions::<T>::get(coldkey);
+        let shorts = u64::try_from(held.iter().filter(|(side, _)| *side == Side::Short).count())
+            .unwrap_or(u64::MAX);
+        Self::root_hotkey_swap_weight_for_shorts(shorts)
+    }
+
+    fn root_hotkey_swap_bound() -> Weight {
+        Self::root_hotkey_swap_weight_for_shorts(u64::from(T::MaxPositionsPerHolder::get()))
     }
 
     fn on_root_stake_hotkey_swap(
@@ -602,6 +633,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         {
             pos.hotkey = new_hotkey.clone();
             BuyLongPositions::<T>::insert(netuid, coldkey, pos);
+            Self::move_holder_hotkey_use(coldkey, old_hotkey, new_hotkey);
         }
         if let Some((source, lock)) = BuyLongLockedCollateral::<T>::get(netuid, coldkey)
             && source == *old_hotkey

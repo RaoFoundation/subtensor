@@ -22,11 +22,12 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BlockStartPools, BuyLongLockedCollateral, BuyLongPositions, Config, DebtIndexes,
-    HolderPositions, LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore,
-    LongPositions, MaxPositionsPerHolderStore, Pallet, Positions, RootStakeLockedTotal, Schedule,
-    ScheduleTicket, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal, ShortRootCollateral,
-    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
+    BlockStartPools, BuyLongLockedCollateral, BuyLongPositions, ColdkeyRootStakeLockedTotal,
+    Config, DebtIndexes, HolderHotkeyUseCount, HolderPositions, LendingParamsStore,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, MaxPositionsPerHolderStore,
+    Pallet, Positions, RootStakeLockedTotal, Schedule, ScheduleTicket, ShortLiftTotal,
+    ShortParamsStore, ShortProceedsTotal, ShortRootCollateral, ShortSettleAlpha, ShortSettlePrice,
+    SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::Lane,
@@ -277,6 +278,8 @@ impl<T: Config> Pallet<T> {
         // A root-stake lock is the collateral of an open short: it is that short's `C`, it
         // is never empty, and the per-pair totals the unstake guards read are its sums.
         let mut locked = BTreeMap::<(T::AccountId, T::AccountId), u128>::new();
+        let mut locked_by_coldkey = BTreeMap::<T::AccountId, u128>::new();
+        let mut hotkey_uses = BTreeMap::<(T::AccountId, T::AccountId), u32>::new();
         for (netuid, who, lock) in ShortRootCollateral::<T>::iter() {
             let pos = Positions::<T>::get(netuid, &who)
                 .ok_or("3r: a root-stake lock without an open short")?;
@@ -285,8 +288,14 @@ impl<T: Config> Pallet<T> {
                 lock.locked == pos.collateral,
                 "3r: a root-stake lock is not its short's collateral"
             );
-            let total = locked.entry((who, lock.hotkey)).or_default();
+            let total = locked
+                .entry((who.clone(), lock.hotkey.clone()))
+                .or_default();
             *total = total.saturating_add(u128::from(lock.locked));
+            let ck_total = locked_by_coldkey.entry(who.clone()).or_default();
+            *ck_total = ck_total.saturating_add(u128::from(lock.locked));
+            let uses = hotkey_uses.entry((who, lock.hotkey)).or_default();
+            *uses = uses.saturating_add(1);
         }
         for (who, hotkey, total) in RootStakeLockedTotal::<T>::iter() {
             ensure!(
@@ -297,6 +306,38 @@ impl<T: Config> Pallet<T> {
         ensure!(
             locked.is_empty(),
             "3r: a root-stake lock is missing from RootStakeLockedTotal"
+        );
+        for (who, total) in ColdkeyRootStakeLockedTotal::<T>::iter() {
+            ensure!(
+                total > 0,
+                "3r: a zero entry is stored in ColdkeyRootStakeLockedTotal"
+            );
+            ensure!(
+                locked_by_coldkey.remove(&who) == Some(u128::from(total)),
+                "3r: ColdkeyRootStakeLockedTotal is not the sum of the coldkey's root-stake locks"
+            );
+        }
+        ensure!(
+            locked_by_coldkey.is_empty(),
+            "3r: a coldkey root-stake lock is missing from ColdkeyRootStakeLockedTotal"
+        );
+        for (_, who, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
+            let uses = hotkey_uses.entry((who, pos.hotkey)).or_default();
+            *uses = uses.saturating_add(1);
+        }
+        for (who, hotkey, count) in HolderHotkeyUseCount::<T>::iter() {
+            ensure!(
+                count > 0,
+                "3h: a zero entry is stored in HolderHotkeyUseCount"
+            );
+            ensure!(
+                hotkey_uses.remove(&(who, hotkey)) == Some(count),
+                "3h: HolderHotkeyUseCount does not match live positions referencing hotkey"
+            );
+        }
+        ensure!(
+            hotkey_uses.is_empty(),
+            "3h: a live position hotkey reference is missing from HolderHotkeyUseCount"
         );
         // Invariant 2 of the longs: the alpha the longs of a subnet hold (collateral and
         // lifted alpha) is part of the subnet's alpha outside the pool. A long locks no TAO.

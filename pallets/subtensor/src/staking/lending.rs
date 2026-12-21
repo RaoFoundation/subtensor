@@ -1178,6 +1178,11 @@ pub trait LendingInterface<AccountId> {
     /// Bound the buy-long bookkeeping for moving one conviction lock. This does not move
     /// short-root collateral, whose stake stays on the old hotkey during a lock move.
     fn lock_move_weight(coldkey: &AccountId, netuid: NetUid) -> Weight;
+    /// Worst-case storage-free bound for moving a single conviction lock's buy-long state
+    /// (used in pre-auth `#[pallet::weight]` declarations to avoid unbounded scans).
+    fn lock_move_weight_bound() -> Weight {
+        Weight::zero()
+    }
     /// A conviction lock moved between hotkeys on `netuid`; only buy-long state follows.
     fn on_lock_move(
         coldkey: &AccountId,
@@ -1205,8 +1210,14 @@ pub trait LendingInterface<AccountId> {
         hotkey: &AccountId,
         source_owner_lock: bool,
     );
-    /// Bound re-keying the wallet's short collateral after its root stake moved.
-    fn root_hotkey_swap_weight(coldkey: &AccountId) -> Weight;
+    /// Bound re-keying the wallet's short collateral after its root stake moved from
+    /// `old_hotkey`. Short-circuits to 1 read when `RootStakeLockedTotal(coldkey, old_hotkey) == 0`.
+    fn root_hotkey_swap_weight(coldkey: &AccountId, old_hotkey: &AccountId) -> Weight;
+    /// Worst-case storage-free bound for re-keying one wallet's short root collateral on
+    /// a root hotkey swap (used in pre-auth `#[pallet::weight]` declarations).
+    fn root_hotkey_swap_bound() -> Weight {
+        Weight::zero()
+    }
     /// Re-key every short's root collateral after moving this wallet's root stake. Called
     /// once per moved wallet, including when the wallet has no conviction lock on root.
     fn on_root_stake_hotkey_swap(
@@ -1351,7 +1362,7 @@ impl<AccountId> LendingInterface<AccountId> for () {
     ) {
     }
 
-    fn root_hotkey_swap_weight(_coldkey: &AccountId) -> Weight {
+    fn root_hotkey_swap_weight(_coldkey: &AccountId, _old_hotkey: &AccountId) -> Weight {
         Weight::zero()
     }
 

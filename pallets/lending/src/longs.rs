@@ -643,6 +643,7 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn retire_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         crate::LongFlowOpened::<T>::remove(netuid, who);
         LongPositions::<T>::remove(netuid, who);
+        Self::dec_holder_hotkey_use(who, &pos.hotkey);
         Self::drop_position_records(Side::Long, netuid, who, pos.charge_by, pos.opened_at);
         // The long no longer uses its hotkey: the hotkey leaves the holder's list of
         // staking hotkeys if no stake and no other open long keep it there.
@@ -885,6 +886,7 @@ impl<T: Config> Pallet<T> {
             charge_by,
         };
         LongPositions::<T>::insert(netuid, who, pos);
+        Self::inc_holder_hotkey_use(who, hotkey);
         Self::add_position_records(Side::Long, netuid, who, charge_by, now)?;
         LongLiftTotal::<T>::insert(
             netuid,
