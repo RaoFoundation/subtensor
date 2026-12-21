@@ -1,291 +1,291 @@
 [
   {
     "test": "intent_add_proxy",
-    "seconds": 34
+    "seconds": 2
   },
   {
     "test": "intent_add_stake",
-    "seconds": 35
+    "seconds": 2
   },
   {
     "test": "intent_add_stake_limit",
-    "seconds": 35
+    "seconds": 2
   },
   {
     "test": "intent_associate_evm_key",
-    "seconds": 35
+    "seconds": 2
   },
   {
     "test": "intent_associate_hotkey",
-    "seconds": 38
+    "seconds": 2
   },
   {
     "test": "intent_batch",
-    "seconds": 37
+    "seconds": 2
   },
   {
     "test": "intent_burned_register",
-    "seconds": 35
+    "seconds": 2
   },
   {
     "test": "intent_claim_root",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_claim_root_with_hotkey",
-    "seconds": 33
+    "seconds": 2
   },
   {
     "test": "intent_clear_coldkey_swap_announcement",
-    "seconds": 37
+    "seconds": 2
   },
   {
     "test": "intent_commit_weights",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_contribute_crowdloan",
-    "seconds": 37
+    "seconds": 2
   },
   {
     "test": "intent_create_crowdloan",
-    "seconds": 33
+    "seconds": 2
   },
   {
     "test": "intent_create_pure_proxy",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_decrease_take",
-    "seconds": 34
+    "seconds": 2
   },
   {
     "test": "intent_dispute_coldkey_swap",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_dissolve_crowdloan",
-    "seconds": 38
+    "seconds": 2
   },
   {
     "test": "intent_evm_withdraw",
-    "seconds": 32
+    "seconds": 2
   },
   {
     "test": "intent_execute_proxy_announced",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_finalize_crowdloan",
-    "seconds": 37
+    "seconds": 2
   },
   {
     "test": "intent_fund_evm_key",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_increase_take",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_kill_pure_proxy",
-    "seconds": 31
+    "seconds": 2
   },
   {
     "test": "intent_lock_stake",
-    "seconds": 37
+    "seconds": 2
   },
   {
     "test": "intent_move_lock",
-    "seconds": 34
+    "seconds": 2
   },
   {
     "test": "intent_move_stake",
-    "seconds": 38
+    "seconds": 2
   },
   {
     "test": "intent_multisig_approve",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_multisig_cancel",
-    "seconds": 36
+    "seconds": 2
   },
   {
     "test": "intent_multisig_execute",
-    "seconds": 29
+    "seconds": 2
   },
   {
     "test": "intent_multisig_threshold_1",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_refund_crowdloan",
-    "seconds": 31
+    "seconds": 2
   },
   {
     "test": "intent_register_leased_network",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_register_subnet",
-    "seconds": 35
+    "seconds": 2
   },
   {
     "test": "intent_remove_proxies",
-    "seconds": 33
+    "seconds": 2
   },
   {
     "test": "intent_remove_proxy",
-    "seconds": 33
+    "seconds": 2
   },
   {
     "test": "intent_remove_stake",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_remove_stake_limit",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_reset_axon",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_reveal_weights",
-    "seconds": 29
+    "seconds": 2
   },
   {
     "test": "intent_root_register",
-    "seconds": 32
+    "seconds": 2
   },
   {
     "test": "intent_serve_axon",
-    "seconds": 29
+    "seconds": 2
   },
   {
     "test": "intent_serve_axon_tls",
-    "seconds": 27
+    "seconds": 2
   },
   {
     "test": "intent_serve_prometheus",
-    "seconds": 31
+    "seconds": 2
   },
   {
     "test": "intent_set_auto_stake",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_set_childkey_take",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_set_children",
-    "seconds": 34
+    "seconds": 2
   },
   {
     "test": "intent_set_crowdloan_max_contribution",
-    "seconds": 27
+    "seconds": 2
   },
   {
     "test": "intent_set_hyperparameter",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_set_identity",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_set_mechanism_count",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_set_perpetual_lock",
-    "seconds": 28
+    "seconds": 2
   },
   {
     "test": "intent_set_subnet_identity",
-    "seconds": 28
+    "seconds": 2
   },
   {
     "test": "intent_set_take",
-    "seconds": 27
+    "seconds": 2
   },
   {
     "test": "intent_set_weights",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_stake_burn",
-    "seconds": 34
+    "seconds": 2
   },
   {
     "test": "intent_start_call",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_swap_coldkey",
-    "seconds": 33
+    "seconds": 2
   },
   {
     "test": "intent_swap_coldkey_announced",
-    "seconds": 28
+    "seconds": 2
   },
   {
     "test": "intent_swap_hotkey",
-    "seconds": 29
+    "seconds": 2
   },
   {
     "test": "intent_swap_stake",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_terminate_lease",
-    "seconds": 27
+    "seconds": 2
   },
   {
     "test": "intent_transfer",
-    "seconds": 34
+    "seconds": 2
   },
   {
     "test": "intent_transfer_all",
-    "seconds": 32
+    "seconds": 2
   },
   {
     "test": "intent_transfer_stake",
-    "seconds": 32
+    "seconds": 2
   },
   {
     "test": "intent_trim_subnet",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_unstake_all",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_unstake_all_alpha",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_update_crowdloan_cap",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_update_crowdloan_end",
-    "seconds": 33
+    "seconds": 2
   },
   {
     "test": "intent_update_crowdloan_min_contribution",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "intent_update_symbol",
-    "seconds": 27
+    "seconds": 2
   },
   {
     "test": "intent_withdraw_crowdloan",
-    "seconds": 30
+    "seconds": 2
   },
   {
     "test": "test_batch_applies_all_children_atomically",
@@ -305,7 +305,7 @@
   },
   {
     "test": "test_submit_shielded_runs_full_pipeline",
-    "seconds": 149
+    "seconds": 30
   },
   {
     "test": "test_crowdloan_create_read_update",

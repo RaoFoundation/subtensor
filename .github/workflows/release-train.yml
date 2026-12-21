@@ -120,14 +120,14 @@ jobs:
   # ------------------------------------------------------------------
   build:
     name: Srtool build (once per train)
-    runs-on: ci-docker-heavy
+    runs-on: ci-docker-srtool
     timeout-minutes: 120
     permissions:
       contents: read
     outputs:
       spec_version: ${{ steps.spec.outputs.spec_version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Read spec_version
         id: spec
@@ -147,12 +147,17 @@ jobs:
       - name: Srtool build (deterministic, metadata-hash)
         run: |
           cd runtime && [ -L node-subtensor ] || ln -s . node-subtensor && cd ..
+          # Mount only the runner's pre-seeded crate/git caches into srtool's
+          # actual CARGO_HOME (/home/builder/cargo) without replacing the
+          # image's cargo/rustc binaries or exposing any host config.toml.
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
           docker run --rm --user root --platform=linux/amd64 \
             -e PACKAGE=node-subtensor-runtime \
             -e BUILD_OPTS="--features=metadata-hash" \
             -e PROFILE=production \
             -e CONST_RANDOM_SEED=subtensor-runtime \
-            -v "$HOME/.cargo":/cargo-home \
+            -v "$HOME/.cargo/registry":/home/builder/cargo/registry \
+            -v "$HOME/.cargo/git":/home/builder/cargo/git \
             -v "$(pwd)":/build \
             srtool bash -c "git config --global --add safe.directory /build && \
               /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \

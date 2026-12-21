@@ -2246,9 +2246,9 @@ impl Client {
         fee_check: Option<&dyn Fn(u128) -> Result<(), CoreError>>,
         metadata_hash: MetadataHashMode,
     ) -> Result<TxOutcome, CoreError> {
-        let next_key = self.query("MevShield", "NextKey", &[], None)?;
-        let public_key = value_bytes(&next_key)
-            .ok_or_else(|| CoreError::Rpc("MevShield.NextKey is unavailable".into()))?;
+        // Validate the endpoint and refresh runtime metadata before reserving
+        // nonces so no application RPC precedes endpoint validation.
+        let _ = self.current_runtime()?;
         let nonce = if is_rotating_crypto(signer.crypto_type()) {
             None
         } else {
@@ -2269,6 +2269,12 @@ impl Client {
                 check(self.shielded_fee_at_context(call_data, signer, &context)?)?;
             }
             let (inner, inner_hash) = self.sign_prepared(call_data, signer, &context, 1)?;
+            // Fetch NextKey immediately before sealing so preparation and
+            // fee-query RPCs cannot straddle a block rotation.
+            let next_key =
+                self.query_with_runtime(&context.runtime, "MevShield", "NextKey", &[], None)?;
+            let public_key = value_bytes(&next_key)
+                .ok_or_else(|| CoreError::Rpc("MevShield.NextKey is unavailable".into()))?;
             let envelope = prepare_shielded_envelope(
                 context.params.nonce,
                 |_, _| Ok((inner.clone(), inner_hash)),
@@ -2325,17 +2331,48 @@ impl Client {
         let start_block = carrier
             .block_number
             .ok_or_else(|| CoreError::Rpc("successful Shield carrier omitted its block".into()))?;
-        // The carrier only accepts ciphertext. Report the requested call's
-        // dispatch result, including nested failures and missing inner inclusion.
+        // The carrier only accepts ciphertext. The proposer decrypts and pushes
+        // the inner extrinsic into the carrier's own block at authoring time,
+        // never into a later block; inspect that block directly instead of
+        // polling future blocks for the full receipt timeout when the carrier
+        // landed without its inner call.
         let observation = self.nonce_observation(inner);
-        let mut result = self.wait_for_inclusion(
-            inner,
-            inner_hash.clone(),
-            start_block,
-            wait_for_finalization,
-            timeout,
-            None,
-        )?;
+        let xt_hex = hex_prefixed(inner).to_ascii_lowercase();
+        let block_hash = match carrier.block_hash.as_deref() {
+            Some(hash) => hash.to_string(),
+            None => self.block_hash(Some(start_block))?,
+        };
+        let mut result = if let Some(index) = self.find_extrinsic(&block_hash, &xt_hex)? {
+            if wait_for_finalization {
+                let deadline = Instant::now() + timeout;
+                let poll = self
+                    .block_time()
+                    .unwrap_or_else(|_| Duration::from_millis(250))
+                    .min(Duration::from_secs(1));
+                match self.wait_until_finalized(&block_hash, start_block, deadline, poll, None)? {
+                    InclusionFinalization::Finalized => {
+                        self.decode_outcome(inner_hash.clone(), block_hash, start_block, index)?
+                    }
+                    InclusionFinalization::Reorged => self.wait_for_inclusion(
+                        inner,
+                        inner_hash.clone(),
+                        start_block,
+                        true,
+                        timeout,
+                        None,
+                    )?,
+                }
+            } else {
+                self.decode_outcome(inner_hash.clone(), block_hash, start_block, index)?
+            }
+        } else {
+            TxOutcome::uncertain(
+                inner_hash.clone(),
+                format!(
+                    "shielded inner extrinsic was not observed in carrier block {start_block} ({block_hash}); reconcile by extrinsic hash before retrying"
+                ),
+            )
+        };
         self.retire_included_nonce(observation, &result);
         result.data.insert("shielded".into(), Value::Bool(true));
         result

@@ -154,6 +154,10 @@ pub(crate) fn create_and_compile(
 	let raw_blob_path = match enable_metadata_hash {
 		Some(extra_info) => {
 			// When the metadata hash is enabled we need to build the runtime twice.
+			// Pass 1 only computes the metadata hash and is discarded; for production
+			// (fat LTO) builds, link Pass 1's temporary cdylib with parallel thin LTO
+			// while keeping all dependency `.rlib`s compiled under the exact production
+			// profile so Pass 2 reuses them and emits a byte-identical fat-LTO WASM.
 			let raw_blob_path = build_bloaty_blob(
 				target,
 				&build_config.blob_build_profile,
@@ -161,6 +165,7 @@ pub(crate) fn create_and_compile(
 				default_rustflags,
 				cargo_cmd.clone(),
 				None,
+				matches!(build_config.blob_build_profile, Profile::Production),
 			);
 
 			let hash = crate::metadata_hash::generate_metadata_hash(&raw_blob_path, extra_info);
@@ -172,6 +177,7 @@ pub(crate) fn create_and_compile(
 				default_rustflags,
 				cargo_cmd,
 				Some(hash),
+				false,
 			)
 		},
 		None => build_bloaty_blob(
@@ -181,6 +187,7 @@ pub(crate) fn create_and_compile(
 			default_rustflags,
 			cargo_cmd,
 			None,
+			false,
 		),
 	};
 
@@ -852,6 +859,7 @@ fn build_bloaty_blob(
 	default_rustflags: &str,
 	cargo_cmd: CargoCommandVersioned,
 	#[cfg(feature = "metadata-hash")] metadata_hash: Option<[u8; 32]>,
+	#[cfg(feature = "metadata-hash")] fast_metadata_pass: bool,
 ) -> PathBuf {
 	let manifest_path = project.join("Cargo.toml");
 	let mut build_cmd = cargo_cmd.command();
@@ -904,6 +912,7 @@ fn build_bloaty_blob(
 		.env(crate::SKIP_BUILD_ENV, "");
 
 	let cargo_args = env::var(crate::WASM_BUILD_CARGO_ARGS).unwrap_or_default();
+	let mut has_rustc_separator = false;
 	if !cargo_args.is_empty() {
 		let Some(args) = shlex::split(&cargo_args) else {
 			build_helper::warning(format!(
@@ -912,6 +921,7 @@ fn build_bloaty_blob(
 			));
 			std::process::exit(1);
 		};
+		has_rustc_separator = args.iter().any(|arg| arg == "--");
 		build_cmd.args(args);
 	}
 
@@ -968,6 +978,16 @@ fn build_bloaty_blob(
 	if let Some(c) = get_jobserver() {
 		c.configure(&mut build_cmd);
 	}
+
+	#[cfg(feature = "metadata-hash")]
+	if fast_metadata_pass && target == RuntimeTarget::Wasm && !has_rustc_separator {
+		// Override LTO only for the temporary Pass-1 cdylib; arguments after `--`
+		// apply only to the top-level crate, so dependency `.rlib` fingerprints
+		// remain identical for Pass 2's full fat-LTO link.
+		build_cmd.args(["--", "-C", "lto=thin"]);
+	}
+	#[cfg(not(feature = "metadata-hash"))]
+	let _ = has_rustc_separator;
 
 	println!("{}", colorize_info_message("Information that should be included in a bug report."));
 	println!("{} {:?}", colorize_info_message("Executing build command:"), build_cmd);

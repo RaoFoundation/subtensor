@@ -1153,7 +1153,6 @@ fn shield_fee_cap_reprices_the_reserved_nonce_before_signing() {
     replies.push(("payment_queryInfo", Some(json!({"partialFee":"10"}))));
     replies.push(("payment_queryInfo", Some(json!({"partialFee":"2"}))));
     replies.push(("state_getRuntimeVersion", Some(version())));
-    replies.push(("state_getStorage", Some(json!(hex_prefixed(&key_bytes)))));
     replies.push(("system_accountNextIndex", Some(json!(62))));
     replies.extend(prepare());
     replies.push(("payment_queryInfo", Some(json!({"partialFee":"10"}))));

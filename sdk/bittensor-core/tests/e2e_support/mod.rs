@@ -53,6 +53,24 @@ impl TestContext {
     pub fn owned_subnet(&self) -> u16 {
         register_subnet(&self.client, &self.alice)
     }
+
+    /// Return an existing non-root subnet when running read-only planning tests
+    /// against a shared `E2E_ENDPOINT`, registering one once if none exists yet.
+    pub fn reusable_owned_subnet(&self) -> u16 {
+        if self._localnet.container_name.is_none() {
+            if let Some(netuid) = self
+                .client
+                .subnets(None)
+                .expect("subnets read")
+                .into_iter()
+                .map(|subnet| subnet.netuid)
+                .find(|&netuid| netuid > 0)
+            {
+                return netuid;
+            }
+        }
+        self.owned_subnet()
+    }
 }
 
 struct Localnet {

@@ -120,11 +120,11 @@ fn apply_unsigned(call: RuntimeCall) {
 #[test]
 fn ledger_receipt_migrates_through_executive() {
     let receipt =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-ledger-succinct.borsh");
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-ledger-succinct.borsh");
     let raw_desc =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-ledger-descriptor.bin");
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-ledger-descriptor.bin");
     let journal =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-ledger-journal.bin");
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-ledger-journal.bin");
     let descriptor = Descriptor::decode(&mut &raw_desc[..]).expect("fixture V1 descriptor");
     let address = AccountId::new(journal[..32].try_into().expect("fixture address"));
     let genesis = sp_core::H256::from_slice(&journal[66..]);
@@ -205,10 +205,11 @@ fn ledger_receipt_migrates_through_executive() {
 #[test]
 fn evm_receipt_migrates_through_executive() {
     let receipt =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-succinct.borsh");
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-succinct.borsh");
     let raw_desc =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-descriptor.bin");
-    let journal = include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-journal.bin");
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-descriptor.bin");
+    let journal =
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-journal.bin");
     let descriptor = Descriptor::decode(&mut &raw_desc[..]).expect("fixture V1 descriptor");
     let address = H160::from_slice(&journal[..20]);
     let genesis = sp_core::H256::from_slice(&journal[54..]);
