@@ -1870,8 +1870,15 @@ impl<T: Config> Pallet<T> {
         new_hotkey: &T::AccountId,
         netuids: Vec<NetUid>,
         retained: &BTreeSet<T::AccountId>,
-        retain_buy_longs: bool,
+        keep_stake: bool,
     ) -> (u64, u64, Weight) {
+        // When `keep_stake` is true, stake remains on `old_hotkey`, so ordinary locks and
+        // buy-long locks must remain on `old_hotkey` as well. Skipping the `LockingColdkeys`
+        // scan keeps `keep_stake = true` bounded to its lightweight weight envelope; any
+        // `SubnetOwnerHotkey` handover is still handled by `set_subnet_owner_hotkey`.
+        if keep_stake {
+            return (0, 0, Weight::zero());
+        }
         let mut locks_to_transfer: Vec<(T::AccountId, NetUid, LockState)> = Vec::new();
         let mut netuids_to_transfer: Vec<(NetUid, bool, bool)> = Vec::new();
         let mut reads: u64 = 0;
@@ -1910,7 +1917,7 @@ impl<T: Config> Pallet<T> {
                 if let Some(lock) = Lock::<T>::get((coldkey.clone(), *netuid, old_hotkey.clone())) {
                     locks_to_transfer.push((coldkey, *netuid, lock));
                 } else if T::Lending::buy_long_uses_hotkey(&coldkey, *netuid, old_hotkey) {
-                    if retain_buy_longs || retained.contains(&coldkey) {
+                    if retained.contains(&coldkey) {
                         if T::Lending::buy_long_lock_hotkey(&coldkey, *netuid).as_ref()
                             == Some(old_hotkey)
                         {
@@ -1971,11 +1978,7 @@ impl<T: Config> Pallet<T> {
                 perpetual_lock,
             )
             .0;
-            let keep_on_old = retained.contains(&coldkey)
-                || (retain_buy_longs
-                    && (T::Lending::buy_long_uses_hotkey(&coldkey, netuid, old_hotkey)
-                        || T::Lending::buy_long_lock_hotkey(&coldkey, netuid).as_ref()
-                            == Some(old_hotkey)));
+            let keep_on_old = retained.contains(&coldkey);
             if keep_on_old {
                 Self::reduce_aggregate_lock(
                     &coldkey,

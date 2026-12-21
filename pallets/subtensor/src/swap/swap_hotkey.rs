@@ -631,6 +631,9 @@ impl<T: Config> Pallet<T> {
                     new_hotkey: new_hotkey.clone(),
                 });
 
+                if !keep_stake {
+                    return Ok(None.into());
+                }
                 let declared = Self::swap_hotkey_v2_dispatch_weight(old_hotkey, &None, keep_stake);
                 let actual = Weight::from_parts(
                     weight.ref_time().min(declared.ref_time()),
@@ -988,6 +991,9 @@ impl<T: Config> Pallet<T> {
             netuid,
         });
 
+        if !keep_stake {
+            return Ok(None.into());
+        }
         let declared = Self::swap_hotkey_v2_dispatch_weight(old_hotkey, &Some(netuid), keep_stake);
         let actual = Weight::from_parts(
             weight.ref_time().min(declared.ref_time()),
