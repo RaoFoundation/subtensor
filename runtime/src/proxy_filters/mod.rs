@@ -153,6 +153,7 @@ type NonTransferAllowed = (
     SubnetIdentityCalls,
     SubnetActivationCalls,
     LockCalls,
+    StakeAndLockCalls,
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,
@@ -202,6 +203,7 @@ type NonCriticalAllowed = (
     SubnetIdentityCalls,
     SubnetActivationCalls,
     LockCalls,
+    StakeAndLockCalls,
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,
@@ -769,7 +771,7 @@ mod tests {
                 | &group_calls::<RootRegistrationCalls>())
                 | &(&group_calls::<HotkeySwapCalls>() | &group_calls::<ColdkeySwapCalls>()));
         let denied = &denied | &group_calls::<(EvmCalls, ContractsCalls, CrowdloanCalls)>();
-        let denied = &denied | &group_calls::<(LockCalls, SubtensorValueCalls, SudoCalls)>();
+        let denied = &denied | &group_calls::<(LockCalls, StakeAndLockCalls, SubtensorValueCalls, SudoCalls)>();
         let denied = &denied | &group_calls::<MultisigCalls>();
         let denied = &denied
             | &group_calls::<(
@@ -1400,7 +1402,6 @@ mod tests {
         assert_eq!(
             allowed_calls(ProxyType::Lock),
             expected(&[
-                "SubtensorModule::add_stake_and_lock",
                 "SubtensorModule::lock_stake",
                 "SubtensorModule::move_lock",
                 "SubtensorModule::set_perpetual_lock",
@@ -1525,6 +1526,7 @@ mod tests {
             GammaDepositAuthorityCalls,
             ServiceCalls,
             LockCalls,
+            StakeAndLockCalls,
             SubtensorValueCalls,
             OwnerKeyCalls,
         )>();
@@ -2257,6 +2259,16 @@ mod tests {
             &ProxyType::SudoUncheckedSetCode,
             &checked
         ));
+    }
+
+    #[test]
+    fn add_stake_and_lock_proxy_permissions_are_least_privilege() {
+        let call_name = "SubtensorModule::add_stake_and_lock";
+        assert!(!allowed_calls(ProxyType::Lock).contains(call_name));
+        assert!(!allowed_calls(ProxyType::Staking).contains(call_name));
+        assert!(allowed_calls(ProxyType::NonTransfer).contains(call_name));
+        assert!(allowed_calls(ProxyType::NonCritical).contains(call_name));
+        assert!(allowed_calls(ProxyType::Any).contains(call_name));
     }
 }
 
