@@ -52,7 +52,7 @@ env:
 jobs:
   verify:
     name: Verify build against mainnet
-    runs-on: ci-docker-heavy
+    runs-on: ci-docker-srtool
     timeout-minutes: 120
     outputs:
       needed: ${{ steps.target.outputs.needed }}
@@ -88,8 +88,9 @@ jobs:
       # Build exactly as the private pipeline that deployed it did: a plain
       # checkout of the commit, the commit's own srtool recipe and toolchain
       # pin, the metadata-hash feature, the fixed seed that makes the build
-      # reproducible, and a fresh cargo home (no runner config) at the same
-      # /build and /cargo-home paths, which are embedded in the wasm.
+      # reproducible, and only the crate/git caches mounted into srtool's
+      # /home/builder/cargo (no host Cargo config), keeping embedded paths
+      # byte-identical.
       - name: Check out the commit to build
         if: steps.target.outputs.needed == 'true'
         uses: actions/checkout@v4
@@ -107,13 +108,14 @@ jobs:
           image="srtool-publish-${SPEC}"
           ( cd source && ./scripts/srtool/build-srtool-image.sh "$image" )
           ( cd source/runtime && { [ -L node-subtensor ] || ln -s . node-subtensor; } )
-          mkdir -p "$RUNNER_TEMP/cargo-home"
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
           docker run --rm --user root --platform=linux/amd64 \
             -e PACKAGE=node-subtensor-runtime \
             -e BUILD_OPTS="--features=metadata-hash" \
             -e PROFILE=production \
             -e CONST_RANDOM_SEED=subtensor-runtime \
-            -v "$RUNNER_TEMP/cargo-home":/cargo-home \
+            -v "$HOME/.cargo/registry":/home/builder/cargo/registry \
+            -v "$HOME/.cargo/git":/home/builder/cargo/git \
             -v "$PWD/source":/build \
             "$image" bash -c "git config --global --add safe.directory /build && \
               /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \
@@ -219,13 +221,14 @@ jobs:
           set -euo pipefail
           ( cd source && ./scripts/srtool/build-srtool-image.sh srtool-verification )
           ( cd source/runtime && { [ -L node-subtensor ] || ln -s . node-subtensor; } )
-          mkdir -p "$RUNNER_TEMP/cargo-home"
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
           docker run --rm --user root --platform=linux/amd64 \
             -e PACKAGE=node-subtensor-runtime \
             -e BUILD_OPTS="--features=metadata-hash" \
             -e PROFILE=production \
             -e CONST_RANDOM_SEED=subtensor-runtime \
-            -v "$RUNNER_TEMP/cargo-home":/cargo-home \
+            -v "$HOME/.cargo/registry":/home/builder/cargo/registry \
+            -v "$HOME/.cargo/git":/home/builder/cargo/git \
             -v "$PWD/source":/build \
             srtool-verification bash -c "git config --global --add safe.directory /build && \
               /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \
