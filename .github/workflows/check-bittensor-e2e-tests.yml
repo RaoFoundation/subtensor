@@ -167,13 +167,15 @@ jobs:
           set -euo pipefail
           manifest=.rust-sdk-e2e-manifest/sdk/bittensor-core/tests/e2e-manifest.json
           trusted_builder=.trusted-rust-sdk-e2e/.github/scripts/build-bittensor-e2e-matrix.py
+          # The builder's default shard count is the single source of truth;
+          # `max-parallel` below must admit all of its shards at once.
           if [[ -x "$trusted_builder" ]]; then
-            "$trusted_builder" "$manifest" "$GITHUB_OUTPUT" 32
+            "$trusted_builder" "$manifest" "$GITHUB_OUTPUT"
           else
             # One-time bootstrap until this PR lands. This is the same strict
-            # all-112 round-robin matrix enforced by the repository test.
+            # all-112 matrix enforced by the repository test.
             .rust-sdk-e2e-manifest/.github/scripts/build-bittensor-e2e-matrix.py \
-              "$manifest" "$GITHUB_OUTPUT" 32
+              "$manifest" "$GITHUB_OUTPUT"
           fi
 
       - name: Pin baseline localnet image for SDK-only changes
