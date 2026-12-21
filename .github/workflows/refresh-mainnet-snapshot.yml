@@ -183,6 +183,8 @@ jobs:
               --install-dir "$install_dir" \
               --update
             echo "$bin_dir" >> "$GITHUB_PATH"
+            # GITHUB_PATH only applies to later steps.
+            export PATH="$bin_dir:$PATH"
           fi
           aws --version
 
