@@ -646,11 +646,16 @@ jobs:
           if (( ${#intent_tests[@]} >= 2 )); then
             shared_container="bittensor-rust-e2e-shared-$$"
             if docker run --rm -d --name "$shared_container" -p 127.0.0.1::9944 "$LOCALNET_IMAGE" >/dev/null; then
-              deadline=$((SECONDS + 180))
+              deadline=$((SECONDS + 60))
               ready=false
               while (( SECONDS < deadline )); do
-                if docker logs "$shared_container" 2>&1 | grep -Fq "Imported #1"; then
+                # Avoid `grep -q` under `pipefail`: closing the pipe early kills
+                # `docker logs` with SIGPIPE once the log exceeds one pipe buffer.
+                if docker logs "$shared_container" 2>&1 | grep -F "Imported #1" >/dev/null; then
                   ready=true
+                  break
+                fi
+                if [[ "$(docker inspect -f '{{.State.Running}}' "$shared_container" 2>/dev/null || true)" != true ]]; then
                   break
                 fi
                 sleep 1
