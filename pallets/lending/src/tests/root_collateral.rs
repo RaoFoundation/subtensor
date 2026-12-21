@@ -1221,3 +1221,65 @@ fn swap_hotkey_basket_weight_is_storage_free_and_zero_on_keep_stake() {
         );
     });
 }
+
+#[test]
+fn root_validator_with_many_zero_short_stakers_and_basket_rows_can_swap_hotkey() {
+    new_test_ext().execute_with(|| {
+        let owner_ck = U256::from(500_000);
+        let old_hk = U256::from(500_001);
+        let new_hk = U256::from(500_002);
+        let new_hk_2 = U256::from(500_003);
+
+        fund(&owner_ck, 100 * RAO);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &owner_ck, &old_hk
+        ));
+        pallet_subtensor::NetworkRegisteredAt::<Test>::insert(NetUid::ROOT, 0);
+        pallet_subtensor::NetworksAdded::<Test>::insert(NetUid::ROOT, true);
+
+        // Give 300 (> 256) ordinary zero-short root stakers stake on old_hk.
+        for i in 0..300u64 {
+            let staker = U256::from(600_000 + i);
+            give_stake(staker, old_hk, NetUid::ROOT, RAO);
+        }
+        // Populate 2,500 (> 2,048) BasketClaimed rows on old_hk.
+        for i in 0..2_500u64 {
+            pallet_subtensor::BasketClaimed::<Test>::insert(old_hk, U256::from(700_000 + i), 1i128);
+        }
+
+        // Single-subnet ROOT swap must NOT fail with HotkeySwapTooHeavy.
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner_ck),
+            old_hk,
+            new_hk,
+            Some(NetUid::ROOT),
+            false,
+        ));
+        assert_eq!(
+            pallet_subtensor::BasketClaimed::<Test>::iter_prefix(old_hk).count(),
+            0
+        );
+        assert_eq!(
+            pallet_subtensor::BasketClaimed::<Test>::iter_prefix(new_hk).count(),
+            2_500
+        );
+
+        // Advance past hotkey swap cooldown and verify all-subnets swap also succeeds.
+        frame_system::Pallet::<Test>::set_block_number(100_000);
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner_ck),
+            new_hk,
+            new_hk_2,
+            None,
+            false,
+        ));
+        assert_eq!(
+            pallet_subtensor::BasketClaimed::<Test>::iter_prefix(new_hk).count(),
+            0
+        );
+        assert_eq!(
+            pallet_subtensor::BasketClaimed::<Test>::iter_prefix(new_hk_2).count(),
+            2_500
+        );
+    });
+}

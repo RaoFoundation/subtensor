@@ -90,101 +90,18 @@ impl<T: Config> Pallet<T> {
         )
     }
 
-    /// Bounded count of basket rows keyed by `old_hotkey` that a root-touching swap moves.
-    /// Stops as soon as `limit` is exceeded so post-auth admission checks stay bounded.
-    fn basket_claimed_swap_rows_bounded(old_hotkey: &T::AccountId, limit: u64) -> (u64, bool) {
-        let mut total = 0u64;
-        let cap = limit.saturating_add(1);
-
-        let rem = cap.saturating_sub(total) as usize;
-        total = total.saturating_add(
-            BasketClaimed::<T>::iter_prefix(old_hotkey)
-                .take(rem)
-                .count() as u64,
-        );
-        if total > limit {
-            return (total, false);
-        }
-        let rem = cap.saturating_sub(total) as usize;
-        total = total.saturating_add(
-            PendingBasketDeposits::<T>::iter_prefix(old_hotkey)
-                .take(rem)
-                .count() as u64,
-        );
-        if total > limit {
-            return (total, false);
-        }
-        let rem = cap.saturating_sub(total) as usize;
-        total = total.saturating_add(
-            BasketLiquidityUsed::<T>::iter_prefix(old_hotkey)
-                .take(rem)
-                .count() as u64,
-        );
-        if total > limit {
-            return (total, false);
-        }
-        let rem = cap.saturating_sub(total) as usize;
-        total = total.saturating_add(
-            DeferredBasketRates::<T>::iter_prefix(old_hotkey)
-                .take(rem)
-                .count() as u64,
-        );
-        if total > limit {
-            return (total, false);
-        }
-        for (_, debts) in DeferredBasketDebts::<T>::iter_prefix(old_hotkey) {
-            total = total.saturating_add(debts.len().max(1) as u64);
-            if total > limit {
-                return (total, false);
-            }
-        }
-        let rem = cap.saturating_sub(total) as usize;
-        total = total.saturating_add(
-            DeferredBasketConversions::<T>::iter_prefix((old_hotkey,))
-                .take(rem)
-                .count() as u64,
-        );
-        if total > limit {
-            return (total, false);
-        }
-        let rem = cap.saturating_sub(total) as usize;
-        total = total.saturating_add(
-            DeferredBasketCashClaimed::<T>::iter_prefix(old_hotkey)
-                .take(rem)
-                .count() as u64,
-        );
-        if total > limit {
-            return (total, false);
-        }
-        (total, true)
-    }
-
     /// Post-auth, pre-mutation admission check for root-touching stake-moving hotkey swaps:
-    /// enforces both the bounded basket-row cap and the aggregate root-lending weight bound
-    /// across all moving root stakers before any state is mutated.
+    /// enforces the aggregate root-lending weight bound across moving root stakers that
+    /// actually hold locked root-short collateral (`root_stake_locked > 0`). Ordinary
+    /// zero-short root stakers and `BasketClaimed` rows are not rejected here; their
+    /// actual work is metered post-dispatch.
     fn ensure_root_swap_within_bounds(
         old_hotkey: &T::AccountId,
-        new_hotkey: &T::AccountId,
-        swapping_coldkey: &T::AccountId,
         prepared_stake: Option<&PreparedHotkeyStake<T::AccountId>>,
+        retained: &BTreeSet<T::AccountId>,
         weight: &mut Weight,
     ) -> DispatchResult {
-        let (basket_rows, basket_ok) =
-            Self::basket_claimed_swap_rows_bounded(old_hotkey, Self::MAX_SWAP_HOTKEY_BASKET_ROWS);
-        weight.saturating_accrue(T::DbWeight::get().reads(basket_rows.saturating_add(7)));
-        ensure!(
-            basket_ok,
-            sp_runtime::DispatchError::Other("HotkeySwapTooHeavy")
-        );
-
         let root_bound = T::Lending::root_hotkey_swap_bound();
-        let retained = Self::retained_swap_stakers(
-            old_hotkey,
-            new_hotkey,
-            NetUid::ROOT,
-            swapping_coldkey,
-            prepared_stake,
-        );
         let root_coldkeys = prepared_stake
             .and_then(|p| p.coldkeys_by_netuid.get(&NetUid::ROOT))
             .map(Vec::as_slice)
@@ -192,6 +109,9 @@ impl<T: Config> Pallet<T> {
         let mut total_lending = Weight::zero();
         for ck in root_coldkeys {
             if retained.contains(ck) {
+                continue;
+            }
+            if T::Lending::root_stake_locked(ck, old_hotkey) == 0 {
                 continue;
             }
             let w = T::Lending::root_hotkey_swap_weight(ck, old_hotkey);
@@ -643,9 +563,8 @@ impl<T: Config> Pallet<T> {
                 if !keep_stake {
                     Self::ensure_root_swap_within_bounds(
                         old_hotkey,
-                        new_hotkey,
-                        &coldkey,
                         prepared_stake.as_ref(),
+                        &BTreeSet::new(),
                         &mut weight,
                     )?;
                 }
@@ -944,12 +863,13 @@ impl<T: Config> Pallet<T> {
             Error::<T>::NotEnoughBalanceToPaySwapHotKey
         );
 
+        let retained =
+            Self::retained_swap_stakers(old_hotkey, new_hotkey, netuid, coldkey, prepared_stake);
         if !keep_stake && netuid == NetUid::ROOT {
             Self::ensure_root_swap_within_bounds(
                 old_hotkey,
-                new_hotkey,
-                coldkey,
                 prepared_stake,
+                &retained,
                 &mut weight,
             )?;
         }
@@ -977,8 +897,6 @@ impl<T: Config> Pallet<T> {
         }
 
         // 9. Swap the stake locks
-        let retained =
-            Self::retained_swap_stakers(old_hotkey, new_hotkey, netuid, coldkey, prepared_stake);
         let (reads, writes, lending) = Self::swap_hotkey_locks_on_subnet_except_with_keep_stake(
             old_hotkey, new_hotkey, netuid, &retained, keep_stake,
         );
