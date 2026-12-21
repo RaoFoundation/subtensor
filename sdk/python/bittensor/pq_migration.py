@@ -406,6 +406,22 @@ def recover_rolling_keypair(
 
     remaining = limit - 1
     cursor = hint + 1
+    # 1. Probe a small forward window first, then the recent reorg window right
+    # below hint before scanning up to 100k forward indices on a >1-tx reorg.
+    near_forward = min(remaining, _ROLLING_REORG_WINDOW, 0xFFFF_FFFF - cursor + 1)
+    if near_forward > 0:
+        found = _probe(cursor, near_forward)
+        if found is not None:
+            return found
+        cursor += near_forward
+        remaining -= near_forward
+
+    recent_start = max(0, hint - _ROLLING_REORG_WINDOW) if hint > 0 else 0
+    if hint > 1 and recent_start < hint - 1:
+        found = _probe(recent_start, hint - 1 - recent_start)
+        if found is not None:
+            return found
+
     while remaining > 0 and cursor <= 0xFFFF_FFFF:
         chunk = min(remaining, _ROLLING_SCAN_CHUNK, 0xFFFF_FFFF - cursor + 1)
         found = _probe(cursor, chunk)
@@ -414,12 +430,8 @@ def recover_rolling_keypair(
         cursor += chunk
         remaining -= chunk
 
-    # 2. Reorg fallback: probe recent indices right below hint, then [0, recent_start).
-    if hint > 0:
-        recent_start = max(0, hint - _ROLLING_REORG_WINDOW)
-        found = _probe(recent_start, hint - 1 - recent_start)
-        if found is not None:
-            return found
+    # 2. Deep reorg fallback: probe [0, recent_start).
+    if recent_start > 0:
         cursor = 0
         fallback_end = min(recent_start, limit)
         while cursor < fallback_end:

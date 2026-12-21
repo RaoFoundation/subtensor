@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   update-chainspecs:
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     permissions:
       contents: write
     env:

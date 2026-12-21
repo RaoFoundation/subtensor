@@ -5,7 +5,8 @@ name: Build bittensor-core wheels
 # bittensor-core). The crate builds as an abi3-py310 extension, so one wheel
 # per platform covers every supported CPython:
 #
-#   manylinux x86_64 (self-hosted) + aarch64 (GitHub-hosted arm runner,
+#   manylinux x86_64 (ubuntu-latest for releases; ci-docker-heavy for PR
+#   checks) + aarch64 (GitHub-hosted arm runner,
 #   built natively in the manylinux_2_28 image), macOS arm64 + x86_64
 #   (GitHub-hosted macos-15; x86_64 is cross-compiled — Xcode carries both
 #   SDKs, and that wheel ships without the RISC Zero prover), plus an
@@ -41,11 +42,11 @@ on:
         default: core-dist
       linux-x86_64-runner:
         description: >-
-          JSON runs-on value for the Linux x86_64 leg. Defaults to the
-          self-hosted release runner; pull request callers pass a
-          GitHub-hosted label so PR code never runs on it.
+          JSON runs-on value for the Linux x86_64 leg. Defaults to
+          ubuntu-latest so release callers stay isolated from pull-request
+          runners; non-publishing PR checks pass a self-hosted label.
         type: string
-        default: '["self-hosted","fireactions-turbo-8"]'
+        default: '"ubuntu-latest"'
       built-marker-key:
         description: >-
           Cache key prefix of a marker recording that a leg already built
@@ -58,11 +59,14 @@ on:
 jobs:
   linux:
     name: Linux ${{ matrix.target }}
-    # aarch64 builds natively on GitHub's hosted arm runner (free on public
-    # repos; the fireactions fleet is x86_64-only). The cross gcc in the
-    # aarch64 manylinux cross image cannot build the RISC Zero prover's C++
-    # kernels (`std::inclusive_scan` missing); the native manylinux image's
-    # gcc-toolset can.
+    # x86_64 defaults to ubuntu-latest for publishing release callers so
+    # published wheels stay isolated from pull-request runners; PR checks
+    # override linux-x86_64-runner to ci-docker-heavy. aarch64 builds natively
+    # on GitHub's hosted arm runner (free on public repos; the self-hosted
+    # runners are x86_64-only). The cross gcc in the aarch64 manylinux cross
+    # image cannot build the RISC Zero prover's C++ kernels
+    # (`std::inclusive_scan` missing); the native manylinux image's gcc-toolset
+    # can.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -109,53 +113,6 @@ jobs:
           print(f"bittensor-core version stamped to {version}")
           EOF
 
-      # The sdist is the fallback for platforms without a wheel; build it
-      # once, alongside the x86_64 wheel. Not via maturin-action: its native
-      # (non-docker) path pip-installs helpers into the system Python, which
-      # the runner's PEP 668 (externally-managed) Python refuses. uv runs
-      # maturin's PEP 517 sdist hook in an isolated env instead. maturin's
-      # sdist hook still shells out to `cargo metadata` (no compilation), so
-      # the pinned toolchain from rust-toolchain.toml is installed first.
-      #
-      # This step runs BEFORE the docker wheel build: the docker build runs
-      # as root, and if it creates dist/ first, this host-side step cannot
-      # write into it (the wheel written into a runner-owned dist/ is fine).
-      - name: Build sdist
-        if: matrix.target == 'x86_64' && steps.built.outputs.cache-hit != 'true'
-        working-directory: sdk/bittensor-core-py
-        run: |
-          if ! command -v cargo >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            export PATH="$HOME/.cargo/bin:$PATH"
-            rustup toolchain install
-          fi
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          export PATH="$HOME/.local/bin:$PATH"
-          uv build --sdist --out-dir ../../dist
-
-          # Maturin prunes crates outside the bindings' graph, but Cargo
-          # still opens every local workspace patch when installing the sdist.
-          shopt -s nullglob
-          archives=(../../dist/bittensor_core-*.tar.gz)
-          [ "${#archives[@]}" -eq 1 ]
-          archive=${archives[0]}
-          source_dir=$(mktemp -d)
-          trap 'rm -rf "$source_dir"' EXIT
-          tar -xzf "$archive" -C "$source_dir"
-          package=${archive##*/}
-          package=${package%.tar.gz}
-          for patch in evm-gasometer hickory-dns risc0-circuit-rv32im risc0-zkvm sc-informant; do
-            cp -a "../../vendor/$patch" "$source_dir/$package/vendor/"
-          done
-          # The included Frontier and Polkadot SDK crates inherit workspace
-          # package and dependency settings from their root manifests.
-          cp ../../vendor/frontier/Cargo.toml "$source_dir/$package/vendor/frontier/"
-          cp ../../vendor/polkadot-sdk/Cargo.toml "$source_dir/$package/vendor/polkadot-sdk/"
-          cargo metadata --offline --format-version 1 \
-            --manifest-path "$source_dir/$package/Cargo.toml" >/dev/null
-          tar -czf "$source_dir/repacked.tar.gz" -C "$source_dir" "$package"
-          mv "$source_dir/repacked.tar.gz" "$archive"
-
       # Default features include "ledger". On Linux hidapi uses its pure-Rust
       # hidraw backend (linux-native-basic-udev), which links no libudev and
       # no C, so the wheel stays manylinux-compliant with Ledger support in.
@@ -171,9 +128,29 @@ jobs:
       # __ARM_ARCH") and the RISC Zero kernels; the 2_28 image carries a
       # modern gcc. x86_64 stays on auto (manylinux2014) for the wider glibc
       # floor.
+      # Manylinux builds run inside an isolated container without R2 sccache
+      # access; cache Cargo target artifacts across runs keyed by Cargo.lock
+      # and rust-toolchain.toml.
+      - name: Cache Cargo build artifacts (Linux)
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+          key: core-wheel-build-linux-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            core-wheel-build-linux-${{ matrix.target }}-
+
       - name: Build wheel (manylinux)
         if: steps.built.outputs.cache-hit != 'true'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        env:
+          # Skip sudo in maturin-action's post-build target chown on sudo-less
+          # x86_64 runners; keep chown on hosted aarch64 so actions/cache can
+          # archive target/ cleanly.
+          RUNNER_ALLOW_RUNASROOT: ${{ matrix.target == 'x86_64' && '1' || '' }}
+          CARGO_INCREMENTAL: "0"
         with:
           working-directory: sdk/bittensor-core-py
           command: build
@@ -204,9 +181,110 @@ jobs:
           path: .core-wheel-built
           key: ${{ env.BUILT_MARKER }}
 
+  # Build the source distribution in parallel with the manylinux wheels so
+  # x86_64 wheel compilation starts immediately. Not via maturin-action: its
+  # native path pip-installs helpers into the system Python, which PEP 668
+  # refuses; uv runs maturin's PEP 517 sdist hook in an isolated env instead.
+  sdist:
+    name: Source distribution
+    runs-on: ${{ fromJSON(inputs.linux-x86_64-runner) }}
+    timeout-minutes: 30
+    env:
+      BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-sdist', inputs.built-marker-key) || '' }}
+    steps:
+      - name: Look up an earlier build of these inputs
+        id: built
+        if: env.BUILT_MARKER != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .core-wheel-built
+          key: ${{ env.BUILT_MARKER }}
+          lookup-only: true
+
+      - uses: actions/checkout@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Stamp version
+        if: inputs.version != '' && steps.built.outputs.cache-hit != 'true'
+        env:
+          CORE_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          import re
+          from pathlib import Path
+          version = os.environ["CORE_VERSION"]
+          path = Path("sdk/bittensor-core-py/pyproject.toml")
+          text, count = re.subn(
+              r'^version = ".*"$', f'version = "{version}"', path.read_text(), count=1, flags=re.M
+          )
+          assert count == 1, "version line not found in sdk/bittensor-core-py/pyproject.toml"
+          path.write_text(text)
+          print(f"bittensor-core version stamped to {version}")
+          EOF
+
+      - name: Build sdist
+        if: steps.built.outputs.cache-hit != 'true'
+        working-directory: sdk/bittensor-core-py
+        run: |
+          if ! command -v cargo >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup toolchain install
+          fi
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
+            export PATH="$HOME/.local/bin:$PATH"
+          fi
+          uv build --sdist --out-dir ../../dist
+
+          # Maturin prunes crates outside the bindings' graph, but Cargo
+          # still opens every local workspace patch when installing the sdist.
+          shopt -s nullglob
+          archives=(../../dist/bittensor_core-*.tar.gz)
+          [ "${#archives[@]}" -eq 1 ]
+          archive=${archives[0]}
+          source_dir=$(mktemp -d)
+          trap 'rm -rf "$source_dir"' EXIT
+          tar -xzf "$archive" -C "$source_dir"
+          package=${archive##*/}
+          package=${package%.tar.gz}
+          for patch in evm-gasometer hickory-dns risc0-circuit-rv32im risc0-zkvm sc-informant; do
+            cp -a "../../vendor/$patch" "$source_dir/$package/vendor/"
+          done
+          # The included Frontier and Polkadot SDK crates inherit workspace
+          # package and dependency settings from their root manifests.
+          cp ../../vendor/frontier/Cargo.toml "$source_dir/$package/vendor/frontier/"
+          cp ../../vendor/polkadot-sdk/Cargo.toml "$source_dir/$package/vendor/polkadot-sdk/"
+          cargo metadata --offline --format-version 1 \
+            --manifest-path "$source_dir/$package/Cargo.toml" >/dev/null
+          tar -czf "$source_dir/repacked.tar.gz" -C "$source_dir" "$package"
+          mv "$source_dir/repacked.tar.gz" "$archive"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          name: ${{ inputs.artifact-prefix }}-sdist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Record the build of these inputs
+        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
+        run: mkdir -p .core-wheel-built && printf '%s\n' "$BUILT_MARKER" > .core-wheel-built/key
+
+      - name: Save the build marker
+        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .core-wheel-built
+          key: ${{ env.BUILT_MARKER }}
+
   macos:
     name: macOS ${{ matrix.target }}
-    # GitHub-hosted: the fireactions fleet is Linux-only, and macOS minutes
+    # GitHub-hosted: the self-hosted runners are Linux-only, and macOS minutes
     # are free on public repos. macos-15 is arm64; the x86_64 wheel is
     # cross-compiled from the same runner.
     runs-on: macos-15
@@ -270,9 +348,22 @@ jobs:
       # feature). The SDK detects the missing prover and reports it.
       # pyo3/extension-module is listed again because CLI features replace
       # the pyproject [tool.maturin] features.
+      - name: Cache Cargo build artifacts (macOS)
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+          key: core-wheel-build-macos-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            core-wheel-build-macos-${{ matrix.target }}-
+
       - name: Build wheel
         if: steps.built.outputs.cache-hit != 'true'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        env:
+          CARGO_INCREMENTAL: "0"
         with:
           working-directory: sdk/bittensor-core-py
           command: build

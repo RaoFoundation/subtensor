@@ -21,12 +21,12 @@ import sys
 from pathlib import Path
 
 EXPECTED_TESTS = 112
-DEFAULT_SHARDS = 32
+DEFAULT_SHARDS = 48
 DEFAULT_SECONDS = 35
 MAX_SECONDS = 3600
 HEAVY_SHARD_SECONDS = 300
 MAX_HEAVY_SHARDS = 2
-HEAVY_RUNNER = ["self-hosted", "fireactions-turbo-16"]
+HEAVY_RUNNER = "ci-docker-standard"
 TEST_NAME = re.compile(r"^(?:intent|test)_[A-Za-z0-9_]+$")
 
 

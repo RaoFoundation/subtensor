@@ -1,5 +1,5 @@
 name: "Build production node binary"
-description: "Build and validate a production node binary for one Linux architecture"
+description: "Build and validate a node binary (production profile by default) for one Linux architecture"
 
 inputs:
   arch:
@@ -8,6 +8,9 @@ inputs:
   target:
     description: "Rust target triple"
     required: true
+  profile:
+    description: "Cargo profile; published images use production"
+    default: "production"
   sccache-credential-mode:
     description: "reader, auto for trusted write-through CI, or writer for mandatory maintenance"
     default: "reader"
@@ -26,9 +29,9 @@ runs:
   steps:
     - uses: ./.github/actions/rust-setup
       with:
-        # cross mounts Cargo configuration into its build container. Avoid
-        # selecting the host's mold binary, which is not present there.
-        fast-linker: "false"
+        # amd64 builds run natively on the host where mold is available;
+        # arm64 runs inside a cross container without the host's mold binary.
+        fast-linker: ${{ inputs.arch == 'amd64' && 'true' || 'false' }}
         sccache-credential-mode: ${{ inputs.sccache-credential-mode }}
         sccache-writer-access-key-id: ${{ inputs.sccache-writer-access-key-id }}
         sccache-writer-secret-access-key: ${{ inputs.sccache-writer-secret-access-key }}
@@ -69,27 +72,27 @@ runs:
       env:
         ARCH: ${{ inputs.arch }}
         TARGET: ${{ inputs.target }}
+        PROFILE: ${{ inputs.profile }}
       run: |
         set -euo pipefail
         rust_sysroot=$(rustc --print sysroot)
         export LD_LIBRARY_PATH="${rust_sysroot}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
         export WASM_BUILD_WORKSPACE_HINT="$GITHUB_WORKSPACE"
         build_args=(
-          --target "$TARGET"
           --package node-subtensor
-          --profile production
+          --profile "$PROFILE"
           --features metadata-hash
           --locked
         )
         case "$ARCH:$TARGET" in
           amd64:x86_64-unknown-linux-gnu)
-            # The runner is already x86_64 Linux with all native dependencies.
-            # Staying on the host keeps this compile behind the active R2
-            # sccache wrapper; cross containers have a separate process boundary.
+            # Build natively without an explicit --target so proc-macros and
+            # dependencies share the host sccache graph with release node and
+            # metadata-hash runtime builds instead of compiling twice.
             cargo build "${build_args[@]}"
             ;;
           arm64:aarch64-unknown-linux-gnu)
-            cross build "${build_args[@]}"
+            cross build --target "$TARGET" "${build_args[@]}"
             ;;
           *)
             echo "Unsupported production architecture/target: $ARCH/$TARGET" >&2
@@ -102,9 +105,14 @@ runs:
       env:
         ARCH: ${{ inputs.arch }}
         TARGET: ${{ inputs.target }}
+        PROFILE: ${{ inputs.profile }}
       run: |
         set -euo pipefail
-        binary="target/${TARGET}/production/node-subtensor"
+        if [[ "$ARCH:$TARGET" == "amd64:x86_64-unknown-linux-gnu" ]]; then
+          binary="target/${PROFILE}/node-subtensor"
+        else
+          binary="target/${TARGET}/${PROFILE}/node-subtensor"
+        fi
         test -x "$binary"
 
         machine=$(readelf -h "$binary" | awk -F: '/Machine:/ {gsub(/^[[:space:]]+/, "", $2); print $2}')
@@ -122,4 +130,4 @@ runs:
     - name: Report production compiler cache
       if: always()
       shell: bash
-      run: .github/scripts/sccache-report.sh "Production ${{ inputs.arch }} compiler cache"
+      run: .github/scripts/sccache-report.sh "Node ${{ inputs.profile }} ${{ inputs.arch }} compiler cache"
