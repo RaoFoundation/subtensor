@@ -10,13 +10,15 @@ if [ ! -L node-subtensor ]; then
 fi
 cd ..
 
+mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
 docker run --rm --user root --platform=linux/amd64 \
     -e PACKAGE=node-subtensor-runtime \
     -e BUILD_OPTS="--features=metadata-hash" \
     -e PROFILE=production \
     -e CONST_RANDOM_SEED=subtensor-runtime \
-    -v $HOME/.cargo:/cargo-home \
-    -v $(pwd):/build \
+    -v "$HOME/.cargo/registry":/home/builder/cargo/registry \
+    -v "$HOME/.cargo/git":/home/builder/cargo/git \
+    -v "$(pwd)":/build \
     -it srtool bash -c "git config --global --add safe.directory /build && \
              /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \
              BUILD_EXIT_CODE=\$?; \
