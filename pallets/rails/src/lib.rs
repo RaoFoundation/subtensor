@@ -542,6 +542,12 @@ pub mod pallet {
     #[pallet::storage]
     pub type Markets<T> = StorageMap<_, Twox64Concat, NetUid, Market, OptionQuery>;
 
+    /// MAP ( netuid ) --> TAO | What the dissolution of the market's subnet paid the alpha
+    /// vault for its stake there and the subnet's tokens have not redeemed yet. Their
+    /// shares divide it.
+    #[pallet::storage]
+    pub type DissolvedPot<T> = StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery>;
+
     /// DMAP ( netuid, bridge ) --> shares | Shares of the subnet's vault outstanding on the
     /// bridge's spoke, as its alpha token.
     #[pallet::storage]
@@ -1011,9 +1017,7 @@ pub mod pallet {
             let accounts = [
                 Self::hub_account(),
                 Self::reserve_account(),
-                Self::vault_account(NetUid::from(0)),
-                Self::vault_account(NetUid::from(1)),
-                Self::vault_account(NetUid::from(256)),
+                Self::alpha_vault(),
                 Self::hook_account(),
             ];
             for (position, account) in accounts.iter().enumerate() {
@@ -1921,11 +1925,12 @@ impl<T: Config> Pallet<T> {
         <T as Config>::PalletId::get().into_sub_account_truncating(*b"tao/")
     }
 
-    /// The account that stakes and spends on `netuid` for the hub, and owns the subnet's
-    /// index hotkey. Staking keeps the existential deposit in it: the first stake or spend
-    /// uses that much less than it was given, once.
-    pub fn vault_account(netuid: NetUid) -> T::AccountId {
-        <T as Config>::PalletId::get().into_sub_account_truncating((*b"vlt/", netuid))
+    /// The account that stakes and spends on every subnet for the hub, and owns every
+    /// subnet's index hotkey ([`rails::ALPHA_VAULT_ACCOUNT`]): no key, of any scheme, signs
+    /// for it. Staking keeps the existential deposit in it: the first stake or spend uses
+    /// that much less than it was given, once.
+    pub fn alpha_vault() -> T::AccountId {
+        Self::decode_account(&subtensor_runtime_common::rails::ALPHA_VAULT_ACCOUNT)
     }
 
     /// At least the weight of an exit to `destination`: the heavier of the two routes that
@@ -1958,9 +1963,7 @@ impl<T: Config> Pallet<T> {
         match source {
             SpokeAsset::Stable | SpokeAsset::Tao => Weight::zero(),
             // One unstake, at the index hotkey.
-            SpokeAsset::Alpha(netuid) => {
-                T::Staking::unstake_walk_weight(&Self::vault_account(netuid), 0)
-            }
+            SpokeAsset::Alpha(_) => T::Staking::unstake_walk_weight(&Self::alpha_vault(), 0),
             // An unstake at each validator.
             SpokeAsset::Basket(basket) => {
                 T::Staking::unstake_walk_weight(&Self::basket_account(basket), 0).saturating_mul(

@@ -1105,7 +1105,7 @@ fn a_deposit_becomes_credit_at_the_service_in_one_step() {
         // tUSD at the vault, and the vault holds the TAO that keeps its account and no
         // more. Nothing is paid on the spoke, so the hub sends it nothing.
         assert_hub_empty();
-        let vault = Rails::vault_account(netuid(LIUM));
+        let vault = Rails::alpha_vault();
         assert_eq!(Tusd::balance(&vault), TusdBalance::from(0));
         assert_eq!(
             Balances::free_balance(&vault),

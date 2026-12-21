@@ -69,7 +69,7 @@ impl<T: Config> Pallet<T> {
         Self::decode_account(&rails::TAO_HOTKEY_ACCOUNT)
     }
 
-    fn decode_account(bytes: &[u8; 32]) -> T::AccountId {
+    pub(crate) fn decode_account(bytes: &[u8; 32]) -> T::AccountId {
         T::AccountId::decode(&mut &bytes[..]).unwrap_or_else(|_| Self::reserve_account())
     }
 

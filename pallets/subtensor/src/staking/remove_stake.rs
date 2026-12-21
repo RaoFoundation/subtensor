@@ -1009,7 +1009,12 @@ impl<T: Config> Pallet<T> {
                 // Cannot fail the whole transaction if this transfer fails
                 distributed_tao_value_u128 = distributed_tao_value_u128
                     .saturating_add(transfer.1.to_u128().unwrap_or(0_u128));
-                let _ = Self::transfer_tao_from_subnet(netuid, transfer.0, *transfer.1);
+                let paid = Self::transfer_tao_from_subnet(netuid, transfer.0, *transfer.1);
+                if paid.is_ok() && subtensor_runtime_common::rails::is_alpha_vault(transfer.0) {
+                    RailsDissolvedTao::<T>::mutate(netuid, |tao| {
+                        *tao = tao.saturating_add(*transfer.1)
+                    });
+                }
             }
         }
 

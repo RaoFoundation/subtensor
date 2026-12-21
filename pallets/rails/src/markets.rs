@@ -116,7 +116,7 @@ impl<T: Config> Pallet<T> {
         let SubnetStatus::Live { generation } = T::Staking::subnet_status(netuid) else {
             return Err(Error::<T>::SubnetUnknown.into());
         };
-        T::Staking::open_index(netuid, &Self::vault_account(netuid))?;
+        T::Staking::open_index(netuid, &Self::alpha_vault())?;
         Markets::<T>::insert(
             netuid,
             Market {

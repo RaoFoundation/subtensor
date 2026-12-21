@@ -292,6 +292,16 @@ impl pallet_tusd::Config for Test {
 #[storage_alias]
 pub type OracleStale = StorageValue<MockOracle, bool, frame_support::pallet_prelude::ValueQuery>;
 
+/// What the dissolution of a subnet paid the alpha vault: [`pay_out_dissolved`].
+#[storage_alias]
+pub type DissolvedTao = StorageMap<
+    MockOracle,
+    frame_support::Identity,
+    NetUid,
+    TaoBalance,
+    frame_support::pallet_prelude::ValueQuery,
+>;
+
 pub struct MockOracle;
 impl pallet_liquidity_book::TaoUsdOracle for MockOracle {
     fn tao_usd_price() -> Option<u64> {
@@ -590,6 +600,10 @@ impl RailsStaking<AccountId> for MockStaking {
         Weight::from_parts(CLAIM_WEIGHT, 0)
     }
 
+    fn take_dissolved_tao(netuid: NetUid) -> TaoBalance {
+        DissolvedTao::take(netuid)
+    }
+
     fn is_unused(account: &AccountId) -> bool {
         StakingHotkeys::get(account) == 0
     }
@@ -749,9 +763,16 @@ pub fn accrue_root(basket: u16, validator: AccountId, tao: u64) {
 
 /// Emissions: the vault of `netuid` earns `alpha`, and the TAO to pay it out exists.
 pub fn accrue(netuid: u16, alpha: u64) {
-    let vault = Rails::vault_account(NetUid::from(netuid));
+    let vault = Rails::alpha_vault();
     Staked::mutate((vault, NetUid::from(netuid)), |staked| *staked += alpha);
     fund_tao(SUBNET_POOL, alpha / ALPHA_PER_TAO);
+}
+
+/// The dissolution of `netuid` pays the alpha vault `tao` for its stake there, and the
+/// staking pallet counts it for the subnet.
+pub fn pay_out_dissolved(netuid: u16, tao: u64) {
+    fund_tao(Rails::alpha_vault(), tao);
+    DissolvedTao::mutate(NetUid::from(netuid), |paid| *paid += TaoBalance::from(tao));
 }
 
 pub fn fund_tao(who: AccountId, tao: u64) {

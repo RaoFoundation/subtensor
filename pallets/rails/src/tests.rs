@@ -253,10 +253,13 @@ pub(crate) fn flush() -> Vec<Outbound> {
     sent
 }
 
-/// Puts the existential deposit in the vault account of a subnet, as its first stake or
-/// spend would leave it there, so that a test can count in whole amounts.
-pub(crate) fn keep_vault_alive(raw: u16) {
-    fund_tao(Rails::vault_account(netuid(raw)), EXISTENTIAL_DEPOSIT);
+/// Puts the existential deposit in the alpha vault, as its first stake or spend would
+/// leave it there, so that a test can count in whole amounts. The vault is the same for
+/// every subnet: it needs the deposit once.
+pub(crate) fn keep_vault_alive(_netuid: u16) {
+    let vault = Rails::alpha_vault();
+    let held = u64::from(Balances::free_balance(&vault));
+    fund_tao(vault, EXISTENTIAL_DEPOSIT.saturating_sub(held));
 }
 
 /// Opens a market for a new subnet and lists its token on Base.
@@ -301,7 +304,7 @@ pub(crate) fn assert_invariants() {
     Rails::do_try_state().unwrap();
     // A live market's vault covers its shares.
     for (market, terms) in Markets::<Test>::iter() {
-        let staked: u64 = MockStaking::staked(&Rails::vault_account(market), market).into();
+        let staked: u64 = MockStaking::staked(&Rails::alpha_vault(), market).into();
         if matches!(
             MockStaking::subnet_status(market),
             SubnetStatus::Live { .. }
@@ -1002,9 +1005,14 @@ fn opening_a_market_opens_the_index_for_its_vault() {
             (500 * UNIT).into()
         ));
 
-        let vault = Rails::vault_account(netuid(CHUTES));
+        let vault = Rails::alpha_vault();
         assert_eq!(OpenedIndexes::get(netuid(CHUTES)), Some(vault.clone()));
-        assert_ne!(vault, Rails::vault_account(netuid(LIUM)));
+        // One keyless vault for every subnet, off both curves.
+        assert_eq!(
+            codec::Encode::encode(&vault),
+            subtensor_runtime_common::rails::ALPHA_VAULT_ACCOUNT.to_vec()
+        );
+        assert!(subtensor_runtime_common::rails::is_hub_account(&vault));
         assert_ne!(vault, Rails::hub_account());
         assert_ne!(vault, Rails::reserve_account());
         let market = Markets::<Test>::get(netuid(CHUTES)).unwrap();
@@ -1512,7 +1520,7 @@ fn a_refused_sale_gives_the_tokens_back() {
             },
         );
         flush();
-        let staked = MockStaking::staked(&Rails::vault_account(netuid(CHUTES)), netuid(CHUTES));
+        let staked = MockStaking::staked(&Rails::alpha_vault(), netuid(CHUTES));
 
         // The seller wants more dollars than the tokens fetch.
         let mut order = order(
@@ -1528,7 +1536,7 @@ fn a_refused_sale_gives_the_tokens_back() {
 
         // The vault still holds the alpha and the spoke mints the shares again.
         assert_eq!(
-            MockStaking::staked(&Rails::vault_account(netuid(CHUTES)), netuid(CHUTES)),
+            MockStaking::staked(&Rails::alpha_vault(), netuid(CHUTES)),
             staked
         );
         assert_eq!(AlphaSupply::<Test>::get(netuid(CHUTES), BASE), shares);
@@ -2110,7 +2118,7 @@ fn a_dissolved_subnets_tokens_redeem_the_tao_its_stake_was_paid_out_in() {
         };
         let shares = settled(SpokeAsset::Stable, 4_000 * UNIT, alpha.clone());
         flush();
-        let vault = Rails::vault_account(netuid(CHUTES));
+        let vault = Rails::alpha_vault();
 
         // The subnet is being dissolved: its stake is not paid out yet.
         set_subnet_status(CHUTES, SubnetStatus::Dissolving);
@@ -2130,7 +2138,7 @@ fn a_dissolved_subnets_tokens_redeem_the_tao_its_stake_was_paid_out_in() {
 
         // Dissolution pays the vault's stake to the vault account as 8 TAO.
         set_subnet_status(CHUTES, SubnetStatus::Absent);
-        fund_tao(vault.clone(), 8 * UNIT);
+        pay_out_dissolved(CHUTES, 8 * UNIT);
         flush();
 
         // The token can no longer be bought.
@@ -2138,9 +2146,9 @@ fn a_dissolved_subnets_tokens_redeem_the_tao_its_stake_was_paid_out_in() {
             refunded(SpokeAsset::Stable, 4_000 * UNIT, alpha.clone()),
             Error::<Test>::MarketClosed.into()
         );
-        // A quarter of the shares redeem a quarter of what the vault account holds, whoever
-        // comes first.
-        let pot = 8 * UNIT + EXISTENTIAL_DEPOSIT;
+        // A quarter of the shares redeem a quarter of what the subnet paid the vault,
+        // whoever comes first.
+        let pot = 8 * UNIT;
         let first = settled(
             SpokeAsset::Alpha(netuid(CHUTES)),
             shares / 4,
@@ -2153,7 +2161,15 @@ fn a_dissolved_subnets_tokens_redeem_the_tao_its_stake_was_paid_out_in() {
             Destination::NativeTao { to: BOB },
         );
         assert_eq!(rest, pot - pot / 4);
-        assert_eq!(Balances::free_balance(vault), TaoBalance::from(0));
+        // The pot is spent; the vault keeps its existential deposit for the other subnets.
+        assert_eq!(
+            crate::DissolvedPot::<Test>::get(netuid(CHUTES)),
+            TaoBalance::from(0)
+        );
+        assert_eq!(
+            Balances::free_balance(vault),
+            TaoBalance::from(EXISTENTIAL_DEPOSIT)
+        );
         assert_eq!(Markets::<Test>::get(netuid(CHUTES)).unwrap().shares, 0);
 
         // The netuid is registered again: another subnet, not this market's.

@@ -231,6 +231,10 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
             .saturating_add(Self::claim_mark_reads())
     }
 
+    fn take_dissolved_tao(netuid: NetUid) -> TaoBalance {
+        RailsDissolvedTao::<T>::take(netuid)
+    }
+
     fn is_unused(account: &T::AccountId) -> bool {
         Self::is_unused_account(account)
     }

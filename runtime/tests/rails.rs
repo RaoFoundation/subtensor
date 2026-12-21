@@ -297,8 +297,7 @@ fn the_hub_keeps_its_funds_in_separate_accounts() {
     let accounts = [
         Rails::hub_account(),
         Rails::reserve_account(),
-        Rails::vault_account(NetUid::from(1)),
-        Rails::vault_account(NetUid::from(2)),
+        Rails::alpha_vault(),
         Rails::hook_account(),
         Rails::tao_vault(),
         Rails::tao_hotkey(),
@@ -329,7 +328,7 @@ fn an_order_for_alpha_tokens_settles_within_the_gas_limit() {
         assert_eq!(
             u64::from(SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
                 &SubtensorModule::index_hotkey(netuid),
-                &Rails::vault_account(netuid),
+                &Rails::alpha_vault(),
                 netuid,
             )),
             shares
@@ -509,10 +508,7 @@ fn a_deposit_becomes_credit_for_the_address_in_one_dispatch() {
             Balances::free_balance(Rails::hub_account()),
             TaoBalance::from(0)
         );
-        assert_eq!(
-            Tusd::balance(&Rails::vault_account(netuid)),
-            TusdBalance::from(0)
-        );
+        assert_eq!(Tusd::balance(&Rails::alpha_vault()), TusdBalance::from(0));
         // Credits pay nothing on the spoke: the hub queues no message.
         assert!(
             pallet_rails::Outbox::<Runtime>::iter_prefix(BASE)
@@ -1115,8 +1111,7 @@ fn no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub() {
     rails_ext().execute_with(|| {
         let rejects = SubtensorModule::account_rejects_staking_hotkey_growth;
         for hub_account in [
-            Rails::vault_account(NetUid::from(NETUID)),
-            Rails::vault_account(NetUid::from(u16::MAX)),
+            Rails::alpha_vault(),
             Rails::basket_account(0),
             Rails::basket_account(BASKET),
             Rails::basket_account(u16::MAX),

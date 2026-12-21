@@ -40,11 +40,7 @@
 
 use frame_support::{
     ensure,
-    traits::{
-        UnixTime,
-        fungible::{Inspect, Mutate},
-        tokens::{Fortitude, Preservation},
-    },
+    traits::{UnixTime, fungible::Mutate, tokens::Preservation},
 };
 use sp_arithmetic::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
 use sp_core::H160;
@@ -56,8 +52,8 @@ use subtensor_runtime_common::{
 
 use crate::{
     AlphaSupply, BasketSupply, BetaAllowlist, BetaAllowlistEnabled, Config, CurrencyOf,
-    Destination, Error, Event, Markets, Message, NativeAsset, Order, Pallet, Payer, RailsStaking,
-    SpokeAsset, SubnetStatus, TaoShares, TaoSupply, Tokens, limits::Carried,
+    Destination, DissolvedPot, Error, Event, Markets, Message, NativeAsset, Order, Pallet, Payer,
+    RailsStaking, SpokeAsset, SubnetStatus, TaoShares, TaoSupply, Tokens, limits::Carried,
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.
@@ -115,7 +111,7 @@ impl<T: Config> Pallet<T> {
     /// `None` if the subnet has no market or its market only winds down.
     pub fn alpha_rate(netuid: NetUid) -> Option<u128> {
         let market = Self::live_market(netuid).ok()?;
-        let staked = T::Staking::staked(&Self::vault_account(netuid), netuid);
+        let staked = T::Staking::staked(&Self::alpha_vault(), netuid);
         Some(rate(staked.to_u64(), market.shares))
     }
 
@@ -475,7 +471,7 @@ impl<T: Config> Pallet<T> {
             pallet_liquidity_book::Pallet::<T>::twap_price().ok_or(Error::<T>::TwapUnavailable)?;
         // The subnet's vault pays: staking keeps the existential deposit in the account
         // that pays, and the hub account must end empty.
-        let vault = Self::vault_account(netuid);
+        let vault = Self::alpha_vault();
         Self::transfer_tao(&Self::hub_account(), &vault, tao)?;
         let (alpha_burned, gamma) = T::Staking::spend_at_service(
             &vault,
@@ -549,7 +545,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::TokenNotRegistered
         );
         ensure!(Self::takes_purchases(netuid), Error::<T>::MarketSalesOnly);
-        let vault = Self::vault_account(netuid);
+        let vault = Self::alpha_vault();
         let staked = T::Staking::staked(&vault, netuid).to_u64();
         Self::transfer_tao(&Self::hub_account(), &vault, tao)?;
         let alpha = T::Staking::stake(&vault, netuid, tao)?.to_u64();
@@ -583,7 +579,7 @@ impl<T: Config> Pallet<T> {
         let supply = AlphaSupply::<T>::get(netuid, bridge)
             .checked_sub(shares)
             .ok_or(Error::<T>::Unbacked)?;
-        let vault = Self::vault_account(netuid);
+        let vault = Self::alpha_vault();
         let tao = match Self::live_market(netuid) {
             Ok(_) => {
                 let staked = T::Staking::staked(&vault, netuid).to_u64();
@@ -593,12 +589,10 @@ impl<T: Config> Pallet<T> {
                 T::Staking::unstake(&vault, netuid, alpha.into())?
             }
             Err(error) if error == Error::<T>::MarketClosed.into() => {
-                let pot = CurrencyOf::<T>::reducible_balance(
-                    &vault,
-                    Preservation::Expendable,
-                    Fortitude::Polite,
-                );
-                multiply_by_rational_with_rounding(
+                // What the staking pallet paid the vault for this subnet joins the pot.
+                let pot = DissolvedPot::<T>::get(netuid)
+                    .saturating_add(T::Staking::take_dissolved_tao(netuid));
+                let tao: TaoBalance = multiply_by_rational_with_rounding(
                     u128::from(shares),
                     u128::from(pot.to_u64()),
                     u128::from(market.shares),
@@ -606,7 +600,9 @@ impl<T: Config> Pallet<T> {
                 )
                 .and_then(|tao| u64::try_from(tao).ok())
                 .ok_or(Error::<T>::Overflow)?
-                .into()
+                .into();
+                DissolvedPot::<T>::insert(netuid, pot.saturating_sub(tao));
+                tao
             }
             Err(error) => return Err(error),
         };

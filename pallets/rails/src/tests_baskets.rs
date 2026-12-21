@@ -1807,11 +1807,11 @@ fn the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys() {
         );
 
         // A sale of an alpha token unstakes once, at the index hotkey.
-        StakingHotkeys::insert(Rails::vault_account(netuid(1)), 1);
+        StakingHotkeys::insert(Rails::alpha_vault(), 1);
         assert_eq!(weight_of(SpokeAsset::Alpha(netuid(1))), base + walk(1));
         // The vault of another subnet has its own list: here one with what someone sent
         // to it before the runtime protected the hub's accounts.
-        StakingHotkeys::insert(Rails::vault_account(netuid(2)), 40);
+        StakingHotkeys::insert(Rails::alpha_vault(), 40);
         assert_eq!(weight_of(SpokeAsset::Alpha(netuid(2))), base + walk(40));
 
         // A sale of a basket unstakes at up to eight validators. The basket's account is

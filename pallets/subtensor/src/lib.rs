@@ -3435,6 +3435,12 @@ pub mod pallet {
     pub type SubtokenEnabled<T> =
         StorageMap<_, Identity, NetUid, bool, ValueQuery, DefaultFalse<T>>;
 
+    /// MAP ( netuid ) --> TAO | What the dissolution of `netuid` paid the alpha vault of the
+    /// rails (`rails::ALPHA_VAULT_ACCOUNT`) for its stake there, until the hub takes it. The
+    /// vault stakes on every subnet, so its balance alone does not tell the subnets apart.
+    #[pallet::storage]
+    pub type RailsDissolvedTao<T> = StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery>;
+
     /// ITEM ( dissolve_cleanup_queue ) Networks dissolved but some storage not removed yet
     #[pallet::storage]
     pub type DissolveCleanupQueue<T> = StorageValue<_, Vec<NetUid>, ValueQuery>;

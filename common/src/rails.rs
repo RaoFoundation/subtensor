@@ -66,6 +66,25 @@ pub const TAO_HOTKEY_ACCOUNT: [u8; 32] = [
 /// The domain that [`TAO_HOTKEY_ACCOUNT`] is derived from.
 pub const TAO_HOTKEY_DOMAIN: &[u8] = b"subtensor/rails-tao-hotkey/v1";
 
+/// The coldkey that stakes the alpha behind the alpha tokens of every subnet, and owns
+/// every subnet's index hotkey. It has no key, as [`TAO_VAULT_ACCOUNT`], and is derived the
+/// same way from `ALPHA_VAULT_DOMAIN`. Its stake on a subnet is per subnet anyway: alpha is
+/// held per (hotkey, coldkey, subnet). When a subnet is dissolved, the staking pallet counts
+/// what it paid this account for the subnet, so that the hub can divide the TAO of each
+/// subnet among that subnet's tokens.
+pub const ALPHA_VAULT_ACCOUNT: [u8; 32] = [
+    10, 63, 41, 28, 254, 132, 50, 109, 225, 152, 109, 92, 239, 3, 201, 176, 170, 115, 233, 142,
+    146, 70, 163, 81, 231, 130, 195, 148, 200, 97, 139, 0,
+];
+
+/// The domain that [`ALPHA_VAULT_ACCOUNT`] is derived from.
+pub const ALPHA_VAULT_DOMAIN: &[u8] = b"subtensor/rails-alpha-coldkey/v1";
+
+/// Whether `account` is [`ALPHA_VAULT_ACCOUNT`].
+pub fn is_alpha_vault<AccountId: Encode>(account: &AccountId) -> bool {
+    account.using_encoded(|bytes| bytes == ALPHA_VAULT_ACCOUNT)
+}
+
 /// Whether `account` is [`TAO_HOTKEY_ACCOUNT`].
 pub fn is_tao_hotkey<AccountId: Encode>(account: &AccountId) -> bool {
     account.using_encoded(|bytes| bytes == TAO_HOTKEY_ACCOUNT)
@@ -76,15 +95,20 @@ pub fn is_tao_vault<AccountId: Encode>(account: &AccountId) -> bool {
     account.using_encoded(|bytes| bytes == TAO_VAULT_ACCOUNT)
 }
 
-/// Whether `account` is an account of the hub: derived from [`HUB_PALLET_ID`], or the
-/// coldkey that stakes the bridges' TAO ([`TAO_VAULT_ACCOUNT`]).
+/// Whether `account` is an account of the hub: derived from [`HUB_PALLET_ID`], or one of
+/// the coldkeys that stake the bridges' TAO ([`TAO_VAULT_ACCOUNT`]) and alpha
+/// ([`ALPHA_VAULT_ACCOUNT`]).
 ///
 /// A pallet's account is the bytes `modl`, the pallet id and what tells its accounts
 /// apart, cut or filled with zeros to the length of an account. An account with a key is
 /// the key's public half or a hash, so nobody can make one that begins with these twelve
 /// bytes.
 pub fn is_hub_account<AccountId: Encode>(account: &AccountId) -> bool {
-    account.using_encoded(|bytes| hub_sub_account(bytes).is_some() || bytes == TAO_VAULT_ACCOUNT)
+    account.using_encoded(|bytes| {
+        hub_sub_account(bytes).is_some()
+            || bytes == TAO_VAULT_ACCOUNT
+            || bytes == ALPHA_VAULT_ACCOUNT
+    })
 }
 
 /// Whether `account` is the account of a validator basket of the hub
@@ -430,6 +454,10 @@ pub trait RailsStaking<AccountId> {
         tao_usd_price_cap: u64,
         payment: BridgedPayment<AccountId>,
     ) -> Result<(AlphaBalance, GammaBalance), DispatchError>;
+
+    /// Takes the record of the TAO that the dissolution of `netuid` paid
+    /// [`ALPHA_VAULT_ACCOUNT`] for its stake there: the TAO is in the vault's account.
+    fn take_dissolved_tao(netuid: NetUid) -> TaoBalance;
 
     /// At least the weight of [`RailsStaking::open_index`].
     fn open_index_weight() -> Weight;
@@ -789,6 +817,7 @@ mod tests {
         for (domain, account) in [
             (TAO_VAULT_DOMAIN, TAO_VAULT_ACCOUNT),
             (TAO_HOTKEY_DOMAIN, TAO_HOTKEY_ACCOUNT),
+            (ALPHA_VAULT_DOMAIN, ALPHA_VAULT_ACCOUNT),
         ] {
             assert_eq!(
                 subtensor_hashed::safe::safe_derived_account(domain, &()),
@@ -799,6 +828,8 @@ mod tests {
             ));
         }
         assert!(is_hub_account(&TAO_VAULT_ACCOUNT));
+        assert!(is_hub_account(&ALPHA_VAULT_ACCOUNT));
+        assert!(is_alpha_vault(&ALPHA_VAULT_ACCOUNT));
         assert!(!is_hub_account(&TAO_HOTKEY_ACCOUNT));
         assert!(is_tao_hotkey(&TAO_HOTKEY_ACCOUNT));
         assert!(is_tao_vault(&TAO_VAULT_ACCOUNT));
