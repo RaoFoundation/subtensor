@@ -196,7 +196,6 @@ describeSuite({
             netuid = registeredNetuid;
 
             await startCall(api, netuid, subnetOwner);
-            await waitForFinalizedBlocks(api, 1);
         }, 600_000);
 
         it({

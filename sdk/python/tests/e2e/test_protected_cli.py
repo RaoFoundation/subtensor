@@ -113,10 +113,10 @@ class ProtectedCLI:
         return bt.Wallet(name, path=self.path).coldkey
 
     async def wait(self, client, block):
-        for _ in range(120):
+        for _ in range(400):
             if await client.block() >= block:
                 return
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.15)
         pytest.fail(f"chain did not reach block {block}")
 
 
@@ -142,37 +142,40 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
 
     async with bt.Client(ENDPOINT, fallback_endpoints=[], archive_endpoints=[]) as client:
         assert await client.query(bt.storage.Sudo.Key) == dev_wallet().coldkey.ss58_address
-        for call in (
-            bt.calls.AdminUtils.sudo_set_admin_freeze_window(window=0),
-            bt.calls.AdminUtils.sudo_set_tx_rate_limit(tx_rate_limit=0),
-            bt.calls.AdminUtils.sudo_set_nominator_min_required_stake(min_stake=1),
-            bt.calls.AdminUtils.sudo_set_network_registration_allowed(
-                netuid=0, registration_allowed=True
-            ),
-            bt.calls.AdminUtils.sudo_set_subtoken_enabled(netuid=0, subtoken_enabled=True),
-        ):
-            result = await client.submit_call(
-                bt.calls.Sudo.sudo(call=await client.compose(call)),
-                dev_wallet(),
-                shielded=False,
-            )
-            assert result.success, result.to_dict()
-        for address in {
-            owner.ss58_address,
-            reserve.ss58_address,
-            successor.ss58_address,
-            controller_address,
-        }:
-            result = await client.execute(
-                bt.intents.Transfer(address, 50),
-                dev_wallet(),
-                shielded=False,
-            )
-            assert result.success, result.to_dict()
-
         hot = Keypair.create_from_seed(os.urandom(32), 1).ss58_address
+        sudo_calls = [
+            await client.compose(call)
+            for call in (
+                bt.calls.AdminUtils.sudo_set_admin_freeze_window(window=0),
+                bt.calls.AdminUtils.sudo_set_tx_rate_limit(tx_rate_limit=0),
+                bt.calls.AdminUtils.sudo_set_nominator_min_required_stake(min_stake=1),
+                bt.calls.AdminUtils.sudo_set_network_registration_allowed(
+                    netuid=0, registration_allowed=True
+                ),
+                bt.calls.AdminUtils.sudo_set_subtoken_enabled(netuid=0, subtoken_enabled=True),
+            )
+        ]
+        setup_calls = [
+            bt.calls.Sudo.sudo(
+                call=await client.compose(bt.calls.Utility.batch_all(calls=sudo_calls))
+            ),
+            *(
+                bt.calls.Balances.transfer_keep_alive(dest=address, value=50 * 10**9)
+                for address in sorted(
+                    {
+                        owner.ss58_address,
+                        reserve.ss58_address,
+                        successor.ss58_address,
+                        controller_address,
+                    }
+                )
+            ),
+            bt.calls.SubtensorModule.root_register(hotkey=hot),
+        ]
         result = await client.submit_call(
-            bt.calls.SubtensorModule.root_register(hotkey=hot), dev_wallet(), shielded=False
+            bt.calls.Utility.batch_all(calls=[await client.compose(call) for call in setup_calls]),
+            dev_wallet(),
+            shielded=False,
         )
         assert result.success, result.to_dict()
         await run.cli(

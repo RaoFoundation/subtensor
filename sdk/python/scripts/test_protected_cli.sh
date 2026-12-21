@@ -5,46 +5,91 @@ set -euo pipefail
 ROOT=$(git rev-parse --show-toplevel)
 NODE=${PROTECTED_E2E_NODE:-$ROOT/target/release/node-subtensor}
 RPC_PORT=${PROTECTED_E2E_PORT:-9957}
+SEALING_MS=${PROTECTED_E2E_SEALING:-400}
 EVIDENCE=${E2E_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/protected-cli-e2e.XXXXXX")}
 mkdir -p "$EVIDENCE"
-NODE_PID=''
+NODE_PIDS=()
+NODE_LOGS=()
 cleanup() {
   local status=$?
-  if [[ -n "$NODE_PID" ]]; then
-    kill "$NODE_PID" 2>/dev/null || true
-    wait "$NODE_PID" 2>/dev/null || true
-  fi
+  for pid in "${NODE_PIDS[@]}"; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
   if [[ "$status" != 0 ]]; then
-    tail -n 80 "$EVIDENCE/node.log"
+    for log_file in "${NODE_LOGS[@]}"; do
+      if [[ -f "$log_file" ]]; then
+        echo "=== $log_file ===" >&2
+        tail -n 80 "$log_file" >&2
+      fi
+    done
   fi
   exit "$status"
 }
 trap cleanup EXIT
 
-"$NODE" --chain dev --tmp --alice --validator --sealing 1000 \
-  --rpc-port "$RPC_PORT" --port 0 --prometheus-port 0 --rpc-methods Unsafe \
-  --no-telemetry --no-mdns --unsafe-force-node-key-generation >"$EVIDENCE/node.log" 2>&1 &
-NODE_PID=$!
-ready=false
-for _ in $(seq 1 60); do
-  kill -0 "$NODE_PID" 2>/dev/null || break
-  # Never attach to an unrelated node that already occupies the requested
-  # port. Our own process must have successfully published its RPC listener.
-  if ! grep -Eq "Running JSON-RPC server: addr=127[.]0[.]0[.]1:${RPC_PORT}([, ]|$)" \
-    "$EVIDENCE/node.log"; then
-    sleep 1
-    continue
-  fi
-  if curl --fail --silent --max-time 2 -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"state_getRuntimeVersion","params":[]}' \
-    "http://127.0.0.1:$RPC_PORT" | python3 -c \
-    'import json,sys; assert "specVersion" in json.load(sys.stdin)["result"]' 2>/dev/null; then
-    ready=true
-    break
-  fi
-  sleep 1
-done
-[[ "$ready" == true ]] || { echo "Disposable node did not start" >&2; exit 1; }
+start_node() {
+  local name=$1
+  local port=$2
+  local log_file="$EVIDENCE/node-${name}.log"
+  NODE_LOGS+=("$log_file")
+  "$NODE" --chain dev --tmp --alice --validator --sealing "$SEALING_MS" \
+    --rpc-port "$port" --port 0 --prometheus-port 0 --rpc-methods Unsafe \
+    --no-telemetry --no-mdns --unsafe-force-node-key-generation >"$log_file" 2>&1 &
+  NODE_PIDS+=("$!")
+}
+
+wait_node() {
+  local pid=$1
+  local port=$2
+  local log_file=$3
+  local ready=false
+  for _ in $(seq 1 120); do
+    kill -0 "$pid" 2>/dev/null || break
+    # Never attach to an unrelated node that already occupies the requested
+    # port. Our own process must have successfully published its RPC listener.
+    if ! grep -Eq "Running JSON-RPC server: addr=127[.]0[.]0[.]1:${port}([, ]|$)" \
+      "$log_file"; then
+      sleep 0.5
+      continue
+    fi
+    if curl --fail --silent --max-time 2 -H 'Content-Type: application/json' \
+      -d '{"jsonrpc":"2.0","id":1,"method":"state_getRuntimeVersion","params":[]}' \
+      "http://127.0.0.1:$port" | python3 -c \
+      'import json,sys; assert "specVersion" in json.load(sys.stdin)["result"]' 2>/dev/null; then
+      ready=true
+      break
+    fi
+    sleep 0.5
+  done
+  [[ "$ready" == true ]] || { echo "Disposable node ($log_file) did not start" >&2; return 1; }
+}
+
+COLDKEY_PORT=$RPC_PORT
+MULTISIG_PORT=$((RPC_PORT + 1))
+start_node coldkey "$COLDKEY_PORT"
+start_node multisig "$MULTISIG_PORT"
+wait_node "${NODE_PIDS[0]}" "$COLDKEY_PORT" "${NODE_LOGS[0]}"
+wait_node "${NODE_PIDS[1]}" "$MULTISIG_PORT" "${NODE_LOGS[1]}"
+
 cd "$ROOT/sdk/python"
-E2E_WALLET_ENDPOINT="ws://127.0.0.1:$RPC_PORT" E2E_EVIDENCE_DIR="$EVIDENCE" \
-  INSTA_UPDATE=no uv run --no-sync pytest tests/e2e/test_protected_cli.py -x -vv
+coldkey_out="$EVIDENCE/pytest-coldkey.log"
+multisig_out="$EVIDENCE/pytest-multisig.log"
+E2E_WALLET_ENDPOINT="ws://127.0.0.1:$COLDKEY_PORT" E2E_EVIDENCE_DIR="$EVIDENCE" \
+  INSTA_UPDATE=no uv run --no-sync pytest tests/e2e/test_protected_cli.py -k coldkey -x -vv \
+  >"$coldkey_out" 2>&1 &
+pid_coldkey=$!
+E2E_WALLET_ENDPOINT="ws://127.0.0.1:$MULTISIG_PORT" E2E_EVIDENCE_DIR="$EVIDENCE" \
+  INSTA_UPDATE=no uv run --no-sync pytest tests/e2e/test_protected_cli.py -k multisig -x -vv \
+  >"$multisig_out" 2>&1 &
+pid_multisig=$!
+
+rc_coldkey=0
+rc_multisig=0
+wait "$pid_coldkey" || rc_coldkey=$?
+wait "$pid_multisig" || rc_multisig=$?
+echo "=== protected-cli [coldkey] ==="
+cat "$coldkey_out"
+echo "=== protected-cli [multisig] ==="
+cat "$multisig_out"
+(( rc_coldkey == 0 && rc_multisig == 0 ))

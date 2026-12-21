@@ -271,7 +271,8 @@
     "test": "test_account_object_m_of_n_executes"
   },
   {
-    "test": "test_proxy_flow"
+    "test": "test_proxy_flow",
+    "seconds": 50
   },
   {
     "test": "test_gamma_lifecycle",

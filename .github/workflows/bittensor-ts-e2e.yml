@@ -346,7 +346,7 @@ jobs:
             echo "::error::No bittensor-ts native binary was produced"
             exit 1
           fi
-          tar -czf "$RUNNER_TEMP/bittensor-ts-build.tar.gz" \
+          tar -I 'gzip -1' -cf "$RUNNER_TEMP/bittensor-ts-build.tar.gz" \
             -C sdk/bittensor-ts \
             dist \
             native.cjs \
@@ -365,6 +365,7 @@ jobs:
         with:
           name: bittensor-ts
           path: ${{ runner.temp }}/bittensor-ts-build.tar.gz
+          compression-level: 0
           if-no-files-found: error
 
   # Run Chromium smoke tests on GitHub's maintained ubuntu-latest runner image,

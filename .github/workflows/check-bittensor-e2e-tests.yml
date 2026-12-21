@@ -522,28 +522,62 @@ jobs:
           set -uo pipefail
           chmod +x rust-e2e/bittensor-core-e2e
           mapfile -t tests < <(jq -r '.[]' <<< "$TESTS_JSON")
-          failures=()
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+
+          # Each test runs its own uniquely named container on an ephemeral host
+          # port; running 2 concurrently on the 4-vCPU shard runner halves wall
+          # clock while any failed test retries serially without contention.
+          max_parallel=2
+          declare -a retry_queue=()
+          declare -a active_pids=()
+          declare -a active_names=()
+
+          reap_one() {
+            local pid=${active_pids[0]}
+            local name=${active_names[0]}
+            active_pids=("${active_pids[@]:1}")
+            active_names=("${active_names[@]:1}")
+            if wait "$pid"; then
+              echo "=== $name passed on attempt 1 ==="
+              cat "$log_dir/$name.log"
+            else
+              echo "=== $name failed on attempt 1 (queued for serial retry) ==="
+              cat "$log_dir/$name.log"
+              retry_queue+=("$name")
+            fi
+          }
 
           for test_name in "${tests[@]}"; do
-            passed=false
-            for attempt in 1 2; do
-              echo "Attempt $attempt: Running $test_name"
-              if rust-e2e/bittensor-core-e2e \
-                "$test_name" \
-                --exact \
-                --nocapture \
-                --test-threads=1; then
-                echo "$test_name passed on attempt $attempt"
-                passed=true
-                break
-              fi
-              echo "$test_name failed on attempt $attempt"
-              if [[ "$attempt" -eq 1 ]]; then
-                echo "Retrying..."
-                sleep 5
-              fi
+            while (( ${#active_pids[@]} >= max_parallel )); do
+              reap_one
             done
-            if [[ "$passed" != true ]]; then
+            echo "Attempt 1: Starting $test_name"
+            rust-e2e/bittensor-core-e2e \
+              "$test_name" \
+              --exact \
+              --nocapture \
+              --test-threads=1 \
+              >"$log_dir/$test_name.log" 2>&1 &
+            active_pids+=("$!")
+            active_names+=("$test_name")
+          done
+
+          while (( ${#active_pids[@]} > 0 )); do
+            reap_one
+          done
+
+          failures=()
+          for test_name in "${retry_queue[@]}"; do
+            echo "Attempt 2 (serial): Running $test_name"
+            sleep 5
+            if rust-e2e/bittensor-core-e2e \
+              "$test_name" \
+              --exact \
+              --nocapture \
+              --test-threads=1; then
+              echo "$test_name passed on attempt 2"
+            else
               echo "::error::$test_name failed after 2 attempts"
               failures+=("$test_name")
             fi
