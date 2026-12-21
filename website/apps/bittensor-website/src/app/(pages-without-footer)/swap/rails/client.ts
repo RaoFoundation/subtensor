@@ -542,10 +542,21 @@ export async function stableOwed(rails: Rails, account: string): Promise<bigint>
   return ((await rails.portal.owed(account)) as bigint) / STABLE_SCALE;
 }
 
-/** Has the vault release what it can now of what it owes the signer. */
+/**
+ * Has the vault release what it can now of what it owes the signer, in each coin that
+ * the portal keeps it for: zero is the coin the signer chose at the vault, 1.. the coins
+ * of the vault's list.
+ */
 export async function claim(rails: Rails, signer: Signer): Promise<void> {
   const portal = rails.portal.connect(signer) as Contract;
-  await (await portal.claim(await signer.getAddress())).wait();
+  const to = await signer.getAddress();
+  const coins = [0, ...stablesOf(rails.config).map((_, i) => i + 1)];
+  const owed = (await Promise.all(
+    coins.map((coin) => (rails.portal.owedIn(to, coin) as Promise<bigint>).catch(() => ZERO)),
+  )) as bigint[];
+  for (const [i, coin] of coins.entries()) {
+    if (owed[i] > ZERO) await (await portal.claim(to, coin)).wait();
+  }
 }
 
 /** A test deployment: gets the signer free `coin`, `amount` dollars if the coin mints. */

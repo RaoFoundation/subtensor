@@ -57,7 +57,8 @@ export const PORTAL_ABI = [
   'function limits() view returns (tuple(uint64 escrowCap, uint64 perMessage, uint64 chainHourly, uint64 netuidHourly, uint64 minDeposit, uint64 basketHourly))',
   'function ceiling() view returns (tuple(uint64 escrowCap, uint64 perMessage, uint64 chainHourly, uint64 netuidHourly, uint64 basketHourly))',
   'function owed(address) view returns (uint256)',
-  'function claim(address to) returns (uint256)',
+  'function owedIn(address to, uint16 coin) view returns (uint256)',
+  'function claim(address to, uint16 coin) returns (uint256)',
   `event OrderSent(uint64 indexed nonce, address indexed payer, uint8 source, uint16 sourceNetuid, uint64 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline)`,
   'event Credited(uint64 indexed nonce, address indexed to, uint8 asset, uint16 netuid, uint64 amount, bool answersOrder, uint64 indexed order, bool refund)',
 ];

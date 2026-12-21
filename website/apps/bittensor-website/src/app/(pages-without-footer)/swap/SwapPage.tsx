@@ -176,6 +176,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   // The stablecoin that a sale pays in. It travels in the order; the page starts from the
   // coin that the vault keeps for this account, if it keeps one.
   const [payout, setPayoutState] = useState<string | null>(null);
+  // Once the person picks a coin, a refresh no longer puts back the vault's.
+  const payoutPicked = useRef(false);
   const payoutCoin = Math.max(
     0,
     coins.findIndex((c) => c.address.toLowerCase() === payout?.toLowerCase()) + 1,
@@ -366,7 +368,10 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           ]);
           setStable(bal);
           setOwed(stillOwed);
-          if (coins.length > 1) setPayoutState(await payoutOf(rails, account).catch(() => null));
+          if (coins.length > 1 && !payoutPicked.current) {
+            const kept = await payoutOf(rails, account).catch(() => null);
+            if (!payoutPicked.current) setPayoutState(kept);
+          }
           setHoldings(heldByToken);
           const heldAlpha = loaded.filter(
             (t) => t.kind === 'alpha' && (heldByToken[t.address]?.balance ?? ZERO) > ZERO,
@@ -1066,7 +1071,10 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                       coins.find((c) => c.address.toLowerCase() === payout?.toLowerCase())
                         ?.address ?? coins[0].address
                     }
-                    onChange={(next) => setPayoutState(next)}
+                    onChange={(next) => {
+                      payoutPicked.current = true;
+                      setPayoutState(next);
+                    }}
                     options={coins.map((c) => ({value: c.address, label: c.symbol}))}
                   />
                   <span className={styles.note}>
