@@ -58,11 +58,13 @@ export default function Page() {
               leaves. Root approves a bridge and sets its mint cap.
             </li>
             <li>
-              <strong>The TAO/tUSD pool</strong> (pallet <code>CanonicalPool</code>). It is the one
-              place where tUSD and TAO trade: a 50/50 pool on the balancer math of the swap pallet.
-              Root enables it. Anyone adds or removes liquidity. The fee is 0.3%, and all of it goes
-              to the liquidity providers; root can set it between 0.05% and 1%. One swap pays in at
-              most 2% of a reserve, so a large trade takes many blocks.
+              <strong>The TAO/tUSD pool</strong> (pallet <code>LiquidityBook</code>). It is the one
+              place where tUSD and TAO trade, on Liquidity Book&apos;s bins of 0.2% each. Root
+              enables it, and it opens at the oracle&apos;s price. Anyone adds liquidity to the bins
+              of their choice and removes it at any time. The base fee is 0.3% and a variable fee
+              grows with volatility; all of it goes to the liquidity providers. One swap pays in at
+              most 2% of a reserve. The interest that the vaults on other chains earn becomes the
+              protocol&apos;s own liquidity in the pool.
             </li>
             <li>
               <strong>The index hotkey</strong>. Each subnet has one hotkey that has no key, no
@@ -149,7 +151,7 @@ export default function Page() {
           <ol className={`${styles.list} ${layout.ordered}`}>
             <li>
               <strong>Wallets and indexers.</strong> Refresh the runtime metadata. The pallets{' '}
-              <code>Tusd</code>, <code>CanonicalPool</code> and <code>Rails</code> are new, with
+              <code>Tusd</code>, <code>LiquidityBook</code> and <code>Rails</code> are new, with
               their calls, events and storage.
             </li>
             <li>
