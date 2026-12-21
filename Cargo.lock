@@ -9544,7 +9544,6 @@ dependencies = [
  "pallet-bags-list",
  "pallet-balances",
  "pallet-base-fee",
- "pallet-canonical-pool",
  "pallet-commitments",
  "pallet-contracts",
  "pallet-crowdloan",
@@ -9564,6 +9563,7 @@ dependencies = [
  "pallet-lending",
  "pallet-lending-runtime-api",
  "pallet-limit-orders",
+ "pallet-liquidity-book",
  "pallet-multisig 41.0.0-subtensor",
  "pallet-nomination-pools",
  "pallet-nomination-pools-runtime-api",
@@ -10529,28 +10529,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pallet-canonical-pool"
-version = "0.1.0"
-dependencies = [
- "frame-benchmarking",
- "frame-support",
- "frame-system",
- "pallet-balances",
- "pallet-subtensor-swap",
- "pallet-tusd",
- "parity-scale-codec",
- "scale-info",
- "sp-api",
- "sp-arithmetic",
- "sp-core",
- "sp-io",
- "sp-runtime",
- "substrate-fixed",
- "subtensor-macros",
- "subtensor-runtime-common",
-]
-
-[[package]]
 name = "pallet-child-bounties"
 version = "40.0.0"
 dependencies = [
@@ -11259,6 +11237,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-liquidity-book"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "pallet-balances",
+ "pallet-tusd",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-api",
+ "sp-arithmetic",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "subtensor-macros",
+ "subtensor-runtime-common",
+]
+
+[[package]]
 name = "pallet-lottery"
 version = "41.0.0"
 dependencies = [
@@ -11648,7 +11646,7 @@ dependencies = [
  "libsecp256k1",
  "log",
  "pallet-balances",
- "pallet-canonical-pool",
+ "pallet-liquidity-book",
  "pallet-timestamp",
  "pallet-tusd",
  "parity-scale-codec",

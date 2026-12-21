@@ -4,7 +4,7 @@ use frame_support::{
     PalletId, derive_impl, ord_parameter_types, parameter_types, traits::EitherOfDiverse,
 };
 use frame_system::{EnsureRoot, EnsureSignedBy};
-use sp_runtime::{BuildStorage, Permill};
+use sp_runtime::BuildStorage;
 use subtensor_runtime_common::{TaoBalance, TusdBalance};
 
 use crate::TaoUsdOracle;
@@ -31,7 +31,6 @@ pub const GUARDIAN: u64 = 99;
 /// One TAO, or one tUSD.
 pub const UNIT: u64 = 1_000_000_000;
 pub const EXISTENTIAL_DEPOSIT: u64 = 500;
-pub const MIN_RESERVE: u64 = 1_000_000;
 pub const TWAP_PERIOD: u32 = 10;
 
 ord_parameter_types! {
@@ -41,9 +40,11 @@ ord_parameter_types! {
 parameter_types! {
     pub const ExistentialDeposit: TaoBalance = TaoBalance::new(EXISTENTIAL_DEPOSIT);
     pub const MinBalance: TusdBalance = TusdBalance::new(10_000_000);
-    pub const PoolPalletId: PalletId = PalletId(*b"sn/cpool");
-    pub const MaxInitialPriceDeviation: Permill = Permill::from_percent(2);
-    pub const MinReserve: u64 = MIN_RESERVE;
+    pub const PoolPalletId: PalletId = PalletId(*b"sn/lbook");
+    pub const BinStep: u16 = 20;
+    pub const MaxBinsPerSwap: u32 = 64;
+    pub const MaxBins: u32 = 512;
+    pub const MaxBinsPerCall: u32 = 64;
     pub const TwapPeriod: u32 = TWAP_PERIOD;
     /// The oracle's TAO price: 400 dollars unless a test says otherwise.
     pub static OraclePrice: Option<u64> = Some(400 * UNIT);
@@ -78,8 +79,10 @@ impl crate::Config for Test {
     type PauseOrigin = Pauser;
     type PriceOracle = MockOracle;
     type PalletId = PoolPalletId;
-    type MaxInitialPriceDeviation = MaxInitialPriceDeviation;
-    type MinReserve = MinReserve;
+    type BinStep = BinStep;
+    type MaxBinsPerSwap = MaxBinsPerSwap;
+    type MaxBins = MaxBins;
+    type MaxBinsPerCall = MaxBinsPerCall;
     type TwapPeriod = TwapPeriod;
     type WeightInfo = ();
 }

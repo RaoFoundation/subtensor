@@ -472,7 +472,7 @@ impl<T: Config> Pallet<T> {
         // pool's price over time, so that a pool pushed cheap for a moment cannot turn a
         // dollar into more than a dollar of credit.
         let price_cap =
-            pallet_canonical_pool::Pallet::<T>::twap_price().ok_or(Error::<T>::TwapUnavailable)?;
+            pallet_liquidity_book::Pallet::<T>::twap_price().ok_or(Error::<T>::TwapUnavailable)?;
         // The subnet's vault pays: staking keeps the existential deposit in the account
         // that pays, and the hub account must end empty.
         let vault = Self::vault_account(netuid);
@@ -506,7 +506,7 @@ impl<T: Config> Pallet<T> {
     fn as_tusd(funds: Funds) -> Result<TusdBalance, DispatchError> {
         match funds {
             Funds::Tusd(tusd) => Ok(tusd),
-            Funds::Tao(tao) => pallet_canonical_pool::Pallet::<T>::do_swap_tao_for_tusd(
+            Funds::Tao(tao) => pallet_liquidity_book::Pallet::<T>::do_swap_tao_for_tusd(
                 &Self::hub_account(),
                 tao,
                 TusdBalance::ZERO,
@@ -518,7 +518,7 @@ impl<T: Config> Pallet<T> {
     fn as_tao(funds: Funds) -> Result<TaoBalance, DispatchError> {
         match funds {
             Funds::Tao(tao) => Ok(tao),
-            Funds::Tusd(tusd) => pallet_canonical_pool::Pallet::<T>::do_swap_tusd_for_tao(
+            Funds::Tusd(tusd) => pallet_liquidity_book::Pallet::<T>::do_swap_tusd_for_tao(
                 &Self::hub_account(),
                 tusd,
                 TaoBalance::ZERO,

@@ -273,12 +273,7 @@ fn tao_counts_at_the_higher_of_the_pools_price_over_time_and_the_oracles() {
 
         // Someone sells TAO into the pool and holds its price a fifth below the oracle's:
         // the oracle's price counts.
-        fund_tao(BOB, 2_000 * UNIT);
-        assert_ok!(Pool::swap_tao_for_tusd(
-            RuntimeOrigin::signed(BOB),
-            (1_180 * UNIT).into(),
-            0.into()
-        ));
+        push_price_a_fifth_down(BOB);
         pass_blocks(3 * TWAP_PERIOD);
         assert!(Pool::twap_price().unwrap() < ORACLE_PRICE * 81 / 100);
         assert_noop!(wrap(UNIT + 1), Error::<Test>::AboveMessageLimit);
@@ -294,7 +289,7 @@ fn tao_counts_at_the_higher_of_the_pools_price_over_time_and_the_oracles() {
         );
 
         // Neither price: the hub cannot count TAO, and carries none.
-        pallet_canonical_pool::Accumulator::<Test>::mutate(|accumulator| {
+        pallet_liquidity_book::Accumulator::<Test>::mutate(|accumulator| {
             let now = System::block_number() as u32;
             accumulator.updated_at = now;
             accumulator.reference = (now, accumulator.cumulative);
@@ -981,7 +976,7 @@ fn a_quote_says_what_the_limits_refuse() {
 #[derive(Debug, PartialEq)]
 struct Trace {
     locked: u64,
-    pool: pallet_canonical_pool::Reserves,
+    pool: pallet_liquidity_book::Reserves,
     subnet: TaoBalance,
     credit: u64,
     payments: usize,
@@ -1066,7 +1061,14 @@ fn a_deposit_becomes_credit_at_the_service_in_one_step() {
         );
         // 4. Its gamma was spent at the service for the address, at once.
         let gamma = Spent::get((netuid(LIUM), SERVICE, on_base(wallet())));
-        assert_eq!(gamma, (u128::from(tao) * 400) as u64);
+        // Valued at the pool's price over time, the price of its active bin, just below
+        // the oracle's 400.
+        let twap = Pool::twap_price().unwrap();
+        assert!(twap < ORACLE_PRICE);
+        assert_eq!(
+            gamma,
+            (u128::from(tao) * u128::from(twap) / u128::from(UNIT)) as u64
+        );
         assert!(gamma > 99 * UNIT && gamma < 100 * UNIT, "{gamma}");
         assert_eq!(Payments::get(), vec![(on_base(wallet()), BASE_CHAIN, 0)]);
         System::assert_has_event(
@@ -1182,20 +1184,20 @@ fn a_deposit_that_cannot_become_credit_is_undone_and_refunded() {
         assert_ok!(Pool::set_enabled(RuntimeOrigin::signed(GUARDIAN), false));
         refused(
             deposit(),
-            pallet_canonical_pool::Error::<Test>::PoolDisabled,
+            pallet_liquidity_book::Error::<Test>::PoolDisabled,
         );
         assert_ok!(Pool::set_enabled(RuntimeOrigin::root(), true));
 
         // The pool's price over time is not established.
-        let accumulator = pallet_canonical_pool::Accumulator::<Test>::get();
-        pallet_canonical_pool::Accumulator::<Test>::mutate(|accumulator| {
+        let accumulator = pallet_liquidity_book::Accumulator::<Test>::get();
+        pallet_liquidity_book::Accumulator::<Test>::mutate(|accumulator| {
             let now = System::block_number() as u32;
             accumulator.updated_at = now;
             accumulator.reference = (now, accumulator.cumulative);
             accumulator.checkpoint = (now, accumulator.cumulative);
         });
         refused(deposit(), Error::<Test>::TwapUnavailable);
-        pallet_canonical_pool::Accumulator::<Test>::put(accumulator);
+        pallet_liquidity_book::Accumulator::<Test>::put(accumulator);
 
         // No such service.
         refused(

@@ -1369,12 +1369,7 @@ fn credits_are_valued_at_the_pool_price_over_time_when_it_is_lower() {
         add_service(LIUM, SERVICE);
         keep_vault_alive(LIUM);
         // Someone sells TAO into the pool and holds its price a fifth below the oracle.
-        fund_tao(BOB, 2_000 * UNIT);
-        assert_ok!(Pool::swap_tao_for_tusd(
-            RuntimeOrigin::signed(BOB),
-            (1_180 * UNIT).into(),
-            0.into()
-        ));
+        push_price_a_fifth_down(BOB);
         System::set_block_number(System::block_number() + 3 * u64::from(TWAP_PERIOD));
         let twap = Pool::twap_price().unwrap();
         assert!(twap < ORACLE_PRICE * 81 / 100 && twap > ORACLE_PRICE * 79 / 100);
@@ -1404,7 +1399,7 @@ fn credits_need_an_established_pool_price() {
         add_subnet(LIUM, "lium.io");
         add_service(LIUM, SERVICE);
         // A pool without a full period of history, as right after its first deposit.
-        pallet_canonical_pool::Accumulator::<Test>::mutate(|accumulator| {
+        pallet_liquidity_book::Accumulator::<Test>::mutate(|accumulator| {
             let now = System::block_number() as u32;
             accumulator.updated_at = now;
             accumulator.reference = (now, accumulator.cumulative);

@@ -36,7 +36,7 @@ frame_support::construct_runtime!(
         Balances: pallet_balances = 2,
         Timestamp: pallet_timestamp = 3,
         Tusd: pallet_tusd = 4,
-        Pool: pallet_canonical_pool = 5,
+        Pool: pallet_liquidity_book = 5,
         Rails: crate = 6,
     }
 );
@@ -155,8 +155,10 @@ parameter_types! {
     pub const MinBalance: TusdBalance = TusdBalance::new(10_000_000);
     pub const PoolPalletId: PalletId = PalletId(*b"sn/cpool");
     pub const RailsPalletId: PalletId = HUB_PALLET_ID;
-    pub const MaxInitialPriceDeviation: Permill = Permill::from_percent(2);
-    pub const MinReserve: u64 = 1_000_000;
+    pub const BinStep: u16 = 20;
+    pub const MaxBinsPerSwap: u32 = 256;
+    pub const MaxBins: u32 = 1_024;
+    pub const MaxBinsPerCall: u32 = 256;
     pub const TwapPeriod: u32 = TWAP_PERIOD;
     pub const MaxOutbox: u32 = MAX_OUTBOX;
     pub const HubDomain: u32 = HUB_DOMAIN;
@@ -291,22 +293,73 @@ impl pallet_tusd::Config for Test {
 pub type OracleStale = StorageValue<MockOracle, bool, frame_support::pallet_prelude::ValueQuery>;
 
 pub struct MockOracle;
-impl pallet_canonical_pool::TaoUsdOracle for MockOracle {
+impl pallet_liquidity_book::TaoUsdOracle for MockOracle {
     fn tao_usd_price() -> Option<u64> {
         (!OracleStale::get()).then_some(ORACLE_PRICE)
     }
 }
 
-impl pallet_canonical_pool::Config for Test {
+impl pallet_liquidity_book::Config for Test {
     type Currency = Balances;
     type AdminOrigin = EnsureRoot<AccountId>;
     type PauseOrigin = Pauser;
     type PriceOracle = MockOracle;
     type PalletId = PoolPalletId;
-    type MaxInitialPriceDeviation = MaxInitialPriceDeviation;
-    type MinReserve = MinReserve;
+    type BinStep = BinStep;
+    type MaxBinsPerSwap = MaxBinsPerSwap;
+    type MaxBins = MaxBins;
+    type MaxBinsPerCall = MaxBinsPerCall;
     type TwapPeriod = TwapPeriod;
     type WeightInfo = ();
+}
+
+/// The bins that the rails tests' pool spreads each side over.
+pub const POOL_BINS: u32 = 200;
+
+/// `provider` opens the pool at the oracle's price: `tao` spread evenly over the
+/// [`POOL_BINS`] bins above the price and `tusd` over as many below it.
+pub fn seed_pool(provider: AccountId, tao: u64, tusd: u64) {
+    let active = pallet_liquidity_book::math::id_of(
+        pallet_liquidity_book::math::to_internal(ORACLE_PRICE).unwrap(),
+        BinStep::get(),
+    )
+    .unwrap();
+    // One call for each side: a call names at most 256 bins.
+    let above: Vec<_> = (1..=POOL_BINS)
+        .map(|i| pallet_liquidity_book::BinDeposit {
+            id: active + i,
+            tao: (tao / u64::from(POOL_BINS)).into(),
+            tusd: 0.into(),
+        })
+        .collect();
+    let below: Vec<_> = (1..=POOL_BINS)
+        .map(|i| pallet_liquidity_book::BinDeposit {
+            id: active - i,
+            tao: 0.into(),
+            tusd: (tusd / u64::from(POOL_BINS)).into(),
+        })
+        .collect();
+    for bins in [above, below] {
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(provider.clone()),
+            bins.try_into().unwrap(),
+            active,
+            0
+        ));
+    }
+}
+
+/// `seller` sells TAO into the pool, in swaps of 100 TAO, until the pool prices
+/// TAO a fifth below the oracle.
+pub fn push_price_a_fifth_down(seller: AccountId) {
+    fund_tao(seller.clone(), 10_000 * UNIT);
+    while Pool::spot_price().unwrap() > ORACLE_PRICE * 4 / 5 {
+        assert_ok!(Pool::swap_tao_for_tusd(
+            RuntimeOrigin::signed(seller.clone()),
+            (100 * UNIT).into(),
+            0.into()
+        ));
+    }
 }
 
 /// Staking without a subnet AMM: every subnet pays [`ALPHA_PER_TAO`] alpha for a TAO, both
@@ -766,7 +819,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
         assert_ok!(Pool::set_enabled(RuntimeOrigin::root(), true));
         assert_ok!(Pool::set_swap_caps(
             RuntimeOrigin::root(),
-            pallet_canonical_pool::SwapCaps {
+            pallet_liquidity_book::SwapCaps {
                 per_swap: Permill::from_percent(50),
                 per_window: Permill::one(),
                 window: 1,
@@ -774,12 +827,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
         ));
         fund_tao(PROVIDER, 10_001 * UNIT);
         fund_tusd(PROVIDER, 4_000_000 * UNIT);
-        assert_ok!(Pool::add_liquidity(
-            RuntimeOrigin::signed(PROVIDER),
-            (10_000 * UNIT).into(),
-            (4_000_000 * UNIT).into(),
-            0
-        ));
+        seed_pool(PROVIDER, 10_000 * UNIT, 4_000_000 * UNIT);
         System::set_block_number(1 + u64::from(TWAP_PERIOD));
 
         assert_ok!(Rails::register_token(

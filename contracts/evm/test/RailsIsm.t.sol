@@ -75,14 +75,15 @@ contract RailsIsmTest is Test {
         uint256[] memory one = new uint256[](1);
         one[0] = keys[0];
         bytes memory metadata = signed(body, one);
-        vm.expectRevert(abi.encodeWithSelector(RailsIsm.NotEnoughSignatures.selector, 1, 2));
+        // Too few signatures: Hyperlane reads past the metadata.
+        vm.expectRevert();
         ism.verify(metadata, body);
         metadata = signed(body, pick(2, 0));
-        vm.expectRevert(RailsIsm.InvalidSignature.selector);
+        vm.expectRevert(bytes("!threshold"));
         ism.verify(metadata, body);
         // The same validator twice.
         metadata = signed(body, pick(1, 1));
-        vm.expectRevert(RailsIsm.InvalidSignature.selector);
+        vm.expectRevert(bytes("!threshold"));
         ism.verify(metadata, body);
     }
 
@@ -91,7 +92,7 @@ contract RailsIsmTest is Test {
         uint256[] memory list = pick(0, 1);
         list[1] = 0xBAD;
         bytes memory metadata = signed(body, list);
-        vm.expectRevert(RailsIsm.InvalidSignature.selector);
+        vm.expectRevert(bytes("!threshold"));
         ism.verify(metadata, body);
     }
 
@@ -105,7 +106,8 @@ contract RailsIsmTest is Test {
         // Message 4 is the old set's.
         bytes memory body = message(4);
         bytes memory metadata = signed(body, last);
-        vm.expectRevert(abi.encodeWithSelector(RailsIsm.NotEnoughSignatures.selector, 1, 2));
+        // Too few signatures: Hyperlane reads past the metadata.
+        vm.expectRevert();
         ism.verify(metadata, body);
         body = message(5);
         assertTrue(ism.verify(signed(body, last), body));

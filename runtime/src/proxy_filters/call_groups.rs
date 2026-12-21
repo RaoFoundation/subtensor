@@ -10,7 +10,6 @@ use frame_system::Call as SystemCall;
 use pallet_admin_utils::Call as AdminUtilsCall;
 use pallet_balances::Call as BalancesCall;
 use pallet_base_fee::Call as BaseFeeCall;
-use pallet_canonical_pool::Call as CanonicalPoolCall;
 use pallet_commitments::Call as CommitmentsCall;
 use pallet_contracts::Call as ContractsCall;
 use pallet_crowdloan::Call as CrowdloanCall;
@@ -21,6 +20,7 @@ use pallet_grandpa::Call as GrandpaCall;
 use pallet_hashed_accounts::Call as HashedAccountsCall;
 use pallet_lending::Call as LendingCall;
 use pallet_limit_orders::Call as LimitOrdersCall;
+use pallet_liquidity_book::Call as LiquidityBookCall;
 use pallet_multisig::Call as MultisigCall;
 use pallet_pq_keys::Call as PqKeysCall;
 use pallet_preimage::Call as PreimageCall;
@@ -977,15 +977,16 @@ call_filter_group!(
 );
 
 call_filter_group!(
-    CanonicalPoolCalls,
+    LiquidityBookCalls,
     [
-        RuntimeCall::CanonicalPool(CanonicalPoolCall::add_liquidity),
-        RuntimeCall::CanonicalPool(CanonicalPoolCall::remove_liquidity),
-        RuntimeCall::CanonicalPool(CanonicalPoolCall::swap_tusd_for_tao),
-        RuntimeCall::CanonicalPool(CanonicalPoolCall::swap_tao_for_tusd),
-        RuntimeCall::CanonicalPool(CanonicalPoolCall::set_enabled),
-        RuntimeCall::CanonicalPool(CanonicalPoolCall::set_fee),
-        RuntimeCall::CanonicalPool(CanonicalPoolCall::set_swap_caps),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::add_liquidity),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::remove_liquidity),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::swap_tusd_for_tao),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::swap_tao_for_tusd),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::set_enabled),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::set_fee_parameters),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::set_oracle_guard),
+        RuntimeCall::LiquidityBook(LiquidityBookCall::set_swap_caps),
     ]
 );
 
@@ -1106,7 +1107,7 @@ pub(super) type AllCalls = (
 );
 
 // The canonical rails: no restricted proxy grants them.
-type CanonicalRailsCalls = (TusdCalls, CanonicalPoolCalls, RailsCalls);
+type CanonicalRailsCalls = (TusdCalls, LiquidityBookCalls, RailsCalls);
 
 // Pallets every granting proxy grants in full.
 type WholesalePalletCalls = (

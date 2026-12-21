@@ -2322,13 +2322,16 @@ impl pallet_limit_orders::Config for Runtime {
 parameter_types! {
     /// An account holds no tUSD or at least a cent.
     pub const TusdMinBalance: TusdBalance = TusdBalance::new(10_000_000);
-    pub const CanonicalPoolPalletId: PalletId = PalletId(*b"bt/cpool");
-    /// The first deposit must price TAO within 2% of the TAO/USD oracle.
-    pub const CanonicalPoolMaxInitialPriceDeviation: Permill = Permill::from_percent(2);
-    /// Neither reserve may fall below a thousandth of a unit.
-    pub const CanonicalPoolMinReserve: u64 = 1_000_000;
+    pub const LiquidityBookPalletId: PalletId = PalletId(*b"bt/lbook");
+    /// Two bins differ in price by 0.2%: 0.3% of base fee covers a step and a half.
+    pub const LiquidityBookBinStep: u16 = 20;
+    /// One swap moves the price at most 64 bins, some 13.6%.
+    pub const LiquidityBookMaxBinsPerSwap: u32 = 64;
+    /// 1,024 bins span a factor of some 7.7 around the price.
+    pub const LiquidityBookMaxBins: u32 = 1_024;
+    pub const LiquidityBookMaxBinsPerCall: u32 = 64;
     /// The pool's time-weighted price covers an hour.
-    pub const CanonicalPoolTwapPeriod: u32 = prod_or_fast!(300, 20);
+    pub const LiquidityBookTwapPeriod: u32 = prod_or_fast!(300, 20);
     pub const RailsPalletId: PalletId = PalletId(*b"bt/rails");
     pub const RailsMaxOutbox: u32 = 1_024;
     /// Anyone can defer a message that has been at the head of a queue for an hour.
@@ -2367,22 +2370,24 @@ impl pallet_tusd::Config for Runtime {
 
 /// The root-fed TAO/USD price that gamma mints at, while it is fresh.
 pub struct RootTaoUsdOracle;
-impl pallet_canonical_pool::TaoUsdOracle for RootTaoUsdOracle {
+impl pallet_liquidity_book::TaoUsdOracle for RootTaoUsdOracle {
     fn tao_usd_price() -> Option<u64> {
         SubtensorModule::mint_tao_usd_price(SubtensorModule::get_current_block_as_u64()).ok()
     }
 }
 
-impl pallet_canonical_pool::Config for Runtime {
+impl pallet_liquidity_book::Config for Runtime {
     type Currency = Balances;
     type AdminOrigin = EnsureRoot<AccountId>;
     type PauseOrigin = RailsPauseOrigin;
     type PriceOracle = RootTaoUsdOracle;
-    type PalletId = CanonicalPoolPalletId;
-    type MaxInitialPriceDeviation = CanonicalPoolMaxInitialPriceDeviation;
-    type MinReserve = CanonicalPoolMinReserve;
-    type TwapPeriod = CanonicalPoolTwapPeriod;
-    type WeightInfo = pallet_canonical_pool::weights::SubstrateWeight<Runtime>;
+    type PalletId = LiquidityBookPalletId;
+    type BinStep = LiquidityBookBinStep;
+    type MaxBinsPerSwap = LiquidityBookMaxBinsPerSwap;
+    type MaxBins = LiquidityBookMaxBins;
+    type MaxBinsPerCall = LiquidityBookMaxBinsPerCall;
+    type TwapPeriod = LiquidityBookTwapPeriod;
+    type WeightInfo = pallet_liquidity_book::weights::SubstrateWeight<Runtime>;
 }
 
 impl pallet_rails::Config for Runtime {
@@ -2540,7 +2545,7 @@ construct_runtime!(
         Lending: pallet_lending = 35,
         TransactionFeeParameters: subtensor_transaction_fee::transaction_fee_parameters = 36,
         Tusd: pallet_tusd = 37,
-        CanonicalPool: pallet_canonical_pool = 38,
+        LiquidityBook: pallet_liquidity_book = 38,
         Rails: pallet_rails = 39,
     }
 );
@@ -2727,7 +2732,7 @@ mod benches {
         [pallet_pq_keys, PqKeys]
         [pallet_lending, Lending]
         [pallet_tusd, Tusd]
-        [pallet_canonical_pool, CanonicalPool]
+        [pallet_liquidity_book, LiquidityBook]
         [pallet_rails, Rails]
     );
 }
@@ -3792,21 +3797,21 @@ impl_runtime_apis! {
         }
     }
 
-    impl pallet_canonical_pool::runtime_api::CanonicalPoolApi<Block> for Runtime {
+    impl pallet_liquidity_book::runtime_api::LiquidityBookApi<Block> for Runtime {
         fn quote_tusd_for_tao(amount: TusdBalance) -> Option<TaoBalance> {
-            CanonicalPool::quote_tusd_for_tao(amount)
+            LiquidityBook::quote_tusd_for_tao(amount)
         }
 
         fn quote_tao_for_tusd(amount: TaoBalance) -> Option<TusdBalance> {
-            CanonicalPool::quote_tao_for_tusd(amount)
+            LiquidityBook::quote_tao_for_tusd(amount)
         }
 
         fn spot_price() -> Option<u64> {
-            CanonicalPool::spot_price()
+            LiquidityBook::spot_price()
         }
 
         fn twap_price() -> Option<u64> {
-            CanonicalPool::twap_price()
+            LiquidityBook::twap_price()
         }
     }
 

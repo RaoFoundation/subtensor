@@ -753,7 +753,7 @@ mod tests {
                 MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
-        let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
+        let denied = &denied | &group_calls::<(TusdCalls, LiquidityBookCalls, RailsCalls)>();
         let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls, SwapRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonTransfer),
@@ -792,7 +792,7 @@ mod tests {
                 MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
-        let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
+        let denied = &denied | &group_calls::<(TusdCalls, LiquidityBookCalls, RailsCalls)>();
         let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls, SwapRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonFungible),
@@ -1098,7 +1098,7 @@ mod tests {
                 MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
-        let denied = &denied | &group_calls::<(TusdCalls, CanonicalPoolCalls, RailsCalls)>();
+        let denied = &denied | &group_calls::<(TusdCalls, LiquidityBookCalls, RailsCalls)>();
         let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls, SwapRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonCritical),

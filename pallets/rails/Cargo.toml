@@ -15,7 +15,7 @@ frame-support.workspace = true
 frame-system.workspace = true
 libsecp256k1 = { workspace = true, features = ["static-context"] }
 log.workspace = true
-pallet-canonical-pool.workspace = true
+pallet-liquidity-book.workspace = true
 pallet-tusd.workspace = true
 scale-info = { workspace = true, features = ["derive"] }
 sp-api.workspace = true
@@ -44,7 +44,7 @@ std = [
 	"libsecp256k1/std",
 	"log/std",
 	"pallet-balances/std",
-	"pallet-canonical-pool/std",
+	"pallet-liquidity-book/std",
 	"pallet-timestamp/std",
 	"pallet-tusd/std",
 	"scale-info/std",
@@ -62,7 +62,7 @@ runtime-benchmarks = [
 	"frame-support/runtime-benchmarks",
 	"frame-system/runtime-benchmarks",
 	"pallet-balances/runtime-benchmarks",
-	"pallet-canonical-pool/runtime-benchmarks",
+	"pallet-liquidity-book/runtime-benchmarks",
 	"pallet-timestamp/runtime-benchmarks",
 	"pallet-tusd/runtime-benchmarks",
 	"sp-runtime/runtime-benchmarks",
@@ -72,7 +72,7 @@ try-runtime = [
 	"frame-support/try-runtime",
 	"frame-system/try-runtime",
 	"pallet-balances/try-runtime",
-	"pallet-canonical-pool/try-runtime",
+	"pallet-liquidity-book/try-runtime",
 	"pallet-timestamp/try-runtime",
 	"pallet-tusd/try-runtime",
 	"sp-runtime/try-runtime",

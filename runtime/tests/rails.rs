@@ -12,7 +12,7 @@ use frame_support::{
     traits::PalletInfoAccess,
 };
 use node_subtensor_runtime::{
-    Balances, BuildStorage, CanonicalPool, EXISTENTIAL_DEPOSIT, Rails, Runtime, RuntimeEvent,
+    Balances, BuildStorage, EXISTENTIAL_DEPOSIT, LiquidityBook, Rails, Runtime, RuntimeEvent,
     RuntimeGenesisConfig, RuntimeOrigin, SubtensorModule, System, Tusd,
 };
 use pallet_evm::GasWeightMapping;
@@ -167,17 +167,41 @@ fn rails_ext() -> sp_io::TestExternalities {
             },
         );
 
-        assert_ok!(CanonicalPool::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(LiquidityBook::set_enabled(RuntimeOrigin::root(), true));
         fund(&account(0x11), 100_001 * UNIT);
         assert_ok!(Tusd::mint(BASE, &account(0x11), (40_000_000 * UNIT).into()));
-        assert_ok!(CanonicalPool::add_liquidity(
-            RuntimeOrigin::signed(account(0x11)),
-            (100_000 * UNIT).into(),
-            (40_000_000 * UNIT).into(),
-            0
+        // The first deposit opens the pool at the oracle's price: 100,000 TAO over 64 bins
+        // above it, 40 million tUSD over 64 bins below.
+        assert_ok!(SubtensorModule::feed_tao_usd_price(
+            RuntimeOrigin::signed(account(0x0C)),
+            400 * UNIT
         ));
+        let active = pallet_liquidity_book::math::id_of(
+            pallet_liquidity_book::math::to_internal(400 * UNIT).unwrap(),
+            <Runtime as pallet_liquidity_book::Config>::BinStep::get(),
+        )
+        .unwrap();
+        let side = |above: bool| {
+            (1..=64u32)
+                .map(|i| pallet_liquidity_book::BinDeposit {
+                    id: if above { active + i } else { active - i },
+                    tao: if above { 100_000 * UNIT / 64 } else { 0 }.into(),
+                    tusd: if above { 0 } else { 40_000_000 * UNIT / 64 }.into(),
+                })
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        };
+        for above in [true, false] {
+            assert_ok!(LiquidityBook::add_liquidity(
+                RuntimeOrigin::signed(account(0x11)),
+                side(above),
+                active,
+                0
+            ));
+        }
         // Two periods of price history.
-        let period = <Runtime as pallet_canonical_pool::Config>::TwapPeriod::get();
+        let period = <Runtime as pallet_liquidity_book::Config>::TwapPeriod::get();
         System::set_block_number(1 + 2 * period);
         assert_ok!(SubtensorModule::feed_tao_usd_price(
             RuntimeOrigin::signed(account(0x0C)),
@@ -264,7 +288,7 @@ fn deliver(order: &Order<AccountId>) -> (u8, u64, u64) {
 #[test]
 fn the_rails_pallets_keep_their_indices() {
     assert_eq!(<Tusd as PalletInfoAccess>::index(), 37);
-    assert_eq!(<CanonicalPool as PalletInfoAccess>::index(), 38);
+    assert_eq!(<LiquidityBook as PalletInfoAccess>::index(), 38);
     assert_eq!(<Rails as PalletInfoAccess>::index(), 39);
 }
 
@@ -278,7 +302,7 @@ fn the_hub_keeps_its_funds_in_separate_accounts() {
         Rails::hook_account(),
         Rails::tao_vault(),
         Rails::tao_hotkey(),
-        CanonicalPool::account_id(),
+        LiquidityBook::account_id(),
         SubtensorModule::index_hotkey(NetUid::from(1)),
     ];
     for (position, account) in accounts.iter().enumerate() {
@@ -312,7 +336,7 @@ fn an_order_for_alpha_tokens_settles_within_the_gas_limit() {
         );
         assert!(gas < GAS_LIMIT, "{gas}");
         assert_ok!(Rails::do_try_state());
-        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(LiquidityBook::do_try_state());
         assert_ok!(Tusd::do_try_state());
     });
 }
@@ -414,7 +438,7 @@ fn a_deposit_becomes_credit_for_the_address_in_one_dispatch() {
         send_what_waits();
         let locked = pallet_tusd::BridgeOutstanding::<Runtime>::get(BASE);
         let issuance = pallet_tusd::TotalIssuance::<Runtime>::get();
-        let pool = CanonicalPool::reserves();
+        let pool = LiquidityBook::reserves();
         let alpha_burned = pallet_alpha_assets::AlphaBurned::<Runtime>::get(netuid);
         System::reset_events();
 
@@ -432,7 +456,7 @@ fn a_deposit_becomes_credit_for_the_address_in_one_dispatch() {
             pallet_tusd::TotalIssuance::<Runtime>::get(),
             issuance + TusdBalance::from(100 * UNIT)
         );
-        let after = CanonicalPool::reserves();
+        let after = LiquidityBook::reserves();
         assert_eq!(after.tusd, pool.tusd + 100 * UNIT);
         // The pool paid TAO, which bought alpha of the subnet, and that alpha was burned.
         assert!(after.tao < pool.tao);
@@ -496,7 +520,7 @@ fn a_deposit_becomes_credit_for_the_address_in_one_dispatch() {
                 .is_none()
         );
         assert_ok!(Rails::do_try_state());
-        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(LiquidityBook::do_try_state());
         assert_ok!(Tusd::do_try_state());
     });
 }
@@ -506,7 +530,7 @@ fn a_deposit_that_cannot_become_credit_changes_nothing_and_is_refunded() {
     rails_ext().execute_with(|| {
         send_what_waits();
         let locked = pallet_tusd::BridgeOutstanding::<Runtime>::get(BASE);
-        let pool = CanonicalPool::reserves();
+        let pool = LiquidityBook::reserves();
         // Delivers a deposit that the hub must refund for `error`, and checks that it left
         // nothing but the message that has the spoke release the stablecoin to the payer.
         let refused = |nonce: u64, order: Order<AccountId>, error: DispatchError| {
@@ -520,7 +544,7 @@ fn a_deposit_that_cannot_become_credit_changes_nothing_and_is_refunded() {
                 "order {nonce}"
             );
             assert_eq!(pallet_tusd::BridgeOutstanding::<Runtime>::get(BASE), locked);
-            assert_eq!(CanonicalPool::reserves(), pool);
+            assert_eq!(LiquidityBook::reserves(), pool);
             assert_eq!(credit(), 0);
             assert!(!gamma_rests());
             assert_eq!(
@@ -610,16 +634,16 @@ fn a_deposit_that_cannot_become_credit_changes_nothing_and_is_refunded() {
             RuntimeOrigin::root(),
             Some(guardian.clone())
         ));
-        assert_ok!(CanonicalPool::set_enabled(
+        assert_ok!(LiquidityBook::set_enabled(
             RuntimeOrigin::signed(guardian),
             false
         ));
         refused(
             7,
             order(7, 100 * UNIT, credits()),
-            pallet_canonical_pool::Error::<Runtime>::PoolDisabled.into(),
+            pallet_liquidity_book::Error::<Runtime>::PoolDisabled.into(),
         );
-        assert_ok!(CanonicalPool::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(LiquidityBook::set_enabled(RuntimeOrigin::root(), true));
 
         // Gamma is switched off on the subnet.
         pallet_subtensor::SubnetGammaEnabled::<Runtime>::insert(NetUid::from(NETUID), false);
@@ -650,7 +674,7 @@ fn a_deposit_that_cannot_become_credit_changes_nothing_and_is_refunded() {
         assert_eq!(status, 1);
         assert_eq!(credit(), gamma);
         assert_ok!(Rails::do_try_state());
-        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(LiquidityBook::do_try_state());
         assert_ok!(Tusd::do_try_state());
     });
 }
@@ -671,12 +695,12 @@ fn the_guardian_pauses_every_rail_and_cannot_resume_one() {
         let signed = || RuntimeOrigin::signed(guardian.clone());
 
         assert_ok!(Rails::set_paused(signed(), true));
-        assert_ok!(CanonicalPool::set_enabled(signed(), false));
+        assert_ok!(LiquidityBook::set_enabled(signed(), false));
         assert_ok!(Tusd::set_bridge_enabled(signed(), BASE, false));
 
         assert_noop!(Rails::set_paused(signed(), false), DispatchError::BadOrigin);
         assert_noop!(
-            CanonicalPool::set_enabled(signed(), true),
+            LiquidityBook::set_enabled(signed(), true),
             DispatchError::BadOrigin
         );
         assert_noop!(
@@ -689,14 +713,22 @@ fn the_guardian_pauses_every_rail_and_cannot_resume_one() {
             DispatchError::BadOrigin
         );
         assert_noop!(
-            CanonicalPool::set_fee(signed(), Permill::from_parts(500)),
+            LiquidityBook::set_oracle_guard(signed(), Some(Permill::from_parts(500))),
             DispatchError::BadOrigin
         );
         // Liquidity providers can still leave a paused pool.
-        let shares = pallet_canonical_pool::Shares::<Runtime>::get(account(0x11));
-        assert_ok!(CanonicalPool::remove_liquidity(
+        let bins: Vec<(u32, u128)> = pallet_liquidity_book::BinIds::<Runtime>::get()
+            .iter()
+            .filter(|id| **id > pallet_liquidity_book::ActiveId::<Runtime>::get())
+            .take(64)
+            .map(|id| {
+                let shares = pallet_liquidity_book::Positions::<Runtime>::get(account(0x11), id);
+                (*id, shares / 2)
+            })
+            .collect();
+        assert_ok!(LiquidityBook::remove_liquidity(
             RuntimeOrigin::signed(account(0x11)),
-            shares / 2,
+            bins.try_into().unwrap(),
             0.into(),
             0.into()
         ));
@@ -972,7 +1004,7 @@ fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() 
             BASKET
         ));
         assert_ok!(Rails::do_try_state());
-        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(LiquidityBook::do_try_state());
         assert_ok!(Tusd::do_try_state());
     });
 }
@@ -1097,7 +1129,7 @@ fn no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub() {
         }
         // Other accounts decide for themselves, and so do the accounts of other pallets.
         assert!(!rejects(&account(0xB0)));
-        assert!(!rejects(&CanonicalPool::account_id()));
+        assert!(!rejects(&LiquidityBook::account_id()));
 
         // Someone stakes on root and sends the stake to the account of a basket.
         let validators = [root_validator(0xD0), root_validator(0xD1)];
@@ -1250,7 +1282,7 @@ fn the_staking_fixtures_of_the_benchmarks_carry_every_route() {
         };
         assert!(settle(7, SpokeAsset::Basket(BASKET), shares / 2, for_stable) > 0);
         assert_ok!(Rails::do_try_state());
-        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(LiquidityBook::do_try_state());
         assert_ok!(Tusd::do_try_state());
     });
 }

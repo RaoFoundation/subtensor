@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
+import {
+    IInterchainSecurityModule
+} from "../vendor/hyperlane/interfaces/IInterchainSecurityModule.sol";
+import {
+    AbstractMessageIdMultisigIsm
+} from "../vendor/hyperlane/isms/multisig/AbstractMessageIdMultisigIsm.sol";
+import {AbstractMultisigIsm} from "../vendor/hyperlane/isms/multisig/AbstractMultisigIsm.sol";
+import {Message} from "../vendor/hyperlane/libs/Message.sol";
 
 /// @title The security module that verifies the hub's messages to one portal.
-/// @notice A multisig of the hub's bridge validators, as Hyperlane's message-id multisig
-/// module verifies: the threshold of the validators signed the checkpoint of the message
-/// (the origin, the hub's merkle tree, its root and index, and the message's id), and the
-/// signatures come in the order of the validators.
+/// @notice A multisig of the hub's bridge validators, built on Hyperlane's
+/// `AbstractMessageIdMultisigIsm` (vendor/hyperlane): Hyperlane's code verifies that the
+/// threshold of the validators signed the checkpoint of the message (the origin, the hub's
+/// merkle tree, its root and index, and the message's id), with the signatures in the order
+/// of the validators. This contract only says which validators and threshold sign a
+/// message (`validatorsAndThreshold`).
 ///
 /// The set is not fixed. The hub changes it with a message that the set before the
 /// change signs; the portal hands that message's set here (`setValidators`). Messages
@@ -18,9 +26,12 @@ import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/Messa
 ///
 /// Only the portal changes the set, and only on a message that this module verified. The
 /// first set is given when the module is deployed. Not upgradeable.
-contract RailsIsm {
+contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
+    using Message for bytes;
+
     /// @notice Hyperlane's type of a message-id multisig module.
-    uint8 public constant MESSAGE_ID_MULTISIG = 5;
+    uint8 public constant MESSAGE_ID_MULTISIG =
+        uint8(IInterchainSecurityModule.Types.MESSAGE_ID_MULTISIG);
 
     struct ValidatorSet {
         /// @notice The first nonce of a message to the portal that this set signs.
@@ -40,8 +51,6 @@ contract RailsIsm {
     error OnlyPortal();
     error InvalidThreshold();
     error StaleSet(uint64 fromNonce);
-    error NotEnoughSignatures(uint256 given, uint256 threshold);
-    error InvalidSignature();
     error NoSet(uint64 nonce);
 
     constructor(address portal_, uint32 epoch, uint32 threshold, address[] memory validators) {
@@ -69,7 +78,10 @@ contract RailsIsm {
     function _push(uint64 fromNonce, uint32 epoch, uint32 threshold, address[] memory validators)
         private
     {
-        if (threshold == 0 || threshold > validators.length) revert InvalidThreshold();
+        // Hyperlane counts a threshold in a byte.
+        if (threshold == 0 || threshold > validators.length || threshold > type(uint8).max) {
+            revert InvalidThreshold();
+        }
         uint256 count = _sets.length;
         if (count != 0 && fromNonce <= _sets[count - 1].fromNonce) revert StaleSet(fromNonce);
         _sets.push(
@@ -93,58 +105,17 @@ contract RailsIsm {
         return _sets[_sets.length - 1];
     }
 
-    /// @notice Verifies `message` with `metadata`: the merkle tree hook (32 bytes), the
-    /// root (32), the index (4), and the signatures, 65 bytes each, in the order of the
-    /// validators.
-    function verify(bytes calldata metadata, bytes calldata message) external view returns (bool) {
-        // Hyperlane's message: version (1), nonce (4), origin (4), sender (32),
-        // destination (4), recipient (32), body.
-        ValidatorSet memory set = validatorsFor(uint32(bytes4(message[1:5])));
-        bytes32 digest = _digest(metadata, message);
-        uint256 given = (metadata.length - 68) / 65;
-        if (given < set.threshold) revert NotEnoughSignatures(given, set.threshold);
-        uint256 next;
-        for (uint256 i = 0; i < set.threshold; i++) {
-            address signer = _signer(digest, metadata, 68 + i * 65);
-            // The signatures follow the order of the validators: each is of one after
-            // the last.
-            while (next < set.validators.length && set.validators[next] != signer) {
-                next++;
-            }
-            if (next == set.validators.length) revert InvalidSignature();
-            next++;
-        }
-        return true;
-    }
-
-    /// @dev The digest that the validators sign: Hyperlane's checkpoint of the message.
-    function _digest(bytes calldata metadata, bytes calldata message)
-        private
-        pure
-        returns (bytes32)
+    /// @notice The validators and the threshold that sign `message`: the set that was in
+    /// force when the hub queued it, by its nonce. Hyperlane's `verify` asks this.
+    function validatorsAndThreshold(bytes calldata message)
+        public
+        view
+        override
+        returns (address[] memory, uint8)
     {
-        uint32 origin = uint32(bytes4(message[5:9]));
-        bytes32 domainHash =
-            keccak256(abi.encodePacked(origin, bytes32(metadata[0:32]), "HYPERLANE"));
-        return MessageHashUtils.toEthSignedMessageHash(
-            keccak256(
-                abi.encodePacked(
-                    domainHash,
-                    bytes32(metadata[32:64]),
-                    uint32(bytes4(metadata[64:68])),
-                    keccak256(message)
-                )
-            )
-        );
-    }
-
-    function _signer(bytes32 digest, bytes calldata metadata, uint256 at)
-        private
-        pure
-        returns (address signer)
-    {
-        ECDSA.RecoverError error;
-        (signer, error,) = ECDSA.tryRecover(digest, metadata[at:at + 65]);
-        if (error != ECDSA.RecoverError.NoError) revert InvalidSignature();
+        ValidatorSet memory set = validatorsFor(message.nonce());
+        // `_push` keeps every threshold within a byte.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return (set.validators, uint8(set.threshold));
     }
 }

@@ -137,7 +137,7 @@ fn rails<T: Config>() -> Result<T::AccountId, BenchmarkError> {
     BridgeLimits::<T>::insert(CHAIN, LIMITS);
 
     let provider: T::AccountId = account("provider", 0, 0);
-    pallet_canonical_pool::Pallet::<T>::benchmark_seed(&provider)?;
+    pallet_liquidity_book::Pallet::<T>::benchmark_seed(&provider, 100)?;
 
     let gateway: T::AccountId = account("relayer", 0, 0);
     Pallet::<T>::register_token(admin::<T>()?, BRIDGE, SpokeAsset::Tao, wallet())?;

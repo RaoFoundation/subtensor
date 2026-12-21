@@ -228,7 +228,7 @@ pub use types::*;
 pub use weights::WeightInfo;
 
 /// The currency the hub moves TAO in: the pool's.
-pub type CurrencyOf<T> = <T as pallet_canonical_pool::Config>::Currency;
+pub type CurrencyOf<T> = <T as pallet_liquidity_book::Config>::Currency;
 
 /// The most portals of one chain that the hub serves: each has a bridge of its own. A
 /// change of the chain's limits queues a message for each of them.
@@ -271,7 +271,7 @@ pub mod pallet {
     pub trait Config:
         frame_system::Config
         + pallet_tusd::Config
-        + pallet_canonical_pool::Config
+        + pallet_liquidity_book::Config
         + CreateBare<Call<Self>>
     {
         /// Staking at index hotkeys and spending gamma, over the subtensor pallet.

@@ -25,7 +25,7 @@
 //! window.
 
 use frame_support::{ensure, storage::with_storage_layer};
-use pallet_canonical_pool::{PRICE_SCALE, TaoUsdOracle};
+use pallet_liquidity_book::{PRICE_SCALE, TaoUsdOracle};
 use sp_arithmetic::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
 use sp_core::Get;
 use sp_runtime::{DispatchError, DispatchResult};
@@ -127,9 +127,9 @@ impl<T: Config> Pallet<T> {
     /// price, rounded up. The higher price counts more against a limit. A price of one
     /// moment in the pool counts for nothing: a swap can move it.
     pub(crate) fn dollars_of_tao(tao: TaoBalance) -> Result<u64, DispatchError> {
-        let price = pallet_canonical_pool::Pallet::<T>::twap_price()
+        let price = pallet_liquidity_book::Pallet::<T>::twap_price()
             .into_iter()
-            .chain(<T as pallet_canonical_pool::Config>::PriceOracle::tao_usd_price())
+            .chain(<T as pallet_liquidity_book::Config>::PriceOracle::tao_usd_price())
             .max()
             .ok_or(Error::<T>::PriceUnavailable)?;
         multiply_by_rational_with_rounding(
