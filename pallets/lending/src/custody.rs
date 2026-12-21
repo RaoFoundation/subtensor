@@ -32,7 +32,7 @@ use sp_runtime::traits::{AccountIdConversion, Hash};
 use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use crate::{
-    Config, Pallet,
+    Config, Error, Pallet,
     types::{Position, Side},
 };
 
@@ -91,6 +91,27 @@ impl<T: Config> Pallet<T> {
         let burned = credit.peek().to_u64();
         pallet_subtensor::Pallet::<T>::recycle_or_burn_credit(credit);
         burned
+    }
+
+    /// Destroys exactly `amount` rao of `from` while preserving the account, failing with
+    /// `InsufficientBalance` if `from` does not hold enough reducible balance.
+    pub(crate) fn burn_exact(
+        from: &T::AccountId,
+        amount: u64,
+    ) -> frame_support::dispatch::DispatchResult {
+        if amount == 0 {
+            return Ok(());
+        }
+        let credit = CurrencyOf::<T>::withdraw(
+            from,
+            TaoBalance::from(amount),
+            Precision::Exact,
+            Preservation::Preserve,
+            Fortitude::Polite,
+        )
+        .map_err(|_| Error::<T>::InsufficientBalance)?;
+        pallet_subtensor::Pallet::<T>::recycle_or_burn_credit(credit);
+        Ok(())
     }
 
     /// Credits `credit` to `to`. Returns the amount `to` received: all of it, or nothing if

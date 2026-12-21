@@ -2135,3 +2135,66 @@ fn followup_10_take_buy_long_stake_counts_source_miner_collateral() {
         assert_invariants();
     });
 }
+
+#[test]
+fn close_buy_long_v2_allows_bounded_tao_topup_even_when_sellable_alpha_is_zero() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        fund(&alice(), 50_000 * RAO);
+        let tao_before = balance(&alice());
+
+        // Simulate scheduled interest consuming all levered/bought alpha so
+        // `pos.collateral == required_locked` (sellable_alpha == 0), then advance blocks so
+        // additional accrued interest is also due at close.
+        let mut pos = buy_long(alice(), netuid).unwrap();
+        let burned_alpha = pos.collateral.saturating_sub(LONG_COLLATERAL);
+        assert!(burned_alpha > 0);
+        let _ = Lending::sell_and_burn(netuid, burned_alpha);
+        Lending::lower_collateral_total(netuid, burned_alpha);
+        pos.collateral = LONG_COLLATERAL;
+        BuyLongPositions::<Test>::insert(netuid, alice(), pos);
+        run_lending_to(200);
+
+        // 1. Legacy close_buy_long still rejects with CloseInsolvent and never debits free TAO.
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+
+        // 2. close_buy_long_v2 rejects when max_tao_in is below the required top-up.
+        assert_noop!(
+            Lending::close_buy_long_v2(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                LIFT.saturating_sub(1),
+            ),
+            Error::<Test>::CloseInsolvent
+        );
+        assert_eq!(balance(&alice()), tao_before);
+
+        // 3. close_buy_long_v2 succeeds when max_tao_in covers LIFT (+ any accrued interest),
+        //    even with sellable_alpha == 0, and returns the full conviction-locked collateral.
+        assert_ok!(Lending::close_buy_long_v2(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT + 1_000 * RAO,
+        ));
+        assert!(buy_long(alice(), netuid).is_none());
+        let spent = tao_before - balance(&alice());
+        assert!(spent >= LIFT && spent <= LIFT + 1_000 * RAO);
+        let returned =
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        assert_eq!(returned.locked_mass, AlphaBalance::from(LONG_COLLATERAL));
+        assert_invariants();
+    });
+}

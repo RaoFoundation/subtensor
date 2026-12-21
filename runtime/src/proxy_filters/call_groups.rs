@@ -270,6 +270,7 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::close_long),
         RuntimeCall::Lending(LendingCall::open_buy_long),
         RuntimeCall::Lending(LendingCall::close_buy_long),
+        RuntimeCall::Lending(LendingCall::close_buy_long_v2),
     ]
 );
 

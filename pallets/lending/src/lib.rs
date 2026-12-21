@@ -1166,6 +1166,24 @@ pub mod pallet {
             Self::do_close_buy_long(&who, netuid).map(|_| ())
         }
 
+        /// Closes the caller's buying long with an opt-in free-TAO top-up cap (`max_tao_in`)
+        /// to cover any interest or principal shortfall when unlocked/sellable alpha is
+        /// insufficient to repay `lifted_tao` + accrued interest without burning conviction-locked
+        /// collateral.
+        #[pallet::call_index(22)]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::close_buy_long()
+                .saturating_add(T::DbWeight::get().reads_writes(2, 2))
+        )]
+        pub fn close_buy_long_v2(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            max_tao_in: u64,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_close_buy_long_with_max_tao(&who, netuid, max_tao_in).map(|_| ())
+        }
+
         /// Turns buying longs on or off. Open buying longs keep closing, paying interest,
         /// defaulting, expiring and settling at dissolution while it is off.
         #[pallet::call_index(16)]
