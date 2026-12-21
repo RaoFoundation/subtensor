@@ -27,7 +27,7 @@ DEFAULT_SECONDS = 30
 MAX_SECONDS = 3600
 HEAVY_SHARD_SECONDS = 300
 MAX_HEAVY_SHARDS = 2
-HEAVY_RUNNER = "ci-docker-standard"
+HEAVY_RUNNER = "ci-docker-heavy"
 TEST_NAME = re.compile(r"^(?:intent|test)_[A-Za-z0-9_]+$")
 
 

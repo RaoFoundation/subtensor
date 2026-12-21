@@ -1,12 +1,7 @@
 name: Bittensor E2E Test
 
 permissions:
-  pull-requests: write
   contents: read
-  # Push/pull the per-PR localnet image through a separate, CI-only GHCR package.
-  # Fork PRs never reach the image jobs (they need the trusted-pr gate), so
-  # this is non-fork only.
-  packages: write
 
 concurrency:
   group: e2e-cli-${{ github.ref }}
@@ -426,12 +421,17 @@ jobs:
     needs: [trusted-pr, plan, build-localnet-node, build-localnet-runtime]
     if: >-
       !cancelled() &&
+      needs.trusted-pr.result == 'success' &&
       needs.plan.outputs.build_image == 'true' &&
       needs.build-localnet-runtime.result == 'success' &&
       (needs.build-localnet-node.result == 'success' ||
        (needs.plan.outputs.node_reuse == 'true' && needs.build-localnet-node.result == 'skipped'))
-    # Packaging only: needs Docker, no compiler and no cache credentials.
+    # Packaging and GHCR push only: stays hosted so no self-hosted runner holds
+    # packages:write; fork PRs never reach this job (trusted-pr gate).
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     timeout-minutes: 20
     outputs:
       image_ref: ${{ steps.pin.outputs.image_ref }}
@@ -532,17 +532,22 @@ jobs:
 
   run-rust-e2e-tests:
     needs:
+      - trusted-pr
       - plan
       - build-rust-e2e-test-binary
       - build-localnet-image
     # Either this run published the PR image, or the plan pinned the base's.
     if: >-
       !cancelled() &&
+      needs.trusted-pr.result == 'success' &&
       needs.plan.outputs.run_e2e == 'true' &&
       needs.build-rust-e2e-test-binary.result == 'success' &&
       (needs.build-localnet-image.result == 'success' || needs.plan.outputs.build_image != 'true')
     # The trusted planner routes the proof-heavy shard to a larger runner.
-    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.runner || 'ci-docker-standard' }}
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       max-parallel: 48
