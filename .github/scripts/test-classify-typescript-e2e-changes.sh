@@ -300,9 +300,12 @@ grep -Fq 'SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}' "$workflow"
 grep -Fq 'needs: [changes, build-fast, build-fast-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
 grep -Fq 'needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
 for features in metadata-hash fast-runtime,metadata-hash; do
-  grep -Fq "run: cargo build --profile release --features $features -p node-subtensor-runtime" "$workflow"
-  if grep -Fxq "        run: cargo build --profile release --features $features -p node-subtensor" "$workflow"; then
-    echo "Metadata-hash lanes must reuse the matching node executable." >&2
+  if ! awk -v cmd="            -- cargo build --profile release --features $features -p node-subtensor" '
+      $0 == cmd { found = 1; if (prev != "          .github/scripts/build-node-reusing-base.py --wasm-only \\") bad = 1 }
+      { prev = $0 }
+      END { exit !(found && !bad) }' "$workflow" ||
+    grep -Eq "cargo build .*--features $features( |$)" <(grep -v -- '-- cargo build' "$workflow"); then
+    echo "Metadata-hash lanes must build only the runtime wasm and reuse the matching node executable." >&2
     exit 1
   fi
 done
