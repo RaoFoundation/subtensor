@@ -9,13 +9,18 @@ import {
     encryptTransaction,
     getAccountNonce,
     getBalance,
+    getCurrentKey,
     getNextKey,
     getSignerFromKeypair,
     fundShieldAccounts,
     shieldAccount,
     submitEncrypted,
-    waitForFinalizedBlocks,
+    waitForShieldKeysReady,
+    waitUntilBlockFinalized,
 } from "../../utils";
+
+const bytesEqual = (a: Uint8Array | undefined, b: Uint8Array): boolean =>
+    a !== undefined && a.length === b.length && a.every((byte, idx) => byte === b[idx]);
 
 describeSuite({
     id: "00.01_basic",
@@ -50,8 +55,7 @@ describeSuite({
 
             await checkRuntime(api);
             await fundShieldAccounts(api, "basic", [alice, bob, charlie, dave, eve, ferdie, one, two, t04Recipient]);
-
-            await waitForFinalizedBlocks(api, 3);
+            await waitForShieldKeysReady(api);
         }, 120000);
 
         // The environment runs these cases concurrently. Each case has a
@@ -187,11 +191,12 @@ describeSuite({
                     nonce,
                     mortality: { mortal: true, period: 8 },
                 });
+                const submitBlock = await api.query.System.Number.getValue({ at: "best" });
                 // Send without waiting — the tx enters the pool but the block
                 // proposer will skip it because the key_hash doesn't match.
                 client.submit(signedHex).catch(() => {});
 
-                await waitForFinalizedBlocks(api, 3);
+                await waitUntilBlockFinalized(api, submitBlock + 2);
 
                 // The inner transfer should NOT have executed.
                 const balanceAfter = await getBalance(api, dave.address);
@@ -205,10 +210,27 @@ describeSuite({
             test: async () => {
                 const staleKey = await getNextKey(api);
                 if (staleKey == null) throw new Error("Shield encryption key is unavailable");
+                const capturedBlock = await api.query.System.Number.getValue({ at: "best" });
 
-                // Wait for enough blocks that the key has rotated past both
-                // currentKey and nextKey positions.
-                await waitForFinalizedBlocks(api, 3);
+                // Wait until the chain advances past the three-block lifetime
+                // of staleKey (NextKey -> PendingKey -> CurrentKey -> expired)
+                // and neither active slot matches it.
+                const rotationDeadline = Date.now() + 120_000;
+                while (Date.now() < rotationDeadline) {
+                    const [bestBlock, currentKey, nextKey] = await Promise.all([
+                        api.query.System.Number.getValue({ at: "best" }),
+                        getCurrentKey(api),
+                        getNextKey(api),
+                    ]);
+                    if (
+                        bestBlock >= capturedBlock + 3 &&
+                        !bytesEqual(currentKey, staleKey) &&
+                        !bytesEqual(nextKey, staleKey)
+                    ) {
+                        break;
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 500));
+                }
 
                 const balanceBefore = await getBalance(api, dave.address);
 
@@ -227,11 +249,12 @@ describeSuite({
                     nonce,
                     mortality: { mortal: true, period: 8 },
                 });
+                const submitBlock = await api.query.System.Number.getValue({ at: "best" });
                 // Send without waiting — the block proposer will reject because
                 // key_hash no longer matches currentKey or nextKey.
                 client.submit(signedHex).catch(() => {});
 
-                await waitForFinalizedBlocks(api, 3);
+                await waitUntilBlockFinalized(api, submitBlock + 2);
 
                 // The inner transfer should NOT have executed.
                 const balanceAfter = await getBalance(api, dave.address);
