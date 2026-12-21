@@ -326,8 +326,10 @@ if [[ $rust == true ]]; then
       skip "cargo test (changed crates)" "no workspace crate changed"
     fi
     if changed '^(pallets|runtime)/' && [[ " ${crate_names[*]:-} " != *" node-subtensor-runtime "* ]]; then
-      step "runtime fee_baseline + claim_root_weight tests" \
-        cargo test --all-features -p node-subtensor-runtime --test fee_baseline --test claim_root_weight
+      step "runtime fee_baseline tests" \
+        cargo test --all-features -p node-subtensor-runtime --test fee_baseline
+      step "runtime claim_root_weight tests" \
+        cargo test --all-features -p node-subtensor-runtime --test integration claim_root_weight::
     fi
   fi
 else

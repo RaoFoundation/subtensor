@@ -38,6 +38,7 @@ describeSuite({
         let one: KeyringPair;
         let two: KeyringPair;
         let t04Recipient: KeyringPair;
+        let earlyNextKey: { key: Uint8Array; block: number } | undefined;
 
         beforeAll(async () => {
             client = context.papi("Node");
@@ -54,7 +55,28 @@ describeSuite({
             t04Recipient = shieldAccount("basic", "ShieldT04Recipient");
 
             await checkRuntime(api);
-            await fundShieldAccounts(api, "basic", [alice, bob, charlie, dave, eve, ferdie, one, two, t04Recipient]);
+
+            // Capture an early NextKey in parallel with account funding so T06
+            // already has a real historical key that has aged during funding's
+            // finalization blocks, without weakening its rotation assertion.
+            const captureEarlyKey = async (): Promise<{ key: Uint8Array; block: number } | undefined> => {
+                const deadline = Date.now() + 60_000;
+                while (Date.now() < deadline) {
+                    const key = await getNextKey(api);
+                    if (key !== undefined) {
+                        const block = await api.query.System.Number.getValue({ at: "best" });
+                        return { key, block };
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 500));
+                }
+                return undefined;
+            };
+
+            const [captured] = await Promise.all([
+                captureEarlyKey(),
+                fundShieldAccounts(api, "basic", [alice, bob, charlie, dave, eve, ferdie, one, two, t04Recipient]),
+            ]);
+            earlyNextKey = captured;
             await waitForShieldKeysReady(api);
         }, 120000);
 
@@ -208,9 +230,9 @@ describeSuite({
             id: "T06",
             title: "Stale key is not included after rotation",
             test: async () => {
-                const staleKey = await getNextKey(api);
+                const staleKey = earlyNextKey?.key ?? (await getNextKey(api));
                 if (staleKey == null) throw new Error("Shield encryption key is unavailable");
-                const capturedBlock = await api.query.System.Number.getValue({ at: "best" });
+                const capturedBlock = earlyNextKey?.block ?? (await api.query.System.Number.getValue({ at: "best" }));
 
                 // Wait until the chain advances past the three-block lifetime
                 // of staleKey (NextKey -> PendingKey -> CurrentKey -> expired)
