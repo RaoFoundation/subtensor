@@ -1452,7 +1452,8 @@ fn add_stake_and_lock_happy_path_partial_fill_atomicity_and_lock_modes() {
                     gamma::TAO.into(),
                     None,
                     false
-                ),
+                )
+                .map_err(|e| e.error),
                 Error::<Test>::InvalidValue
             );
 
@@ -1520,7 +1521,8 @@ fn add_stake_and_lock_happy_path_partial_fill_atomicity_and_lock_modes() {
                     gamma::TAO.into(),
                     None,
                     false
-                ),
+                )
+                .map_err(|e| e.error),
                 Error::<Test>::LockHotkeyMismatch
             );
             assert_eq!(Balances::free_balance(cold), bal_before);
@@ -1825,5 +1827,52 @@ fn reserve_adjusted_ranks_match_live_emissions_and_both_views() {
             assert_eq!(live[&disabled], U96F32::default());
             assert_eq!(live[&small] > live[&large], enabled);
         }
+    });
+}
+
+#[test]
+fn add_stake_and_lock_declares_walk_bound_and_refunds_to_actual() {
+    new_test_ext(0).execute_with(|| {
+        use frame_support::dispatch::GetDispatchInfo;
+
+        let net = NetUid::from(1);
+        let owner_hk = U256::from(1);
+        let owner_ck = U256::from(2);
+        let cold = U256::from(10);
+        let hk = U256::from(11);
+        add_network(net, 10, 0);
+        register_ok_neuron(net, owner_hk, owner_ck, 0);
+        SubtokenEnabled::<Test>::insert(net, true);
+        SubnetTAO::<Test>::insert(net, TaoBalance::from(100 * gamma::TAO));
+        SubnetAlphaIn::<Test>::insert(net, AlphaBalance::from(100 * gamma::TAO));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(&cold, &hk));
+        add_balance_to_coldkey_account(&cold, (10 * gamma::TAO).into());
+
+        let call = crate::Call::<Test>::add_stake_and_lock {
+            hotkey: hk,
+            netuid: net,
+            amount_staked: gamma::TAO.into(),
+            limit_price: None,
+            allow_partial: false,
+        };
+        let declared = call.get_dispatch_info().call_weight;
+        assert!(
+            declared.all_gte(SubtensorModule::staking_hotkeys_walk_bound()),
+            "add_stake_and_lock declared weight {declared:?} must include staking_hotkeys_walk_bound"
+        );
+        let post = SubtensorModule::add_stake_and_lock(
+            RuntimeOrigin::signed(cold),
+            hk,
+            net,
+            gamma::TAO.into(),
+            None,
+            false,
+        )
+        .unwrap();
+        let actual = post.actual_weight.unwrap();
+        assert!(
+            actual.ref_time() < declared.ref_time(),
+            "add_stake_and_lock actual {actual:?} must refund unused walk bound from {declared:?}"
+        );
     });
 }

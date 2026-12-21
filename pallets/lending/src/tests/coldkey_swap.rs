@@ -1159,3 +1159,75 @@ fn audit_fix_6_coldkey_swap_preserves_buy_long_policy_with_short_on_same_subnet(
         assert_invariants();
     });
 }
+
+#[test]
+fn followup_7_dissolving_subnet_coldkey_swap_updates_locking_coldkeys() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            long_hotkey(),
+            alice()
+        )));
+
+        // Flag subnet as dissolving, then perform coldkey swap alice -> fresh.
+        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+        assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &fresh()));
+
+        assert!(
+            pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+                netuid,
+                long_hotkey(),
+                fresh()
+            )),
+            "dissolving-subnet buy-long coldkey swap must add destination to LockingColdkeys"
+        );
+        assert!(
+            !pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+                netuid,
+                long_hotkey(),
+                alice()
+            )),
+            "dissolving-subnet buy-long coldkey swap must remove old coldkey from LockingColdkeys"
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn followup_9_migrate_coldkey_locks_rejects_conflicting_mode_on_buy_long_only_subnet() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        // Alice has a buy-long-only perpetual lock (no ordinary `Lock` row).
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+
+        // Destination `fresh()` explicitly has decaying mode (`DecayingLock = true`),
+        // conflicting with Alice's perpetual buy-long lock.
+        pallet_subtensor::DecayingLock::<Test>::insert(fresh(), netuid, true);
+
+        assert_noop!(
+            SubtensorModule::do_swap_coldkey(&alice(), &fresh()),
+            pallet_subtensor::Error::<Test>::AccountRejectsLockedAlpha
+        );
+        assert_invariants();
+    });
+}

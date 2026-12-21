@@ -128,13 +128,26 @@ impl<T: Config> Pallet<T> {
         );
 
         // --- 5. Drain pending emissions.
-        let emissions_to_distribute = Self::drain_pending(subnets, current_block);
+        let (emissions_to_distribute, owner_change_weight) =
+            Self::drain_pending_weighing(subnets, current_block);
 
         // --- 6. Distribute the emissions to the subnets.
         Self::distribute_emissions_to_subnets(&emissions_to_distribute);
 
-        // --- 7. Weigh the Null epochs that ran.
+        // --- 7. Weigh the Null epochs, owner takeovers, and owner-cut auto-locks that ran.
+        let auto_lock_weight = emissions_to_distribute.iter().fold(
+            Weight::zero(),
+            |acc, (&netuid, &(_, _, _, owner_cut))| {
+                if !owner_cut.is_zero() && OwnerCutAutoLockEnabled::<T>::get(netuid) {
+                    acc.saturating_add(Self::lending_lock_change_weight())
+                } else {
+                    acc
+                }
+            },
+        );
         Self::null_epochs_weight(emissions_to_distribute.keys().copied())
+            .saturating_add(owner_change_weight)
+            .saturating_add(auto_lock_weight)
     }
 
     /// Weight of one Null epoch for each Null subnet in `netuids`, by its
@@ -536,11 +549,22 @@ impl<T: Config> Pallet<T> {
         subnets: &[NetUid],
         current_block: u64,
     ) -> BTreeMap<NetUid, (AlphaBalance, AlphaBalance, AlphaBalance, AlphaBalance)> {
+        Self::drain_pending_weighing(subnets, current_block).0
+    }
+
+    pub(crate) fn drain_pending_weighing(
+        subnets: &[NetUid],
+        current_block: u64,
+    ) -> (
+        BTreeMap<NetUid, (AlphaBalance, AlphaBalance, AlphaBalance, AlphaBalance)>,
+        Weight,
+    ) {
         // Map of netuid to (pending_server_alpha, pending_validator_alpha, pending_root_alpha, pending_owner_cut).
         let mut emissions_to_distribute: BTreeMap<
             NetUid,
             (AlphaBalance, AlphaBalance, AlphaBalance, AlphaBalance),
         > = BTreeMap::new();
+        let mut owner_change_weight = Weight::zero();
         // Per-block cap on number of epochs that may run; the rest are deferred 1 block forward
         // by setting `PendingEpochAt`.
         let (max_epochs_per_block, slot_order) =
@@ -610,7 +634,8 @@ impl<T: Config> Pallet<T> {
                 epochs_run_this_block = epochs_run_this_block.saturating_add(1);
 
                 // Change subnet owner based on conviction.
-                Self::change_subnet_owner_if_needed(netuid);
+                owner_change_weight
+                    .saturating_accrue(Self::change_subnet_owner_if_needed_weighing(netuid));
             } else {
                 // Schedule advances below; execution skipped. Pending emissions accumulate
                 // and will be drained by the next successful epoch.
@@ -625,7 +650,7 @@ impl<T: Config> Pallet<T> {
             PendingEpochAt::<T>::insert(netuid, 0);
             SubnetEpochIndex::<T>::mutate(netuid, |idx| *idx = idx.saturating_add(1));
         }
-        emissions_to_distribute
+        (emissions_to_distribute, owner_change_weight)
     }
 
     pub fn distribute_emissions_to_subnets(

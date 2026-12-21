@@ -38,39 +38,44 @@ impl<T: Config> Pallet<T> {
                 .saturating_add(T::DbWeight::get().reads(62_u64))
                 .saturating_add(T::DbWeight::get().writes(45_u64))
         };
-        base.saturating_add(Self::basket_claimed_swap_weight(old_hotkey, netuid))
-            .saturating_add(Self::lending_lock_hotkey_swap_weight(old_hotkey, netuid))
-            .saturating_add(Self::lending_root_hotkey_swap_weight(
-                old_hotkey, netuid, keep_stake,
-            ))
-            .saturating_add(Self::hotkey_owner_policy_weight().saturating_mul(2))
+        base.saturating_add(Self::basket_claimed_swap_weight(
+            old_hotkey, netuid, keep_stake,
+        ))
+        .saturating_add(Self::lending_lock_hotkey_swap_weight_bound())
+        .saturating_add(Self::lending_root_hotkey_swap_weight_bound(
+            netuid, keep_stake,
+        ))
+        .saturating_add(Self::hotkey_owner_policy_weight().saturating_mul(2))
     }
 
-    /// Root stake wallets drive the short-collateral rewrite, not the root lock index.
-    /// Count actual wallets and reserve their bounded holder/short work up front.
-    pub fn lending_root_hotkey_swap_weight(
-        old_hotkey: &T::AccountId,
+    /// Maximum basket rows a single root-touching stake-moving hotkey swap will move.
+    /// Enforced post-auth (before mutation) so `#[pallet::weight]` stays storage-free
+    /// and never runs pre-auth prefix scans or bricks root validators on `keep_stake = true`.
+    pub const MAX_SWAP_HOTKEY_BASKET_ROWS: u64 = 2_048;
+
+    /// Storage-free worst-case bound for moving short-root collateral on a root-touching
+    /// hotkey swap. Enforced across all moving root stakers before mutation; actual
+    /// post-dispatch weight refunds via `root_hotkey_swap_weight`.
+    pub fn lending_root_hotkey_swap_weight_bound(
         netuid: &Option<NetUid>,
         keep_stake: bool,
     ) -> Weight {
         if keep_stake || netuid.is_some_and(|n| !n.is_root()) {
             return Weight::zero();
         }
-        Self::alpha_iter_single_prefix(old_hotkey)
-            .filter(|(_, netuid, _)| netuid.is_root())
-            .fold(Weight::zero(), |weight, (coldkey, _, _)| {
-                weight.saturating_add(T::Lending::root_hotkey_swap_weight(&coldkey))
-            })
+        T::Lending::root_hotkey_swap_bound()
     }
 
-    /// Pre-dispatch weight for moving basket rows on a root-touching hotkey swap.
-    /// Counts each prefix and charges per row so the block scheduler reserves the
-    /// work up front (post-dispatch accrual alone does not expand the inclusion
-    /// reservation). `BasketLiquidityUsed` is Identity-keyed by `NetUid` (≤ 2^16).
+    /// Storage-free pre-dispatch weight for moving basket rows on a root-touching
+    /// stake-moving hotkey swap. Zero when `keep_stake` is true or root is not touched.
     pub fn basket_claimed_swap_weight(
-        old_hotkey: &T::AccountId,
+        _old_hotkey: &T::AccountId,
         netuid: &Option<NetUid>,
+        keep_stake: bool,
     ) -> Weight {
+        if keep_stake {
+            return Weight::zero();
+        }
         let touches_root = match netuid {
             None => true,
             Some(n) => *n == NetUid::ROOT,
@@ -78,60 +83,139 @@ impl<T: Config> Pallet<T> {
         if !touches_root {
             return Weight::zero();
         }
-        let rows = Self::basket_claimed_swap_rows(old_hotkey);
-        // One read per scanned row + remove/insert pair per row. Three prefix
-        // heads are covered by the +1 / +2 slack on the first map plus the
-        // extra reads here being cheaper than an under-reservation.
+        let rows = Self::MAX_SWAP_HOTKEY_BASKET_ROWS;
         T::DbWeight::get().reads_writes(
-            rows.saturating_mul(2).saturating_add(3),
+            rows.saturating_mul(2).saturating_add(7),
             rows.saturating_mul(2),
         )
     }
 
-    /// Basket rows keyed by `old_hotkey` that a root-touching swap moves: claim
-    /// watermarks, queued deposits and liquidity-flow rows.
-    fn basket_claimed_swap_rows(old_hotkey: &T::AccountId) -> u64 {
-        let claimed_rows = BasketClaimed::<T>::iter_prefix(old_hotkey).count() as u64;
-        let pending_rows = PendingBasketDeposits::<T>::iter_prefix(old_hotkey).count() as u64;
-        let used_rows = BasketLiquidityUsed::<T>::iter_prefix(old_hotkey).count() as u64;
-        let deferred_rates = DeferredBasketRates::<T>::iter_prefix(old_hotkey).count() as u64;
-        let deferred_debts = DeferredBasketDebts::<T>::iter_prefix(old_hotkey)
-            .fold(0u64, |rows, (_, debts)| {
-                rows.saturating_add(debts.len() as u64)
-            });
-        let conversions = DeferredBasketConversions::<T>::iter_prefix((old_hotkey,)).count() as u64;
-        let cash_claimed = DeferredBasketCashClaimed::<T>::iter_prefix(old_hotkey).count() as u64;
-        claimed_rows
-            .saturating_add(pending_rows)
-            .saturating_add(used_rows)
-            .saturating_add(deferred_rates)
-            .saturating_add(deferred_debts)
-            .saturating_add(conversions)
-            .saturating_add(cash_claimed)
+    /// Bounded count of basket rows keyed by `old_hotkey` that a root-touching swap moves.
+    /// Stops as soon as `limit` is exceeded so post-auth admission checks stay bounded.
+    fn basket_claimed_swap_rows_bounded(old_hotkey: &T::AccountId, limit: u64) -> (u64, bool) {
+        let mut total = 0u64;
+        let cap = limit.saturating_add(1);
+
+        let rem = cap.saturating_sub(total) as usize;
+        total = total.saturating_add(
+            BasketClaimed::<T>::iter_prefix(old_hotkey)
+                .take(rem)
+                .count() as u64,
+        );
+        if total > limit {
+            return (total, false);
+        }
+        let rem = cap.saturating_sub(total) as usize;
+        total = total.saturating_add(
+            PendingBasketDeposits::<T>::iter_prefix(old_hotkey)
+                .take(rem)
+                .count() as u64,
+        );
+        if total > limit {
+            return (total, false);
+        }
+        let rem = cap.saturating_sub(total) as usize;
+        total = total.saturating_add(
+            BasketLiquidityUsed::<T>::iter_prefix(old_hotkey)
+                .take(rem)
+                .count() as u64,
+        );
+        if total > limit {
+            return (total, false);
+        }
+        let rem = cap.saturating_sub(total) as usize;
+        total = total.saturating_add(
+            DeferredBasketRates::<T>::iter_prefix(old_hotkey)
+                .take(rem)
+                .count() as u64,
+        );
+        if total > limit {
+            return (total, false);
+        }
+        for (_, debts) in DeferredBasketDebts::<T>::iter_prefix(old_hotkey) {
+            total = total.saturating_add(debts.len().max(1) as u64);
+            if total > limit {
+                return (total, false);
+            }
+        }
+        let rem = cap.saturating_sub(total) as usize;
+        total = total.saturating_add(
+            DeferredBasketConversions::<T>::iter_prefix((old_hotkey,))
+                .take(rem)
+                .count() as u64,
+        );
+        if total > limit {
+            return (total, false);
+        }
+        let rem = cap.saturating_sub(total) as usize;
+        total = total.saturating_add(
+            DeferredBasketCashClaimed::<T>::iter_prefix(old_hotkey)
+                .take(rem)
+                .count() as u64,
+        );
+        if total > limit {
+            return (total, false);
+        }
+        (total, true)
     }
 
-    /// Weight a single-subnet swap refused by [`Self::check_swap_hotkey`] is charged: the
-    /// pre-checks read the subnet, the owners (twice each), the new hotkey's account, one
-    /// collateral row and one membership row (eight reads at most), and for root the
-    /// clean-root state — seed state, `BasketRate`, `BasketShares`, the root stake,
-    /// `RootClaimable` and the first `RootClaimed` row (six more) — a fixed set of single
-    /// reads priced at twenty, plus the basket row count taken twice on a root swap (once
-    /// by the declaration, once here). Nothing is written before they pass, so a refused
-    /// swap does not pay the benchmarked stake-moving envelope. All-subnet refusals are
-    /// not priced here: their checks walk the subnet list and the membership prefix, which
-    /// no stored count bounds, so they keep the declaration.
-    pub fn swap_hotkey_precheck_weight(
+    /// Post-auth, pre-mutation admission check for root-touching stake-moving hotkey swaps:
+    /// enforces both the bounded basket-row cap and the aggregate root-lending weight bound
+    /// across all moving root stakers before any state is mutated.
+    fn ensure_root_swap_within_bounds(
         old_hotkey: &T::AccountId,
-        netuid: &Option<NetUid>,
-    ) -> Weight {
-        let basket_rows = match netuid {
-            Some(n) if *n == NetUid::ROOT => {
-                Self::basket_claimed_swap_rows(old_hotkey).saturating_mul(2)
+        new_hotkey: &T::AccountId,
+        swapping_coldkey: &T::AccountId,
+        prepared_stake: Option<&PreparedHotkeyStake<T::AccountId>>,
+        weight: &mut Weight,
+    ) -> DispatchResult {
+        let (basket_rows, basket_ok) =
+            Self::basket_claimed_swap_rows_bounded(old_hotkey, Self::MAX_SWAP_HOTKEY_BASKET_ROWS);
+        weight.saturating_accrue(T::DbWeight::get().reads(basket_rows.saturating_add(7)));
+        ensure!(
+            basket_ok,
+            sp_runtime::DispatchError::Other("HotkeySwapTooHeavy")
+        );
+
+        let root_bound = T::Lending::root_hotkey_swap_bound();
+        let retained = Self::retained_swap_stakers(
+            old_hotkey,
+            new_hotkey,
+            NetUid::ROOT,
+            swapping_coldkey,
+            prepared_stake,
+        );
+        let root_coldkeys = prepared_stake
+            .and_then(|p| p.coldkeys_by_netuid.get(&NetUid::ROOT))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut total_lending = Weight::zero();
+        for ck in root_coldkeys {
+            if retained.contains(ck) {
+                continue;
             }
-            _ => 0,
-        };
+            let w = T::Lending::root_hotkey_swap_weight(ck, old_hotkey);
+            total_lending.saturating_accrue(w);
+            if total_lending.ref_time() > root_bound.ref_time()
+                || total_lending.proof_size() > root_bound.proof_size()
+            {
+                weight.saturating_accrue(total_lending);
+                return Err(sp_runtime::DispatchError::Other("HotkeySwapTooHeavy"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Weight a single-subnet swap refused by [`Self::check_swap_hotkey`] is charged: a
+    /// fixed set of single reads priced at twenty plus owner-policy weight. Nothing is
+    /// written before pre-checks pass, so a refused swap does not pay the benchmarked
+    /// stake-moving envelope.
+    pub fn swap_hotkey_precheck_weight(
+        _old_hotkey: &T::AccountId,
+        _netuid: &Option<NetUid>,
+    ) -> Weight {
         T::DbWeight::get()
-            .reads(basket_rows.saturating_add(20))
+            .reads(20)
             .saturating_add(Self::hotkey_owner_policy_weight().saturating_mul(2))
     }
 
@@ -556,6 +640,16 @@ impl<T: Config> Pallet<T> {
                 );
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(3, 0));
 
+                if !keep_stake {
+                    Self::ensure_root_swap_within_bounds(
+                        old_hotkey,
+                        new_hotkey,
+                        &coldkey,
+                        prepared_stake.as_ref(),
+                        &mut weight,
+                    )?;
+                }
+
                 Self::recycle_or_burn_tao(&coldkey, swap_cost.into())?;
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 2));
 
@@ -606,13 +700,12 @@ impl<T: Config> Pallet<T> {
                     new_hotkey: new_hotkey.clone(),
                 });
 
-                // Stake-moving paths retain the generated pre-dispatch benchmark weight.
-                // `keep_stake` does not inspect stake prefixes and may keep its dynamic refund.
-                if keep_stake {
-                    Ok(Some(weight).into())
-                } else {
-                    Ok(None.into())
-                }
+                let declared = Self::swap_hotkey_v2_dispatch_weight(old_hotkey, &None, keep_stake);
+                let actual = Weight::from_parts(
+                    weight.ref_time().min(declared.ref_time()),
+                    weight.proof_size().min(declared.proof_size()),
+                );
+                Ok(Some(actual).into())
             })();
 
             match result {
@@ -694,7 +787,8 @@ impl<T: Config> Pallet<T> {
             Error::<T>::CannotUseSystemAccount
         );
         // 2. Swap the stake locks
-        let (reads, writes, lending) = Self::swap_hotkey_locks(old_hotkey, new_hotkey);
+        let (reads, writes, lending) =
+            Self::swap_hotkey_locks_with_keep_stake(old_hotkey, new_hotkey, keep_stake);
         weight.saturating_accrue(T::DbWeight::get().reads_writes(reads, writes));
         weight.saturating_accrue(lending);
 
@@ -850,6 +944,16 @@ impl<T: Config> Pallet<T> {
             Error::<T>::NotEnoughBalanceToPaySwapHotKey
         );
 
+        if !keep_stake && netuid == NetUid::ROOT {
+            Self::ensure_root_swap_within_bounds(
+                old_hotkey,
+                new_hotkey,
+                coldkey,
+                prepared_stake,
+                &mut weight,
+            )?;
+        }
+
         // 5. Remove the swap cost from the coldkey's account + Recycle the tokens
         Self::recycle_or_burn_tao(coldkey, swap_cost)?;
         weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
@@ -875,8 +979,9 @@ impl<T: Config> Pallet<T> {
         // 9. Swap the stake locks
         let retained =
             Self::retained_swap_stakers(old_hotkey, new_hotkey, netuid, coldkey, prepared_stake);
-        let (reads, writes, lending) =
-            Self::swap_hotkey_locks_on_subnet_except(old_hotkey, new_hotkey, netuid, &retained);
+        let (reads, writes, lending) = Self::swap_hotkey_locks_on_subnet_except_with_keep_stake(
+            old_hotkey, new_hotkey, netuid, &retained, keep_stake,
+        );
         weight.saturating_accrue(T::DbWeight::get().reads_writes(reads, writes));
         weight.saturating_accrue(lending);
 
@@ -929,11 +1034,12 @@ impl<T: Config> Pallet<T> {
             netuid,
         });
 
-        if keep_stake {
-            Ok(Some(weight).into())
-        } else {
-            Ok(None.into())
-        }
+        let declared = Self::swap_hotkey_v2_dispatch_weight(old_hotkey, &Some(netuid), keep_stake);
+        let actual = Weight::from_parts(
+            weight.ref_time().min(declared.ref_time()),
+            weight.proof_size().min(declared.proof_size()),
+        );
+        Ok(Some(actual).into())
     }
 
     // do hotkey swap public part for both swap all subnets and just swap one subnet
@@ -991,6 +1097,12 @@ impl<T: Config> Pallet<T> {
             .collect();
         if prepared.is_some() {
             candidates.extend(AutoStakeDestinationColdkeys::<T>::get(old_hotkey, netuid));
+            candidates.extend(
+                LockingColdkeys::<T>::iter_key_prefix((netuid, old_hotkey)).filter(|ck| {
+                    T::Lending::buy_long_uses_hotkey(ck, netuid, old_hotkey)
+                        || T::Lending::buy_long_lock_hotkey(ck, netuid).as_ref() == Some(old_hotkey)
+                }),
+            );
         }
         candidates
             .into_iter()
@@ -1328,7 +1440,15 @@ impl<T: Config> Pallet<T> {
                 }
                 // Reserve the rename before crediting the destination. Even at
                 // the overall cap the list never temporarily grows to 257 entries.
-                if rename_all || !Self::hotkey_swap_needs_split(coldkey, old_hotkey, netuid) {
+                // Never overwrite `old_hotkey` in place while a non-moving lending
+                // position (e.g. open `LongPositions` or unlocked `BuyLongPositions`)
+                // still references `old_hotkey`.
+                let needs_split = if rename_all {
+                    T::Lending::has_non_moving_hotkey_use(coldkey, old_hotkey, None)
+                } else {
+                    Self::hotkey_swap_needs_split(coldkey, old_hotkey, netuid)
+                };
+                if !needs_split {
                     StakingHotkeys::<T>::mutate(coldkey, |hotkeys| {
                         for hotkey in hotkeys.iter_mut() {
                             if hotkey == old_hotkey {
@@ -1355,10 +1475,15 @@ impl<T: Config> Pallet<T> {
                 // would clear it and bypass RootStakeLocked).
                 if netuid == NetUid::ROOT {
                     Self::migrate_root_stake_age(coldkey, old_hotkey, coldkey, new_hotkey);
+                    // Measure root lending swap weight BEFORE `on_root_stake_hotkey_swap`
+                    // consumes `RootStakeLockedTotal(coldkey, old_hotkey)`, so wallets with
+                    // zero locked root stake short-circuit to 1 read.
+                    let root_lending_weight =
+                        T::Lending::root_hotkey_swap_weight(coldkey, old_hotkey);
                     // The stake, not a conviction lock on another subnet, moves root-short
                     // collateral. This also covers wallets with no root conviction lock.
                     T::Lending::on_root_stake_hotkey_swap(coldkey, old_hotkey, new_hotkey);
-                    weight.saturating_accrue(T::Lending::root_hotkey_swap_weight(coldkey));
+                    weight.saturating_accrue(root_lending_weight);
                     weight.saturating_accrue(T::DbWeight::get().reads_writes(5, 2));
                 }
                 // Buy-long positions were updated from the conviction-lock index.

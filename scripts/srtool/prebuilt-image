@@ -1,0 +1,5 @@
+# srtool builder image used by build-srtool-image.sh when SRTOOL_USE_PREBUILT=1.
+# Set to the ghcr.io/raofoundation/subtensor-srtool@sha256:<digest> reference
+# printed by the srtool-image.yml run on main that published the current
+# recipe. Only digest references are accepted. Empty: build from source.
+ghcr.io/raofoundation/subtensor-srtool@sha256:b2e30fc60ee3f27e1cf435501315f17fa3551e2f7a86b790b05190f6fef06f80

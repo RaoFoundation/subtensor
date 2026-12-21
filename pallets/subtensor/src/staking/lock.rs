@@ -77,6 +77,9 @@ impl RollDelta {
 pub struct ConvictionModel {
     /// Whether this model's individual lock targets the subnet owner hotkey.
     owner_lock: bool,
+    /// Last block at which this hotkey stopped being the subnet owner hotkey, if any
+    /// (used for O(1) lazy settlement when `owner_lock == false`).
+    owner_lost_at: Option<u64>,
     /// Whether this model's individual lock uses the non-decaying lock mode.
     perpetual_lock: bool,
     /// Individual stake owner coldkey lock
@@ -100,6 +103,7 @@ impl ConvictionModel {
     ) -> Self {
         Self {
             owner_lock,
+            owner_lost_at: None,
             perpetual_lock,
             individual_lock,
             individual_lock_dirty: false,
@@ -108,6 +112,11 @@ impl ConvictionModel {
             agg_decaying_general,
             agg_decaying_general_dirty: false,
         }
+    }
+
+    pub fn with_owner_lost_at(mut self, owner_lost_at: Option<u64>) -> Self {
+        self.owner_lost_at = owner_lost_at;
+        self
     }
 
     pub fn individual_lock(&self) -> &LockState {
@@ -166,14 +175,16 @@ impl ConvictionModel {
     }
 
     pub fn roll_forward(&mut self, now: u64, unlock_rate: u64, maturity_rate: u64) {
-        let mut rolled_individual_lock = Self::roll_forward_lock_without_dust_cleanup(
-            self.individual_lock.clone(),
-            now,
-            unlock_rate,
-            maturity_rate,
-            self.owner_lock,
-            self.perpetual_lock,
-        );
+        let mut rolled_individual_lock =
+            Self::roll_forward_lock_without_dust_cleanup_with_owner_lost(
+                self.individual_lock.clone(),
+                now,
+                unlock_rate,
+                maturity_rate,
+                self.owner_lock,
+                self.perpetual_lock,
+                self.owner_lost_at,
+            );
         // Each state advances from its own timestamp. The aggregate may already
         // include part of this individual's growth, and also contains other
         // individuals whose clocks must not be advanced by this member's delta.
@@ -341,15 +352,36 @@ impl ConvictionModel {
         owner_lock: bool,
         perpetual_lock: bool,
     ) -> (LockState, RollDelta) {
-        let previous_locked_mass = lock.locked_mass;
-        let previous_conviction = lock.conviction;
-        let mut rolled = Self::roll_forward_lock_without_dust_cleanup(
+        Self::roll_forward_lock_with_owner_lost(
             lock,
             now,
             unlock_rate,
             maturity_rate,
             owner_lock,
             perpetual_lock,
+            None,
+        )
+    }
+
+    pub fn roll_forward_lock_with_owner_lost(
+        lock: LockState,
+        now: u64,
+        unlock_rate: u64,
+        maturity_rate: u64,
+        owner_lock: bool,
+        perpetual_lock: bool,
+        owner_lost_at: Option<u64>,
+    ) -> (LockState, RollDelta) {
+        let previous_locked_mass = lock.locked_mass;
+        let previous_conviction = lock.conviction;
+        let mut rolled = Self::roll_forward_lock_without_dust_cleanup_with_owner_lost(
+            lock,
+            now,
+            unlock_rate,
+            maturity_rate,
+            owner_lock,
+            perpetual_lock,
+            owner_lost_at,
         );
 
         if rolled.is_zero() {
@@ -364,6 +396,47 @@ impl ConvictionModel {
         };
 
         (rolled, roll_delta)
+    }
+
+    fn roll_forward_lock_without_dust_cleanup_with_owner_lost(
+        lock: LockState,
+        now: u64,
+        unlock_rate: u64,
+        maturity_rate: u64,
+        owner_lock: bool,
+        perpetual_lock: bool,
+        owner_lost_at: Option<u64>,
+    ) -> LockState {
+        if !owner_lock
+            && let Some(lost_at) = owner_lost_at
+            && lock.last_update < lost_at
+            && lost_at <= now
+        {
+            let at_lost = Self::roll_forward_lock_without_dust_cleanup(
+                lock,
+                lost_at,
+                unlock_rate,
+                maturity_rate,
+                true,
+                perpetual_lock,
+            );
+            return Self::roll_forward_lock_without_dust_cleanup(
+                at_lost,
+                now,
+                unlock_rate,
+                maturity_rate,
+                false,
+                perpetual_lock,
+            );
+        }
+        Self::roll_forward_lock_without_dust_cleanup(
+            lock,
+            now,
+            unlock_rate,
+            maturity_rate,
+            owner_lock,
+            perpetual_lock,
+        )
     }
 
     fn roll_forward_lock_without_dust_cleanup(
@@ -523,6 +596,36 @@ impl<T: Config> Pallet<T> {
         )
     }
 
+    /// Roll an individual lock on `(netuid, hotkey)` forward to `now`, lazily settling
+    /// across `LastOwnerHotkeyLostBlock(netuid, hotkey)` when the hotkey is no longer the
+    /// subnet owner hotkey.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn roll_forward_lock_for_hotkey(
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+        lock: LockState,
+        now: u64,
+        unlock_rate: u64,
+        maturity_rate: u64,
+        owner_lock: bool,
+        perpetual_lock: bool,
+    ) -> (LockState, RollDelta) {
+        let owner_lost_at = if owner_lock {
+            None
+        } else {
+            LastOwnerHotkeyLostBlock::<T>::get(netuid, hotkey)
+        };
+        ConvictionModel::roll_forward_lock_with_owner_lost(
+            lock,
+            now,
+            unlock_rate,
+            maturity_rate,
+            owner_lock,
+            perpetual_lock,
+            owner_lost_at,
+        )
+    }
+
     fn read_conviction_model_for_hotkey_with_owner_status(
         coldkey: &T::AccountId,
         netuid: NetUid,
@@ -530,6 +633,11 @@ impl<T: Config> Pallet<T> {
         now: u64,
         owner_lock: bool,
     ) -> ConvictionModel {
+        let owner_lost_at = if owner_lock {
+            None
+        } else {
+            LastOwnerHotkeyLostBlock::<T>::get(netuid, hotkey)
+        };
         ConvictionModel::new(
             owner_lock,
             Self::is_perpetual_lock(coldkey, netuid),
@@ -537,6 +645,7 @@ impl<T: Config> Pallet<T> {
             HotkeyLock::<T>::get(netuid, hotkey).unwrap_or_else(|| Self::empty_lock(now)),
             DecayingHotkeyLock::<T>::get(netuid, hotkey).unwrap_or_else(|| Self::empty_lock(now)),
         )
+        .with_owner_lost_at(owner_lost_at)
     }
 
     pub(crate) fn read_conviction_model(
@@ -761,21 +870,11 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Buy-long bookkeeping for every moved lock on this hotkey/subnet selection. Unlike
-    /// short-root collateral, this belongs to the conviction lock and can move on any subnet.
-    pub fn lending_lock_hotkey_swap_weight(
-        old_hotkey: &T::AccountId,
-        netuid: &Option<NetUid>,
-    ) -> frame_support::weights::Weight {
-        let netuids = netuid.map_or_else(Self::get_all_subnet_netuids, |n| vec![n]);
-        netuids.into_iter().fold(Weight::zero(), |weight, netuid| {
-            LockingColdkeys::<T>::iter_key_prefix((netuid, old_hotkey)).fold(
-                weight,
-                |weight, coldkey| {
-                    weight.saturating_add(T::Lending::lock_move_weight(&coldkey, netuid))
-                },
-            )
-        })
+    /// Storage-free worst-case bound for buy-long bookkeeping on a hotkey swap.
+    /// Avoids pre-auth `LockingColdkeys` prefix scans; post-dispatch weight accounts for
+    /// actual moved locks via `lock_move_weight`.
+    pub fn lending_lock_hotkey_swap_weight_bound() -> frame_support::weights::Weight {
+        T::Lending::lock_move_weight_bound()
     }
 
     /// Locks stake for a coldkey on a subnet to a specific hotkey.
@@ -1158,33 +1257,64 @@ impl<T: Config> Pallet<T> {
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(core::cmp::Ordering::Equal))
     }
 
-    /// Roll the owner hotkey's aggregate and individual locks forward before a subnet's
-    /// owner hotkey changes, so the outgoing hotkey keeps the conviction it holds at the
-    /// hand-over.
-    /// Called by `set_subnet_owner_hotkey`, which every change of the owner hotkey goes through.
-    pub(crate) fn roll_forward_subnet_owner_locks(netuid: NetUid) {
+    /// Small constant ceiling for opportunistic eager rolling of `old_hotkey` lockers during
+    /// `set_subnet_owner_hotkey`. Above this threshold the handover NEVER rejects — it rolls
+    /// only the two hotkey aggregates in O(1) and relies on `LastOwnerHotkeyLostBlock` for
+    /// lazy individual settlement.
+    const MAX_EAGER_OWNER_LOCKER_ROLLS: usize = 8;
+
+    /// O(1) storage-free weight bound for owner-hotkey lock policy transitions in
+    /// `set_subnet_owner_hotkey`. Covers at most `MAX_EAGER_OWNER_LOCKER_ROLLS` opportunistic
+    /// individual rolls plus the two aggregates on the outgoing and incoming hotkeys.
+    pub fn set_sn_owner_hotkey_locks_weight_bound() -> frame_support::weights::Weight {
+        let per_locker = Self::lending_lock_change_weight()
+            .saturating_add(T::DbWeight::get().reads_writes(5, 2));
+        per_locker
+            .saturating_mul(Self::MAX_EAGER_OWNER_LOCKER_ROLLS as u64)
+            .saturating_add(T::DbWeight::get().reads_writes(
+                (Self::MAX_EAGER_OWNER_LOCKER_ROLLS as u64).saturating_add(9),
+                7,
+            ))
+    }
+
+    /// O(1) owner-hotkey policy transition: when `old_hotkey` has at most
+    /// `MAX_EAGER_OWNER_LOCKER_ROLLS` lockers, eagerly rolls them (cleaning any dust locks
+    /// immediately); otherwise skips individual iteration and relies on
+    /// `LastOwnerHotkeyLostBlock(netuid, old_hotkey) = now` for lazy individual settlement.
+    /// Always rolls the perpetual and decaying aggregates on `old_hotkey` and `new_hotkey`
+    /// and never rejects on locker count.
+    pub(crate) fn roll_forward_subnet_owner_aggregates(
+        netuid: NetUid,
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+    ) -> frame_support::weights::Weight {
         let now = Self::get_current_block_as_u64();
         let unlock_rate = UnlockRate::<T>::get();
         let maturity_rate = MaturityRate::<T>::get();
-        let owner_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
-        // Roll the individual locks too. Under the owner rule an aggregate's conviction
-        // equals its locked mass at every roll, but an individual lock only receives that
-        // when it is next touched. Settling them here keeps the sum of individual
-        // convictions equal to the aggregate once the hotkey rolls under the general rule,
-        // so a later full unlock leaves no conviction behind.
-        let lockers: Vec<T::AccountId> =
-            LockingColdkeys::<T>::iter_key_prefix((netuid, &owner_hotkey)).collect();
-        for coldkey in lockers {
-            T::Lending::on_source_lock_policy_change(&coldkey, netuid, &owner_hotkey, true);
-            let mut model =
-                Self::read_conviction_model_for_hotkey(&coldkey, netuid, &owner_hotkey, now);
-            model.roll_forward(now, unlock_rate, maturity_rate);
-            Self::save_conviction_model(&coldkey, netuid, &owner_hotkey, model);
+        let mut weight = T::DbWeight::get().reads(4);
+
+        let old_lockers: Vec<T::AccountId> =
+            LockingColdkeys::<T>::iter_key_prefix((netuid, old_hotkey))
+                .take(Self::MAX_EAGER_OWNER_LOCKER_ROLLS.saturating_add(1))
+                .collect();
+        weight.saturating_accrue(T::DbWeight::get().reads(old_lockers.len() as u64));
+        if old_lockers.len() <= Self::MAX_EAGER_OWNER_LOCKER_ROLLS {
+            let per_locker = Self::lending_lock_change_weight()
+                .saturating_add(T::DbWeight::get().reads_writes(5, 2));
+            for coldkey in &old_lockers {
+                T::Lending::on_source_lock_policy_change(coldkey, netuid, old_hotkey, true);
+                let mut model =
+                    Self::read_conviction_model_for_hotkey(coldkey, netuid, old_hotkey, now);
+                model.roll_forward(now, unlock_rate, maturity_rate);
+                Self::save_conviction_model(coldkey, netuid, old_hotkey, model);
+            }
+            weight.saturating_accrue(per_locker.saturating_mul(old_lockers.len() as u64));
         }
-        if let Some(lock) = HotkeyLock::<T>::get(netuid, &owner_hotkey) {
+
+        if let Some(lock) = HotkeyLock::<T>::get(netuid, old_hotkey) {
             Self::insert_hotkey_lock_state(
                 netuid,
-                &owner_hotkey,
+                old_hotkey,
                 ConvictionModel::roll_forward_lock(
                     lock,
                     now,
@@ -1195,11 +1325,12 @@ impl<T: Config> Pallet<T> {
                 )
                 .0,
             );
+            weight.saturating_accrue(T::DbWeight::get().writes(1));
         }
-        if let Some(lock) = DecayingHotkeyLock::<T>::get(netuid, &owner_hotkey) {
+        if let Some(lock) = DecayingHotkeyLock::<T>::get(netuid, old_hotkey) {
             Self::insert_decaying_hotkey_lock_state(
                 netuid,
-                &owner_hotkey,
+                old_hotkey,
                 ConvictionModel::roll_forward_lock(
                     lock,
                     now,
@@ -1210,7 +1341,47 @@ impl<T: Config> Pallet<T> {
                 )
                 .0,
             );
+            weight.saturating_accrue(T::DbWeight::get().writes(1));
         }
+
+        if new_hotkey != old_hotkey {
+            LastOwnerHotkeyLostBlock::<T>::insert(netuid, old_hotkey, now);
+            weight.saturating_accrue(T::DbWeight::get().reads_writes(2, 1));
+            if let Some(lock) = HotkeyLock::<T>::get(netuid, new_hotkey) {
+                Self::insert_hotkey_lock_state(
+                    netuid,
+                    new_hotkey,
+                    ConvictionModel::roll_forward_lock(
+                        lock,
+                        now,
+                        unlock_rate,
+                        maturity_rate,
+                        true,
+                        true,
+                    )
+                    .0,
+                );
+                weight.saturating_accrue(T::DbWeight::get().writes(1));
+            }
+            if let Some(lock) = DecayingHotkeyLock::<T>::get(netuid, new_hotkey) {
+                Self::insert_decaying_hotkey_lock_state(
+                    netuid,
+                    new_hotkey,
+                    ConvictionModel::roll_forward_lock(
+                        lock,
+                        now,
+                        unlock_rate,
+                        maturity_rate,
+                        true,
+                        false,
+                    )
+                    .0,
+                );
+                weight.saturating_accrue(T::DbWeight::get().writes(1));
+            }
+        }
+
+        weight
     }
 
     /// Reassigns subnet ownership to the current lock-conviction leader when the subnet
@@ -1231,6 +1402,14 @@ impl<T: Config> Pallet<T> {
     /// conviction closes that path. Coalitions are unaffected: backers lock to the
     /// challenger's hotkey, so their conviction lands in that hotkey's aggregate.
     pub fn change_subnet_owner_if_needed(netuid: NetUid) {
+        let _ = Self::change_subnet_owner_if_needed_weighing(netuid);
+    }
+
+    /// Reassigns subnet ownership to the current lock-conviction leader if eligible,
+    /// returning any extra `LockingColdkeys` / lending weight consumed by the hand-over.
+    pub(crate) fn change_subnet_owner_if_needed_weighing(
+        netuid: NetUid,
+    ) -> frame_support::weights::Weight {
         // Protocol-owned and burned alpha cannot support a challenger, so exclude both
         // from the ownership threshold. Saturation keeps inconsistent accounting from
         // wrapping the threshold to a very large value.
@@ -1238,20 +1417,20 @@ impl<T: Config> Pallet<T> {
             .saturating_sub(SubnetProtocolAlpha::<T>::get(netuid))
             .saturating_sub(T::AlphaAssets::alpha_burned(netuid));
         if eligible_alpha.is_zero() {
-            return;
+            return Weight::zero();
         }
 
         // Ownership can only be reassigned after the subnet has aged for one year.
         let now = Self::get_current_block_as_u64();
         let registered_at = NetworkRegisteredAt::<T>::get(netuid);
         if now < registered_at.saturating_add(ONE_YEAR) {
-            return;
+            return Weight::zero();
         }
 
         // Pick the hotkey with the highest rolled aggregate conviction, keeping the
         // score that selection already computed.
         let Some((king_hotkey, king_conviction)) = Self::subnet_king_with_conviction(netuid) else {
-            return;
+            return Weight::zero();
         };
 
         // Require that hotkey's own rolled aggregate conviction to be more than 18% of
@@ -1270,38 +1449,46 @@ impl<T: Config> Pallet<T> {
             .saturating_mul(sp_core::U256::from(18u64))
             .saturating_mul(one);
         if lhs <= rhs {
-            return;
+            return Weight::zero();
         }
 
         // The king hotkey must resolve to a real coldkey owner.
         let new_owner_coldkey = Self::get_owning_coldkey_for_hotkey(&king_hotkey);
         if new_owner_coldkey == DefaultAccount::<T>::get() {
-            return;
+            return Weight::zero();
         }
 
         // If the winning hotkey already belongs to the current owner, nothing changes.
         let current_owner_coldkey = SubnetOwner::<T>::get(netuid);
         if new_owner_coldkey == current_owner_coldkey {
-            return;
+            return Weight::zero();
         }
 
-        // Register new owner as a neuron if not yet registered.
-        if Self::get_uid_for_net_and_hotkey(netuid, &king_hotkey).is_err()
-            && Self::register_neuron(netuid, &king_hotkey).is_err()
-        {
-            return;
-        }
+        // Wrap neuron registration + owner handover transactionally so a failed handover
+        // can never leak neuron evictions or return zero weight after doing work.
+        frame_support::storage::with_transaction(|| {
+            let res: Result<Weight, sp_runtime::DispatchError> = (|| {
+                // Register new owner as a neuron if not yet registered.
+                if Self::get_uid_for_net_and_hotkey(netuid, &king_hotkey).is_err() {
+                    Self::register_neuron(netuid, &king_hotkey)?;
+                }
 
-        // Reassign subnet owner hotkey and owner coldkey.
-        if Self::set_subnet_owner_hotkey(netuid, &king_hotkey).is_err() {
-            return;
-        }
-        SubnetOwner::<T>::insert(netuid, new_owner_coldkey.clone());
-        Self::deposit_event(Event::SubnetOwnerChanged {
-            netuid,
-            old_coldkey: current_owner_coldkey,
-            new_coldkey: new_owner_coldkey,
-        });
+                // Reassign subnet owner hotkey and owner coldkey.
+                let locks_weight = Self::set_subnet_owner_hotkey_weighing(netuid, &king_hotkey)?;
+                SubnetOwner::<T>::insert(netuid, new_owner_coldkey.clone());
+                Self::deposit_event(Event::SubnetOwnerChanged {
+                    netuid,
+                    old_coldkey: current_owner_coldkey.clone(),
+                    new_coldkey: new_owner_coldkey.clone(),
+                });
+                Ok(locks_weight)
+            })();
+            match res {
+                Ok(w) => frame_support::storage::TransactionOutcome::Commit(Ok(w)),
+                Err(e) => frame_support::storage::TransactionOutcome::Rollback(Err(e)),
+            }
+        })
+        .unwrap_or_else(|_| T::DbWeight::get().reads(10))
     }
 
     /// Ensure the coldkey does not have a blocking lock on any subnet.
@@ -1346,7 +1533,9 @@ impl<T: Config> Pallet<T> {
             if scanned > limit {
                 return Err(Error::<T>::ColdkeySwapTooHeavy);
             }
-            let rolled = ConvictionModel::roll_forward_lock(
+            let rolled = Self::roll_forward_lock_for_hotkey(
+                netuid,
+                &hotkey,
                 lock,
                 now,
                 unlock_rate,
@@ -1379,7 +1568,9 @@ impl<T: Config> Pallet<T> {
         let mut to_purge: Vec<(NetUid, T::AccountId, LockState)> = Vec::new();
 
         for ((netuid, hotkey), lock) in Lock::<T>::iter_prefix((coldkey,)) {
-            let rolled = ConvictionModel::roll_forward_lock(
+            let rolled = Self::roll_forward_lock_for_hotkey(
+                netuid,
+                &hotkey,
                 lock,
                 now,
                 unlock_rate,
@@ -1447,8 +1638,22 @@ impl<T: Config> Pallet<T> {
             let source_perpetual = source_policies.get(&netuid).copied().unwrap_or(false);
             let destination_perpetual =
                 DecayingLock::<T>::get(new_coldkey, netuid).map(|decays| !decays);
-            if retain_active_lock_terms {
-                retained_lock_terms.insert(netuid);
+            let active = T::Lending::buy_long_lock_hotkey(old_coldkey, netuid)
+                .map(|hotkey| {
+                    let rolled = T::Lending::rolled_buy_long_lock(old_coldkey, netuid, &hotkey);
+                    !rolled.is_zero()
+                })
+                .unwrap_or(false);
+            if active {
+                ensure!(
+                    !reject_conflicting_lock_modes
+                        || destination_perpetual
+                            .is_none_or(|perpetual| perpetual == source_perpetual),
+                    Error::<T>::AccountRejectsLockedAlpha
+                );
+                if retain_active_lock_terms {
+                    retained_lock_terms.insert(netuid);
+                }
             }
             let dest_perpetual = destination_perpetual.unwrap_or(
                 (import_source_policies || retained_lock_terms.contains(&netuid))
@@ -1473,7 +1678,9 @@ impl<T: Config> Pallet<T> {
             // destination with a different DecayingLock flag cannot re-inflate already
             // decayed mass / conviction (or under-subtract the source aggregate).
             let source_perpetual = source_policies.get(&netuid).copied().unwrap_or(false);
-            let (old_lock, _) = ConvictionModel::roll_forward_lock(
+            let (old_lock, _) = Self::roll_forward_lock_for_hotkey(
+                netuid,
+                &hotkey,
                 lock,
                 now,
                 unlock_rate,
@@ -1591,11 +1798,20 @@ impl<T: Config> Pallet<T> {
         old_hotkey: &T::AccountId,
         new_hotkey: &T::AccountId,
     ) -> (u64, u64, Weight) {
+        Self::swap_hotkey_locks_with_keep_stake(old_hotkey, new_hotkey, false)
+    }
+
+    pub fn swap_hotkey_locks_with_keep_stake(
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        keep_stake: bool,
+    ) -> (u64, u64, Weight) {
         Self::swap_hotkey_locks_for_netuids(
             old_hotkey,
             new_hotkey,
             Self::get_all_subnet_netuids(),
             &BTreeSet::new(),
+            keep_stake,
         )
     }
 
@@ -1614,7 +1830,25 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         retained: &BTreeSet<T::AccountId>,
     ) -> (u64, u64, Weight) {
-        Self::swap_hotkey_locks_for_netuids(old_hotkey, new_hotkey, vec![netuid], retained)
+        Self::swap_hotkey_locks_on_subnet_except_with_keep_stake(
+            old_hotkey, new_hotkey, netuid, retained, false,
+        )
+    }
+
+    pub fn swap_hotkey_locks_on_subnet_except_with_keep_stake(
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        netuid: NetUid,
+        retained: &BTreeSet<T::AccountId>,
+        keep_stake: bool,
+    ) -> (u64, u64, Weight) {
+        Self::swap_hotkey_locks_for_netuids(
+            old_hotkey,
+            new_hotkey,
+            vec![netuid],
+            retained,
+            keep_stake,
+        )
     }
 
     fn swap_hotkey_locks_for_netuids(
@@ -1622,6 +1856,7 @@ impl<T: Config> Pallet<T> {
         new_hotkey: &T::AccountId,
         netuids: Vec<NetUid>,
         retained: &BTreeSet<T::AccountId>,
+        retain_buy_longs: bool,
     ) -> (u64, u64, Weight) {
         let mut locks_to_transfer: Vec<(T::AccountId, NetUid, LockState)> = Vec::new();
         let mut netuids_to_transfer: Vec<(NetUid, bool, bool)> = Vec::new();
@@ -1661,7 +1896,7 @@ impl<T: Config> Pallet<T> {
                 if let Some(lock) = Lock::<T>::get((coldkey.clone(), *netuid, old_hotkey.clone())) {
                     locks_to_transfer.push((coldkey, *netuid, lock));
                 } else if T::Lending::buy_long_uses_hotkey(&coldkey, *netuid, old_hotkey) {
-                    if retained.contains(&coldkey) {
+                    if retain_buy_longs || retained.contains(&coldkey) {
                         if T::Lending::buy_long_lock_hotkey(&coldkey, *netuid).as_ref()
                             == Some(old_hotkey)
                         {
@@ -1711,7 +1946,9 @@ impl<T: Config> Pallet<T> {
                 .iter()
                 .any(|(rebuild_netuid, _, is_owner)| *rebuild_netuid == netuid && *is_owner);
             let perpetual_lock = Self::is_perpetual_lock(&coldkey, netuid);
-            let rolled = ConvictionModel::roll_forward_lock(
+            let rolled = Self::roll_forward_lock_for_hotkey(
+                netuid,
+                old_hotkey,
                 lock,
                 now,
                 unlock_rate,
@@ -1720,7 +1957,12 @@ impl<T: Config> Pallet<T> {
                 perpetual_lock,
             )
             .0;
-            if retained.contains(&coldkey) {
+            let keep_on_old = retained.contains(&coldkey)
+                || (retain_buy_longs
+                    && (T::Lending::buy_long_uses_hotkey(&coldkey, netuid, old_hotkey)
+                        || T::Lending::buy_long_lock_hotkey(&coldkey, netuid).as_ref()
+                            == Some(old_hotkey)));
+            if keep_on_old {
                 Self::reduce_aggregate_lock(
                     &coldkey,
                     old_hotkey,
@@ -1871,6 +2113,14 @@ impl<T: Config> Pallet<T> {
             Self::hotkey_account_exists(destination_hotkey),
             Error::<T>::HotKeyAccountNotExists
         );
+        if !StakingHotkeys::<T>::get(coldkey).contains(destination_hotkey) {
+            ensure!(
+                !Self::account_rejects_staking_hotkey_growth(coldkey)
+                    || Self::coldkey_owns_hotkey(coldkey, destination_hotkey),
+                Error::<T>::AccountRejectsStakingHotkeyGrowth
+            );
+            Self::ensure_staking_hotkeys_can_grow(coldkey, destination_hotkey)?;
+        }
         let now = Self::get_current_block_as_u64();
 
         // The entire individual contribution of an open buy-long can live in the lending
@@ -1969,8 +2219,17 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn auto_lock_owner_cut(netuid: NetUid, amount: AlphaBalance) {
+        let _ = Self::auto_lock_owner_cut_weighing(netuid, amount);
+    }
+
+    /// Auto-locks the subnet owner's cut when enabled, returning the lending lock-change
+    /// weight consumed so `run_coinbase` / `block_step` can account for it.
+    pub(crate) fn auto_lock_owner_cut_weighing(
+        netuid: NetUid,
+        amount: AlphaBalance,
+    ) -> frame_support::weights::Weight {
         if !OwnerCutAutoLockEnabled::<T>::get(netuid) {
-            return;
+            return Weight::zero();
         }
 
         let subnet_owner_coldkey = Self::get_subnet_owner(netuid);
@@ -1994,6 +2253,7 @@ impl<T: Config> Pallet<T> {
         // Ignore the result. It may only fail if amount is zero, which is OK to ignore because nothing
         // needs to happen in that case
         let _ = Self::lock_stake_inner(&subnet_owner_coldkey, netuid, &lock_hotkey, amount, false);
+        Self::lending_lock_change_weight()
     }
 
     /// When locked stake is transfered, the lock should follow the stake
