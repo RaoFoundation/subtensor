@@ -1370,7 +1370,6 @@ mod tests {
                 "SubtensorModule::add_collateral",
                 "SubtensorModule::add_stake",
                 "SubtensorModule::add_stake_limit",
-                "SubtensorModule::add_stake_and_lock",
                 "SubtensorModule::remove_stake",
                 "SubtensorModule::remove_stake_limit",
                 "SubtensorModule::remove_stake_full_limit",
@@ -1389,6 +1388,7 @@ mod tests {
         assert_eq!(
             allowed_calls(ProxyType::Lock),
             expected(&[
+                "SubtensorModule::add_stake_and_lock",
                 "SubtensorModule::lock_stake",
                 "SubtensorModule::move_lock",
                 "SubtensorModule::set_perpetual_lock",

@@ -446,7 +446,6 @@ call_filter_group!(
     [
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake_limit),
-        RuntimeCall::SubtensorModule(SubtensorCall::add_stake_and_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_limit),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_full_limit),
@@ -665,6 +664,7 @@ call_filter_group!(
 call_filter_group!(
     LockCalls,
     [
+        RuntimeCall::SubtensorModule(SubtensorCall::add_stake_and_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::lock_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::move_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::set_perpetual_lock),
