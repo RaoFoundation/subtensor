@@ -527,6 +527,17 @@ pub mod pallet {
     #[pallet::storage]
     pub type TaoHarvestedAt<T> = StorageValue<_, u32, ValueQuery>;
 
+    /// ITEM --> bool | While set, the hub settles only the orders of the payers on
+    /// [`BetaAllowlist`] and refunds the others, as every order that it cannot settle.
+    /// The portals do not check the list.
+    #[pallet::storage]
+    pub type BetaAllowlistEnabled<T> = StorageValue<_, bool, ValueQuery>;
+
+    /// MAP ( payer ) --> () | The EVM addresses whose orders the hub settles while
+    /// [`BetaAllowlistEnabled`] is set: the soft launch of the bridge.
+    #[pallet::storage]
+    pub type BetaAllowlist<T> = StorageMap<_, Twox64Concat, H160, (), OptionQuery>;
+
     /// MAP ( netuid ) --> Market | The subnets with an alpha token.
     #[pallet::storage]
     pub type Markets<T> = StorageMap<_, Twox64Concat, NetUid, Market, OptionQuery>;
@@ -820,6 +831,12 @@ pub mod pallet {
         TaoReserveAdopted { tao: TaoBalance, shares: u64 },
         /// The TAO vault is harvested on idle every `period` blocks; zero: never.
         TaoHarvestPeriodSet { period: u32 },
+        /// The hub serves only the payers on the beta allowlist, or, if not `enabled`,
+        /// everyone.
+        BetaAllowlistSet { enabled: bool },
+        /// `count` payers were put on the beta allowlist, or taken off it if not
+        /// `allowed`.
+        BetaPayersSet { count: u32, allowed: bool },
         /// The bridge validators or their threshold changed: a new epoch.
         BridgeAuthoritiesSet {
             epoch: u32,
@@ -976,6 +993,8 @@ pub mod pallet {
         /// The attestation is not one that the hub takes now: its signer is not a bridge
         /// validator, it was given before, or it is about nothing that waits.
         InvalidAttestation,
+        /// The payer is not on the beta allowlist.
+        NotAllowlisted,
     }
 
     #[pallet::hooks]
@@ -1814,6 +1833,44 @@ pub mod pallet {
         pub fn adopt_tao_reserve(origin: OriginFor<T>) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             Self::do_adopt_tao_reserve()
+        }
+
+        /// Turns the beta allowlist on or off: while it is on, the hub settles only the
+        /// orders of the payers on it. Only the admin.
+        #[pallet::call_index(42)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_beta_allowlist(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            BetaAllowlistEnabled::<T>::put(enabled);
+            Self::deposit_event(Event::BetaAllowlistSet { enabled });
+            Ok(())
+        }
+
+        /// Puts `payers` on the beta allowlist, or takes them off it if not `allowed`.
+        /// Only the admin.
+        #[pallet::call_index(43)]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::set_market_cap()
+                .saturating_add(T::DbWeight::get().writes(payers.len() as u64))
+        )]
+        pub fn set_beta_payers(
+            origin: OriginFor<T>,
+            payers: BoundedVec<H160, ConstU32<MAX_BETA_PAYERS>>,
+            allowed: bool,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            for payer in payers.iter() {
+                if allowed {
+                    BetaAllowlist::<T>::insert(payer, ());
+                } else {
+                    BetaAllowlist::<T>::remove(payer);
+                }
+            }
+            Self::deposit_event(Event::BetaPayersSet {
+                count: payers.len() as u32,
+                allowed,
+            });
+            Ok(())
         }
     }
 

@@ -21,6 +21,7 @@ import {openHub, type Hub} from './hub';
 import {
   alphaRate,
   baskets as hubBaskets,
+  betaAllowed,
   markets,
   quoteOrder,
   receipt,
@@ -29,7 +30,7 @@ import {
   type HubBasket,
 } from './hubApi';
 
-export {subnetSpot};
+export {betaAllowed, subnetSpot};
 import {destinationOf, type Source, type Target} from './orders';
 import {RATE_SCALE, STABLE_SCALE, ZERO} from './units';
 

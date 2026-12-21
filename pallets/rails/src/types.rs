@@ -763,3 +763,6 @@ pub struct MarketView {
     pub token: TokenInfo,
     pub status: MarketStatus,
 }
+
+/// The most payers that one call puts on the beta allowlist or takes off it.
+pub const MAX_BETA_PAYERS: u32 = 256;

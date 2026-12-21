@@ -2540,3 +2540,87 @@ fn hub_invariants_hold_under_random_operations() {
         );
     });
 }
+
+#[test]
+fn while_the_beta_allowlist_is_on_only_its_payers_are_served_and_the_others_refunded() {
+    new_test_ext().execute_with(|| {
+        // Off by default: everyone is served.
+        assert!(!crate::BetaAllowlistEnabled::<Test>::get());
+        settled(
+            SpokeAsset::Stable,
+            1_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+
+        assert_ok!(Rails::set_beta_allowlist(RuntimeOrigin::root(), true));
+        assert_eq!(
+            refunded(
+                SpokeAsset::Stable,
+                1_000 * UNIT,
+                Destination::Tao { to: wallet() }
+            ),
+            Error::<Test>::NotAllowlisted.into()
+        );
+
+        let payers: frame_support::BoundedVec<
+            H160,
+            frame_support::traits::ConstU32<{ crate::MAX_BETA_PAYERS }>,
+        > =
+            vec![payer(), H160::repeat_byte(7)].try_into().unwrap();
+        assert_ok!(Rails::set_beta_payers(
+            RuntimeOrigin::root(),
+            payers,
+            true
+        ));
+        assert!(crate::BetaAllowlist::<Test>::contains_key(payer()));
+        settled(
+            SpokeAsset::Stable,
+            1_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+
+        // Taken off the list: refunded again.
+        assert_ok!(Rails::set_beta_payers(
+            RuntimeOrigin::root(),
+            vec![payer()].try_into().unwrap(),
+            false
+        ));
+        assert!(!crate::BetaAllowlist::<Test>::contains_key(payer()));
+        assert!(crate::BetaAllowlist::<Test>::contains_key(H160::repeat_byte(7)));
+        assert_eq!(
+            refunded(
+                SpokeAsset::Stable,
+                1_000 * UNIT,
+                Destination::Tao { to: wallet() }
+            ),
+            Error::<Test>::NotAllowlisted.into()
+        );
+
+        // The list turned off: everyone is served again.
+        assert_ok!(Rails::set_beta_allowlist(RuntimeOrigin::root(), false));
+        settled(
+            SpokeAsset::Stable,
+            1_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn only_the_admin_sets_the_beta_allowlist() {
+    new_test_ext().execute_with(|| {
+        assert_noop!(
+            Rails::set_beta_allowlist(RuntimeOrigin::signed(ALICE), true),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
+            Rails::set_beta_payers(
+                RuntimeOrigin::signed(ALICE),
+                vec![payer()].try_into().unwrap(),
+                true
+            ),
+            DispatchError::BadOrigin
+        );
+    });
+}

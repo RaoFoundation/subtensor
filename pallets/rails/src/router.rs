@@ -55,7 +55,8 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    AlphaSupply, BasketSupply, Config, CurrencyOf, Destination, Error, Event, Markets, Message,
+    AlphaSupply, BasketSupply, BetaAllowlist, BetaAllowlistEnabled, Config, CurrencyOf,
+    Destination, Error, Event, Markets, Message,
     NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoShares,
     TaoSupply, Tokens, limits::Carried,
 };
@@ -145,6 +146,10 @@ impl<T: Config> Pallet<T> {
         ensure!(
             T::Time::now().as_secs() <= order.deadline,
             Error::<T>::Expired
+        );
+        ensure!(
+            !BetaAllowlistEnabled::<T>::get() || BetaAllowlist::<T>::contains_key(order.payer),
+            Error::<T>::NotAllowlisted
         );
         let no_route = match (order.source, &order.destination) {
             // An order that asks for what it pays with.

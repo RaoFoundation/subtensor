@@ -263,9 +263,9 @@ fn deliver(order: &Order<AccountId>) -> (u8, u64, u64) {
 
 #[test]
 fn the_rails_pallets_keep_their_indices() {
-    assert_eq!(<Tusd as PalletInfoAccess>::index(), 36);
-    assert_eq!(<CanonicalPool as PalletInfoAccess>::index(), 37);
-    assert_eq!(<Rails as PalletInfoAccess>::index(), 38);
+    assert_eq!(<Tusd as PalletInfoAccess>::index(), 37);
+    assert_eq!(<CanonicalPool as PalletInfoAccess>::index(), 38);
+    assert_eq!(<Rails as PalletInfoAccess>::index(), 39);
 }
 
 #[test]

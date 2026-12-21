@@ -251,9 +251,12 @@ impl<T: Config> Pallet<T> {
             .fold(Weight::zero(), |heaviest, weight| heaviest.max(weight));
         // What the unstakes of a sale of a basket read of the lists of hotkeys, at their
         // longest: the most that a sale reads.
-        heaviest.saturating_add(T::Staking::unstake_walk_bound().saturating_mul(
-            u64::from(MAX_BASKET_VALIDATORS).saturating_mul(baskets::WALKS_PER_ROOT_UNSTAKE),
-        ))
+        heaviest
+            .saturating_add(T::Staking::unstake_walk_bound().saturating_mul(
+                u64::from(MAX_BASKET_VALIDATORS).saturating_mul(baskets::WALKS_PER_ROOT_UNSTAKE),
+            ))
+            // The beta allowlist: its switch and the payer.
+            .saturating_add(T::DbWeight::get().reads(2))
     }
 
     /// The nonce from which the hub takes no attestation of an order of `bridge` yet:

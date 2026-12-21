@@ -387,6 +387,23 @@ export async function taoVault(
   };
 }
 
+/**
+ * Whether the hub serves orders of `address` now: while its beta allowlist is on, only
+ * the payers on the list (`Rails.BetaAllowlistEnabled`, `Rails.BetaAllowlist`). The hub
+ * refunds the orders of the others; the portals take them all.
+ */
+export async function betaAllowed(hub: Hub, address: string): Promise<boolean> {
+  const prefix = '0x' + twox128('Rails');
+  const enabled = (await hub.send('state_getStorage', [
+    prefix + twox128('BetaAllowlistEnabled'),
+  ])) as string | null;
+  if (!enabled || enabled === '0x00') return true;
+  const listed = (await hub.send('state_getStorage', [
+    prefix + twox128('BetaAllowlist') + twox64Concat(address.toLowerCase()),
+  ])) as string | null;
+  return listed !== null;
+}
+
 /** The TAO and the alpha in the pool of `netuid`: its spot price is `tao / alpha`. */
 export async function subnetSpot(hub: Hub, netuid: number): Promise<{tao: bigint; alpha: bigint}> {
   const key = (item: string) =>

@@ -20,6 +20,7 @@ import {
 import {accountOf} from './rails/accounts';
 import {
   approve,
+  betaAllowed,
   payoutOf,
   claim,
   creditsOf,
@@ -176,12 +177,17 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   // The stablecoin that a sale pays in. It travels in the order; the page starts from the
   // coin that the vault keeps for this account, if it keeps one.
   const [payout, setPayoutState] = useState<string | null>(null);
+  // Whether the hub serves this wallet now: while its beta allowlist is on, only the
+  // wallets on it. The page does not let another wallet send an order.
+  const [beta, setBeta] = useState<{account: string; allowed: boolean} | null>(null);
   // Once the person picks a coin, a refresh no longer puts back the vault's.
   const payoutPicked = useRef(false);
   const payoutCoin = Math.max(
     0,
     coins.findIndex((c) => c.address.toLowerCase() === payout?.toLowerCase()) + 1,
   );
+  const notInBeta =
+    kind !== 'mock' && account !== null && beta?.account === account && !beta.allowed;
   const service: Service | null = services.find((s) => s.account === serviceAccount) ?? null;
   const holding: Holding | null = token ? (holdings[token.address] ?? null) : null;
   // The tracker of a new order, or of one picked from the history, comes into view: it
@@ -368,6 +374,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           ]);
           setStable(bal);
           setOwed(stillOwed);
+          const allowed = await betaAllowed(rails.hub, account).catch(() => true);
+          setBeta({account, allowed});
           if (coins.length > 1 && !payoutPicked.current) {
             const kept = await payoutOf(rails, account).catch(() => null);
             if (!payoutPicked.current) setPayoutState(kept);
@@ -1151,6 +1159,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                   quote.state !== 'ready' ||
                   badMinimum ||
                   salesOnly ||
+                  notInBeta ||
                   Boolean(capBlocked)
                 }
               >
@@ -1159,6 +1168,12 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                     ? `Review ${actionLabel(mode, effectiveSide, token)}`
                     : 'Connect wallet to continue')}
               </button>
+              {notInBeta && (
+                <p className={styles.problem}>
+                  This wallet is not in the beta yet. While the bridge is in beta, Bittensor
+                  serves only the wallets on its allowlist, and refunds the orders of others.
+                </p>
+              )}
               {salesOnly && (
                 <p className={styles.problem}>
                   {token?.closed
