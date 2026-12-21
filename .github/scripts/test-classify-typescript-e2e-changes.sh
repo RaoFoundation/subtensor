@@ -40,6 +40,7 @@ assert_value topology_audit false
 for path in sdk/bittensor-ts/src/index.ts sdk/bittensor-core/src/client.rs sdk/bittensor-core-wasm/src/lib.rs; do
   classify "$path"
   assert_value e2e true
+  assert_value plain_release true
   for suite in evm staking coldkey_swap dev subnets shield; do
     assert_value "$suite" true
   done
@@ -54,6 +55,7 @@ assert_value evm true
 assert_value staking true
 assert_value shield true
 assert_value topology_audit false
+assert_value plain_release false
 
 classify .cargo/config.toml
 assert_value e2e true
@@ -150,6 +152,7 @@ for path in \
   pallets/subtensor/src/subnets/registration.rs \
   pallets/subtensor/src/swap/swap_stake.rs; do
   classify "$path"
+  assert_value plain_release false
   for suite in evm staking coldkey_swap dev subnets shield; do
     assert_value "$suite" true
   done
@@ -159,11 +162,17 @@ classify precompiles/subtensor/src/lib.rs
 assert_value evm true
 assert_value dev false
 assert_value shield false
+assert_value plain_release false
 
 classify pallets/shield/src/lib.rs
 assert_value shield true
 assert_value dev true
 assert_value evm false
+assert_value plain_release false
+
+classify ts-tests/utils/shield_accounts.ts
+assert_value e2e true
+assert_value plain_release true
 
 for path in \
   pallets/subtensor/src/tests/staking.rs \
@@ -200,6 +209,7 @@ done
 : > "$output"
 "$classifier" --all "$output"
 assert_value e2e true
+assert_value plain_release true
 while IFS= read -r selector; do
   assert_value "$selector" true
 done < <(jq -r '.suites[] | select(.owner == "pull_request") | .selector' "$suite_registry")
@@ -289,7 +299,8 @@ grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}' "
 grep -Fq 'needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
 grep -Fq 'needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
 grep -Fq 'needs: [changes, build-fast, run-fast-e2e-tests, sharding-audit-fast]' "$workflow"
-grep -Fq 'needs: [changes, build-release, run-shield-tests, sharding-audit-release]' "$workflow"
+grep -Fq 'needs: [changes, build-release, build-release-metadata-hash, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]' "$workflow"
+grep -Fq 'plain_release: ${{ steps.filter.outputs.plain_release }}' "$workflow"
 grep -Fq 'fast_build: ${{ steps.lanes.outputs.fast_build }}' "$workflow"
 grep -Fq 'release_build: ${{ steps.lanes.outputs.release_build }}' "$workflow"
 grep -Fq 'name: Audit canonical unsharded ${{ matrix.test }}' "$workflow"
