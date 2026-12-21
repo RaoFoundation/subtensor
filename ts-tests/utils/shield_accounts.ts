@@ -25,8 +25,8 @@ export async function fundShieldAccounts(
     api: TypedApi<typeof subtensor>,
     suite: ShieldSuite,
     accounts: KeyringPair[]
-): Promise<void> {
-    await waitForTransactionCompletion(
+): Promise<number> {
+    const { blockHash } = await waitForTransactionCompletion(
         api.tx.Utility.batch_all({
             calls: accounts.map(
                 (account) =>
@@ -38,4 +38,5 @@ export async function fundShieldAccounts(
         }),
         keyringPairFromUri(`//${funders[suite]}`)
     );
+    return Number(await api.query.System.Number.getValue({ at: blockHash }));
 }

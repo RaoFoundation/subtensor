@@ -17,6 +17,7 @@ import {
     fundShieldAccounts,
     shieldAccount,
     waitForShieldKeysReady,
+    waitUntilBlockFinalized,
 } from "../../utils";
 
 // MAX_SHIELD_ERA_PERIOD is eight blocks. The assertion is block-based, so it
@@ -50,8 +51,14 @@ describeSuite({
             apiFull = clientFull.getTypedApi(subtensor);
 
             await checkRuntime(apiAuthority);
-            await fundShieldAccounts(apiAuthority, "mortality", [mortalitySender, mortalityRecipient]);
-            await waitForShieldKeysReady(apiAuthority);
+            const fundedBlock = await fundShieldAccounts(apiAuthority, "mortality", [
+                mortalitySender,
+                mortalityRecipient,
+            ]);
+            await Promise.all([
+                waitForShieldKeysReady(apiAuthority),
+                waitUntilBlockFinalized(apiFull, fundedBlock),
+            ]);
         }, STARTUP_TIMEOUT_MS);
 
         it({
