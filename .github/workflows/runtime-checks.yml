@@ -260,7 +260,6 @@ jobs:
         uses: ./.github/actions/fetch-base-node
         with:
           runtime: non-fast-runtime
-          flavor: plain
 
       - name: Build node-subtensor (release)
         env:
