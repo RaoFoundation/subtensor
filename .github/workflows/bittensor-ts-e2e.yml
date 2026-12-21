@@ -502,6 +502,7 @@ jobs:
         uses: ./.github/actions/fetch-base-node
         with:
           runtime: non-fast-runtime
+          flavor: plain
 
       - name: Build node-subtensor (release)
         env:
@@ -519,6 +520,9 @@ jobs:
 
       # The wasm travels with the node: when the node came from the base
       # commit, suites boot it with this wasm via SUBTENSOR_LOCALNET_RUNTIME_WASM.
+      # Main pushes always build from source; fetch-base-node (flavor: plain)
+      # offers that node to pull requests based on this commit, so keep it
+      # for as long as such a pull request is likely to stay open.
       - name: Upload node and runtime wasm
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -528,7 +532,7 @@ jobs:
             target/release/node-subtensor
             target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 3 }}
 
   build-fast:
     name: build (fast, --features fast-runtime)
@@ -569,6 +573,7 @@ jobs:
         uses: ./.github/actions/fetch-base-node
         with:
           runtime: fast-runtime
+          flavor: plain
 
       - name: Build node-subtensor (fast)
         env:
@@ -584,6 +589,8 @@ jobs:
         if: always()
         run: .github/scripts/sccache-report.sh "E2E fast compiler cache"
 
+      # Like the release node, main's fast node is the base node for pull
+      # requests based on this commit.
       - name: Upload node and runtime wasm
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -593,7 +600,7 @@ jobs:
             target/release/node-subtensor
             target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 3 }}
 
   # State-focused suites do not exercise multi-validator consensus. They use a
   # single immediately-finalized node; EVM and staking are split by measured

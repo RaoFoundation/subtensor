@@ -1,13 +1,22 @@
 name: Fetch base node
 description: >-
-  Download the amd64 localnet node that the push of this pull request's base
-  commit to main published, for build-node-reusing-base.py. Outputs an empty
-  path when there is none; the caller then builds the node.
+  Download the amd64 node that the push of this pull request's base commit to
+  main published, for build-node-reusing-base.py. Outputs an empty path when
+  there is none; the caller then builds the node.
 
 inputs:
   runtime:
     description: fast-runtime or non-fast-runtime, matching the cargo build the caller would run.
     required: true
+  flavor:
+    description: >-
+      plain for an unpatched `cargo build --profile release [--features
+      fast-runtime] -p node-subtensor` node; localnet for the patched
+      pow-faucet localnet node. Pick the one the caller's cargo build matches:
+      a base node built with other features or sources carries a different
+      runtime and never passes verification.
+    required: false
+    default: localnet
 
 outputs:
   node:
@@ -25,15 +34,29 @@ runs:
         GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
         BASE_NODE_SHA: ${{ github.event.pull_request.base.sha }}
         RUNTIME: ${{ inputs.runtime }}
+        FLAVOR: ${{ inputs.flavor }}
       run: |
         set -euo pipefail
-        [[ "$RUNTIME" == fast-runtime || "$RUNTIME" == non-fast-runtime ]]
-        # docker-localnet.yml builds both runtimes for every push to main and
-        # keeps the binaries for 90 days.
+        case "$FLAVOR/$RUNTIME" in
+          # bittensor-ts-e2e.yml builds both plain nodes for every push to main
+          # and keeps them for 30 days.
+          plain/fast-runtime) workflow=bittensor-ts-e2e.yml artifact=node-subtensor-fast node=node-subtensor ;;
+          plain/non-fast-runtime) workflow=bittensor-ts-e2e.yml artifact=node-subtensor-release node=node-subtensor ;;
+          # docker-localnet.yml builds both localnet nodes for every push to
+          # main and keeps them for 90 days.
+          localnet/fast-runtime | localnet/non-fast-runtime)
+            workflow=docker-localnet.yml
+            artifact="binaries-x86_64-unknown-linux-gnu-$RUNTIME"
+            node="ci_target/$RUNTIME/x86_64-unknown-linux-gnu/release/node-subtensor"
+            ;;
+          *) echo "unsupported base node $FLAVOR/$RUNTIME" >&2; exit 1 ;;
+        esac
+        {
+          echo "artifact=$artifact"
+          echo "node=$node"
+        } >> "$GITHUB_OUTPUT"
         if ! .github/scripts/find-base-node-artifact.sh \
-            .github/workflows/docker-localnet.yml \
-            "binaries-x86_64-unknown-linux-gnu-$RUNTIME" \
-            "$GITHUB_OUTPUT"; then
+            ".github/workflows/$workflow" "$artifact" "$GITHUB_OUTPUT"; then
           echo "::warning::Base node lookup failed; building the node."
         fi
 
@@ -44,23 +67,25 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
-        BASE_NODE_SHA: ${{ github.event.pull_request.base.sha }}
         RUNTIME: ${{ inputs.runtime }}
+        FLAVOR: ${{ inputs.flavor }}
+        ARTIFACT: ${{ steps.find.outputs.artifact }}
+        NODE_IN_ARTIFACT: ${{ steps.find.outputs.node }}
         ARTIFACT_ID: ${{ steps.find.outputs.artifact_id }}
         DIGEST: ${{ steps.find.outputs.digest }}
         SIZE: ${{ steps.find.outputs.size }}
       run: |
         set -euo pipefail
-        destination="$RUNNER_TEMP/base-node-$RUNTIME"
+        destination="$RUNNER_TEMP/base-node-$FLAVOR-$RUNTIME"
         rm -rf "$destination"
         mkdir -p "$destination"
         if ! .github/scripts/download-artifact.sh "$ARTIFACT_ID" \
-            "binaries-x86_64-unknown-linux-gnu-$RUNTIME" "$DIGEST" "$SIZE" \
-            "$destination" "$RUNNER_TEMP/base-node-download-$RUNTIME.out"; then
+            "$ARTIFACT" "$DIGEST" "$SIZE" \
+            "$destination" "$RUNNER_TEMP/base-node-download-$FLAVOR-$RUNTIME.out"; then
           echo "::warning::Base node artifact failed verification; building the node."
           exit 0
         fi
-        node="$destination/ci_target/$RUNTIME/x86_64-unknown-linux-gnu/release/node-subtensor"
+        node="$destination/$NODE_IN_ARTIFACT"
         if [[ ! -s "$node" ]]; then
           echo "::warning::Base node artifact has no node-subtensor; building the node."
           exit 0
