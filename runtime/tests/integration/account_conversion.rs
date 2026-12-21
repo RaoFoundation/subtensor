@@ -20,7 +20,7 @@ fn new_test_ext() -> sp_io::TestExternalities {
 }
 
 /// Test full-range netuids on real ss58 accounts to ensure no panics
-/// cargo test --package node-subtensor-runtime --test account_conversion -- test_subnet_account_id_no_panics --exact --nocapture
+/// cargo test --package node-subtensor-runtime --test integration -- account_conversion::test_subnet_account_id_no_panics --exact --nocapture
 #[test]
 #[ignore]
 fn test_subnet_account_id_no_panics() {
@@ -37,7 +37,7 @@ fn test_subnet_account_id_no_panics() {
 }
 
 /// Quick sanity test
-/// cargo test --package node-subtensor-runtime --test account_conversion -- test_subnet_account_id_no_panics_quick --exact --nocapture
+/// cargo test --package node-subtensor-runtime --test integration -- account_conversion::test_subnet_account_id_no_panics_quick --exact --nocapture
 #[test]
 fn test_subnet_account_id_no_panics_quick() {
     new_test_ext().execute_with(|| {

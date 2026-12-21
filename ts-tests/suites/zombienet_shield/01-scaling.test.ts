@@ -15,6 +15,7 @@ import {
     shieldAccount,
     submitEncrypted,
     waitForFinalizedBlocks,
+    waitForShieldKeysReady,
 } from "../../utils";
 
 type IndexedEvmBlock = {
@@ -70,6 +71,7 @@ describeSuite({
 
             await checkRuntime(api);
             await fundShieldAccounts(api, "scaling", [alice, bob, charlie, t03Sender, t03Recipient]);
+            await waitForShieldKeysReady(api);
         }, 120000);
 
         // This shard runs all four read/write cases concurrently. T03 uses
@@ -81,8 +83,17 @@ describeSuite({
             id: "T01",
             title: "Network scales to 6 nodes with full peering",
             test: async () => {
-                // We run 6 nodes: 3 validators and 3 full nodes (5 peers + self)
-                expect((await client._request("system_peers", [])).length + 1).toBe(6);
+                // We run 6 nodes: 3 validators and 3 full nodes (5 peers + self).
+                // Poll briefly in case genesis pre-funding lets T01 start while
+                // the full nodes are still finishing peer discovery.
+                const deadline = Date.now() + 30_000;
+                let peerCount = 0;
+                while (Date.now() < deadline) {
+                    peerCount = (await client._request("system_peers", [])).length + 1;
+                    if (peerCount === 6) break;
+                    await sleep(500);
+                }
+                expect(peerCount).toBe(6);
 
                 // Verify the network is healthy by checking finalization continues.
                 await waitForFinalizedBlocks(api, 2);

@@ -179,11 +179,11 @@ fn shield_signs_inner_and_carrier_with_the_selected_metadata_mode() {
             .unwrap();
         let mut replies = vec![
             ("state_getRuntimeVersion", Some(version())),
-            ("state_getStorage", Some(json!(hex_prefixed(&next_key)))),
             ("system_accountNextIndex", Some(json!(7))),
         ];
         replies.extend(signing_replies(&mode, true));
         replies.extend([
+            ("state_getStorage", Some(json!(hex_prefixed(&next_key)))),
             ("chain_getHeader", Some(json!({"number":"0x0"}))),
             ("chain_getBlockHash", Some(json!(hex_prefixed(&[1; 32])))),
             (

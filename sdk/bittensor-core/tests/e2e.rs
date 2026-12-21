@@ -101,7 +101,7 @@ macro_rules! intent_plan_test {
         #[test]
         fn $name() {
             let ctx = TestContext::new();
-            let netuid = ctx.owned_subnet();
+            let netuid = ctx.reusable_owned_subnet();
             let intent = sample_intent(&ctx, $op, netuid).expect("Rust SDK intent sample");
             let plan = ctx
                 .executor()
@@ -318,31 +318,69 @@ fn test_mev_shield_next_key_is_mlkem768() {
 #[test]
 fn test_submit_shielded_runs_full_pipeline() {
     let ctx = TestContext::new();
-    // Same NextKey race as `test_mev_shield_next_key_is_mlkem768`: the rotation
-    // inherent leaves NextKey unset until every localnet authority has authored
-    // and announced. Poll before submitting so the pipeline does not fail open
-    // with `MevShield.NextKey is unavailable`.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let key = ctx
-            .client
-            .query("MevShield", "NextKey", &[], None)
-            .expect("NextKey read");
-        if value_bytes(&key).is_some() {
-            break;
+    let bob_cold = ctx.bob.coldkey.ss58_address();
+    let bob_before = ctx.client.balance_rao(&bob_cold).expect("bob balance");
+    let amount = amount_tao(2);
+    let intent = transfer(bob_cold.clone(), amount);
+
+    // Localnet runs 250 ms slots, so an attempt that lands right across a slot
+    // rotation can still see a rotated key before reaching the proposer. Retry
+    // only while Bob's balance is unchanged, then require full carrier + inner
+    // execution.
+    let mut last_result = None;
+    for attempt in 0..5 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let key = ctx
+                .client
+                .query("MevShield", "NextKey", &[], None)
+                .expect("NextKey read");
+            if value_bytes(&key).is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "NextKey not announced within 30s before shielded submit (attempt {attempt})"
+            );
+            thread::sleep(Duration::from_millis(100));
         }
-        assert!(
-            Instant::now() < deadline,
-            "NextKey not announced within 30s before shielded submit"
+
+        let result = ctx
+            .executor()
+            .submit_shielded(&intent, &ctx.alice, None)
+            .expect("shielded pipeline returns a typed outcome");
+        if result.success {
+            assert_eq!(result.data.get("shielded"), Some(&Value::Bool(true)));
+            let bob_after = ctx.client.balance_rao(&bob_cold).expect("bob balance");
+            assert_eq!(
+                bob_after,
+                bob_before + amount,
+                "shielded transfer succeeded without crediting Bob"
+            );
+            return;
+        }
+        let bob_now = ctx.client.balance_rao(&bob_cold).expect("bob balance");
+        assert_eq!(
+            bob_now, bob_before,
+            "shielded transfer failed after crediting Bob: {result:#?}"
         );
-        thread::sleep(Duration::from_millis(250));
+        // The carrier either failed pool validation or landed without
+        // executing the inner call; reconcile Alice's reservation floor before
+        // retrying so an unused inner nonce does not create a future-pool gap.
+        wait_for_blocks(&ctx.client, 2);
+        let bob_reconciled = ctx.client.balance_rao(&bob_cold).expect("bob balance");
+        assert_eq!(
+            bob_reconciled, bob_before,
+            "shielded transfer landed asynchronously after failure outcome: {result:#?}"
+        );
+        ctx.client
+            .invalidate_nonce(&ctx.alice.coldkey.ss58_address())
+            .expect("invalidate nonce after reconciled shielded retry");
+        last_result = Some(result);
     }
-    let intent = transfer(ctx.bob.coldkey.ss58_address(), amount_tao(2));
-    let result = ctx
-        .executor()
-        .submit_shielded(&intent, &ctx.alice, None)
-        .expect("shielded pipeline returns a typed outcome");
-    assert!(!result.message.is_empty());
+
+    let result = last_result.expect("at least one shielded submission attempt");
+    assert_success(&result);
 }
 
 #[test]
