@@ -228,6 +228,7 @@ fn order(nonce: u64, amount: u64, destination: Destination<AccountId>) -> Order<
         nonce,
         payer: H160::repeat_byte(0xAA),
         source: SpokeAsset::Stable,
+        coin: 0,
         amount,
         destination,
         min_out: 0,
@@ -275,6 +276,8 @@ fn the_hub_keeps_its_funds_in_separate_accounts() {
         Rails::vault_account(NetUid::from(1)),
         Rails::vault_account(NetUid::from(2)),
         Rails::hook_account(),
+        Rails::tao_vault(),
+        Rails::tao_hotkey(),
         CanonicalPool::account_id(),
         SubtensorModule::index_hotkey(NetUid::from(1)),
     ];
@@ -759,6 +762,69 @@ fn basket_staked() -> u64 {
 /// has: the stablecoin buys shares, the TAO is staked on root at every validator, and the
 /// shares sell for TAO and for the stablecoin. Each order fits the gas limit.
 #[test]
+fn canonical_tao_is_staked_on_root_at_a_hotkey_registered_nowhere() {
+    rails_ext().execute_with(|| {
+        let vault = Rails::tao_vault();
+        let hotkey = Rails::tao_hotkey();
+        // Both are off both curves: no key of a classical scheme signs for them.
+        assert!(subtensor_hashed::mldsa::rejects_legacy_public_keys(
+            vault.as_ref()
+        ));
+        assert!(subtensor_hashed::mldsa::rejects_legacy_public_keys(
+            hotkey.as_ref()
+        ));
+
+        let (status, shares, gas) =
+            deliver(&order(0, 4_000 * UNIT, Destination::Tao { to: wallet() }));
+        assert_eq!(status, 1);
+        assert!(gas < GAS_LIMIT, "{gas}");
+        assert!(shares > 9 * UNIT && shares < 10 * UNIT, "{shares}");
+        // Staked on root at the hotkey, which the vault owns and which is registered on no
+        // network, root included. It takes nothing.
+        let staked = u64::from(SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &vault,
+            NetUid::ROOT,
+        ));
+        assert_eq!(staked, shares);
+        assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&hotkey), vault);
+        assert!(!SubtensorModule::is_hotkey_registered_on_any_network(
+            &hotkey
+        ));
+        assert_eq!(SubtensorModule::get_hotkey_take(&hotkey), 0);
+        assert_eq!(Rails::tao_rate(), 1_000_000_000_000_000_000);
+        assert!(SubtensorModule::account_rejects_staking_hotkey_growth(
+            &vault
+        ));
+
+        // On the subnet's turn, the hotkey lends its weight to the subnet's leaders.
+        SubtensorModule::refresh_tao_index(NetUid::from(NETUID));
+        assert_eq!(
+            pallet_subtensor::ChildKeys::<Runtime>::get(&hotkey, NetUid::from(NETUID)),
+            pallet_subtensor::ChildKeys::<Runtime>::get(
+                SubtensorModule::index_hotkey(NetUid::from(NETUID)),
+                NetUid::from(NETUID)
+            )
+        );
+
+        // Half the shares for TAO at an account on Bittensor: unstaked one for one.
+        let seller = account(0xB1);
+        let (status, paid, gas) = deliver(&Order {
+            source: SpokeAsset::Tao,
+            ..order(1, shares / 2, Destination::NativeTao { to: seller.clone() })
+        });
+        assert_eq!(status, 1);
+        assert!(gas < GAS_LIMIT, "{gas}");
+        assert!((shares / 2).abs_diff(paid) <= 1, "{paid}");
+        assert_eq!(u64::from(Balances::free_balance(&seller)), paid);
+        assert_eq!(
+            pallet_rails::TaoShares::<Runtime>::get(),
+            shares - shares / 2
+        );
+    });
+}
+
+#[test]
 fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() {
     rails_ext().execute_with(|| {
         let validators: Vec<AccountId> = (0..8).map(|index| root_validator(0xD0 + index)).collect();
@@ -1015,6 +1081,7 @@ fn no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub() {
             Rails::hub_account(),
             Rails::reserve_account(),
             Rails::hook_account(),
+            Rails::tao_vault(),
         ] {
             assert!(rejects(&hub_account));
         }
