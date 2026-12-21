@@ -177,10 +177,11 @@ jobs:
       # __ARM_ARCH") and the RISC Zero kernels; the 2_28 image carries a
       # modern gcc. x86_64 stays on auto (manylinux2014) for the wider glibc
       # floor.
-      # Hosted arm64 runners have no R2 sccache access; cache Cargo target
-      # artifacts across runs keyed by Cargo.lock and rust-toolchain.toml.
-      - name: Cache Cargo build artifacts (aarch64)
-        if: matrix.target == 'aarch64' && steps.built.outputs.cache-hit != 'true'
+      # Manylinux builds run inside an isolated container without R2 sccache
+      # access; cache Cargo target artifacts across runs keyed by Cargo.lock
+      # and rust-toolchain.toml.
+      - name: Cache Cargo build artifacts (Linux)
+        if: steps.built.outputs.cache-hit != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |

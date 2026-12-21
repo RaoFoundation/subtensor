@@ -1011,8 +1011,10 @@ jobs:
 
       - name: Install uv
         run: |
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Docs drift gate (generated tx/query/errors pages)
         working-directory: sdk/python
@@ -1027,6 +1029,19 @@ jobs:
 
       - name: Enable corepack (yarn 4)
         run: corepack enable
+
+      - name: Cache Yarn, Turborepo, and Next.js build state
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            website/.yarn/cache
+            ~/.cache/yarn
+            website/.turbo
+            website/apps/bittensor-website/.next/cache
+          key: docs-website-${{ hashFiles('website/yarn.lock', 'website/package.json', 'website/apps/bittensor-website/package.json') }}-${{ github.sha }}
+          restore-keys: |
+            docs-website-${{ hashFiles('website/yarn.lock', 'website/package.json', 'website/apps/bittensor-website/package.json') }}-
+            docs-website-
 
       - name: Build docs site
         working-directory: website

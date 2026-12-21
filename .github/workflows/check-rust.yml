@@ -342,6 +342,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust-setup
+      - name: Cache Cargo check target (arm64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: target
+          key: sdk-linux-arm64-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            sdk-linux-arm64-target-
       - name: cargo check SDK crates (aarch64-unknown-linux-gnu)
         run: cargo check -p bittensor-core -p bittensor-core-py --all-targets --all-features
 
