@@ -136,7 +136,12 @@ jobs:
           : "${spec:?could not parse spec_version}"
           echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
 
-      - name: Build srtool image
+      # The digest-pinned image from srtool-image.yml when it matches the
+      # current recipe, otherwise a source build. srtool verification never
+      # uses it.
+      - name: Prepare srtool image
+        env:
+          SRTOOL_USE_PREBUILT: "1"
         run: ./scripts/srtool/build-srtool-image.sh
 
       - name: Srtool build (deterministic, metadata-hash)
@@ -195,7 +200,11 @@ jobs:
           : "${spec:?could not parse spec_version}"
           echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
 
+      # Never the prebuilt registry image: a tampered image must not be able
+      # to make both builds agree.
       - name: Build srtool image from source
+        env:
+          SRTOOL_USE_PREBUILT: "0"
         run: ./scripts/srtool/build-srtool-image.sh
 
       - name: Srtool build (deterministic, metadata-hash)

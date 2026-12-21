@@ -78,6 +78,22 @@ RUN git config --global --add safe.directory /build && \
     /srtool/version && \
     echo 'PATH=".:$HOME/cargo/bin:$PATH"' >> $HOME/.bashrc
 
+# Metadata only, declared after the last RUN so the values do not invalidate
+# the layer cache. build-srtool-image.sh compares the recipe label before it
+# uses a pinned prebuilt image.
+ARG IMAGE_RECIPE="unknown"
+ARG IMAGE_VERSION="dev"
+ARG IMAGE_REVISION="unknown"
+ARG IMAGE_CREATED="unknown"
+LABEL subtensor.srtool.recipe-sha256="${IMAGE_RECIPE}" \
+      org.opencontainers.image.title="Subtensor srtool" \
+      org.opencontainers.image.description="Pinned srtool builder image for deterministic Subtensor runtime WASM builds" \
+      org.opencontainers.image.source="https://github.com/RaoFoundation/subtensor" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
+      org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.created="${IMAGE_CREATED}"
+
 VOLUME [ "/build", "$CARGO_HOME", "/out" ]
 WORKDIR /srtool
 
