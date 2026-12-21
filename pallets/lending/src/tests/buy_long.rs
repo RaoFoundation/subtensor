@@ -1067,13 +1067,25 @@ fn one_block_perpetual_open_and_close_preserves_the_returned_lock() {
         ));
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
         let before = SubtensorModule::get_coldkey_lock(&alice(), netuid).unwrap();
-        // Same-block close at a loss (swap fee) cannot burn perpetual locked collateral.
+        // Same-block close at a loss (swap fee) cannot burn perpetual locked collateral
+        // when the holder has no free TAO above ED to cover the shortfall.
+        let drained = balance(&alice()).saturating_sub(EXISTENTIAL_DEPOSIT);
+        assert_ok!(Balances::transfer_keep_alive(
+            RuntimeOrigin::signed(alice()),
+            bob(),
+            TaoBalance::from(drained),
+        ));
         assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
-        // Once the position is in profit so no locked collateral is burned, close succeeds
-        // and returns the full perpetual lock.
-        let alpha = pool_alpha(netuid);
-        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
+        // Once the holder has free TAO to cover the block-0 swap fee, same-block close
+        // succeeds and returns the full perpetual lock without burning locked principal.
+        assert_ok!(Balances::transfer_keep_alive(
+            RuntimeOrigin::signed(bob()),
+            alice(),
+            TaoBalance::from(drained),
+        ));
+        let tao_before = balance(&alice());
         assert_ok!(close(alice(), netuid));
+        assert!(balance(&alice()) < tao_before);
         let returned =
             pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
         assert_eq!(returned.locked_mass, before.locked_mass);
