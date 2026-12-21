@@ -129,6 +129,8 @@ pub struct TestCommitBurn;
 thread_local! {
     static ACCEPT_ANY_COMMIT_OWNER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static COMMIT_OWNER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static BURN_CONFIG: std::cell::Cell<Option<pallet_commitments::CommitBurnParameters>> =
+        const { std::cell::Cell::new(None) };
 }
 impl TestCommitBurn {
     pub fn set_accepts_any_owner(value: bool) {
@@ -136,6 +138,9 @@ impl TestCommitBurn {
     }
     pub fn set_coldkey_for_hotkey(_hotkey: u64, coldkey: u64) {
         COMMIT_OWNER.with(|owner| owner.set(Some(coldkey)));
+    }
+    pub fn set_burn_config(config: Option<pallet_commitments::CommitBurnParameters>) {
+        BURN_CONFIG.with(|c| c.set(config));
     }
 }
 impl pallet_commitments::CommitBurnInterface<u64> for TestCommitBurn {
@@ -153,14 +158,14 @@ impl pallet_commitments::CommitBurnInterface<u64> for TestCommitBurn {
         .ok_or(sp_runtime::DispatchError::Other("not owner"))
     }
     fn burn_enabled(_: NetUid, _: MechId, _: u8) -> bool {
-        false
+        BURN_CONFIG.with(|c| c.get().is_some_and(|params| params.enabled))
     }
     fn current_price(
         _: NetUid,
         _: MechId,
         _: u8,
     ) -> Option<pallet_commitments::CommitBurnParameters> {
-        None
+        BURN_CONFIG.with(|c| c.get().filter(|params| params.enabled))
     }
     fn pay(
         _: NetUid,
@@ -307,6 +312,7 @@ where
 pub fn new_test_ext() -> sp_io::TestExternalities {
     TestOnMetadataCommitment::reset();
     TestCommitDeposit::set(0, 0);
+    TestCommitBurn::set_burn_config(None);
     let t = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
         .expect("Expected to not panic");

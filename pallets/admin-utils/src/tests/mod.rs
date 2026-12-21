@@ -2411,13 +2411,13 @@ fn test_set_sn_owner_hotkey_owner() {
         pallet_subtensor::SubnetOwner::<Test>::insert(netuid, owner);
 
         // Non-owner and non-root cannot set the sn owner hotkey
-        assert_eq!(
+        frame_support::assert_err_ignore_postinfo!(
             AdminUtils::sudo_set_sn_owner_hotkey(
                 <<Test as Config>::RuntimeOrigin>::signed(bad_origin_coldkey),
                 netuid,
                 hotkey
             ),
-            Err(DispatchError::BadOrigin)
+            DispatchError::BadOrigin
         );
 
         // SN owner can set the hotkey
@@ -2432,7 +2432,7 @@ fn test_set_sn_owner_hotkey_owner() {
         assert_eq!(actual_hotkey, hotkey);
 
         // Cannot set again (rate limited)
-        assert_err!(
+        frame_support::assert_err_ignore_postinfo!(
             AdminUtils::sudo_set_sn_owner_hotkey(
                 <<Test as Config>::RuntimeOrigin>::signed(owner),
                 netuid,

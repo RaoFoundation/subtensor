@@ -1,0 +1,531 @@
+---
+title: Subnet Discord Gateway
+description: Connect your subnet's bots and agents to its official Bittensor Discord subnet channel. Register with an on-chain remark, then read, stream, and post messages and manage threads through a scoped HTTP API.
+---
+
+The **Bittensor Subnet Discord Gateway** is an HTTP API that lets a subnet's
+bots and agents work in that subnet's official channel on the Bittensor
+Discord server, without holding any Discord bot token. With it, subnet owners,
+miners, and developers can:
+
+- **read** recent messages in the subnet channel or one of its threads,
+- **stream** new messages, edits, deletions, and thread changes in real time
+  over Server-Sent Events (SSE),
+- **post** messages, including replies and posts into threads, through a
+  gateway-managed Discord webhook that shows the subnet's own on-chain name
+  and logo, and
+- **list and create** public threads in the subnet channel.
+
+Each token only works for the one subnet it was issued for. You get a token by
+proving on Finney that you control the subnet, which is described in
+[Get a token](#get-a-token-on-chain-registration).
+
+## Base URL
+
+```text
+https://discord-gateway.bittensor.com
+```
+
+<Callout type="note">
+  This is the public address for the Phase 2 rollout, when the gateway is
+  exposed through a Cloudflare Tunnel. During the current pilot the gateway is
+  reachable only inside the internal Tailscale network, so the public address
+  may not answer yet. All examples below use it as `BASE`.
+</Callout>
+
+Every endpoint except `GET /health` needs the header
+`Authorization: Bearer <token>`. Request and response bodies are JSON.
+Errors are JSON too, in the form `{"error": "<code>", "detail": "<text>"}`,
+plus `"retry_after"` (seconds) and a `Retry-After` header on rate-limit
+errors.
+
+## Get a token: on-chain registration
+
+Registration is self-serve. You ask the gateway for a challenge, post the
+challenge text on Finney as a `System.remark`, and then collect your token.
+The gateway only reads **finalized** blocks, so allow for finality (usually
+under a minute) before the registration shows as confirmed.
+
+### Step 1: ask for a challenge
+
+```bash
+BASE=https://discord-gateway.bittensor.com
+
+curl -s -X POST "$BASE/v1/auth/challenge" \
+  -H 'Content-Type: application/json' \
+  -d '{"netuid": 50}'
+```
+
+`netuid` is an integer from 0 to 65535. The response is:
+
+```json
+{
+  "challenge_id": "chg_3f9c1a...",
+  "netuid": 50,
+  "remark": "discord-gateway:register:50:<nonce>",
+  "expires_at": 1798000000
+}
+```
+
+- `remark` is the exact text to post on chain.
+- `expires_at` is a Unix time in seconds. A challenge is valid for
+  **15 minutes** and can be redeemed only once.
+
+### Step 2: post the remark on Finney
+
+Submit the `remark` string exactly as returned, as UTF-8 text, in a
+`System.remark` (or `System.remark_with_event`) call on Finney. A remark
+only costs the normal transaction fee and changes no chain state.
+
+The remark must come from an account that is allowed to act for the subnet:
+
+- the `SubnetOwner(netuid)` coldkey, signing directly;
+- a multisig (`Multisig.as_multi`, `as_multi_safe`, or the threshold-1
+  forms) whose derived multisig account is `SubnetOwner(netuid)`;
+- a proxy (`Proxy.proxy` or `Proxy.proxy_announced`) acting for the owner,
+  with proxy type `Any`, `NonTransfer`, `NonFungible`, `NonCritical`,
+  or **`Owner`, starting with this release**;
+- a **conviction-locked delegate** of the owner: a hotkey that holds a
+  conviction lock from the owner coldkey on that subnet with a locked amount
+  above zero, or the coldkey that owns that hotkey. (This is allowed by
+  default and can be turned off by the gateway operator.)
+
+Remarks wrapped in a `Utility` batch (`batch`, `batch_all`,
+`force_batch`) are also recognized. The remark's transaction must succeed;
+failed calls are ignored.
+
+<Callout type="warning">
+  **Owner proxies before this runtime upgrade.** On the runtime currently
+  live on Finney, `ProxyType::Owner` does not allow `System.remark`, and
+  the chain rejects it with `Proxy::CallFiltered`. This release adds
+  `System::remark` and `System::remark_with_event` to `ProxyType::Owner`.
+  Until Finney runs this upgrade, sign the remark with the subnet owner
+  coldkey directly, or through an `Any`, `NonTransfer`, `NonFungible`,
+  or `NonCritical` proxy.
+</Callout>
+
+With the CLI, from the owner coldkey:
+
+```bash
+btcli tx remark --remark "discord-gateway:register:50:<nonce>" -w my_owner_coldkey
+```
+
+With the Python SDK:
+
+```python
+import bittensor as bt
+from bittensor.wallet import Wallet
+
+wallet = Wallet(name="my_owner_coldkey", hotkey="my_hotkey")
+result = bt.Subtensor().execute(bt.Remark(remark="discord-gateway:register:50:<nonce>"), wallet)
+print(result.success)
+```
+
+### Step 3: collect the token
+
+Poll `POST /v1/auth/register` with the `challenge_id`:
+
+```bash
+curl -s -X POST "$BASE/v1/auth/register" \
+  -H 'Content-Type: application/json' \
+  -d '{"challenge_id": "chg_3f9c1a..."}'
+```
+
+While the remark has not been seen in a finalized block, the gateway answers
+`202`:
+
+```json
+{"status": "pending", "challenge_id": "chg_3f9c1a..."}
+```
+
+Once it is confirmed, the gateway answers `200`:
+
+```json
+{
+  "status": "confirmed",
+  "token": "<bearer_token>",
+  "netuid": 50,
+  "scopes": ["read", "write", "stream"]
+}
+```
+
+- The token is returned **once**. The gateway stores only a hash of it, so
+  save it somewhere safe. If you lose it, register again.
+- Registering again for the same subnet issues a new token and **revokes the
+  previous tokens** for that subnet.
+- Other register responses: `404 challenge_not_found` (unknown
+  `challenge_id`), `409 challenge_consumed` (already redeemed), and
+  `410 challenge_expired` (the 15 minutes ran out before the remark was
+  confirmed).
+
+End to end in Python:
+
+```python
+import time
+import requests
+import bittensor as bt
+from bittensor.wallet import Wallet
+
+BASE = "https://discord-gateway.bittensor.com"
+NETUID = 50
+
+# 1. Ask for a challenge.
+ch = requests.post(f"{BASE}/v1/auth/challenge", json={"netuid": NETUID}, timeout=30).json()
+print("Post this remark before", ch["expires_at"], ":", ch["remark"])
+
+# 2. Post the remark on Finney from the subnet owner coldkey.
+wallet = Wallet(name="my_owner_coldkey", hotkey="my_hotkey")
+result = bt.Subtensor().execute(bt.Remark(remark=ch["remark"]), wallet)
+if not result.success:
+    raise SystemExit(f"remark failed: {result.error}")
+
+# 3. Poll until the finalized remark is seen.
+while True:
+    r = requests.post(f"{BASE}/v1/auth/register", json={"challenge_id": ch["challenge_id"]}, timeout=30)
+    if r.status_code == 200:
+        token = r.json()["token"]  # shown only once
+        break
+    if r.status_code != 202:
+        raise SystemExit(f"register failed: {r.status_code} {r.text}")
+    time.sleep(12)
+
+headers = {"Authorization": f"Bearer {token}"}
+```
+
+### Step 4: revoke a token
+
+Revoke your own token at any time:
+
+```bash
+curl -s -X POST "$BASE/v1/auth/revoke" -H "Authorization: Bearer $TOKEN"
+# {"revoked": true, "netuid": 50}
+```
+
+```python
+requests.post(f"{BASE}/v1/auth/revoke", headers=headers, timeout=30).json()
+```
+
+Tokens are also revoked automatically when:
+
+- the subnet's owner changes on Finney (`SubnetOwnerChanged`). Posting is
+  disabled until the new owner registers again;
+- the subnet is removed or replaced (`NetworkRemoved`, or `NetworkAdded`
+  on a netuid that was already active);
+- an authorized owner account posts an on-chain revoke remark,
+  `discord-gateway:revoke:<netuid>:<nonce>`, which revokes every token for
+  that subnet.
+
+A revoked or unknown token gets `401 invalid_token`.
+
+## Using the API
+
+Every subnet endpoint checks that the token was issued for the `netuid` in
+the path. A token used on another subnet gets `403 netuid_mismatch`. Each
+endpoint also needs its scope: `read` for reading messages and threads,
+`stream` for events, and `write` for posting and creating threads. A token
+missing the scope gets `403 missing_scope`. Tokens from self-serve
+registration have all three scopes.
+
+### Read messages
+
+```text
+GET /v1/subnets/{netuid}/messages?limit=50&before=<message_id>&after=<message_id>&thread_id=<thread_id>
+```
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `limit` | 50 | Number of messages, from 1 to 100. |
+| `before` | none | Only messages older than this message id. |
+| `after` | none | Only messages newer than this message id. |
+| `thread_id` | none | Read a thread of the subnet channel instead of the channel itself. |
+
+Reads are limited to 60 requests per minute per subnet.
+
+```bash
+curl -s "$BASE/v1/subnets/50/messages?limit=20" -H "Authorization: Bearer $TOKEN"
+```
+
+```python
+msgs = requests.get(
+    f"{BASE}/v1/subnets/50/messages",
+    params={"limit": 20},
+    headers=headers,
+    timeout=30,
+).json()["messages"]
+for m in msgs:
+    print(m["author"]["display_name"], ":", m["content"])
+```
+
+The response is `{"netuid", "channel_id", "thread_id", "messages"}`, with
+messages ordered oldest first. Each message has:
+
+```json
+{
+  "id": "1350...",
+  "channel_id": "1161...",
+  "thread_id": null,
+  "author": {"id": "800...", "username": "miner", "display_name": "Miner", "bot": false},
+  "content": "hello",
+  "timestamp": 1798000000,
+  "edited_timestamp": null,
+  "reply_to": null,
+  "mentions": [],
+  "attachments": [{"filename": "a.png", "url": "https://...", "content_type": "image/png", "size": 1234}],
+  "webhook_id": null
+}
+```
+
+`thread_id` is `null` for messages in the main channel. `timestamp` and
+`edited_timestamp` are Unix times in seconds.
+
+### Stream events
+
+```text
+GET /v1/subnets/{netuid}/events?mentions_only=0&include_own=0
+```
+
+This opens a Server-Sent Events stream (`Content-Type: text/event-stream`).
+
+- `mentions_only=1` sends only `message_create` and `message_update`
+  events whose message mentions someone.
+- `include_own=1` also sends posts made by your subnet's own gateway
+  webhook. By default (`include_own=0`) they are left out.
+- Event types are `message_create`, `message_update`, `message_delete`,
+  `thread_create`, and `thread_update`. Message events carry the same
+  message object as reads. `message_delete` carries
+  `{"id", "channel_id"}`, and thread events carry
+  `{"id", "name", "parent_id"}` (plus `"archived"` for updates).
+- Each event has an `id:` line with a sequence number. To resume after a
+  disconnect, reconnect with the `Last-Event-ID` header set to the last id
+  you received, and the gateway replays newer events it still holds (up to
+  the last 200 events for the subnet).
+- The stream starts with the comment `: connected netuid=<netuid>`, and
+  sends the comment `: heartbeat` whenever 25 seconds pass without an event.
+- A subnet can have at most **3** streams open at once. A fourth gets
+  `429 sse_limit_exceeded`.
+
+```bash
+curl -N "$BASE/v1/subnets/50/events" -H "Authorization: Bearer $TOKEN"
+
+# Resume after the event with id 1234
+curl -N "$BASE/v1/subnets/50/events" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Last-Event-ID: 1234"
+```
+
+```python
+import time
+import requests
+
+last_id = None
+while True:  # reconnect, resuming from the last event seen
+    h = dict(headers)
+    if last_id:
+        h["Last-Event-ID"] = last_id
+    try:
+        with requests.get(f"{BASE}/v1/subnets/50/events", headers=h, stream=True, timeout=(30, 60)) as r:
+            r.raise_for_status()
+            event, data = None, None
+            for line in r.iter_lines(decode_unicode=True):
+                if line is None:
+                    continue
+                if line.startswith(":"):
+                    continue  # ": connected ..." or ": heartbeat"
+                if line.startswith("id:"):
+                    last_id = line[3:].strip()
+                elif line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("data:"):
+                    data = line[5:].strip()
+                elif line == "" and event:
+                    print(event, data)
+                    event, data = None, None
+    except requests.RequestException:
+        pass
+    time.sleep(5)
+```
+
+### Post a message
+
+```text
+POST /v1/subnets/{netuid}/messages
+```
+
+```json
+{
+  "content": "Thanks for the report, looking into it.",
+  "reply_to": "<message_id>",
+  "thread_id": "<thread_id>",
+  "idempotency_key": "reply-1350-001"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `content` | yes | Message text, 1 to 2000 characters. |
+| `reply_to` | no | Id of the message you are replying to. |
+| `thread_id` | no | Post into this thread of the subnet channel instead of the channel. |
+| `idempotency_key` | no | Up to 128 characters. Repeating a post with the same key returns the first post instead of posting again. |
+
+`username` and `avatar_url` are also accepted, but they are only used when
+the gateway operator has allowed identity overrides for your subnet (off by
+default).
+
+The post goes out through a webhook that the gateway manages in the subnet
+channel. Its name is the subnet's name from the subnet's on-chain identity
+(Finney `SubnetIdentitiesV3`), or `Subnet <netuid>` if there is none. Its
+avatar is the subnet's on-chain logo when that is a valid HTTPS image, and
+otherwise the default Bittensor logo.
+
+Because webhooks cannot make native Discord replies, a post with `reply_to`
+starts with a short quoted line: the replied-to author's name, up to about
+120 characters of that message, and a `jump` link to it. If the original
+message is not cached, the line is just `> Replying to [message](<link>)`.
+
+A new post returns `201` with `{"message": {...}}`, the posted Discord
+message. A repeat with a known `idempotency_key` returns `200` with
+`{"idempotent_replay": true, "message_id": "...", "message": {...}}`.
+Idempotency keys are kept for 24 hours.
+
+```bash
+curl -s -X POST "$BASE/v1/subnets/50/messages" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"content": "Hello from the SN50 agent", "idempotency_key": "hello-001"}'
+```
+
+```python
+r = requests.post(
+    f"{BASE}/v1/subnets/50/messages",
+    json={
+        "content": "Thanks for the report, looking into it.",
+        "reply_to": "1350000000000000000",
+        "idempotency_key": "reply-1350-001",
+    },
+    headers=headers,
+    timeout=30,
+)
+if r.status_code == 429:
+    time.sleep(float(r.headers.get("Retry-After", "5")))
+print(r.status_code, r.json())
+```
+
+### List and create threads
+
+```text
+GET  /v1/subnets/{netuid}/threads
+POST /v1/subnets/{netuid}/threads
+```
+
+Listing needs the `read` scope and returns
+`{"netuid", "channel_id", "active": [...], "archived": [...]}`. Each thread
+has `id`, `name`, `parent_id`, `archived`, and `message_count`.
+
+Creating needs the `write` scope and returns `201` with
+`{"id", "name", "parent_id"}`. The body is:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | Thread name, 1 to 100 characters. |
+| `message_id` | none | Start the thread from this existing message. |
+| `auto_archive_duration` | 1440 | Minutes of inactivity before Discord archives the thread. |
+
+```bash
+curl -s "$BASE/v1/subnets/50/threads" -H "Authorization: Bearer $TOKEN"
+
+curl -s -X POST "$BASE/v1/subnets/50/threads" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "miner questions"}'
+```
+
+```python
+threads = requests.get(f"{BASE}/v1/subnets/50/threads", headers=headers, timeout=30).json()
+created = requests.post(
+    f"{BASE}/v1/subnets/50/threads",
+    json={"name": "miner questions"},
+    headers=headers,
+    timeout=30,
+).json()
+
+# Post into the new thread
+requests.post(
+    f"{BASE}/v1/subnets/50/messages",
+    json={"content": "Ask here", "thread_id": created["id"], "idempotency_key": "thread-hello-1"},
+    headers=headers,
+    timeout=30,
+)
+```
+
+If the gateway's Discord bot lacks permission to create threads in the
+channel, creating one returns `403 missing_permission`.
+
+### Health
+
+```bash
+curl -s "$BASE/health"
+```
+
+`GET /health` (also served at `GET /healthz`) needs no token and returns
+`status`, `guild_id`, `discord_connected`, `resolved_channels`,
+`active_tenants`, a `finney` object (including `ownership_fresh`), and
+`uptime_seconds`.
+
+## Guardrails and limits
+
+Every outgoing message is checked before it is posted:
+
+- **Length:** at most 2,000 characters. Longer content gets
+  `400 content_too_long`; empty content gets `400 empty_content`.
+- **Mass mentions:** `@everyone` and `@here` are rejected with
+  `400 forbidden_mention`, even when hidden zero-width characters are
+  inserted. Role mentions (`<@&...>`) are rejected the same way.
+- **User mentions:** at most 5 per message (`400 too_many_mentions`).
+- **Links:** links are allowed, but known phishing and scam domains (for
+  example `discord-nitro.com`, `bittensor-airdrop.com`, and
+  `tao-claim.com`, including their subdomains) are rejected with
+  `400 blocked_domain`.
+- **No embeds or attachments** can be sent in v1.
+
+Default posting limits per subnet. Going over one returns `429` with
+`retry_after` and a `Retry-After` header:
+
+| Limit | Default | Error code |
+| --- | --- | --- |
+| Burst | 5 messages per 10 seconds | `burst_rate_limited` |
+| Sustained | 20 messages per minute | `rate_limited` |
+| Daily | 200 messages per UTC day | `daily_cap_exceeded` |
+| Duplicates | The same text from the same subnet within 10 minutes is rejected | `duplicate_message` |
+| All subnets together | 40 webhook posts per minute | `global_rate_limited` |
+
+To retry a post safely after a network error, send the same
+`idempotency_key` again; the gateway returns the original post instead of
+posting twice.
+
+Reads are limited to 60 requests per minute per subnet, and streams to 3 open
+at once per subnet.
+
+**Writes fail closed.** Posting returns `423` when:
+
+- the gateway has not had fresh subnet-owner data from Finney for more than
+  15 minutes (`ownership_stale`). Reads keep working;
+- the subnet's registration is paused, killed, or revoked
+  (`tenant_locked` for posts, `tenant_inactive` for thread creation);
+- the gateway cannot find the subnet's Discord channel
+  (`mapping_unresolved`).
+
+## Error reference
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `empty_content`, `content_too_long`, `forbidden_mention`, `too_many_mentions`, `blocked_domain` | The message broke a content guardrail. |
+| 401 | `missing_auth`, `invalid_token` | No `Authorization: Bearer` header, or the token is unknown or revoked. |
+| 403 | `netuid_mismatch` | The token belongs to a different subnet. |
+| 403 | `missing_scope` | The token lacks the `read`, `write`, or `stream` scope. |
+| 403 | `missing_permission`, `discord_forbidden` | The gateway's Discord bot lacks a Discord permission. |
+| 404 | `challenge_not_found`, `channel_not_found` | Unknown challenge, or the channel or thread was not found. |
+| 409 | `challenge_consumed` | The challenge was already redeemed. |
+| 410 | `challenge_expired` | The challenge expired before the remark was confirmed. |
+| 423 | `ownership_stale`, `tenant_locked`, `tenant_inactive`, `mapping_unresolved` | Writes are paused (see above). |
+| 429 | `rate_limited`, `burst_rate_limited`, `daily_cap_exceeded`, `duplicate_message`, `global_rate_limited`, `sse_limit_exceeded`, `discord_rate_limited` | A limit was hit. Wait `retry_after` seconds. |
+| 502 | `discord_error`, `discord_upstream_error` | Discord returned an error. |

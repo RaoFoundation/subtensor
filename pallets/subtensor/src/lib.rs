@@ -3184,6 +3184,13 @@ pub mod pallet {
     pub type SubnetOwnerHotkey<T: Config> =
         StorageMap<_, Identity, NetUid, T::AccountId, ValueQuery, DefaultSubnetOwner<T>>;
 
+    /// DOUBLE MAP ( netuid, hotkey ) --> last block at which `hotkey` stopped being the
+    /// subnet owner hotkey on `netuid`. Enables O(1) owner-hotkey handovers by letting
+    /// individual conviction locks settle lazily across the owner-policy transition block.
+    #[pallet::storage]
+    pub type LastOwnerHotkeyLostBlock<T: Config> =
+        StorageDoubleMap<_, Identity, NetUid, Blake2_128Concat, T::AccountId, u64, OptionQuery>;
+
     /// MAP ( netuid ) --> recycle_or_burn
     #[pallet::storage]
     pub type RecycleOrBurn<T: Config> =

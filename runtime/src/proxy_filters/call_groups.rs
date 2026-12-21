@@ -36,10 +36,16 @@ use subtensor_macros::call_filter_group;
 use subtensor_runtime_common::{SMALL_ALPHA_TRANSFER_LIMIT, SMALL_TRANSFER_LIMIT};
 
 call_filter_group!(
-    SystemCalls,
+    SystemRemarkCalls,
     [
         RuntimeCall::System(SystemCall::remark),
         RuntimeCall::System(SystemCall::remark_with_event),
+    ]
+);
+
+call_filter_group!(
+    SystemAdminCalls,
+    [
         RuntimeCall::System(SystemCall::set_heap_pages),
         RuntimeCall::System(SystemCall::set_code),
         RuntimeCall::System(SystemCall::set_code_without_checks),
@@ -51,6 +57,8 @@ call_filter_group!(
         RuntimeCall::System(SystemCall::apply_authorized_upgrade),
     ]
 );
+
+pub(super) type SystemCalls = (SystemRemarkCalls, SystemAdminCalls);
 
 call_filter_group!(
     TimestampCalls,
@@ -446,7 +454,6 @@ call_filter_group!(
     [
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake_limit),
-        RuntimeCall::SubtensorModule(SubtensorCall::add_stake_and_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_limit),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_full_limit),
@@ -665,6 +672,7 @@ call_filter_group!(
 call_filter_group!(
     LockCalls,
     [
+        RuntimeCall::SubtensorModule(SubtensorCall::add_stake_and_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::lock_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::move_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::set_perpetual_lock),

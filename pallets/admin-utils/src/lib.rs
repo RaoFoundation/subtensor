@@ -2703,13 +2703,25 @@ pub mod pallet {
         /// # Rate Limiting
         /// This function is rate-limited to one call per subnet per interval (e.g., one week).
         #[pallet::call_index(67)]
-        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_sn_owner_hotkey())]
+        #[pallet::weight(
+            <T as pallet::Config>::WeightInfo::sudo_set_sn_owner_hotkey()
+                .saturating_add(pallet_subtensor::Pallet::<T>::set_sn_owner_hotkey_locks_weight_bound())
+        )]
         pub fn sudo_set_sn_owner_hotkey(
             origin: OriginFor<T>,
             netuid: NetUid,
             hotkey: <T as frame_system::Config>::AccountId,
-        ) -> DispatchResult {
-            pallet_subtensor::Pallet::<T>::do_set_sn_owner_hotkey(origin, netuid, &hotkey)
+        ) -> DispatchResultWithPostInfo {
+            let base = <T as pallet::Config>::WeightInfo::sudo_set_sn_owner_hotkey();
+            match pallet_subtensor::Pallet::<T>::do_set_sn_owner_hotkey_weighing(
+                origin, netuid, &hotkey,
+            ) {
+                Ok(locks_weight) => Ok(Some(base.saturating_add(locks_weight)).into()),
+                Err(error) => Err(frame_support::dispatch::DispatchErrorWithPostInfo {
+                    post_info: Some(base).into(),
+                    error,
+                }),
+            }
         }
 
         /// Enables or disables subtoken trading for a given subnet.

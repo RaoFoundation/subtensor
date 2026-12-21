@@ -1,0 +1,64 @@
+@import '../shared.module.css';
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.paper_title {
+  font-size: 20px;
+  font-weight: 400;
+  margin: 0;
+}
+
+.subtitle {
+  font-family: 'FiraCode';
+  font-size: 12px;
+  font-weight: 200;
+  margin: 0 0 -8px 0;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.effective_date {
+  font-family: 'FiraCode';
+  font-size: 12px;
+  font-weight: 200;
+  text-transform: uppercase;
+  text-align: center;
+  margin: 0;
+}
+
+.section {
+  width: 100%;
+}
+
+.section > p {
+  width: 100%;
+  margin: 0;
+}
+
+.list {
+  width: 100%;
+  margin: 0;
+  padding-left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  text-align: justify;
+  box-sizing: border-box;
+}
+
+.list > li > strong {
+  font-weight: 600;
+}
+
+.inline_link {
+  color: #d15168;
+  text-decoration: underline;
+  word-break: break-word;
+}

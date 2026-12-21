@@ -950,6 +950,18 @@ impl<T: Config> Pallet<T> {
     /// * Update the SubnetOwnerHotkey storage.
     /// * Emits a SubnetOwnerHotkeySet event.
     pub fn set_subnet_owner_hotkey(netuid: NetUid, hotkey: &T::AccountId) -> DispatchResult {
+        Self::set_subnet_owner_hotkey_weighing(netuid, hotkey).map(|_| ())
+    }
+
+    /// O(1), weight-reporting variant of [`Self::set_subnet_owner_hotkey`].
+    ///
+    /// Rolls only the two hotkey aggregates on the outgoing and incoming hotkeys and records
+    /// `LastOwnerHotkeyLostBlock` so individual locks settle lazily on next touch. Never
+    /// rejects on locker count.
+    pub fn set_subnet_owner_hotkey_weighing(
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+    ) -> Result<frame_support::weights::Weight, sp_runtime::DispatchError> {
         // Ensure that hotkey is not a special account
         ensure!(
             Self::is_subnet_account_id(hotkey).is_none(),
@@ -957,18 +969,11 @@ impl<T: Config> Pallet<T> {
         );
 
         let old_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
-        Self::roll_forward_subnet_owner_locks(netuid);
-        if *hotkey != old_hotkey {
-            let lockers: Vec<T::AccountId> =
-                LockingColdkeys::<T>::iter_key_prefix((netuid, hotkey)).collect();
-            for coldkey in lockers {
-                T::Lending::on_lock_policy_change(&coldkey, netuid, hotkey);
-            }
-        }
+        let weight = Self::roll_forward_subnet_owner_aggregates(netuid, &old_hotkey, hotkey);
         SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
         Self::retarget_auto_parent_on_owner_change(netuid, &old_hotkey, hotkey);
         Self::deposit_event(Event::SubnetOwnerHotkeySet(netuid, hotkey.clone()));
-        Ok(())
+        Ok(weight)
     }
 
     // Get the uid of the Owner Hotkey for a subnet.

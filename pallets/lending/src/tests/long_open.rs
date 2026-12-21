@@ -162,7 +162,8 @@ fn an_unsigned_or_root_origin_cannot_open_a_long() {
         let netuid = long_subnet();
         for origin in [RuntimeOrigin::none(), RuntimeOrigin::root()] {
             assert_noop!(
-                Lending::open_long(origin, netuid, LIFT, LONG_COLLATERAL, long_hotkey()),
+                Lending::open_long(origin, netuid, LIFT, LONG_COLLATERAL, long_hotkey())
+                    .map_err(|e| e.error),
                 DispatchError::BadOrigin
             );
         }
@@ -762,7 +763,8 @@ fn check_9_the_caller_must_have_the_stake_on_the_hotkey() {
                 LIFT,
                 LONG_COLLATERAL,
                 other_hotkey
-            ),
+            )
+            .map_err(|e| e.error),
             Error::<Test>::InsufficientStake
         );
         // Nor does somebody else's stake. A long takes no TAO from the caller, so a caller

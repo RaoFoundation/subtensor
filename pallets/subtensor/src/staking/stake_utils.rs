@@ -1827,6 +1827,7 @@ impl<T: Config> Pallet<T> {
             || (!netuid.is_root() && BasketClaimed::<T>::get(old_hotkey, coldkey) != 0)
             || AutoStakeDestination::<T>::iter_prefix(coldkey)
                 .any(|(other, target)| other != netuid && target == *old_hotkey)
+            || T::Lending::has_non_moving_hotkey_use(coldkey, old_hotkey, Some(netuid))
     }
 
     pub(crate) fn hotkey_swap_stake_can_follow(
@@ -1936,7 +1937,9 @@ impl<T: Config> Pallet<T> {
             | Call::transfer_stake_and_hotkey { .. }
             | Call::swap_stake { .. }
             | Call::swap_stake_limit { .. }
-            | Call::add_collateral { .. } => 1,
+            | Call::add_collateral { .. }
+            | Call::lock_stake { .. }
+            | Call::add_stake_and_lock { .. } => 1,
             Call::unstake_all { .. } | Call::unstake_all_alpha { .. } => {
                 Self::unstake_all_declared_walks()
             }

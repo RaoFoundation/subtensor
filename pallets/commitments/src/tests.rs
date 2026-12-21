@@ -4696,3 +4696,209 @@ fn reset_bonds_commitment_gates_hook_and_accounts_weight() {
         assert_eq!(LastBondsReset::<Test>::get(netuid, who), Some(400));
     });
 }
+
+#[test]
+fn paid_burn_commitments_bypass_per_epoch_space_limit() {
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1);
+        let mecid = MechId::MAIN;
+        let channel = 0u8;
+        let who = 123u64;
+        let key = (NetUidStorageIndex::from(netuid), who, channel);
+
+        MaxSpace::<Test>::set(100);
+        System::<Test>::set_block_number(1);
+        TestCommitBurn::set_burn_config(Some(crate::CommitBurnParameters {
+            enabled: true,
+            burn: TaoBalance::from(10u64),
+            min_burn: TaoBalance::from(10u64),
+            max_burn: TaoBalance::from(1_000u64),
+            half_life: 10,
+            increase_mult: substrate_fixed::types::U64F64::from_num(1),
+            last_update_block: 0,
+        }));
+
+        // Submit many commitments in the same epoch, including payloads larger than MaxSpace.
+        for i in 0..10u8 {
+            let fields = BoundedVec::try_from(vec![
+                Data::Raw(vec![i; 64].try_into().expect("raw fits")),
+                Data::Raw(vec![i.wrapping_add(1); 64].try_into().expect("raw fits")),
+            ])
+            .expect("two fields fit");
+            let info = Box::new(CommitmentInfo::<TestMaxFields> { fields });
+            assert_ok!(Pallet::<Test>::set_commitment_to(
+                RuntimeOrigin::signed(who),
+                netuid,
+                mecid,
+                channel,
+                who,
+                info,
+                TaoBalance::from(10u64),
+            ));
+        }
+
+        // Paid burn commitments do not touch ChannelUsedSpaceOf.
+        assert!(ChannelUsedSpaceOf::<Test>::get(key).is_none());
+        let stored = ChannelCommitmentOf::<Test>::get(key).expect("latest commitment stored");
+        assert_eq!(
+            stored.info.fields[0],
+            Data::Raw(vec![9u8; 64].try_into().expect("raw fits"))
+        );
+    });
+}
+
+#[test]
+fn paid_burn_commitment_succeeds_after_free_channel_exhausts_max_space() {
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1);
+        let mecid = MechId::MAIN;
+        let channel = 0u8;
+        let who = 123u64;
+        let key = (NetUidStorageIndex::from(netuid), who, channel);
+
+        MaxSpace::<Test>::set(100);
+        System::<Test>::set_block_number(1);
+
+        let make_info = |byte: u8| {
+            Box::new(CommitmentInfo::<TestMaxFields> {
+                fields: BoundedVec::try_from(vec![Data::Raw(
+                    vec![byte; 32].try_into().expect("raw fits"),
+                )])
+                .expect("one field fits"),
+            })
+        };
+
+        // Exhaust MaxSpace while the channel is free.
+        assert_ok!(Pallet::<Test>::set_commitment_to(
+            RuntimeOrigin::signed(who),
+            netuid,
+            mecid,
+            channel,
+            who,
+            make_info(1),
+            TaoBalance::ZERO,
+        ));
+        let usage_before = ChannelUsedSpaceOf::<Test>::get(key).expect("free write tracks space");
+        assert_eq!(usage_before.used_space, 100);
+        assert_noop!(
+            Pallet::<Test>::set_commitment_to(
+                RuntimeOrigin::signed(who),
+                netuid,
+                mecid,
+                channel,
+                who,
+                make_info(2),
+                TaoBalance::ZERO,
+            ),
+            Error::<Test>::SpaceLimitExceeded
+        );
+
+        // Enable burn on the channel; paid writes succeed immediately in the same epoch
+        // and leave ChannelUsedSpaceOf untouched.
+        TestCommitBurn::set_burn_config(Some(crate::CommitBurnParameters {
+            enabled: true,
+            burn: TaoBalance::from(10u64),
+            min_burn: TaoBalance::from(10u64),
+            max_burn: TaoBalance::from(1_000u64),
+            half_life: 10,
+            increase_mult: substrate_fixed::types::U64F64::from_num(1),
+            last_update_block: 0,
+        }));
+        for byte in 3..6u8 {
+            assert_ok!(Pallet::<Test>::set_commitment_to(
+                RuntimeOrigin::signed(who),
+                netuid,
+                mecid,
+                channel,
+                who,
+                make_info(byte),
+                TaoBalance::from(10u64),
+            ));
+        }
+
+        let usage_after =
+            ChannelUsedSpaceOf::<Test>::get(key).expect("free write tracker still present");
+        assert_eq!(usage_after.last_epoch, usage_before.last_epoch);
+        assert_eq!(usage_after.used_space, usage_before.used_space);
+        let stored = ChannelCommitmentOf::<Test>::get(key).expect("latest commitment stored");
+        assert_eq!(
+            stored.info.fields[0],
+            Data::Raw(vec![5u8; 32].try_into().expect("raw fits"))
+        );
+    });
+}
+
+#[test]
+fn free_channel_and_legacy_commitments_still_enforce_max_space() {
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1);
+        let mecid = MechId::MAIN;
+        let channel = 0u8;
+        let who = 123u64;
+        let key = (NetUidStorageIndex::from(netuid), who, channel);
+
+        MaxSpace::<Test>::set(100);
+        System::<Test>::set_block_number(1);
+
+        let make_info = |byte: u8| {
+            Box::new(CommitmentInfo::<TestMaxFields> {
+                fields: BoundedVec::try_from(vec![Data::Raw(
+                    vec![byte; 32].try_into().expect("raw fits"),
+                )])
+                .expect("one field fits"),
+            })
+        };
+
+        // Explicit disabled burn config still counts as free and enforces MaxSpace.
+        TestCommitBurn::set_burn_config(Some(crate::CommitBurnParameters {
+            enabled: false,
+            burn: TaoBalance::from(10u64),
+            min_burn: TaoBalance::from(10u64),
+            max_burn: TaoBalance::from(1_000u64),
+            half_life: 10,
+            increase_mult: substrate_fixed::types::U64F64::from_num(1),
+            last_update_block: 0,
+        }));
+
+        assert_ok!(Pallet::<Test>::set_commitment_to(
+            RuntimeOrigin::signed(who),
+            netuid,
+            mecid,
+            channel,
+            who,
+            make_info(1),
+            TaoBalance::ZERO,
+        ));
+        assert_eq!(
+            ChannelUsedSpaceOf::<Test>::get(key).map(|u| u.used_space),
+            Some(100)
+        );
+        assert_noop!(
+            Pallet::<Test>::set_commitment_to(
+                RuntimeOrigin::signed(who),
+                netuid,
+                mecid,
+                channel,
+                who,
+                make_info(2),
+                TaoBalance::ZERO,
+            ),
+            Error::<Test>::SpaceLimitExceeded
+        );
+
+        // Legacy set_commitment still enforces MaxSpace independently.
+        assert_ok!(Pallet::<Test>::set_commitment(
+            RuntimeOrigin::signed(who),
+            netuid,
+            make_info(3),
+        ));
+        assert_eq!(
+            UsedSpaceOf::<Test>::get(netuid, who).map(|u| u.used_space),
+            Some(100)
+        );
+        assert_noop!(
+            Pallet::<Test>::set_commitment(RuntimeOrigin::signed(who), netuid, make_info(4)),
+            Error::<Test>::SpaceLimitExceeded
+        );
+    });
+}
