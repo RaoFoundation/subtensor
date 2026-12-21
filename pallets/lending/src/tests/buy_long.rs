@@ -2191,7 +2191,7 @@ fn close_buy_long_v2_allows_bounded_tao_topup_even_when_sellable_alpha_is_zero()
         ));
         assert!(buy_long(alice(), netuid).is_none());
         let spent = tao_before - balance(&alice());
-        assert!(spent >= LIFT && spent <= LIFT + 1_000 * RAO);
+        assert!((LIFT..=LIFT + 1_000 * RAO).contains(&spent));
         let returned =
             pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
         assert_eq!(returned.locked_mass, AlphaBalance::from(LONG_COLLATERAL));

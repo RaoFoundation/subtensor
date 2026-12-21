@@ -2262,6 +2262,11 @@ class Lending:
         return Call('Lending', 'close_buy_long', {'netuid': netuid})
 
     @staticmethod
+    def close_buy_long_v2(netuid: 'NetUid', max_tao_in: 'u64') -> Call:
+        "Closes the caller's buying long with an opt-in free-TAO top-up cap (`max_tao_in`) to cover any interest or principal shortfall when unlocked/sellable alpha is insufficient to repay `lifted_tao` + accrued interest without burning conviction-locked collateral."
+        return Call('Lending', 'close_buy_long_v2', {'netuid': netuid, 'max_tao_in': max_tao_in})
+
+    @staticmethod
     def close_long(netuid: 'NetUid') -> Call:
         "Closes the caller's whole long on `netuid`: settles the accrued interest from the collateral, takes the lifted TAO from the caller, puts it and the lifted alpha back into the pool and returns what is left of the collateral to the caller's stake."
         return Call('Lending', 'close_long', {'netuid': netuid})
