@@ -502,7 +502,6 @@ jobs:
         uses: ./.github/actions/fetch-base-node
         with:
           runtime: non-fast-runtime
-          flavor: plain
 
       - name: Build node-subtensor (release)
         env:
@@ -520,9 +519,9 @@ jobs:
 
       # The wasm travels with the node: when the node came from the base
       # commit, suites boot it with this wasm via SUBTENSOR_LOCALNET_RUNTIME_WASM.
-      # Main pushes always build from source; fetch-base-node (flavor: plain)
-      # offers that node to pull requests based on this commit, so keep it
-      # for as long as such a pull request is likely to stay open.
+      # Main pushes always build from source; fetch-base-node offers that node
+      # to pull requests based on this commit, so keep it for as long as such
+      # a pull request is likely to stay open.
       - name: Upload node and runtime wasm
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -573,7 +572,6 @@ jobs:
         uses: ./.github/actions/fetch-base-node
         with:
           runtime: fast-runtime
-          flavor: plain
 
       - name: Build node-subtensor (fast)
         env:
