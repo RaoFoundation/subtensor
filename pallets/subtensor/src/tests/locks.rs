@@ -6140,6 +6140,12 @@ fn test_lazy_owner_policy_settlement_matches_aggregates_across_multiple_transiti
             amount
         ));
 
+        // Add >8 extra LockingColdkeys rows on hk_a so transitions exercise the O(1) lazy
+        // settlement path rather than opportunistic eager rolling.
+        for i in 0..12u64 {
+            LockingColdkeys::<Test>::insert((netuid, hk_a, U256::from(90_000 + i)), ());
+        }
+
         // Transition 1 at block 100: hk_a -> hk_b (neither staker touched!).
         System::set_block_number(100);
         assert_ok!(SubtensorModule::set_subnet_owner_hotkey_weighing(

@@ -1257,17 +1257,32 @@ impl<T: Config> Pallet<T> {
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(core::cmp::Ordering::Equal))
     }
 
+    /// Small constant ceiling for opportunistic eager rolling of `old_hotkey` lockers during
+    /// `set_subnet_owner_hotkey`. Above this threshold the handover NEVER rejects — it rolls
+    /// only the two hotkey aggregates in O(1) and relies on `LastOwnerHotkeyLostBlock` for
+    /// lazy individual settlement.
+    const MAX_EAGER_OWNER_LOCKER_ROLLS: usize = 8;
+
     /// O(1) storage-free weight bound for owner-hotkey lock policy transitions in
-    /// `set_subnet_owner_hotkey`. Only the two aggregates on the outgoing and incoming
-    /// hotkeys are rolled; individual locks settle lazily via `LastOwnerHotkeyLostBlock`.
+    /// `set_subnet_owner_hotkey`. Covers at most `MAX_EAGER_OWNER_LOCKER_ROLLS` opportunistic
+    /// individual rolls plus the two aggregates on the outgoing and incoming hotkeys.
     pub fn set_sn_owner_hotkey_locks_weight_bound() -> frame_support::weights::Weight {
-        T::DbWeight::get().reads_writes(8, 7)
+        let per_locker = Self::lending_lock_change_weight()
+            .saturating_add(T::DbWeight::get().reads_writes(5, 2));
+        per_locker
+            .saturating_mul(Self::MAX_EAGER_OWNER_LOCKER_ROLLS as u64)
+            .saturating_add(T::DbWeight::get().reads_writes(
+                (Self::MAX_EAGER_OWNER_LOCKER_ROLLS as u64).saturating_add(9),
+                7,
+            ))
     }
 
-    /// O(1) owner-hotkey policy transition: rolls the perpetual and decaying aggregates on
-    /// `old_hotkey` and `new_hotkey` to `now` under the owner rule and stamps
-    /// `LastOwnerHotkeyLostBlock(netuid, old_hotkey) = now` so individual locks on
-    /// `old_hotkey` settle lazily on next touch without iterating `LockingColdkeys`.
+    /// O(1) owner-hotkey policy transition: when `old_hotkey` has at most
+    /// `MAX_EAGER_OWNER_LOCKER_ROLLS` lockers, eagerly rolls them (cleaning any dust locks
+    /// immediately); otherwise skips individual iteration and relies on
+    /// `LastOwnerHotkeyLostBlock(netuid, old_hotkey) = now` for lazy individual settlement.
+    /// Always rolls the perpetual and decaying aggregates on `old_hotkey` and `new_hotkey`
+    /// and never rejects on locker count.
     pub(crate) fn roll_forward_subnet_owner_aggregates(
         netuid: NetUid,
         old_hotkey: &T::AccountId,
@@ -1276,8 +1291,25 @@ impl<T: Config> Pallet<T> {
         let now = Self::get_current_block_as_u64();
         let unlock_rate = UnlockRate::<T>::get();
         let maturity_rate = MaturityRate::<T>::get();
-        let mut reads = 4u64;
-        let mut writes = 0u64;
+        let mut weight = T::DbWeight::get().reads(4);
+
+        let old_lockers: Vec<T::AccountId> =
+            LockingColdkeys::<T>::iter_key_prefix((netuid, old_hotkey))
+                .take(Self::MAX_EAGER_OWNER_LOCKER_ROLLS.saturating_add(1))
+                .collect();
+        weight.saturating_accrue(T::DbWeight::get().reads(old_lockers.len() as u64));
+        if old_lockers.len() <= Self::MAX_EAGER_OWNER_LOCKER_ROLLS {
+            let per_locker = Self::lending_lock_change_weight()
+                .saturating_add(T::DbWeight::get().reads_writes(5, 2));
+            for coldkey in &old_lockers {
+                T::Lending::on_source_lock_policy_change(coldkey, netuid, old_hotkey, true);
+                let mut model =
+                    Self::read_conviction_model_for_hotkey(coldkey, netuid, old_hotkey, now);
+                model.roll_forward(now, unlock_rate, maturity_rate);
+                Self::save_conviction_model(coldkey, netuid, old_hotkey, model);
+            }
+            weight.saturating_accrue(per_locker.saturating_mul(old_lockers.len() as u64));
+        }
 
         if let Some(lock) = HotkeyLock::<T>::get(netuid, old_hotkey) {
             Self::insert_hotkey_lock_state(
@@ -1293,7 +1325,7 @@ impl<T: Config> Pallet<T> {
                 )
                 .0,
             );
-            writes = writes.saturating_add(1);
+            weight.saturating_accrue(T::DbWeight::get().writes(1));
         }
         if let Some(lock) = DecayingHotkeyLock::<T>::get(netuid, old_hotkey) {
             Self::insert_decaying_hotkey_lock_state(
@@ -1309,13 +1341,12 @@ impl<T: Config> Pallet<T> {
                 )
                 .0,
             );
-            writes = writes.saturating_add(1);
+            weight.saturating_accrue(T::DbWeight::get().writes(1));
         }
 
         if new_hotkey != old_hotkey {
             LastOwnerHotkeyLostBlock::<T>::insert(netuid, old_hotkey, now);
-            writes = writes.saturating_add(1);
-            reads = reads.saturating_add(2);
+            weight.saturating_accrue(T::DbWeight::get().reads_writes(2, 1));
             if let Some(lock) = HotkeyLock::<T>::get(netuid, new_hotkey) {
                 Self::insert_hotkey_lock_state(
                     netuid,
@@ -1330,7 +1361,7 @@ impl<T: Config> Pallet<T> {
                     )
                     .0,
                 );
-                writes = writes.saturating_add(1);
+                weight.saturating_accrue(T::DbWeight::get().writes(1));
             }
             if let Some(lock) = DecayingHotkeyLock::<T>::get(netuid, new_hotkey) {
                 Self::insert_decaying_hotkey_lock_state(
@@ -1346,11 +1377,11 @@ impl<T: Config> Pallet<T> {
                     )
                     .0,
                 );
-                writes = writes.saturating_add(1);
+                weight.saturating_accrue(T::DbWeight::get().writes(1));
             }
         }
 
-        T::DbWeight::get().reads_writes(reads, writes)
+        weight
     }
 
     /// Reassigns subnet ownership to the current lock-conviction leader when the subnet
