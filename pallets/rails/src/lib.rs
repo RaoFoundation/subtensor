@@ -2019,7 +2019,8 @@ impl<T: Config> Pallet<T> {
     /// What an order from the spoke of `bridge` would deliver now, or why it would be
     /// refunded. Runs the order as its settlement would and undoes it. As there, the
     /// order uses an order slot. If none is out, the quote fails unless the answer has
-    /// room all the same: the portal holds no slot then, and takes no order.
+    /// room all the same: the portal holds no slot then, and takes no order. A quote knows
+    /// no payer, so the beta allowlist does not bind it: a client asks the list itself.
     pub fn quote_order(
         bridge: BridgeId,
         source: SpokeAsset,
@@ -2040,6 +2041,7 @@ impl<T: Config> Pallet<T> {
         Self::ensure_bridge_enabled(bridge)?;
         Self::ensure_backed(bridge, source, amount)?;
         Self::undone(|| {
+            BetaAllowlistEnabled::<T>::put(false);
             Self::take_order(bridge, order.nonce)?;
             Self::route_order(bridge, &order)
         })

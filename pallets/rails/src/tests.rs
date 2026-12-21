@@ -2554,6 +2554,24 @@ fn hub_invariants_hold_under_random_operations() {
     });
 }
 
+/// A quote knows no payer: the allowlist does not bind it, and it stays on afterwards.
+#[test]
+fn a_quote_is_given_while_the_beta_allowlist_is_on() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Rails::set_beta_allowlist(RuntimeOrigin::root(), true));
+        assert!(
+            Rails::quote_order(
+                BASE,
+                SpokeAsset::Stable,
+                1_000 * UNIT,
+                Destination::Tao { to: wallet() }
+            )
+            .is_ok()
+        );
+        assert!(crate::BetaAllowlistEnabled::<Test>::get());
+    });
+}
+
 #[test]
 fn while_the_beta_allowlist_is_on_only_its_payers_are_served_and_the_others_refunded() {
     new_test_ext().execute_with(|| {

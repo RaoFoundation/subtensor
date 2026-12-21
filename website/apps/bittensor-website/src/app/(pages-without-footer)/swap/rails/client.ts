@@ -4,7 +4,7 @@
  */
 
 import {Contract, Interface, JsonRpcProvider, type Signer} from 'ethers';
-import {stablesOf, type RailsConfig, type Stablecoin} from '../config';
+import {stablesOf, type RailsConfig, type Service, type Stablecoin} from '../config';
 import {
   ERC20_ABI,
   DRIP_ABI,
@@ -22,6 +22,7 @@ import {
   alphaRate,
   baskets as hubBaskets,
   betaAllowed,
+  gammaServices,
   markets,
   quoteOrder,
   receipt,
@@ -234,6 +235,38 @@ export async function loadTokens(rails: Rails): Promise<Token[]> {
   cache.tokens = [cache.tao, ...alphas, ...baskets];
   cache.at = Date.now();
   return cache.tokens;
+}
+
+const serviceCaches = new WeakMap<Rails, {at: number; services: Service[]}>();
+
+/**
+ * The services that sell credits, as the hub has them now: every service of a subnet where
+ * gamma can be minted. A service is named by its subnet's alpha symbol on this bridge, or
+ * `SN<netuid>` without a market. The `services` setting, if it names any, keeps only those
+ * accounts, with its own names, in its order.
+ */
+export async function loadServices(rails: Rails): Promise<Service[]> {
+  const cache = serviceCaches.get(rails);
+  if (cache && Date.now() - cache.at < TOKENS_TTL_MS) return cache.services;
+  const [found, listed] = await Promise.all([
+    gammaServices(rails.hub),
+    markets(rails.hub, rails.config.hub.bridge).catch(() => []),
+  ]);
+  const symbols = new Map(listed.map((market) => [market.netuid, market.symbol]));
+  const fromHub: Service[] = found.map((service) => ({
+    netuid: service.netuid,
+    name: symbols.get(service.netuid) ?? `SN${service.netuid}`,
+    account: service.account,
+  }));
+  const wanted = rails.config.services;
+  const services =
+    wanted.length > 0
+      ? wanted.flatMap((w) =>
+          fromHub.some((s) => s.account.toLowerCase() === w.account.toLowerCase()) ? [w] : [],
+        )
+      : fromHub;
+  serviceCaches.set(rails, {at: Date.now(), services});
+  return services;
 }
 
 /**

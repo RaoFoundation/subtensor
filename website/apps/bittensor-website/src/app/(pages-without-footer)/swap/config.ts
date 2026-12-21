@@ -89,6 +89,11 @@ export type RailsConfig = {
   signers: {count: number; threshold: number};
   /** The subnets whose alpha token the page offers, in the order it shows them. */
   markets: number[];
+  /**
+   * Live, the page reads the services that sell credits from the hub: every service of a
+   * subnet where gamma can be minted. This setting, if it names any, keeps only those
+   * accounts, with its own names. The mock shows exactly these.
+   */
   services: Service[];
   /**
    * The names of the hub's errors that a quote can give, by pallet index, in the order of

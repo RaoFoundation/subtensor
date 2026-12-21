@@ -29,6 +29,7 @@ import {
   subnetSpot,
   ASSET_STABLE,
   findAnswer,
+  loadServices,
   loadTokens,
   orderStatus,
   sell,
@@ -70,6 +71,8 @@ const STABLE = 'USDC';
 const FAUCET_AMOUNT = BigInt(1_000) * (BigInt(10) ** BigInt(STABLE_DECIMALS));
 const PLACEHOLDER = '0x0000000000000000000000000000000000000001';
 const EMPTY_MESSAGE = '0x0000000000000000000000000000000000000000000000000000000000000000' as const;
+/** No service yet: one list, so that effects that depend on the services do not rerun. */
+const NO_SERVICES: Service[] = [];
 
 type Mode = 'token' | 'tao' | 'basket' | 'credits' | 'tusd';
 type Side = 'buy' | 'sell';
@@ -147,7 +150,9 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const [history, setHistory] = useState<MockOrderRecord[]>([]);
   const [rpcPill, setRpcPill] = useState<string | null>(null);
 
-  const services = config.services;
+  // The services that sell credits: the hub's, live; the settings' in the mock.
+  const [hubServices, setHubServices] = useState<Service[] | null>(null);
+  const services = kind === 'live' ? (hubServices ?? NO_SERVICES) : config.services;
   const alphaTokens = useMemo(() => (tokens ?? []).filter((t) => t.kind === 'alpha'), [tokens]);
   const basketTokens = useMemo(() => (tokens ?? []).filter((t) => t.kind === 'basket'), [tokens]);
   const taoToken = useMemo(() => (tokens ?? []).find((t) => t.kind === 'tao') ?? null, [tokens]);
@@ -361,8 +366,12 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
 
       if (kind === 'live' && rails) {
         setRpcPill(null);
-        const loaded = await loadTokens(rails);
+        const [loaded, sellers] = await Promise.all([
+          loadTokens(rails),
+          loadServices(rails).catch(() => null),
+        ]);
         setTokens(loaded);
+        if (sellers) setHubServices(sellers);
         if (account) {
           const [bal, stillOwed, heldByToken, ...spent] = await Promise.all([
             stableBalance(rails, account, coin ?? undefined),

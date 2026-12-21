@@ -416,3 +416,66 @@ export async function subnetSpot(hub: Hub, netuid: number): Promise<{tao: bigint
     hexValue ? readUint(getBytes(hexValue), 0, 8) : ZERO;
   return {tao: value(tao), alpha: value(alpha)};
 }
+
+export type HubService = {
+  netuid: number;
+  /** The service's hotkey on Bittensor: 32 bytes, hex. */
+  account: `0x${string}`;
+  /** The document that describes what the service sells. */
+  url: string;
+};
+
+/**
+ * The services that sell credits now: each `SubtensorModule.Services` entry of a subnet
+ * where gamma can be minted (`GammaEnabled` and `SubnetGammaEnabled`), as the hub checks
+ * it when it buys credits. Keys: the prefix, the netuid (`Identity`), then the hotkey
+ * (`Blake2_128Concat`: 16 bytes of hash, then the 32 bytes).
+ */
+export async function gammaServices(hub: Hub): Promise<HubService[]> {
+  const module = twox128('SubtensorModule');
+  const enabled = (await hub.send('state_getStorage', ['0x' + module + twox128('GammaEnabled')])) as
+    | string
+    | null;
+  if (enabled !== '0x01') return [];
+  const prefix = '0x' + module + twox128('Services');
+  const keys: string[] = [];
+  for (let start: string | null = null; ; ) {
+    const page = (await hub.send('state_getKeysPaged', [prefix, 1000, start ?? prefix])) as string[];
+    keys.push(...page);
+    if (page.length < 1000) break;
+    start = page[page.length - 1];
+  }
+  const found = keys.map((key) => {
+    const bytes = getBytes(key);
+    const netuid = Number(readUint(bytes, 32, 2));
+    const account = hexlify(bytes.slice(bytes.length - 32)) as `0x${string}`;
+    return {key, netuid, account};
+  });
+  const netuids = [...new Set(found.map((s) => s.netuid))];
+  const gamma = (await Promise.all(
+    netuids.map((netuid) =>
+      hub.send('state_getStorage', [
+        '0x' + module + twox128('SubnetGammaEnabled') + new Writer().uint(netuid, 2).hex().slice(2),
+      ]),
+    ),
+  )) as (string | null)[];
+  const open = new Set(netuids.filter((_, i) => gamma[i] === '0x01'));
+  const chosen = found.filter((s) => open.has(s.netuid));
+  const values = (await Promise.all(
+    chosen.map((s) => hub.send('state_getStorage', [s.key])),
+  )) as (string | null)[];
+  const decoder = new TextDecoder();
+  return chosen
+    .map((s, i) => {
+      // `ServiceInfo { url: BoundedVec<u8> }`: a compact length, then the bytes.
+      const value = values[i];
+      let url = '';
+      if (value) {
+        const bytes = getBytes(value);
+        const [length, size] = readCompact(bytes, 0);
+        url = decoder.decode(bytes.slice(size, size + length));
+      }
+      return {netuid: s.netuid, account: s.account, url};
+    })
+    .sort((a, b) => a.netuid - b.netuid);
+}
