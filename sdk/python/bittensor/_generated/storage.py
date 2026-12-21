@@ -633,6 +633,8 @@ class Lending:
     LongFlowOpened = Item('Lending', 'LongFlowOpened', 'FixedU128')
     ShortRootCollateral = Item('Lending', 'ShortRootCollateral', 'ShortRootLock')
     RootStakeLockedTotal = Item('Lending', 'RootStakeLockedTotal', 'u64')
+    ColdkeyRootStakeLockedTotal = Item('Lending', 'ColdkeyRootStakeLockedTotal', 'u64')
+    HolderHotkeyUseCount = Item('Lending', 'HolderHotkeyUseCount', 'u32')
     LongPositions = Item('Lending', 'LongPositions', 'LongPosition')
     BuyLongPositions = Item('Lending', 'BuyLongPositions', 'LongPosition')
     BuyLongLockedCollateral = Item('Lending', 'BuyLongLockedCollateral', '(AccountId32, LockState)')
