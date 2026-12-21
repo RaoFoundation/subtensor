@@ -371,6 +371,7 @@ fn there_is_no_top_up_and_no_withdrawal_for_either_side() {
         calls,
         vec![
             "close_buy_long",
+            "close_buy_long_v2",
             "close_long",
             "close_short",
             "open_buy_long",

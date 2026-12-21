@@ -2135,3 +2135,158 @@ fn followup_10_take_buy_long_stake_counts_source_miner_collateral() {
         assert_invariants();
     });
 }
+
+#[test]
+fn close_buy_long_v2_allows_bounded_tao_topup_even_when_sellable_alpha_is_zero() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        fund(&alice(), 50_000 * RAO);
+        let tao_before = balance(&alice());
+
+        // Simulate scheduled interest consuming all levered/bought alpha so
+        // `pos.collateral == required_locked` (sellable_alpha == 0), then advance blocks so
+        // additional accrued interest is also due at close.
+        let mut pos = buy_long(alice(), netuid).unwrap();
+        let burned_alpha = pos.collateral.saturating_sub(LONG_COLLATERAL);
+        assert!(burned_alpha > 0);
+        let _ = Lending::sell_and_burn(netuid, burned_alpha);
+        Lending::lower_collateral_total(netuid, burned_alpha);
+        pos.collateral = LONG_COLLATERAL;
+        BuyLongPositions::<Test>::insert(netuid, alice(), pos);
+        run_lending_to(200);
+
+        // 1. Legacy close_buy_long still rejects with CloseInsolvent and never debits free TAO.
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+
+        // 2. close_buy_long_v2 rejects when max_tao_in is below the required top-up.
+        assert_noop!(
+            Lending::close_buy_long_v2(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                LIFT.saturating_sub(1),
+            ),
+            Error::<Test>::CloseInsolvent
+        );
+        assert_eq!(balance(&alice()), tao_before);
+
+        // 3. close_buy_long_v2 succeeds when max_tao_in covers LIFT (+ any accrued interest),
+        //    even with sellable_alpha == 0, and returns the full conviction-locked collateral.
+        assert_ok!(Lending::close_buy_long_v2(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT + 1_000 * RAO,
+        ));
+        assert!(buy_long(alice(), netuid).is_none());
+        let spent = tao_before - balance(&alice());
+        assert!((LIFT..=LIFT + 1_000 * RAO).contains(&spent));
+        let returned =
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        assert_eq!(returned.locked_mass, AlphaBalance::from(LONG_COLLATERAL));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn former_owner_hotkey_with_more_than_8_lockers_settles_buy_long_lock_lazily() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let owner_ck = pallet_subtensor::SubnetOwner::<Test>::get(netuid);
+        let new_owner_hk = U256::from(9_950);
+        let dest_hk = U256::from(9_951);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &owner_ck,
+            &new_owner_hk
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &dest_hk
+        ));
+
+        // Promote long_hotkey() to subnet owner hotkey at block 10.
+        run_lending_to(10);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(
+            netuid,
+            &long_hotkey()
+        ));
+
+        // Add 12 lockers (> MAX_EAGER_OWNER_LOCKER_ROLLS = 8) on long_hotkey().
+        for i in 0..12u64 {
+            let locker = U256::from(90_000 + i);
+            give_stake(locker, long_hotkey(), netuid, 10 * RAO);
+            assert_ok!(SubtensorModule::do_lock_stake(
+                &locker,
+                netuid,
+                &long_hotkey(),
+                AlphaBalance::from(10 * RAO),
+            ));
+        }
+        // Alice locks and opens a buy-long on long_hotkey() (decaying lock).
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+
+        // Advance and demote long_hotkey() -> new_owner_hk; with > 8 lockers this takes the
+        // lazy LastOwnerHotkeyLostBlock handover path.
+        run_lending_to(200);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(
+            netuid,
+            &new_owner_hk
+        ));
+        assert_eq!(
+            pallet_subtensor::LastOwnerHotkeyLostBlock::<Test>::get(netuid, long_hotkey()),
+            Some(200u64)
+        );
+
+        // Advance further, then move_lock to dest_hk (exercises lending_lock_after_migration
+        // with source_owner_lock = None) and verify aggregate invariants hold with zero
+        // phantom conviction.
+        run_lending_to(400);
+        assert_ok!(SubtensorModule::move_lock(
+            RuntimeOrigin::signed(alice()),
+            dest_hk,
+            netuid,
+        ));
+        assert_invariants();
+
+        // Also test closing into a subnet owner hotkey via move_lock -> new_owner_hk and
+        // close_buy_long_v2 (exercises lending_return_stake_for and dest_owner_lock roll).
+        fund(&alice(), 50_000 * RAO);
+        run_lending_to(405);
+        assert_ok!(SubtensorModule::move_lock(
+            RuntimeOrigin::signed(alice()),
+            new_owner_hk,
+            netuid,
+        ));
+        let (src, lock_on_owner) =
+            BuyLongLockedCollateral::<Test>::get(netuid, alice()).expect("buy-long lock exists");
+        assert_eq!(src, new_owner_hk);
+        assert_eq!(
+            lock_on_owner.conviction,
+            substrate_fixed::types::U64F64::saturating_from_num(lock_on_owner.locked_mass.to_u64()),
+            "moved buy-long lock onto SubnetOwnerHotkey must be rolled to full owner conviction"
+        );
+        assert_ok!(Lending::close_buy_long_v2(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT + 5_000 * RAO,
+        ));
+        assert_invariants();
+    });
+}

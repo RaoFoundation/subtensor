@@ -1816,6 +1816,44 @@ impl<T: Config> Pallet<T> {
         AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH != 0
     }
 
+    /// An all-subnets swap needs a second `StakingHotkeys` entry when `coldkey` has any
+    /// non-moving lending use or any stake / auto-stake destination on a dissolving or
+    /// unlisted subnet (which `get_all_subnet_netuids()` does not migrate).
+    pub(crate) fn hotkey_swap_all_subnets_needs_split(
+        coldkey: &T::AccountId,
+        old_hotkey: &T::AccountId,
+    ) -> bool {
+        T::Lending::has_non_moving_hotkey_use(coldkey, old_hotkey, None)
+            || Self::alpha_iter_prefix((old_hotkey, coldkey)).any(|(other, shares)| {
+                !shares.is_zero()
+                    && (Self::lending_is_dissolving(other) || !NetworksAdded::<T>::get(other))
+            })
+            || AutoStakeDestination::<T>::iter_prefix(coldkey).any(|(other, target)| {
+                target == *old_hotkey
+                    && (Self::lending_is_dissolving(other) || !NetworksAdded::<T>::get(other))
+            })
+    }
+
+    pub(crate) fn hotkey_swap_all_subnets_stake_can_follow(
+        coldkey: &T::AccountId,
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        swapping_coldkey: &T::AccountId,
+    ) -> bool {
+        let hotkeys = StakingHotkeys::<T>::get(coldkey);
+        if hotkeys.contains(new_hotkey)
+            || (hotkeys.contains(old_hotkey)
+                && !Self::hotkey_swap_all_subnets_needs_split(coldkey, old_hotkey))
+        {
+            return true;
+        }
+        if coldkey == swapping_coldkey {
+            return hotkeys.len() < crate::MAX_STAKING_HOTKEYS as usize;
+        }
+        !Self::account_rejects_staking_hotkey_growth(coldkey)
+            && hotkeys.len() < crate::MAX_THIRD_PARTY_STAKING_HOTKEYS as usize
+    }
+
     /// A subnet rename needs a second list entry only if another position survives.
     pub(crate) fn hotkey_swap_needs_split(
         coldkey: &T::AccountId,

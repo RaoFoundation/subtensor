@@ -567,7 +567,7 @@ where
         };
 
         let caller = handle.caller_account_id::<R>()?;
-        handle.try_dispatch_runtime_call::<R, _>(call, RawOrigin::Signed(caller))
+        handle.try_dispatch_stake_exit::<R>(call, caller)
     }
 
     /// Re-point the caller's lock on a subnet to another hotkey.
@@ -5290,6 +5290,42 @@ mod tests {
                 .with_target_gas(Some(gas))
                 .expect_cost(gas)
                 .execute_returns(vec![H256::from_slice(a.as_ref())]);
+        });
+    }
+
+    #[test]
+    fn lock_stake_v2_fits_within_bounded_gas_limit() {
+        new_test_ext().execute_with(|| {
+            let netuid = setup_staking_subnet();
+            let caller = addr_from_index(0x3080);
+            let coldkey = mapped_account(caller);
+            let hotkey = AccountId::from([0x63; 32]);
+            let locked = 8_000_000_000_u64;
+            let precompiles = precompiles::<StakingPrecompileV2<Runtime>>();
+            let precompile_addr = addr_from_index(StakingPrecompileV2::<Runtime>::INDEX);
+
+            fund_account(&coldkey, COLDKEY_BALANCE);
+            add_stake_v2(caller, &hotkey, TEST_NETUID_U16, INITIAL_STAKE_RAO);
+
+            precompiles
+                .prepare_test(
+                    caller,
+                    precompile_addr,
+                    encode_with_selector(
+                        selector_u32("lockStake(bytes32,uint256,uint256)"),
+                        (
+                            H256::from_slice(hotkey.as_ref()),
+                            U256::from(locked),
+                            U256::from(TEST_NETUID_U16),
+                        ),
+                    ),
+                )
+                .with_target_gas(Some(200_000))
+                .execute_returns(());
+
+            let lock = pallet_subtensor::Pallet::<Runtime>::get_coldkey_lock(&coldkey, netuid)
+                .expect("lock exists");
+            assert_eq!(lock.locked_mass.to_u64(), locked);
         });
     }
 }

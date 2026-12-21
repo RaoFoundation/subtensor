@@ -134,6 +134,8 @@ pub struct Dissolved {
     pub pot_taken: u64,
     /// The alpha the longs lifted, in rao, counted back for the cleanup's split.
     pub returned_alpha: u128,
+    /// Basket-flush weight incurred by root-collateral draws during short settlement.
+    pub flush_weight: Weight,
 }
 
 /// What one long of a dissolved subnet gets in the split of the pot.
@@ -178,6 +180,7 @@ impl<T: Config> Pallet<T> {
                 done.longs,
                 <T as Config>::WeightInfo::settle_longs_on_dissolution,
             ))
+            .saturating_add(done.flush_weight)
     }
 
     /// The whole settlement of the positions of the dissolved subnet `netuid`, in this one
@@ -213,8 +216,9 @@ impl<T: Config> Pallet<T> {
 
         for who in shorts {
             if let Some(pos) = Positions::<T>::get(netuid, &who) {
-                let paid = Self::settle_short(netuid, &who, pos, price, alpha);
+                let (paid, flush_weight) = Self::settle_short(netuid, &who, pos, price, alpha);
                 done.paid_into_pot = done.paid_into_pot.saturating_add(paid);
+                done.flush_weight = done.flush_weight.saturating_add(flush_weight);
                 done.shorts = done.shorts.saturating_add(1);
             }
         }
@@ -265,7 +269,7 @@ impl<T: Config> Pallet<T> {
         pos: Position<BlockNumberFor<T>>,
         price: Price,
         alpha: u64,
-    ) -> u64 {
+    ) -> (u64, Weight) {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let owed = alpha
             .checked_sub(pos.q)
@@ -283,7 +287,7 @@ impl<T: Config> Pallet<T> {
         let due = owed.saturating_add(pos.lifted_tao);
         // A root-backed short moves into custody only the locked stake the payment needs;
         // `retire` releases the rest of the lock as free stake.
-        let _ = Self::materialize_root_collateral(
+        let (_, flush_weight) = Self::materialize_root_collateral(
             netuid,
             who,
             &custody,
@@ -309,7 +313,7 @@ impl<T: Config> Pallet<T> {
             paid,
             refund,
         });
-        paid
+        (paid, flush_weight)
     }
 
     /// Settles the longs of a dissolved subnet, of both kinds, and removes them. The
