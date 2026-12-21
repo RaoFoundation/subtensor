@@ -969,8 +969,9 @@ impl<T: Config> Pallet<T> {
         );
 
         let now = Self::get_current_block_as_u64();
+        let had_owner = SubnetOwnerHotkey::<T>::contains_key(netuid);
         let old_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
-        if *hotkey != old_hotkey {
+        if had_owner && *hotkey != old_hotkey {
             ensure!(
                 LastOwnerHotkeyPromotedBlock::<T>::get(netuid, &old_hotkey) != Some(now),
                 Error::<T>::TxRateLimitExceeded
@@ -978,7 +979,7 @@ impl<T: Config> Pallet<T> {
         }
         let weight = Self::roll_forward_subnet_owner_aggregates(netuid, &old_hotkey, hotkey);
         SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
-        if *hotkey != old_hotkey {
+        if had_owner && *hotkey != old_hotkey {
             LastOwnerHotkeyPromotedBlock::<T>::insert(netuid, hotkey, now);
         }
         Self::retarget_auto_parent_on_owner_change(netuid, &old_hotkey, hotkey);
