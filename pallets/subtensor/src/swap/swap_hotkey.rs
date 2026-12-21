@@ -560,11 +560,22 @@ impl<T: Config> Pallet<T> {
                 );
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(3, 0));
 
+                let retained_all = if keep_stake {
+                    BTreeSet::new()
+                } else {
+                    Self::retained_swap_stakers_all_subnets(
+                        old_hotkey,
+                        new_hotkey,
+                        &coldkey,
+                        prepared_stake.as_ref(),
+                    )
+                };
+
                 if !keep_stake {
                     Self::ensure_root_swap_within_bounds(
                         old_hotkey,
                         prepared_stake.as_ref(),
-                        &BTreeSet::new(),
+                        &retained_all,
                         &mut weight,
                     )?;
                 }
@@ -579,6 +590,7 @@ impl<T: Config> Pallet<T> {
                     &mut weight,
                     keep_stake,
                     prepared_stake.as_ref(),
+                    &retained_all,
                 )?;
 
                 let stake_move_cooldown_until =
@@ -683,6 +695,17 @@ impl<T: Config> Pallet<T> {
             Some(Self::prepare_hotkey_stake(old_hotkey))
         };
 
+        let retained_all = if keep_stake {
+            BTreeSet::new()
+        } else {
+            Self::retained_swap_stakers_all_subnets(
+                old_hotkey,
+                new_hotkey,
+                coldkey,
+                prepared_stake.as_ref(),
+            )
+        };
+
         Self::perform_hotkey_swap_on_all_subnets_prepared(
             old_hotkey,
             new_hotkey,
@@ -690,6 +713,7 @@ impl<T: Config> Pallet<T> {
             weight,
             keep_stake,
             prepared_stake.as_ref(),
+            &retained_all,
         )
     }
 
@@ -700,14 +724,16 @@ impl<T: Config> Pallet<T> {
         weight: &mut Weight,
         keep_stake: bool,
         prepared_stake: Option<&PreparedHotkeyStake<T::AccountId>>,
+        retained: &BTreeSet<T::AccountId>,
     ) -> DispatchResult {
         ensure!(
             Self::is_subnet_account_id(new_hotkey).is_none(),
             Error::<T>::CannotUseSystemAccount
         );
         // 2. Swap the stake locks
-        let (reads, writes, lending) =
-            Self::swap_hotkey_locks_with_keep_stake(old_hotkey, new_hotkey, keep_stake);
+        let (reads, writes, lending) = Self::swap_hotkey_locks_except_with_keep_stake(
+            old_hotkey, new_hotkey, retained, keep_stake,
+        );
         weight.saturating_accrue(T::DbWeight::get().reads_writes(reads, writes));
         weight.saturating_accrue(lending);
 
@@ -737,7 +763,9 @@ impl<T: Config> Pallet<T> {
         weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 
         // 6. execute the hotkey swap on all subnets
-        for netuid in Self::get_all_subnet_netuids() {
+        let all_netuids = Self::get_all_subnet_netuids();
+        let active_netuids: BTreeSet<NetUid> = all_netuids.iter().copied().collect();
+        for netuid in all_netuids {
             let stake_coldkeys = prepared_stake
                 .and_then(|prepared| prepared.coldkeys_by_netuid.get(&netuid))
                 .map(Vec::as_slice)
@@ -750,7 +778,7 @@ impl<T: Config> Pallet<T> {
                 netuid,
                 keep_stake,
                 stake_coldkeys,
-                &BTreeSet::new(),
+                retained,
                 true,
             )?;
         }
@@ -782,26 +810,34 @@ impl<T: Config> Pallet<T> {
         // 11. Alphas already update in perform_hotkey_swap_on_one_subnet
         // Update the StakingHotkeys for the case where hotkey staked by multiple coldkeys.
         if let Some(prepared_stake) = prepared_stake {
-            for (coldkey, _netuid, alpha_share) in &prepared_stake.positions {
-                // Swap StakingHotkeys.
-                // StakingHotkeys( coldkey ) --> Vec<hotkey> -- the hotkeys that the coldkey stakes.
-                if !alpha_share.is_zero() {
-                    let mut staking_hotkeys = StakingHotkeys::<T>::get(coldkey);
+            for (coldkey, netuid, alpha_share) in &prepared_stake.positions {
+                // Swap StakingHotkeys only for stake that actually moved. Retained holders
+                // and dissolving/unlisted subnets keep their stake on `old_hotkey`.
+                if alpha_share.is_zero()
+                    || retained.contains(coldkey)
+                    || !active_netuids.contains(netuid)
+                    || Self::lending_is_dissolving(*netuid)
+                {
+                    continue;
+                }
+                let mut staking_hotkeys = StakingHotkeys::<T>::get(coldkey);
+                weight.saturating_accrue(T::DbWeight::get().reads(1));
+                if staking_hotkeys.contains(old_hotkey) {
+                    // Keep `old_hotkey` listed while any lending position, remaining
+                    // (e.g. dissolving-subnet) stake, or auto-stake destination uses it.
+                    let keep_old = T::Lending::uses_staking_hotkey(coldkey, old_hotkey)
+                        || Self::alpha_iter_prefix((old_hotkey, coldkey))
+                            .any(|(_, s)| !s.is_zero())
+                        || AutoStakeDestination::<T>::iter_prefix(coldkey)
+                            .any(|(_, target)| target == *old_hotkey);
                     weight.saturating_accrue(T::DbWeight::get().reads(1));
-                    if staking_hotkeys.contains(old_hotkey) {
-                        // The old hotkey stays listed while an open long of the coldkey
-                        // uses it: the long does not follow the swap.
-                        let used_by_a_long = T::Lending::uses_staking_hotkey(coldkey, old_hotkey);
-                        weight.saturating_accrue(T::DbWeight::get().reads(1));
-                        staking_hotkeys.retain(|hk| {
-                            (*hk != *old_hotkey || used_by_a_long) && *hk != *new_hotkey
-                        });
-                        if !staking_hotkeys.contains(new_hotkey) {
-                            staking_hotkeys.push(new_hotkey.clone());
-                        }
-                        StakingHotkeys::<T>::insert(coldkey, staking_hotkeys);
-                        weight.saturating_accrue(T::DbWeight::get().writes(1));
+                    staking_hotkeys
+                        .retain(|hk| (*hk != *old_hotkey || keep_old) && *hk != *new_hotkey);
+                    if !staking_hotkeys.contains(new_hotkey) {
+                        staking_hotkeys.push(new_hotkey.clone());
                     }
+                    StakingHotkeys::<T>::insert(coldkey, staking_hotkeys);
+                    weight.saturating_accrue(T::DbWeight::get().writes(1));
                 }
             }
         }
@@ -998,6 +1034,50 @@ impl<T: Config> Pallet<T> {
             &retained,
             false,
         )
+    }
+
+    fn retained_swap_stakers_all_subnets(
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        swapping_coldkey: &T::AccountId,
+        prepared: Option<&PreparedHotkeyStake<T::AccountId>>,
+    ) -> BTreeSet<T::AccountId> {
+        let all_netuids = Self::get_all_subnet_netuids();
+        let active_netuids: BTreeSet<NetUid> = all_netuids.iter().copied().collect();
+        let mut candidates: BTreeSet<_> = prepared
+            .into_iter()
+            .flat_map(|p| p.positions.iter())
+            .filter(|(_, n, a)| {
+                !a.is_zero() && active_netuids.contains(n) && !Self::lending_is_dissolving(*n)
+            })
+            .map(|(ck, _, _)| ck.clone())
+            .collect();
+        if prepared.is_some() {
+            for netuid in all_netuids {
+                if Self::lending_is_dissolving(netuid) {
+                    continue;
+                }
+                candidates.extend(AutoStakeDestinationColdkeys::<T>::get(old_hotkey, netuid));
+                candidates.extend(
+                    LockingColdkeys::<T>::iter_key_prefix((netuid, old_hotkey)).filter(|ck| {
+                        T::Lending::buy_long_uses_hotkey(ck, netuid, old_hotkey)
+                            || T::Lending::buy_long_lock_hotkey(ck, netuid).as_ref()
+                                == Some(old_hotkey)
+                    }),
+                );
+            }
+        }
+        candidates
+            .into_iter()
+            .filter(|ck| {
+                !Self::hotkey_swap_all_subnets_stake_can_follow(
+                    ck,
+                    old_hotkey,
+                    new_hotkey,
+                    swapping_coldkey,
+                )
+            })
+            .collect()
     }
 
     fn retained_swap_stakers(
@@ -1249,7 +1329,12 @@ impl<T: Config> Pallet<T> {
                 }
                 AutoStakeDestination::<T>::insert(coldkey, netuid, new_hotkey);
                 StakingHotkeys::<T>::mutate(coldkey, |hotkeys| {
-                    if rename_all || !Self::hotkey_swap_needs_split(coldkey, old_hotkey, netuid) {
+                    let needs_split = if rename_all {
+                        Self::hotkey_swap_all_subnets_needs_split(coldkey, old_hotkey)
+                    } else {
+                        Self::hotkey_swap_needs_split(coldkey, old_hotkey, netuid)
+                    };
+                    if !needs_split {
                         hotkeys.retain(|hk| hk != old_hotkey);
                     }
                     if !hotkeys.contains(new_hotkey) {
@@ -1362,7 +1447,7 @@ impl<T: Config> Pallet<T> {
                 // position (e.g. open `LongPositions` or unlocked `BuyLongPositions`)
                 // still references `old_hotkey`.
                 let needs_split = if rename_all {
-                    T::Lending::has_non_moving_hotkey_use(coldkey, old_hotkey, None)
+                    Self::hotkey_swap_all_subnets_needs_split(coldkey, old_hotkey)
                 } else {
                     Self::hotkey_swap_needs_split(coldkey, old_hotkey, netuid)
                 };

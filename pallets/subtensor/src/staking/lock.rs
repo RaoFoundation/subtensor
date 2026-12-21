@@ -1806,11 +1806,25 @@ impl<T: Config> Pallet<T> {
         new_hotkey: &T::AccountId,
         keep_stake: bool,
     ) -> (u64, u64, Weight) {
+        Self::swap_hotkey_locks_except_with_keep_stake(
+            old_hotkey,
+            new_hotkey,
+            &BTreeSet::new(),
+            keep_stake,
+        )
+    }
+
+    pub fn swap_hotkey_locks_except_with_keep_stake(
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        retained: &BTreeSet<T::AccountId>,
+        keep_stake: bool,
+    ) -> (u64, u64, Weight) {
         Self::swap_hotkey_locks_for_netuids(
             old_hotkey,
             new_hotkey,
             Self::get_all_subnet_netuids(),
-            &BTreeSet::new(),
+            retained,
             keep_stake,
         )
     }

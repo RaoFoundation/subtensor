@@ -499,8 +499,9 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
                         Side::BuyLong => {
                             BuyLongPositions::<T>::get(n, coldkey)
                                 .is_some_and(|pos| pos.hotkey == *hotkey)
-                                && BuyLongLockedCollateral::<T>::get(n, coldkey)
-                                    .is_none_or(|(source, _)| source != *hotkey)
+                                && (Self::is_dissolving(n)
+                                    || BuyLongLockedCollateral::<T>::get(n, coldkey)
+                                        .is_none_or(|(source, _)| source != *hotkey))
                         }
                     })
             }
