@@ -771,7 +771,8 @@ mod tests {
                 | &group_calls::<RootRegistrationCalls>())
                 | &(&group_calls::<HotkeySwapCalls>() | &group_calls::<ColdkeySwapCalls>()));
         let denied = &denied | &group_calls::<(EvmCalls, ContractsCalls, CrowdloanCalls)>();
-        let denied = &denied | &group_calls::<(LockCalls, StakeAndLockCalls, SubtensorValueCalls, SudoCalls)>();
+        let denied = &denied
+            | &group_calls::<(LockCalls, StakeAndLockCalls, SubtensorValueCalls, SudoCalls)>();
         let denied = &denied | &group_calls::<MultisigCalls>();
         let denied = &denied
             | &group_calls::<(

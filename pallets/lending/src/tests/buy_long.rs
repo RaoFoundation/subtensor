@@ -2279,9 +2279,7 @@ fn former_owner_hotkey_with_more_than_8_lockers_settles_buy_long_lock_lazily() {
         assert_eq!(src, new_owner_hk);
         assert_eq!(
             lock_on_owner.conviction,
-            substrate_fixed::types::U64F64::saturating_from_num(
-                lock_on_owner.locked_mass.to_u64()
-            ),
+            substrate_fixed::types::U64F64::saturating_from_num(lock_on_owner.locked_mass.to_u64()),
             "moved buy-long lock onto SubnetOwnerHotkey must be rolled to full owner conviction"
         );
         assert_ok!(Lending::close_buy_long_v2(

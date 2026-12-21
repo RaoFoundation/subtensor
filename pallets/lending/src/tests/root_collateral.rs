@@ -1318,7 +1318,10 @@ fn on_initialize_caps_due_expiries_and_charges_per_block_and_bounds_basket_holdi
         );
         // Exactly 64 of the 90 entries per lane were taken; 26 remain in each lane.
         let remaining_after_1 = crate::Schedule::<Test>::iter().count();
-        assert_eq!(remaining_after_1, (90 - crate::MAX_DUE_EXPIRIES_PER_BLOCK) + (90 - crate::MAX_DUE_CHARGES_PER_BLOCK));
+        assert_eq!(
+            remaining_after_1,
+            (90 - crate::MAX_DUE_EXPIRIES_PER_BLOCK) + (90 - crate::MAX_DUE_CHARGES_PER_BLOCK)
+        );
 
         // Next block drains the remaining 26 + 26 entries cleanly.
         System::set_block_number(expiry_block + 1);

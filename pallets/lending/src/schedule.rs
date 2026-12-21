@@ -507,11 +507,7 @@ impl<T: Config> Pallet<T> {
     ///   have been collected; any remaining entries stay in `Schedule` for the next block.
     ///
     /// It removes nothing: the caller takes the entries ([`Self::take_fired`]).
-    pub(crate) fn fired(
-        lane: Lane,
-        now: BlockNumberFor<T>,
-        limit: usize,
-    ) -> Fired<T::AccountId> {
+    pub(crate) fn fired(lane: Lane, now: BlockNumberFor<T>, limit: usize) -> Fired<T::AccountId> {
         let now: u64 = now.saturated_into();
         let mut fired = Fired {
             entries: Vec::new(),
