@@ -225,7 +225,7 @@ fn index_take_is_zero_whatever_storage_says() {
 // ---------------------------------------------------------------- the rule
 
 #[test]
-fn rule_lends_equally_to_the_eight_validators_with_the_highest_dividends() {
+fn rule_lends_equally_to_the_ten_validators_with_the_highest_dividends() {
     new_chain().execute_with(|| {
         let netuid = subnet();
         // Twelve validators; UIDs 3 and 9 tie.
@@ -236,14 +236,14 @@ fn rule_lends_equally_to_the_eight_validators_with_the_highest_dividends() {
 
         let children = SubtensorModule::index_children(netuid);
 
-        let expected: Vec<U256> = [1, 5, 3, 9, 7, 8, 10, 2].map(validator).to_vec();
+        let expected: Vec<U256> = [1, 5, 3, 9, 7, 8, 10, 2, 11, 4].map(validator).to_vec();
         assert_eq!(
             children.iter().map(|(_, child)| *child).collect::<Vec<_>>(),
             expected
         );
-        assert!(children.iter().all(|(share, _)| *share == u64::MAX / 8));
+        assert!(children.iter().all(|(share, _)| *share == u64::MAX / 10));
         let lent: u128 = children.iter().map(|(share, _)| u128::from(*share)).sum();
-        assert!(lent <= u128::from(u64::MAX) && lent > u128::from(u64::MAX) - 8);
+        assert!(lent <= u128::from(u64::MAX) && lent > u128::from(u64::MAX) - 10);
     });
 }
 
@@ -543,10 +543,10 @@ fn rule_examines_a_bounded_number_of_validators() {
 // ---------------------------------------------------------------- children
 
 #[test]
-fn an_index_has_eight_children_and_an_ordinary_hotkey_five() {
+fn an_index_has_ten_children_and_an_ordinary_hotkey_five() {
     new_chain().execute_with(|| {
         let netuid = subnet();
-        epoch_result(netuid, &[100; 10]);
+        epoch_result(netuid, &[100; 12]);
         let index = SubtensorModule::index_hotkey(netuid);
 
         assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
@@ -554,13 +554,13 @@ fn an_index_has_eight_children_and_an_ordinary_hotkey_five() {
         let children = children_of_index(netuid);
         assert_eq!(children.len(), MAX_INDEX_CHILDREN);
         for (share, child) in &children {
-            assert_eq!(*share, u64::MAX / 8);
+            assert_eq!(*share, u64::MAX / 10);
             assert_eq!(
                 ParentKeys::<Test>::get(child, netuid),
                 vec![(*share, index)]
             );
         }
-        assert_eq!(SubtensorModule::max_children(&index), 8);
+        assert_eq!(SubtensorModule::max_children(&index), 10);
 
         // An ordinary parent is still held to five.
         let coldkey = U256::from(1);
@@ -577,6 +577,55 @@ fn an_index_has_eight_children_and_an_ordinary_hotkey_five() {
             ),
             Error::<Test>::TooManyChildren
         );
+    });
+}
+
+#[test]
+fn the_tao_hotkey_of_the_rails_lends_its_root_stake_to_each_index_subnets_leaders() {
+    new_chain().execute_with(|| {
+        let netuid = subnet();
+        PendingChildKeyCooldown::<Test>::put(0);
+        epoch_result(netuid, &[900, 800, 700]);
+        assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
+
+        let hotkey = SubtensorModule::tao_hotkey();
+        let owner = U256::from(VAULT + 1);
+        assert!(SubtensorModule::is_index_hotkey(&hotkey));
+        assert!(SubtensorModule::is_system_hotkey(&hotkey));
+        assert_eq!(SubtensorModule::max_children(&hotkey), MAX_INDEX_CHILDREN);
+        // Not open: its turn sets nothing.
+        SubtensorModule::refresh_tao_index(netuid);
+        assert!(ChildKeys::<Test>::get(hotkey, netuid).is_empty());
+
+        assert_ok!(SubtensorModule::do_open_tao_index(&owner));
+        assert_eq!(Owner::<Test>::get(hotkey), owner);
+        assert_eq!(SubtensorModule::get_hotkey_take(&hotkey), 0);
+        // Opening again for the same owner changes nothing; another owner is refused.
+        assert_ok!(SubtensorModule::do_open_tao_index(&owner));
+        assert!(SubtensorModule::do_open_tao_index(&U256::from(VAULT + 2)).is_err());
+        // It is registered nowhere.
+        assert!(!SubtensorModule::is_hotkey_registered_on_any_network(
+            &hotkey
+        ));
+
+        SubtensorModule::refresh_tao_index(netuid);
+        let mut lent = ChildKeys::<Test>::get(hotkey, netuid);
+        let mut index = children_of_index(netuid);
+        lent.sort();
+        index.sort();
+        assert_eq!(lent, index);
+        assert_eq!(lent.len(), 3);
+
+        // The subnet's turn refreshes both.
+        epoch_result(netuid, &[0, 800, 700, 600]);
+        System::set_block_number(50);
+        idle();
+        let lent: Vec<U256> = ChildKeys::<Test>::get(hotkey, netuid)
+            .into_iter()
+            .map(|(_, child)| child)
+            .collect();
+        assert!(!lent.contains(&validator(0)));
+        assert!(lent.contains(&validator(3)));
     });
 }
 

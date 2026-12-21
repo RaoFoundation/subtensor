@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Wire} from "../src/Wire.sol";
+import {BasketToken} from "../src/tokens/BasketToken.sol";
+import {RailsToken} from "../src/tokens/RailsToken.sol";
+import {Fixture} from "./Fixture.sol";
+
+/// Canonical TAO is a share of what the hub stakes on root, and every share token takes the
+/// hub's totals of all chains: lazy accounting, no write per holder. A basket token is a
+/// minimal proxy of one code.
+contract ShareTokensTest is Fixture {
+    function totals(uint8 asset, uint16 netuid, uint128 stake, uint128 shares)
+        internal
+        returns (uint64 nonce)
+    {
+        nonce = hubNonce++;
+        mailbox.deliver(
+            portal,
+            HUB_DOMAIN,
+            GATEWAY,
+            abi.encode(Wire.KIND_TOTALS, nonce, asset, netuid, stake, shares)
+        );
+    }
+
+    function test_TaoIsMintedAsSharesAtTheHubsRate() public {
+        credit(Wire.ASSET_TAO, 0, alice, uint64(2 * UNIT), 1.25e18);
+        assertEq(tao.balanceOf(alice), 2 * UNIT);
+        assertEq(tao.rate(), 1.25e18);
+        assertEq(tao.convertToAssets(tao.balanceOf(alice)), 2.5 * 1e9);
+        assertEq(tao.principalOf(alice), 2.5 * 1e9);
+    }
+
+    function test_TheHubsTotalsSetWhatAShareIsWorth() public {
+        credit(Wire.ASSET_TAO, 0, alice, uint64(4 * UNIT), 1e18);
+        totals(Wire.ASSET_TAO, 0, uint128(110 * UNIT), uint128(100 * UNIT));
+        assertEq(tao.hubStake(), 110 * UNIT);
+        assertEq(tao.hubShares(), 100 * UNIT);
+        assertEq(tao.rate(), 1.1e18);
+        // No holder's balance changed: what it is worth did.
+        assertEq(tao.balanceOf(alice), 4 * UNIT);
+        assertEq(tao.convertToAssets(4 * UNIT), 4.4 * 1e9);
+    }
+
+    function test_LateTotalsChangeNothing() public {
+        uint64 early = hubNonce++;
+        totals(Wire.ASSET_TAO, 0, uint128(120 * UNIT), uint128(100 * UNIT));
+        mailbox.deliver(
+            portal,
+            HUB_DOMAIN,
+            GATEWAY,
+            abi.encode(
+                Wire.KIND_TOTALS, early, Wire.ASSET_TAO, uint16(0), uint128(UNIT), uint128(UNIT)
+            )
+        );
+        assertEq(tao.rate(), 1.2e18);
+    }
+
+    function test_TotalsOfATokenThatIsNotHereChangeNothing() public {
+        totals(Wire.ASSET_ALPHA, 64, uint128(UNIT), uint128(UNIT));
+        assertTrue(portal.processed(hubNonce - 1));
+    }
+
+    function test_OnlyThePortalReportsTotals() public {
+        vm.expectRevert(RailsToken.OnlyPortal.selector);
+        tao.report(1, 1, 1);
+    }
+
+    function test_ABasketTokenIsAMinimalProxyOfOneCode() public {
+        BasketToken first = registerBasket(1, "Root Top 10", "TOP10");
+        BasketToken second = registerBasket(2, "Other", "OTHER");
+        assertEq(address(first), portal.basketTokenAddress(1));
+        // EIP-1167: 45 bytes that delegate to the code.
+        assertEq(address(first).code.length, 45);
+        assertEq(address(second).code.length, 45);
+        assertEq(
+            keccak256(address(first).code),
+            keccak256(
+                abi.encodePacked(
+                    hex"363d3d373d3d3d363d73",
+                    address(portal.basketCode()),
+                    hex"5af43d82803e903d91602b57fd5bf3"
+                )
+            )
+        );
+        // Each keeps its own name, symbol and balances.
+        assertEq(first.symbol(), "TOP10");
+        assertEq(second.symbol(), "OTHER");
+        credit(Wire.ASSET_BASKET, 1, alice, uint64(3 * UNIT), 1e18);
+        assertEq(first.balanceOf(alice), 3 * UNIT);
+        assertEq(second.balanceOf(alice), 0);
+        assertEq(address(first.portal()), address(portal));
+        // A holder sells at its own token.
+        vm.prank(alice);
+        first.sell(uint64(UNIT), toTao(alice), 0, type(uint64).max);
+        assertEq(lastOrder().source, Wire.ASSET_BASKET);
+        assertEq(lastOrder().sourceNetuid, 1);
+    }
+
+    function test_TheCodeOfTheBasketsIsNoToken() public {
+        BasketToken code = portal.basketCode();
+        vm.expectRevert(RailsToken.OnlyPortal.selector);
+        code.initialize(1, "x", "x");
+    }
+}

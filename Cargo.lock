@@ -20291,6 +20291,7 @@ dependencies = [
  "sp-rpc",
  "sp-runtime",
  "substrate-fixed",
+ "subtensor-hashed",
  "subtensor-macros",
 ]
 

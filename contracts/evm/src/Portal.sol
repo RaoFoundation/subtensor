@@ -219,6 +219,12 @@ contract Portal is
     uint256 public totalFrozen;
     /// @dev The hub's number of the message that gave each alpha token its current name.
     mapping(uint16 netuid => uint64) private _nameNonce;
+    /// @notice The part of `owed` that is to be paid in each stablecoin, numbered as an
+    /// order numbers it (see `Wire.Destination`).
+    mapping(address recipient => mapping(uint16 coin => uint256)) public owedIn;
+    /// @notice The code that every basket token runs. Each basket token is a minimal proxy
+    /// of it (EIP-1167) with balances, a name and a symbol of its own.
+    BasketToken public basketCode;
 
     /// @notice The order `nonce` for the hub, as the hub decodes it.
     event OrderEncoded(uint64 indexed nonce, bytes body);
@@ -358,6 +364,7 @@ contract Portal is
         emit CeilingSet(ceiling_);
         label = label_;
         tao = TokenDeployer.createTao(label_.name, label_.symbol);
+        basketCode = TokenDeployer.createBasketCode();
         emit HubSet(hub_);
         emit GuardianSet(guardian_);
         emit InterchainSecurityModuleSet(interchainSecurityModule_);
@@ -368,6 +375,7 @@ contract Portal is
     /// @inheritdoc IPortal
     function deposited(
         address payer,
+        uint16 coin,
         uint64 dollars,
         Wire.Destination calldata destination,
         uint64 minOut,
@@ -376,7 +384,8 @@ contract Portal is
         if (msg.sender != address(vault)) revert OnlyVault();
         if (!started) revert NotStarted();
         _admit(dollars, destination);
-        return _send(payer, Wire.ASSET_STABLE, 0, dollars, destination, minOut, deadline);
+        // The coin the payer paid in travels with the order: a refund returns in it.
+        return _send(payer, Wire.ASSET_STABLE, coin, dollars, destination, minOut, deadline);
     }
 
     /// @inheritdoc IPortal
@@ -517,6 +526,8 @@ contract Portal is
         if (!started) revert NotStarted();
         if (amount == 0) revert AmountTooSmall();
         if (isSanctioned(payer)) revert Sanctioned(payer);
+        // A stablecoin's number that names no coin of the vault pays in the recipient's
+        // own choice (`Vault.payoutIn`).
         Wire.check(destination);
         // The hub would refund an order that asks for what it pays with.
         if (_isAsset(destination, source, sourceNetuid)) revert SameAsset();
@@ -614,6 +625,8 @@ contract Portal is
         } else if (kind == Wire.KIND_RENAME_TOKEN) {
             (uint64 nonce, uint16 netuid, string memory name) = Wire.decodeRenameToken(body);
             _renameToken(nonce, netuid, name);
+        } else if (kind == Wire.KIND_TOTALS) {
+            _report(Wire.decodeTotals(body));
         } else if (kind == Wire.KIND_START) {
             uint64 nonce = Wire.decodeStart(body);
             _markProcessed(nonce);
@@ -701,12 +714,13 @@ contract Portal is
                 return;
             }
             owed[credit.to] += amount;
+            owedIn[credit.to][credit.netuid] += amount;
             totalOwed += amount;
-            _pay(credit.to);
+            _pay(credit.to, credit.netuid);
         } else if (listed) {
             return;
         } else if (credit.asset == Wire.ASSET_TAO) {
-            tao.mint(credit.to, credit.amount);
+            tao.mint(credit.to, credit.amount, credit.rate, credit.nonce);
         } else if (credit.asset == Wire.ASSET_ALPHA) {
             AlphaToken token = alphaTokens[credit.netuid];
             // Reverts until the token's registration arrives; the transport tries again.
@@ -720,6 +734,19 @@ contract Portal is
         } else {
             revert UnknownAsset(credit.asset);
         }
+    }
+
+    /// @dev Hands the hub's totals to the token that they are of. A token that does not
+    /// exist here has no holders to show them to: the message changes nothing.
+    function _report(Wire.Totals memory totals) private {
+        _markProcessed(totals.nonce);
+        address token;
+        if (totals.asset == Wire.ASSET_TAO) token = address(tao);
+        else if (totals.asset == Wire.ASSET_ALPHA) token = address(alphaTokens[totals.netuid]);
+        else if (totals.asset == Wire.ASSET_BASKET) token = address(basketTokens[totals.netuid]);
+        else revert UnknownAsset(totals.asset);
+        if (token == address(0)) return;
+        AlphaToken(token).report(totals.stake, totals.shares, totals.nonce);
     }
 
     /// @dev Gives back the `amount` dollars that the deposit of `order` used of the
@@ -740,11 +767,11 @@ contract Portal is
         }
     }
 
-    /// @notice Pays `to` the stablecoin it is owed, as far as the vault's allowance goes
+    /// @notice Pays `to` what it is owed in `coin`, as far as the vault's allowance goes
     /// now. Anyone may call this: the payment can only go to `to`.
     /// @return paid What was paid now.
-    function claim(address to) external whenNotPaused returns (uint256 paid) {
-        return _pay(to);
+    function claim(address to, uint16 coin) external whenNotPaused returns (uint256 paid) {
+        return _pay(to, coin);
     }
 
     /// @dev Pays what the vault can release now of what `to` is owed, and leaves the rest
@@ -754,17 +781,18 @@ contract Portal is
     /// The debt is lowered before the vault is called. If the stablecoin refuses the
     /// transfer, the whole call reverts: nothing is hidden from a caller that estimates
     /// gas, and an answer of the hub stays with the transport, which delivers it again.
-    function _pay(address to) private returns (uint256 paid) {
-        uint256 amount = owed[to];
+    function _pay(address to, uint16 coin) private returns (uint256 paid) {
+        uint256 amount = owedIn[to][coin];
         uint256 available = vault.releasable();
         // A part of a payment is in whole millionths of a dollar, the least that USDC
         // carries, so that no part of the debt is lost to rounding before the last.
         paid = amount <= available ? amount : available - available % 1000;
         if (paid == 0) return 0;
-        owed[to] = amount - paid;
+        owedIn[to][coin] = amount - paid;
+        owed[to] -= paid;
         totalOwed -= paid;
-        emit StablePaid(to, paid, amount - paid);
-        vault.release(to, paid);
+        emit StablePaid(to, paid, owed[to]);
+        vault.release(to, paid, coin);
     }
 
     function _registerToken(Wire.RegisterToken memory register) private {
@@ -778,7 +806,8 @@ contract Portal is
         AlphaToken token = TokenDeployer.createAlpha(register.netuid);
         alphaTokens[register.netuid] = token;
         _netuidPlusOne[address(token)] = uint256(register.netuid) + 1;
-        _label(register);
+        // An alpha token keeps the subnet's own symbol: the label marks its name only.
+        register.name = string.concat(label.name, register.name);
         emit TokenCreated(register.netuid, address(token), register.name, register.symbol);
         // The token is where this portal creates it, whatever the hub lists. A difference
         // is a mistake in the hub's registry, which its admin corrects there.
@@ -823,7 +852,7 @@ contract Portal is
         // The library is this portal's own code. It creates the token, and the token's
         // constructor calls nothing.
         // forge-lint: disable-next-line(reentrancy-no-eth)
-        BasketToken token = TokenDeployer.createBasket(basket);
+        BasketToken token = TokenDeployer.createBasket(basketCode, basket);
         basketTokens[basket] = token;
         _basketPlusOne[address(token)] = uint256(basket) + 1;
         _label(register);
@@ -837,7 +866,7 @@ contract Portal is
     /// @notice The address of the token of the validator basket `basket`, whether it
     /// exists yet or not.
     function basketTokenAddress(uint16 basket) external view returns (address) {
-        return TokenDeployer.basketTokenAddress(basket);
+        return TokenDeployer.basketTokenAddress(basketCode, basket);
     }
 
     // ---------------------------------------------------------------- owner and guardian

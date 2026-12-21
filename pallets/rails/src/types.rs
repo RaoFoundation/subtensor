@@ -67,8 +67,11 @@ pub enum SpokeAsset {
 )]
 pub enum Destination<AccountId> {
     /// The stablecoin, released by the vault of the order's spoke.
+    ///
+    /// `coin` is the coin to pay in: its place in the vault's list of coins, from one.
+    /// Zero, or a number that names no coin, pays in the coin the recipient chose there.
     #[codec(index = 0)]
-    Stable { to: H160 },
+    Stable { to: H160, coin: u16 },
     /// Canonical TAO, minted on the order's spoke.
     #[codec(index = 1)]
     Tao { to: H160 },
@@ -95,7 +98,7 @@ pub enum Destination<AccountId> {
 }
 
 /// An order from a spoke: its portal has locked or burned `amount` of `source` for `payer`.
-#[freeze_struct("a3769629fe6df95f")]
+#[freeze_struct("e41ab94abd1d39a8")]
 #[derive(
     Clone,
     Decode,
@@ -114,6 +117,9 @@ pub struct Order<AccountId> {
     pub payer: H160,
     /// What the portal locked (the stablecoin) or burned (a canonical token).
     pub source: SpokeAsset,
+    /// For a deposit of the stablecoin: the coin it paid in, as in [`Destination::Stable`].
+    /// A refund pays in it. Zero otherwise.
+    pub coin: u16,
     /// How much of it, with 9 decimals.
     pub amount: u64,
     /// What the payer wants for it.
@@ -220,6 +226,9 @@ pub enum Message {
         /// The order limit of the bridge when the hub queued this payment: the portal may
         /// send the orders whose nonce is below it. A total, not a number of new orders.
         order_limit: u64,
+        /// For the stablecoin: the coin to pay in, as in [`Destination::Stable`]. Zero
+        /// otherwise.
+        coin: u16,
     },
     /// Create the alpha token of `netuid` at address `token`, with the name and symbol the
     /// hub derived from the subnet's identity on chain.
@@ -283,6 +292,15 @@ pub enum Message {
     /// symbol stays.
     #[codec(index = 9)]
     RenameToken { netuid: NetUid, name: TokenName },
+    /// What the vault behind `asset` holds and the shares of all bridges that divide it:
+    /// the spoke's token keeps them, and a share is worth `stake / shares`. The holders'
+    /// balances do not change (lazy accounting).
+    #[codec(index = 10)]
+    Totals {
+        asset: SpokeAsset,
+        stake: u128,
+        shares: u128,
+    },
 }
 
 /// A message waiting for the gateway to hand it to the transport.
@@ -350,8 +368,11 @@ pub struct TokenInfo {
     pub symbol: TokenSymbol,
 }
 
-/// The most validators in one basket: as many as an index hotkey has children.
+/// The most validators in one basket.
 pub const MAX_BASKET_VALIDATORS: u32 = 8;
+
+/// The most bridges that the hub sends the totals of the TAO vault after a harvest.
+pub const MAX_TAO_BRIDGES: u32 = 16;
 
 /// One validator of a basket, with its weight and its caps.
 #[freeze_struct("92cc9115cc122247")]
@@ -687,6 +708,51 @@ pub enum MarketStatus {
     SalesOnly,
     /// The subnet is gone or was registered again: holders sell what the vault has left.
     WindingDown,
+}
+
+/// One validator of a basket, for clients ([`crate::runtime_api`]).
+#[derive(Clone, Decode, DecodeWithMemTracking, Encode, Eq, PartialEq, RuntimeDebug, TypeInfo)]
+pub struct BasketValidatorView<AccountId> {
+    pub validator: AccountId,
+    /// The name in the on-chain identity of the validator's owner; empty if it has none.
+    pub name: Vec<u8>,
+    pub weight: Permill,
+    /// What the basket has staked at the validator.
+    pub staked: TaoBalance,
+}
+
+/// Whether a basket takes orders on a bridge.
+#[derive(
+    Clone, Copy, Decode, DecodeWithMemTracking, Encode, Eq, PartialEq, RuntimeDebug, TypeInfo,
+)]
+pub enum BasketStatus {
+    /// Its token is on the bridge's spoke, and it takes purchases and sales.
+    Open,
+    /// It holds as much as its cap: it takes only sales.
+    Full,
+    /// Its validators hold less than the hub left there: it takes no order until the
+    /// admin's weights name the hotkeys that hold the stake.
+    Impaired,
+    /// Its token is not on the bridge's spoke.
+    NotListed,
+}
+
+/// A validator basket, for clients ([`crate::runtime_api`]).
+#[derive(Clone, Decode, DecodeWithMemTracking, Encode, Eq, PartialEq, RuntimeDebug, TypeInfo)]
+pub struct BasketView<AccountId> {
+    pub basket: BasketId,
+    pub name: TokenName,
+    pub symbol: TokenSymbol,
+    /// The basket's token on the bridge's spoke, if it is there.
+    pub token: Option<H160>,
+    /// The most TAO the basket may hold.
+    pub cap: TaoBalance,
+    /// What it holds: staked and idle.
+    pub held: TaoBalance,
+    /// The TAO one share is worth, times 1e18.
+    pub rate: u128,
+    pub status: BasketStatus,
+    pub validators: Vec<BasketValidatorView<AccountId>>,
 }
 
 /// A subnet's alpha token on a bridge, for clients ([`crate::runtime_api`]).

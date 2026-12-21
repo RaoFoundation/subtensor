@@ -84,6 +84,16 @@ sp_api::decl_runtime_apis! {
         /// The alpha tokens listed on `bridge`, with what their markets take.
         fn markets(bridge: BridgeId) -> Vec<crate::MarketView>;
 
+        /// The validator baskets, as a client of `bridge` shows them: name, symbol, the
+        /// token on the bridge's spoke, cap, what each holds, what a share is worth,
+        /// whether it takes orders, and its validators with the names of their on-chain
+        /// identities.
+        fn baskets(bridge: BridgeId) -> Vec<crate::BasketView<AccountId>>;
+
+        /// The TAO vault behind canonical TAO: what its shares divide, the shares of all
+        /// bridges, and what one share is worth times 1e18.
+        fn tao_vault() -> (TaoBalance, u64, u128);
+
         fn basket_limit_available(
             chain: OriginChain,
             basket: BasketId,

@@ -85,7 +85,7 @@ contract VaultTest is Fixture {
     function test_OnlyThePortalReleases() public {
         deposit(alice, 100 * USDC, toTao(alice));
         vm.expectRevert(Vault.OnlyPortal.selector);
-        vault.release(alice, UNIT);
+        vault.release(alice, UNIT, 0);
     }
 
     function test_ReleasesStayWithinTheLimitAndTheRestIsOwed() public {
@@ -98,7 +98,7 @@ contract VaultTest is Fixture {
         assertEq(portal.owed(bob), 200 * UNIT);
         assertEq(portal.liabilities(), 900 * UNIT);
         skip(1 days);
-        portal.claim(bob);
+        portal.claim(bob, 0);
         assertEq(stable.balanceOf(bob), 200 * USDC);
     }
 
@@ -145,7 +145,7 @@ contract VaultTest is Fixture {
         vm.expectRevert(Vault.OnlyOwner.selector);
         vault.unpause();
         timelocked(address(vault), abi.encodeCall(vault.unpause, ()));
-        portal.claim(alice);
+        portal.claim(alice, 0);
         assertEq(stable.balanceOf(alice), 100 * USDC);
     }
 

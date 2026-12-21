@@ -81,6 +81,15 @@ contract MockPsm3 is IPsm3 {
         _give(assetOut, receiver, amountOut);
     }
 
+    /// @notice Assets that the PSM has run out of, for tests: a swap that pays one fails.
+    mapping(address asset => bool) public dry;
+
+    error NoLiquidity(address asset);
+
+    function setDry(address asset, bool dry_) external {
+        dry[asset] = dry_;
+    }
+
     function swapExactOut(
         address assetIn,
         address assetOut,
@@ -89,6 +98,7 @@ contract MockPsm3 is IPsm3 {
         address receiver,
         uint256
     ) external returns (uint256 amountIn) {
+        if (dry[assetOut]) revert NoLiquidity(assetOut);
         amountIn = previewSwapExactOut(assetIn, assetOut, amountOut);
         if (amountIn > maxAmountIn) revert Slippage();
         _take(assetIn, amountIn);

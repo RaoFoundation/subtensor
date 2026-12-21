@@ -62,7 +62,10 @@ fn to_alice() -> Destination<AccountId> {
 }
 
 fn to_wallet() -> Destination<AccountId> {
-    Destination::Stable { to: wallet() }
+    Destination::Stable {
+        to: wallet(),
+        coin: 0,
+    }
 }
 
 fn chutes_token() -> Destination<AccountId> {
@@ -672,6 +675,7 @@ fn a_deposit_is_no_less_than_the_least_of_one_deposit() {
                 refund: true,
                 rate: 0,
                 order_limit: 0,
+                coin: 0,
             }
         );
         settled(SpokeAsset::Stable, 5 * UNIT, to_alice());
@@ -712,6 +716,7 @@ fn the_portals_of_one_chain_share_its_limits() {
                 nonce: NextOrder::<Test>::get(BASE_TWO),
                 payer: payer(),
                 source: SpokeAsset::Stable,
+                coin: 0,
                 amount,
                 destination: to_alice(),
                 min_out: 0,
@@ -1023,6 +1028,7 @@ fn refused(order: Order<AccountId>, error: impl Into<DispatchError>) {
                 refund: true,
                 rate: 0,
                 order_limit: 0,
+                coin: 0,
             },
         }]
     );

@@ -39,14 +39,52 @@ pub const BASKET_ACCOUNT_TAG: [u8; 4] = *b"bkt/";
 /// in the list, so this leaves room for 56 that left.
 pub const BASKET_MAX_STAKING_HOTKEYS: u32 = 64;
 
-/// Whether `account` is an account of the hub: derived from [`HUB_PALLET_ID`].
+/// The coldkey that stakes the TAO behind canonical TAO on the spokes: the TAO that the
+/// bridges' payers bought. It has no key, and no key of a scheme that a quantum computer
+/// breaks can sign for it: it is the first full hash of its domain that is neither an
+/// Ed25519 nor an Sr25519 public key (`subtensor_hashed::safe::safe_derived_account` of
+/// `TAO_VAULT_DOMAIN` and `()`). Only the hub moves it, by running the staking code with
+/// it as the signer.
+pub const TAO_VAULT_ACCOUNT: [u8; 32] = [
+    200, 220, 190, 239, 214, 199, 103, 155, 240, 125, 106, 216, 182, 92, 181, 148, 92, 180, 45,
+    240, 205, 80, 184, 129, 152, 183, 112, 93, 151, 217, 168, 177,
+];
+
+/// The domain that [`TAO_VAULT_ACCOUNT`] is derived from.
+pub const TAO_VAULT_DOMAIN: &[u8] = b"subtensor/rails-tao-coldkey/v1";
+
+/// The hotkey that the TAO of [`TAO_VAULT_ACCOUNT`] is staked at on root. It has no key
+/// either, and it is not registered on root or on any subnet: it validates nothing. It
+/// lends its stake weight to the leading validators of every subnet that has an index
+/// hotkey, as their parent, with the rule of the index hotkeys, and earns as a parent
+/// does. Derived as [`TAO_VAULT_ACCOUNT`], from `TAO_HOTKEY_DOMAIN`.
+pub const TAO_HOTKEY_ACCOUNT: [u8; 32] = [
+    212, 155, 35, 224, 12, 74, 125, 9, 10, 247, 143, 227, 225, 120, 85, 27, 146, 80, 112, 131, 4,
+    32, 18, 251, 43, 183, 200, 133, 247, 77, 93, 39,
+];
+
+/// The domain that [`TAO_HOTKEY_ACCOUNT`] is derived from.
+pub const TAO_HOTKEY_DOMAIN: &[u8] = b"subtensor/rails-tao-hotkey/v1";
+
+/// Whether `account` is [`TAO_HOTKEY_ACCOUNT`].
+pub fn is_tao_hotkey<AccountId: Encode>(account: &AccountId) -> bool {
+    account.using_encoded(|bytes| bytes == TAO_HOTKEY_ACCOUNT)
+}
+
+/// Whether `account` is [`TAO_VAULT_ACCOUNT`].
+pub fn is_tao_vault<AccountId: Encode>(account: &AccountId) -> bool {
+    account.using_encoded(|bytes| bytes == TAO_VAULT_ACCOUNT)
+}
+
+/// Whether `account` is an account of the hub: derived from [`HUB_PALLET_ID`], or the
+/// coldkey that stakes the bridges' TAO ([`TAO_VAULT_ACCOUNT`]).
 ///
 /// A pallet's account is the bytes `modl`, the pallet id and what tells its accounts
 /// apart, cut or filled with zeros to the length of an account. An account with a key is
 /// the key's public half or a hash, so nobody can make one that begins with these twelve
 /// bytes.
 pub fn is_hub_account<AccountId: Encode>(account: &AccountId) -> bool {
-    account.using_encoded(|bytes| hub_sub_account(bytes).is_some())
+    account.using_encoded(|bytes| hub_sub_account(bytes).is_some() || bytes == TAO_VAULT_ACCOUNT)
 }
 
 /// Whether `account` is the account of a validator basket of the hub
@@ -326,6 +364,12 @@ pub trait RailsStaking<AccountId> {
     /// Opens the index hotkey of `netuid`, owned by `vault`.
     fn open_index(netuid: NetUid, vault: &AccountId) -> DispatchResult;
 
+    /// Opens [`TAO_HOTKEY_ACCOUNT`] for staking on root, owned by `vault`
+    /// ([`TAO_VAULT_ACCOUNT`]). It is not registered on root: it takes nothing, and on
+    /// each subnet with an index hotkey it lends its stake weight to the children that
+    /// the rule of the index hotkeys gives there. Opening it again changes nothing.
+    fn open_tao_index(vault: &AccountId) -> DispatchResult;
+
     /// Whether `account` stakes at no hotkey and owns none.
     ///
     /// The staking pallet lets no other account add a hotkey to the list of an account
@@ -389,6 +433,10 @@ pub trait RailsStaking<AccountId> {
 
     /// At least the weight of [`RailsStaking::open_index`].
     fn open_index_weight() -> Weight;
+
+    /// The name in the on-chain identity of the coldkey that owns `hotkey`, if it has one.
+    /// For clients: what to call a validator.
+    fn identity_name(hotkey: &AccountId) -> Option<Vec<u8>>;
 
     /// Whether `validator` is registered on root. Root is the network of the validators
     /// that are paid a part of every subnet's emission. An account that stakes TAO at one
@@ -734,6 +782,26 @@ mod tests {
         assert_eq!(limits.min_deposit.to_u64(), 5 * DOLLAR);
         assert_eq!(limits.basket_hourly.to_u64(), 2_000 * DOLLAR);
         assert_eq!(limits.basket_cap.to_u64(), 25_000 * DOLLAR);
+    }
+
+    #[test]
+    fn the_tao_accounts_are_derived_off_both_curves() {
+        for (domain, account) in [
+            (TAO_VAULT_DOMAIN, TAO_VAULT_ACCOUNT),
+            (TAO_HOTKEY_DOMAIN, TAO_HOTKEY_ACCOUNT),
+        ] {
+            assert_eq!(
+                subtensor_hashed::safe::safe_derived_account(domain, &()),
+                Some(account)
+            );
+            assert!(subtensor_hashed::mldsa::rejects_legacy_public_keys(
+                &account
+            ));
+        }
+        assert!(is_hub_account(&TAO_VAULT_ACCOUNT));
+        assert!(!is_hub_account(&TAO_HOTKEY_ACCOUNT));
+        assert!(is_tao_hotkey(&TAO_HOTKEY_ACCOUNT));
+        assert!(is_tao_vault(&TAO_VAULT_ACCOUNT));
     }
 
     #[test]

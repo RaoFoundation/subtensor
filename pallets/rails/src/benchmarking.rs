@@ -484,7 +484,10 @@ mod benchmarks {
         let order = order::<T>(
             SpokeAsset::Alpha(netuid),
             shares / 2,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
             1,
         );
         let nonce = order.nonce;
@@ -657,7 +660,10 @@ mod benchmarks {
             BRIDGE,
             NativeAsset::Tao,
             10 * UNIT,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
             1,
         );
 
@@ -983,7 +989,10 @@ mod benchmarks {
         let order = order::<T>(
             SpokeAsset::Basket(BASKET),
             shares / 2,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
             1,
         );
         let nonce = order.nonce;

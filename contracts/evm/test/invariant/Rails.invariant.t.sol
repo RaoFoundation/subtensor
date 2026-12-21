@@ -178,7 +178,7 @@ contract Handler is Test {
 
     /// Anyone has an actor paid what the vault's allowance left owed.
     function claim(uint256 actor) external {
-        portal.claim(actors[actor % 3]);
+        portal.claim(actors[actor % 3], 0);
     }
 
     // ---------------------------------------------------------------- the hub

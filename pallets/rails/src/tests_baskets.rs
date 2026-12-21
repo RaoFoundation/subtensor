@@ -18,9 +18,9 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    BasketSupply, Baskets, Constituent, Constituents, Destination, Error, Event, Message,
-    NativeAsset, Outcome, PendingBasketWeights, Receipts, SpokeAsset, TokenInfo, TokenName,
-    TokenSymbol, Tokens, WeightInfo,
+    BasketStatus, BasketSupply, Baskets, Constituent, Constituents, Destination, Error, Event,
+    Message, NativeAsset, Outcome, PendingBasketWeights, Receipts, SpokeAsset, TokenInfo,
+    TokenName, TokenSymbol, Tokens, WeightInfo,
     baskets::{
         BASKET_STAKE_TOLERANCE, MAX_REBALANCE_LEGS, MAX_REBALANCE_UNSTAKES, REBALANCE_LIST_GROWTH,
         Slot, plan_purchase, plan_rebalance, plan_redemption,
@@ -368,6 +368,7 @@ fn a_purchase_is_staked_by_the_weights_and_mints_shares() {
                 refund: false,
                 rate: RATE_SCALE,
                 order_limit: 0,
+                coin: 0,
             }
         );
         // Nothing rests on the way: the basket's account holds what keeps it alive.
@@ -470,6 +471,50 @@ fn what_the_stake_earns_enters_the_index_over_one_basket_period() {
     });
 }
 
+// ---------------------------------------------------------------- what clients read
+
+#[test]
+fn a_client_reads_the_baskets_with_their_validators_names() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let minted = settled(SpokeAsset::Stable, 4_000 * UNIT, to_basket());
+        let views = Rails::baskets_of(BASE);
+        assert_eq!(views.len(), 1);
+        let view = &views[0];
+        assert_eq!(view.basket, BETA);
+        assert_eq!(view.name, name());
+        assert_eq!(view.symbol, symbol());
+        assert_eq!(view.token, Some(token()));
+        assert_eq!(view.cap, TaoBalance::from(10_000 * TAO));
+        assert_eq!(view.held, TaoBalance::from(staked() + idle()));
+        assert_eq!(view.rate, Rails::basket_rate(BETA).unwrap());
+        assert_eq!(view.status, BasketStatus::Open);
+        assert_eq!(
+            view.validators
+                .iter()
+                .map(|validator| (validator.validator.clone(), validator.staked))
+                .collect::<Vec<_>>(),
+            [V1, V2, V3, V4]
+                .map(|validator| (validator.clone(), TaoBalance::from(stake_at(validator))))
+                .to_vec()
+        );
+        assert!(
+            view.validators
+                .iter()
+                .all(|validator| validator.name == b"Validator".to_vec())
+        );
+        assert_eq!(view.validators[0].weight, Permill::from_percent(40));
+        assert!(minted != 0);
+
+        // A bridge without the basket's token sees it, not listed.
+        assert_eq!(
+            Rails::baskets_of(ETHEREUM)[0].status,
+            BasketStatus::NotListed
+        );
+        assert_eq!(Rails::baskets_of(ETHEREUM)[0].token, None);
+    });
+}
+
 // ---------------------------------------------------------------- sales
 
 #[test]
@@ -492,20 +537,23 @@ fn shares_sell_for_tao_for_tusd_and_for_the_stablecoin() {
             [0, 1, 2, 3].map(|i| before[i] - legs[i])
         };
 
-        // 1. Canonical TAO on the spoke. A share is one TAO, and root has no pool.
+        // 1. Canonical TAO on the spoke: shares of the TAO vault, which stakes the TAO on
+        // root. Its first stake keeps the existential deposit in its account.
         let before = stakes();
-        assert_eq!(sell(part, Destination::Tao { to: wallet() }), part);
+        let tao_shares = sell(part, Destination::Tao { to: wallet() });
+        assert_eq!(tao_shares, part - EXISTENTIAL_DEPOSIT);
         assert_eq!(stakes(), unstaked(before, part));
         assert_eq!(
             flush()[0].message,
             Message::Credit {
                 asset: SpokeAsset::Tao,
                 to: wallet(),
-                amount: part,
+                amount: tao_shares,
                 order: Some(1),
                 refund: false,
-                rate: 0,
+                rate: Rails::tao_rate(),
                 order_limit: 0,
+                coin: 0,
             }
         );
 
@@ -526,7 +574,13 @@ fn shares_sell_for_tao_for_tusd_and_for_the_stablecoin() {
         // 4. The stablecoin on the spoke, for the shares that are left.
         let last = minted - 3 * part;
         let quote: u64 = Pool::quote_tao_for_tusd(last.into()).unwrap().into();
-        let paid = sell(last, Destination::Stable { to: wallet() });
+        let paid = sell(
+            last,
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
+        );
         // Whole units of the stablecoin: one is a thousand of the hub's units.
         assert_eq!(paid, quote - quote % 1_000);
         assert_eq!(
@@ -539,6 +593,7 @@ fn shares_sell_for_tao_for_tusd_and_for_the_stablecoin() {
                 refund: false,
                 rate: 0,
                 order_limit: 0,
+                coin: 0,
             }
         );
 
@@ -1012,6 +1067,7 @@ fn an_order_below_its_minimum_is_undone_and_refunded() {
             refund: true,
             rate: 0,
             order_limit: 0,
+            coin: 0,
         };
         let slipped = Outcome::Refunded {
             error: Error::<Test>::SlippageExceeded.into(),
@@ -1035,7 +1091,10 @@ fn an_order_below_its_minimum_is_undone_and_refunded() {
         let mut dear = order(
             SpokeAsset::Basket(BETA),
             minted,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
         );
         dear.min_out = 400 * UNIT;
         assert_ok!(execute(dear));

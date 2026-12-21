@@ -263,7 +263,10 @@ fn a_thin_pool_takes_sales_only() {
         settled(
             SpokeAsset::Alpha(netuid(CHUTES)),
             shares,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
         );
         assert_invariants();
     });

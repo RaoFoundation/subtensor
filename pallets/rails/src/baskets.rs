@@ -99,9 +99,9 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    Basket, BasketSupply, Baskets, BridgeLimits, ChainPortals, Config, Constituent, CurrencyOf,
-    Error, Event, MAX_BASKET_VALIDATORS, Pallet, PendingBasketWeights, RailsStaking, SpokeAsset,
-    Tokens, WeightInfo,
+    Basket, BasketStatus, BasketSupply, BasketValidatorView, BasketView, Baskets, BridgeLimits,
+    ChainPortals, Config, Constituent, CurrencyOf, Error, Event, MAX_BASKET_VALIDATORS, Pallet,
+    PendingBasketWeights, RailsStaking, SpokeAsset, Tokens, WeightInfo,
     router::{alpha_for_shares, rate, shares_for_alpha},
 };
 
@@ -423,6 +423,51 @@ impl<T: Config> Pallet<T> {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The baskets, as a client of `bridge` shows them: with their validators' names.
+    pub fn baskets_of(bridge: BridgeId) -> Vec<BasketView<T::AccountId>> {
+        Baskets::<T>::iter()
+            .map(|(basket, record)| {
+                let vault = Self::basket_account(basket);
+                let holdings = Self::basket_holdings(&vault, &record);
+                let held = holdings.assets();
+                let token =
+                    Tokens::<T>::get(bridge, SpokeAsset::Basket(basket)).map(|token| token.address);
+                let status = if token.is_none() {
+                    BasketStatus::NotListed
+                } else if Self::sound_holdings(&vault, &record).is_err() {
+                    BasketStatus::Impaired
+                } else if held >= record.cap.to_u64() {
+                    BasketStatus::Full
+                } else {
+                    BasketStatus::Open
+                };
+                let index = held.saturating_sub(Self::basket_locked(&record));
+                let validators = record
+                    .validators
+                    .iter()
+                    .zip(holdings.slots.iter())
+                    .map(|(constituent, slot)| BasketValidatorView {
+                        validator: constituent.validator.clone(),
+                        name: T::Staking::identity_name(&constituent.validator).unwrap_or_default(),
+                        weight: constituent.weight,
+                        staked: slot.stake.into(),
+                    })
+                    .collect();
+                BasketView {
+                    basket,
+                    name: record.name.clone(),
+                    symbol: record.symbol.clone(),
+                    token,
+                    cap: record.cap,
+                    held: held.into(),
+                    rate: rate(index, record.shares),
+                    status,
+                    validators,
+                }
+            })
+            .collect()
     }
 
     /// The TAO in the account of `basket` that is not staked and counts for the basket.

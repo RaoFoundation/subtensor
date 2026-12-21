@@ -104,6 +104,8 @@ pub const KIND_VALIDATOR_SET: u8 = 8;
 pub const KIND_START: u8 = 9;
 /// The `kind` of a message that gives an alpha token the name its subnet published.
 pub const KIND_RENAME_TOKEN: u8 = 10;
+/// The `kind` of the totals of a vault: what it holds and the shares that divide it.
+pub const KIND_TOTALS: u8 = 11;
 
 const WORD: usize = 32;
 
@@ -177,7 +179,14 @@ pub fn decode_order<AccountId: Decode>(body: &[u8]) -> Option<Order<AccountId>> 
     }
     let nonce = words.uint(8)?;
     let payer = words.address()?;
-    let source = asset(words.uint(1)?, u16::try_from(words.uint(2)?).ok()?)?;
+    let source_kind = words.uint(1)?;
+    let source_netuid = u16::try_from(words.uint(2)?).ok()?;
+    // A deposit of the stablecoin names in that field the coin that it paid in: the
+    // place of the coin in the vault's list, from one.
+    let (source, coin) = match source_kind {
+        0 => (SpokeAsset::Stable, source_netuid),
+        kind => (asset(kind, source_netuid)?, 0),
+    };
     let amount = words.uint(8)?;
     let destination_kind = words.uint(1)?;
     let destination_netuid = u16::try_from(words.uint(2)?).ok()?;
@@ -188,8 +197,11 @@ pub fn decode_order<AccountId: Decode>(body: &[u8]) -> Option<Order<AccountId>> 
 
     let netuid = NetUid::from(destination_netuid);
     let destination = match (destination_kind, destination_netuid, beneficiary.is_zero()) {
-        (0, 0, true) => Destination::Stable {
+        // The netuid field names the coin to pay in: from one, or zero for the
+        // recipient's choice on the spoke.
+        (0, coin, true) => Destination::Stable {
             to: address(&recipient)?,
+            coin,
         },
         (1, 0, true) => Destination::Tao {
             to: address(&recipient)?,
@@ -221,6 +233,7 @@ pub fn decode_order<AccountId: Decode>(body: &[u8]) -> Option<Order<AccountId>> 
         nonce,
         payer,
         source,
+        coin,
         amount,
         destination,
         min_out,
@@ -284,10 +297,13 @@ fn string_len(length: usize) -> usize {
 /// Encodes an order as a portal does. The hub only decodes orders; this is for clients and
 /// tests.
 pub fn encode_order<AccountId: Encode>(order: &Order<AccountId>) -> Vec<u8> {
-    let (source, source_netuid) = asset_code(order.source);
+    let (source, source_netuid) = match order.source {
+        SpokeAsset::Stable => (0, order.coin),
+        asset => asset_code(asset),
+    };
     let padded = |to: &H160| H256::from(*to).0;
     let (kind, netuid, recipient, beneficiary) = match &order.destination {
-        Destination::Stable { to } => (0, 0, padded(to), H160::zero()),
+        Destination::Stable { to, coin } => (0, *coin, padded(to), H160::zero()),
         Destination::Tao { to } => (1, 0, padded(to), H160::zero()),
         Destination::Alpha { netuid, to } => (2, u16::from(*netuid), padded(to), H160::zero()),
         Destination::Credits {
@@ -326,8 +342,13 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
             refund,
             rate,
             order_limit,
+            coin,
         } => {
-            let (asset, netuid) = asset_code(*asset);
+            // For the stablecoin the netuid field names the coin to pay in.
+            let (asset, netuid) = match asset {
+                SpokeAsset::Stable => (0, *coin),
+                asset => asset_code(*asset),
+            };
             Encoder::default()
                 .uint(KIND_CREDIT.into())
                 .uint(outbound.nonce.into())
@@ -449,6 +470,21 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .uint(outbound.nonce.into())
                 .0
         }
+        Message::Totals {
+            asset,
+            stake,
+            shares,
+        } => {
+            let (asset, netuid) = asset_code(*asset);
+            Encoder::default()
+                .uint(KIND_TOTALS.into())
+                .uint(outbound.nonce.into())
+                .uint(asset.into())
+                .uint(netuid.into())
+                .uint(*stake)
+                .uint(*shares)
+                .0
+        }
         Message::RenameToken { netuid, name } => {
             // Four words of head; the name follows.
             Encoder::default()
@@ -480,6 +516,7 @@ mod tests {
             nonce: 7,
             payer: H160::repeat_byte(0xAA),
             source: SpokeAsset::Stable,
+            coin: 0,
             amount: 250_000_000_000,
             destination,
             min_out: 1_000,
@@ -490,7 +527,7 @@ mod tests {
     fn destinations() -> Vec<Destination<Account>> {
         let to = H160::repeat_byte(0xBB);
         vec![
-            Destination::Stable { to },
+            Destination::Stable { to, coin: 0 },
             Destination::Tao { to },
             Destination::Alpha {
                 netuid: NetUid::from(64),
@@ -571,6 +608,7 @@ mod tests {
     fn an_order_of_the_wrong_length_or_version_does_not_decode() {
         let body = encode_order(&order(Destination::Stable {
             to: H160::repeat_byte(0xBB),
+            coin: 0,
         }));
         assert!(decode_order::<Account>(&body).is_some());
         assert_eq!(decode_order::<Account>(&body[..ORDER_LEN - 1]), None);
@@ -615,10 +653,25 @@ mod tests {
         };
         let stable = encode_order(&order(Destination::Stable {
             to: H160::repeat_byte(0xBB),
+            coin: 0,
         }));
+        // The stablecoin names its coin in the netuid fields: the deposit's coin, and the
+        // coin to pay in.
+        let coins = decode_order::<Account>(&set(&set(&stable, 4, 1), 7, 2)).unwrap();
+        assert_eq!(coins.coin, 1);
+        assert_eq!(
+            coins.destination,
+            Destination::Stable {
+                to: H160::repeat_byte(0xBB),
+                coin: 2
+            }
+        );
+        assert_eq!(encode_order(&coins), set(&set(&stable, 4, 1), 7, 2));
         // A netuid on a source or a destination that has none.
-        assert_eq!(decode_order::<Account>(&set(&stable, 4, 1)), None);
-        assert_eq!(decode_order::<Account>(&set(&stable, 7, 1)), None);
+        let tao = encode_order(&order(Destination::Tao {
+            to: H160::repeat_byte(0xBB),
+        }));
+        assert_eq!(decode_order::<Account>(&set(&tao, 7, 1)), None);
         // A beneficiary on an order that buys no credits.
         assert_eq!(decode_order::<Account>(&set(&stable, 9, 1)), None);
         // An address with bytes above its twenty.
@@ -642,6 +695,63 @@ mod tests {
     }
 
     #[test]
+    fn a_payment_in_the_stablecoin_names_its_coin_in_the_netuid_field() {
+        let to = H160::repeat_byte(0xBB);
+        let body = encode_message(&Outbound {
+            bridge: 8453,
+            nonce: 9,
+            message: Message::Credit {
+                asset: SpokeAsset::Stable,
+                to,
+                amount: 7,
+                order: None,
+                refund: true,
+                rate: 0,
+                order_limit: 5,
+                coin: 2,
+            },
+        });
+        assert_eq!(
+            body,
+            encode_arguments((
+                KIND_CREDIT,
+                9u64,
+                0u8,
+                2u16,
+                Address(to),
+                7u64,
+                false,
+                0u64,
+                true,
+                0u128,
+                5u64,
+            ))
+        );
+    }
+
+    /// As `Wire.decodeTotals` reads it: (kind, nonce, asset, netuid, stake, shares).
+    #[test]
+    fn totals_are_the_abi_encoding_of_their_fields() {
+        let totals = |asset| Outbound {
+            bridge: 8453,
+            nonce: 4,
+            message: Message::Totals {
+                asset,
+                stake: 110,
+                shares: 100,
+            },
+        };
+        assert_eq!(
+            encode_message(&totals(SpokeAsset::Tao)),
+            encode_arguments((KIND_TOTALS, 4u64, 1u8, 0u16, 110u128, 100u128))
+        );
+        assert_eq!(
+            encode_message(&totals(SpokeAsset::Alpha(NetUid::from(64)))),
+            encode_arguments((KIND_TOTALS, 4u64, 2u8, 64u16, 110u128, 100u128))
+        );
+    }
+
+    #[test]
     fn a_credit_is_the_abi_encoding_of_its_fields() {
         let to = H160::repeat_byte(0xBB);
         let credit = |asset, order, refund, rate| Outbound {
@@ -655,6 +765,7 @@ mod tests {
                 refund,
                 rate,
                 order_limit: 5,
+                coin: 0,
             },
         };
         let expected = |asset: u8, netuid: u16, answers: bool, order: u64, refund: bool, rate| {
@@ -764,6 +875,7 @@ mod tests {
                 refund: false,
                 rate: 1_100_000_000_000_000_000,
                 order_limit: 2,
+                coin: 0,
             },
         };
         assert_eq!(
@@ -978,6 +1090,7 @@ mod tests {
                 refund: false,
                 rate: 1_050_000_000_000_000_000,
                 order_limit: 9,
+                coin: 0,
             },
         };
         assert_eq!(

@@ -14,19 +14,25 @@
 //! - its delegate take is zero and cannot change, so its pool keeps all it is paid;
 //! - the protocol sets its children: no owner signs, and no stake threshold applies;
 //! - nobody can register it, own it by registration, swap to it or make it a child.
+//!
+//! One more hotkey is an index hotkey of this kind: the TAO hotkey of the rails
+//! ([`rails::TAO_HOTKEY_ACCOUNT`]). The hub stakes the bridges' TAO there on root. Root has
+//! no children, but root stake counts on every subnet: so the TAO hotkey lends its weight
+//! on each subnet that has an index hotkey, to the children that the same rule picks
+//! there, and is refreshed on that subnet's turn.
 
 use super::*;
 use crate::staking::set_children::MAX_PARENTS_PER_CHILD;
 use crate::weights::WeightInfo;
 use frame_support::{PalletId, weights::Weight};
 use sp_runtime::{PerU16, traits::AccountIdConversion};
-use subtensor_runtime_common::NetUid;
+use subtensor_runtime_common::{NetUid, rails};
 
 /// Marks an account of the pallet as an index hotkey.
 pub const INDEX_HOTKEY_TAG: [u8; 4] = *b"idx/";
 
 /// The most children an index hotkey lends its stake weight to.
-pub const MAX_INDEX_CHILDREN: usize = 8;
+pub const MAX_INDEX_CHILDREN: usize = 10;
 
 /// The largest part of its stake weight an index hotkey lends to one child: a quarter.
 pub const MAX_INDEX_CHILD_PROPORTION: u64 = u64::MAX / 4;
@@ -142,9 +148,54 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Whether `account` is an index hotkey. Reads no storage.
+    /// Whether `account` is an index hotkey: of a subnet, or the TAO hotkey of the rails.
+    /// Reads no storage.
     pub fn is_index_hotkey(account: &T::AccountId) -> bool {
-        Self::index_hotkey_netuid(account).is_some()
+        Self::index_hotkey_netuid(account).is_some() || rails::is_tao_hotkey(account)
+    }
+
+    /// The TAO hotkey of the rails ([`rails::TAO_HOTKEY_ACCOUNT`]).
+    pub fn tao_hotkey() -> T::AccountId {
+        T::AccountId::decode(&mut &rails::TAO_HOTKEY_ACCOUNT[..])
+            .unwrap_or_else(|_| Self::index_hotkey(NetUid::ROOT))
+    }
+
+    /// Opens the TAO hotkey of the rails for staking on root, owned by `owner`. Opening it
+    /// again for the same owner changes nothing. Its children come on each subnet's turn
+    /// ([`Pallet::process_index_refresh`]).
+    pub fn do_open_tao_index(owner: &T::AccountId) -> DispatchResult {
+        let hotkey = Self::tao_hotkey();
+        match Owner::<T>::try_get(&hotkey) {
+            Ok(current) => ensure!(current == *owner, Error::<T>::NonAssociatedColdKey),
+            Err(_) => {
+                Self::ensure_hotkey_owner_policy(owner, &hotkey)?;
+                Owner::<T>::insert(&hotkey, owner);
+                OwnedHotkeys::<T>::mutate(owner, |hotkeys| {
+                    if !hotkeys.contains(&hotkey) {
+                        hotkeys.push(hotkey.clone());
+                    }
+                });
+                Delegates::<T>::insert(&hotkey, PerU16::zero());
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the children of the TAO hotkey on `netuid` to what the rule of the index
+    /// hotkeys gives there now, if the hotkey is open.
+    pub fn refresh_tao_index(netuid: NetUid) {
+        let hotkey = Self::tao_hotkey();
+        if !Owner::<T>::contains_key(&hotkey) {
+            return;
+        }
+        let mut current = ChildKeys::<T>::get(&hotkey, netuid);
+        let children = Self::index_children_after(netuid, &current);
+        let mut wanted = children.clone();
+        current.sort();
+        wanted.sort();
+        if current != wanted {
+            Self::persist_pending_chidren_ok(netuid, &hotkey, &children);
+        }
     }
 
     /// Whether `hotkey` is an account of the protocol that no coldkey may register or swap to.
@@ -317,6 +368,9 @@ impl<T: Config> Pallet<T> {
     /// The bound is a floor under the measured weight, because a benchmark measures one
     /// state: its storage proof has the trie of a small chain, and it counts a key that is
     /// read twice one time. The bound holds in every state.
+    ///
+    /// A subnet's turn refreshes two hotkeys there: the subnet's index hotkey and the TAO
+    /// hotkey of the rails. So this is twice the worst case of one.
     pub fn index_refresh_weight() -> Weight {
         <T as Config>::WeightInfo::refresh_index()
             .max(
@@ -325,6 +379,7 @@ impl<T: Config> Pallet<T> {
                 ),
             )
             .max(Self::index_scan_weight())
+            .saturating_mul(2)
     }
 
     /// Refreshes at most one index hotkey, if the step fits in `limit`. Each subnet with
@@ -371,6 +426,7 @@ impl<T: Config> Pallet<T> {
             return scan;
         }
         Self::refresh_index(netuid);
+        Self::refresh_tao_index(netuid);
         refresh
     }
 }

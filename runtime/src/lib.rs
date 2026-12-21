@@ -354,7 +354,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 514,
+    spec_version: 515,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -3577,6 +3577,20 @@ impl_runtime_apis! {
             bridge: subtensor_runtime_common::rails::BridgeId,
         ) -> Vec<pallet_rails::MarketView> {
             Rails::markets_of(bridge)
+        }
+
+        fn baskets(
+            bridge: subtensor_runtime_common::rails::BridgeId,
+        ) -> Vec<pallet_rails::BasketView<AccountId>> {
+            Rails::baskets_of(bridge)
+        }
+
+        fn tao_vault() -> (TaoBalance, u64, u128) {
+            (
+                Rails::tao_index().into(),
+                pallet_rails::TaoShares::<Runtime>::get(),
+                Rails::tao_rate(),
+            )
         }
     }
 

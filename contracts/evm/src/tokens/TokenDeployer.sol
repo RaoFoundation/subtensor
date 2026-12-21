@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 
 import {AlphaToken} from "./AlphaToken.sol";
@@ -47,18 +48,23 @@ library TokenDeployer {
             );
     }
 
-    /// @notice Creates the token of the validator basket `basket`. Its salt is the
-    /// basket's id. Reverts if the caller has created it before.
-    function createBasket(uint16 basket) external returns (BasketToken) {
-        return new BasketToken{salt: bytes32(uint256(basket))}();
+    /// @notice Creates the code that every basket token runs: deployed once, by the
+    /// portal, so that each token takes the portal as its minter. No basket uses it as a
+    /// token itself.
+    function createBasketCode() external returns (BasketToken) {
+        return new BasketToken{salt: keccak256("BASKET")}();
+    }
+
+    /// @notice Creates the token of the validator basket `basket`: a minimal proxy
+    /// (EIP-1167) of `code`, of 45 bytes, that keeps its own balances, name and symbol.
+    /// Its salt is the basket's id. Reverts if the caller has created it before.
+    function createBasket(BasketToken code, uint16 basket) external returns (BasketToken) {
+        return BasketToken(Clones.cloneDeterministic(address(code), bytes32(uint256(basket))));
     }
 
     /// @notice The address of the token of the basket `basket` that the caller creates,
     /// whether it exists yet or not.
-    function basketTokenAddress(uint16 basket) external view returns (address) {
-        return
-            Create2.computeAddress(
-                bytes32(uint256(basket)), keccak256(type(BasketToken).creationCode)
-            );
+    function basketTokenAddress(BasketToken code, uint16 basket) external view returns (address) {
+        return Clones.predictDeterministicAddress(address(code), bytes32(uint256(basket)));
     }
 }

@@ -78,6 +78,17 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
         Self::do_open_index(netuid, vault)
     }
 
+    fn open_tao_index(vault: &T::AccountId) -> DispatchResult {
+        Self::do_open_tao_index(vault)
+    }
+
+    fn identity_name(hotkey: &T::AccountId) -> Option<Vec<u8>> {
+        let owner = Owner::<T>::try_get(hotkey).ok()?;
+        IdentitiesV2::<T>::get(owner)
+            .map(|identity| identity.name)
+            .filter(|name| !name.is_empty())
+    }
+
     fn staked(vault: &T::AccountId, netuid: NetUid) -> AlphaBalance {
         Self::get_stake_for_hotkey_and_coldkey_on_subnet(&Self::index_hotkey(netuid), vault, netuid)
     }

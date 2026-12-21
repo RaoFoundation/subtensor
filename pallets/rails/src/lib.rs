@@ -12,7 +12,9 @@
 //!
 //! ## What an order can buy
 //!
-//! - **Canonical TAO** on the spoke, backed one for one by TAO in [`Pallet::reserve_account`].
+//! - **Canonical TAO** on the spoke: shares of the TAO vault, which stakes on root at a
+//!   hotkey of its own and earns through that hotkey's children (see [`tao`]). A share is
+//!   worth more TAO as the stake earns; the number of tokens never changes.
 //! - **A subnet's alpha token** on the spoke: shares of that subnet's vault, which stakes at
 //!   the subnet's index hotkey. A share is worth more alpha as the stake earns; the number
 //!   of tokens never changes (see [`router`]).
@@ -146,7 +148,7 @@
 //!
 //! ## Invariants
 //!
-//! 1. [`Pallet::reserve_account`] holds at least the sum of [`TaoSupply`].
+//! 1. [`TaoShares`] equals the sum of [`TaoSupply`].
 //! 2. `Markets(n).shares` equals the sum of `AlphaSupply(n, ·)`.
 //! 3. The hub tells a spoke to mint a canonical token only when it added as much to that
 //!    spoke's supply, and takes a burned token only up to that supply.
@@ -188,6 +190,7 @@ mod mock;
 pub mod offchain;
 pub mod router;
 pub mod runtime_api;
+pub mod tao;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -497,13 +500,32 @@ pub mod pallet {
         OptionQuery,
     >;
 
-    /// MAP ( bridge ) --> TAO | Canonical TAO outstanding on the bridge's spoke.
+    /// MAP ( bridge ) --> shares | Canonical TAO outstanding on the bridge's spoke: shares
+    /// of the TAO vault ([`crate::tao`]), with 9 decimals.
     #[pallet::storage]
     pub type TaoSupply<T> = StorageMap<_, Twox64Concat, BridgeId, TaoBalance, ValueQuery>;
 
-    /// MAP ( bridge ) --> TAO | The most canonical TAO the bridge's spoke may have.
+    /// MAP ( bridge ) --> TAO | The most TAO that the canonical TAO of the bridge's spoke
+    /// may be worth.
     #[pallet::storage]
     pub type TaoCap<T> = StorageMap<_, Twox64Concat, BridgeId, TaoBalance, ValueQuery>;
+
+    /// The shares of the TAO vault, on all bridges together.
+    #[pallet::storage]
+    pub type TaoShares<T> = StorageValue<_, u64, ValueQuery>;
+
+    /// What the TAO vault's last harvests locked, and when: as [`Basket::locked`].
+    #[pallet::storage]
+    pub type TaoLocked<T> = StorageValue<_, (TaoBalance, u32), ValueQuery>;
+
+    /// Every how many blocks the hub harvests the TAO vault on idle. Zero: only by
+    /// [`Pallet::harvest_tao`].
+    #[pallet::storage]
+    pub type TaoHarvestPeriod<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// The block of the TAO vault's last harvest.
+    #[pallet::storage]
+    pub type TaoHarvestedAt<T> = StorageValue<_, u32, ValueQuery>;
 
     /// MAP ( netuid ) --> Market | The subnets with an alpha token.
     #[pallet::storage]
@@ -790,6 +812,14 @@ pub mod pallet {
             validator: T::AccountId,
             tao: TaoBalance,
         },
+        /// The TAO vault claimed what its stake earned: it holds `tao` more. It enters the
+        /// index over one basket period, and the bridges were sent the totals.
+        TaoHarvested { tao: TaoBalance },
+        /// The TAO of the old reserve moved to the TAO vault, and the canonical TAO of
+        /// the bridges became `shares` of it.
+        TaoReserveAdopted { tao: TaoBalance, shares: u64 },
+        /// The TAO vault is harvested on idle every `period` blocks; zero: never.
+        TaoHarvestPeriodSet { period: u32 },
         /// The bridge validators or their threshold changed: a new epoch.
         BridgeAuthoritiesSet {
             epoch: u32,
@@ -941,6 +971,8 @@ pub mod pallet {
         TreeFull,
         /// The bridge was started already.
         AlreadyStarted,
+        /// The TAO vault has shares already: the old reserve was adopted.
+        TaoReserveAdopted,
         /// The attestation is not one that the hub takes now: its signer is not a bridge
         /// validator, it was given before, or it is about nothing that waits.
         InvalidAttestation,
@@ -990,7 +1022,9 @@ pub mod pallet {
         /// one, as far as the block has room.
         fn on_idle(_n: BlockNumberFor<T>, remaining: Weight) -> Weight {
             let settled = Self::settle_ready(remaining);
-            settled.saturating_add(Self::walk_markets(remaining.saturating_sub(settled)))
+            let walked = Self::walk_markets(remaining.saturating_sub(settled));
+            let used = settled.saturating_add(walked);
+            used.saturating_add(Self::harvest_tao_on_idle(remaining.saturating_sub(used)))
         }
 
         /// The bridge validator: watches the portals and signs the hub's messages. See
@@ -1745,6 +1779,42 @@ pub mod pallet {
             Self::deposit_event(Event::AlphaTokenCodeSet { bridge, code });
             Ok(())
         }
+
+        /// Claims what the TAO vault's stake earned and sends the bridges the totals.
+        /// Anyone, unless the hub is paused.
+        #[pallet::call_index(39)]
+        #[pallet::weight(Pallet::<T>::harvest_tao_weight())]
+        pub fn harvest_tao(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
+            ensure_signed(origin)?;
+            ensure!(!Paused::<T>::get(), Error::<T>::Paused);
+            match Self::do_harvest_tao() {
+                Ok(_) => Ok(().into()),
+                Err((error, used)) => Err(DispatchErrorWithPostInfo {
+                    post_info: Some(used).into(),
+                    error,
+                }),
+            }
+        }
+
+        /// Sets every how many blocks the hub harvests the TAO vault on idle. Zero: only
+        /// by [`Pallet::harvest_tao`]. Only the admin.
+        #[pallet::call_index(40)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_tao_harvest_period(origin: OriginFor<T>, period: u32) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            TaoHarvestPeriod::<T>::put(period);
+            Self::deposit_event(Event::TaoHarvestPeriodSet { period });
+            Ok(())
+        }
+
+        /// Moves the TAO of the old reserve into the TAO vault and stakes it on root. The
+        /// canonical TAO of each bridge becomes as many shares. Once. Only the admin.
+        #[pallet::call_index(41)]
+        #[pallet::weight(Pallet::<T>::harvest_tao_weight())]
+        pub fn adopt_tao_reserve(origin: OriginFor<T>) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            Self::do_adopt_tao_reserve()
+        }
     }
 
     #[pallet::validate_unsigned]
@@ -1858,6 +1928,7 @@ impl<T: Config> Pallet<T> {
             nonce: NextOrder::<T>::get(bridge),
             payer: H160::zero(),
             source,
+            coin: 0,
             amount,
             destination,
             min_out: 0,
@@ -1907,10 +1978,13 @@ impl<T: Config> Pallet<T> {
         let canonical_tao = TaoSupply::<T>::iter_values().fold(0u128, |sum, supply| {
             sum.saturating_add(u128::from(supply.to_u64()))
         });
+        // Before the old reserve is adopted, its TAO backs the canonical TAO one for one.
         ensure!(
-            u128::from(CurrencyOf::<T>::balance(&Self::reserve_account()).to_u64())
-                >= canonical_tao,
-            "the reserve holds less TAO than the canonical TAO outstanding"
+            canonical_tao == u128::from(TaoShares::<T>::get())
+                || (TaoShares::<T>::get() == 0
+                    && u128::from(CurrencyOf::<T>::balance(&Self::reserve_account()).to_u64())
+                        >= canonical_tao),
+            "the TAO vault's shares differ from the canonical TAO outstanding"
         );
         for (netuid, market) in Markets::<T>::iter() {
             let on_spokes = AlphaSupply::<T>::iter_prefix_values(netuid)
@@ -2042,6 +2116,7 @@ impl<T: Config> Pallet<T> {
                         refund: true,
                         rate: 0,
                         order_limit: 0,
+                        coin: order.coin,
                     },
                 )?;
                 Self::deposit_event(Event::OrderRefunded {

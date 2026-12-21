@@ -49,11 +49,17 @@ library Wire {
     uint8 internal constant KIND_START = 9;
     /// @notice The subnet of an alpha token published a new name: the token takes it.
     uint8 internal constant KIND_RENAME_TOKEN = 10;
+    /// @notice What stands behind the shares of a canonical token, all chains together:
+    /// the stake and the number of shares. A token keeps the newest and derives what one
+    /// share is worth from them, so that no holder's balance needs a write when the stake
+    /// earns.
+    uint8 internal constant KIND_TOTALS = 11;
 
     /// @notice What a payer wants for what it pays.
     /// @param kind One of the `TO_` constants.
-    /// @param netuid The subnet of an alpha token or of credits, the id of a basket,
-    /// else 0.
+    /// @param netuid The subnet of an alpha token or of credits, the id of a basket. For
+    /// `TO_STABLE` the stablecoin to pay in: its place in the vault's list plus one, or 0
+    /// for the one that the recipient chose at the vault. Else 0.
     /// @param recipient `TO_STABLE`, `TO_TAO`, `TO_ALPHA`, `TO_BASKET`: an address on this
     /// chain, left-padded. `TO_CREDITS`: the service's account on Bittensor.
     /// `TO_NATIVE_*`: an account on Bittensor.
@@ -66,6 +72,8 @@ library Wire {
     }
 
     /// @notice An order: the portal has locked or burned `amount` of `source` for `payer`.
+    /// For a deposit (`ASSET_STABLE`) `sourceNetuid` is the stablecoin that the payer
+    /// paid, numbered as a `TO_STABLE` destination numbers it: a refund goes back in it.
     struct Order {
         uint8 version;
         uint64 nonce;
@@ -85,7 +93,10 @@ library Wire {
     /// @param nonce The hub's sequence number of the message for this portal.
     /// @param answersOrder Whether the credit answers the order `order` of this portal.
     /// @param refund Whether it returns what that order took, not what it bought.
-    /// @param rate For an alpha token: the alpha one unit is worth now, times 1e18. Else 0.
+    /// @param netuid The subnet of an alpha token, the id of a basket. For the stablecoin
+    /// the coin to pay in, numbered as a `TO_STABLE` destination numbers it.
+    /// @param rate For a token whose unit is a share of stake (TAO, an alpha token, a
+    /// basket token): the stake one unit is worth now, times 1e18. Else 0.
     /// @param orderLimit The order limit of the portal when the hub wrote the message:
     /// the portal may send the orders whose nonce is below it. The hub has set aside what
     /// it needs to answer them. A total, not a number of new orders.
@@ -153,6 +164,18 @@ library Wire {
         uint64 hourly;
     }
 
+    /// @notice The hub tells the portal what stands behind the shares of a token, all
+    /// chains together. `asset` and `netuid` name the token as in a credit.
+    /// @param stake The stake behind all shares, with 9 decimals.
+    /// @param shares All shares, on every chain, with 9 decimals.
+    struct Totals {
+        uint64 nonce;
+        uint8 asset;
+        uint16 netuid;
+        uint128 stake;
+        uint128 shares;
+    }
+
     error NotAnAddress(bytes32 recipient);
     error NoRecipient();
     error UnknownDestination(uint8 kind);
@@ -169,8 +192,8 @@ library Wire {
         if (isAddress && uint256(destination.recipient) >> 160 != 0) {
             revert NotAnAddress(destination.recipient);
         }
-        bool hasNetuid = destination.kind == TO_ALPHA || destination.kind == TO_CREDITS
-            || destination.kind == TO_BASKET;
+        bool hasNetuid = destination.kind == TO_STABLE || destination.kind == TO_ALPHA
+            || destination.kind == TO_CREDITS || destination.kind == TO_BASKET;
         if (!hasNetuid && destination.netuid != 0) revert UnusedField();
         if (destination.kind == TO_CREDITS) {
             if (destination.beneficiary == address(0)) revert NoRecipient();
@@ -247,6 +270,12 @@ library Wire {
     /// @notice The start of the portal: the hub's sequence number of the message.
     function decodeStart(bytes calldata body) internal pure returns (uint64 nonce) {
         (, nonce) = abi.decode(body, (uint8, uint64));
+    }
+
+    /// @dev A struct of static fields: the kind and the totals decode what the hub wrote as
+    /// six words.
+    function decodeTotals(bytes calldata body) internal pure returns (Totals memory totals) {
+        (, totals) = abi.decode(body, (uint8, Totals));
     }
 
     function decodeNetuidLimit(bytes calldata body)

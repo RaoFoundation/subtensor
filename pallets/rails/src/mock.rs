@@ -192,6 +192,9 @@ pub type RegisteredAt = StorageMap<MockStaking, Blake2_128Concat, NetUid, u64>;
 pub type Pools = StorageMap<MockStaking, Blake2_128Concat, NetUid, (u64, u64)>;
 #[storage_alias]
 pub type OpenedIndexes = StorageMap<MockStaking, Blake2_128Concat, NetUid, AccountId>;
+/// The owner that the TAO hotkey of the rails was opened for.
+#[storage_alias]
+pub type TaoIndexOwner = StorageValue<MockStaking, AccountId>;
 /// The services that take credits.
 #[storage_alias]
 pub type Services = StorageMap<MockStaking, Blake2_128Concat, (NetUid, AccountId), ()>;
@@ -377,6 +380,15 @@ impl RailsStaking<AccountId> for MockStaking {
     fn open_index(netuid: NetUid, vault: &AccountId) -> Result<(), DispatchError> {
         Self::live(netuid)?;
         OpenedIndexes::insert(netuid, vault);
+        Ok(())
+    }
+
+    fn identity_name(hotkey: &AccountId) -> Option<Vec<u8>> {
+        RootValidators::contains_key(hotkey).then(|| b"Validator".to_vec())
+    }
+
+    fn open_tao_index(vault: &AccountId) -> Result<(), DispatchError> {
+        TaoIndexOwner::put(vault);
         Ok(())
     }
 

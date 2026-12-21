@@ -530,6 +530,7 @@ fn a_deposit_that_cannot_become_credit_changes_nothing_and_is_refunded() {
                     refund: true,
                     rate: 0,
                     order_limit: 0,
+                    coin: 0,
                 }]
             );
         };
@@ -818,7 +819,14 @@ fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() 
         // A quarter for the stablecoin: the TAO is sold in the canonical pool.
         let (status, dollars, gas) = deliver(&Order {
             source: SpokeAsset::Basket(BASKET),
-            ..order(2, sold, Destination::Stable { to: wallet() })
+            ..order(
+                2,
+                sold,
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0,
+                },
+            )
         });
         assert_eq!(status, 1);
         assert!(gas < GAS_LIMIT, "{gas}");
@@ -833,7 +841,14 @@ fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() 
         let (status, ..) = deliver(&Order {
             source: SpokeAsset::Basket(BASKET),
             min_out: u64::MAX,
-            ..order(3, sold, Destination::Stable { to: wallet() })
+            ..order(
+                3,
+                sold,
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0,
+                },
+            )
         });
         assert_eq!(status, 2);
         assert_eq!(
@@ -961,7 +976,14 @@ fn the_heaviest_calls_of_a_basket_fit_in_a_block() {
                 nonce: 0,
                 body: wire::encode_order(&Order {
                     source: SpokeAsset::Basket(BASKET),
-                    ..order(0, UNIT, Destination::Stable { to: wallet() })
+                    ..order(
+                        0,
+                        UNIT,
+                        Destination::Stable {
+                            to: wallet(),
+                            coin: 0,
+                        },
+                    )
                 })
                 .try_into()
                 .unwrap(),
@@ -1086,7 +1108,10 @@ fn the_staking_fixtures_of_the_benchmarks_carry_every_route() {
             assert!(gas < GAS_LIMIT, "{gas}");
             amount_out
         };
-        let to_stable = Destination::Stable { to: wallet() };
+        let to_stable = Destination::Stable {
+            to: wallet(),
+            coin: 0,
+        };
         let credits = |netuid| Destination::Credits {
             netuid,
             service: service.clone(),
@@ -1142,7 +1167,10 @@ fn the_staking_fixtures_of_the_benchmarks_carry_every_route() {
             RuntimeOrigin::signed(account(0xB0)),
             BASKET
         ));
-        let for_stable = Destination::Stable { to: wallet() };
+        let for_stable = Destination::Stable {
+            to: wallet(),
+            coin: 0,
+        };
         assert!(settle(7, SpokeAsset::Basket(BASKET), shares / 2, for_stable) > 0);
         assert_ok!(Rails::do_try_state());
         assert_ok!(CanonicalPool::do_try_state());

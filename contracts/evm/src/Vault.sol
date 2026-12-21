@@ -22,9 +22,11 @@ import {IPsm3} from "./interfaces/IPsm3.sol";
 /// A payer deposits any of the stablecoins that the vault takes (USDC, USDS). The vault
 /// turns what arrived into sUSDS at once, through the PSM, and the portal counts the
 /// deposit in dollars with 9 decimals: a stablecoin with more decimals leaves what is
-/// below a billionth of a dollar to the vault. A payment leaves in the stablecoin that its
-/// recipient chose (`setPayoutToken`), else in the vault's default one: the vault turns
-/// sUSDS back into it through the PSM.
+/// below a billionth of a dollar to the vault. A payment leaves in the stablecoin that the
+/// order named; an order that named none pays in the one that its recipient chose
+/// (`setPayoutToken`), else in the vault's default one. The vault turns sUSDS back into it
+/// through the PSM. If the PSM cannot pay that coin, because its liquidity of the coin ran
+/// out, the payment leaves in USDS, which the PSM always pays.
 ///
 /// sUSDS earns. What the vault holds beyond what the portal owes is surplus, and the
 /// owner takes it (`sweepSurplus`). The portal's debt never depends on the rate.
@@ -59,6 +61,8 @@ contract Vault is ReentrancyGuard {
 
     event Deposited(address indexed payer, address token, uint256 amount, uint64 indexed nonce);
     event Released(address indexed to, address token, uint256 amount);
+    /// @notice The PSM could not pay `wanted`: the payment left in USDS instead.
+    event PaidInUsds(address indexed to, address wanted, uint256 dollars);
     event ReleaseLimitSet(uint128 limit, uint64 period);
     event GuardianSet(address guardian);
     event PausedSet(bool paused);
@@ -114,6 +118,28 @@ contract Vault is ReentrancyGuard {
         releases.retarget(releaseLimit, releasePeriod);
         emit GuardianSet(guardian_);
         emit ReleaseLimitSet(releaseLimit, releasePeriod);
+    }
+
+    /// @notice How many stablecoins the vault takes. An order numbers them from 1 in the
+    /// order of `tokens`; 0 stands for the recipient's own choice.
+    function tokenCount() external view returns (uint256) {
+        return tokens.length;
+    }
+
+    /// @notice The place of `token` in `tokens` plus one, as an order numbers it.
+    function coinOf(address token) public view returns (uint16) {
+        for (uint256 i = 0; i < tokens.length; i++) {
+            // forge-lint: disable-next-line(unsafe-typecast)
+            if (tokens[i] == token) return uint16(i + 1);
+        }
+        revert NotAccepted(token);
+    }
+
+    /// @notice The stablecoin that a payment to `to` in `coin` goes out in: the coin of
+    /// that number, or for 0, or a number that names no coin, the recipient's choice.
+    function payoutIn(address to, uint16 coin) public view returns (address) {
+        if (coin == 0 || coin > tokens.length) return payoutOf(to);
+        return tokens[coin - 1];
     }
 
     /// @notice Whether the vault takes and pays `token`.
@@ -197,21 +223,46 @@ contract Vault is ReentrancyGuard {
         if (dollars == 0) revert TooSmall();
         stable.forceApprove(address(psm), received);
         psm.swapExactIn(token, address(savings), received, 0, address(this), 0);
-        nonce =
-            portal.deposited(msg.sender, SafeCast.toUint64(dollars), destination, minOut, deadline);
+        nonce = portal.deposited(
+            msg.sender, coinOf(token), SafeCast.toUint64(dollars), destination, minOut, deadline
+        );
         emit Deposited(msg.sender, token, received, nonce);
     }
 
-    /// @notice Pays `dollars`, with 9 decimals, to `to` in the stablecoin that `to`
-    /// chose. Only the portal, on a credit from the hub, and within the release limit.
-    function release(address to, uint256 dollars) external nonReentrant {
+    /// @notice Pays `dollars`, with 9 decimals, to `to` in `coin` (see `payoutIn`). Only
+    /// the portal, on a credit from the hub, and within the release limit.
+    function release(address to, uint256 dollars, uint16 coin) external nonReentrant {
         if (msg.sender != address(portal)) revert OnlyPortal();
         if (paused) revert Paused();
         releases.consume(dollars);
-        address token = payoutOf(to);
-        uint256 amount = fromDollars(token, dollars);
-        _payOut(token, amount, to);
+        address token = payoutIn(to, coin);
+        if (token != address(usds) && !_tryPayOut(token, fromDollars(token, dollars), to)) {
+            emit PaidInUsds(to, token, dollars);
+            token = address(usds);
+        }
+        // USDS has 18 decimals, whether or not the vault takes it from payers.
+        uint256 amount = token == address(usds) ? dollars * 1e9 : fromDollars(token, dollars);
+        if (token == address(usds)) _payOut(token, amount, to);
         emit Released(to, token, amount);
+    }
+
+    /// @dev As `_payOut`, but reports a PSM that cannot pay `token` instead of reverting.
+    /// The PSM pays the vault, and the vault pays `to` after: a coin that refuses to pay
+    /// `to` still reverts the whole call, as `_payOut` does. Only a PSM without the coin
+    /// sends the payment to USDS.
+    function _tryPayOut(address token, uint256 amount, address to) private returns (bool) {
+        if (amount == 0) return true;
+        uint256 shares = savings.balanceOf(address(this));
+        savings.forceApprove(address(psm), shares);
+        try psm.swapExactOut(address(savings), token, amount, shares, address(this), 0) returns (
+            uint256
+        ) {
+            IERC20(token).safeTransfer(to, amount);
+            return true;
+        } catch {
+            savings.forceApprove(address(psm), 0);
+            return false;
+        }
     }
 
     function _payOut(address token, uint256 amount, address to) private {

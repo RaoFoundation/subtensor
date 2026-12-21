@@ -56,8 +56,8 @@ use subtensor_runtime_common::{
 
 use crate::{
     AlphaSupply, BasketSupply, Config, CurrencyOf, Destination, Error, Event, Markets, Message,
-    NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoCap, TaoSupply,
-    Tokens, limits::Carried,
+    NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoShares,
+    TaoSupply, Tokens, limits::Carried,
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.
@@ -281,7 +281,7 @@ impl<T: Config> Pallet<T> {
     /// refunded to its payer.
     fn ensure_payable(destination: &Destination<T::AccountId>) -> Result<(), DispatchError> {
         let recipient = match destination {
-            Destination::Stable { to }
+            Destination::Stable { to, .. }
             | Destination::Tao { to }
             | Destination::Alpha { to, .. }
             | Destination::Basket { to, .. } => to,
@@ -319,24 +319,9 @@ impl<T: Config> Pallet<T> {
                 pallet_tusd::Pallet::<T>::mint(bridge, &hub, amount.into())?;
                 Ok(Funds::Tusd(amount.into()))
             }
-            // The portal burned canonical TAO: the reserve releases as much TAO.
-            SpokeAsset::Tao => {
-                let supply = TaoSupply::<T>::get(bridge)
-                    .to_u64()
-                    .checked_sub(amount)
-                    .ok_or(Error::<T>::Unbacked)?;
-                let reserve = Self::reserve_account();
-                let left = CurrencyOf::<T>::balance(&reserve)
-                    .to_u64()
-                    .saturating_sub(amount);
-                ensure!(
-                    left == 0 || left >= CurrencyOf::<T>::minimum_balance().to_u64(),
-                    Error::<T>::ReserveDust
-                );
-                TaoSupply::<T>::insert(bridge, TaoBalance::from(supply));
-                Self::transfer_tao(&reserve, &hub, amount.into())?;
-                Ok(Funds::Tao(amount.into()))
-            }
+            // The portal burned shares of the TAO vault: the vault pays what they are
+            // worth, unstaking what is not idle.
+            SpokeAsset::Tao => Self::redeem_tao(bridge, amount).map(Funds::Tao),
             // The portal burned shares of a vault: the vault unstakes their alpha.
             SpokeAsset::Alpha(netuid) => {
                 Self::redeem_shares(bridge, netuid, amount).map(Funds::Tao)
@@ -371,9 +356,10 @@ impl<T: Config> Pallet<T> {
             refund: false,
             rate,
             order_limit: 0,
+            coin: 0,
         };
         let amount_out = match destination {
-            Destination::Stable { to } => {
+            Destination::Stable { to, coin } => {
                 let tusd = Self::as_tusd(funds)?;
                 // The minimum is for what the recipient gets: whole units of the
                 // stablecoin. The part of the tUSD below one unit is burned with the
@@ -383,7 +369,11 @@ impl<T: Config> Pallet<T> {
                 ensure!(payout >= min_out, Error::<T>::SlippageExceeded);
                 pallet_tusd::Pallet::<T>::burn(bridge, &hub, tusd)?;
                 Self::count(carried, Direction::Outbound)?;
-                Self::enqueue(bridge, credit(SpokeAsset::Stable, *to, payout, 0))?;
+                let mut paid = credit(SpokeAsset::Stable, *to, payout, 0);
+                if let Message::Credit { coin: named, .. } = &mut paid {
+                    *named = *coin;
+                }
+                Self::enqueue(bridge, paid)?;
                 payout
             }
             Destination::NativeTusd { to } => {
@@ -392,26 +382,17 @@ impl<T: Config> Pallet<T> {
                 pallet_tusd::Pallet::<T>::do_transfer(&hub, to, tusd)?;
                 tusd.to_u64()
             }
+            // The TAO is staked on root in the TAO vault, and the spoke mints its shares.
+            // The minimum is for the TAO that the shares are worth.
             Destination::Tao { to } => {
                 let tao = Self::as_tao(funds)?;
-                ensure!(tao.to_u64() >= min_out, Error::<T>::SlippageExceeded);
-                ensure!(
-                    Tokens::<T>::contains_key(bridge, SpokeAsset::Tao),
-                    Error::<T>::TokenNotRegistered
-                );
-                let supply = TaoSupply::<T>::get(bridge)
-                    .to_u64()
-                    .checked_add(tao.to_u64())
+                let (shares, rate) = Self::mint_tao(bridge, tao)?;
+                let worth = alpha_for_shares(shares, Self::tao_index(), TaoShares::<T>::get())
                     .ok_or(Error::<T>::Overflow)?;
-                ensure!(
-                    supply <= TaoCap::<T>::get(bridge).to_u64(),
-                    Error::<T>::TaoCapExceeded
-                );
-                Self::transfer_tao(&hub, &Self::reserve_account(), tao)?;
-                TaoSupply::<T>::insert(bridge, TaoBalance::from(supply));
+                ensure!(worth >= min_out, Error::<T>::SlippageExceeded);
                 Self::count(carried, Direction::Outbound)?;
-                Self::enqueue(bridge, credit(SpokeAsset::Tao, *to, tao.to_u64(), 0))?;
-                tao.to_u64()
+                Self::enqueue(bridge, credit(SpokeAsset::Tao, *to, shares, rate))?;
+                shares
             }
             Destination::NativeTao { to } => {
                 let tao = Self::as_tao(funds)?;

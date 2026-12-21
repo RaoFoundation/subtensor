@@ -41,7 +41,7 @@ contract TokensTest is Fixture {
             address caller = [alice, guardian, multisig, address(timelock)][i];
             vm.startPrank(caller);
             vm.expectRevert(RailsToken.OnlyPortal.selector);
-            tao.mint(caller, 1);
+            tao.mint(caller, 1, 1e18, 0);
             vm.expectRevert(RailsToken.OnlyPortal.selector);
             chutes.mint(caller, 1, 1e18, 0);
             vm.expectRevert(RailsToken.OnlyPortal.selector);
@@ -284,14 +284,15 @@ contract LabelledTokensTest is Fixture {
         assertEq(signedName, "TEST unofficial Bittensor");
     }
 
-    function test_AnAlphaTokenHasTheLabelBeforeTheHubsName() public {
+    function test_AnAlphaTokenHasTheLabelBeforeTheHubsNameAndKeepsItsSymbol() public {
         vm.expectEmit(address(portal));
         emit TokenCreated(
-            CHUTES, portal.alphaTokenAddress(CHUTES), "TEST unofficial Chutes", "TEST-CHUTES"
+            CHUTES, portal.alphaTokenAddress(CHUTES), "TEST unofficial Chutes", "CHUTES"
         );
         AlphaToken chutes = registerToken(CHUTES, "Chutes", "CHUTES");
         assertEq(chutes.name(), "TEST unofficial Chutes");
-        assertEq(chutes.symbol(), "TEST-CHUTES");
+        // Alpha is always staked: its symbol carries no prefix, the label marks the name.
+        assertEq(chutes.symbol(), "CHUTES");
     }
 
     function test_ARenamedAlphaTokenKeepsTheLabel() public {
@@ -303,7 +304,7 @@ contract LabelledTokensTest is Fixture {
             abi.encode(Wire.KIND_RENAME_TOKEN, hubNonce++, CHUTES, "Chutes")
         );
         assertEq(chutes.name(), "TEST unofficial Chutes");
-        assertEq(chutes.symbol(), "TEST-SN64");
+        assertEq(chutes.symbol(), "SN64");
     }
 
     function test_ABasketTokenHasTheLabelBeforeTheHubsName() public {

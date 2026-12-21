@@ -5,7 +5,7 @@
     clippy::unwrap_used
 )]
 
-use frame_support::{assert_noop, assert_ok, traits::Hooks};
+use frame_support::{assert_noop, assert_ok, traits::Hooks, weights::Weight};
 use sp_core::{H160, H256};
 use sp_runtime::DispatchError;
 use subtensor_runtime_common::{NetUid, TaoBalance, TusdBalance, rails::OriginChain};
@@ -13,8 +13,8 @@ use subtensor_runtime_common::{NetUid, TaoBalance, TusdBalance, rails::OriginCha
 use crate::{
     AlphaSupply, Attestation, Destination, Error, Event, Markets, Message, NativeAsset,
     NextMessage, NextOrder, Order, OrderLimit, OrderVoters, Outbound, Outbox, Outcome, Paused,
-    Pending, RailsStaking, Receipts, SpokeAsset, SubnetStatus, TaoCap, TaoSupply, TokenInfo,
-    Tokens,
+    Pending, RailsStaking, Receipts, SpokeAsset, SubnetStatus, TaoCap, TaoShares, TaoSupply,
+    TokenInfo, Tokens,
     mock::*,
     router::{RATE_SCALE, VIRTUAL, alpha_for_shares, rate, shares_for_alpha},
     transport::{attestation_digest, checkpoint_digest},
@@ -58,6 +58,7 @@ pub(crate) fn order(
         nonce: NextOrder::<Test>::get(BASE),
         payer: payer(),
         source,
+        coin: 0,
         amount,
         destination,
         min_out: 0,
@@ -185,6 +186,7 @@ pub(crate) fn refunded(
             refund: true,
             rate: 0,
             order_limit: 0,
+            coin: 0,
         }
     );
     error
@@ -465,7 +467,10 @@ fn guardian_pauses_and_only_admin_resumes() {
                 BASE,
                 NativeAsset::Tusd,
                 UNIT,
-                Destination::Stable { to: wallet() },
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0
+                },
                 0
             ),
             Error::<Test>::Paused
@@ -608,7 +613,7 @@ fn stablecoin_arrives_as_tao_at_an_account() {
 }
 
 #[test]
-fn stablecoin_buys_canonical_tao_backed_by_the_reserve() {
+fn stablecoin_buys_canonical_tao_staked_on_root() {
     new_test_ext().execute_with(|| {
         let delivered = settled(
             SpokeAsset::Stable,
@@ -616,11 +621,16 @@ fn stablecoin_buys_canonical_tao_backed_by_the_reserve() {
             Destination::Tao { to: wallet() },
         );
 
-        assert_eq!(
-            Balances::free_balance(Rails::reserve_account()),
-            TaoBalance::from(delivered)
-        );
+        // The TAO vault staked all but the existential deposit at its own hotkey, which
+        // it opened, and the shares are what it staked.
+        let vault = Rails::tao_vault();
+        assert_eq!(TaoIndexOwner::get(), Some(vault.clone()));
+        let staked: u64 = MockStaking::root_staked(&vault, &Rails::tao_hotkey()).into();
+        assert_eq!(Rails::tao_holdings(), (staked, 0));
+        assert_eq!(delivered, staked);
+        assert_eq!(TaoShares::<Test>::get(), delivered);
         assert_eq!(TaoSupply::<Test>::get(BASE), TaoBalance::from(delivered));
+        assert_eq!(Rails::tao_rate(), RATE_SCALE);
         assert_eq!(
             outbox(),
             vec![Outbound {
@@ -632,8 +642,9 @@ fn stablecoin_buys_canonical_tao_backed_by_the_reserve() {
                     amount: delivered,
                     order: Some(0),
                     refund: false,
-                    rate: 0,
+                    rate: RATE_SCALE,
                     order_limit: 0,
+                    coin: 0,
                 },
             }]
         );
@@ -700,7 +711,10 @@ fn canonical_tao_sells_for_the_stablecoin() {
         let paid = settled(
             SpokeAsset::Tao,
             bought,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
         );
 
         // She is paid whole units of the stablecoin: one is a thousand of the hub's units.
@@ -725,6 +739,7 @@ fn canonical_tao_sells_for_the_stablecoin() {
                 refund: false,
                 rate: 0,
                 order_limit: 0,
+                coin: 0,
             }
         );
         assert_invariants();
@@ -779,7 +794,14 @@ fn a_spoke_cannot_redeem_tokens_the_hub_never_let_it_mint() {
             (SpokeAsset::Alpha(netuid(CHUTES)), shares + 1),
             (SpokeAsset::Alpha(netuid(LIUM)), 1),
         ] {
-            let outcome = settle(source, amount, Destination::Stable { to: wallet() });
+            let outcome = settle(
+                source,
+                amount,
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0,
+                },
+            );
             assert_eq!(
                 outcome,
                 Outcome::Rejected {
@@ -793,7 +815,14 @@ fn a_spoke_cannot_redeem_tokens_the_hub_never_let_it_mint() {
         // Ethereum minted none, so it redeems none of Base's.
         let from_ethereum = Order {
             nonce: 0,
-            ..order(SpokeAsset::Tao, 1, Destination::Stable { to: wallet() })
+            ..order(
+                SpokeAsset::Tao,
+                1,
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0,
+                },
+            )
         };
         assert_ok!(execute_on(ETHEREUM, from_ethereum));
         assert!(matches!(
@@ -805,7 +834,7 @@ fn a_spoke_cannot_redeem_tokens_the_hub_never_let_it_mint() {
 }
 
 #[test]
-fn the_reserve_is_never_left_with_dust() {
+fn a_sale_of_canonical_tao_pays_from_what_is_idle_then_unstakes() {
     new_test_ext().execute_with(|| {
         let bought = settled(
             SpokeAsset::Stable,
@@ -813,23 +842,145 @@ fn the_reserve_is_never_left_with_dust() {
             Destination::Tao { to: wallet() },
         );
         flush();
-        // Leaving less than an account can hold would strand it.
+        let vault = Rails::tao_vault();
+        let hotkey = Rails::tao_hotkey();
+        // TAO given to the vault waits there, idle, and is worth something to the shares.
+        let gift = MIN_ROOT_STAKE / 2;
+        fund_tao(ALICE, UNIT);
+        assert_ok!(Balances::transfer_allow_death(
+            RuntimeOrigin::signed(ALICE),
+            vault.clone(),
+            gift.into()
+        ));
+        let (staked, idle) = Rails::tao_holdings();
+        assert_eq!(idle, gift);
+
+        // A sale smaller than what is idle unstakes nothing.
+        let small = gift / 4;
+        let paid = settled(SpokeAsset::Tao, small, Destination::NativeTao { to: BOB });
+        assert!(paid >= small);
+        assert_eq!(Rails::tao_holdings().0, staked);
+
+        // The rest unstakes, and every share is paid what it is worth.
+        let rest = bought - small;
+        let worth = alpha_for_shares(rest, Rails::tao_index(), TaoShares::<Test>::get()).unwrap();
+        let before = Balances::free_balance(BOB);
         assert_eq!(
-            refunded(
-                SpokeAsset::Tao,
-                bought - (EXISTENTIAL_DEPOSIT - 1),
-                Destination::NativeTao { to: ALICE }
-            ),
-            Error::<Test>::ReserveDust.into()
+            settled(SpokeAsset::Tao, rest, Destination::NativeTao { to: BOB }),
+            worth
         );
+        assert_eq!(
+            Balances::free_balance(BOB),
+            before + TaoBalance::from(worth)
+        );
+        assert_eq!(TaoShares::<Test>::get(), 0);
+        assert_eq!(TaoSupply::<Test>::get(BASE), TaoBalance::from(0));
+        let left: u64 = MockStaking::root_staked(&vault, &hotkey).into();
+        assert!(left < MIN_ROOT_STAKE);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_harvest_stakes_what_the_vault_earned_and_sends_the_totals() {
+    new_test_ext().execute_with(|| {
+        let bought = settled(
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        flush();
+        let vault = Rails::tao_vault();
+        let hotkey = Rails::tao_hotkey();
+        let earned = 3 * MIN_ROOT_STAKE;
+        RootEarned::insert((vault.clone(), hotkey.clone()), earned);
+
+        assert_ok!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)));
+        System::assert_has_event(Event::TaoHarvested { tao: earned.into() }.into());
+        // What the harvest brought enters the index over one basket period.
+        assert_eq!(Rails::tao_index(), bought);
+        let messages = flush();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].bridge, BASE);
+        assert_eq!(
+            messages[0].message,
+            Message::Totals {
+                asset: SpokeAsset::Tao,
+                stake: u128::from(bought),
+                shares: u128::from(bought),
+            }
+        );
+        System::set_block_number(System::block_number() + u64::from(BasketPeriod::get()));
+        assert_eq!(Rails::tao_index(), bought + earned);
+        assert!(Rails::tao_rate() > RATE_SCALE);
+
+        // A share bought now is worth as much as one bought before.
+        let more = settled(
+            SpokeAsset::Stable,
+            1_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        assert!(more < 1_000 * UNIT);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_vault_is_harvested_on_idle_once_a_period() {
+    new_test_ext().execute_with(|| {
         settled(
-            SpokeAsset::Tao,
-            bought - EXISTENTIAL_DEPOSIT,
-            Destination::NativeTao { to: ALICE },
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Tao { to: wallet() },
         );
-        assert_eq!(
-            TaoSupply::<Test>::get(BASE),
-            TaoBalance::from(EXISTENTIAL_DEPOSIT)
+        flush();
+        let key = (Rails::tao_vault(), Rails::tao_hotkey());
+        RootEarned::insert(key.clone(), MIN_ROOT_STAKE);
+        // No period: only the call harvests.
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(RootEarned::get(key.clone()), MIN_ROOT_STAKE);
+
+        assert_noop!(
+            Rails::set_tao_harvest_period(RuntimeOrigin::signed(ALICE), 10),
+            DispatchError::BadOrigin
+        );
+        assert_ok!(Rails::set_tao_harvest_period(RuntimeOrigin::root(), 10));
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(RootEarned::get(key.clone()), 0);
+        assert_eq!(flush().len(), 1);
+
+        // Not again within the period.
+        RootEarned::insert(key.clone(), MIN_ROOT_STAKE);
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(RootEarned::get(key.clone()), MIN_ROOT_STAKE);
+        System::set_block_number(System::block_number() + 10);
+        Rails::on_idle(System::block_number(), Weight::MAX);
+        assert_eq!(RootEarned::get(key), 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_old_reserve_becomes_shares_of_the_vault_once() {
+    new_test_ext().execute_with(|| {
+        // Canonical TAO of the old kind: one TAO each in the reserve.
+        let reserve = Rails::reserve_account();
+        fund_tao(reserve.clone(), 50 * UNIT);
+        TaoSupply::<Test>::insert(BASE, TaoBalance::from(50 * UNIT));
+        assert_invariants();
+
+        assert_noop!(
+            Rails::adopt_tao_reserve(RuntimeOrigin::signed(ALICE)),
+            DispatchError::BadOrigin
+        );
+        assert_ok!(Rails::adopt_tao_reserve(RuntimeOrigin::root()));
+        assert_eq!(Balances::free_balance(&reserve), TaoBalance::from(0));
+        assert_eq!(TaoShares::<Test>::get(), 50 * UNIT);
+        let (staked, idle) = Rails::tao_holdings();
+        assert_eq!(staked + idle, 50 * UNIT - EXISTENTIAL_DEPOSIT);
+        assert_noop!(
+            Rails::adopt_tao_reserve(RuntimeOrigin::root()),
+            Error::<Test>::TaoReserveAdopted
         );
         assert_invariants();
     });
@@ -977,7 +1128,10 @@ fn an_exit_to_the_zero_address_fails() {
                 BASE,
                 NativeAsset::Tao,
                 UNIT,
-                Destination::Stable { to: H160::zero() },
+                Destination::Stable {
+                    to: H160::zero(),
+                    coin: 0
+                },
                 0
             ),
             Error::<Test>::InvalidRoute
@@ -1002,7 +1156,10 @@ fn the_stablecoin_minimum_counts_what_the_spoke_can_pay() {
                 BASE,
                 NativeAsset::Tusd,
                 amount,
-                Destination::Stable { to: wallet() },
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0,
+                },
                 min_out,
             )
         };
@@ -1031,6 +1188,7 @@ fn the_stablecoin_minimum_counts_what_the_spoke_can_pay() {
                 refund: false,
                 rate: 0,
                 order_limit: 0,
+                coin: 0,
             }
         );
         assert_eq!(outstanding(BASE), 500 * UNIT - (2 * UNIT + 999));
@@ -1119,7 +1277,10 @@ fn a_full_queue_stops_the_bridge_until_messages_are_delivered() {
                 BASE,
                 NativeAsset::Tusd,
                 UNIT,
-                Destination::Stable { to: wallet() },
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0
+                },
                 0
             ),
             Error::<Test>::OutboxFull
@@ -1324,6 +1485,7 @@ fn a_failed_order_is_rolled_back_and_refunded() {
                     refund: true,
                     rate: 0,
                     order_limit: 0,
+                    coin: 0,
                 },
             }]
         );
@@ -1361,7 +1523,10 @@ fn a_refused_sale_gives_the_tokens_back() {
         let mut order = order(
             SpokeAsset::Alpha(netuid(CHUTES)),
             shares,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
         );
         order.min_out = 4_000 * UNIT;
         assert_ok!(execute(order));
@@ -1382,6 +1547,7 @@ fn a_refused_sale_gives_the_tokens_back() {
                 refund: true,
                 rate: 0,
                 order_limit: 0,
+                coin: 0,
             }
         );
         assert_invariants();
@@ -1420,7 +1586,10 @@ fn late_and_pointless_orders_are_refunded() {
             refunded(
                 SpokeAsset::Stable,
                 UNIT,
-                Destination::Stable { to: wallet() }
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0
+                }
             ),
             Error::<Test>::InvalidRoute.into()
         );
@@ -1771,7 +1940,10 @@ fn an_account_exits_tusd_to_the_stablecoin() {
             BASE,
             NativeAsset::Tusd,
             200 * UNIT,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0
+            },
             200 * UNIT
         ));
 
@@ -1787,6 +1959,7 @@ fn an_account_exits_tusd_to_the_stablecoin() {
                 refund: false,
                 rate: 0,
                 order_limit: 0,
+                coin: 0,
             }
         );
         System::assert_has_event(
@@ -1795,7 +1968,10 @@ fn an_account_exits_tusd_to_the_stablecoin() {
                 bridge: BASE,
                 source: NativeAsset::Tusd,
                 amount: 200 * UNIT,
-                destination: Destination::Stable { to: wallet() },
+                destination: Destination::Stable {
+                    to: wallet(),
+                    coin: 0,
+                },
                 amount_out: 200 * UNIT,
             }
             .into(),
@@ -1807,7 +1983,10 @@ fn an_account_exits_tusd_to_the_stablecoin() {
                 ETHEREUM,
                 NativeAsset::Tusd,
                 100 * UNIT,
-                Destination::Stable { to: wallet() },
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0
+                },
                 0
             ),
             pallet_tusd::Error::<Test>::RedeemExceedsOutstanding
@@ -1828,13 +2007,15 @@ fn an_account_wraps_tao_and_buys_alpha_tokens() {
             NativeAsset::Tao,
             40 * UNIT,
             Destination::Tao { to: wallet() },
-            40 * UNIT
+            // The TAO vault's first stake keeps the existential deposit.
+            40 * UNIT - EXISTENTIAL_DEPOSIT
         ));
-        assert_eq!(TaoSupply::<Test>::get(BASE), TaoBalance::from(40 * UNIT));
+        // The TAO vault staked it: its first stake keeps the existential deposit.
         assert_eq!(
-            Balances::free_balance(Rails::reserve_account()),
-            TaoBalance::from(40 * UNIT)
+            TaoSupply::<Test>::get(BASE),
+            TaoBalance::from(40 * UNIT - EXISTENTIAL_DEPOSIT)
         );
+        assert_eq!(Rails::tao_holdings(), (40 * UNIT - EXISTENTIAL_DEPOSIT, 0));
 
         assert_ok!(Rails::bridge_out(
             RuntimeOrigin::signed(ALICE),
@@ -1874,7 +2055,13 @@ fn a_payment_from_bittensor_fails_as_a_whole() {
         };
         // Less than the minimum: nothing moved, nothing queued.
         assert_noop!(
-            pay(Destination::Stable { to: wallet() }, 4_000 * UNIT),
+            pay(
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0
+                },
+                4_000 * UNIT
+            ),
             Error::<Test>::SlippageExceeded
         );
         // What an account does directly on Bittensor is not a bridge payment.
@@ -2027,14 +2214,20 @@ fn a_quote_is_what_the_order_then_delivers_and_changes_nothing() {
             BASE,
             SpokeAsset::Alpha(netuid(CHUTES)),
             shares,
-            Destination::Stable { to: wallet() },
+            Destination::Stable {
+                to: wallet(),
+                coin: 0,
+            },
         );
         assert_eq!(
             quote,
             Ok(settled(
                 SpokeAsset::Alpha(netuid(CHUTES)),
                 shares,
-                Destination::Stable { to: wallet() }
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0
+                }
             ))
         );
         assert_eq!(
@@ -2046,7 +2239,10 @@ fn a_quote_is_what_the_order_then_delivers_and_changes_nothing() {
                 BASE,
                 SpokeAsset::Tao,
                 UNIT,
-                Destination::Stable { to: wallet() }
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0
+                }
             ),
             Err(Error::<Test>::Unbacked.into())
         );
@@ -2077,12 +2273,18 @@ fn a_payment_from_bittensor_is_quoted_as_it_then_settles() {
             (
                 NativeAsset::Tusd,
                 200 * UNIT,
-                Destination::Stable { to: wallet() },
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0,
+                },
             ),
             (
                 NativeAsset::Tao,
                 10 * UNIT,
-                Destination::Stable { to: wallet() },
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0,
+                },
             ),
             (
                 NativeAsset::Tao,
@@ -2132,7 +2334,10 @@ fn a_payment_from_bittensor_is_quoted_as_it_then_settles() {
                 BASE,
                 NativeAsset::Tusd,
                 UNIT,
-                Destination::Stable { to: wallet() }
+                Destination::Stable {
+                    to: wallet(),
+                    coin: 0
+                }
             ),
             Err(pallet_tusd::Error::<Test>::InsufficientBalance.into())
         );
@@ -2255,7 +2460,7 @@ fn hub_invariants_hold_under_random_operations() {
             let market = if next(2) == 0 { CHUTES } else { LIUM };
             let to = H160::repeat_byte(next(4) as u8);
             let destination = match next(7) {
-                0 => Destination::Stable { to },
+                0 => Destination::Stable { to, coin: 0 },
                 1 => Destination::Tao { to },
                 2 => Destination::Alpha {
                     netuid: netuid(market),

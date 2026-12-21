@@ -86,7 +86,8 @@ contract BasketTest is Fixture {
                 uint64(0),
                 alice,
                 Wire.ASSET_STABLE,
-                uint16(0),
+                // The coin the payer paid in: the vault's first.
+                uint16(1),
                 uint64(250 * UNIT),
                 Wire.TO_BASKET,
                 BETA,
