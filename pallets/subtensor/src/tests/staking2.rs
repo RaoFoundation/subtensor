@@ -713,16 +713,23 @@ fn test_try_associate_hotkey() {
         // Verify pays Yes is set
         assert_eq!(dispatch_info.pays_fee, Pays::Yes);
 
+        // Re-associating with the owning coldkey is an idempotent no-op
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(coldkey1),
+            hotkey1
+        ));
+        assert_eq!(SubtensorModule::get_owned_hotkeys(&coldkey1), vec![hotkey1]);
+        assert_eq!(StakingHotkeys::<Test>::get(coldkey1), vec![hotkey1]);
+
         // Check that coldkey2 is not associated with any hotkey
         assert!(!SubtensorModule::get_owned_hotkeys(&coldkey2).contains(&hotkey1));
         assert_eq!(SubtensorModule::get_owned_hotkeys(&coldkey2).len(), 0);
 
-        // Try to associate hotkey1 with coldkey2
-        // Should have no effect because coldkey1 is already associated with hotkey1
-        assert_ok!(SubtensorModule::try_associate_hotkey(
-            RuntimeOrigin::signed(coldkey2),
-            hotkey1
-        ));
+        // Try to associate hotkey1 with a different coldkey
+        assert_noop!(
+            SubtensorModule::try_associate_hotkey(RuntimeOrigin::signed(coldkey2), hotkey1),
+            Error::<Test>::NonAssociatedColdKey
+        );
 
         // Check that hotkey1 is still associated with coldkey1
         assert!(SubtensorModule::hotkey_account_exists(&hotkey1));
@@ -730,12 +737,66 @@ fn test_try_associate_hotkey() {
             SubtensorModule::get_owning_coldkey_for_hotkey(&hotkey1),
             coldkey1
         );
-        assert_ne!(SubtensorModule::get_owned_hotkeys(&coldkey1).len(), 0);
-        assert!(SubtensorModule::get_owned_hotkeys(&coldkey1).contains(&hotkey1));
+        assert_eq!(SubtensorModule::get_owned_hotkeys(&coldkey1), vec![hotkey1]);
+        assert_eq!(StakingHotkeys::<Test>::get(coldkey1), vec![hotkey1]);
 
         // Check that coldkey2 is still not associated with any hotkey
-        assert!(!SubtensorModule::get_owned_hotkeys(&coldkey2).contains(&hotkey1));
-        assert_eq!(SubtensorModule::get_owned_hotkeys(&coldkey2).len(), 0);
+        assert!(!OwnedHotkeys::<Test>::contains_key(coldkey2));
+        assert!(!StakingHotkeys::<Test>::contains_key(coldkey2));
+
+        // Wrapper calls preserve the same ownership semantics
+        let associate_call =
+            RuntimeCall::SubtensorModule(crate::Call::try_associate_hotkey { hotkey: hotkey1 });
+        assert_ok!(Utility::batch_all(
+            RuntimeOrigin::signed(coldkey1),
+            vec![associate_call.clone()],
+        ));
+        crate::assert_noop_ignore_postinfo!(
+            Utility::batch_all(
+                RuntimeOrigin::signed(coldkey2),
+                vec![associate_call.clone()]
+            ),
+            Error::<Test>::NonAssociatedColdKey
+        );
+
+        let delegate = U256::from(4);
+        add_balance_to_coldkey_account(&coldkey1, 100u64.into());
+        add_balance_to_coldkey_account(&coldkey2, 100u64.into());
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(coldkey1),
+            delegate,
+            subtensor_runtime_common::ProxyType::Any,
+            0,
+        ));
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(coldkey2),
+            delegate,
+            subtensor_runtime_common::ProxyType::Any,
+            0,
+        ));
+        assert_ok!(Proxy::proxy(
+            RuntimeOrigin::signed(delegate),
+            coldkey1,
+            Some(subtensor_runtime_common::ProxyType::Any),
+            Box::new(associate_call.clone()),
+        ));
+        assert_eq!(
+            pallet_subtensor_proxy::LastCallResult::<Test>::get(coldkey1),
+            Some(Ok(())),
+        );
+        assert_ok!(Proxy::proxy(
+            RuntimeOrigin::signed(delegate),
+            coldkey2,
+            Some(subtensor_runtime_common::ProxyType::Any),
+            Box::new(associate_call),
+        ));
+        assert_eq!(
+            pallet_subtensor_proxy::LastCallResult::<Test>::get(coldkey2),
+            Some(Err(Error::<Test>::NonAssociatedColdKey.into())),
+        );
+        assert_eq!(Owner::<Test>::get(hotkey1), coldkey1);
+        assert!(!OwnedHotkeys::<Test>::contains_key(coldkey2));
+        assert!(!StakingHotkeys::<Test>::contains_key(coldkey2));
     });
 }
 
@@ -1237,10 +1298,10 @@ fn test_disassociated_hotkey_passes_nothing_to_the_next_owner() {
             SubtensorModule::disassociate_hotkey(RuntimeOrigin::signed(owner), hotkey),
             Error::<Test>::HotkeyStillInUse
         );
-        assert_ok!(SubtensorModule::try_associate_hotkey(
-            RuntimeOrigin::signed(next_owner),
-            hotkey
-        ));
+        assert_noop!(
+            SubtensorModule::try_associate_hotkey(RuntimeOrigin::signed(next_owner), hotkey),
+            Error::<Test>::NonAssociatedColdKey
+        );
         assert_eq!(Owner::<Test>::get(hotkey), owner);
 
         assert_ok!(SubtensorModule::set_coldkey_auto_stake_hotkey(
