@@ -172,10 +172,6 @@ fn rails_ext() -> sp_io::TestExternalities {
         assert_ok!(Tusd::mint(BASE, &account(0x11), (40_000_000 * UNIT).into()));
         // The first deposit opens the pool at the oracle's price: 100,000 TAO over 64 bins
         // above it, 40 million tUSD over 64 bins below.
-        assert_ok!(SubtensorModule::feed_tao_usd_price(
-            RuntimeOrigin::signed(account(0x0C)),
-            400 * UNIT
-        ));
         let active = pallet_liquidity_book::math::id_of(
             pallet_liquidity_book::math::to_internal(400 * UNIT).unwrap(),
             <Runtime as pallet_liquidity_book::Config>::BinStep::get(),
