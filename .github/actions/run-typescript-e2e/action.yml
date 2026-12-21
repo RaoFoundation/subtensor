@@ -154,6 +154,47 @@ runs:
       shell: bash
       run: echo "$GITHUB_WORKSPACE/ts-tests/node_modules/.bin" >> "$GITHUB_PATH"
 
+    - name: Compute PAPI descriptor cache key
+      id: papi-key
+      shell: bash
+      env:
+        TEST_ENV: ${{ inputs.test }}
+        EXTRA_ENV: ${{ inputs.additional-test }}
+      run: |
+        set -euo pipefail
+        variant=subtensor
+        files=("$SUBTENSOR_LOCALNET_RUNTIME_WASM" ts-tests/pnpm-lock.yaml)
+        if [[ "$TEST_ENV" == *evm* || "$EXTRA_ENV" == *evm* ]]; then
+          variant=ink
+          files+=(ts-tests/ink/bittensor.json)
+        fi
+        digest=$(cat "${files[@]}" | sha256sum | cut -c1-24)
+        echo "variant=$variant" >> "$GITHUB_OUTPUT"
+        echo "key=papi-descriptors-v1-${variant}-${digest}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache PAPI descriptors
+      id: papi-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ts-tests/.papi
+          ts-tests/node_modules/@polkadot-api/descriptors
+        key: ${{ steps.papi-key.outputs.key }}
+
+    - name: Validate restored PAPI descriptors
+      if: steps.papi-cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        VARIANT: ${{ steps.papi-key.outputs.variant }}
+      run: |
+        set -euo pipefail
+        if [[ ! -s ts-tests/.papi/metadata/subtensor.scale ]] \
+          || [[ ! -s ts-tests/.papi/descriptors/dist/index.mjs ]] \
+          || [[ ! -e ts-tests/node_modules/@polkadot-api/descriptors ]] \
+          || [[ "$VARIANT" == "ink" && ! -d ts-tests/.papi/contracts ]]; then
+          rm -rf ts-tests/.papi ts-tests/node_modules/@polkadot-api/descriptors
+        fi
+
     - name: Install lsof (dev foundation RPC port discovery)
       if: inputs.test == 'dev'
       shell: bash
