@@ -72,4 +72,5 @@ jobs:
       # Non-publishing PR check: use the faster self-hosted runner while
       # release callers stay on the ubuntu-latest default.
       linux-x86_64-runner: '"ci-docker-heavy"'
+      cache-build: true
       built-marker-key: ${{ needs.key.outputs.marker }}
