@@ -935,13 +935,21 @@ fn admission_caps_bound_per_block_and_global_opens_and_oversized_validator_flush
             0
         ));
 
-        // Global cap: once TotalPositions hits MAX_TOTAL_POSITIONS, new opens are rejected.
+        // Global 2,048 cap is removed: high TotalPositions must NOT block new opens.
         let saved_total = crate::TotalPositions::<Test>::get();
-        crate::TotalPositions::<Test>::put(crate::MAX_TOTAL_POSITIONS);
-        assert_noop!(
-            Lending::open_short(RuntimeOrigin::signed(bob()), netuid, Q, COLLATERAL, 0),
-            Error::<Test>::TooManyPositions
-        );
+        crate::TotalPositions::<Test>::put(2_048);
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(bob()),
+            netuid,
+            Q,
+            COLLATERAL,
+            0
+        ));
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(bob()),
+            netuid,
+            u64::MAX
+        ));
         crate::TotalPositions::<Test>::put(saved_total);
 
         // Oversized validator basket (> 4 pending deposits) skips synchronous flush in
@@ -1219,5 +1227,135 @@ fn swap_hotkey_basket_weight_is_storage_free_and_zero_on_keep_stake() {
             SubtensorModule::basket_claimed_swap_weight(&old_hk, &Some(NetUid::ROOT), false),
             w_move_before
         );
+    });
+}
+
+#[test]
+fn root_validator_with_many_zero_short_stakers_and_basket_rows_can_swap_hotkey() {
+    new_test_ext().execute_with(|| {
+        let owner_ck = U256::from(500_000);
+        let old_hk = U256::from(500_001);
+        let new_hk = U256::from(500_002);
+        let new_hk_2 = U256::from(500_003);
+
+        fund(&owner_ck, 100 * RAO);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &owner_ck, &old_hk
+        ));
+        pallet_subtensor::NetworkRegisteredAt::<Test>::insert(NetUid::ROOT, 0);
+        pallet_subtensor::NetworksAdded::<Test>::insert(NetUid::ROOT, true);
+
+        // Give 300 (> 256) ordinary zero-short root stakers stake on old_hk.
+        for i in 0..300u64 {
+            let staker = U256::from(600_000 + i);
+            give_stake(staker, old_hk, NetUid::ROOT, RAO);
+        }
+        // Populate 2,500 (> 2,048) BasketClaimed rows on old_hk.
+        for i in 0..2_500u64 {
+            pallet_subtensor::BasketClaimed::<Test>::insert(old_hk, U256::from(700_000 + i), 1i128);
+        }
+
+        // Single-subnet ROOT swap must NOT fail with HotkeySwapTooHeavy.
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner_ck),
+            old_hk,
+            new_hk,
+            Some(NetUid::ROOT),
+            false,
+        ));
+        assert_eq!(
+            pallet_subtensor::BasketClaimed::<Test>::iter_prefix(old_hk).count(),
+            0
+        );
+        assert_eq!(
+            pallet_subtensor::BasketClaimed::<Test>::iter_prefix(new_hk).count(),
+            2_500
+        );
+
+        // Advance past hotkey swap cooldown and verify all-subnets swap also succeeds.
+        frame_system::Pallet::<Test>::set_block_number(100_000);
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner_ck),
+            new_hk,
+            new_hk_2,
+            None,
+            false,
+        ));
+        assert_eq!(
+            pallet_subtensor::BasketClaimed::<Test>::iter_prefix(new_hk).count(),
+            0
+        );
+        assert_eq!(
+            pallet_subtensor::BasketClaimed::<Test>::iter_prefix(new_hk_2).count(),
+            2_500
+        );
+    });
+}
+
+#[test]
+fn on_initialize_caps_due_expiries_and_charges_per_block_and_bounds_basket_holdings_scan() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        ensure_block_began(netuid);
+
+        // 1. Insert 90 (> MAX_DUE_EXPIRIES_PER_BLOCK = 64) ended short-expiry schedule rows
+        //    and 90 (> MAX_DUE_CHARGES_PER_BLOCK = 64) ended charge schedule rows.
+        for i in 0..90u64 {
+            let who = U256::from(800_000 + i);
+            Lending::schedule_end(crate::types::Side::Short, netuid, &who, 0);
+            Lending::schedule_charge(crate::types::Side::Short, netuid, &who, 1);
+        }
+        let expiry_block = Lending::ends_by(crate::types::Side::Short, 0) + 10;
+        System::set_block_number(expiry_block);
+
+        let w1 = <Lending as frame_support::traits::Hooks<u64>>::on_initialize(expiry_block);
+        // Worst-case on_initialize ref_time must stay well below MAXIMUM_BLOCK_WEIGHT (4.0T ps).
+        assert!(
+            w1.ref_time() < 2_000_000_000_000,
+            "on_initialize weight {:?} must stay safely within block budget",
+            w1
+        );
+        // Exactly 64 of the 90 entries per lane were taken; 26 remain in each lane.
+        let remaining_after_1 = crate::Schedule::<Test>::iter().count();
+        assert_eq!(
+            remaining_after_1,
+            (90 - crate::MAX_DUE_EXPIRIES_PER_BLOCK) + (90 - crate::MAX_DUE_CHARGES_PER_BLOCK)
+        );
+
+        // Next block drains the remaining 26 + 26 entries cleanly.
+        System::set_block_number(expiry_block + 1);
+        let _w2 = <Lending as frame_support::traits::Hooks<u64>>::on_initialize(expiry_block + 1);
+        assert_eq!(crate::Schedule::<Test>::iter().count(), 0);
+
+        // 2. Oversized basket holdings (> MAX_HOOK_FLUSH_HOLDINGS = 8) with 1 pending deposit
+        //    must bound the holdings scan to MAX_HOOK_FLUSH_HOLDINGS + 1 = 9 reads and skip flush.
+        ensure_root_network();
+        stake_on_root(bob());
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        for i in 0..20u16 {
+            let n = NetUid::from(100 + i);
+            give_stake(escrow, root_hotkey(), n, 1_000_000);
+        }
+        PendingBasketDeposits::<Test>::insert(
+            root_hotkey(),
+            NetUid::from(100),
+            AlphaBalance::from(1_000_000),
+        );
+        let stake_before = root_stake(bob(), root_hotkey());
+        let (drawn, flush_weight) = SubtensorModule::lending_draw_root_stake_for_burn(
+            &bob(),
+            &root_hotkey(),
+            AlphaBalance::from(10 * RAO),
+        );
+        assert_eq!(drawn.to_u64(), 10 * RAO);
+        assert_eq!(root_stake(bob(), root_hotkey()), stake_before - 10 * RAO);
+        // Bounded lookahead reads: 1 pending + 9 holdings = 10 reads (NOT 20+).
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        assert_eq!(flush_weight, db.reads(10));
+        assert!(PendingBasketDeposits::<Test>::contains_key(
+            root_hotkey(),
+            NetUid::from(100)
+        ));
     });
 }

@@ -257,6 +257,7 @@ class SubtensorModule:
     SubnetOwner = Item('SubtensorModule', 'SubnetOwner', 'AccountId32')
     SubnetOwnerHotkey = Item('SubtensorModule', 'SubnetOwnerHotkey', 'AccountId32')
     LastOwnerHotkeyLostBlock = Item('SubtensorModule', 'LastOwnerHotkeyLostBlock', 'u64')
+    LastOwnerHotkeyPromotedBlock = Item('SubtensorModule', 'LastOwnerHotkeyPromotedBlock', 'u64')
     RecycleOrBurn = Item('SubtensorModule', 'RecycleOrBurn', 'RecycleOrBurnEnum')
     ServingRateLimit = Item('SubtensorModule', 'ServingRateLimit', 'u64')
     Rho = Item('SubtensorModule', 'Rho', 'u16')

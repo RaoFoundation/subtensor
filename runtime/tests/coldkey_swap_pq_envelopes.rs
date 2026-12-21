@@ -160,7 +160,23 @@ fn coldkey_swap_fits_under_normal_max_extrinsic_for_pq_hashed_evm_and_wrappers()
                 falcon1024_gen0_ext,
             );
 
-            // 4. Proxy::proxy wrapper with worst-case auth
+            // 4. Single-layer Utility::as_protected_derivative with worst-case auth
+            let one_layer =
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::as_protected_derivative {
+                    index: 0,
+                    call: Box::new(swap_call.clone()),
+                });
+            let one_layer_len = one_layer.encoded_size() as u32;
+            let one_layer_ext = base_extension_weight(&one_layer)
+                .saturating_add(PqW::slh_dsa_shake_128s_signature_verify(one_layer_len))
+                .saturating_add(PqW::reveal_ml_dsa_commitment());
+            assert_fits(
+                &format!("{name} + Utility::as_protected_derivative + SLH"),
+                one_layer.get_dispatch_info().call_weight,
+                one_layer_ext,
+            );
+
+            // 5. Proxy::proxy wrapper with worst-case auth
             let proxy_wrapped = RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
                 real: sp_runtime::MultiAddress::Id(dest.clone()),
                 force_proxy_type: None,

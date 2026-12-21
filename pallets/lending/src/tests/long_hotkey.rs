@@ -1133,3 +1133,98 @@ fn rename_all_swap_hotkey_keeps_old_hotkey_for_open_long_and_unlocked_buy_long()
         });
     }
 }
+
+#[test]
+fn all_subnets_swap_hotkey_does_not_overflow_256_staking_hotkeys_with_non_moving_position() {
+    new_test_ext().execute_with(|| {
+        let netuid = subnet_with_hank();
+        let validator_ck = Owner::<Test>::get(validator());
+        fund(&validator_ck, 1_000 * RAO);
+        give_stake(validator_ck, validator(), netuid, 2 * LONG_COLLATERAL);
+        Kind::Borrow.open(validator_ck, netuid, validator());
+        assert!(stake_on(validator_ck, validator(), netuid) > 0);
+
+        // Fill `StakingHotkeys(validator_ck)` up to `MAX_STAKING_HOTKEYS` (256),
+        // keeping `validator()` in the list and excluding `new_validator()`.
+        let mut hks = StakingHotkeys::<Test>::get(validator_ck);
+        assert!(hks.contains(&validator()));
+        let mut next_id = 800_000u64;
+        while hks.len() < pallet_subtensor::MAX_STAKING_HOTKEYS as usize {
+            let hk = U256::from(next_id);
+            next_id += 1;
+            if hk != validator() && hk != new_validator() && !hks.contains(&hk) {
+                hks.push(hk);
+            }
+        }
+        StakingHotkeys::<Test>::insert(validator_ck, hks);
+        assert_eq!(
+            StakingHotkeys::<Test>::get(validator_ck).len(),
+            pallet_subtensor::MAX_STAKING_HOTKEYS as usize
+        );
+
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(validator_ck),
+            validator(),
+            new_validator(),
+            None,
+            false,
+        ));
+        let after = StakingHotkeys::<Test>::get(validator_ck);
+        assert!(
+            after.len() <= pallet_subtensor::MAX_STAKING_HOTKEYS as usize,
+            "all-subnets swap must not overflow StakingHotkeys past 256: len={}",
+            after.len()
+        );
+        assert!(
+            after.contains(&validator()),
+            "all-subnets swap must not evict old_hotkey while a non-moving long exists"
+        );
+        // Because validator_ck was at 256 and needs a split, its stake must be retained on old_hotkey.
+        assert!(stake_on(validator_ck, validator(), netuid) > 0);
+        assert_eq!(stake_on(validator_ck, new_validator(), netuid), 0);
+    });
+}
+
+#[test]
+fn all_subnets_swap_hotkey_keeps_old_hotkey_for_dissolving_subnet_stake_and_locked_buy_long() {
+    new_test_ext().execute_with(|| {
+        let netuid1 = subnet_with_hank();
+        let netuid2 = another_subnet(2);
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        let validator_ck = Owner::<Test>::get(validator());
+        fund(&validator_ck, 1_000 * RAO);
+        give_stake(hank(), validator(), netuid1, LONG_COLLATERAL);
+        give_stake(hank(), validator(), netuid2, 2 * LONG_COLLATERAL);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &hank(),
+            netuid2,
+            &validator(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        Kind::Buying.open(hank(), netuid2, validator());
+
+        // Mark netuid2 as dissolving and remove it from active NetworksAdded.
+        pallet_subtensor::SubnetState::<Test>::insert(
+            netuid2,
+            pallet_subtensor::SubnetLifecycleState::Dissolving,
+        );
+        pallet_subtensor::NetworksAdded::<Test>::remove(netuid2);
+
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(validator_ck),
+            validator(),
+            new_validator(),
+            None,
+            false,
+        ));
+        let hotkeys = StakingHotkeys::<Test>::get(hank());
+        assert!(
+            hotkeys.contains(&validator()),
+            "all-subnets swap must keep old_hotkey when dissolving-subnet stake/buy-long stays"
+        );
+        assert!(hotkeys.contains(&new_validator()));
+    });
+}

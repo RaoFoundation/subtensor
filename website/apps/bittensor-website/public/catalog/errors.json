@@ -7026,6 +7026,24 @@
         }
       ]
     },
+    "SubnetOwnerRemarkTooLong": {
+      "code": "invalid_argument",
+      "description": "The remark payload passed to `SubtensorModule.subnet_owner_remark` exceeds the 256-byte limit. Shorten the remark to at most 256 bytes and retry.",
+      "docs_url": "/docs/errors/chain/SubnetOwnerRemarkTooLong",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SubnetOwnerRemarkTooLong/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 535,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L535",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
     "SubtokenDisabled": {
       "code": "subtoken_disabled",
       "description": "The subnet's alpha token is not yet enabled, so staking, swapping, and trading on it are blocked until the owner runs `btcli hparams start` after registration. Check readiness with `btcli hparams check-start`.",

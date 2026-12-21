@@ -39,15 +39,12 @@ type LockAllowed = LockCalls;
 /// `Registration`: acquire a slot (POW or by burn).
 type RegistrationAllowed = (PowRegistrationCalls, BurnedRegistrationCalls);
 
-/// `Owner`: run a subnet you own — subnet identity, the owner-settable admin
-/// config, and `System::remark` / `remark_with_event` (for remark-based
-/// ownership challenges). Excludes root-only admin (it can't pass `ensure_root`),
-/// owner-key rotation, and privileged `System` calls.
-type OwnerAllowed = (
-    SubnetIdentityCalls,
-    SubnetManagementCalls,
-    SystemRemarkCalls,
-);
+/// `Owner`: run a subnet you own — subnet identity (including bounded,
+/// netuid-scoped `SubtensorModule::subnet_owner_remark`) and the owner-settable
+/// admin config. Excludes `System::remark` / `System::remark_with_event`,
+/// root-only admin (it can't pass `ensure_root`), owner-key rotation, and
+/// privileged `System` calls.
+type OwnerAllowed = (SubnetIdentityCalls, SubnetManagementCalls);
 
 /// `SubnetLeaseBeneficiary`: operate a leased subnet (activation, identity, the
 /// owner-settable subnet management config, and the subnet's service).
@@ -153,6 +150,7 @@ type NonTransferAllowed = (
     SubnetIdentityCalls,
     SubnetActivationCalls,
     LockCalls,
+    StakeAndLockCalls,
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,
@@ -202,6 +200,7 @@ type NonCriticalAllowed = (
     SubnetIdentityCalls,
     SubnetActivationCalls,
     LockCalls,
+    StakeAndLockCalls,
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,
@@ -769,7 +768,8 @@ mod tests {
                 | &group_calls::<RootRegistrationCalls>())
                 | &(&group_calls::<HotkeySwapCalls>() | &group_calls::<ColdkeySwapCalls>()));
         let denied = &denied | &group_calls::<(EvmCalls, ContractsCalls, CrowdloanCalls)>();
-        let denied = &denied | &group_calls::<(LockCalls, SubtensorValueCalls, SudoCalls)>();
+        let denied = &denied
+            | &group_calls::<(LockCalls, StakeAndLockCalls, SubtensorValueCalls, SudoCalls)>();
         let denied = &denied | &group_calls::<MultisigCalls>();
         let denied = &denied
             | &group_calls::<(
@@ -1318,9 +1318,10 @@ mod tests {
         assert!(owner.contains("AdminUtils::sudo_set_activity_cutoff_factor"));
         assert!(owner.contains("SubtensorModule::set_tempo"));
         assert!(owner.contains("SubtensorModule::set_activity_cutoff_factor"));
-        // Remark calls for remark-based ownership challenges.
-        assert!(owner.contains("System::remark"));
-        assert!(owner.contains("System::remark_with_event"));
+        // Bounded, netuid-scoped owner remark replaces unbounded System::remark*.
+        assert!(owner.contains("SubtensorModule::subnet_owner_remark"));
+        assert!(!owner.contains("System::remark"));
+        assert!(!owner.contains("System::remark_with_event"));
         // Privileged System calls remain denied.
         assert!(!owner.contains("System::set_code"));
         assert!(!owner.contains("System::set_storage"));
@@ -1330,11 +1331,26 @@ mod tests {
         assert!(!owner.contains("AdminUtils::swap_authorities"));
         // Never owner-key rotation.
         assert!(!owner.contains("AdminUtils::sudo_set_sn_owner_hotkey"));
-        // Exactly subnet identity, owner-settable management config, and System remark calls.
-        let expected = &(&group_calls::<SubnetIdentityCalls>()
-            | &group_calls::<SubnetManagementCalls>())
-            | &group_calls::<SystemRemarkCalls>();
+        // Exactly subnet identity (including subnet_owner_remark) and owner-settable management config.
+        let expected =
+            &group_calls::<SubnetIdentityCalls>() | &group_calls::<SubnetManagementCalls>();
         assert_eq!(owner, &expected | &group_calls::<UniversalGrantCalls>());
+
+        // Verify direct filter execution for ProxyType::Owner.
+        let remark_call =
+            RuntimeCall::SubtensorModule(pallet_subtensor::Call::subnet_owner_remark {
+                netuid: subtensor_runtime_common::NetUid::from(1u16),
+                remark: b"ownership-challenge".to_vec(),
+            });
+        let sys_remark = RuntimeCall::System(frame_system::Call::remark {
+            remark: b"x".to_vec(),
+        });
+        let sys_remark_event = RuntimeCall::System(frame_system::Call::remark_with_event {
+            remark: b"x".to_vec(),
+        });
+        assert!(proxy_type_filter(&ProxyType::Owner, &remark_call));
+        assert!(!proxy_type_filter(&ProxyType::Owner, &sys_remark));
+        assert!(!proxy_type_filter(&ProxyType::Owner, &sys_remark_event));
     }
 
     #[test]
@@ -1400,7 +1416,6 @@ mod tests {
         assert_eq!(
             allowed_calls(ProxyType::Lock),
             expected(&[
-                "SubtensorModule::add_stake_and_lock",
                 "SubtensorModule::lock_stake",
                 "SubtensorModule::move_lock",
                 "SubtensorModule::set_perpetual_lock",
@@ -1525,6 +1540,7 @@ mod tests {
             GammaDepositAuthorityCalls,
             ServiceCalls,
             LockCalls,
+            StakeAndLockCalls,
             SubtensorValueCalls,
             OwnerKeyCalls,
         )>();
@@ -2257,6 +2273,16 @@ mod tests {
             &ProxyType::SudoUncheckedSetCode,
             &checked
         ));
+    }
+
+    #[test]
+    fn add_stake_and_lock_proxy_permissions_are_least_privilege() {
+        let call_name = "SubtensorModule::add_stake_and_lock";
+        assert!(!allowed_calls(ProxyType::Lock).contains(call_name));
+        assert!(!allowed_calls(ProxyType::Staking).contains(call_name));
+        assert!(allowed_calls(ProxyType::NonTransfer).contains(call_name));
+        assert!(allowed_calls(ProxyType::NonCritical).contains(call_name));
+        assert!(allowed_calls(ProxyType::Any).contains(call_name));
     }
 }
 

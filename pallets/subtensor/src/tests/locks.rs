@@ -6207,3 +6207,111 @@ fn test_lazy_owner_policy_settlement_matches_aggregates_across_multiple_transiti
         );
     });
 }
+
+#[test]
+fn swap_hotkey_v2_keep_stake_true_retains_ordinary_locks_and_false_does_not_refund_unmetered_work()
+{
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let owner = U256::from(500);
+        let old_hk = U256::from(501);
+        let new_hk = U256::from(502);
+        let new_hk_2 = U256::from(503);
+        let staker = U256::from(504);
+
+        add_network_disable_commit_reveal(netuid, 100, 0);
+        register_ok_neuron(netuid, old_hk, owner, 0);
+        add_balance_to_coldkey_account(&owner, TaoBalance::from(100_000_000_000u64));
+        add_balance_to_coldkey_account(&staker, TaoBalance::from(100_000_000_000u64));
+        assert_ok!(SubtensorModule::add_stake(
+            RuntimeOrigin::signed(staker),
+            old_hk,
+            netuid,
+            TaoBalance::from(10_000_000_000u64),
+        ));
+        let staked =
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&old_hk, &staker, netuid);
+        assert_ok!(SubtensorModule::lock_stake(
+            RuntimeOrigin::signed(staker),
+            old_hk,
+            netuid,
+            staked,
+        ));
+        assert!(Lock::<Test>::contains_key((staker, netuid, old_hk)));
+
+        // 1. keep_stake = true: ordinary locks MUST stay on old_hk (no unbounded migration).
+        let keep_post = SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner),
+            old_hk,
+            new_hk,
+            Some(netuid),
+            true,
+        )
+        .expect("keep_stake = true succeeds");
+        assert!(keep_post.actual_weight.is_some());
+        assert!(
+            Lock::<Test>::contains_key((staker, netuid, old_hk)),
+            "keep_stake = true must retain ordinary locks on old_hotkey"
+        );
+        assert!(
+            !Lock::<Test>::contains_key((staker, netuid, new_hk)),
+            "keep_stake = true must not migrate ordinary locks to new_hotkey"
+        );
+
+        // 2. keep_stake = false: moves stake + ordinary locks and does not refund unmetered work.
+        System::set_block_number(100_000);
+        let move_post = SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner),
+            old_hk,
+            new_hk_2,
+            Some(netuid),
+            false,
+        )
+        .expect("keep_stake = false succeeds");
+        assert_eq!(
+            move_post.actual_weight, None,
+            "keep_stake = false must not refund unmetered loop work"
+        );
+        assert!(!Lock::<Test>::contains_key((staker, netuid, old_hk)));
+        assert!(Lock::<Test>::contains_key((staker, netuid, new_hk_2)));
+    });
+}
+
+#[test]
+fn same_block_owner_hotkey_promotion_and_demotion_is_forbidden() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let owner = U256::from(600);
+        let hk_a = U256::from(601);
+        let hk_b = U256::from(602);
+        let hk_c = U256::from(603);
+
+        add_network_disable_commit_reveal(netuid, 100, 0);
+        SubnetOwner::<Test>::insert(netuid, owner);
+        Owner::<Test>::insert(hk_a, owner);
+        Owner::<Test>::insert(hk_b, owner);
+        Owner::<Test>::insert(hk_c, owner);
+        SubnetOwnerHotkey::<Test>::insert(netuid, hk_a);
+
+        // Promote hk_b at block 10.
+        System::set_block_number(10);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_b));
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_b);
+
+        // Same-block demotion of hk_b -> hk_c at block 10 must be rejected.
+        assert_noop!(
+            SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_c),
+            Error::<Test>::TxRateLimitExceeded
+        );
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_b);
+
+        // Next block (11): demotion succeeds cleanly.
+        System::set_block_number(11);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_c));
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_c);
+        assert_eq!(
+            LastOwnerHotkeyLostBlock::<Test>::get(netuid, hk_b),
+            Some(11u64)
+        );
+    });
+}

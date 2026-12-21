@@ -251,6 +251,7 @@ fn the_collateral_of_a_long_gets_the_pot_share_of_staked_alpha_less_its_debt() {
                 long_shares: own,
                 pot_taken: own - LIFT,
                 returned_alpha: split.returned_alpha,
+                flush_weight: frame_support::weights::Weight::zero(),
             }
         );
         assert_eq!(pot(netuid), split.pot - own + LIFT);
@@ -535,6 +536,7 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
                 long_shares: shares,
                 pot_taken: refunds,
                 returned_alpha: split.returned_alpha,
+                flush_weight: frame_support::weights::Weight::zero(),
             }
         );
         assert_eq!(pot(netuid), pot_before + from_shorts - refunds);
@@ -877,6 +879,7 @@ fn each_share_is_on_the_pot_plus_the_lift_total_and_each_debt_is_deducted_from_i
                 long_shares: share_one + share_two,
                 pot_taken: share_one + share_two - lift_one - lift_two,
                 returned_alpha: split.returned_alpha,
+                flush_weight: frame_support::weights::Weight::zero(),
             }
         );
 

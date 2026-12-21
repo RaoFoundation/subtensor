@@ -705,13 +705,21 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
         }
         // About one in eighteen of the 150 in a hundred of 1,800 blocks.
         assert!((1..=30).contains(&charged), "{charged}");
-        // The last block of the window fires all that are left, and reads a few keys and
-        // those positions.
-        begin_block(3_599);
-        Lending::step_debt_indexes(3_599);
-        let collected = Lending::collect_due(3_599);
-        assert_eq!(collected.taken(), 150 - charged);
-        assert!(collected.reads <= 5 + collected.taken());
+        // The last block of the window (and subsequent blocks under the per-block cap)
+        // fire all that are left, and each block reads only a few keys plus the positions
+        // it charged.
+        let mut drain_block = 3_599u64;
+        while charged < 150 {
+            begin_block(drain_block);
+            Lending::step_debt_indexes(drain_block);
+            let collected = Lending::collect_due(drain_block);
+            assert!(collected.taken() > 0);
+            assert!(collected.taken() as usize <= crate::MAX_DUE_CHARGES_PER_BLOCK);
+            assert!(collected.reads <= 5 + collected.taken());
+            charged += collected.taken();
+            drain_block += 1;
+        }
+        assert_eq!(charged, 150);
         assert_invariants();
     });
 }
