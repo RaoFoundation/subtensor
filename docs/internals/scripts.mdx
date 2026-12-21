@@ -25,7 +25,7 @@ Do not remove or rename these without updating their consumers.
 | `install_build_env.sh` | `check-bittensor-e2e-tests.yml`, `docker-localnet.yml`, `Dockerfile-localnet` |
 | `install_prebuilt_binaries.sh` | `Dockerfile-localnet` |
 | `localnet.sh` | E2E CI, `Dockerfile-localnet`, SDK EVM setup, and the [local development guide](/docs/guides/local-development) — spins up a local dev chain (writes `specs/local.json`, gitignored) |
-| `localnet_patch.sh` | E2E CI and `docker-localnet.yml` |
+| `localnet_patch.sh` | `docker-localnet.yml` |
 | `srtool/build-srtool-image.sh` | `release-train.yml`, `publish-deployed-runtime.yml`, `srtool-image.yml`, `verify-upgrade.sh` — builds the local srtool Docker image from source; with `SRTOOL_USE_PREBUILT=1` (the release train's main build only) it uses the image pinned by digest in `srtool/prebuilt-image` when that image was built from the current recipe |
 
 ## Chainspec files
