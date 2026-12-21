@@ -2246,9 +2246,9 @@ impl Client {
         fee_check: Option<&dyn Fn(u128) -> Result<(), CoreError>>,
         metadata_hash: MetadataHashMode,
     ) -> Result<TxOutcome, CoreError> {
-        let next_key = self.query("MevShield", "NextKey", &[], None)?;
-        let public_key = value_bytes(&next_key)
-            .ok_or_else(|| CoreError::Rpc("MevShield.NextKey is unavailable".into()))?;
+        // Validate the endpoint and refresh runtime metadata before reserving
+        // nonces so no application RPC precedes endpoint validation.
+        let _ = self.current_runtime()?;
         let nonce = if is_rotating_crypto(signer.crypto_type()) {
             None
         } else {
@@ -2269,6 +2269,12 @@ impl Client {
                 check(self.shielded_fee_at_context(call_data, signer, &context)?)?;
             }
             let (inner, inner_hash) = self.sign_prepared(call_data, signer, &context, 1)?;
+            // Fetch NextKey immediately before sealing so preparation and
+            // fee-query RPCs cannot straddle a block rotation.
+            let next_key =
+                self.query_with_runtime(&context.runtime, "MevShield", "NextKey", &[], None)?;
+            let public_key = value_bytes(&next_key)
+                .ok_or_else(|| CoreError::Rpc("MevShield.NextKey is unavailable".into()))?;
             let envelope = prepare_shielded_envelope(
                 context.params.nonce,
                 |_, _| Ok((inner.clone(), inner_hash)),
