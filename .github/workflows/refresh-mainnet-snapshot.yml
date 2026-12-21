@@ -258,30 +258,38 @@ jobs:
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
 
       - name: Create state snapshot
+        env:
+          NETWORK_NAME: ${{ matrix.network.name }}
+          NETWORK_URI: ${{ matrix.network.uri }}
+          NETWORK_GENESIS: ${{ matrix.network.genesis }}
+          BLOCK_HASH: ${{ steps.source.outputs.block-hash }}
+          BLOCK_NUMBER: ${{ steps.source.outputs.block-number }}
+          STATE_ROOT: ${{ steps.source.outputs.state-root }}
+          SPEC_NAME: ${{ steps.source.outputs.spec-name }}
+          SPEC_VERSION: ${{ steps.source.outputs.spec-version }}
         run: |
           set -euo pipefail
-          snapshot="${{ matrix.network.name }}.snap"
-          manifest="${{ matrix.network.name }}.manifest.json"
-          expected_state_root="${{ steps.source.outputs.state-root }}"
+          snapshot="${NETWORK_NAME}.snap"
+          manifest="${NETWORK_NAME}.manifest.json"
           # Fails unless the scraped state root equals the pinned header's.
           .github/scripts/try-runtime-verified-snapshot.sh create \
-            "${{ matrix.network.name }}" \
-            "${{ matrix.network.uri }}" \
-            "${{ steps.source.outputs.block-hash }}" \
-            "$expected_state_root" \
+            "$NETWORK_NAME" \
+            "$NETWORK_URI" \
+            "$BLOCK_HASH" \
+            "$STATE_ROOT" \
             "$snapshot"
 
           snapshot_size=$(stat -c '%s' "$snapshot")
           snapshot_sha=$(sha256sum "$snapshot" | awk '{print $1}')
           created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           jq -n \
-            --arg network "${{ matrix.network.name }}" \
-            --arg genesis "${{ matrix.network.genesis }}" \
-            --arg block_hash "${{ steps.source.outputs.block-hash }}" \
-            --argjson block_number "${{ steps.source.outputs.block-number }}" \
-            --arg state_root "$expected_state_root" \
-            --arg spec_name "${{ steps.source.outputs.spec-name }}" \
-            --argjson spec_version "${{ steps.source.outputs.spec-version }}" \
+            --arg network "$NETWORK_NAME" \
+            --arg genesis "$NETWORK_GENESIS" \
+            --arg block_hash "$BLOCK_HASH" \
+            --argjson block_number "$BLOCK_NUMBER" \
+            --arg state_root "$STATE_ROOT" \
+            --arg spec_name "$SPEC_NAME" \
+            --argjson spec_version "$SPEC_VERSION" \
             --arg cli_version "$TRY_RUNTIME_VERSION" \
             --arg created_at "$created_at" \
             --arg producer_sha "$GITHUB_SHA" \

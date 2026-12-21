@@ -382,22 +382,29 @@ jobs:
           # Same client count as the nightly refresh; a single client cannot
           # scrape devnet within the job timeout.
           SNAPSHOT_RPC_CLIENTS: "4"
+          NETWORK_NAME: ${{ matrix.network.name }}
+          NETWORK_URI: ${{ matrix.network.uri }}
+          BLOCK_HASH: ${{ steps.source.outputs.block-hash }}
+          BLOCK_NUMBER: ${{ steps.source.outputs.block-number }}
+          STATE_ROOT: ${{ steps.source.outputs.state-root }}
+          SPEC_NAME: ${{ steps.source.outputs.spec-name }}
+          SPEC_VERSION: ${{ steps.source.outputs.spec-version }}
         run: |
           set -euo pipefail
-          snapshot="$RUNNER_TEMP/fresh-${{ matrix.network.name }}.snap"
+          snapshot="$RUNNER_TEMP/fresh-${NETWORK_NAME}.snap"
           started=$(date -u +%s)
           .github/scripts/try-runtime-verified-snapshot.sh create \
-            "${{ matrix.network.name }}" \
-            "${{ matrix.network.uri }}" \
-            "${{ steps.source.outputs.block-hash }}" \
-            "${{ steps.source.outputs.state-root }}" \
+            "$NETWORK_NAME" \
+            "$NETWORK_URI" \
+            "$BLOCK_HASH" \
+            "$STATE_ROOT" \
             "$snapshot"
           echo "TRY_RUNTIME_SNAP=$snapshot" >> "$GITHUB_ENV"
           {
-            echo "### ${{ matrix.network.name }} fresh state"
-            echo "- Finalized block: ${{ steps.source.outputs.block-number }} (${{ steps.source.outputs.block-hash }})"
-            echo "- Runtime: ${{ steps.source.outputs.spec-name }}/${{ steps.source.outputs.spec-version }}"
-            echo "- State root verified: ${{ steps.source.outputs.state-root }}"
+            echo "### ${NETWORK_NAME} fresh state"
+            echo "- Finalized block: ${BLOCK_NUMBER} (${BLOCK_HASH})"
+            echo "- Runtime: ${SPEC_NAME}/${SPEC_VERSION}"
+            echo "- State root verified: ${STATE_ROOT}"
             echo "- Scrape: $(($(date -u +%s) - started))s"
           } >> "$GITHUB_STEP_SUMMARY"
 

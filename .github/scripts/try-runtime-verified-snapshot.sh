@@ -45,19 +45,35 @@ resolve() {
 
   local finalized_hash header number_hex finalized_number state_root
   finalized_hash=$(rpc chain_getFinalizedHead '[]' | jq -er '.result')
+  if [[ ! "$finalized_hash" =~ ^0x[0-9a-fA-F]{64}$ ]]; then
+    echo "::error::$network endpoint returned invalid finalized block hash: $finalized_hash" >&2
+    exit 1
+  fi
   header=$(rpc chain_getHeader "[\"$finalized_hash\"]")
   number_hex=$(jq -er '.result.number' <<< "$header")
+  if [[ ! "$number_hex" =~ ^0x[0-9a-fA-F]{1,16}$ ]]; then
+    echo "::error::$network header at $finalized_hash returned invalid block number: $number_hex" >&2
+    exit 1
+  fi
   finalized_number=$((16#${number_hex#0x}))
   state_root=$(jq -er '.result.stateRoot' <<< "$header")
   if [[ ! "$state_root" =~ ^0x[0-9a-f]{64}$ ]]; then
-    echo "::error::$network header at $finalized_hash returned invalid stateRoot: $state_root"
+    echo "::error::$network header at $finalized_hash returned invalid stateRoot: $state_root" >&2
     exit 1
   fi
 
   local runtime_version spec_name spec_version
   runtime_version=$(rpc state_getRuntimeVersion "[\"$finalized_hash\"]")
   spec_name=$(jq -er '.result.specName' <<< "$runtime_version")
+  if [[ ! "$spec_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "::error::$network runtime at $finalized_hash returned invalid specName: $spec_name" >&2
+    exit 1
+  fi
   spec_version=$(jq -er '.result.specVersion' <<< "$runtime_version")
+  if [[ ! "$spec_version" =~ ^[0-9]+$ ]]; then
+    echo "::error::$network runtime at $finalized_hash returned invalid specVersion: $spec_version" >&2
+    exit 1
+  fi
 
   echo "finalized block: $finalized_number ($finalized_hash, stateRoot=$state_root)"
   echo "runtime: $spec_name/$spec_version"
@@ -77,6 +93,10 @@ create() {
   local clients="${SNAPSHOT_RPC_CLIENTS:-1}"
   if [[ ! "$clients" =~ ^[1-9][0-9]*$ ]]; then
     echo "invalid SNAPSHOT_RPC_CLIENTS: $clients" >&2
+    exit 2
+  fi
+  if [[ ! "$block_hash" =~ ^0x[0-9a-fA-F]{64}$ ]]; then
+    echo "invalid BLOCK_HASH: $block_hash" >&2
     exit 2
   fi
   if [[ ! "$expected_state_root" =~ ^0x[0-9a-f]{64}$ ]]; then
