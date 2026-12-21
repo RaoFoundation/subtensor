@@ -80,18 +80,18 @@ impl<T: Config> Pallet<T> {
         let mut finished = false;
         for _ in 0..TOTALS_NETUIDS_PER_BLOCK {
             let id = NetUid::from(netuid);
-            if Markets::<T>::contains_key(id) {
-                if let Ok(market) = Self::live_market(id) {
-                    let stake = T::Staking::staked(&vault, id).into();
-                    Self::consider_totals(
-                        &mut pending,
-                        &policy,
-                        now,
-                        SpokeAsset::Alpha(id),
-                        stake,
-                        market.shares,
-                    );
-                }
+            if Markets::<T>::contains_key(id)
+                && let Ok(market) = Self::live_market(id)
+            {
+                let stake = T::Staking::staked(&vault, id).into();
+                Self::consider_totals(
+                    &mut pending,
+                    &policy,
+                    now,
+                    SpokeAsset::Alpha(id),
+                    stake,
+                    market.shares,
+                );
             }
             netuid = netuid.saturating_add(1);
             if netuid >= bound {
