@@ -6,7 +6,7 @@ use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use sp_core::ed25519;
 use sp_runtime::traits::TransactionExtension;
 use std::sync::LazyLock;
-use subtensor_hashed::{Commitment, falcon, mldsa};
+use subtensor_hashed::{falcon, mldsa};
 
 /// Construct finite canonical values from metadata, trying other enum variants
 /// when a recursive branch cannot terminate. Unknown or uninhabited types are
@@ -75,7 +75,7 @@ enum Mode {
 struct FalconFixture {
     wallet: super::falcon::Wallet,
     public_key: Vec<u8>,
-    next_commitment: Commitment,
+    next_commitment: mldsa::Commitment,
 }
 
 impl FalconFixture {
@@ -128,7 +128,7 @@ struct MatrixFixtures {
     hashed_ms_descriptor: mldsa::Descriptor,
     hashed_ms_account: AccountId,
     hashed_ms_public_key: mldsa::PublicKeyBytes,
-    hashed_ms_next_commitment: Commitment,
+    hashed_ms_next_commitment: mldsa::Commitment,
     fixed_ms_wallet: super::mldsa::stateless::Wallet,
     fixed_ms_public_key: mldsa::PublicKeyBytes,
     falcon_6: FalconFixture,
@@ -391,7 +391,7 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
     // Warm the shared read-only PQ fixtures once before fanning out across threads.
     let _ = MatrixFixtures::get();
     let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
+        .map_or(1, std::num::NonZeroUsize::get)
         .min(16)
         .min(cases.len().max(1));
     let chunk_size = cases.len().div_ceil(workers).max(1);

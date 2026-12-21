@@ -107,6 +107,15 @@ runs:
         SKIP_WASM_BUILD: "1"
       run: cargo test --locked -p bittensor-core --features pq-prover --test e2e --no-run
 
+    # Runtime Checks builds the Python extension wheel in release mode with
+    # default features (including pq-prover); warming its Rust crates here
+    # avoids cold C/Rust rebuilds on PRs that touch Cargo.toml or sdk/.
+    - name: Warm bittensor-core-py wheel release artifacts
+      shell: bash
+      env:
+        SKIP_WASM_BUILD: "1"
+      run: cargo build --release --locked -p bittensor-core-py
+
     # The TypeScript SDK native addon and wasm bindings have their own manifest
     # and feature set; warming them here keeps PR builds hot even when no recent
     # main push touched sdk/bittensor-ts.

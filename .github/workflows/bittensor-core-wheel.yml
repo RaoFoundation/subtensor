@@ -49,11 +49,16 @@ jobs:
       - uses: ./.github/actions/rust-setup
         if: steps.cache.outputs.cache-hit != 'true'
 
-      # Checksum-pinned release binary, as in release-train.yml.
+      # Checksum-pinned release binary, as in release-train.yml; skipped when
+      # preinstalled in the runner image.
       - name: Install uv
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          if command -v uv >/dev/null 2>&1; then
+            uv --version
+            exit 0
+          fi
           [ "$(uname -m)" = x86_64 ] || { echo "this job only installs the pinned x86_64 uv"; exit 1; }
           mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
           curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
