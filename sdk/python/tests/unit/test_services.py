@@ -449,9 +449,9 @@ class TestLoad:
     def test_a_publisher_too_long_for_an_address_is_not_read_as_one(self, web):
         long = {"netuid": 1, "hotkey": "5" * 1_000_000}
         web.pages[DOC_URL] = document(publishers=[long, {"netuid": 1, "hotkey": ALICE_HOT}])
-        started = time.monotonic()
+        started = time.process_time()
         assert load().hotkey == ALICE_HOT
-        assert time.monotonic() - started < 2
+        assert time.process_time() - started < 2
 
     def test_a_document_on_this_machine_is_read_as_on_a_localnet(self, web):
         local = "http://127.0.0.1:8080/services.json"
@@ -575,11 +575,11 @@ class TestLoad:
             "x-many:\n" + "  <<: *a\n" * 100_000 + "paths: {/x: {get: {operationId: getX}}}\n"
         )
         web.pages[SPEC_URL] = Response(200, {}, text.encode())
-        started = time.monotonic()
+        started = time.process_time()
         read = load().operation("getX").spec
         assert (read["x-one"], read["x-two"]) == ({"x": 1, "y": 9}, {"x": 1, "y": 3})
         assert read["x-many"] == {"x": 1, "y": 2} and read["x-none"] == {"y": 4}
-        assert time.monotonic() - started < 2
+        assert time.process_time() - started < 2
 
     def test_a_yaml_spec_needs_libyaml(self, web, monkeypatch):
         import yaml
@@ -1426,11 +1426,11 @@ class TestOperations:
         api = spec()
         whole = shape(api) or {}
         web.pages[SPEC_URL] = api
-        started = time.monotonic()
+        started = time.process_time()
         service = load()
         # Their schemas, by input, as a call reads them.
         offered = {name: [*service.operations[name]._schemas] for name in whole}
-        assert time.monotonic() - started < 2
+        assert time.process_time() - started < 2
         past = [skip.reason for skip in service.skipped if skip.path == SPEC_URL]
         assert (offered, past) == (whole, [] if whole else [PAST])
 

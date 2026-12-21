@@ -502,7 +502,7 @@ fn a_runtime_with_no_lending_admits_every_swap_and_settles_nothing() {
         Ok(Weight::zero())
     );
     assert_eq!(
-        <() as LendingInterface<U256>>::coldkey_swap_weight(),
+        <() as LendingInterface<U256>>::coldkey_swap_weight(Weight::zero()),
         Weight::zero()
     );
     assert_eq!(

@@ -13,7 +13,7 @@ deferred dividends stay untouched. Preview an exact slice with `basket_redeem_pr
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.redeem_basket`](/code/pallets/subtensor/src/macros/dispatches.rs#L3459-L3469) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.redeem_basket`](/code/pallets/subtensor/src/macros/dispatches.rs#L3503-L3513) |
 
 ## Parameters
 
@@ -64,7 +64,7 @@ result = sub.execute_tool("redeem_basket", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.redeem_basket` — [`pallets/subtensor/src/macros/dispatches.rs#L3461`](/code/pallets/subtensor/src/macros/dispatches.rs#L3459-L3469):
+`SubtensorModule.redeem_basket` — [`pallets/subtensor/src/macros/dispatches.rs#L3505`](/code/pallets/subtensor/src/macros/dispatches.rs#L3503-L3513):
 
 ```rust
 #[pallet::call_index(181)]

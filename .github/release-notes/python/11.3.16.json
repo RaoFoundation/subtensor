@@ -6,6 +6,6 @@
   ],
   "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v601-upgrade/page.tsx",
   "public_path": "/releases/v601-upgrade",
-  "audiences": ["Python SDK users", "miners and validators"],
-  "summary": "Bittensor 11.3.16 and bittensor-core 0.1.23 ship the paired Python SDK release for runtime spec 601. Routes bare 40-hex EVM transfer recipients correctly, validates bytesN precompile argument lengths, and deduplicates batched storage keys in bittensor-core so repeated keys resolve to their stored values."
+  "audiences": ["Python SDK users", "wallets and indexers", "subnet owners"],
+  "summary": "Bittensor 11.3.16 and bittensor-core 0.1.23 ship the paired Python SDK release for runtime spec 601. Generated bindings expose the storage-backed native fee parameters, coldkey and hotkey swap costs, global swap-fee fallback, and wallet position limit, together with their root and sudo administrative calls. Coldkey-swap preflight reads ColdkeySwapCost from TransactionFeeParameters storage at the preview block, falling back to the spec-600 SubtensorModule.KeySwapCost runtime constant when the storage value is absent, so protected-account setup displays and checks the actual cost. Root-claim fee previews use NextFeeMultiplier to include dynamic congestion pricing."
 }

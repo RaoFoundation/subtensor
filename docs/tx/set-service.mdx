@@ -15,7 +15,7 @@ service.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_service`](/code/pallets/subtensor/src/macros/dispatches.rs#L3334-L3343) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_service`](/code/pallets/subtensor/src/macros/dispatches.rs#L3378-L3387) |
 
 ## Parameters
 
@@ -68,7 +68,7 @@ result = sub.execute_tool("set_service", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.set_service` — [`pallets/subtensor/src/macros/dispatches.rs#L3336`](/code/pallets/subtensor/src/macros/dispatches.rs#L3334-L3343):
+`SubtensorModule.set_service` — [`pallets/subtensor/src/macros/dispatches.rs#L3380`](/code/pallets/subtensor/src/macros/dispatches.rs#L3378-L3387):
 
 ```rust
 #[pallet::call_index(169)]

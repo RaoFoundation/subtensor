@@ -3952,7 +3952,7 @@ mod pallet_benchmarks {
         }
 
         Owner::<T>::insert(&old_hotkey, &coldkey);
-        let cost = T::KeySwapOnSubnetCost::get();
+        let cost = Subtensor::<T>::get_key_swap_on_subnet_cost();
         let ed = <T as pallet_balances::Config>::ExistentialDeposit::get();
         add_balance_to_coldkey_account::<T>(&coldkey, cost + ed);
 

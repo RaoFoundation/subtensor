@@ -25,10 +25,9 @@ const releases: Release[] = [
   {
     tag: 'v601',
     date: 'Proposed',
-    title: 'The Flow Gate',
+    title: 'Locked collateral and configurable fees',
     summary:
-      'Credited flow ranks subnets at the emission gate. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call. ' +
-      'Raises the runtime spec from 600 to 601 and ships Python SDK 11.3.16 / bittensor-core 0.1.23.',
+      'Buy-longs accept conviction-locked alpha, wallet positions are capped at 256, native and swap fees become storage-backed and root-tunable, and transaction fees go to the block author.',
     href: '/releases/v601-upgrade',
   },
   {

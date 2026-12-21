@@ -490,7 +490,7 @@ where
         // calls (never proxy or batch; both are declared Normal).
         self.inner
             .weight(call)
-            .saturating_add(T::DbWeight::get().reads(7))
+            .saturating_add(T::DbWeight::get().reads(8))
             .saturating_add(T::fee_discount_overhead(call))
     }
 

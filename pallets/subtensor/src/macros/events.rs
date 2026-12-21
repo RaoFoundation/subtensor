@@ -1190,5 +1190,16 @@ mod events {
             /// Holder's remaining owed shares on this validator after redemption.
             remaining_shares: u64,
         },
+        /// A buying long's collateral sale reduced its conviction lock.
+        LendingBuyLongLockReduced {
+            /// Owner of the buying long.
+            coldkey: T::AccountId,
+            /// Hotkey whose individual and aggregate lock were reduced.
+            hotkey: T::AccountId,
+            /// Subnet of the position.
+            netuid: NetUid,
+            /// Conviction-locked collateral consumed by the sale.
+            amount: AlphaBalance,
+        },
     }
 }

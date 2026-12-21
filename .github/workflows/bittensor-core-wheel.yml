@@ -16,7 +16,7 @@ on:
 jobs:
   build:
     name: build bittensor-core wheel
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     permissions:
       contents: read
     # Deliberately unprivileged on every event, main pushes included: the build
@@ -49,11 +49,16 @@ jobs:
       - uses: ./.github/actions/rust-setup
         if: steps.cache.outputs.cache-hit != 'true'
 
-      # Checksum-pinned release binary, as in release-train.yml.
+      # Checksum-pinned release binary, as in release-train.yml; skipped when
+      # preinstalled in the runner image.
       - name: Install uv
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          if command -v uv >/dev/null 2>&1; then
+            uv --version
+            exit 0
+          fi
           [ "$(uname -m)" = x86_64 ] || { echo "this job only installs the pinned x86_64 uv"; exit 1; }
           mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
           curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
@@ -95,8 +100,9 @@ jobs:
             echo "- Wheel: \`$(basename "${wheels[0]}")\` ($(stat -c %s "${wheels[0]}") bytes)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Skip saving on manual runs so they cannot populate main's cache scope.
       - name: Save wheel cache
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'workflow_dispatch'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.WHEEL_DIR }}

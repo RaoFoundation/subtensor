@@ -21,7 +21,7 @@ payout: the claim pays 100% of the basket.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.unstake_all`](/code/pallets/subtensor/src/macros/dispatches.rs#L1282-L1297), [`SubtensorModule.claim_root_with_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L2255-L2303), [`Utility.batch_all`](/code/pallets/utility/src/lib.rs#L357-L411) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.unstake_all`](/code/pallets/subtensor/src/macros/dispatches.rs#L1282-L1297), [`SubtensorModule.claim_root_with_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L2290-L2338), [`Utility.batch_all`](/code/pallets/utility/src/lib.rs#L357-L411) |
 
 ## Parameters
 
@@ -92,9 +92,9 @@ pub fn unstake_all(
 }
 ```
 
-Delegates to [`do_unstake_all_tracked`](/code/pallets/subtensor/src/staking/remove_stake.rs#L147), [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1818), [`unstake_all_actual_weight`](/code/pallets/subtensor/src/staking/remove_stake.rs#L301).
+Delegates to [`do_unstake_all_tracked`](/code/pallets/subtensor/src/staking/remove_stake.rs#L148), [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1972), [`unstake_all_actual_weight`](/code/pallets/subtensor/src/staking/remove_stake.rs#L303).
 
-`SubtensorModule.claim_root_with_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L2259`](/code/pallets/subtensor/src/macros/dispatches.rs#L2255-L2303):
+`SubtensorModule.claim_root_with_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L2294`](/code/pallets/subtensor/src/macros/dispatches.rs#L2290-L2338):
 
 ```rust
 #[pallet::call_index(148)]

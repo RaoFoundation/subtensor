@@ -70,7 +70,9 @@ where
             self.price_target(requested_delta_in, requested_delta_out)
         };
 
-        let delta_in = if Self::price_is_closer(&target_price, &limit_price) {
+        let full_fill_target_price =
+            Self::price_is_closer(&target_price, &limit_price).then_some(target_price);
+        let delta_in = if full_fill_target_price.is_some() {
             requested_delta_in
         } else {
             self.delta_in(self.current_price, limit_price)
@@ -116,6 +118,7 @@ where
             delta_in,
             delta_out,
             fee_to_block_author,
+            full_fill_target_price,
         })
     }
 }
@@ -226,4 +229,5 @@ where
     pub(crate) delta_in: PaidIn,
     pub(crate) delta_out: PaidOut,
     pub(crate) fee_to_block_author: PaidIn,
+    pub(crate) full_fill_target_price: Option<U64F64>,
 }

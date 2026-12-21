@@ -23,15 +23,16 @@ use crate::tests::claim_root::{
 use crate::tests::mock::*;
 use crate::{
     BASKET_TRADE_REFILL_BLOCKS, BasketClaimed, BasketConcentrationCap, BasketDailyTurnoverCap,
-    BasketLiquidityCap, BasketLiveAlpha, BasketRate, BasketSellAllowance, BasketSellRateLast,
-    BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps, BasketTradePriceReference,
-    BasketTradePriceReferenceMode, BasketTradeRefillBlocks, BasketTradingEnabled,
-    BasketTradingFrozen, ColdkeySwapAnnouncements, CurrentDissolveCleanupStatus,
-    DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake, DissolveCleanupQueue, Error, Event,
-    HasMigrationRun, MAX_BASKET_SWAP_LEGS, MIN_BASKET_TRADE_TAO, NetworksAdded, Owner,
-    PendingBasketDeposits, SubnetAlphaIn, SubnetAlphaOut, SubnetBasketLiveAlpha,
-    SubnetBasketSellRate, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetMovingPrice,
-    SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow, SubtokenEnabled, TotalStake, Uids,
+    BasketLiquidityCap, BasketLiquidityUsed, BasketLiveAlpha, BasketMinTradeTao, BasketRate,
+    BasketRowsOpenedAt, BasketSellAllowance, BasketSellRateLast, BasketShares, BasketTradeBucket,
+    BasketTradeMaxSlippageBps, BasketTradePriceReference, BasketTradePriceReferenceMode,
+    BasketTradeRefillBlocks, BasketTradingEnabled, BasketTradingFrozen, ColdkeySwapAnnouncements,
+    CurrentDissolveCleanupStatus, DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake,
+    DissolveCleanupQueue, Error, Event, HasMigrationRun, MAX_BASKET_SWAP_LEGS,
+    MIN_BASKET_TRADE_TAO, NetworksAdded, Owner, PendingBasketDeposits, SubnetAlphaIn,
+    SubnetAlphaOut, SubnetBasketLiveAlpha, SubnetBasketSellRate, SubnetCumulativeTaoEmission,
+    SubnetFastMovingPrice, SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow,
+    SubtokenEnabled, TotalNetworks, TotalStake, Uids,
 };
 use codec::Encode;
 use frame_support::assert_ok;
@@ -2929,5 +2930,529 @@ fn test_resync_basket_sell_cap_v3_repairs_drifted_live_alpha() {
         SubnetBasketLiveAlpha::<Test>::insert(netuid, 1u64);
         migrate_resync_basket_sell_cap_v3::<Test>();
         assert_eq!(SubnetBasketLiveAlpha::<Test>::get(netuid), 1);
+    });
+}
+
+// =============================================================================
+// Hoisted state, precheck precedence, deduplication, and rollback equivalence
+// =============================================================================
+
+fn add_deep_subnet(fund: &Fund, owner_seed: u64) -> NetUid {
+    let owner = U256::from(owner_seed);
+    let hotkey = U256::from(owner_seed + 1);
+    let netuid = add_dynamic_network(&hotkey, &owner);
+    fund_pool(netuid);
+    let reserve = 1_000_000_000_000_000u64;
+    SubnetTAO::<Test>::insert(netuid, TaoBalance::from(reserve));
+    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(reserve));
+    let account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+    add_balance_to_coldkey_account(&account, TaoBalance::from(reserve));
+    SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(1));
+    SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
+    grant_sell_allowance(&fund.hotkey, netuid, reserve);
+    netuid
+}
+
+fn enter_user_transaction(extrinsic_index: u32) {
+    System::note_inherents_applied();
+    System::set_extrinsic_index(extrinsic_index);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BasketSnapshot {
+    holdings: Vec<(NetUid, u64)>,
+    pools: Vec<(NetUid, u64, u64)>,
+    bucket: Option<(u64, u64)>,
+    liquidity_used: Vec<(NetUid, Option<(u64, u64)>)>,
+    rows_opened_at: Option<(u64, u32)>,
+    events: Vec<(U256, NetUid, NetUid, u64, u64, u64)>,
+}
+
+fn snapshot_basket(fund: &Fund, subnets: &[NetUid]) -> BasketSnapshot {
+    let mut holdings = vec![(NetUid::ROOT, escrow_alpha(&fund.hotkey, NetUid::ROOT))];
+    for &sn in subnets {
+        holdings.push((sn, escrow_alpha(&fund.hotkey, sn)));
+    }
+    let pools = subnets
+        .iter()
+        .map(|&sn| {
+            (
+                sn,
+                SubnetTAO::<Test>::get(sn).to_u64(),
+                SubnetAlphaIn::<Test>::get(sn).to_u64(),
+            )
+        })
+        .collect();
+    let liquidity_used = subnets
+        .iter()
+        .map(|&sn| (sn, BasketLiquidityUsed::<Test>::get(fund.hotkey, sn)))
+        .collect();
+    let events = System::events()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            RuntimeEvent::SubtensorModule(Event::BasketSwapped {
+                hotkey,
+                origin_netuid,
+                destination_netuid,
+                alpha_sold,
+                tao_mid,
+                alpha_bought,
+            }) => Some((
+                hotkey,
+                origin_netuid,
+                destination_netuid,
+                alpha_sold.to_u64(),
+                tao_mid.to_u64(),
+                alpha_bought.to_u64(),
+            )),
+            _ => None,
+        })
+        .collect();
+    BasketSnapshot {
+        holdings,
+        pools,
+        bucket: BasketTradeBucket::<Test>::get(fund.hotkey),
+        liquidity_used,
+        rows_opened_at: BasketRowsOpenedAt::<Test>::get(fund.hotkey),
+        events,
+    }
+}
+
+#[test]
+fn test_swap_basket_many_matches_sequential_single_legs_bit_for_bit() {
+    let run = |batched: bool| {
+        new_test_ext(1).execute_with(|| {
+            let fund = setup_fund();
+            let netuid_c = add_deep_subnet(&fund, 3001);
+            BasketDailyTurnoverCap::<Test>::put(DEFAULT_BASKET_DAILY_TURNOVER_CAP * 2);
+            BasketLiquidityCap::<Test>::put(u16::MAX / 2);
+            enter_user_transaction(5);
+            System::reset_events();
+
+            let legs = vec![
+                (
+                    fund.netuid_a,
+                    fund.netuid_b,
+                    AlphaBalance::from(2 * TRADE),
+                    0,
+                ),
+                (fund.netuid_a, netuid_c, AlphaBalance::from(TRADE), 0),
+                (fund.netuid_b, NetUid::ROOT, AlphaBalance::from(TRADE), 0),
+            ];
+            let weight = if batched {
+                swap_many(&fund, legs)
+                    .expect("batch succeeds")
+                    .actual_weight
+                    .expect("batch reports actual weight")
+            } else {
+                for (origin, dest, amount, min_out) in legs {
+                    swap_with_min(&fund, origin, dest, amount.to_u64(), min_out)
+                        .expect("single leg succeeds");
+                }
+                Weight::zero()
+            };
+            (
+                snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b, netuid_c]),
+                weight,
+                SubtensorModule::get_current_block_as_u64(),
+            )
+        })
+    };
+
+    let (batched_snap, batched_weight, block) = run(true);
+    let (single_snap, _, _) = run(false);
+    assert_eq!(batched_snap, single_snap);
+    assert_eq!(batched_snap.events.len(), 3);
+    assert_eq!(batched_snap.rows_opened_at, Some((block, 5)));
+    // B and C were both opened inside a user tx; post-dispatch weight preserves 2 notes.
+    assert_eq!(
+        batched_weight,
+        SubtensorModule::swap_basket_many_weight(1, 3)
+            .saturating_add(SubtensorModule::basket_rows_opened_weight().saturating_mul(2))
+    );
+}
+
+#[test]
+fn test_swap_basket_many_rows_opened_dedup_and_rollback() {
+    // Outside a user tx: nothing recorded, zero row-open weight added.
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let netuid_c = add_deep_subnet(&fund, 3001);
+        assert_eq!(SubtensorModule::current_transaction(), None);
+        let post = swap_many(
+            &fund,
+            vec![
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0),
+                (fund.netuid_a, netuid_c, AlphaBalance::from(TRADE), 0),
+            ],
+        )
+        .expect("batch succeeds");
+        assert_eq!(BasketRowsOpenedAt::<Test>::get(fund.hotkey), None);
+        assert_eq!(
+            post.actual_weight,
+            Some(SubtensorModule::swap_basket_many_weight(1, 2))
+        );
+    });
+
+    // Opening B, selling all of B, then re-opening B inside a user tx writes the tx marker
+    // once while keeping the exact per-open weight accounting (2 opens).
+    let expected_b = new_test_ext(1).execute_with(|| {
+        let probe = setup_fund();
+        assert_ok!(swap(&probe, probe.netuid_a, probe.netuid_b, TRADE));
+        escrow_alpha(&probe.hotkey, probe.netuid_b)
+    });
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        enter_user_transaction(9);
+        let post = swap_many(
+            &fund,
+            vec![
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0),
+                (
+                    fund.netuid_b,
+                    NetUid::ROOT,
+                    AlphaBalance::from(expected_b),
+                    0,
+                ),
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0),
+            ],
+        )
+        .expect("re-open batch succeeds");
+        let now = SubtensorModule::get_current_block_as_u64();
+        assert_eq!(BasketRowsOpenedAt::<Test>::get(fund.hotkey), Some((now, 9)));
+        assert_eq!(
+            post.actual_weight,
+            Some(
+                SubtensorModule::swap_basket_many_weight(1, 3)
+                    .saturating_add(SubtensorModule::basket_rows_opened_weight().saturating_mul(2))
+            )
+        );
+    });
+
+    // Failure on leg 1 rolls back leg 0's holding change, liquidity used, bucket, and rows opened.
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let prev_tx = (0u64, 2u32);
+        let prev_bucket = (DIVIDEND, SubtensorModule::get_current_block_as_u64());
+        BasketRowsOpenedAt::<Test>::insert(fund.hotkey, prev_tx);
+        BasketTradeBucket::<Test>::insert(fund.hotkey, prev_bucket);
+        enter_user_transaction(11);
+        System::reset_events();
+        let before = snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b]);
+
+        let err = swap_many(
+            &fund,
+            vec![
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0),
+                (fund.netuid_b, NetUid::ROOT, AlphaBalance::from(DIVIDEND), 0),
+            ],
+        )
+        .expect_err("leg 1 exceeds held B");
+        assert_eq!(err.error, Error::<Test>::NotEnoughStakeToWithdraw.into());
+        assert_eq!(
+            snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b]),
+            before
+        );
+    });
+}
+
+#[test]
+fn test_swap_basket_many_turnover_bucket_clamps_and_rolls_back() {
+    let high_reserve = 1_000_000_000_000_000u64;
+    let seq_bucket = new_test_ext(1).execute_with(|| {
+        let f = setup_fund();
+        let c = add_deep_subnet(&f, 3001);
+        BasketDailyTurnoverCap::<Test>::put(DEFAULT_BASKET_DAILY_TURNOVER_CAP);
+        BasketTradePriceReferenceMode::<Test>::put(BasketTradePriceReference::SpotOnly);
+        SubnetTAO::<Test>::insert(f.netuid_b, TaoBalance::from(high_reserve));
+        SubnetAlphaIn::<Test>::insert(f.netuid_b, AlphaBalance::from(high_reserve / 2));
+        assert_ok!(swap(&f, f.netuid_a, f.netuid_b, TRADE));
+        let after_leg0 = BasketTradeBucket::<Test>::get(f.hotkey).expect("leg 0 wrote bucket");
+        let nav_after_leg0 = guarded_nav(&f.hotkey);
+        let budget_after_leg0 = SubtensorModule::basket_trade_budget_tao(nav_after_leg0);
+        assert_ok!(swap(&f, f.netuid_a, c, TRADE));
+        (
+            after_leg0,
+            nav_after_leg0,
+            budget_after_leg0,
+            BasketTradeBucket::<Test>::get(f.hotkey),
+        )
+    });
+
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let netuid_c = add_deep_subnet(&fund, 3001);
+        BasketDailyTurnoverCap::<Test>::put(DEFAULT_BASKET_DAILY_TURNOVER_CAP);
+        let nav_before = guarded_nav(&fund.hotkey);
+        let budget = SubtensorModule::basket_trade_budget_tao(nav_before);
+        assert!(budget > TRADE);
+
+        // Leg 1 exceeds remaining budget after leg 0: whole batch rolls back, bucket untouched.
+        let before = snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b, netuid_c]);
+        let err = swap_many(
+            &fund,
+            vec![
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0),
+                (fund.netuid_a, netuid_c, AlphaBalance::from(budget), 0),
+            ],
+        )
+        .expect_err("leg 1 exceeds turnover budget");
+        assert_eq!(
+            err.error,
+            Error::<Test>::BasketTurnoverBudgetExceeded.into()
+        );
+        assert_eq!(
+            snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b, netuid_c]),
+            before
+        );
+
+        // Spot on B is 2.0 while slow EMA is 1.0 -> leg 0 drops guarded NAV by ~0.5 TAO;
+        // confirm multi-leg bucket matches sequential calls bit-for-bit.
+        BasketTradePriceReferenceMode::<Test>::put(BasketTradePriceReference::SpotOnly);
+        SubnetTAO::<Test>::insert(fund.netuid_b, TaoBalance::from(high_reserve));
+        SubnetAlphaIn::<Test>::insert(fund.netuid_b, AlphaBalance::from(high_reserve / 2));
+        assert_ok!(swap_many(
+            &fund,
+            vec![
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0),
+                (fund.netuid_a, netuid_c, AlphaBalance::from(TRADE), 0),
+            ],
+        ));
+        assert!(seq_bucket.1 < nav_before);
+        assert!(seq_bucket.2 < budget);
+        assert!(seq_bucket.0.0 < seq_bucket.2);
+        assert_eq!(BasketTradeBucket::<Test>::get(fund.hotkey), seq_bucket.3);
+    });
+}
+
+#[test]
+fn test_swap_basket_many_concentration_cap_ignores_false_networks_added() {
+    let cap = u16::MAX / 4; // div_ceil(65535, 16383) = 5 active subnets
+    let min_dests = (u16::MAX as u64).div_ceil(u64::from(cap));
+
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        BasketConcentrationCap::<Test>::put(cap);
+        while (SubtensorModule::get_all_subnet_netuids().len() as u64) + 1 < min_dests {
+            let next_id = 3100 + SubtensorModule::get_all_subnet_netuids().len() as u64 * 10;
+            add_deep_subnet(&fund, next_id);
+        }
+        assert_eq!(
+            SubtensorModule::get_all_subnet_netuids().len() as u64,
+            min_dests - 1
+        );
+        // Add a dissolved `false` entry and inflate `TotalNetworks`: concentration cap MUST
+        // stay disabled because `get_all_subnet_netuids().len()` is still below `min_dests`.
+        NetworksAdded::<Test>::insert(NetUid::from(999), false);
+        TotalNetworks::<Test>::put((min_dests + 5) as u16);
+
+        let held = escrow_alpha(&fund.hotkey, fund.netuid_a);
+        assert_ok!(swap_many(
+            &fund,
+            vec![
+                (
+                    fund.netuid_a,
+                    fund.netuid_b,
+                    AlphaBalance::from(held / 2),
+                    0
+                ),
+                (fund.netuid_b, NetUid::ROOT, AlphaBalance::from(held / 3), 0),
+            ],
+        ));
+
+        // Now add one real subnet so `get_all_subnet_netuids().len() == min_dests`.
+        // Leg 1 exceeds concentration cap and rolls back leg 0.
+        add_deep_subnet(&fund, 4501);
+        assert_eq!(
+            SubtensorModule::get_all_subnet_netuids().len() as u64,
+            min_dests
+        );
+        let before = snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b]);
+        let err = swap_many(
+            &fund,
+            vec![
+                (fund.netuid_a, NetUid::ROOT, AlphaBalance::from(TRADE), 0),
+                (
+                    fund.netuid_a,
+                    fund.netuid_b,
+                    AlphaBalance::from(escrow_alpha(&fund.hotkey, fund.netuid_a) / 2),
+                    0,
+                ),
+            ],
+        )
+        .expect_err("leg 1 breaches concentration cap");
+        assert_eq!(
+            err.error,
+            Error::<Test>::BasketConcentrationCapExceeded.into()
+        );
+        assert_eq!(
+            snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b]),
+            before
+        );
+    });
+}
+
+#[test]
+fn test_swap_basket_many_liquidity_flow_and_min_trade_rollback() {
+    // Liquidity flow cap: buy B -> unwind B to ROOT -> re-buy B exceeds flow cap and rolls back.
+    let reserve = 10_000 * TRADE;
+    let expected_b = new_test_ext(1).execute_with(|| {
+        let probe = setup_fund();
+        SubnetTAO::<Test>::insert(probe.netuid_b, TaoBalance::from(reserve));
+        SubnetAlphaIn::<Test>::insert(probe.netuid_b, AlphaBalance::from(reserve));
+        BasketLiquidityCap::<Test>::put(10);
+        assert_ok!(swap(&probe, probe.netuid_a, probe.netuid_b, TRADE));
+        escrow_alpha(&probe.hotkey, probe.netuid_b)
+    });
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        SubnetTAO::<Test>::insert(fund.netuid_b, TaoBalance::from(reserve));
+        SubnetAlphaIn::<Test>::insert(fund.netuid_b, AlphaBalance::from(reserve));
+        // Cap ~0.015% -> ~1.5 TRADE allowed in one window; two buys of TRADE exceed flow cap
+        // even though the intermediate sell clears the standing holding.
+        BasketLiquidityCap::<Test>::put(10);
+        let before = snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b]);
+        let err = swap_many(
+            &fund,
+            vec![
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0),
+                (
+                    fund.netuid_b,
+                    NetUid::ROOT,
+                    AlphaBalance::from(expected_b),
+                    0,
+                ),
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0),
+            ],
+        )
+        .expect_err("second buy into B breaches flow cap");
+        assert_eq!(err.error, Error::<Test>::BasketLiquidityCapExceeded.into());
+        assert_eq!(
+            snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b]),
+            before
+        );
+    });
+
+    // Cached BasketMinTradeTao rejects leg 1 below minimum and rolls back leg 0.
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let min_trade = TRADE;
+        BasketMinTradeTao::<Test>::put(min_trade);
+        let before = snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b]);
+        let err = swap_many(
+            &fund,
+            vec![
+                (
+                    fund.netuid_a,
+                    fund.netuid_b,
+                    AlphaBalance::from(2 * TRADE),
+                    0,
+                ),
+                (
+                    fund.netuid_a,
+                    NetUid::ROOT,
+                    AlphaBalance::from(min_trade / 2),
+                    0,
+                ),
+            ],
+        )
+        .expect_err("leg 1 below BasketMinTradeTao");
+        assert_eq!(err.error, Error::<Test>::AmountTooLow.into());
+        assert_eq!(
+            snapshot_basket(&fund, &[fund.netuid_a, fund.netuid_b]),
+            before
+        );
+    });
+}
+
+#[test]
+fn test_swap_basket_many_precheck_error_precedence_leg0_and_later_legs() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let precheck = SubtensorModule::swap_basket_precheck_weight();
+        let valid_leg = (fund.netuid_a, fund.netuid_b, AlphaBalance::from(TRADE), 0);
+
+        // Leg 0: BasketSameSubnet precedes NonAssociatedColdKey.
+        let err = SubtensorModule::swap_basket_many(
+            RuntimeOrigin::signed(U256::from(9999)),
+            fund.hotkey,
+            vec![
+                (fund.netuid_a, fund.netuid_a, AlphaBalance::from(TRADE), 0),
+                valid_leg,
+            ]
+            .try_into()
+            .unwrap(),
+        )
+        .expect_err("same subnet on leg 0 wins over non-owner");
+        assert_eq!(err.error, Error::<Test>::BasketSameSubnet.into());
+        assert_eq!(err.post_info.actual_weight, Some(precheck));
+
+        // Leg 0 invariant failures return precheck weight once.
+        BasketTradingEnabled::<Test>::put(false);
+        let err = swap_many(&fund, vec![valid_leg, valid_leg]).unwrap_err();
+        assert_eq!(err.error, Error::<Test>::BasketTradingDisabled.into());
+        assert_eq!(err.post_info.actual_weight, Some(precheck));
+        BasketTradingEnabled::<Test>::put(true);
+
+        BasketTradingFrozen::<Test>::insert(fund.hotkey, ());
+        let err = swap_many(&fund, vec![valid_leg, valid_leg]).unwrap_err();
+        assert_eq!(err.error, Error::<Test>::BasketTradingFrozen.into());
+        assert_eq!(err.post_info.actual_weight, Some(precheck));
+        BasketTradingFrozen::<Test>::remove(fund.hotkey);
+
+        let err = SubtensorModule::swap_basket_many(
+            RuntimeOrigin::signed(U256::from(9999)),
+            fund.hotkey,
+            vec![valid_leg, valid_leg].try_into().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(err.error, Error::<Test>::NonAssociatedColdKey.into());
+        assert_eq!(err.post_info.actual_weight, Some(precheck));
+
+        Uids::<Test>::remove(NetUid::ROOT, fund.hotkey);
+        let err = swap_many(&fund, vec![valid_leg, valid_leg]).unwrap_err();
+        assert_eq!(err.error, Error::<Test>::HotKeyNotRegisteredInSubNet.into());
+        assert_eq!(err.post_info.actual_weight, Some(precheck));
+        register_on_root(&fund.hotkey, 0);
+
+        kickoff_seed_beta_basket_v2::<Test>();
+        let err = swap_many(&fund, vec![valid_leg, valid_leg]).unwrap_err();
+        assert_eq!(err.error, Error::<Test>::BetaBasketSeedInProgress.into());
+        assert_eq!(err.post_info.actual_weight, Some(precheck));
+        crate::migrations::migrate_seed_beta_basket::SeedBetaBasketV2Migration::<Test>::kill();
+
+        // Leg 1 per-leg errors preserve exact error and reported weight (2 * precheck).
+        let disabled = add_deep_subnet(&fund, 5001);
+        SubtokenEnabled::<Test>::insert(disabled, false);
+        for (bad_leg, expected) in [
+            (
+                (fund.netuid_a, fund.netuid_a, AlphaBalance::from(TRADE), 0),
+                Error::<Test>::BasketSameSubnet,
+            ),
+            (
+                (
+                    fund.netuid_a,
+                    NetUid::from(777),
+                    AlphaBalance::from(TRADE),
+                    0,
+                ),
+                Error::<Test>::SubnetNotExists,
+            ),
+            (
+                (fund.netuid_a, disabled, AlphaBalance::from(TRADE), 0),
+                Error::<Test>::SubtokenDisabled,
+            ),
+            (
+                (fund.netuid_a, fund.netuid_b, AlphaBalance::from(0), 0),
+                Error::<Test>::AmountTooLow,
+            ),
+        ] {
+            let err = swap_many(&fund, vec![valid_leg, bad_leg]).unwrap_err();
+            assert_eq!(err.error, expected.into());
+            assert_eq!(
+                err.post_info.actual_weight,
+                Some(precheck.saturating_mul(2))
+            );
+        }
     });
 }
