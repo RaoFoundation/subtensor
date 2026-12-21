@@ -55,10 +55,7 @@ describeSuite({
                 mortalitySender,
                 mortalityRecipient,
             ]);
-            await Promise.all([
-                waitForShieldKeysReady(apiAuthority),
-                waitUntilBlockFinalized(apiFull, fundedBlock),
-            ]);
+            await Promise.all([waitForShieldKeysReady(apiAuthority), waitUntilBlockFinalized(apiFull, fundedBlock)]);
         }, STARTUP_TIMEOUT_MS);
 
         it({

@@ -80,7 +80,7 @@ jobs:
       deployment: false
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       # Pull requests package a release-profile binary: the production
       # profile's fat LTO link is serial and dominates this job, and it
@@ -108,7 +108,7 @@ jobs:
     runs-on: ci-docker-standard
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
 
