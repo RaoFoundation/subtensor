@@ -11,7 +11,11 @@ set -euo pipefail
 # registry. With SRTOOL_USE_PREBUILT=1 the script instead pulls the image
 # pinned by digest in scripts/srtool/prebuilt-image, provided that image was
 # built from this exact recipe (Dockerfile + this script); otherwise, or if the
-# pull fails, it builds from source.
+# pull or tag fails, it builds from source.
+#
+# Any existing local image under the tag is removed first, so the tag only
+# exists afterwards if this run produced it: a stale or foreign local image
+# can never stand in for the builder.
 IMAGE_TAG="${1:-srtool}"
 RUSTC_VERSION="1.89.0"
 SRTOOL_COMMIT="0a446889c5e60abe92a41e426377276f5c7295e6"
@@ -34,8 +38,19 @@ sha256_stdin() {
 # built from an older recipe is never used in place of the current one.
 RECIPE_SHA256="$(cat "${DOCKERFILE}" "${SCRIPT_DIR}/build-srtool-image.sh" | sha256_stdin)"
 
+remove_tag() {
+  docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1 || return 0
+  docker image rm --force --no-prune "${IMAGE_TAG}" >/dev/null || return 1
+  if docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1; then
+    echo >&2 "Could not remove the existing ${IMAGE_TAG} image."
+    return 1
+  fi
+}
+
+# Every docker call is checked explicitly: errexit does not apply inside a
+# function called as a condition.
 use_prebuilt() {
-  local pin attempt recipe
+  local pin attempt pulled recipe pinned_id tagged_id
   pin="$(grep -v '^#' "${PREBUILT_PIN_FILE}" | tr -d '[:space:]' || true)"
   if [ -z "${pin}" ]; then
     echo >&2 "No prebuilt srtool image is pinned; building from source."
@@ -47,27 +62,50 @@ use_prebuilt() {
     exit 1
   fi
 
+  pulled=0
   for attempt in 1 2 3 4 5; do
     if docker pull --platform linux/amd64 "${pin}"; then
-      recipe="$(docker image inspect --format "{{index .Config.Labels \"${RECIPE_LABEL}\"}}" "${pin}")"
-      if [ "${recipe}" != "${RECIPE_SHA256}" ]; then
-        echo >&2 "Pinned srtool image ${pin} was built from recipe ${recipe:-<none>}, not ${RECIPE_SHA256}; building from source."
-        return 1
-      fi
-      docker tag "${pin}" "${IMAGE_TAG}"
-      echo "Using pinned srtool image ${pin} as ${IMAGE_TAG}"
-      return 0
+      pulled=1
+      break
     fi
     if [ "${attempt}" -lt 5 ]; then
       sleep "$((10 * attempt))"
     fi
   done
-  echo >&2 "Could not pull ${pin}; building from source."
-  return 1
+  if [ "${pulled}" != 1 ]; then
+    echo >&2 "Could not pull ${pin}; building from source."
+    return 1
+  fi
+
+  if ! recipe="$(docker image inspect --format "{{index .Config.Labels \"${RECIPE_LABEL}\"}}" "${pin}")"; then
+    echo >&2 "Could not inspect ${pin}; building from source."
+    return 1
+  fi
+  if [ "${recipe}" != "${RECIPE_SHA256}" ]; then
+    echo >&2 "Pinned srtool image ${pin} was built from recipe ${recipe:-<none>}, not ${RECIPE_SHA256}; building from source."
+    return 1
+  fi
+  if ! pinned_id="$(docker image inspect --format '{{.Id}}' "${pin}")" || [ -z "${pinned_id}" ]; then
+    echo >&2 "Could not read the image ID of ${pin}; building from source."
+    return 1
+  fi
+  if ! docker tag "${pin}" "${IMAGE_TAG}"; then
+    echo >&2 "Could not tag ${pin} as ${IMAGE_TAG}; building from source."
+    return 1
+  fi
+  if ! tagged_id="$(docker image inspect --format '{{.Id}}' "${IMAGE_TAG}")" || [ "${tagged_id}" != "${pinned_id}" ]; then
+    echo >&2 "${IMAGE_TAG} is ${tagged_id:-<missing>}, not the pinned image ${pinned_id}; building from source."
+    return 1
+  fi
+  echo "Using pinned srtool image ${pin} (${pinned_id}) as ${IMAGE_TAG}"
 }
 
-if [ "${SRTOOL_USE_PREBUILT:-0}" = "1" ] && use_prebuilt; then
-  exit 0
+remove_tag
+if [ "${SRTOOL_USE_PREBUILT:-0}" = "1" ]; then
+  if use_prebuilt; then
+    exit 0
+  fi
+  remove_tag
 fi
 
 build_image() {

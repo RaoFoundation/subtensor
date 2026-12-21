@@ -43,7 +43,8 @@ built from source. It fails, with both sha256 hashes in the error, unless its
 No job waits for it, so it blocks nothing; signers should check that it is
 green before approving mainnet. A manual dispatch can skip it with
 `skip_srtool_verification`. `publish-deployed-runtime.yml` runs the same
-advisory check against its `verify` build.
+advisory check: it compares its own build with the artifact that workflow
+publishes and with the code mainnet finalized.
 
 ### The ship lever: `spec_version`
 

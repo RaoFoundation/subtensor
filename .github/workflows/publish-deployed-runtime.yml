@@ -10,7 +10,9 @@ name: Publish Deployed Runtime
 # (BLAKE2b-256) to the :code that mainnet finalized for that spec_version.
 # The srtool verification job rebuilds the same commit on a GitHub-hosted
 # runner, with the srtool image built from source, and fails if its wasm
-# differs from verify's. It is an advisory canary: nothing needs it.
+# differs from the artifact the release publishes or from the finalized
+# code it reads from mainnet itself. It is an advisory canary: nothing
+# needs it.
 # If mainnet still runs that runtime, the mainnet mirror branch (and with it
 # the :mainnet Docker images) also moves to the commit, as the watcher does
 # for train releases.
@@ -53,7 +55,6 @@ jobs:
     runs-on: ci-docker-heavy
     timeout-minutes: 120
     outputs:
-      wasm_sha256: ${{ steps.compare.outputs.wasm_sha256 }}
       needed: ${{ steps.target.outputs.needed }}
       spec: ${{ steps.target.outputs.spec }}
       commit: ${{ steps.target.outputs.commit }}
@@ -164,7 +165,6 @@ jobs:
           cp -v source/runtime/subtensor-digest.json wasm/subtensor-digest.json
 
       - name: Compare with the finalized runtime
-        id: compare
         if: steps.target.outputs.needed == 'true'
         env:
           SPEC: ${{ steps.target.outputs.spec }}
@@ -178,7 +178,6 @@ jobs:
           echo "finalized: $CODE_HASH"
           [ "$built" = "$CODE_HASH" ] \
             || { echo "build of $COMMIT does not match runtime $SPEC on mainnet; refusing to publish"; exit 1; }
-          echo "wasm_sha256=$(sha256sum wasm/subtensor.wasm | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           jq -n --arg spec "$SPEC" --arg commit "$COMMIT" --arg code_hash "$CODE_HASH" \
             --arg block "$FIRST_BLOCK" \
             '{spec_version: ($spec | tonumber), commit: $commit, code_hash: $code_hash,
@@ -195,19 +194,42 @@ jobs:
 
   # Advisory canary: check it is green before relying on the release.
   # The same commit, built on a GitHub-hosted runner with the srtool image
-  # built from source; nothing needs this job.
+  # built from source, compared with the exact files the publish job
+  # releases and with the code mainnet finalized, read here again rather
+  # than taken from verify. Nothing needs this job.
   srtool-verification:
     name: srtool verification
     needs: verify
     if: needs.verify.outputs.needed == 'true' && !inputs.skip_srtool_verification
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.commit }}
           path: source
           persist-credentials: false
+
+      # The same artifact, by the same name from this run, that publish uploads.
+      - uses: actions/download-artifact@v4
+        with:
+          name: deployed-runtime-${{ needs.verify.outputs.spec }}
+          path: published
+
+      - name: Read the finalized runtime from mainnet
+        id: chain
+        env:
+          SPEC: ${{ needs.verify.outputs.spec }}
+        run: |
+          set -euo pipefail
+          .github/scripts/deployed-runtime.sh "$SPEC" | tee -a "$GITHUB_OUTPUT"
 
       - name: Srtool build of the commit
         run: |
@@ -227,20 +249,41 @@ jobs:
               code=\$?; [ \$code -ne 0 ] && cat /build/runtime/node-subtensor/srtool-output.log && exit \$code; \
               tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
 
-      - name: Compare with verify's build
+      - name: Compare with the published files and mainnet
         env:
-          VERIFY_WASM_SHA256: ${{ needs.verify.outputs.wasm_sha256 }}
           COMMIT: ${{ needs.verify.outputs.commit }}
+          CODE_HASH: ${{ steps.chain.outputs.code_hash }}
         run: |
           set -euo pipefail
           wasm_path=$(find source/runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
           : "${wasm_path:?srtool wasm not found}"
-          verified=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)
-          if [ "$verified" != "$VERIFY_WASM_SHA256" ]; then
-            echo "::error::subtensor.wasm of $COMMIT differs: verify build sha256 ${VERIFY_WASM_SHA256:-<none>}, GitHub-hosted build sha256 $verified"
-            exit 1
+          blake2() { python3 -c 'import hashlib,sys; print("0x" + hashlib.blake2b(open(sys.argv[1],"rb").read(), digest_size=32).hexdigest())' "$1"; }
+          built=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)
+          published=$(sha256sum published/subtensor.wasm | cut -d ' ' -f 1)
+          built_code=$(blake2 "$wasm_path")
+          published_code=$(jq -r '.code_hash // empty' published/deployment.json)
+          {
+            echo "srtool verification of $COMMIT"
+            echo
+            echo "- GitHub-hosted build: sha256 \`$built\`, blake2_256 \`$built_code\`"
+            echo "- published subtensor.wasm: sha256 \`$published\`"
+            echo "- mainnet finalized code: blake2_256 \`$CODE_HASH\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          if [ "$built" != "$published" ]; then
+            echo "::error::subtensor.wasm of $COMMIT differs: published sha256 $published, GitHub-hosted build sha256 $built"
+            status=1
           fi
-          echo "verify build and GitHub-hosted build are identical: $verified"
+          if [ "$built_code" != "$CODE_HASH" ]; then
+            echo "::error::the GitHub-hosted build of $COMMIT does not match mainnet: finalized code $CODE_HASH, build blake2_256 $built_code"
+            status=1
+          fi
+          if [ "$published_code" != "$CODE_HASH" ]; then
+            echo "::error::published deployment.json names code hash ${published_code:-<none>}, mainnet finalized $CODE_HASH"
+            status=1
+          fi
+          [ "$status" -eq 0 ] && echo "GitHub-hosted build, published files and mainnet agree: sha256 $built, blake2_256 $built_code"
+          exit "$status"
 
   # Tag, release, and (only while mainnet still runs this runtime) the mainnet
   # mirror in one job, seconds apart, so the watcher never sees a published
