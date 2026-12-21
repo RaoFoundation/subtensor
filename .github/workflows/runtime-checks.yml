@@ -376,6 +376,10 @@ jobs:
       # scraped into a snapshot that must match the pinned header's stateRoot.
       - name: Create verified fresh state snapshot
         if: steps.state-mode.outputs.fresh-state == 'true'
+        env:
+          # Same client count as the nightly refresh; a single client cannot
+          # scrape devnet within the job timeout.
+          SNAPSHOT_RPC_CLIENTS: "4"
         run: |
           set -euo pipefail
           snapshot="$RUNNER_TEMP/fresh-${{ matrix.network.name }}.snap"
