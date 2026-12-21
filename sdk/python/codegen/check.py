@@ -352,6 +352,8 @@ RAW_ONLY: dict[str, set[str]] = {
     "Lending": {
         # root-only position-limit administration remains a raw call.
         "set_max_positions_per_holder",
+        # opt-in bounded free-TAO top-up close for insolvent/locked buy-longs.
+        "close_buy_long_v2",
     },
     "Contracts": {
         # ink/WASM contract execution — use Ethereum tooling or the raw-call
