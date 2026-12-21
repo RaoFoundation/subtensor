@@ -671,7 +671,9 @@ jobs:
   run-release-e2e-tests:
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.release_state_count != '0'
-    runs-on: ci-light
+    # The dev suite runs up to three test files in parallel, and each starts its
+    # own node with a 30 s startup limit; one CPU is not enough under load.
+    runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1178,7 +1180,8 @@ jobs:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
     needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.release_state_count != '0'
-    runs-on: ci-light
+    # See run-release-e2e-tests: the dev suite needs more than one CPU.
+    runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
