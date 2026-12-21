@@ -116,13 +116,24 @@ runs:
           echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
         } >> "$GITHUB_ENV"
 
-    # Registry/git-dependency cache only. Target-dir caching is deliberately
-    # off: compiled objects are shared per-crate through R2 sccache below.
-    # Every job needs the same registry, so one shared entry saved from main
-    # replaces per-job ~760 MB copies that exhausted the repository quota and
-    # evicted main's cache; pull requests restore main's entry. Only pushes to
-    # main save it.
+    - name: Hydrate local build cache
+      id: target-seed
+      if: inputs.components != 'rustfmt'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ -n "${CI_PREWARMED_TARGET_SEED:-}" && -n "${CI_PREWARMED_TARGET_WORK:-}" ]]; then
+          python3 .github/scripts/hydrate-target-seed.py
+        fi
+        cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+        if [[ -d "$cargo_home/registry/cache" ]] && [[ -n "$(find "$cargo_home/registry/cache" -maxdepth 2 -name '*.crate' -print -quit 2>/dev/null)" ]]; then
+          echo "registry_seeded=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Registry/git-dependency cache fallback when the runner does not carry a
+    # local Cargo registry seed; pushes to main always save for hosted runners.
     - name: Cargo registry cache
+      if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || steps.target-seed.outputs.registry_seeded != 'true'
       uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       with:
         shared-key: cargo-registry
