@@ -7,11 +7,10 @@ description: "Associate a hotkey with the signing coldkey."
 
 Records on chain that the signing coldkey owns the hotkey, without
 registering it on any subnet or staking anything. Useful when the pairing
-should be visible before the hotkey's first registration (registration and
-staking establish it as a side effect). The chain only associates hotkeys
-that are not already owned: if the hotkey already belongs to a coldkey the
-call succeeds but is silently a no-op — it does not error, and it does not
-take over the hotkey.
+should be visible before the hotkey's first registration (registration
+establishes it as a side effect). Calling it again from the owning
+coldkey succeeds as an idempotent no-op, while calling it from any other
+coldkey fails with `NonAssociatedColdKey`.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
