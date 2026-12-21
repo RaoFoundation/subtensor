@@ -89,8 +89,6 @@ export type RailsConfig = {
   signers: {count: number; threshold: number};
   /** The subnets whose alpha token the page offers, in the order it shows them. */
   markets: number[];
-  /** The validator baskets whose token the page offers, by their ids. */
-  baskets: number[];
   services: Service[];
   /**
    * The names of the hub's errors that a quote can give, by pallet index, in the order of
@@ -138,10 +136,9 @@ export const pilotConfig: RailsConfig = {
   },
   caps: {escrow: 100, message: 20, hourly: 50, minDeposit: 1},
   signers: {count: 4, threshold: 3},
-  // Pilot markets: subnet 64 (Chutes) and 51; basket id 1. Service accounts are placeholders
-  // until the page reads them; mock mode fills named ones.
+  // Pilot markets: subnet 64 (Chutes) and 51. The baskets are the hub's. Service accounts
+  // are placeholders until the page reads them; mock mode fills named ones.
   markets: [64, 51],
-  baskets: [1],
   services: [
     {
       netuid: 64,
@@ -206,7 +203,6 @@ const mainnet: RailsConfig = {
   caps: {escrow: 50_000, message: 2_000, hourly: 5_000, minDeposit: 1},
   signers: {count: 4, threshold: 3},
   markets: [],
-  baskets: [],
   services: [],
   local: {faucet: false, testKey: null},
 };

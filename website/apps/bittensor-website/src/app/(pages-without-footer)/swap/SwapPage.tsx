@@ -21,11 +21,11 @@ import {accountOf} from './rails/accounts';
 import {
   approve,
   payoutOf,
-  setPayout,
   claim,
   creditsOf,
   deposit,
   loadHoldings,
+  subnetSpot,
   ASSET_STABLE,
   findAnswer,
   loadTokens,
@@ -173,8 +173,13 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const coin: Stablecoin | null =
     coins.find((c) => c.address === coinAddress) ?? coins[0] ?? null;
   const stableSymbol = coin?.symbol ?? STABLE;
-  // The stablecoin that the vault pays this account in, as the vault has it.
+  // The stablecoin that a sale pays in. It travels in the order; the page starts from the
+  // coin that the vault keeps for this account, if it keeps one.
   const [payout, setPayoutState] = useState<string | null>(null);
+  const payoutCoin = Math.max(
+    0,
+    coins.findIndex((c) => c.address.toLowerCase() === payout?.toLowerCase()) + 1,
+  );
   const service: Service | null = services.find((s) => s.account === serviceAccount) ?? null;
   const holding: Holding | null = token ? (holdings[token.address] ?? null) : null;
   // The tracker of a new order, or of one picked from the history, comes into view: it
@@ -196,6 +201,27 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
     else if (closedHeld) setSide('sell');
   }, [holdsNone, closedHeld, token?.address]);
   const effectiveSide: Side = mode === 'credits' || mode === 'tusd' ? 'buy' : side;
+  // A sale lists only what is worth at least 0.01 TAO at the spot price, if asked: a rough
+  // bound, without slippage or fees.
+  const [hideSmall, setHideSmall] = useState(true);
+  const [spot, setSpot] = useState<Record<number, {tao: bigint; alpha: bigint}>>({});
+  const hiding = hideSmall && effectiveSide === 'sell';
+  const shownAlpha = useMemo(
+    () => (hiding ? alphaTokens.filter((t) => notSmall(t, holdings, spot)) : alphaTokens),
+    [hiding, alphaTokens, holdings, spot],
+  );
+  const shownBaskets = useMemo(
+    () => (hiding ? basketTokens.filter((t) => notSmall(t, holdings, spot)) : basketTokens),
+    [hiding, basketTokens, holdings, spot],
+  );
+  useEffect(() => {
+    if (shownAlpha.length > 0 && !shownAlpha.some((t) => t.netuid === netuid))
+      setNetuid(shownAlpha[0].netuid);
+  }, [shownAlpha, netuid]);
+  useEffect(() => {
+    if (shownBaskets.length > 0 && !shownBaskets.some((t) => t.netuid === basketId))
+      setBasketId(shownBaskets[0].netuid);
+  }, [shownBaskets, basketId]);
   const tusdAccount = useMemo(() => accountOf(tusdAddress), [tusdAddress]);
   // A purchase pays with the chosen coin; a sale pays out in the coin the vault pays this
   // account in.
@@ -217,8 +243,19 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         tradeAccount,
         amountText,
         tradeSymbol,
+        payoutCoin || 1,
       ),
-    [mode, effectiveSide, token, service, tusdAccount, tradeAccount, amountText, tradeSymbol],
+    [
+      mode,
+      effectiveSide,
+      token,
+      service,
+      tusdAccount,
+      tradeAccount,
+      amountText,
+      tradeSymbol,
+      payoutCoin,
+    ],
   );
 
   useEffect(() => {
@@ -331,6 +368,17 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           setOwed(stillOwed);
           if (coins.length > 1) setPayoutState(await payoutOf(rails, account).catch(() => null));
           setHoldings(heldByToken);
+          const heldAlpha = loaded.filter(
+            (t) => t.kind === 'alpha' && (heldByToken[t.address]?.balance ?? ZERO) > ZERO,
+          );
+          const pools = await Promise.all(
+            heldAlpha.map((t) => subnetSpot(rails.hub, t.netuid).catch(() => null)),
+          );
+          setSpot(
+            Object.fromEntries(
+              heldAlpha.flatMap((t, i) => (pools[i] ? [[t.netuid, pools[i]]] : [])),
+            ),
+          );
           setCredits(Object.fromEntries(services.map((s, i) => [s.account, spent[i]])));
           setHistory(loadOrders(account).map((o) => storedToMockRecord(o, config)));
         } else {
@@ -375,7 +423,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   }, [kind, mock]);
 
   const liveTrackingKey =
-    kind === 'live' && activeOrder && activeOrder.finishedAt === null
+    kind === 'live' && activeOrder && activeOrder.hash && activeOrder.finishedAt === null
       ? `${activeOrder.nonce}:${activeOrder.block}:${activeOrder.stays ?? ''}:${activeOrder.account}`
       : null;
 
@@ -736,6 +784,18 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
       }
 
       if (kind === 'live' && rails && account && reviewedSession) {
+        // The tracker shows this order from its first wallet transaction: what it showed
+        // of an earlier order goes.
+        showTracker.current = true;
+        setActiveOrder(
+          liveSigningRecord({
+            account: account as Address,
+            stays: trade.stays,
+            payLabel,
+            receiveLabel,
+            config,
+          }),
+        );
         const requireLiveWrite = async () => {
           const now = liveRef.current;
           const session = assertReviewedSession(
@@ -950,8 +1010,11 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
             <ModeFields
               mode={mode}
               tokens={tokens}
-              alphaTokens={alphaTokens}
-              basketTokens={basketTokens}
+              alphaTokens={shownAlpha}
+              basketTokens={shownBaskets}
+              selling={effectiveSide === 'sell'}
+              hideSmall={hideSmall}
+              setHideSmall={setHideSmall}
               netuid={netuid}
               setNetuid={setNetuid}
               basketId={basketId}
@@ -995,7 +1058,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               {side === 'sell' &&
                 mode !== 'credits' &&
                 mode !== 'tusd' &&
-                kind === 'live' && rails && account && live.signer && coins.length > 1 && (
+                kind === 'live' && rails && account && coins.length > 1 && (
                 <div className={styles.field}>
                   <span className={styles.label}>You receive</span>
                   <Segmented
@@ -1003,20 +1066,11 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                       coins.find((c) => c.address.toLowerCase() === payout?.toLowerCase())
                         ?.address ?? coins[0].address
                     }
-                    onChange={(next) => {
-                      const chosen = coins.find((c) => c.address === next);
-                      if (!chosen || !live.signer) return;
-                      setBusy('Confirm in your wallet');
-                      setPayout(rails, live.signer, chosen)
-                        .then(() => setPayoutState(chosen.address))
-                        .catch((c) => setAppError(toAppError(c)))
-                        .finally(() => setBusy(null));
-                    }}
+                    onChange={(next) => setPayoutState(next)}
                     options={coins.map((c) => ({value: c.address, label: c.symbol}))}
                   />
                   <span className={styles.note}>
-                    Kept for your address in the bridge vault. Changing it takes one wallet
-                    transaction.
+                    Named in the sale itself: no extra transaction.
                   </span>
                 </div>
               )}
@@ -1206,6 +1260,47 @@ function livePendingSteps(stays: string | null): Record<PipelineStep, StepState>
   };
 }
 
+/** An order that the wallet has not sent yet: its first transaction waits for the user. */
+function liveSigningRecord({
+  account,
+  stays,
+  payLabel,
+  receiveLabel,
+  config,
+}: {
+  account: Address;
+  stays: string | null;
+  payLabel: string;
+  receiveLabel: string;
+  config: RailsConfig;
+}): MockOrderRecord {
+  return {
+    nonce: '',
+    hash: '',
+    block: 0,
+    messageId: EMPTY_MESSAGE,
+    account,
+    startedAt: Date.now(),
+    finishedAt: null,
+    status: 'pending',
+    amountOut: null,
+    amountOutRaw: null,
+    stays,
+    payLabel,
+    receiveLabel,
+    steps: {...livePendingSteps(stays), baseTx: 'active', confirmations: 'waiting'},
+    proofs: {
+      baseTx: null,
+      messageId: null,
+      signerQuorum: {collected: 0, threshold: config.signers.threshold, stuck: false},
+      hubSettlement: null,
+      returnMessage: null,
+      payoutTx: null,
+    },
+    supportId: '',
+  };
+}
+
 function livePendingOrderRecord({
   sent,
   account,
@@ -1367,6 +1462,9 @@ function ModeFields(props: {
   tokens: Token[] | null;
   alphaTokens: Token[];
   basketTokens: Token[];
+  selling: boolean;
+  hideSmall: boolean;
+  setHideSmall: (hide: boolean) => void;
   netuid: number | null;
   setNetuid: (n: number) => void;
   basketId: number | null;
@@ -1385,6 +1483,9 @@ function ModeFields(props: {
     tokens,
     alphaTokens,
     basketTokens,
+    selling,
+    hideSmall,
+    setHideSmall,
     netuid,
     setNetuid,
     basketId,
@@ -1399,11 +1500,30 @@ function ModeFields(props: {
     account,
   } = props;
 
+  const smallToggle = selling && (
+    <label className={styles.check}>
+      <input
+        type='checkbox'
+        checked={hideSmall}
+        onChange={(event) => setHideSmall(event.target.checked)}
+      />
+      Hide small balances (under 0.01 TAO at the spot price)
+    </label>
+  );
+  const nothingToSell = selling && hideSmall && (
+    <>
+      <p className={styles.note}>You hold nothing here worth 0.01 TAO or more.</p>
+      {smallToggle}
+    </>
+  );
+
   if (mode === 'token') {
     if (tokens === null) return <p className={styles.note}>Loading markets…</p>;
     if (alphaTokens.length === 0)
-      return <p className={styles.note}>No subnet has a token on this chain yet.</p>;
+      return nothingToSell || <p className={styles.note}>No subnet has a token on this chain yet.</p>;
     return (
+      <>
+      {smallToggle}
       <label className={styles.field}>
         <span className={styles.label}>Subnet</span>
         <select
@@ -1419,21 +1539,30 @@ function ModeFields(props: {
           ))}
         </select>
       </label>
+      </>
     );
   }
   if (mode === 'tao') {
     return (
       <p className={styles.note}>
-        One TAO here is one TAO held in reserve on Bittensor. It is the way into every subnet.
+        TAO here is a share of TAO staked on Bittensor&rsquo;s root network, lent to the
+        leading validators of the subnets. A share is worth more TAO as the stake earns; your
+        balance stays the same.
       </p>
     );
   }
   if (mode === 'basket') {
     if (tokens === null) return <p className={styles.note}>Loading baskets…</p>;
     if (basketTokens.length === 0)
-      return <p className={styles.note}>No validator basket has a token on this chain yet.</p>;
+      return (
+        nothingToSell || (
+          <p className={styles.note}>No validator basket has a token on this chain yet.</p>
+        )
+      );
+    const chosen = basketTokens.find((t) => t.netuid === basketId)?.basket ?? null;
     return (
       <>
+        {smallToggle}
         <label className={styles.field}>
           <span className={styles.label}>Basket</span>
           <select
@@ -1451,6 +1580,24 @@ function ModeFields(props: {
         <p className={styles.note}>
           A basket is TAO staked with several validators of Bittensor&rsquo;s root network.
         </p>
+        {chosen && (
+          <ul className={styles.validators}>
+            {chosen.validators.map((validator) => (
+              <li key={validator.hotkey}>
+                <span>{validator.name || short(validator.hotkey)}</span>
+                <span>{(validator.weight * 100).toFixed(0)}%</span>
+                <span>{formatAmount(validator.staked, 9, 2)} TAO</span>
+              </li>
+            ))}
+            <li className={styles.validatorsTotal}>
+              <span>Holds</span>
+              <span />
+              <span>
+                {formatAmount(chosen.held, 9, 2)} of {formatAmount(chosen.cap, 9, 0)} TAO
+              </span>
+            </li>
+          </ul>
+        )}
       </>
     );
   }
@@ -1557,6 +1704,28 @@ function routeFrom(token: Token, STABLE: string): string {
   }
 }
 
+/** 0.01 TAO, in rao: below it, a holding is small. */
+const SMALL_TAO = BigInt(10_000_000);
+
+/**
+ * Whether `token`'s holding is worth at least [`SMALL_TAO`] at the spot price: alpha at
+ * its subnet pool's price, the rest at what a share is worth in TAO.
+ */
+function notSmall(
+  token: Token,
+  holdings: Record<string, Holding>,
+  spot: Record<number, {tao: bigint; alpha: bigint}>,
+): boolean {
+  const holding = holdings[token.address];
+  if (!holding || holding.balance === ZERO) return false;
+  const worth = holding.worth ?? holding.balance;
+  if (token.kind !== 'alpha') return worth >= SMALL_TAO;
+  const pool = spot[token.netuid];
+  // Without a price the page cannot tell: it shows the token.
+  if (!pool || pool.alpha === ZERO) return true;
+  return (worth * pool.tao) / pool.alpha >= SMALL_TAO;
+}
+
 function describeTrade(
   mode: Mode,
   side: Side,
@@ -1566,6 +1735,7 @@ function describeTrade(
   account: string,
   amountText: string,
   STABLE: string,
+  payoutCoin: number,
 ): Trade | null {
   const paysStable = side === 'buy';
   const amount = parseAmount(amountText, paysStable ? STABLE_DECIMALS : 9);
@@ -1609,7 +1779,7 @@ function describeTrade(
     return {
       ...paid,
       source: sourceOf(token),
-      target: {kind: 'stable', to: account},
+      target: {kind: 'stable', to: account, coin: payoutCoin},
       payUnit: token.symbol,
       receiveUnit: STABLE,
       receiveDigits: 2,

@@ -101,7 +101,7 @@ export function OrderStepper({
   return (
     <section className={styles.panel} aria-live='polite' aria-label='Order progress'>
       <div className={styles.bar}>
-        <span>Order {order.nonce}</span>
+        <span>{order.nonce ? `Order ${order.nonce}` : 'New order: confirm in your wallet'}</span>
         <span className={styles.value}>
           {elapsed}s · typical {typical}
           {done && (

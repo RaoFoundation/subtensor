@@ -61,7 +61,7 @@ function encodeSource(w: Writer, source: Source) {
 function encodeDestination(w: Writer, target: Target) {
   switch (target.kind) {
     case 'stable':
-      return w.u8(0).raw(target.to, 20);
+      return w.u8(0).raw(target.to, 20).uint(target.coin ?? 0, 2);
     case 'tao':
       return w.u8(1).raw(target.to, 20);
     case 'alpha':
@@ -288,4 +288,114 @@ export async function markets(hub: Hub, bridge: number): Promise<HubMarket[]> {
     list.push({netuid, token, name, symbol, status});
   }
   return list;
+}
+
+export type HubBasketValidator = {
+  /** The validator's hotkey, 32 bytes as hex. */
+  hotkey: string;
+  /** The name in the on-chain identity of the validator's owner; empty if none. */
+  name: string;
+  /** Its part of the basket, from 0 to 1. */
+  weight: number;
+  /** What the basket has staked there, in rao. */
+  staked: bigint;
+};
+
+export type HubBasket = {
+  basket: number;
+  name: string;
+  symbol: string;
+  /** The basket's token on this bridge's spoke, or null if it is not listed there. */
+  token: string | null;
+  /** The most TAO the basket may hold, in rao. */
+  cap: bigint;
+  /** What it holds now, in rao. */
+  held: bigint;
+  /** The TAO one share is worth, times 1e18. */
+  rate: bigint;
+  status: 'open' | 'full' | 'impaired' | 'notListed';
+  validators: HubBasketValidator[];
+};
+
+const BASKET_STATUSES: HubBasket['status'][] = ['open', 'full', 'impaired', 'notListed'];
+
+const hex = (bytes: Uint8Array) =>
+  '0x' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+/**
+ * `RailsApi.baskets`: every validator basket, as a client of `bridge` shows it, with the
+ * names of its validators' on-chain identities. `Vec<BasketView<AccountId32>>`.
+ */
+export async function baskets(hub: Hub, bridge: number): Promise<HubBasket[]> {
+  const args = new Writer().uint(bridge, 4).hex();
+  const bytes = getBytes((await hub.send('state_call', ['RailsApi_baskets', args])) as string);
+  const decoder = new TextDecoder();
+  let at = 0;
+  const compact = () => {
+    const [value, size] = readCompact(bytes, at);
+    at += size;
+    return value;
+  };
+  const text = () => {
+    const length = compact();
+    const value = decoder.decode(bytes.slice(at, at + length));
+    at += length;
+    return value;
+  };
+  const uint = (size: number) => {
+    const value = readUint(bytes, at, size);
+    at += size;
+    return value;
+  };
+  const list: HubBasket[] = [];
+  for (let count = compact(), i = 0; i < count; i++) {
+    const basket = Number(uint(2));
+    const name = text();
+    const symbol = text();
+    const listed = bytes[at] === 1;
+    at += 1;
+    const token = listed ? hex(bytes.slice(at, at + 20)) : null;
+    if (listed) at += 20;
+    const cap = uint(8);
+    const held = uint(8);
+    const rate = uint(16);
+    const status = BASKET_STATUSES[bytes[at]] ?? 'impaired';
+    at += 1;
+    const validators: HubBasketValidator[] = [];
+    for (let n = compact(), j = 0; j < n; j++) {
+      const hotkey = hex(bytes.slice(at, at + 32));
+      at += 32;
+      const validatorName = text();
+      const weight = Number(uint(4)) / 1_000_000;
+      const staked = uint(8);
+      validators.push({hotkey, name: validatorName, weight, staked});
+    }
+    list.push({basket, name, symbol, token, cap, held, rate, status, validators});
+  }
+  return list;
+}
+
+/** `RailsApi.tao_vault`: what the shares of canonical TAO divide, the shares, the rate. */
+export async function taoVault(
+  hub: Hub,
+): Promise<{index: bigint; shares: bigint; rate: bigint}> {
+  const bytes = getBytes((await hub.send('state_call', ['RailsApi_tao_vault', '0x'])) as string);
+  return {
+    index: readUint(bytes, 0, 8),
+    shares: readUint(bytes, 8, 8),
+    rate: readUint(bytes, 16, 16),
+  };
+}
+
+/** The TAO and the alpha in the pool of `netuid`: its spot price is `tao / alpha`. */
+export async function subnetSpot(hub: Hub, netuid: number): Promise<{tao: bigint; alpha: bigint}> {
+  const key = (item: string) =>
+    '0x' + twox128('SubtensorModule') + twox128(item) + new Writer().uint(netuid, 2).hex().slice(2);
+  const [tao, alpha] = (await Promise.all([
+    hub.send('state_getStorage', [key('SubnetTAO')]),
+    hub.send('state_getStorage', [key('SubnetAlphaIn')]),
+  ])) as (string | null)[];
+  const value = (hexValue: string | null) =>
+    hexValue ? readUint(getBytes(hexValue), 0, 8) : ZERO;
+  return {tao: value(tao), alpha: value(alpha)};
 }

@@ -185,6 +185,42 @@
   color: var(--muted);
 }
 
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.validators {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.validators li {
+  display: grid;
+  grid-template-columns: 1fr auto 9em;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.validators li span:not(:first-child) {
+  text-align: right;
+}
+
+.validators .validatorsTotal {
+  border-bottom: none;
+  color: var(--muted);
+}
+
 .problem {
   margin: 0;
   padding: 10px 12px;

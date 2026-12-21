@@ -481,7 +481,7 @@ export function createMockBackend(
       return TOKENS.filter((token) => {
         if (token.kind === 'tao') return true;
         if (token.kind === 'alpha') return config.markets.includes(token.netuid);
-        if (token.kind === 'basket') return config.baskets.includes(token.netuid);
+        if (token.kind === 'basket') return true;
         return false;
       });
     },

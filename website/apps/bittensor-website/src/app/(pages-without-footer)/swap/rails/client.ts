@@ -18,7 +18,18 @@ import {
 } from './abi';
 import {gammaSpentKey, littleEndian, tusdBalanceKey} from './accounts';
 import {openHub, type Hub} from './hub';
-import {alphaRate, markets, quoteOrder, receipt} from './hubApi';
+import {
+  alphaRate,
+  baskets as hubBaskets,
+  markets,
+  quoteOrder,
+  receipt,
+  subnetSpot,
+  taoVault,
+  type HubBasket,
+} from './hubApi';
+
+export {subnetSpot};
 import {destinationOf, type Source, type Target} from './orders';
 import {RATE_SCALE, STABLE_SCALE, ZERO} from './units';
 
@@ -34,6 +45,8 @@ export type Token = {
   salesOnly?: boolean;
   /** An alpha token whose subnet was dissolved: its holders can still sell it. */
   closed?: boolean;
+  /** A basket's token: the basket as the hub has it, with its validators' names. */
+  basket?: HubBasket;
 };
 
 /** What an account holds of a token. */
@@ -127,15 +140,14 @@ type TokenCache = {
   alphas: Map<number, string>;
 };
 const tokenCaches = new WeakMap<Rails, TokenCache>();
-/** How many basket ids the page looks for when the settings name none. */
-const BASKET_IDS_PROBED = 8;
 /** How often the page asks for the list of tokens again. */
 const TOKENS_TTL_MS = 60_000;
 
 /**
  * Canonical TAO first, then the alpha token of every market that the hub lists on this
- * bridge and the portal has created, then the token of every configured basket. The
- * `markets` setting, if it names any, keeps only those subnets, in its order.
+ * bridge and the portal has created, then the token of every basket that the hub has
+ * listed on this bridge. The `markets` setting, if it names any, keeps only those
+ * subnets, in its order.
  *
  * The names of alpha tokens are the hub's registry (which the hub keeps with the names
  * that subnets publish) after the portal's label: the same as the tokens' own `name()`.
@@ -194,41 +206,31 @@ export async function loadTokens(rails: Rails): Promise<Token[]> {
         netuid: market.netuid,
         address,
         name: label.name + market.name,
-        symbol: label.symbol + market.symbol,
+        // Alpha is always staked: the symbol is the subnet's own, with no prefix.
+        symbol: market.symbol,
         salesOnly: market.status !== 'open',
         closed: market.status === 'windingDown',
       },
     ];
   });
-  // Without a list in the settings, the page offers every basket that the portal has a
-  // token for, among the first ids.
-  const basketIds =
-    rails.config.baskets.length > 0
-      ? rails.config.baskets
-      : Array.from({length: BASKET_IDS_PROBED}, (_, i) => i + 1);
-  const found = await multicall(
-    rails,
-    basketIds.map((basket) => ({
-      target: portal,
-      data: PORTAL.encodeFunctionData('basketTokens', [basket]),
-    })),
+  // The baskets are the hub's: each that has a token on this bridge, with its validators.
+  const fromHub = await hubBaskets(rails.hub, rails.config.hub.bridge).catch(() => []);
+  const baskets: Token[] = fromHub.flatMap((basket) =>
+    basket.token
+      ? [
+          {
+            kind: 'basket' as const,
+            netuid: basket.basket,
+            address: basket.token,
+            name: label.name + basket.name,
+            symbol: basket.symbol,
+            salesOnly: basket.status !== 'open',
+            basket,
+          },
+        ]
+      : [],
   );
-  const knownBaskets = new Map<number, string>();
-  basketIds.forEach((basket, i) => {
-    const data = found[i];
-    if (!data) return;
-    const address = String(PORTAL.decodeFunctionResult('basketTokens', data)[0]);
-    if (!/^0x0+$/.test(address)) knownBaskets.set(basket, address);
-  });
-  const baskets = await Promise.all(
-    [...knownBaskets.entries()].map(async ([basket, address]) => {
-      const token = new Contract(address, ERC20_ABI, rails.spoke);
-      const [symbol, name] = (await Promise.all([token.symbol(), token.name()])) as string[];
-      const found: Token = {kind: 'basket', netuid: basket, address, symbol, name};
-      return found;
-    }),
-  );
-  cache.tokens = [cache.tao, ...alphas, ...baskets.filter((t): t is Token => t !== null)];
+  cache.tokens = [cache.tao, ...alphas, ...baskets];
   cache.at = Date.now();
   return cache.tokens;
 }
@@ -255,7 +257,7 @@ export async function loadHoldings(
     const data = balances[i];
     const balance = data ? (ERC20.decodeFunctionResult('balanceOf', data)[0] as bigint) : ZERO;
     holdings[token.address] = {balance, worth: null, principal: null};
-    if (token.kind !== 'tao' && balance > ZERO) held.push(token);
+    if (balance > ZERO) held.push(token);
   });
   const details = await multicall(
     rails,
@@ -272,16 +274,30 @@ export async function loadHoldings(
         ? (INDEX.decodeFunctionResult('principalOf', principalData)[0] as bigint)
         : null;
       const reported = rateData ? (INDEX.decodeFunctionResult('rate', rateData)[0] as bigint) : ZERO;
-      // The live rate of an alpha token is on Bittensor. The token's own is what the hub
-      // last reported, and a basket's token has that one only.
-      const live =
-        token.kind === 'alpha' ? await alphaRate(rails.hub, token.netuid).catch(() => ZERO) : ZERO;
+      // The live rate is on Bittensor. The token's own is what the hub last reported.
+      const live = await liveRate(rails, token).catch(() => ZERO);
       const rate = live > ZERO ? live : reported;
       const balance = holdings[token.address].balance;
-      holdings[token.address] = {balance, worth: (balance * rate) / RATE_SCALE, principal};
+      holdings[token.address] = {
+        balance,
+        worth: rate > ZERO ? (balance * rate) / RATE_SCALE : null,
+        principal,
+      };
     }),
   );
   return holdings;
+}
+
+/** What one share of `token` is worth now on Bittensor, times 1e18; zero if unknown. */
+async function liveRate(rails: Rails, token: Token): Promise<bigint> {
+  switch (token.kind) {
+    case 'alpha':
+      return alphaRate(rails.hub, token.netuid);
+    case 'tao':
+      return (await taoVault(rails.hub)).rate;
+    case 'basket':
+      return token.basket?.rate ?? ZERO;
+  }
 }
 
 /**
@@ -318,25 +334,16 @@ export async function setPayout(rails: Rails, signer: Signer, coin: Stablecoin):
 }
 
 export async function loadHolding(rails: Rails, token: Token, account: string): Promise<Holding> {
-  if (token.kind === 'tao') {
-    const balance: bigint = await new Contract(token.address, ERC20_ABI, rails.spoke).balanceOf(
-      account,
-    );
-    return {balance, worth: null, principal: null};
-  }
   const contract = new Contract(token.address, INDEX_TOKEN_ABI, rails.spoke);
   const [balance, principal, reported, live] = await Promise.all([
     contract.balanceOf(account) as Promise<bigint>,
-    contract.principalOf(account) as Promise<bigint>,
-    contract.rate() as Promise<bigint>,
-    // The live rate of an alpha token is on Bittensor. The token's own is what the hub
-    // last reported, and a basket's token has that one only.
-    token.kind === 'alpha'
-      ? alphaRate(rails.hub, token.netuid).catch(() => ZERO)
-      : ZERO,
+    (contract.principalOf(account) as Promise<bigint>).catch(() => null),
+    (contract.rate() as Promise<bigint>).catch(() => ZERO),
+    // The live rate is on Bittensor. The token's own is what the hub last reported.
+    liveRate(rails, token).catch(() => ZERO),
   ]);
   const rate = live > ZERO ? live : reported;
-  return {balance, worth: (balance * rate) / RATE_SCALE, principal};
+  return {balance, worth: rate > ZERO ? (balance * rate) / RATE_SCALE : null, principal};
 }
 
 /** The tUSD that an account on Bittensor holds, in the hub's 9 decimals. */

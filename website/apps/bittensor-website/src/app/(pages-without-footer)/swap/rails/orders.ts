@@ -14,7 +14,11 @@ export type Source =
 
 /** What an order asks for. */
 export type Target =
-  | {kind: 'stable'; to: string}
+  /**
+   * The stablecoin, in `coin`: its place in the vault's list, from 1. Zero or none: the
+   * coin that the recipient chose at the vault.
+   */
+  | {kind: 'stable'; to: string; coin?: number}
   | {kind: 'tao'; to: string}
   | {kind: 'alpha'; netuid: number; to: string}
   | {kind: 'credits'; netuid: number; service: string; beneficiary: string}
@@ -47,7 +51,13 @@ function sourceCode(source: Source): [number, number] {
 export function destinationOf(target: Target): Destination {
   switch (target.kind) {
     case 'stable':
-      return {kind: 0, netuid: 0, recipient: zeroPadValue(target.to, 32), beneficiary: ZeroAddress};
+      // The netuid field names the coin to pay in.
+      return {
+        kind: 0,
+        netuid: target.coin ?? 0,
+        recipient: zeroPadValue(target.to, 32),
+        beneficiary: ZeroAddress,
+      };
     case 'tao':
       return {kind: 1, netuid: 0, recipient: zeroPadValue(target.to, 32), beneficiary: ZeroAddress};
     case 'alpha':

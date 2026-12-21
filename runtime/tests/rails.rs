@@ -767,12 +767,14 @@ fn canonical_tao_is_staked_on_root_at_a_hotkey_registered_nowhere() {
         let vault = Rails::tao_vault();
         let hotkey = Rails::tao_hotkey();
         // Both are off both curves: no key of a classical scheme signs for them.
-        assert!(subtensor_hashed::mldsa::rejects_legacy_public_keys(
-            vault.as_ref()
-        ));
-        assert!(subtensor_hashed::mldsa::rejects_legacy_public_keys(
-            hotkey.as_ref()
-        ));
+        assert!(subtensor_hashed::mldsa::rejects_legacy_public_keys(&<[u8;
+            32]>::from(
+            vault.clone()
+        )));
+        assert!(subtensor_hashed::mldsa::rejects_legacy_public_keys(&<[u8;
+            32]>::from(
+            hotkey.clone()
+        )));
 
         let (status, shares, gas) =
             deliver(&order(0, 4_000 * UNIT, Destination::Tao { to: wallet() }));
