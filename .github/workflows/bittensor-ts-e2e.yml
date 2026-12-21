@@ -1042,8 +1042,16 @@ jobs:
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
+      # Only the wasm is consumed, so cargo stops once the runtime build script
+      # has produced it. Naming the node package keeps the native dependencies
+      # on the node build's feature set, which the hydrated target directory
+      # already holds; `-p node-subtensor-runtime` alone unifies features
+      # differently and recompiles about a hundred more native crates plus
+      # the native runtime crate.
       - name: Build runtime (fast-metadata-hash)
-        run: cargo build --profile release --features fast-runtime,metadata-hash -p node-subtensor-runtime
+        run: |
+          .github/scripts/build-node-reusing-base.py --wasm-only \
+            -- cargo build --profile release --features fast-runtime,metadata-hash -p node-subtensor
 
       - name: Report metadata-hash compiler cache
         if: always()
@@ -1087,8 +1095,11 @@ jobs:
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
+      # Only the wasm is consumed; see build-fast-metadata-hash.
       - name: Build runtime (release-metadata-hash)
-        run: cargo build --profile release --features metadata-hash -p node-subtensor-runtime
+        run: |
+          .github/scripts/build-node-reusing-base.py --wasm-only \
+            -- cargo build --profile release --features metadata-hash -p node-subtensor
 
       - name: Report metadata-hash compiler cache
         if: always()
