@@ -1086,7 +1086,10 @@ fn buy_long_only_holder_on_lock_move_updates_staking_hotkeys_even_with_growth_re
         assert_eq!(hotkeys.len(), 64);
         assert_invariants();
 
-        // Closing the buy-long must succeed and return collateral to `new_validator()`.
+        // Raise pool price so sellable alpha covers `lifted_tao`, then closing the buy-long
+        // must succeed and return collateral to `new_validator()`.
+        let alpha = pool_alpha(netuid);
+        pallet_subtensor::SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
         assert_ok!(Lending::close_buy_long(
             RuntimeOrigin::signed(hank()),
             netuid

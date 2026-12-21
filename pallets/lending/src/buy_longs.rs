@@ -16,15 +16,7 @@
 //! alpha would sell for less than the lifted TAO, or the pool does not take the whole
 //! sale, the close is refused and the position stays.
 
-use frame_support::{
-    dispatch::DispatchResult,
-    ensure,
-    storage::with_storage_layer,
-    traits::{
-        Get,
-        tokens::{Fortitude, Preservation, fungible::Inspect},
-    },
-};
+use frame_support::{dispatch::DispatchResult, ensure, storage::with_storage_layer, traits::Get};
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::{
     DispatchError,
@@ -41,8 +33,6 @@ use crate::{
     params::LendingParams,
     types::{LongAccrual, Side},
 };
-
-type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
 
 /// What a close of a buying long did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -270,60 +260,20 @@ impl<T: Config> Pallet<T> {
             )?;
             let sellable_alpha = pos.collateral.saturating_sub(required_locked);
             let sellable_worth = Self::sale_value(netuid, sellable_alpha);
-            let alpha_sold = if sellable_worth >= pos.lifted_tao {
-                let alpha_sold =
-                    Self::alpha_to_raise(netuid, sellable_alpha, sellable_worth, pos.lifted_tao);
-                let (sold, paid) = pallet_subtensor::Pallet::<T>::lending_sell(
-                    netuid,
-                    AlphaBalance::from(alpha_sold),
-                )?;
-                ensure!(sold.to_u64() == alpha_sold, Error::<T>::CloseInsolvent);
-                pallet_subtensor::Pallet::<T>::lending_deposit_tao(netuid, paid);
-                pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
-                    netuid,
-                    AlphaBalance::from(pos.lifted_alpha),
-                );
-                alpha_sold
-            } else {
-                let paid_tao = if sellable_alpha > 0 {
-                    let (sold, paid) = pallet_subtensor::Pallet::<T>::lending_sell(
-                        netuid,
-                        AlphaBalance::from(sellable_alpha),
-                    )?;
-                    ensure!(sold.to_u64() == sellable_alpha, Error::<T>::CloseInsolvent);
-                    pallet_subtensor::Pallet::<T>::lending_deposit_tao(netuid, paid);
-                    paid.to_u64()
-                } else {
-                    0
-                };
-                let tao_shortfall = pos.lifted_tao.saturating_sub(paid_tao);
-                if tao_shortfall > 0 {
-                    ensure!(
-                        CurrencyOf::<T>::reducible_balance(
-                            who,
-                            Preservation::Preserve,
-                            Fortitude::Polite,
-                        )
-                        .to_u64()
-                            >= tao_shortfall,
-                        Error::<T>::CloseInsolvent
-                    );
-                    pallet_subtensor::Pallet::<T>::lending_return_lift(
-                        netuid,
-                        who,
-                        TaoBalance::from(tao_shortfall),
-                        AlphaBalance::from(pos.lifted_alpha),
-                    )
-                    .map_err(|_| Error::<T>::CloseInsolvent)?;
-                } else {
-                    pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
-                        netuid,
-                        AlphaBalance::from(pos.lifted_alpha),
-                    );
-                }
-                sellable_alpha
-            };
+            ensure!(sellable_worth >= pos.lifted_tao, Error::<T>::CloseInsolvent);
+            let alpha_sold =
+                Self::alpha_to_raise(netuid, sellable_alpha, sellable_worth, pos.lifted_tao);
             let left = pos.collateral.saturating_sub(alpha_sold);
+            let (sold, paid) = pallet_subtensor::Pallet::<T>::lending_sell(
+                netuid,
+                AlphaBalance::from(alpha_sold),
+            )?;
+            ensure!(sold.to_u64() == alpha_sold, Error::<T>::CloseInsolvent);
+            pallet_subtensor::Pallet::<T>::lending_deposit_tao(netuid, paid);
+            pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
+                netuid,
+                AlphaBalance::from(pos.lifted_alpha),
+            );
             (interest, alpha_sold, left)
         } else {
             let interest = Self::settle_long_interest(

@@ -442,11 +442,10 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Settles accrued interest for a voluntary buy-long close without burning below
-    /// `min_collateral` (the rolled conviction-locked principal). Any interest shortfall
-    /// beyond what the unlocked/levered portion raises is burned from `who`'s free liquid
-    /// TAO balance (respecting keep-alive), failing with `CloseInsolvent` if `who` cannot
-    /// cover it.
+    /// Settles accrued interest for a voluntary buy-long close strictly from the
+    /// unlocked/levered portion (`pos.collateral - min_collateral`), never burning from
+    /// conviction-locked principal or `who`'s free liquid TAO balance. Fails with
+    /// `CloseInsolvent` if the sellable alpha cannot raise the full accrued interest due.
     pub(crate) fn settle_buy_long_close_interest(
         netuid: NetUid,
         who: &T::AccountId,
@@ -462,31 +461,15 @@ impl<T: Config> Pallet<T> {
             return Ok(LongInterest::default());
         }
         let sellable = pos.collateral.saturating_sub(min_collateral);
-        let alpha_sold = if sellable == 0 {
-            0
-        } else {
-            let sellable_worth = Self::sale_value(netuid, sellable);
-            if sellable_worth >= due {
-                Self::alpha_to_raise(netuid, sellable, sellable_worth, due)
-            } else {
-                sellable
-            }
-        };
-        let mut burned = Self::sell_and_burn(netuid, alpha_sold);
+        let sellable_worth = Self::sale_value(netuid, sellable);
+        ensure!(
+            sellable > 0 && sellable_worth >= due,
+            Error::<T>::CloseInsolvent
+        );
+        let alpha_sold = Self::alpha_to_raise(netuid, sellable, sellable_worth, due);
+        let burned = Self::sell_and_burn(netuid, alpha_sold);
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
         Self::lower_collateral_total(netuid, alpha_sold);
-        let shortfall = due.saturating_sub(burned);
-        if shortfall > 0 && alpha_sold == sellable {
-            ensure!(
-                CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
-                    .to_u64()
-                    >= shortfall,
-                Error::<T>::CloseInsolvent
-            );
-            let paid_extra = Self::burn(who, shortfall);
-            ensure!(paid_extra == shortfall, Error::<T>::CloseInsolvent);
-            burned = burned.saturating_add(paid_extra);
-        }
         if alpha_sold > 0 || burned > 0 {
             Self::deposit_event(Event::LongInterestCharged {
                 who: who.clone(),

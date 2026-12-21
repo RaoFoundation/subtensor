@@ -75,15 +75,19 @@ fn conviction_locked_collateral_is_accepted_and_returns_still_locked() {
                 pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none()
             );
             if collateral == LONG_COLLATERAL {
-                // Closing immediately at entry price covers the swap-fee shortfall from
-                // free liquid TAO rather than burning locked principal or bricking the
-                // holder; all locked principal returns still locked.
+                // Closing immediately at a loss (swap fee) would burn locked collateral
+                // and must be rejected without touching free wallet TAO; closing after a
+                // price rise preserves the full lock.
                 let tao_before = balance(&alice());
-                assert_ok!(close(alice(), netuid));
-                assert!(balance(&alice()) < tao_before);
-            } else {
-                assert_ok!(close(alice(), netuid));
+                assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+                assert_eq!(balance(&alice()), tao_before);
+                let alpha = pool_alpha(netuid);
+                SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
+                begin_block_on(netuid);
             }
+            let tao_before_close = balance(&alice());
+            assert_ok!(close(alice(), netuid));
+            assert_eq!(balance(&alice()), tao_before_close);
             let returned =
                 pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
             assert!(returned.locked_mass > AlphaBalance::ZERO);
@@ -1069,24 +1073,17 @@ fn one_block_perpetual_open_and_close_preserves_the_returned_lock() {
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
         let before = SubtensorModule::get_coldkey_lock(&alice(), netuid).unwrap();
         // Same-block close at a loss (swap fee) cannot burn perpetual locked collateral
-        // when the holder has no free TAO above ED to cover the shortfall.
-        let drained = balance(&alice()).saturating_sub(EXISTENTIAL_DEPOSIT);
-        assert_ok!(Balances::transfer_keep_alive(
-            RuntimeOrigin::signed(alice()),
-            bob(),
-            TaoBalance::from(drained),
-        ));
-        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
-        // Once the holder has free TAO to cover the block-0 swap fee, same-block close
-        // succeeds and returns the full perpetual lock without burning locked principal.
-        assert_ok!(Balances::transfer_keep_alive(
-            RuntimeOrigin::signed(bob()),
-            alice(),
-            TaoBalance::from(drained),
-        ));
+        // and never debits free wallet TAO even when the holder holds plenty of free TAO.
         let tao_before = balance(&alice());
+        assert!(tao_before >= START_BALANCE);
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+        // Once the position is in profit so sellable alpha covers the loan without burning
+        // locked collateral, close succeeds and returns the full perpetual lock.
+        let alpha = pool_alpha(netuid);
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
         assert_ok!(close(alice(), netuid));
-        assert!(balance(&alice()) < tao_before);
+        assert_eq!(balance(&alice()), tao_before);
         let returned =
             pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
         assert_eq!(returned.locked_mass, before.locked_mass);
@@ -1416,15 +1413,12 @@ fn audit_fix_4_voluntary_close_rejects_interest_or_loss_burn_of_locked_collatera
 
         // Advance time so interest accrues and would burn into the perpetual locked collateral.
         run_lending_to(500);
-        // Without free TAO to cover the shortfall, voluntary close rejects with CloseInsolvent
-        // rather than burning locked collateral.
-        let drained = balance(&alice()).saturating_sub(EXISTENTIAL_DEPOSIT);
-        assert_ok!(Balances::transfer_keep_alive(
-            RuntimeOrigin::signed(alice()),
-            bob(),
-            TaoBalance::from(drained),
-        ));
+        // Voluntary close rejects with CloseInsolvent rather than burning locked collateral
+        // or debiting free wallet TAO (even when Alice holds plenty of free TAO).
+        let tao_before = balance(&alice());
+        assert!(tao_before >= START_BALANCE);
         assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
         // Storage layer rolled back cleanly: position and locked collateral are unchanged.
         assert_eq!(
             BuyLongPositions::<Test>::get(netuid, alice()),
@@ -1927,11 +1921,15 @@ fn followup_1_dual_lock_escape_rejected_on_move_lock_and_migrated_on_fallback() 
         );
         assert_eq!(buy_long(alice(), netuid).unwrap().hotkey, hk1);
 
-        // Directly exercise the `return_collateral` fallback path: retire `hk1` and reserve
-        // it as a coldkey-swap destination so `return_collateral` falls back to `owner_hk`.
+        // Directly exercise the `return_collateral` fallback path: retire `hk1`, reserve
+        // it as a coldkey-swap destination so `return_collateral` falls back to `owner_hk`,
+        // and raise the pool price so sellable alpha covers `lifted_tao` without burning
+        // locked collateral.
         pallet_subtensor::Owner::<Test>::remove(hk1);
         pallet_subtensor::ColdkeySwapReannouncementDelay::<Test>::put(1_000_000);
         restore_v2_coldkey_swap_announcement(carol(), hk1);
+        let alpha = pool_alpha(netuid);
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
         assert_ok!(close(alice(), netuid));
 
         // No dual `Lock` rows: `hk1`'s 100 rao lock was atomically migrated onto `owner_hk`
@@ -1955,7 +1953,7 @@ fn followup_1_dual_lock_escape_rejected_on_move_lock_and_migrated_on_fallback() 
 }
 
 #[test]
-fn followup_2a_perpetual_locked_holder_can_close_at_entry_price_and_at_loss() {
+fn close_buy_long_never_debits_free_wallet_tao_and_rejects_insolvent_locked_close() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
         assert_ok!(SubtensorModule::set_perpetual_lock(
@@ -1970,32 +1968,39 @@ fn followup_2a_perpetual_locked_holder_can_close_at_entry_price_and_at_loss() {
             AlphaBalance::from(LONG_COLLATERAL),
         ));
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        // Give Alice abundant free TAO to prove close_buy_long never touches it.
+        fund(&alice(), 50_000 * RAO);
         let tao_before = balance(&alice());
+        let pos_before = buy_long(alice(), netuid).unwrap();
+        let lock_before = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
 
-        // Block-0 close at entry price covers swap-fee shortfall from free TAO;
-        // full perpetual lock is preserved without burning principal.
+        // 1. Entry-price close (swap-fee shortfall): rejected with CloseInsolvent, free TAO
+        //    and position state completely untouched.
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+        assert_eq!(buy_long(alice(), netuid).unwrap(), pos_before);
+        assert_eq!(
+            BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap(),
+            lock_before
+        );
+
+        // 2. Price drop (principal shortfall) + accrued interest: still rejected with
+        //    CloseInsolvent, free TAO completely untouched, and storage rolled back cleanly.
+        let alpha = pool_alpha(netuid);
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha + alpha / 4));
+        run_lending_to(200);
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+        assert_invariants();
+
+        // 3. Normal close once sellable alpha covers lifted_tao + accrued interest: succeeds,
+        //    leaves free TAO untouched, and returns the full locked collateral still locked.
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 3));
         assert_ok!(close(alice(), netuid));
-        assert!(balance(&alice()) < tao_before);
+        assert_eq!(balance(&alice()), tao_before);
         let returned =
             pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
         assert_eq!(returned.locked_mass, AlphaBalance::from(LONG_COLLATERAL));
-        assert_invariants();
-
-        // Re-open, drop price by ~20%, and close at a loss: holder covers loss in TAO
-        // and recovers the full perpetually-locked principal still locked.
-        begin_block_on(netuid);
-        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
-        let alpha = pool_alpha(netuid);
-        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha + alpha / 4));
-        let tao_before_loss_close = balance(&alice());
-        assert_ok!(close(alice(), netuid));
-        assert!(balance(&alice()) < tao_before_loss_close);
-        let returned_after_loss =
-            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
-        assert_eq!(
-            returned_after_loss.locked_mass,
-            AlphaBalance::from(LONG_COLLATERAL)
-        );
         assert_invariants();
     });
 }
