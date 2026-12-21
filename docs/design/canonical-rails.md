@@ -31,8 +31,8 @@ USDC  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits
                       +---->  validator basket (hub: TAO staked on root)
 ```
 
-A dollar reaches alpha only through TAO. TAO is bought only in the canonical pool. There
-are no tUSD/alpha pools.
+A dollar reaches alpha only through TAO. TAO is bought only in the canonical pool, a
+Liquidity Book pool of tUSD and TAO. There are no tUSD/alpha pools.
 
 The payer needs USDC and the gas of its own transaction on the spoke. It pays nothing
 else: the protocol pays to carry every message, in both directions. The payer can be a
@@ -43,13 +43,14 @@ wallet with a key or a contract wallet.
 | Part | Where |
 | --- | --- |
 | tUSD, a native asset | `pallets/tusd` |
-| The canonical tUSD/TAO pool | `pallets/canonical-pool` |
+| The canonical tUSD/TAO pool (Liquidity Book) | `pallets/liquidity-book` |
 | The hub: orders, vaults, reserve, registry | `pallets/rails` |
 | The limits of a chain, in dollars | `pallets/rails/src/limits.rs` |
 | Validator baskets | `pallets/rails/src/baskets.rs` |
 | Index hotkeys, credits paid through a bridge, root staking for baskets | `pallets/subtensor` |
-| The hub's interface for contracts | `precompiles/src/rails.rs`, address `0x815` |
-| Gateway, portal, vault, tokens | `contracts/evm` |
+| The bridge validator, in the node's offchain worker | `pallets/rails/src/offchain.rs`, `pallets/rails/src/transport.rs` |
+| The hub's runtime API for relayers and wallets | `pallets/rails/src/runtime_api.rs` (`RailsApi`) |
+| Portal, vault, security module, tokens | `contracts/evm` |
 | The local rig and the end-to-end tests | `scripts/rails`, `just rails-up` |
 | The bridge signer as a sidecar of a validator node | `scripts/rails/signer`, [guide](/docs/guides/bridge-signers) |
 | How the bridge is operated and funded | [guide](/docs/guides/bridge-operations) |
@@ -73,33 +74,30 @@ wallet with a key or a contract wallet.
 
 - **Hub**: Bittensor. All value is settled here.
 - **Spoke**: another chain, for example Base.
-- **Transport**: the system that carries messages between the chains. It is Hyperlane.
-- **Security module** (ISM): the contract of the transport that decides if a message is
-  authentic.
+- **Transport**: how messages go between the chains. Orders reach the hub as
+  attestations of the bridge validators. The hub's messages reach a spoke as Hyperlane
+  messages, through Hyperlane's Mailbox on the spoke. There is no contract on Bittensor.
+- **Security module** (ISM): the contract on a spoke that decides if a message of the hub
+  is authentic: `RailsIsm`, a message-id multisig module of Hyperlane's kind whose set the
+  hub's messages change.
 - **Portal**: the contract on a spoke that sends orders and carries out the hub's answers.
 - **Vault** (on a spoke): the contract that holds the USDC. It cannot be upgraded.
-- **Gateway**: the contract on Bittensor's EVM that passes messages between the
-  transport and the hub.
 - **Bridge**: one portal that the hub approved, with its own limits. A bridge has an id.
   The id of Base is 8453.
 - **Order**: a message from a portal to the hub: "I took this, deliver that".
 - **Answer**: a message from the hub to a portal: "pay this to that address".
-- **Keeper**: a program that asks the gateway to hand the hub's messages to the
-  transport. Anyone can run one. It can only send what the hub decided.
-- **Deferred message**: a message of the hub that left its queue, because the transport
-  charged more for it than was paid. It stays in the hub until someone sends it.
 - **Order slot**: the hub's promise to answer one order. The hub has set aside a place in
-  its queue and the transport's charge for that answer. A portal takes an order only if
-  it holds a slot.
+  its queue for that answer. A portal takes an order only if it holds a slot.
 - **Order limit**: how the hub tells a portal its slots. The portal sends the orders
   whose number is below the limit. The limit is a total that only rises.
 - **tUSD**: the dollar on Bittensor. One tUSD exists for each dollar of stablecoin that a
   vault holds.
 - **Canonical TAO**: a token on a spoke. One token is one TAO in the hub's reserve.
-- **Alpha token**: a token on a spoke. One token is one share of the hub's vault of a
-  subnet.
-- **Vault** (on the hub): the account that holds the staked alpha of one subnet for all
-  holders of that subnet's alpha token.
+- **Alpha token**: a token on a spoke. One token is one share of the hub's alpha stake on
+  a subnet.
+- **Alpha vault** (on the hub): the one keyless coldkey that holds the staked alpha of
+  every subnet for all holders of the alpha tokens (`ALPHA_VAULT_ACCOUNT`). Its stake on
+  each subnet is that subnet's vault.
 - **Rate**: the alpha that one alpha token is worth. It grows. The number of tokens does
   not change.
 - **Index hotkey**: a hotkey without a private key. It lends its stake to the best
@@ -109,10 +107,14 @@ wallet with a key or a contract wallet.
 - **Payer**: who paid for credits. For a payment through a bridge it is an address on
   the chain that it paid on: the chain id and the address together.
 - **Limits of a chain**: bounds in dollars on what the bridges of one chain carry.
-- **Bridge signer**: a program that attests the messages that a chain sent (a Hyperlane
-  validator). Each validator node of Bittensor runs one, with a key of its own.
-- **Relayer**: a program that delivers an attested message to the other chain. The
-  protocol runs the relayers and pays their gas.
+- **Bridge validator**: a validator node of Bittensor whose keystore holds a bridge key
+  (secp256k1) that root registered. Its offchain worker attests the portals' orders to
+  the hub and signs the hub's messages for the spokes.
+- **Relayer**: a program that reads a signed message of the hub and delivers it to the
+  spoke's Mailbox. Anyone can run one: it decides nothing. The operator runs the
+  relayers and pays their gas.
+- **Totals**: what stands behind the shares of a canonical token, all chains together:
+  the stake and the number of shares. The hub sends them in batches.
 - **Root**: the network of the validators that are paid a part of every subnet's
   emission. TAO staked there stays TAO, one for one.
 - **Validator basket**: TAO staked on root at up to 8 validators by weight, for the
@@ -150,59 +152,76 @@ EVM, and it does not leave Bittensor.
 Many bridges can mint tUSD. A bridge that is compromised can mint at most its own cap,
 and can drain at most its own vault.
 
-### 3.2 Canonical pool (`pallets/canonical-pool`)
+### 3.2 The canonical pool (`pallets/liquidity-book`)
 
-The pool is the one place where tUSD and TAO trade.
+The pool is the one place where tUSD and TAO trade. It runs Trader Joe's Liquidity Book
+algorithm (LFJ v2). It replaced the constant-product `canonical-pool`; the test hub is a
+new chain clone, so nothing migrates.
 
-- **Math.** The pool reuses the swap pallet's balancer math (`balancer.rs`) at weights
-  of one half each. That is a constant-product pool. The pallet does not contain a
-  second copy of the math. It adds the fee, the limits and the share accounting.
-- **Off at the start.** The pool ships disabled. Root enables it with
-  `CanonicalPool.set_enabled`. Root or the guardian disables it. A disabled pool
-  refuses swaps and deposits. It always lets a provider remove liquidity.
-- **Open liquidity.** Anyone adds TAO and tUSD in the current ratio of the pool and
-  gets shares. A share redeems its part of both reserves at any time. There is no
-  fixed seed.
-- **The first deposit sets the price.** It must be within 2% of the TAO price of the
-  root oracle. The first deposit locks 1,000 shares for ever, so the share supply
-  never returns to zero.
-- **Fee.** 0.3% by default. Root can set it between 0.05% and 1%. The fee stays in the
-  pool, so the liquidity providers earn it.
-- **Limits that loosen with depth.** One swap pays in at most 2% of the reserve it
-  pays into. All swaps in one direction pay in at most 20% of that reserve in a
-  window of 300 blocks that refills linearly. Both limits are fractions of the
-  reserve: they grow as the pool grows. Root can change them.
-- **Time-weighted price.** The pool keeps a price accumulator. `twap_price` is the
-  average price over at least 300 blocks (about one hour). It does not exist until
-  the pool has that much history.
+- **Bins.** Liquidity sits in bins of one price each. Bin `id` trades at
+  `(1 + BinStep / 10,000) ^ (id - 2^23)` tUSD per TAO, computed in fixed point of 18
+  decimals. The step is 20 basis points. The **active bin** holds the price. Bins above
+  it hold TAO only, bins below it tUSD only, and the active bin may hold both. Inside a
+  bin a swap has no slippage. A swap that empties the active bin of what it pays out
+  moves on to the next bin with liquidity, at most 64 bins in one swap.
+- **Shares of a bin.** A provider deposits into the bins of its choice
+  (`LiquidityBook.add_liquidity(bins, expected_active, max_drift)`) and gets shares of
+  each: TAO above the price, tUSD below it, and in the active bin as much of the bin's
+  own mix as the deposit covers, so that a deposit cannot swap at the bin's price for
+  free. One-sided liquidity is a range of bins on one side of the price. A share redeems
+  its part of its bin at any time (`remove_liquidity`), also while the pool is disabled.
+- **The fee.** As Liquidity Book's: a base fee of `base_factor * step` (0.3% by
+  default) and a variable fee that grows with the square of the bins that the price
+  crossed recently. The volatility accumulator forgets within a filter period of 3
+  blocks, keeps half after it and nothing after a decay period of 50 blocks. The fee is
+  at most 10%. It stays in the bins, for their providers. Root sets the parameters
+  (`set_fee_parameters`).
+- **Off at the start.** The pool ships disabled. Root enables it. Root or the guardian
+  disables it. A disabled pool refuses swaps and deposits.
+- **The first deposit opens the pool at the oracle's price.** The active bin is the bin
+  of the root oracle's TAO price. Nobody opens the pool at a price of their choosing.
+- **Limits that loosen with depth.** One swap pays in at most 2% of the reserve it pays
+  into (or of the value of the other side, if that is larger). All swaps in one
+  direction pay in at most 20% of it in a window of 300 blocks that refills linearly.
+  Root can change them.
+- **The oracle guard.** Optional: with `set_oracle_guard(Some(x))`, swaps stop while the
+  pool's price is further than `x` from the oracle's.
+- **Time-weighted price.** The pool keeps a price accumulator of the active bin's price.
+  `twap_price` is the average over at least 300 blocks (about one hour). It does not
+  exist until the pool has that much history.
+- **The protocol's liquidity.** The interest that a spoke's vault earns reaches the hub
+  as an order of its portal (destination `TO_INTEREST`). The hub mints it as tUSD and
+  spreads it over the 10 bins below the price, owned by the pool's protocol account
+  (`add_protocol_tusd`, `protocol_account`): bids for TAO that no key can withdraw.
 
 ### 3.3 The hub (`pallets/rails`)
 
 The hub settles orders. It holds no user balances between orders: the hub account is
 empty before and after each order.
 
-**Orders.** Only the gateway contract can call `Rails.execute`. The hub then:
+**Orders.** A portal emits each order as an event with its ABI body. The bridge
+validators watch the portals in their nodes' offchain workers. Once a chain's
+confirmations have passed (`Rails.ChainConfirmations`; 10 blocks on Base), each
+validator attests the order to the hub in an unsigned transaction that its bridge key
+signs (`Rails.attest`). When the threshold of validators attested the same body for the
+bridge's next order, the hub:
 
-1. finds the bridge of the portal that sent the order. It refuses a portal that it does
-   not know.
-2. takes the order only if its nonce is the next nonce of that bridge. Each order
-   settles one time, in sequence.
-3. runs the route in a storage layer. The route counts the order against the limits of
+1. takes the order only if its nonce is the next nonce of that bridge. Each order
+   settles one time, in sequence. An order that the threshold attested out of turn
+   waits, and settles as soon as those before it did.
+2. runs the route in a storage layer. The route counts the order against the limits of
    the portal's chain (section 3.10). If a step fails, the hub discards all changes and
    queues an answer that returns to the payer exactly what the portal took.
-4. writes a receipt: settled, refunded, rejected or skipped.
+3. writes a receipt: settled, refunded, rejected or skipped.
 
-An order fails as a whole, and stays with the transport for a new attempt, only if the
-hub is paused, the portal is unknown, its bridge is disabled, or the order is out of
-sequence. In each case what the payer locked stays on the spoke. The hub never lacks
-room for an order's answer: the order is below the bridge's order limit, so it used an
-order slot, and the hub set aside the place and the reserve for the answer when it gave
-the slot (see "Order slots"). An order that is not below the limit used no slot: it is
-taken only if its answer has room all the same.
+An order that the hub cannot take now, because it is paused or the bridge's queue is
+full, keeps its attestations, and the hub settles it on idle once it can. What the payer
+locked stays on the spoke meanwhile. The hub never lacks room for an order's answer: the
+order is below the bridge's order limit, so it used an order slot, and the hub set aside
+the place for the answer when it gave the slot (see "Order slots").
 
-Nothing that happens to an answer on its way out can fail an order. The gateway
-settles an order in one transaction, and hands answers to the transport in others (see
-"The outbox").
+Nothing that happens to an answer on its way out can fail an order: an answer is a
+message in a queue, which relayers deliver later.
 
 **What an order can deliver.**
 
@@ -213,6 +232,7 @@ settles an order in one transaction, and hands answers to the transport in other
 | Alpha token | stakes TAO in the subnet's vault, tells the portal to mint shares |
 | Validator basket | stakes TAO on root at the basket's validators, tells the portal to mint shares |
 | Credits | buys alpha, burns it, spends the gamma at the service for the payer, in the same dispatch. No answer |
+| Interest (`TO_INTEREST`) | only from the bridge's own portal: mints tUSD into the protocol's liquidity in the pool (section 3.2). No answer |
 | tUSD on Bittensor | transfers tUSD to an account |
 | TAO on Bittensor | transfers TAO to an account |
 
@@ -238,8 +258,12 @@ refunds it.
 supply of each spoke and never lets a spoke burn more than the hub let it mint. Each
 spoke has a cap.
 
-**Vaults and alpha tokens.** Each subnet with a market has a vault account. The vault
-stakes at the subnet's index hotkey. An alpha token is a share of the vault:
+**The alpha vault and alpha tokens.** One keyless coldkey stakes the alpha of every
+subnet with a market: `ALPHA_VAULT_ACCOUNT`, the first full hash of the domain
+`subtensor/rails-alpha-coldkey/v1` that is neither an Ed25519 nor an Sr25519 public key.
+No key of any scheme signs for it, so a quantum computer cannot take it. Only the hub
+moves it. It owns every subnet's index hotkey and stakes there. Its stake on one subnet
+is that subnet's vault. An alpha token is a share of it:
 
 ```text
 shares minted = alpha staked * (shares + V) / (alpha in vault + V)
@@ -254,191 +278,94 @@ wstETH is worth more stETH. The token does not rebase.
 Each market has a cap on the alpha in its vault.
 
 **A subnet that is dissolved.** The chain pays the stake of a dissolved subnet to its
-stakers in TAO. The vault account receives that TAO. From then on the alpha token can
-only be sold: each share gets its part of the TAO in the vault. In version 1 a netuid
+stakers in TAO. The alpha vault receives that TAO, together with what other subnets
+paid it. So the staking pallet records what it paid the vault for each subnet
+(`RailsDissolvedTao`), and the hub moves that record into the market's pot
+(`Rails.DissolvedPot`). From then on the alpha token can only be sold: each share gets
+its part of that subnet's pot, and nothing of another's. In version 1 a netuid
 has one market for ever. If the netuid is registered again for another subnet, the old
 market still only winds down, and the new subnet cannot have a market.
 
-**The outbox.** The hub cannot call a contract. It puts each message for a spoke in a
-queue. Each bridge has its own queue. The messages leave when someone calls
-`Gateway.flush(bridge, limit)`. A keeper does this, and anyone can: the call has no
-access control, and it sends only what the hub decided. The gateway takes the message
-at the head of the queue out of the hub, pays the transport and hands it the message,
-in one transaction. Then it takes the next one. The queue of a bridge holds at most
-1,024 messages.
+**The outbox.** The hub cannot call a contract. It puts each message for a spoke in that
+bridge's queue (`Rails.Outbox`), at most 1,024 messages. Each message is a Hyperlane
+message: version 3, the bridge's nonce, the hub's domain, the hub as sender, the
+portal's domain and the portal as recipient, and the ABI body (section 3.9). The hub
+adds its id to a merkle tree, as Hyperlane's `MerkleTreeHook` does.
 
-Orders and answers never share a transaction. The transaction that settles an order
-hands nothing to the transport. So a transport that fails on the way out, or that
-charges more than is paid, cannot undo an order or hold it up.
+Once the block that queued a message is final (GRANDPA), each bridge validator of the
+epoch that was in force then signs the message's checkpoint, as a Hyperlane validator
+does, and attests the signature to the hub. A relayer reads the message with its
+signatures (`RailsApi.relayable`) and calls `process` on the spoke's Mailbox. The
+Mailbox asks the portal's security module, which checks the signatures against the set
+that the portal knows for that nonce, and delivers each message once. When the
+threshold of validators saw the delivery on the spoke, the hub deletes the message.
 
-**A deferred message.** If the transport charges more for a message than the hub pays
-and the caller adds (see "Who pays for a message"), the gateway defers the message
-(`Rails.defer_outbound`). The message leaves the queue, and the messages behind it go
-on. It stays in the hub, and its reserve stays in the account of the bridge. Anyone
-can call `Gateway.send(bridge, nonce)` to hand it to the transport later: when the hub
-pays more, when the charge falls, or with the difference paid by the caller. A keeper
-does that when the hub pays the whole charge. The hub never drops a message.
+Orders and answers never share a transaction. A message that is not delivered holds no
+order: it waits in its queue. A message that the portal refuses (for example a payment
+to an address that the stablecoin blocks) is tried again by the relayers; the messages
+behind it are delivered all the same, because the portal takes the hub's messages in
+any order.
 
-The spoke takes the hub's messages in any order. Each message is carried out one
-time. A payment of an alpha token waits for the message that creates the token. An
-alpha token keeps the rate that the newest message reported.
+The spoke takes the hub's messages in any order. Each message is carried out one time.
+A payment of an alpha token waits for the message that creates the token. A token keeps
+the totals of the newest message that reported them.
 
 **Order slots.** A spoke must not take a payer's funds for an order that the hub
-cannot answer. The TAO for the answer is on the hub, and what a payer does on the
-spoke puts none there. So the portal takes an order only if it
-holds an order slot. A slot is the hub's promise to answer one order: the hub has set
-aside a place in the bridge's queue and a reserve in the bridge's account for that
-answer.
+cannot answer. So the portal takes an order only if it holds an order slot. A slot is
+the hub's promise to answer one order: the hub has set aside a place in the bridge's
+queue for that answer.
 
 The hub does not send the portal a number of new slots. It sends an **order limit**:
 the portal may send the orders whose number is below it.
 
 - The hub keeps the limit of each bridge (`Rails.OrderLimit`). The slots that are out
-  are the orders below the limit that the hub has not taken yet: the limit less
-  `Rails.NextOrder`. The portal holds them, or the limit that gives them is on its way
-  to the portal, or an order that used one is on its way to the hub. When the hub
-  takes an order, the place and the reserve of its slot become those of its answer.
+  are the orders below the limit that the hub has not taken yet.
 - Root sets how many slots can be out for a bridge at one time
-  (`Rails.set_max_order_slots`). It is the most orders that the portal can have on
-  their way before an answer arrives. It must be below the places of the queue: the
-  slots that are out keep their places, and one place at least stays free, so that the
-  hub can always queue a message of the limit when the queue is empty.
-- The hub raises the limit when it queues a payment for the portal: by the slots that
-  are missing, as far as the queue has places and the account holds reserves for them.
-  The payment takes the limit along. In the usual case an order uses a slot, and its
-  answer brings a limit that is one higher.
-- The hub never lowers the limit. Lowering the most slots takes none back.
-- The portal keeps the highest limit that a message of the hub has brought
-  (`Portal.orderLimit`). Its slots are the orders below that limit that it has not
-  sent (`Portal.orderSlots`). Without a slot, a deposit or a sale reverts with
-  `NoOrderSlot`. The vault takes nothing and the token burns nothing.
-- An order that pays out on Bittensor has no answer, so no message brings a higher
-  limit for it. The next payment to the portal does. When no payment is on its way,
-  anyone calls `Rails.grant_slots(bridge)`: the hub raises the limit as far as it can
-  and sends it in a message of its own. The caller pays the bridge's ceiling for that
-  message: the most that the hub pays the transport for one.
+  (`Rails.set_max_order_slots`). It must be below the places of the queue, so that the
+  hub can always queue a message of the limit.
+- The hub raises the limit when it queues a payment for the portal, by the slots that
+  are missing, as far as the queue has places. The payment takes the limit along.
+- The hub never lowers the limit. The portal keeps the highest limit that a message has
+  brought (`Portal.orderLimit`). Without a slot, a deposit or a sale reverts with
+  `NoOrderSlot`, and the payer keeps the funds.
+- An order that pays out on Bittensor has no answer. The next payment to the portal
+  brings the limit. When none is on its way, anyone calls `Rails.grant_slots(bridge)`:
+  the hub sends the limit in a message of its own.
 
-The limit is a total, and that is why a message cannot lose a slot. An earlier build
-sent a number of new slots with each message. If that message stayed deferred, or the
-portal could not carry it out, the slots were in no message that could arrive: the
-portal had none, the hub counted them all as out, and the hub gave no more. Now every
-later message says the limit as it is then. The portal needs one of them to arrive,
-not each of them, and not in order. A message that arrives late, or that says a limit
-again, changes nothing: no slot counts twice.
-
-What follows from this:
-
-- Every order that a portal sends has its answer paid for, whether the hub settles the
-  order or refunds it.
-- The portal never holds a slot that the hub does not count. Its limit is at most the
-  hub's.
-- If none of the hub's messages leaves, no limit reaches the portal. That is the case
-  when the transport charges more than is paid, when it refuses messages, and when no
-  keeper runs. The portal then runs out of slots and takes no more orders.
-- If nobody pays into the bridge's account, the hub can add fewer slots with each
-  answer. The portal ends with none.
-- In each of these cases the payers keep their funds on the spoke. The portal takes
-  orders again when one message of the hub with the limit arrives.
-
-An example with a reserve of 0.001 TAO and four slots. The portal has sent orders 0 to
-9, and the limit is 14. Four orders arrive, numbers 10 to 13, and the transport's
-charge rises above what the hub pays. The hub raises the limit with each answer, to 18
-at the last one. The four answers are deferred, so the portal still has the limit 14:
-it holds no slot. A fifth deposit reverts, and the payer keeps the USDC. Root raises
-the ceiling, or someone pays the difference for the last answer alone. That answer
-says 18, and the portal holds four slots, whenever the other three arrive.
-
-A second example. The hub's answer to an order pays USDC to an address that the issuer
-of the stablecoin blocks. The transfer fails each time, so the portal never carries
-that message out, and never reads its limit. The next payment says a higher limit, and
-the portal has every slot. If no payment follows, a keeper sees that the hub's limit
-has not arrived, and calls `Rails.grant_slots`: the message says the limit again.
-
-A deferred message takes no place in the queue. It holds its reserve in the account of
-the bridge, as every message does that has not left, and that is the bound on their
-number.
-
-**A message that the transport refuses.** If the transport refuses a message, the
-whole call fails, and the message stays at the head of its queue. It holds only the
-messages to the same spoke: the messages to other spokes are in other queues. The
-message leaves when the transport takes it again. A keeper sees this state: its call
-of `flush` would fail. The rig's keeper raises an alert that names the message.
-
-The messages behind it do not wait for ever. The hub notes the block at which a
-message became the head of its queue. When the message has been the head for 300
-blocks, one hour, anyone can defer it on the hub: `Rails.defer_outbound(bridge,
-nonce)`. A keeper does. Before that only the gateway and root can. The deferred message
-keeps its reserve, and anyone sends it later with `Gateway.send`. The gateway does not
-defer such a message itself in `flush`, because it would have to catch the failed call
-(see "No call fails in silence"). Section 11 of `AUDIT.md` lists what to watch and who
-acts.
+The limit is a total, so a message cannot lose a slot: the portal needs one of the
+later messages to arrive, not each of them, and not in order. If the hub's messages are
+not delivered, the queue fills, the portal runs out of slots and takes no more orders,
+and the hub takes no more payments to that spoke: the bridge stops until the queue
+drains. Its payers keep their funds.
 
 **From Bittensor.** An account on Bittensor pays TAO or tUSD with `Rails.bridge_out`
 and receives the stablecoin, canonical TAO or an alpha token on a spoke. The call
 fails as a whole if it would deliver less than its minimum.
 
-**Who pays for a message.** The transport charges the gateway for each message. An
-order that is refunded has an answer too. If answers were free, a person could send
-many orders that must be refunded and use up the TAO that pays for the answers of
-other payers. So each payment pays for its own message where it starts, and the hub
-sets the TAO for a message aside before it takes the order:
+**Who pays for a message.** The hub pays nothing for its messages, and nobody pays the
+hub for them. The bridge validators' attestations are free unsigned transactions; the
+hub admits one only with a valid signature of a registered bridge key, one of each
+validator for each message and kind, and at most 256 in a block. The operator's
+relayers pay the gas of delivery on the spokes. A refund of a failed order is paid for
+the same way: an attacker who makes orders fail spends the gas of each order on the
+spoke, about what the relayer spends to deliver its refund (accepted on 2026-12-21).
 
-- **The account of a bridge.** The TAO that pays the transport is the hub's. Each
-  bridge has its own account on the hub (`Rails.message_account(bridge)`). Anyone pays
-  into it with `Rails.fund_messages(bridge, amount)`. Nothing takes TAO back out of
-  it. The gateway contract holds no TAO between transactions.
-- **The reserve and the ceiling.** Root sets two amounts for a bridge with
-  `Rails.set_message_reserve`. The reserve is what the hub sets aside for each message
-  to that spoke. Set it above what the transport charges. The ceiling is the most that
-  the hub pays for one message. It is at least the reserve. A bridge takes no order
-  before these are set.
-- **Before a message is queued**, the account of the bridge must hold the reserve for
-  each message of the bridge that has not left, in the queue or deferred, for each
-  order slot that is out, and for the new message. The answer to an order always passes
-  this: its slot held the reserve for it. A payment that starts on Bittensor pays its
-  reserve in. So the hub never settles an order whose answer it could not pay for.
-- **When a message leaves**, the gateway tells the hub what the transport charges for
-  it. The hub moves that amount from the account of the bridge to the gateway. The
-  gateway pays the transport with it in the same transaction. What the message does
-  not use of its reserve stays in the account.
-- **If the transport charges more than the reserve**, the hub pays the difference
-  from what the account holds beyond the reserves in use, up to the ceiling. The
-  reserves in use are those of the messages that have not left and of the order slots
-  that are out. The hub never uses the reserve of another message or of a slot. So
-  messages that a higher charge holds up leave when the account has TAO to spare, and
-  anyone can pay TAO in. The ceiling bounds what a wrong price from the transport can
-  take for one message.
-- **If the hub does not pay the whole charge**, because the account has nothing to
-  spare or the charge is above the ceiling, the caller of `Gateway.flush` or
-  `Gateway.send` can pay the difference with the call. What the caller sent and was
-  not needed comes back. If nobody pays the difference, the message is deferred. An
-  order of the bridge still settles in that time.
-- **An order on a spoke** costs its payer nothing for the transport (decision 46). The
-  portal pays the transport's charge for the order from the coin that the protocol
-  keeps at it: anyone can send coin to the portal, and only the owner takes it back.
-  A deposit takes no coin with the call. The protocol's relayers deliver each message
-  without a payment on the chain that it left. The operator pays into the account of
-  the bridge on the hub for the answers. The limits of a chain have a least deposit,
-  so that a deposit is worth what the protocol pays to carry it (section 3.10).
-- **A payment through `Rails.bridge_out`** pays the reserve in TAO into the account of
-  its bridge, on top of what it sends. What the transport does not charge of it stays
-  in that account.
-- **A message of the order limit alone** is paid for by whoever asks for it:
-  `Rails.grant_slots` moves the ceiling from the caller into the account of the
-  bridge. No payment stands behind such a message, so it brings the most that it can
-  cost: nobody can spend the account's TAO on messages that say nothing new.
+**Totals.** A canonical token on a spoke knows only its holders' shares. The hub sends
+each token's totals: the stake behind all shares, all chains together, and the number of
+shares. The token derives what one share is worth (lazy accounting: no holder's balance
+changes). The hub walks the alpha markets on idle, 16 netuids a block, and looks at the
+baskets at the start of each walk. A token's totals are due once 361 blocks have passed
+since they were last sent and what a share is worth has changed, or at once when it
+changed by 1% or more; root sets both (`Rails.set_totals_policy`). The walk gathers what
+is due and sends it at its end, in one message to each spoke that has the tokens: up to
+64 tokens a message. Canonical TAO's totals change only at a harvest, and the harvest
+sends them. A token keeps the totals of the newest message by its nonce, so an older
+batch never overwrites a newer one. Totals are informational: every trade settles on the
+hub at the hub's values.
 
-So a message that the hub queued can always leave at a charge up to the reserve,
-whatever the messages before it cost. A shortage of one bridge stops only the new
-orders of that bridge, and it stops them on the spoke: the portal runs out of order
-slots, and the payers keep their funds. It cannot stop the payments of another bridge.
-
-An example with a reserve of 0.001 TAO and a ceiling of 0.003 TAO. Three messages wait,
-and the account holds 0.003 TAO: the three reserves. The transport's charge rises to
-0.002 TAO. A keeper calls `flush`. No message is paid for: its reserve is 0.001 TAO,
-and the account has nothing to spare. The three messages are deferred. Someone pays
-0.003 TAO into the account. Now the keeper sends each message at 0.002 TAO: 0.001 TAO
-from its reserve and 0.001 TAO from what was paid in.
+**The composition of a basket.** When a basket is listed on a spoke, and whenever new
+weights take effect at a rebalance, the hub sends the basket's validators with their
+weights (kind 12). The portal emits it for explorers and does nothing else.
 
 **The registry.** `Rails.Tokens` lists, for each bridge and asset, the address, the
 name and the symbol of the canonical token. Wallets and integrators read it to tell
@@ -587,53 +514,61 @@ spend through a bridge has a payer on another chain, which `GammaSpent` cannot n
 it emits `GammaSpentV2` only. A service credits a hotkey from one of the two events,
 not from both.
 
-### 3.6 The precompile (`0x815`)
+### 3.6 The bridge validator (`pallets/rails/src/offchain.rs`)
 
-Contracts reach the hub through the Rails precompile. Its state-changing functions
-dispatch the pallet's calls with the caller as the signer, so the pallet's own checks
-decide. Only the gateway passes them.
+There is no contract and no precompile of the rails on Bittensor. A validator node is a
+bridge validator when its keystore holds a bridge key (key type `brdg`, secp256k1) whose
+Ethereum address root registered (`Rails.add_bridge_authority`). After each block its
+offchain worker, for each such key:
 
-| Function | Use |
-| --- | --- |
-| `execute(origin, sender, order)` | settle an order, and learn its bridge. Gateway only |
-| `ackOutbound(bridge, nonce, paid)` | take a message out of the hub: the head of the queue of a bridge, or a deferred message. The hub moves `paid` from the account of that bridge to the gateway: at most the limit that `nextOutbound` and `outbound` return. Gateway only |
-| `deferOutbound(bridge, nonce)` | defer the head of the queue of a bridge. Gateway only |
-| `nextOutbound(bridge)` | the head of the queue of a bridge, encoded for the portal, and the most that the hub pays for it now |
-| `outbound(bridge, nonce)` | one message that the gateway can take now, the head of the queue or a deferred message, encoded for the portal, and the most that the hub pays for it now |
-| `quote(bridge, order)` | what an order would deliver now, or why it would be refunded |
-| `receipt(bridge, nonce)` | what the hub did with an order |
-| `nextOrder(bridge)` | the next nonce the hub takes |
-| `alphaRate(netuid)` | the live rate of an alpha token |
-| `creditsOf(netuid, service, chainId, payer)` | the credits bought for an address on a chain |
+1. signs the checkpoint of every message of the hub that waits for its signature, once
+   the block that queued the message is final;
+2. reads the orders that each started bridge's portal emitted, up to the block that the
+   chain's confirmations allow, and attests each that the hub waits for;
+3. asks each bridge's Mailbox whether the messages that have their signatures were
+   delivered, and attests each delivery.
 
-`quote` runs the real route and discards the result. It is exact for the current
-block. Anyone can call it for a bridge that is enabled. It does a part of what
-`execute` does, and it charges its caller the weight of `execute`, as gas.
+Every attestation is an unsigned transaction of the hub (`Rails.attest`). The RPC
+endpoint of each chain is the node's own setting, in the offchain database
+(`rails/rpc/<chain id>`). A chain without one is not watched.
+
+Root sets the validators and the threshold: any number from one to their number
+(`add_bridge_authority`, `remove_bridge_authority`, `set_bridge_threshold`). Each change
+is a new epoch, and goes to every portal as a message that the set before the change
+signs (kind 8).
+
+The runtime API (`RailsApi`) serves wallets and relayers: `relayable(bridge)` (the
+messages with the threshold of signatures, ready for `Mailbox.process`), `quote` (what an
+order would deliver now), `receipt`, `alpha_rate`, `baskets` and the other views. The
+swap page and `ops/hub.mjs` read them.
 
 ### 3.7 Contracts (`contracts/evm`)
 
-**On Bittensor's EVM**
-
-- `Gateway` (UUPS, upgradeable). It passes what the transport delivers to the hub
-  (`handle`), and the hub's messages to the transport (`flush`, `send`). It decides
-  nothing. It emits `CreditsPurchased`. It holds no TAO between transactions: the hub
-  hands it what it pays the transport for each message.
-
-**On each spoke**
+Nothing of the rails runs in Bittensor's EVM. **On each spoke:**
 
 - `Vault` (not upgradeable). It holds the USDC. A payer deposits here, so an approval
   of USDC is only given to code that cannot change. A deposit takes no coin with the
   call. `depositWithPermit` takes an EIP-2612 permit in place of an approval. The
   portal can do one thing at the vault: release USDC, inside a rate limit that only
-  the owner changes.
+  the owner changes. The vault keeps its stablecoin as sUSDS. What the savings earn
+  above what the portal owes is surplus: anyone sends it to the hub with
+  `Vault.reportInterest()`, as an order of the portal itself to `TO_INTEREST`, less one
+  dollar of margin and at most one message's limit. The portal then owes it to the hub,
+  so it is not sent twice; a refund makes it surplus again.
 - `Portal` (UUPS, upgradeable). It holds no stablecoin and no tokens, and it takes no
   approvals. It numbers the orders, sends them, and carries out the hub's answers.
   Each answer is carried out one time. It takes an order only while it holds an order
   slot: while its next order is below the highest order limit that the hub has sent
   (`orderLimit`, `orderSlots`). It keeps a copy of the limits of its chain and refuses
-  a deposit that does not fit before the vault takes the USDC (section 3.10). It
-  holds the coin that pays the transport for its orders (`transportFee`), and nothing
-  else. A payer can be a contract: nothing asks for a key.
+  a deposit that does not fit before the vault takes the USDC (section 3.10). It asks
+  the AML oracles about each payer and recipient. A payer can be a contract: nothing
+  asks for a key. The portal is close to the size limit of a contract (24,576 bytes):
+  the optimizer runs 50 times.
+- `RailsIsm` (owned by the portal). The portal's security module: it extends Hyperlane's
+  `AbstractMessageIdMultisigIsm` (vendored from `@hyperlane-xyz/core` 12.4.0 in
+  `contracts/evm/vendor/hyperlane`). It keeps every validator set with the nonce from
+  which it applies, and checks a message against the set for its nonce. Only the
+  portal adds a set, from the hub's message.
 - `CanonicalTao`, `AlphaToken` and `BasketToken` (not upgradeable). Only the portal
   mints, when the hub says so. Only a holder burns, by calling `sell` on the token.
   The portal cannot take tokens from anyone. `AlphaToken` and `BasketToken` share
@@ -643,8 +578,7 @@ block. Anyone can call it for a bridge that is enabled. It does a part of what
 - `TokenDeployer`, a library that the portal runs as its own code. It has the creation
   code of the tokens, which the portal has no room for: a contract's code is at most
   24,576 bytes.
-- `TimelockController` (OpenZeppelin). It owns the gateway, the portal and the vault's
-  settings.
+- `TimelockController` (OpenZeppelin). It owns the portal and the vault's settings.
 
 **A payment of USDC can arrive in parts.** The vault releases a limited amount in a
 period of time. This limit bounds what a fault can take. The portal records each
@@ -654,15 +588,13 @@ the vault then releases more to that address, as its allowance refills. The USDC
 only to the address that is owed. The same holds while the vault is stopped: the debt
 stays on record.
 
-**No call fails in silence.** The gateway and the portal never catch a failed call.
-If the transport fails when the gateway hands it a message, the whole call fails, and
-the message stays in the hub. If the stablecoin refuses a payment, the whole
-transaction fails, and the transport delivers the hub's message again later. A
+**No call fails in silence.** The portal never catches a failed call. If the
+stablecoin refuses a payment, the whole transaction fails, and the relayer delivers the
+hub's message again later. A
 contract that caught such a failure would succeed with too little gas. A relayer that
 estimates gas would then send transactions that do only half the work, and a caller
 could choose the gas so that a step fails. Where a step can wait without a fault, the
-contracts decide that in code: a message that is not paid for is deferred, and a
-payment above the vault's allowance leaves a debt on record.
+contracts decide that in code: a payment above the vault's allowance leaves a debt on record.
 
 **Token names.** When root lists a market, the hub reads the subnet's identity from
 the chain and sends the name and the symbol to the portal. The symbol is the first run
@@ -680,62 +612,64 @@ TAO.
 
 ### 3.8 The transport
 
-Hyperlane carries the messages. The gateway and the portal each name their own
-security module and their own hook. Zero selects the transport's default.
+**Into the hub.** No relayer and no storage off the chain take part: the bridge
+validators read the portals' events and attest them (section 3.6). The hub settles an
+order when the threshold attested the same body.
 
-**Signers.** The security module is `messageIdMultisigIsm`: a message is valid with
-the signatures of enough bridge signers over its id. Each validator node of Bittensor
-runs one bridge signer as a sidecar: a separate process, with a key of its own that is
-not one of the node's session keys. The key can be in a remote signer or a hardware
-module. A message needs the signatures of more than two thirds of the signers: with
-`n` signers the threshold is the smallest `m` with `3m > 2n`. Four signers need three.
-The set is fixed in the module: a new set is a new module, which the owner names. See
-[run a bridge signer](/docs/guides/bridge-signers).
+**Out of the hub.** Hyperlane's message format, Mailbox and multisig security module on
+the spoke; on the hub, the queue, the merkle tree and the signatures are the pallet's
+own storage (section 3.3). The relayer is `ops/relayer` of the operator: it reads
+`RailsApi.relayable` and calls `Mailbox.process` with the metadata of a message-id
+multisig module (the merkle tree hook's address, the root, the index and the
+signatures). Anyone can relay: a message is valid only with the signatures.
 
 **Finality.** The two directions differ.
 
-- Bittensor to Base: a signer signs what Bittensor's Mailbox sent only at a block that
-  GRANDPA has finalized. A finalized block is not reverted.
-- Base to Bittensor: a signer does not wait for Ethereum to finalize the block of
-  Base. That takes about 15 minutes. It waits for the sequencer's block and a buffer
-  of 10 more blocks of Base, about 20 seconds. The buffer is the signer's
-  `reorgPeriod` for Base, and it can be set. What this risks: if Base reorganised
-  deeper than the buffer, the hub would have settled an order whose deposit is gone.
-  The limits of the chain bound that loss (section 3.10).
+- Bittensor to a spoke: a validator signs a message only at a block that GRANDPA has
+  finalized. A finalized block is not reverted.
+- A spoke to Bittensor: a validator does not wait for Ethereum to finalize the block of
+  Base. It waits for the chain's confirmations (10 blocks of Base, about 20 seconds),
+  which root sets per chain (`Rails.set_chain_confirmations`). If Base reorganised
+  deeper than that, the hub would have settled an order whose deposit is gone. The
+  limits of the chain bound that loss (section 3.10).
 
-**Relayers.** The protocol runs the relayers, at least two. A relayer delivers a
-message without a payment on the chain that it left (`gasPaymentEnforcement` is
-`none`) and pays the gas of the delivery from its own account. See
-[operate the bridge](/docs/guides/bridge-operations) for the accounts and how to fund
-them.
+**The threshold.** A message needs the signatures of the threshold of the set. Root
+sets it; with `n` validators, more than two thirds (`3m > 2n`) is the recommended value.
 
-The transport delivers a message at least one time, in any order. The rails do not
-depend on more:
+The rails depend on no more than this from the transport:
 
-- the hub takes orders strictly in sequence, so a replay or a reordering fails and is
-  tried again later;
-- the portal carries out each answer one time, by its nonce, in any order.
+- the hub takes orders strictly in sequence, so an attestation out of turn waits;
+- the portal carries out each message of the hub one time, by its nonce, in any order;
+- the Mailbox delivers each message one time.
 
 ### 3.9 The wire format
 
 Both directions use the Solidity ABI encoding. The contracts never read SCALE.
-`precompiles/src/rails_wire.rs` is the only code that converts. An order is 12 words
-and has exactly one valid encoding: a field that its kind does not use must be zero.
-The first word is a version. The Rust and the Solidity tests share golden vectors.
+`pallets/rails/src/wire.rs` is the only code that converts, and `contracts/evm/src/Wire.sol`
+reads it. An order is 12 words and has exactly one valid encoding: a field that its
+kind does not use must be zero. The first word is a version. The Rust and the Solidity
+tests share golden vectors.
 
 | Kind | Message of the hub | Words |
 | --- | --- | --- |
-| 1 | A payment or a refund. The last word is the order limit of its bridge | 11 |
+| 1 | A payment or a refund. It carries the order limit of its bridge and, for a stablecoin, the coin to pay in | 12 |
 | 2 | Create the alpha token of a subnet | 6 and two strings |
 | 3 | The order limit alone | 3 |
 | 4 | The limits of the portal's chain, with a version that only rises | 9 |
 | 5 | The hourly rate of one subnet on the chain | 6 |
 | 6 | Reserved for lock-and-mint. The hub sends none, and a portal refuses it | 5 |
 | 7 | Create the token of a validator basket | 6 and two strings |
+| 8 | The validator set and the threshold from the next nonce on | 5 and the addresses |
+| 9 | Start the portal | 2 |
+| 10 | The new name of a subnet's alpha token | 4 and a string |
+| 11 | Totals: `(kind, nonce, (asset, netuid, stake, shares)[])`, up to 64 tokens | 5 + 4 a token |
+| 12 | The composition of a basket: `(kind, nonce, basket, (hotkey, weight)[])` | 6 + 2 a validator |
 
 An asset is `0` the stablecoin, `1` canonical TAO, `2` an alpha token with its netuid,
 `3` a basket token with the basket's id. A destination is `0` to `2` those tokens, `3`
-credits, `4` tUSD and `5` TAO at an account on Bittensor, `6` a basket token.
+credits, `4` tUSD and `5` TAO at an account on Bittensor, `6` a basket token, and `7`
+interest, which only a portal sends for its vault (`Wire.check` refuses it from a
+payer).
 
 ### 3.10 The limits of a chain (`pallets/rails/src/limits.rs`)
 
@@ -857,7 +791,7 @@ eight largest validators declared 0.54 to 0.69 seconds of block time and was cha
 0.16 to 0.21 seconds: 0.04 to 0.05 TAO. It was charged that also when it brought
 nothing. The cost follows the size of the validator's fund, not what the basket
 earned. Three such harvests fit in one extrinsic. Nobody is paid to harvest, so the
-operator's keeper does it, when a claim is worth its fee. The staking pallet says what
+a program of the operator does it, when a claim is worth its fee. The staking pallet says what
 a claim would bring (`BetaBasketRuntimeApi.get_basket_claim_preview`, with the
 basket's account).
 
@@ -999,15 +933,15 @@ The shape of that token and its unlock are not decided.
 1. The payer approves the vault for USDC, one time.
 2. The payer calls `Vault.deposit(amount, destination, minOut, deadline)`. The vault
    takes the USDC and tells the portal.
-3. The portal uses an order slot and sends order `n` through the transport: `n` is
-   below its order limit. Without a slot the whole call reverts, and the payer keeps
-   the USDC.
-4. The transport's security module verifies the message on Bittensor. The gateway
-   calls the precompile.
-5. The hub mints tUSD, swaps it for TAO in the canonical pool, stakes the TAO at the
-   subnet's index hotkey, counts the new shares, and queues the answer.
-6. A keeper calls `Gateway.flush` for the bridge. The gateway pays the transport from
-   the account of the bridge and hands it the answer.
+3. The portal uses an order slot and emits order `n`: `n` is below its order limit.
+   Without a slot the whole call reverts, and the payer keeps the USDC.
+4. After 10 blocks of Base, the bridge validators attest the order to the hub. With the
+   threshold of attestations, the hub takes it.
+5. The hub mints tUSD, swaps it for TAO in the canonical pool, stakes the TAO from the
+   alpha vault at the subnet's index hotkey, counts the new shares, and queues the
+   answer.
+6. Once the block is final, the validators sign the answer. A relayer reads it with
+   its signatures and calls `process` on Base's Mailbox.
 7. The portal mints the alpha token to the payer. The answer says an order limit that
    is one higher, so the portal has a slot again.
 
@@ -1025,8 +959,9 @@ On the local rig this takes about 10 seconds.
 
 Steps 1 to 4 are the same. Then, in the same dispatch, the hub mints tUSD, buys TAO,
 buys and burns the subnet's alpha from the subnet's vault account, and spends the
-gamma at the service for the payer's address on its chain. The gateway emits
-`CreditsPurchased`. No message returns to the spoke. If a step fails, all of them are
+gamma at the service for the payer's address on its chain, booked to that payer
+(`GammaSpentByPayer`). The hub emits `CreditsPurchased`. No message returns to the
+spoke. If a step fails, all of them are
 undone, and the answer is a refund: the vault releases the USDC to the payer.
 
 ### Buy and sell a validator basket
@@ -1059,36 +994,28 @@ payer paid about as much gas to send the order.
 
 ### Leave Bittensor
 
-1. An account calls `Rails.bridge_out` with tUSD or TAO. It also pays the reserve for
-   one message into the account of the bridge.
+1. An account calls `Rails.bridge_out` with tUSD or TAO.
 2. The hub settles the route and queues the answer.
-3. The answer leaves when a keeper, or anyone, calls `Gateway.flush` for the bridge.
+3. The validators sign it, and a relayer delivers it.
 
-### A message that is not paid for
+### The vault's interest
 
-1. The transport charges more for a message than the hub pays for one.
-2. A keeper calls `Gateway.flush`. The gateway defers the message. The messages behind
-   it leave, if they are paid for.
-3. Someone pays into the account of the bridge, or root raises the ceiling. Or the
-   charge falls. Then a keeper calls `Gateway.send` for the message, and it leaves.
-4. Or anyone calls `Gateway.send` for the message and pays the difference.
-5. While the answers wait, the order limit that they carry does not reach the portal.
-   When the portal has used its last slot, it takes no order: the payer keeps the
-   funds. The newest answer says the highest limit: when that one arrives, the portal
-   has all its slots.
+1. Anyone calls `Vault.reportInterest()`. The vault sends its surplus, less one dollar,
+   as an order of the portal to `TO_INTEREST`. The portal counts it as owed to the hub.
+2. The validators attest it like any order. The hub checks that its payer is the
+   bridge's portal, mints the tUSD and spreads it over the 10 bins below the pool's
+   price, for the protocol. No message returns.
 
-### An order limit that does not arrive
+### A message that is not delivered
 
-1. The hub raises the limit of a bridge and writes it in a message. That message is
-   deferred, or the portal cannot carry it out.
-2. The hub counts the new slots as out. The portal does not have them.
-3. Any later payment to the portal says the limit as it is then. When one arrives, the
-   portal has every slot that the hub counts.
-4. If no payment follows, anyone calls `Rails.grant_slots(bridge)` and pays the ceiling
-   of the bridge for one message. The hub sends the limit alone. A keeper does this
-   when the portal is short of slots and the hub's limit has not arrived for some time.
-5. If the first message arrives later, it changes nothing: the portal keeps the
-   highest limit.
+1. The hub's message waits in its bridge's queue with its signatures, until a relayer
+   delivers it. Messages behind it are delivered all the same: the portal takes them
+   in any order.
+2. If no message is delivered, the queue fills and the portal runs out of order slots:
+   it takes no more orders, and payers keep their funds.
+3. The newest message says the highest order limit: when that one arrives, the portal
+   has all its slots. If no payment follows, anyone calls `Rails.grant_slots(bridge)`
+   and the hub sends the limit alone.
 
 ### A payment larger than the vault's allowance
 
@@ -1113,22 +1040,23 @@ payer paid about as much gas to send the order.
 | Cap of a basket, its validators, weights and caps (hub) | set when opened. New weights wait 48 hours | root |
 | The least that a harvest brings at a validator of a basket's list (hub) | 0.1 TAO | runtime constant |
 | Vault release limit (spoke) | set at deployment | the timelock |
-| Coin at the portal for the transport's charge (spoke) | none until someone pays in | anyone pays in, the timelock takes back |
-| Message reserve and ceiling of a bridge (hub) | not set: the bridge takes no order | root |
 | Route of a bridge (hub) | set when the bridge is added | nobody, after that |
-| TAO in the message account of a bridge (hub) | none until someone pays in | anyone pays in |
-| Queue of a bridge | 1,024 places: for its messages in line and for the answers that its order slots allow. Deferred messages do not count | runtime constant |
+| Queue of a bridge | 1,024 places: for its messages in line and for the answers that its order slots allow | runtime constant |
 | Order slots of a bridge that are out at one time (hub) | none until set: the portal takes no order. Below the places of the queue | root |
-| Order limit of a bridge (hub) | 0. The hub raises it as far as the slots, the queue and the account allow, and never lowers it | the hub |
-| Blocks at the head of a queue before anyone can defer a message | 300, one hour | runtime constant |
+| Order limit of a bridge (hub) | 0. The hub raises it as far as the slots and the queue allow, and never lowers it | the hub |
+| Bridge validators and the threshold (hub) | none: no order settles | root |
+| Confirmations of a chain (hub) | set per chain; 10 blocks on Base | root |
+| When totals are sent (hub) | 361 blocks with a change, or a change of 1% | root (`set_totals_policy`) |
+| Liquidity Book fee (hub) | base 0.3%, variable as LFJ's, at most 10% | root (`set_fee_parameters`) |
+| Oracle guard of the pool (hub) | none | root (`set_oracle_guard`) |
 
 | Switch | Who turns it off | Who turns it on |
 | --- | --- | --- |
 | The hub (`Rails.set_paused`) | root, guardian | root |
 | A bridge (`Tusd.set_bridge_enabled`) | root, guardian | root |
 | The beta allowlist (`Rails.set_beta_allowlist`): off by default | root | root |
-| The pool (`CanonicalPool.set_enabled`) | root, guardian | root |
-| The gateway contract | owner, guardian | owner (timelock) |
+| The pool (`LiquidityBook.set_enabled`) | root, guardian | root |
+| A bridge's start (`Rails.start`): the portal takes no order before it | - | root |
 | The portal contract | owner, guardian | owner (timelock) |
 | Releases of the vault | owner, guardian | owner (timelock) |
 
@@ -1140,9 +1068,9 @@ payer paid about as much gas to send the order.
 - Each contract's owner is a timelock with a delay of 48 hours. A multisig proposes
   and executes through it. Each contract has a guardian that can only pause.
 - The vault and the tokens cannot be upgraded.
-- The bridge signers decide which messages are authentic: more than two thirds of
-  them. Each validator node operator holds one signer key.
-- The relayers and the keeper decide nothing. They hold only gas.
+- The bridge validators decide which orders and messages are authentic: the threshold
+  of them, which root sets. Each validator node operator holds one bridge key.
+- The relayers decide nothing. They hold only gas.
 - Nobody holds a key of a vault, a basket or an index hotkey: those accounts have none.
 
 Jacob holds the multisig and the guardian keys at the start.
@@ -1151,7 +1079,7 @@ Jacob holds the multisig and the guardian keys at the start.
 
 | Decision | How it is built |
 | --- | --- |
-| D3a. A new `pallet-canonical-pool` that reuses the balancer math. It ships off. Anyone adds liquidity. No fixed seed. Limits loosen with depth | section 3.2 |
+| D3a. A new `pallet-canonical-pool` that reuses the balancer math. It ships off. Anyone adds liquidity. No fixed seed. Limits loosen with depth | section 3.2. Superseded on 2026-12-21: the pool is a Liquidity Book |
 | D3b. Fee 0.05% or more, 0.3% by default, paid to the liquidity providers | section 3.2 |
 | D3d. Credits have a minimum. Refunds return in USDC | sections 3.3 and 3.5 |
 | D3e. Upgradeable contracts: multisig, 48 hour timelock, guardian that only pauses. The USDC is in a vault that cannot be upgraded | sections 3.7 and 6 |
@@ -1164,6 +1092,13 @@ Jacob holds the multisig and the guardian keys at the start.
 | Frontend: the demo page becomes a static route of the Next.js app | `/swap` |
 
 ## 8. Decisions that the draft did not cover
+
+The decisions below are kept as they were taken. Those about the gateway contract, the
+precompile `0x815`, keepers, `flush` and `send`, message reserves and deferred messages
+(among them 15 and 33 to 37) were superseded in December 2026, when the hub took over
+the transport: orders arrive as the bridge validators' attestations and the hub's
+messages leave through relayers (sections 3.3, 3.6 and 3.8). Decisions about one vault
+account for each subnet were superseded by the one alpha vault (section 3.3).
 
 1. **Base branch.** The work is based on `main` at `24e1fc7b1` (spec 497). That
    commit has the swap pallet with the balancer math, and the gamma push model
@@ -1513,8 +1448,10 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
 ```
 
 The rig runs the rails on a new chain. `scripts/rails/testnet/hub_fork.py` runs the
-hub on a fork of a chain that has mainnet's state, with a development account in the
-gateway's place: see [operate the bridge](/docs/guides/bridge-operations).
+hub on a fork of a chain that has mainnet's state: see
+[operate the bridge](/docs/guides/bridge-operations). The test deployment of December
+2026 (a clone of mainnet as the hub, Base Sepolia as the spoke) is run with the
+operator's `ops/hub.mjs` and `ops/relayer`.
 
 `scripts/rails/pilot` runs the rails as a pilot: a test with real USDC on Base mainnet
 and a copy of Bittensor as the hub, under caps of 100 dollars. It deploys a transport
@@ -1537,14 +1474,15 @@ in their order.
   index opens above 256 or before there is a value (decision 44).
 - Decide the fee baselines for the new calls.
 - Finish an external audit.
-- Have each validator node operator run a bridge signer and announce it. Deploy the
-  security modules with that set and a threshold above two thirds.
-- Run at least two relayers and fund their accounts on both chains. Send the portal
-  the coin for the transport's charge.
+- Have each validator node operator put a bridge key in its node's keystore, set the
+  RPC endpoints of the spokes in the offchain database, and announce the key's address.
+  Register the set on the hub and set a threshold above two thirds; deploy each portal
+  with that set.
+- Run at least two relayers and fund their accounts on the spokes.
 - Set the limits of each chain and the portal's ceiling. Decide the least deposit from
   what one delivery costs.
 - For each basket: choose the validators, weights and caps, and the basket's cap.
-  Check `RootStakeUnlockInterval` (section 3.11). Run a keeper that harvests when a
+  Check `RootStakeUnlockInterval` (section 3.11). Run a program that harvests when a
   claim is worth its fee, and check the staking pallet's floors for a claim against
   the least harvest (decision 65).
 - Rehearse the launch on a copy of mainnet's state, with the runtime that will be
@@ -1552,37 +1490,20 @@ in their order.
   rig cannot: what a claim costs and loses at a large validator, that an order above
   2% of the pool's reserve is refunded whatever the chain's limits allow, and that
   credits wait for the pool's first hour.
-- For each subnet that gets a market, read `SubtensorModule.StakingHotkeys` and
-  `SubtensorModule.OwnedHotkeys` of its vault account before the upgrade and before
-  the market opens. The account is the sub-account `vlt/` and the netuid of the
-  pallet id `bt/rails`: `vault_account` in `scripts/rails/rig.py` derives it. Both
-  lists are empty unless someone sent stake there, or swapped a coldkey into the
-  account, before the runtime protected the hub's accounts. Each staking hotkey costs
-  every sale of that subnet's alpha token 14 reads, for ever, and 256 of them stop
-  the vault from staking. A hotkey that the account owns earns stake for it. If a
-  list holds anything, clear the account by a migration before the market opens
-  (section 3.11). Do the same for the account of each basket's number (`bkt/`), or
-  take another number.
-- Deploy the timelocks, the gateway, the vault and the portal, and transfer nothing to
-  a plain account.
+- Read `SubtensorModule.StakingHotkeys` and `SubtensorModule.OwnedHotkeys` of the alpha
+  vault (`ALPHA_VAULT_ACCOUNT`) before the upgrade. Both lists are empty unless someone
+  sent stake there before the runtime protected the hub's accounts. The vault stakes at
+  one index hotkey for each subnet with a market, so every sale of an alpha token reads
+  the stake at each of them: with 128 markets that is 128 reads, within the cap of 256.
+  Do the same for the account of each basket's number (`bkt/`), or take another number.
+- Deploy the timelocks, the vault, the portal and its security module, and transfer
+  nothing to a plain account.
 - Set the caps low at the start. Enable the bridge, then the pool.
-- For each bridge, set the reserve on the hub above the transport's charge for one
-  message, and the ceiling above the highest charge that the hub should pay without
-  anyone's decision. Pay into the account of the bridge before the bridge is enabled:
-  the reserves for the order slots, and TAO to spare for the charges themselves.
 - For each bridge, set the order slots (`Rails.set_max_order_slots`) and have the hub
-  send the order limit (`Rails.grant_slots`, which costs the caller the bridge's
-  ceiling). The portal takes no order before the limit arrives.
+  send the order limit (`Rails.grant_slots`). The portal takes no order before the
+  limit arrives, and none before its start (`Rails.start`).
 - Check the route of each bridge before it is added. It cannot change.
-- Send the gateway's account the existential deposit before root names it as the
-  gateway.
-- Run a keeper and the oracle feed. Without a keeper no message leaves the hub: the
-  keeper calls `Gateway.flush` when messages wait, and `Gateway.send` for a deferred
-  message when the hub pays for it. It has the hub send the order limit when a portal
-  is short of slots and no message brings them, and it defers a message that stays at
-  the head of a queue. The keeper's account needs TAO for that: the bridge's ceiling
-  for each message of the limit that it asks for. Watch what
-  the keeper reports: deferred messages, and a message that the gateway cannot hand
-  over. Section 11 of `AUDIT.md` says who acts on each. Keep the account of each
-  bridge funded (`Rails.fund_messages`). Do not send TAO to the gateway contract: it
-  pays for no message.
+- Run the oracle feed and watch the relayers: a message that stays in a queue with its
+  signatures is one that no relayer delivered, or that the portal refuses. Section 11
+  of `AUDIT.md` says who acts on each. Send `Vault.reportInterest()` from time to time,
+  or let anyone do it: the interest becomes the protocol's liquidity in the pool.
