@@ -270,6 +270,7 @@ pub struct SwapQuote {
 }
 
 #[frame_support::pallet]
+#[allow(clippy::expect_used)]
 pub mod pallet {
     use super::*;
 
