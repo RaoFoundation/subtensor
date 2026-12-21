@@ -14,18 +14,26 @@ set -euo pipefail
 : "${BUILD_TRIPLE:?BUILD_TRIPLE must name the Rust target triple}"
 : "${RUNTIME:?RUNTIME must name the target subdirectory}"
 
-rustup target add "$BUILD_TRIPLE"
 ./scripts/localnet_patch.sh
 
 reuse=()
 [[ -z "${BASE_NODE:-}" ]] || reuse=(--base-node "$BASE_NODE")
 
+if [[ "$BUILD_TRIPLE" == "x86_64-unknown-linux-gnu" && "$(uname -m)" == "x86_64" ]]; then
+  node_out="target/$RUNTIME/release/node-subtensor"
+  target_args=()
+else
+  rustup target add "$BUILD_TRIPLE"
+  node_out="target/$RUNTIME/$BUILD_TRIPLE/release/node-subtensor"
+  target_args=(--target "$BUILD_TRIPLE")
+fi
+
 CARGO_TARGET_DIR="target/$RUNTIME" .github/scripts/build-node-reusing-base.py \
-  --node "target/$RUNTIME/$BUILD_TRIPLE/release/node-subtensor" "${reuse[@]}" -- \
+  --node "$node_out" "${reuse[@]}" -- \
   cargo build \
   --locked \
   --profile release \
   --features "pow-faucet metadata-hash fast-runtime" \
   --package node-subtensor \
   --package node-subtensor-runtime \
-  --target "$BUILD_TRIPLE"
+  "${target_args[@]}"

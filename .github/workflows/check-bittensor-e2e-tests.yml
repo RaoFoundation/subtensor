@@ -321,7 +321,7 @@ jobs:
       - name: Set up cached Rust build environment
         uses: ./.github/actions/rust-setup
         with:
-          fast-linker: "false"
+          fast-linker: "true"
           sccache-credential-mode: reader
 
       - name: Fetch base commit's fast-runtime node
@@ -343,8 +343,8 @@ jobs:
 
       - name: Prepare Docker build context
         run: |
-          BINARY_PATH="target/$RUNTIME/$BUILD_TRIPLE/release/node-subtensor"
-          WASM_PATH="target/$RUNTIME/$BUILD_TRIPLE/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
+          BINARY_PATH="target/$RUNTIME/release/node-subtensor"
+          WASM_PATH="target/$RUNTIME/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
 
           if [[ ! -f "$BINARY_PATH" ]]; then
             echo "Error: Binary not found at $BINARY_PATH"
