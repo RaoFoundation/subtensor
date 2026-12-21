@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::{BoundedVec, pallet_prelude::*};
 use scale_info::TypeInfo;
-use sp_core::{ConstU32, H160};
+use sp_core::{ConstU32, H160, H256};
 use sp_runtime::{DispatchError, Permill};
 use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::{
@@ -96,6 +96,11 @@ pub enum Destination<AccountId> {
     /// The token of the validator basket `basket`, minted on the order's spoke.
     #[codec(index = 6)]
     Basket { basket: BasketId, to: H160 },
+    /// The interest that the savings of the spoke's vault earned, which its portal sends
+    /// as its own order: minted as tUSD into the protocol's liquidity in the pool
+    /// (`pallet_liquidity_book::Pallet::add_protocol_tusd`). Only the portal is its payer.
+    #[codec(index = 7)]
+    Interest,
 }
 
 /// An order from a spoke: its portal has locked or burned `amount` of `source` for `payer`.
@@ -298,10 +303,69 @@ pub enum Message {
     /// balances do not change (lazy accounting).
     #[codec(index = 10)]
     Totals {
-        asset: SpokeAsset,
-        stake: u128,
-        shares: u128,
+        entries: BoundedVec<TotalsEntry, ConstU32<MAX_TOTALS_ENTRIES>>,
     },
+    /// The validators of `basket` and their weights, in force from now: what the token
+    /// stands for, for explorers. The portal only tells it in an event.
+    #[codec(index = 11)]
+    BasketComposition {
+        basket: BasketId,
+        validators: BoundedVec<(H256, Permill), ConstU32<MAX_BASKET_VALIDATORS>>,
+    },
+}
+
+/// The most tokens whose totals one message carries.
+pub const MAX_TOTALS_ENTRIES: u32 = 64;
+
+/// What the vault behind the token of `asset` holds, and the shares of all bridges that
+/// divide it.
+#[freeze_struct("4615bea09de1bf62")]
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct TotalsEntry {
+    pub asset: SpokeAsset,
+    pub stake: u128,
+    pub shares: u128,
+}
+
+/// When the hub sends a token's totals: once `period` blocks have passed since it last
+/// did and what a share is worth has changed, or as soon as that changed by `change`.
+#[freeze_struct("98acc6808d08c9b1")]
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct TotalsPolicy {
+    pub period: u32,
+    pub change: Permill,
+}
+
+impl Default for TotalsPolicy {
+    /// 361 blocks, some 72 minutes, or a change of 1%.
+    fn default() -> Self {
+        Self {
+            period: 361,
+            change: Permill::from_percent(1),
+        }
+    }
 }
 
 /// A message waiting for the gateway to hand it to the transport.

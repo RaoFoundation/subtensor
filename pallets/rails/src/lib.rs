@@ -199,6 +199,7 @@ mod tests_baskets;
 mod tests_limits;
 #[cfg(test)]
 mod tests_markets;
+pub mod totals;
 pub mod transport;
 pub mod types;
 pub mod weights;
@@ -538,6 +539,26 @@ pub mod pallet {
     #[pallet::storage]
     pub type BetaAllowlist<T> = StorageMap<_, Twox64Concat, H160, (), OptionQuery>;
 
+    /// ITEM --> TotalsPolicy | When the hub sends the totals of a token.
+    #[pallet::storage]
+    pub type TotalsPolicyOf<T> = StorageValue<_, TotalsPolicy, ValueQuery>;
+
+    /// MAP ( asset ) --> (block, rate) | When the hub last sent the totals of the token of
+    /// `asset`, and what one share was worth then, times `RATE_SCALE`.
+    #[pallet::storage]
+    pub type ReportedTotals<T> =
+        StorageMap<_, Blake2_128Concat, SpokeAsset, (u32, u128), OptionQuery>;
+
+    /// ITEM --> [TotalsEntry] | Totals that a walk found due and that wait for the walk to
+    /// finish, so that one message carries them all.
+    #[pallet::storage]
+    pub type PendingTotals<T> =
+        StorageValue<_, BoundedVec<TotalsEntry, ConstU32<MAX_TOTALS_ENTRIES>>, ValueQuery>;
+
+    /// ITEM --> netuid | The next netuid whose totals the walk looks at.
+    #[pallet::storage]
+    pub type TotalsWalk<T> = StorageValue<_, u16, ValueQuery>;
+
     /// MAP ( netuid ) --> Market | The subnets with an alpha token.
     #[pallet::storage]
     pub type Markets<T> = StorageMap<_, Twox64Concat, NetUid, Market, OptionQuery>;
@@ -875,6 +896,13 @@ pub mod pallet {
         },
         /// The Mailbox that delivers the hub's messages to the portal of `bridge` was set.
         BridgeMailboxSet { bridge: BridgeId, mailbox: H160 },
+        /// The interest of the vault of `bridge`'s spoke became `tusd` of the protocol's
+        /// liquidity in the pool.
+        InterestAdded { bridge: BridgeId, tusd: TusdBalance },
+        /// When the hub sends the totals of the tokens was set.
+        TotalsPolicySet { policy: TotalsPolicy },
+        /// The totals of `count` tokens were sent to the spokes that have them.
+        TotalsReported { count: u32 },
     }
 
     #[pallet::error]
@@ -1047,7 +1075,9 @@ pub mod pallet {
             let settled = Self::settle_ready(remaining);
             let walked = Self::walk_markets(remaining.saturating_sub(settled));
             let used = settled.saturating_add(walked);
-            used.saturating_add(Self::harvest_tao_on_idle(remaining.saturating_sub(used)))
+            let used =
+                used.saturating_add(Self::harvest_tao_on_idle(remaining.saturating_sub(used)));
+            used.saturating_add(Self::report_totals_on_idle(remaining.saturating_sub(used)))
         }
 
         /// The bridge validator: watches the portals and signs the hub's messages. See
@@ -1546,6 +1576,7 @@ pub mod pallet {
                     symbol: record.symbol,
                 },
             )?;
+            Self::send_basket_composition(basket, &[bridge]);
             Self::deposit_event(Event::TokenRegistered {
                 bridge,
                 asset,
@@ -1874,6 +1905,17 @@ pub mod pallet {
                 count: payers.len() as u32,
                 allowed,
             });
+            Ok(())
+        }
+
+        /// Sets when the hub sends the totals of the tokens ([`TotalsPolicy`]). A period
+        /// of zero sends every change. Only the admin.
+        #[pallet::call_index(44)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_totals_policy(origin: OriginFor<T>, policy: TotalsPolicy) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            TotalsPolicyOf::<T>::put(policy);
+            Self::deposit_event(Event::TotalsPolicySet { policy });
             Ok(())
         }
     }

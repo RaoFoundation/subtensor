@@ -106,6 +106,8 @@ pub const KIND_START: u8 = 9;
 pub const KIND_RENAME_TOKEN: u8 = 10;
 /// The `kind` of the totals of a vault: what it holds and the shares that divide it.
 pub const KIND_TOTALS: u8 = 11;
+/// The validators of a basket and their weights, for explorers: `Wire.KIND_BASKET`.
+pub const KIND_BASKET: u8 = 12;
 
 const WORD: usize = 32;
 
@@ -227,6 +229,8 @@ pub fn decode_order<AccountId: Decode>(body: &[u8]) -> Option<Order<AccountId>> 
             basket,
             to: address(&recipient)?,
         },
+        // The portal's own order of the vault's interest: nothing but the kind.
+        (7, 0, true) if recipient == [0u8; 32] => Destination::Interest,
         _ => return None,
     };
     Some(Order {
@@ -314,6 +318,7 @@ pub fn encode_order<AccountId: Encode>(order: &Order<AccountId>) -> Vec<u8> {
         Destination::NativeTusd { to } => (4, 0, account_bytes(to), H160::zero()),
         Destination::NativeTao { to } => (5, 0, account_bytes(to), H160::zero()),
         Destination::Basket { basket, to } => (6, *basket, padded(to), H160::zero()),
+        Destination::Interest => (7, 0, [0u8; 32], H160::zero()),
     };
     Encoder::default()
         .uint(ORDER_VERSION.into())
@@ -470,20 +475,39 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .uint(outbound.nonce.into())
                 .0
         }
-        Message::Totals {
-            asset,
-            stake,
-            shares,
-        } => {
-            let (asset, netuid) = asset_code(*asset);
-            Encoder::default()
+        Message::BasketComposition { basket, validators } => {
+            // Four words of head, then the array: its length and two words for each
+            // validator, its hotkey and its weight in millionths.
+            let mut encoder = Encoder::default()
+                .uint(KIND_BASKET.into())
+                .uint(outbound.nonce.into())
+                .uint((*basket).into())
+                .uint(WORD.saturating_mul(4) as u128)
+                .uint(validators.len() as u128);
+            for (validator, weight) in validators.iter() {
+                encoder = encoder
+                    .bytes32(validator.0)
+                    .uint(weight.deconstruct().into());
+            }
+            encoder.0
+        }
+        Message::Totals { entries } => {
+            // Three words of head, then the array: its length and four words for each
+            // token.
+            let mut encoder = Encoder::default()
                 .uint(KIND_TOTALS.into())
                 .uint(outbound.nonce.into())
-                .uint(asset.into())
-                .uint(netuid.into())
-                .uint(*stake)
-                .uint(*shares)
-                .0
+                .uint(WORD.saturating_mul(3) as u128)
+                .uint(entries.len() as u128);
+            for entry in entries.iter() {
+                let (asset, netuid) = asset_code(entry.asset);
+                encoder = encoder
+                    .uint(asset.into())
+                    .uint(netuid.into())
+                    .uint(entry.stake)
+                    .uint(entry.shares);
+            }
+            encoder.0
         }
         Message::RenameToken { netuid, name } => {
             // Four words of head; the name follows.
@@ -503,10 +527,12 @@ mod tests {
     #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
     use super::*;
+    use frame_support::BoundedVec;
     use precompile_utils::{
         prelude::{Address, UnboundedString},
         solidity::encode_arguments,
     };
+    use sp_runtime::Permill;
     use subtensor_runtime_common::{TusdBalance, rails::ChainLimits};
 
     type Account = [u8; 32];
@@ -527,6 +553,7 @@ mod tests {
     fn destinations() -> Vec<Destination<Account>> {
         let to = H160::repeat_byte(0xBB);
         vec![
+            Destination::Interest,
             Destination::Stable { to, coin: 0 },
             Destination::Tao { to },
             Destination::Alpha {
@@ -729,25 +756,59 @@ mod tests {
         );
     }
 
-    /// As `Wire.decodeTotals` reads it: (kind, nonce, asset, netuid, stake, shares).
+    /// As `Wire.decodeTotals` reads it: (kind, nonce, (asset, netuid, stake, shares)[]).
     #[test]
     fn totals_are_the_abi_encoding_of_their_fields() {
-        let totals = |asset| Outbound {
+        let entry = |asset, stake, shares| crate::TotalsEntry {
+            asset,
+            stake,
+            shares,
+        };
+        let totals = Outbound {
             bridge: 8453,
             nonce: 4,
             message: Message::Totals {
-                asset,
-                stake: 110,
-                shares: 100,
+                entries: BoundedVec::truncate_from(vec![
+                    entry(SpokeAsset::Tao, 110, 100),
+                    entry(SpokeAsset::Alpha(NetUid::from(64)), 7, 5),
+                ]),
             },
         };
         assert_eq!(
-            encode_message(&totals(SpokeAsset::Tao)),
-            encode_arguments((KIND_TOTALS, 4u64, 1u8, 0u16, 110u128, 100u128))
+            encode_message(&totals),
+            encode_arguments((
+                KIND_TOTALS,
+                4u64,
+                vec![(1u8, 0u16, 110u128, 100u128), (2u8, 64u16, 7u128, 5u128)],
+            ))
         );
+    }
+
+    /// As `Wire.decodeBasket` reads it: (kind, nonce, basket, (hotkey, weight)[]).
+    #[test]
+    fn a_basket_composition_is_the_abi_encoding_of_its_fields() {
+        let message = Outbound {
+            bridge: 8453,
+            nonce: 6,
+            message: Message::BasketComposition {
+                basket: 3,
+                validators: BoundedVec::truncate_from(vec![
+                    (H256::repeat_byte(1), Permill::from_percent(60)),
+                    (H256::repeat_byte(2), Permill::from_percent(40)),
+                ]),
+            },
+        };
         assert_eq!(
-            encode_message(&totals(SpokeAsset::Alpha(NetUid::from(64)))),
-            encode_arguments((KIND_TOTALS, 4u64, 2u8, 64u16, 110u128, 100u128))
+            encode_message(&message),
+            encode_arguments((
+                KIND_BASKET,
+                6u64,
+                3u16,
+                vec![
+                    (H256::repeat_byte(1), 600_000u32),
+                    (H256::repeat_byte(2), 400_000u32)
+                ],
+            ))
         );
     }
 

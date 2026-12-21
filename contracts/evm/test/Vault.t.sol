@@ -121,6 +121,52 @@ contract VaultTest is Fixture {
         assertEq(portal.liabilities(), 1_000 * UNIT);
     }
 
+    function test_TheInterestGoesToTheHubAsThePortalsOwnOrder() public {
+        deposit(alice, 1_000 * USDC, toTao(alice));
+        vm.expectRevert(Vault.NoSurplus.selector);
+        vault.reportInterest();
+        // sUSDS earned 10 dollars.
+        usds.mint(address(this), 10 * ONE_USDS);
+        usds.approve(address(psm), 10 * ONE_USDS);
+        psm.swapExactIn(address(usds), address(susds), 10 * ONE_USDS, 0, address(vault), 0);
+
+        // Anyone sends it, less the margin; the portal is the payer.
+        vm.prank(bob);
+        uint64 nonce = vault.reportInterest();
+        Wire.Order memory order = lastOrder();
+        assertEq(order.nonce, nonce);
+        assertEq(order.payer, address(portal));
+        assertEq(order.source, Wire.ASSET_STABLE);
+        assertEq(order.amount, 9 * UNIT);
+        assertEq(order.destination, Wire.TO_INTEREST);
+        assertEq(order.recipient, bytes32(0));
+        // The portal owes it to the hub now: it is not sent twice.
+        assertEq(portal.liabilities(), 1_009 * UNIT);
+        vm.expectRevert(Vault.NoSurplus.selector);
+        vault.reportInterest();
+
+        // Refunded, it is surplus again, and nobody is owed it.
+        refundOrder(nonce, address(portal), 9 * UNIT);
+        assertEq(portal.liabilities(), 1_000 * UNIT);
+        assertEq(portal.owed(address(portal)), 0);
+        assertEq(vault.surplus(), 10 * UNIT);
+    }
+
+    function test_NoPayerSendsAnOrderOfInterest() public {
+        stable.mint(alice, 100 * USDC);
+        vm.startPrank(alice);
+        stable.approve(address(vault), 100 * USDC);
+        vm.expectRevert(abi.encodeWithSelector(Wire.UnknownDestination.selector, 7));
+        vault.deposit(
+            address(stable),
+            100 * USDC,
+            Wire.Destination(Wire.TO_INTEREST, 0, bytes32(0), address(0)),
+            0,
+            type(uint64).max
+        );
+        vm.stopPrank();
+    }
+
     function test_OnlyTheOwnerSetsTheLimitAndTheGuardian() public {
         vm.expectRevert(Vault.OnlyOwner.selector);
         vault.setReleaseLimit(1, 1);

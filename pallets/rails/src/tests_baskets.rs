@@ -307,14 +307,33 @@ fn only_the_admin_opens_a_basket_and_sets_its_terms() {
                 symbol: symbol(),
             })
         );
+        // The token's registration, then what it stands for, for explorers.
+        let queued = outbox();
         assert_eq!(
-            outbox().last().unwrap().message,
+            queued[queued.len() - 2].message,
             Message::RegisterBasket {
                 basket: BETA,
                 token: token(),
                 name: name(),
                 symbol: symbol(),
             }
+        );
+        let Message::BasketComposition { basket, validators } = &queued[queued.len() - 1].message
+        else {
+            panic!("no composition of the basket");
+        };
+        assert_eq!(*basket, BETA);
+        assert_eq!(
+            validators
+                .iter()
+                .map(|(_, weight)| *weight)
+                .collect::<Vec<_>>(),
+            Baskets::<Test>::get(BETA)
+                .unwrap()
+                .validators
+                .iter()
+                .map(|constituent| constituent.weight)
+                .collect::<Vec<_>>()
         );
         assert_noop!(
             Rails::list_basket(RuntimeOrigin::root(), BETA, BASE, token()),

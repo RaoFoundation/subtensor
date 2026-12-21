@@ -86,12 +86,13 @@
 //! the hub unstakes it to the basket's account in the same step.
 
 use alloc::{vec, vec::Vec};
+use codec::Encode;
 use core::cmp::Reverse;
 use frame_support::{
-    ensure, storage::with_storage_layer, traits::fungible::Inspect, weights::Weight,
+    BoundedVec, ensure, storage::with_storage_layer, traits::fungible::Inspect, weights::Weight,
 };
 use sp_arithmetic::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
-use sp_core::Get;
+use sp_core::{Get, H256};
 use sp_runtime::{DispatchError, DispatchResult, Permill, traits::AccountIdConversion};
 use subtensor_runtime_common::{
     TaoBalance, Token,
@@ -100,8 +101,8 @@ use subtensor_runtime_common::{
 
 use crate::{
     Basket, BasketStatus, BasketSupply, BasketValidatorView, BasketView, Baskets, BridgeLimits,
-    ChainPortals, Config, Constituent, CurrencyOf, Error, Event, MAX_BASKET_VALIDATORS, Pallet,
-    PendingBasketWeights, RailsStaking, SpokeAsset, Tokens, WeightInfo,
+    ChainPortals, Config, Constituent, CurrencyOf, Error, Event, MAX_BASKET_VALIDATORS, Message,
+    Pallet, PendingBasketWeights, RailsStaking, SpokeAsset, Tokens, WeightInfo,
     router::{alpha_for_shares, rate, shares_for_alpha},
 };
 
@@ -478,6 +479,53 @@ impl<T: Config> Pallet<T> {
             .into()
     }
 
+    /// Tells the spokes of `bridges` that have the token of `basket` its validators and
+    /// their weights in force, for explorers. A queue that is full misses it.
+    pub(crate) fn send_basket_composition(basket: BasketId, bridges: &[BridgeId]) {
+        let Some(record) = Baskets::<T>::get(basket) else {
+            return;
+        };
+        let validators = BoundedVec::truncate_from(
+            record
+                .validators
+                .iter()
+                .map(|constituent| {
+                    let mut bytes = [0u8; 32];
+                    constituent.validator.using_encoded(|encoded| {
+                        let length = encoded.len().min(32);
+                        if let (Some(to), Some(from)) =
+                            (bytes.get_mut(..length), encoded.get(..length))
+                        {
+                            to.copy_from_slice(from);
+                        }
+                    });
+                    (H256(bytes), constituent.weight)
+                })
+                .collect::<Vec<_>>(),
+        );
+        for bridge in bridges.iter().copied() {
+            if !Tokens::<T>::contains_key(bridge, SpokeAsset::Basket(basket)) {
+                continue;
+            }
+            let message = Message::BasketComposition {
+                basket,
+                validators: validators.clone(),
+            };
+            let _ = with_storage_layer(|| Self::enqueue(bridge, message));
+        }
+    }
+
+    /// What stands behind the shares of `basket` now, and the shares: its totals. `None`
+    /// if there is no such basket.
+    pub fn basket_totals(basket: BasketId) -> Option<(u64, u64)> {
+        let record = Baskets::<T>::get(basket)?;
+        let holdings = Self::basket_holdings(&Self::basket_account(basket), &record);
+        let index = holdings
+            .assets()
+            .saturating_sub(Self::basket_locked(&record));
+        Some((index, record.shares))
+    }
+
     /// The TAO that one share of `basket` is worth now, times
     /// [`crate::router::RATE_SCALE`]. `None` if there is no such basket.
     pub fn basket_rate(basket: BasketId) -> Option<u128> {
@@ -825,6 +873,7 @@ impl<T: Config> Pallet<T> {
         let min_leg = T::Staking::min_root_stake().to_u64();
         let mut moved = 0u64;
         let mut used = Weight::zero();
+        let mut composition_changed = false;
         let due =
             PendingBasketWeights::<T>::get(basket).filter(|pending| now >= pending.effective_at);
         // What the basket holds before the rebalance, for the limit on what it may lose.
@@ -839,6 +888,7 @@ impl<T: Config> Pallet<T> {
             record.validators = pending.validators;
             PendingBasketWeights::<T>::remove(basket);
             Self::deposit_event(Event::BasketWeightsActivated { basket });
+            composition_changed = true;
             // The validators of the new list and those that it leaves out hold together
             // what the hub left staked. If they hold less, something outside moved stake
             // to where the new list does not name it.
@@ -909,6 +959,10 @@ impl<T: Config> Pallet<T> {
         record.rebalanced_at = now;
         record.booked = after.staked.into();
         Baskets::<T>::insert(basket, record);
+        if composition_changed {
+            let bridges: Vec<BridgeId> = ChainPortals::<T>::iter_values().flatten().collect();
+            Self::send_basket_composition(basket, &bridges);
+        }
         Self::deposit_event(Event::BasketRebalanced {
             basket,
             moved: moved.into(),

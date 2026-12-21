@@ -457,9 +457,28 @@ contract PortalTest is Fixture {
         assertEq(tao.balanceOf(alice), 2 * UNIT);
     }
 
+    event BasketComposition(uint64 indexed nonce, bytes body);
+
+    function test_TheCompositionOfABasketIsToldInAnEvent() public {
+        Wire.Constituent[] memory validators = new Wire.Constituent[](2);
+        validators[0] = Wire.Constituent(bytes32(uint256(1)), 600_000);
+        validators[1] = Wire.Constituent(bytes32(uint256(2)), 400_000);
+        uint64 nonce = hubNonce++;
+        bytes memory body = abi.encode(Wire.KIND_BASKET, nonce, uint16(3), validators);
+        vm.expectEmit(address(portal));
+        emit BasketComposition(nonce, body);
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, body);
+        assertTrue(portal.processed(nonce));
+        (, uint64 decodedNonce, uint16 basket, Wire.Constituent[] memory decoded) =
+            abi.decode(body, (uint8, uint64, uint16, Wire.Constituent[]));
+        assertEq(decodedNonce, nonce);
+        assertEq(basket, 3);
+        assertEq(decoded[1].weight, 400_000);
+    }
+
     function test_AMessageThePortalDoesNotKnowIsRefused() public {
-        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 12));
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(12), uint64(0)));
+        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 13));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(13), uint64(0)));
         vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 0));
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(0), uint64(0)));
         vm.expectRevert(abi.encodeWithSelector(Portal.UnknownAsset.selector, 4));

@@ -172,14 +172,14 @@ impl<T: Config> Pallet<T> {
 
     /// Whether the queue of `bridge` has room for one more message of the markets: room
     /// stays for every order slot that is out and for the message that grants more.
-    fn has_room(bridge: BridgeId) -> bool {
+    pub(crate) fn has_room(bridge: BridgeId) -> bool {
         let used = u64::from(Pending::<T>::get(bridge)).saturating_add(Self::order_slots(bridge));
         u64::from(T::MaxOutbox::get()) > used.saturating_add(1)
     }
 
     /// The bridges that the hub lists markets on: started, and on another chain than
     /// Bittensor.
-    fn listing_bridges() -> Vec<BridgeId> {
+    pub(crate) fn listing_bridges() -> Vec<BridgeId> {
         pallet_tusd::Bridges::<T>::iter()
             .filter(|(_, terms)| terms.enabled && terms.route.origin != OriginChain::Bittensor)
             .map(|(bridge, _)| bridge)

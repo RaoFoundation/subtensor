@@ -42,6 +42,9 @@ contract Vault is ReentrancyGuard {
     IERC20 public immutable usds;
     /// @notice The portal: the only caller of `release`.
     IPortal public immutable portal;
+
+    /// @notice What `reportInterest` leaves of the surplus: one dollar, with 9 decimals.
+    uint256 public constant INTEREST_MARGIN = 1e9;
     /// @notice Sets the release limit and the guardian, and resumes releases. A timelock.
     address public immutable owner;
     /// @notice May stop releases, and nothing else.
@@ -68,6 +71,7 @@ contract Vault is ReentrancyGuard {
     event PausedSet(bool paused);
     event PayoutTokenSet(address indexed recipient, address token);
     event SurplusSwept(address indexed to, address token, uint256 dollars);
+    event InterestReported(uint256 dollars, uint64 indexed nonce);
 
     error OnlyOwner();
     error OnlyPortal();
@@ -304,6 +308,29 @@ contract Vault is ReentrancyGuard {
         uint256 held = holdings();
         uint256 owes = portal.liabilities();
         return held > owes ? held - owes : 0;
+    }
+
+    /// @notice Sends what the savings earned to the hub: the surplus above what the
+    /// portal owes, less `INTEREST_MARGIN` against the rounding of the PSM, and at most one
+    /// message's worth. It goes as an order of the portal itself, with the destination
+    /// `TO_INTEREST`: the hub mints it as tUSD into the protocol's liquidity in its pool.
+    /// The portal then owes it to the hub, so that no second call sends it again. If the
+    /// hub refunds it, it is surplus again. Anyone may call this.
+    function reportInterest() external nonReentrant returns (uint64 nonce) {
+        uint256 extra = surplus();
+        if (extra <= INTEREST_MARGIN) revert NoSurplus();
+        uint256 dollars = extra - INTEREST_MARGIN;
+        uint256 most = portal.limits().perMessage;
+        if (dollars > most) dollars = most;
+        nonce = portal.deposited(
+            address(portal),
+            0,
+            SafeCast.toUint64(dollars),
+            Wire.Destination(Wire.TO_INTEREST, 0, bytes32(0), address(0)),
+            0,
+            type(uint64).max
+        );
+        emit InterestReported(dollars, nonce);
     }
 
     /// @notice Pays the surplus, less a margin of `keep` dollars (9 decimals) against the

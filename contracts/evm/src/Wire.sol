@@ -29,6 +29,10 @@ library Wire {
     /// chain. An order with this destination is the message that buys a basket. The
     /// netuid field carries the basket's id.
     uint8 internal constant TO_BASKET = 6;
+    /// @notice The interest that the vault's savings earned, which the portal sends as its
+    /// own order: the hub mints it as tUSD into the protocol's liquidity in its pool. Only
+    /// the portal sends it (`Portal.reportInterest`); `check` refuses it.
+    uint8 internal constant TO_INTEREST = 7;
 
     /// @notice The kinds of message the hub sends.
     uint8 internal constant KIND_CREDIT = 1;
@@ -49,11 +53,14 @@ library Wire {
     uint8 internal constant KIND_START = 9;
     /// @notice The subnet of an alpha token published a new name: the token takes it.
     uint8 internal constant KIND_RENAME_TOKEN = 10;
-    /// @notice What stands behind the shares of a canonical token, all chains together:
-    /// the stake and the number of shares. A token keeps the newest and derives what one
-    /// share is worth from them, so that no holder's balance needs a write when the stake
-    /// earns.
+    /// @notice What stands behind the shares of canonical tokens, all chains together: for
+    /// each token, the stake and the number of shares. One message carries the totals of
+    /// many tokens. A token keeps the newest and derives what one share is worth from them,
+    /// so that no holder's balance needs a write when the stake earns.
     uint8 internal constant KIND_TOTALS = 11;
+    /// @notice The validators of a basket and their weights, in force from now. The portal
+    /// tells explorers in an event; nothing else changes.
+    uint8 internal constant KIND_BASKET = 12;
 
     /// @notice What a payer wants for what it pays.
     /// @param kind One of the `TO_` constants.
@@ -168,8 +175,14 @@ library Wire {
     /// chains together. `asset` and `netuid` name the token as in a credit.
     /// @param stake The stake behind all shares, with 9 decimals.
     /// @param shares All shares, on every chain, with 9 decimals.
+    /// @notice A validator of a basket: its hotkey on Bittensor and its weight, in
+    /// millionths of the basket.
+    struct Constituent {
+        bytes32 hotkey;
+        uint32 weight;
+    }
+
     struct Totals {
-        uint64 nonce;
         uint8 asset;
         uint16 netuid;
         uint128 stake;
@@ -272,10 +285,22 @@ library Wire {
         (, nonce) = abi.decode(body, (uint8, uint64));
     }
 
-    /// @dev A struct of static fields: the kind and the totals decode what the hub wrote as
-    /// six words.
-    function decodeTotals(bytes calldata body) internal pure returns (Totals memory totals) {
-        (, totals) = abi.decode(body, (uint8, Totals));
+    /// @dev The kind, the hub's sequence number, and the totals of one token or more, each
+    /// four words.
+    function decodeTotals(bytes calldata body)
+        internal
+        pure
+        returns (uint64 nonce, Totals[] memory totals)
+    {
+        (, nonce, totals) = abi.decode(body, (uint8, uint64, Totals[]));
+    }
+
+    function decodeBasket(bytes calldata body)
+        internal
+        pure
+        returns (uint64 nonce, uint16 basket, Constituent[] memory validators)
+    {
+        (, nonce, basket, validators) = abi.decode(body, (uint8, uint64, uint16, Constituent[]));
     }
 
     function decodeNetuidLimit(bytes calldata body)

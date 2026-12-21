@@ -258,6 +258,7 @@ contract Portal is
     event RegistryMismatch(uint16 indexed netuid, address listed, address token);
     event HubSet(bytes32 hub);
     event Started(uint64 indexed nonce);
+    event BasketComposition(uint64 indexed nonce, bytes body);
     event ValidatorsChanged(uint64 indexed nonce, uint32 epoch, uint32 threshold);
     event AmlOraclesSet(IAmlOracle[] oracles);
     /// @notice The hub told this portal to pay a listed address: the payment is frozen.
@@ -527,8 +528,9 @@ contract Portal is
         if (amount == 0) revert AmountTooSmall();
         if (isSanctioned(payer)) revert Sanctioned(payer);
         // A stablecoin's number that names no coin of the vault pays in the recipient's
-        // own choice (`Vault.payoutIn`).
-        Wire.check(destination);
+        // own choice (`Vault.payoutIn`). The order of the vault's interest, whose payer
+        // is the portal, is the vault's own (`Vault.reportInterest`).
+        if (payer != address(this)) Wire.check(destination);
         // The hub would refund an order that asks for what it pays with.
         if (_isAsset(destination, source, sourceNetuid)) revert SameAsset();
         if (_tradesABasketForAToken(destination.kind, source)) revert NoSuchRoute();
@@ -625,8 +627,18 @@ contract Portal is
         } else if (kind == Wire.KIND_RENAME_TOKEN) {
             (uint64 nonce, uint16 netuid, string memory name) = Wire.decodeRenameToken(body);
             _renameToken(nonce, netuid, name);
+        } else if (kind == Wire.KIND_BASKET) {
+            // For explorers only: they read the validators and weights from the body
+            // (`Wire.decodeBasket`). The first two words are the kind and the nonce.
+            uint64 nonce = Wire.decodeStart(body);
+            _markProcessed(nonce);
+            emit BasketComposition(nonce, body);
         } else if (kind == Wire.KIND_TOTALS) {
-            _report(Wire.decodeTotals(body));
+            (uint64 nonce, Wire.Totals[] memory totals) = Wire.decodeTotals(body);
+            _markProcessed(nonce);
+            for (uint256 i = 0; i < totals.length; ++i) {
+                _report(nonce, totals[i]);
+            }
         } else if (kind == Wire.KIND_START) {
             uint64 nonce = Wire.decodeStart(body);
             _markProcessed(nonce);
@@ -706,6 +718,8 @@ contract Portal is
             // `Credited`, above, is the event of this change.
             // forge-lint: disable-next-line(missing-events-arithmetic)
             escrowed -= amount;
+            // The portal's own interest came back: it stays in the vault as surplus.
+            if (credit.to == address(this)) return;
             // A deposit that the hub refunds counted for nothing on the hub: it gives
             // back what it used of the hourly rates here.
             if (credit.answersOrder && credit.refund) _giveBack(credit.order, credit.amount);
@@ -737,16 +751,15 @@ contract Portal is
     }
 
     /// @dev Hands the hub's totals to the token that they are of. A token that does not
-    /// exist here has no holders to show them to: the message changes nothing.
-    function _report(Wire.Totals memory totals) private {
-        _markProcessed(totals.nonce);
+    /// exist here has no holders to show them to: they change nothing.
+    function _report(uint64 nonce, Wire.Totals memory totals) private {
         address token;
         if (totals.asset == Wire.ASSET_TAO) token = address(tao);
         else if (totals.asset == Wire.ASSET_ALPHA) token = address(alphaTokens[totals.netuid]);
         else if (totals.asset == Wire.ASSET_BASKET) token = address(basketTokens[totals.netuid]);
         else revert UnknownAsset(totals.asset);
         if (token == address(0)) return;
-        AlphaToken(token).report(totals.stake, totals.shares, totals.nonce);
+        AlphaToken(token).report(totals.stake, totals.shares, nonce);
     }
 
     /// @dev Gives back the `amount` dollars that the deposit of `order` used of the

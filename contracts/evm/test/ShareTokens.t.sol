@@ -15,12 +15,9 @@ contract ShareTokensTest is Fixture {
         returns (uint64 nonce)
     {
         nonce = hubNonce++;
-        mailbox.deliver(
-            portal,
-            HUB_DOMAIN,
-            GATEWAY,
-            abi.encode(Wire.KIND_TOTALS, nonce, asset, netuid, stake, shares)
-        );
+        Wire.Totals[] memory batch = new Wire.Totals[](1);
+        batch[0] = Wire.Totals(asset, netuid, stake, shares);
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_TOTALS, nonce, batch));
     }
 
     function test_TaoIsMintedAsSharesAtTheHubsRate() public {
@@ -45,15 +42,25 @@ contract ShareTokensTest is Fixture {
     function test_LateTotalsChangeNothing() public {
         uint64 early = hubNonce++;
         totals(Wire.ASSET_TAO, 0, uint128(120 * UNIT), uint128(100 * UNIT));
-        mailbox.deliver(
-            portal,
-            HUB_DOMAIN,
-            GATEWAY,
-            abi.encode(
-                Wire.KIND_TOTALS, early, Wire.ASSET_TAO, uint16(0), uint128(UNIT), uint128(UNIT)
-            )
-        );
+        Wire.Totals[] memory batch = new Wire.Totals[](1);
+        batch[0] = Wire.Totals(Wire.ASSET_TAO, 0, uint128(UNIT), uint128(UNIT));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_TOTALS, early, batch));
         assertEq(tao.rate(), 1.2e18);
+    }
+
+    function test_OneMessageCarriesTheTotalsOfManyTokens() public {
+        credit(Wire.ASSET_TAO, 0, alice, uint64(UNIT), 1e18);
+        BasketToken basket = registerBasket(1, "Root Top 10", "TOP10");
+        Wire.Totals[] memory batch = new Wire.Totals[](3);
+        batch[0] = Wire.Totals(Wire.ASSET_TAO, 0, uint128(130 * UNIT), uint128(100 * UNIT));
+        // A token that is not here is passed over.
+        batch[1] = Wire.Totals(Wire.ASSET_ALPHA, 64, uint128(UNIT), uint128(UNIT));
+        batch[2] = Wire.Totals(Wire.ASSET_BASKET, 1, uint128(150 * UNIT), uint128(100 * UNIT));
+        uint64 nonce = hubNonce++;
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(Wire.KIND_TOTALS, nonce, batch));
+        assertTrue(portal.processed(nonce));
+        assertEq(tao.rate(), 1.3e18);
+        assertEq(basket.rate(), 1.5e18);
     }
 
     function test_TotalsOfATokenThatIsNotHereChangeNothing() public {

@@ -52,8 +52,8 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    Config, CurrencyOf, Error, Event, MAX_TAO_BRIDGES, Message, Pallet, RailsStaking, SpokeAsset,
-    TaoCap, TaoHarvestPeriod, TaoHarvestedAt, TaoLocked, TaoShares, TaoSupply, Tokens, WeightInfo,
+    Config, CurrencyOf, Error, Event, MAX_TAO_BRIDGES, Pallet, RailsStaking, SpokeAsset, TaoCap,
+    TaoHarvestPeriod, TaoHarvestedAt, TaoLocked, TaoShares, TaoSupply, Tokens, WeightInfo,
     baskets::BASKET_STAKE_TOLERANCE,
     router::{alpha_for_shares, rate, shares_for_alpha},
 };
@@ -237,21 +237,17 @@ impl<T: Config> Pallet<T> {
     /// started. A bridge whose queue is full misses them; the next totals or the next
     /// payment tell it the rate.
     pub(crate) fn report_tao_totals() {
-        let stake = u128::from(Self::tao_index());
-        let shares = u128::from(TaoShares::<T>::get());
-        let bridges = Tokens::<T>::iter_keys().filter(|(_, asset)| *asset == SpokeAsset::Tao);
-        for (bridge, _) in bridges.take(MAX_TAO_BRIDGES as usize) {
-            let _ = with_storage_layer(|| {
-                Self::enqueue(
-                    bridge,
-                    Message::Totals {
-                        asset: SpokeAsset::Tao,
-                        stake,
-                        shares,
-                    },
-                )
-            });
-        }
+        let entry = crate::TotalsEntry {
+            asset: SpokeAsset::Tao,
+            stake: u128::from(Self::tao_index()),
+            shares: u128::from(TaoShares::<T>::get()),
+        };
+        let bridges: Vec<BridgeId> = Tokens::<T>::iter_keys()
+            .filter(|(_, asset)| *asset == SpokeAsset::Tao)
+            .map(|(bridge, _)| bridge)
+            .take(MAX_TAO_BRIDGES as usize)
+            .collect();
+        Self::send_totals(&bridges, &[entry], Self::now());
     }
 
     /// Harvests the TAO vault on idle, once in [`TaoHarvestPeriod`] blocks, if the block

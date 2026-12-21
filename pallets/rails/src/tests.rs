@@ -908,9 +908,11 @@ fn a_harvest_stakes_what_the_vault_earned_and_sends_the_totals() {
         assert_eq!(
             messages[0].message,
             Message::Totals {
-                asset: SpokeAsset::Tao,
-                stake: u128::from(bought),
-                shares: u128::from(bought),
+                entries: frame_support::BoundedVec::truncate_from(vec![crate::TotalsEntry {
+                    asset: SpokeAsset::Tao,
+                    stake: u128::from(bought),
+                    shares: u128::from(bought),
+                }]),
             }
         );
         System::set_block_number(System::block_number() + u64::from(BasketPeriod::get()));
@@ -2630,5 +2632,133 @@ fn only_the_admin_sets_the_beta_allowlist() {
             ),
             DispatchError::BadOrigin
         );
+    });
+}
+
+// ---------------------------------------------------------------- totals and interest
+
+/// Walks the markets on idle until the walk has passed every netuid once, and returns the
+/// totals that it sent to Base.
+fn totals_sent() -> Vec<crate::TotalsEntry> {
+    flush();
+    let steps = NETUID_BOUND / crate::totals::TOTALS_NETUIDS_PER_BLOCK + 2;
+    for _ in 0..steps {
+        Rails::report_totals_on_idle(frame_support::weights::Weight::MAX);
+    }
+    let messages = flush();
+    let totals: Vec<_> = messages
+        .iter()
+        .filter(|outbound| outbound.bridge == BASE)
+        .filter_map(|outbound| match &outbound.message {
+            Message::Totals { entries } => Some(entries.to_vec()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        totals.len() <= 1,
+        "one message carries the totals of a walk"
+    );
+    totals.into_iter().flatten().collect()
+}
+
+#[test]
+fn the_hub_sends_the_totals_of_many_tokens_in_one_message_when_they_are_due() {
+    new_test_ext().execute_with(|| {
+        open_market(CHUTES, "Chutes");
+        open_market(LIUM, "Lium");
+        for raw in [CHUTES, LIUM] {
+            settled(
+                SpokeAsset::Stable,
+                4_000 * UNIT,
+                Destination::Alpha {
+                    netuid: netuid(raw),
+                    to: wallet(),
+                },
+            );
+        }
+        let assets = |entries: Vec<crate::TotalsEntry>| -> Vec<SpokeAsset> {
+            entries.iter().map(|entry| entry.asset).collect()
+        };
+        // Both tokens' first totals, in one message.
+        let first = totals_sent();
+        assert_eq!(
+            assets(first.clone()),
+            vec![
+                SpokeAsset::Alpha(netuid(LIUM)),
+                SpokeAsset::Alpha(netuid(CHUTES))
+            ]
+        );
+        // Both tokens were bought for as much.
+        assert_eq!(first[0].stake, first[1].stake);
+        let staked = u64::try_from(first[0].stake).unwrap();
+        // Nothing changed: nothing is sent.
+        assert!(totals_sent().is_empty());
+        // Half a percent waits for the period.
+        accrue(CHUTES, staked / 200);
+        assert!(totals_sent().is_empty());
+        let period = crate::TotalsPolicyOf::<Test>::get().period;
+        System::set_block_number(System::block_number() + u64::from(period));
+        assert_eq!(
+            assets(totals_sent()),
+            vec![SpokeAsset::Alpha(netuid(CHUTES))]
+        );
+        // Two percent go at once.
+        accrue(LIUM, staked / 50);
+        let sent = totals_sent();
+        assert_eq!(assets(sent.clone()), vec![SpokeAsset::Alpha(netuid(LIUM))]);
+        assert_eq!(sent[0].stake, u128::from(staked + staked / 50));
+        // The admin sets the policy.
+        assert_noop!(
+            Rails::set_totals_policy(RuntimeOrigin::signed(ALICE), crate::TotalsPolicy::default()),
+            DispatchError::BadOrigin
+        );
+        assert_ok!(Rails::set_totals_policy(
+            RuntimeOrigin::root(),
+            crate::TotalsPolicy {
+                period: 0,
+                change: sp_runtime::Permill::one(),
+            }
+        ));
+        accrue(CHUTES, 1_000);
+        assert_eq!(
+            assets(totals_sent()),
+            vec![SpokeAsset::Alpha(netuid(CHUTES))]
+        );
+    });
+}
+
+#[test]
+fn the_portals_interest_becomes_protocol_liquidity_in_the_pool() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Rails::set_beta_allowlist(RuntimeOrigin::root(), true));
+        // Only the portal of the bridge sends it.
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 50 * UNIT, Destination::Interest),
+            Error::<Test>::InvalidRoute.into()
+        );
+        flush();
+        // The portal is its payer, and the beta allowlist does not apply to it.
+        let mut interest = order(SpokeAsset::Stable, 50 * UNIT, Destination::Interest);
+        interest.payer = H160::from_slice(&portal(BASE).0[12..]);
+        let nonce = interest.nonce;
+        let before = Pool::reserves().tusd;
+        assert_ok!(execute(interest));
+        assert_eq!(
+            Receipts::<Test>::get(BASE, nonce).unwrap().outcome,
+            Outcome::Settled {
+                amount_out: 50 * UNIT
+            }
+        );
+        assert_eq!(Pool::reserves().tusd, before + 50 * UNIT);
+        let protocol = pallet_liquidity_book::Pallet::<Test>::protocol_account();
+        assert_eq!(
+            pallet_liquidity_book::Positions::<Test>::iter_prefix(protocol).count(),
+            pallet_liquidity_book::PROTOCOL_BINS as usize
+        );
+        // The tUSD is backed by the stablecoin in the portal; nothing goes back.
+        assert_eq!(outstanding(BASE), 50 * UNIT);
+        assert!(outbox().is_empty());
+        assert_hub_empty();
+        assert_invariants();
     });
 }

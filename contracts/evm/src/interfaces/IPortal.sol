@@ -33,4 +33,7 @@ interface IPortal {
     /// @notice What the portal owes in dollars with 9 decimals: what is in escrow for the
     /// hub, and what the hub told it to pay and the vault has not paid yet.
     function liabilities() external view returns (uint256);
+
+    /// @notice The limits of the chain that the hub set last.
+    function limits() external view returns (Wire.Limits memory);
 }

@@ -142,6 +142,11 @@ impl<T: Config> Pallet<T> {
             T::Time::now().as_secs() <= order.deadline,
             Error::<T>::Expired
         );
+        // The portal's interest is the protocol's, not a user's: the allowlist does not
+        // apply to it.
+        if order.destination == Destination::Interest {
+            return Self::route_interest(bridge, order);
+        }
         ensure!(
             !BetaAllowlistEnabled::<T>::get() || BetaAllowlist::<T>::contains_key(order.payer),
             Error::<T>::NotAllowlisted
@@ -187,6 +192,27 @@ impl<T: Config> Pallet<T> {
             Some(order.nonce),
             &carried,
         )
+    }
+
+    /// The interest that the vault of `bridge`'s spoke earned: its portal locked it as a
+    /// deposit of its own. Minted as tUSD and put into the pool's bins below the price, for
+    /// the protocol. Only the portal of the bridge sends it, from the stablecoin.
+    fn route_interest(bridge: BridgeId, order: &Order<T::AccountId>) -> Result<u64, DispatchError> {
+        let portal = pallet_tusd::Bridges::<T>::get(bridge)
+            .map(|route| {
+                H160::from_slice(route.route.portal.as_bytes().get(12..).unwrap_or_default())
+            })
+            .ok_or(Error::<T>::InvalidRoute)?;
+        ensure!(
+            order.source == SpokeAsset::Stable && order.payer == portal,
+            Error::<T>::InvalidRoute
+        );
+        let Funds::Tusd(tusd) = Self::collect(bridge, order.source, order.amount)? else {
+            return Err(Error::<T>::InvalidRoute.into());
+        };
+        pallet_liquidity_book::Pallet::<T>::add_protocol_tusd(&Self::hub_account(), tusd)?;
+        Self::deposit_event(Event::InterestAdded { bridge, tusd });
+        Ok(tusd.to_u64())
     }
 
     /// Runs a payment by `who`, an account on Bittensor, to a destination on the spoke of
@@ -260,7 +286,8 @@ impl<T: Config> Pallet<T> {
             | Destination::Tao { .. }
             | Destination::NativeTusd { .. }
             | Destination::NativeTao { .. }
-            | Destination::Basket { .. } => None,
+            | Destination::Basket { .. }
+            | Destination::Interest => None,
         }
     }
 
@@ -286,7 +313,9 @@ impl<T: Config> Pallet<T> {
             | Destination::Alpha { to, .. }
             | Destination::Basket { to, .. } => to,
             Destination::Credits { beneficiary, .. } => beneficiary,
-            Destination::NativeTusd { .. } | Destination::NativeTao { .. } => return Ok(()),
+            Destination::NativeTusd { .. }
+            | Destination::NativeTao { .. }
+            | Destination::Interest => return Ok(()),
         };
         ensure!(!recipient.is_zero(), Error::<T>::InvalidRoute);
         Ok(())
@@ -432,6 +461,9 @@ impl<T: Config> Pallet<T> {
                 ensure!(gamma.to_u64() >= min_out, Error::<T>::SlippageExceeded);
                 gamma.to_u64()
             }
+            // Only the portal's own order goes there, and it takes another way
+            // (`route_interest`).
+            Destination::Interest => return Err(Error::<T>::InvalidRoute.into()),
         };
         Ok(amount_out)
     }
@@ -523,7 +555,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The market of `netuid`, if its subnet is the one it was opened for.
-    fn live_market(netuid: NetUid) -> Result<crate::Market, DispatchError> {
+    pub(crate) fn live_market(netuid: NetUid) -> Result<crate::Market, DispatchError> {
         let market = Markets::<T>::get(netuid).ok_or(Error::<T>::MarketUnknown)?;
         match T::Staking::subnet_status(netuid) {
             SubnetStatus::Live { generation } if generation == market.generation => Ok(market),
