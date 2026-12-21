@@ -241,48 +241,12 @@ jobs:
 
       - name: Resolve and verify finalized source state
         id: source
-        run: |
-          set -euo pipefail
-          http_uri="${{ matrix.network.uri }}"
-          http_uri="${http_uri/wss:/https:}"
-          rpc() {
-            curl -fsS -m 30 -H 'Content-Type: application/json' -d "$1" "$http_uri"
-          }
-          genesis=$(rpc \
-            '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' \
-            | jq -er '.result')
-          echo "endpoint genesis: $genesis"
-          if [ "$genesis" != "${{ matrix.network.genesis }}" ]; then
-            echo "::error::${{ matrix.network.name }} endpoint $http_uri serves genesis $genesis, expected ${{ matrix.network.genesis }}"
-            exit 1
-          fi
-
-          finalized_hash=$(rpc \
-            '{"id":1,"jsonrpc":"2.0","method":"chain_getFinalizedHead","params":[]}' \
-            | jq -er '.result')
-          header=$(rpc \
-            "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"chain_getHeader\",\"params\":[\"$finalized_hash\"]}")
-          number_hex=$(jq -er '.result.number' <<< "$header")
-          finalized_number=$((16#${number_hex#0x}))
-          state_root=$(jq -er '.result.stateRoot' <<< "$header")
-          if [[ ! "$state_root" =~ ^0x[0-9a-f]{64}$ ]]; then
-            echo "::error::${{ matrix.network.name }} header at $finalized_hash returned invalid stateRoot: $state_root"
-            exit 1
-          fi
-          runtime_version=$(rpc \
-            "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"state_getRuntimeVersion\",\"params\":[\"$finalized_hash\"]}")
-          spec_name=$(jq -er '.result.specName' <<< "$runtime_version")
-          spec_version=$(jq -er '.result.specVersion' <<< "$runtime_version")
-
-          echo "finalized block: $finalized_number ($finalized_hash, stateRoot=$state_root)"
-          echo "runtime: $spec_name/$spec_version"
-          {
-            echo "block-hash=$finalized_hash"
-            echo "block-number=$finalized_number"
-            echo "state-root=$state_root"
-            echo "spec-name=$spec_name"
-            echo "spec-version=$spec_version"
-          } >> "$GITHUB_OUTPUT"
+        run: >-
+          .github/scripts/try-runtime-verified-snapshot.sh resolve
+          "${{ matrix.network.name }}"
+          "${{ matrix.network.uri }}"
+          "${{ matrix.network.genesis }}"
+          "$GITHUB_OUTPUT"
 
       - name: Download try-runtime-cli v${{ env.TRY_RUNTIME_VERSION }}
         run: |
@@ -296,63 +260,16 @@ jobs:
       - name: Create state snapshot
         run: |
           set -euo pipefail
-          export RUST_LOG=remote-ext=debug
           snapshot="${{ matrix.network.name }}.snap"
           manifest="${{ matrix.network.name }}.manifest.json"
-          create_log="$RUNNER_TEMP/${{ matrix.network.name }}-create-snapshot.log"
-          proxy_log="$RUNNER_TEMP/${{ matrix.network.name }}-keys-proxy.log"
-          # try-runtime-cli v0.10.1 expects state_getKeysPaged to return its
-          # start key, but nodes exclude it, so keys that sit exactly on one of
-          # its range starts would be missing from the snapshot. Scrape through
-          # a local proxy that returns existing start keys (see the script).
-          proxy_port=9944
-          uv run --quiet --locked --script .github/scripts/try-runtime-keys-proxy.py \
-            "${{ matrix.network.uri }}" "$proxy_port" > "$proxy_log" 2>&1 &
-          proxy_pid=$!
-          trap 'kill "$proxy_pid" 2>/dev/null || true; grep -v "^listening on " "$proxy_log" || true' EXIT
-          for _ in $(seq 120); do
-            grep -q '^listening on ' "$proxy_log" && break
-            kill -0 "$proxy_pid" 2>/dev/null || break
-            sleep 1
-          done
-          if ! grep -q '^listening on ' "$proxy_log"; then
-            echo "::error::state_getKeysPaged proxy did not start"
-            exit 1
-          fi
-          # The positional path must precede --uri because --uri is variadic.
-          # Each client creates four remote-externalities value-fetch workers;
-          # the archive endpoint is dedicated to this workload.
-          rpc_uri="ws://127.0.0.1:$proxy_port"
-          [[ "$SNAPSHOT_RPC_CLIENTS" =~ ^[1-9][0-9]*$ ]] || {
-            echo "invalid SNAPSHOT_RPC_CLIENTS: $SNAPSHOT_RPC_CLIENTS" >&2
-            exit 2
-          }
-          rpc_uris=()
-          for ((client = 0; client < SNAPSHOT_RPC_CLIENTS; client++)); do
-            rpc_uris+=("$rpc_uri")
-          done
-          "$TRY_RUNTIME_BIN" create-snapshot \
-            "$snapshot" \
-            --uri "${rpc_uris[@]}" \
-            --at "${{ steps.source.outputs.block-hash }}" \
-            2>&1 | tee "$create_log"
-
-          # Verify the snapshot's state trie root matches the finalized block
-          # header so a partial or truncated RPC scrape can never be published.
           expected_state_root="${{ steps.source.outputs.state-root }}"
-          actual_state_root=$(
-            sed -nE 's/.*initialized state externalities with storage root (0x[0-9a-f]{64}) .*/\1/p' "$create_log" \
-              | tail -n 1
-          )
-          if [[ -z "$actual_state_root" ]]; then
-            echo "::error::${{ matrix.network.name }} snapshot log did not report a storage root; refusing to publish unverified snapshot"
-            exit 1
-          fi
-          if [[ "$actual_state_root" != "$expected_state_root" ]]; then
-            echo "::error::${{ matrix.network.name }} snapshot storage root $actual_state_root does not match block header stateRoot $expected_state_root"
-            exit 1
-          fi
-          echo "Verified snapshot storage root matches block header stateRoot: $actual_state_root"
+          # Fails unless the scraped state root equals the pinned header's.
+          .github/scripts/try-runtime-verified-snapshot.sh create \
+            "${{ matrix.network.name }}" \
+            "${{ matrix.network.uri }}" \
+            "${{ steps.source.outputs.block-hash }}" \
+            "$expected_state_root" \
+            "$snapshot"
 
           snapshot_size=$(stat -c '%s' "$snapshot")
           snapshot_sha=$(sha256sum "$snapshot" | awk '{print $1}')

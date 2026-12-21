@@ -301,8 +301,10 @@ jobs:
           retention-days: 3
 
   # For every PR: run try-runtime's on-runtime-upgrade checks against a recent,
-  # finalized snapshot of each network. Live state is an explicit diagnostic
-  # bypass only; cached jobs never contact a network endpoint.
+  # finalized snapshot of each network. Fresh state (a new scrape of the
+  # current finalized block, verified against its header's stateRoot like the
+  # nightly snapshots) is an explicit diagnostic bypass only; cached jobs
+  # never contact a network endpoint.
   try-runtime:
     name: try-runtime ${{ matrix.network.name }}
     needs: build-try-runtime
@@ -343,19 +345,17 @@ jobs:
           .github/scripts/snapshot-artifact.sh mode \
             "$EVENT_NAME" "$LABELS_JSON" "$MANUAL_FRESH" "$GITHUB_OUTPUT"
 
+      # Also pins the finalized block and its header stateRoot for the fresh
+      # scrape below.
       - name: Verify endpoint serves the expected network
+        id: source
         if: steps.state-mode.outputs.fresh-state == 'true'
-        run: |
-          http_uri="${{ matrix.network.uri }}"
-          http_uri="${http_uri/wss:/https:}"
-          genesis=$(curl -sS -m 30 -H 'Content-Type: application/json' \
-            -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' \
-            "$http_uri" | sed -n 's/.*"result":"\(0x[0-9a-f]*\)".*/\1/p')
-          echo "endpoint genesis: $genesis"
-          if [ "$genesis" != "${{ matrix.network.genesis }}" ]; then
-            echo "::error::${{ matrix.network.name }} endpoint $http_uri serves genesis $genesis, expected ${{ matrix.network.genesis }}"
-            exit 1
-          fi
+        run: >-
+          .github/scripts/try-runtime-verified-snapshot.sh resolve
+          "${{ matrix.network.name }}"
+          "${{ matrix.network.uri }}"
+          "${{ matrix.network.genesis }}"
+          "$GITHUB_OUTPUT"
 
       - name: Download runtime wasm
         uses: actions/download-artifact@v4
@@ -371,6 +371,29 @@ jobs:
             --output "$TRY_RUNTIME_BIN"
           chmod +x "$TRY_RUNTIME_BIN"
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
+
+      # A plain `live --uri` scrape can silently drop keys, so fresh state is
+      # scraped into a snapshot that must match the pinned header's stateRoot.
+      - name: Create verified fresh state snapshot
+        if: steps.state-mode.outputs.fresh-state == 'true'
+        run: |
+          set -euo pipefail
+          snapshot="$RUNNER_TEMP/fresh-${{ matrix.network.name }}.snap"
+          started=$(date -u +%s)
+          .github/scripts/try-runtime-verified-snapshot.sh create \
+            "${{ matrix.network.name }}" \
+            "${{ matrix.network.uri }}" \
+            "${{ steps.source.outputs.block-hash }}" \
+            "${{ steps.source.outputs.state-root }}" \
+            "$snapshot"
+          echo "TRY_RUNTIME_SNAP=$snapshot" >> "$GITHUB_ENV"
+          {
+            echo "### ${{ matrix.network.name }} fresh state"
+            echo "- Finalized block: ${{ steps.source.outputs.block-number }} (${{ steps.source.outputs.block-hash }})"
+            echo "- Runtime: ${{ steps.source.outputs.spec-name }}/${{ steps.source.outputs.spec-version }}"
+            echo "- State root verified: ${{ steps.source.outputs.state-root }}"
+            echo "- Scrape: $(($(date -u +%s) - started))s"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # State scraping dominates this job's wall clock (30-40 min for mainnet).
       # The nightly refresh-mainnet-snapshot workflow publishes a .snap per
@@ -436,18 +459,16 @@ jobs:
 
       - name: Check migrations
         env:
-          NODE_URI: ${{ matrix.network.uri }}
           FRESH_STATE: ${{ steps.state-mode.outputs.fresh-state }}
           MBM_ARGS: ${{ needs.build-try-runtime.outputs.mbm_args }}
         run: |
           set -euo pipefail
           export RUST_LOG=remote-ext=debug,runtime=debug
+          : "${TRY_RUNTIME_SNAP:?execution requires a validated or verified snapshot}"
+          state=(snap --path "$TRY_RUNTIME_SNAP")
           if [ "$FRESH_STATE" = true ]; then
-            state=(live --uri "$NODE_URI")
-            state_mode=live
+            state_mode=fresh
           else
-            : "${TRY_RUNTIME_SNAP:?cached execution requires a validated snapshot}"
-            state=(snap --path "$TRY_RUNTIME_SNAP")
             state_mode=cached
           fi
           mbm=()
