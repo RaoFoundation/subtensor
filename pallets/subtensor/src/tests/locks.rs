@@ -6276,3 +6276,42 @@ fn swap_hotkey_v2_keep_stake_true_retains_ordinary_locks_and_false_does_not_refu
         assert!(Lock::<Test>::contains_key((staker, netuid, new_hk_2)));
     });
 }
+
+#[test]
+fn same_block_owner_hotkey_promotion_and_demotion_is_forbidden() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let owner = U256::from(600);
+        let hk_a = U256::from(601);
+        let hk_b = U256::from(602);
+        let hk_c = U256::from(603);
+
+        add_network_disable_commit_reveal(netuid, 100, 0);
+        SubnetOwner::<Test>::insert(netuid, owner);
+        Owner::<Test>::insert(hk_a, owner);
+        Owner::<Test>::insert(hk_b, owner);
+        Owner::<Test>::insert(hk_c, owner);
+        SubnetOwnerHotkey::<Test>::insert(netuid, hk_a);
+
+        // Promote hk_b at block 10.
+        System::set_block_number(10);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_b));
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_b);
+
+        // Same-block demotion of hk_b -> hk_c at block 10 must be rejected.
+        assert_noop!(
+            SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_c),
+            Error::<Test>::TxRateLimitExceeded
+        );
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_b);
+
+        // Next block (11): demotion succeeds cleanly.
+        System::set_block_number(11);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_c));
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_c);
+        assert_eq!(
+            LastOwnerHotkeyLostBlock::<Test>::get(netuid, hk_b),
+            Some(11u64)
+        );
+    });
+}

@@ -741,7 +741,17 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             if rolled.is_zero() {
                 Self::remove_buy_long_locked_collateral(netuid, coldkey, &source);
             } else {
-                BuyLongLockedCollateral::<T>::insert(netuid, coldkey, (new_hotkey.clone(), rolled));
+                let dest_rolled = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                    coldkey,
+                    netuid,
+                    new_hotkey,
+                    rolled,
+                );
+                BuyLongLockedCollateral::<T>::insert(
+                    netuid,
+                    coldkey,
+                    (new_hotkey.clone(), dest_rolled),
+                );
             }
         }
     }

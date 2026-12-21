@@ -968,9 +968,19 @@ impl<T: Config> Pallet<T> {
             Error::<T>::CannotUseSystemAccount
         );
 
+        let now = Self::get_current_block_as_u64();
         let old_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
+        if *hotkey != old_hotkey {
+            ensure!(
+                LastOwnerHotkeyPromotedBlock::<T>::get(netuid, &old_hotkey) != Some(now),
+                Error::<T>::TxRateLimitExceeded
+            );
+        }
         let weight = Self::roll_forward_subnet_owner_aggregates(netuid, &old_hotkey, hotkey);
         SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
+        if *hotkey != old_hotkey {
+            LastOwnerHotkeyPromotedBlock::<T>::insert(netuid, hotkey, now);
+        }
         Self::retarget_auto_parent_on_owner_change(netuid, &old_hotkey, hotkey);
         Self::deposit_event(Event::SubnetOwnerHotkeySet(netuid, hotkey.clone()));
         Ok(weight)

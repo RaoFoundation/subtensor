@@ -3191,6 +3191,13 @@ pub mod pallet {
     pub type LastOwnerHotkeyLostBlock<T: Config> =
         StorageDoubleMap<_, Identity, NetUid, Blake2_128Concat, T::AccountId, u64, OptionQuery>;
 
+    /// DOUBLE MAP ( netuid, hotkey ) --> block at which `hotkey` was last promoted to
+    /// `SubnetOwnerHotkey(netuid)`. Forbids same-block promotion + demotion so lazy
+    /// `LastOwnerHotkeyLostBlock` settlement (`lock.last_update < lost_at`) is never bypassed.
+    #[pallet::storage]
+    pub type LastOwnerHotkeyPromotedBlock<T: Config> =
+        StorageDoubleMap<_, Identity, NetUid, Blake2_128Concat, T::AccountId, u64, OptionQuery>;
+
     /// MAP ( netuid ) --> recycle_or_burn
     #[pallet::storage]
     pub type RecycleOrBurn<T: Config> =
