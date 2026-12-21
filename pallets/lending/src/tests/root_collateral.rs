@@ -959,3 +959,132 @@ fn on_initialize_caps_per_block_retirements_and_continues_next_block() {
         );
     });
 }
+
+#[test]
+fn migration_v9_backfills_hotkey_and_root_indexes_from_v8_idempotently() {
+    new_test_ext().execute_with(|| {
+        use crate::{ColdkeyRootStakeLockedTotal, HolderHotkeyUseCount};
+        use frame_support::traits::{Hooks, StorageVersion};
+
+        let sn1 = another_subnet(95);
+        let sn2 = another_subnet(96);
+        let sn3 = another_subnet(97);
+        uncap(sn1);
+        uncap(sn2);
+        uncap(sn3);
+        uncap_longs();
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+
+        // 1) Two root-collateral shorts for Alice on sn1 & sn2 using `root_hotkey()`.
+        stake_on_root(alice());
+        let second_collateral = COLLATERAL + 50 * RAO;
+        assert_ok!(open_with_root(alice(), sn1, COLLATERAL));
+        assert_ok!(open_with_root(alice(), sn2, second_collateral));
+
+        // 2) Regular TAO-collateral short for Bob on sn3 (must not appear in hotkey/root maps).
+        fund(&bob(), START_BALANCE);
+        open_standard(bob(), sn3);
+
+        // 3) Live long for Alice on sn1 using `long_hotkey()`.
+        give_stake(alice(), long_hotkey(), sn1, START_STAKE);
+        open_standard_long(alice(), sn1);
+
+        // 4) Live buy-long for Alice on sn2 and for Bob on sn1 using `long_hotkey()`.
+        give_stake(alice(), long_hotkey(), sn2, START_STAKE);
+        assert_ok!(open_buy_long(alice(), sn2, LIFT, LONG_COLLATERAL));
+        give_stake(bob(), long_hotkey(), sn1, START_STAKE);
+        assert_ok!(open_buy_long(bob(), sn1, LIFT, LONG_COLLATERAL));
+
+        // Sanity: live state is valid before simulating pre-upgrade v8 storage.
+        assert_invariants();
+
+        // Simulate pre-upgrade mainnet state at storage VERSION 8: the three O(1) index
+        // maps are empty (and test stale-entry cleanup with bogus rows).
+        let _ = RootStakeLockedTotal::<Test>::clear(u32::MAX, None);
+        let _ = ColdkeyRootStakeLockedTotal::<Test>::clear(u32::MAX, None);
+        let _ = HolderHotkeyUseCount::<Test>::clear(u32::MAX, None);
+        RootStakeLockedTotal::<Test>::insert(dave(), fresh(), 123);
+        ColdkeyRootStakeLockedTotal::<Test>::insert(dave(), 123);
+        HolderHotkeyUseCount::<Test>::insert(dave(), fresh(), 7);
+        StorageVersion::new(8).put::<Lending>();
+
+        // Before migration, do_try_state must fail on missing index entries.
+        assert!(Lending::do_try_state().is_err());
+
+        // First migration run (v8 -> v9): rebuilds maps and clears stale entries.
+        #[cfg(feature = "try-runtime")]
+        let before = crate::migrations::before::<Test>();
+        Lending::on_runtime_upgrade();
+        #[cfg(feature = "try-runtime")]
+        assert_ok!(crate::migrations::ensure_initialized::<Test>(before));
+
+        let expected_locked = COLLATERAL + second_collateral;
+        assert_eq!(
+            StorageVersion::get::<Lending>(),
+            StorageVersion::new(crate::migrations::VERSION)
+        );
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()),
+            expected_locked
+        );
+        assert_eq!(
+            ColdkeyRootStakeLockedTotal::<Test>::get(alice()),
+            expected_locked
+        );
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), root_hotkey()), 2);
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), long_hotkey()), 2);
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(bob(), long_hotkey()), 1);
+        assert_eq!(RootStakeLockedTotal::<Test>::get(dave(), fresh()), 0);
+        assert_eq!(ColdkeyRootStakeLockedTotal::<Test>::get(dave()), 0);
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(dave(), fresh()), 0);
+        assert!(<Lending as LendingInterface<U256>>::uses_staking_hotkey(
+            &alice(),
+            &root_hotkey()
+        ));
+        assert!(<Lending as LendingInterface<U256>>::uses_staking_hotkey(
+            &alice(),
+            &long_hotkey()
+        ));
+        assert!(<Lending as LendingInterface<U256>>::uses_staking_hotkey(
+            &bob(),
+            &long_hotkey()
+        ));
+        assert_eq!(
+            <Lending as LendingInterface<U256>>::total_root_stake_locked(&alice()),
+            expected_locked
+        );
+        assert_eq!(
+            <Lending as LendingInterface<U256>>::total_root_stake_locked(&bob()),
+            0
+        );
+        assert_invariants();
+
+        // Second migration run (already at v9): idempotent and leaves all state intact.
+        #[cfg(feature = "try-runtime")]
+        let before2 = crate::migrations::before::<Test>();
+        Lending::on_runtime_upgrade();
+        #[cfg(feature = "try-runtime")]
+        assert_ok!(crate::migrations::ensure_initialized::<Test>(before2));
+
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()),
+            expected_locked
+        );
+        assert_eq!(
+            ColdkeyRootStakeLockedTotal::<Test>::get(alice()),
+            expected_locked
+        );
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), root_hotkey()), 2);
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(alice(), long_hotkey()), 2);
+        assert_eq!(HolderHotkeyUseCount::<Test>::get(bob(), long_hotkey()), 1);
+        assert_invariants();
+    });
+}
