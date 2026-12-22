@@ -4,7 +4,7 @@ name: bittensor-core wheel
 # once per Runtime Checks run and shares it as an artifact, so the SDK jobs
 # install it instead of each compiling the Rust extension (~15 min uncached
 # with the default pq-prover feature). The wheel is cached under a key over
-# its tracked inputs (.github/scripts/bittensor-core-wheel-key.py). Pull
+# its tracked inputs (.github/scripts/sdk-build-key.py). Pull
 # requests can restore entries saved by their base branch and the default
 # branch, so pushes to main and release branches seed the cache.
 
@@ -42,7 +42,7 @@ jobs:
         id: key
         run: |
           set -euo pipefail
-          key=$(python3 .github/scripts/bittensor-core-wheel-key.py --list)
+          key=$(python3 .github/scripts/sdk-build-key.py wheel --list)
           echo "key=${key}-${RUNNER_OS}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
 
       # Runs that only seed the cache skip downloading a hit.
