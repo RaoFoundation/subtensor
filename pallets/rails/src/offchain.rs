@@ -15,7 +15,10 @@
 //! The RPC endpoint of each chain is the node's own setting, in the offchain database
 //! under [`rpc_key`]: `rails/rpc/<chain id>`, a URL. A chain without one is not watched.
 //! Where the node keeps what it read of each portal is its own business too
-//! ([`cursor_key`]).
+//! ([`cursor_key`]): one cursor for each bridge and each bridge key, so that two keys of
+//! one node never skip each other's orders. A key without a cursor (a new validator, or a
+//! node whose offchain database was lost) starts [`BACKFILL`] blocks behind the safe block
+//! and reads forward from there, so that an order sent while it was away still settles.
 
 use alloc::{format, string::String, vec, vec::Vec};
 use frame_system::{offchain::SubmitTransaction, pallet_prelude::BlockNumberFor};
@@ -49,9 +52,14 @@ pub fn rpc_key(chain_id: u64) -> Vec<u8> {
     format!("rails/rpc/{chain_id}").into_bytes()
 }
 
-/// Where the node keeps the next block of a portal to read.
-pub fn cursor_key(bridge: BridgeId) -> Vec<u8> {
-    format!("rails/cursor/{bridge}").into_bytes()
+/// How far behind the safe block a key without a cursor starts: a day of Base (2 s
+/// blocks), and longer on a chain with slower blocks. It catches up [`MAX_RANGE`] blocks
+/// a run.
+const BACKFILL: u64 = 43_200;
+
+/// Where the node keeps the next block of a portal that the bridge key `validator` reads.
+pub fn cursor_key(bridge: BridgeId, validator: &H160) -> Vec<u8> {
+    format!("rails/cursor/{bridge}/{validator:?}").into_bytes()
 }
 
 /// A local key and what it is: its public key and its Ethereum address.
@@ -224,13 +232,13 @@ fn attest_orders<T: Config>(
 ) {
     let next = NextOrder::<T>::get(bridge);
     let limit = Pallet::<T>::attestable_below(bridge);
-    let cursor = cursor_key(bridge);
+    let cursor = cursor_key(bridge, &key.address);
     let cursor_ref = StorageValueRef::persistent(&cursor);
     let from = cursor_ref
         .get::<u64>()
         .ok()
         .flatten()
-        .unwrap_or_else(|| safe.saturating_sub(MAX_RANGE));
+        .unwrap_or_else(|| safe.saturating_sub(BACKFILL));
     if from > safe {
         return;
     }
