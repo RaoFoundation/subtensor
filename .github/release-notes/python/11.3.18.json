@@ -1,0 +1,20 @@
+{
+  "kind": "python",
+  "packages": [
+    {
+      "name": "bittensor",
+      "version": "11.3.18"
+    },
+    {
+      "name": "bittensor-core",
+      "version": "0.1.25"
+    }
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/canonical-rails/page.tsx",
+  "public_path": "/releases/canonical-rails",
+  "audiences": [
+    "Python SDK users",
+    "btcli users"
+  ],
+  "summary": "Bittensor 11.3.18 and bittensor-core 0.1.25 ship the paired Python SDK release for runtime spec 603. btcli bridge deposits, sells and exits with a choice of stablecoin (USDC or USDS), sets the payout coin, claims what a vault owes in each coin, lists markets, baskets, tokens and limits, and follows an order to its payout on either chain. btcli pool swaps and adds or removes liquidity in the Liquidity Book bins of the canonical pool. The EVM RPC client sends a User-Agent and reads logs in spans that public endpoints serve."
+}
