@@ -549,6 +549,10 @@ DESCRIPTIONS: dict[str, str] = {
         "must be non-empty (up to 32) with strictly ascending u16 IDs and printable UTF-8 names "
         "(1..=32 bytes), and moderators must contain at most 16 unique accounts."
     ),
+    "SubnetOwnerRemarkTooLong": (
+        "The remark payload passed to `SubtensorModule.subnet_owner_remark` exceeds the "
+        "256-byte limit. Shorten the remark to at most 256 bytes and retry."
+    ),
     "InvalidVotingPowerEmaAlpha": (
         "The alpha passed to set the voting power EMA exceeds 10^18, which represents 1.0. "
         "Check the `alpha` argument to sudo_set_voting_power_ema_alpha; it must be at most "

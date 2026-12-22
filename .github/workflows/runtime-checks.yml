@@ -163,7 +163,7 @@ jobs:
     name: build try-runtime wasm
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true'
-    runs-on: ci-standard
+    runs-on: ci-heavy
     outputs:
       mbm_args: ${{ steps.mbm.outputs.args }}
     environment:
@@ -205,7 +205,9 @@ jobs:
           fi
 
       - name: Build runtime wasm (${{ env.TRY_RUNTIME_PROFILE }}, try-runtime feature)
-        run: cargo build --profile "$TRY_RUNTIME_PROFILE" -p node-subtensor-runtime --features try-runtime -q --locked
+        run: >-
+          .github/scripts/build-node-reusing-base.py --wasm-only --
+          cargo build --profile "$TRY_RUNTIME_PROFILE" -p node-subtensor-runtime --features try-runtime -q --locked
 
       - name: Report try-runtime compiler cache
         if: always()
@@ -230,8 +232,8 @@ jobs:
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     # Self-hosted runners probe the host-local tier and fail open to direct R2.
     # This build gates clone-upgrade and TypeScript release reuse; it is a
-    # cached compile on the standard class.
-    runs-on: ci-standard
+    # cached compile on the heavy class.
+    runs-on: ci-heavy
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -301,8 +303,10 @@ jobs:
           retention-days: 3
 
   # For every PR: run try-runtime's on-runtime-upgrade checks against a recent,
-  # finalized snapshot of each network. Live state is an explicit diagnostic
-  # bypass only; cached jobs never contact a network endpoint.
+  # finalized snapshot of each network. Fresh state (a new scrape of the
+  # current finalized block, verified against its header's stateRoot like the
+  # nightly snapshots) is an explicit diagnostic bypass only; cached jobs
+  # never contact a network endpoint.
   try-runtime:
     name: try-runtime ${{ matrix.network.name }}
     needs: build-try-runtime
@@ -343,19 +347,17 @@ jobs:
           .github/scripts/snapshot-artifact.sh mode \
             "$EVENT_NAME" "$LABELS_JSON" "$MANUAL_FRESH" "$GITHUB_OUTPUT"
 
+      # Also pins the finalized block and its header stateRoot for the fresh
+      # scrape below.
       - name: Verify endpoint serves the expected network
+        id: source
         if: steps.state-mode.outputs.fresh-state == 'true'
-        run: |
-          http_uri="${{ matrix.network.uri }}"
-          http_uri="${http_uri/wss:/https:}"
-          genesis=$(curl -sS -m 30 -H 'Content-Type: application/json' \
-            -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' \
-            "$http_uri" | sed -n 's/.*"result":"\(0x[0-9a-f]*\)".*/\1/p')
-          echo "endpoint genesis: $genesis"
-          if [ "$genesis" != "${{ matrix.network.genesis }}" ]; then
-            echo "::error::${{ matrix.network.name }} endpoint $http_uri serves genesis $genesis, expected ${{ matrix.network.genesis }}"
-            exit 1
-          fi
+        run: >-
+          .github/scripts/try-runtime-verified-snapshot.sh resolve
+          "${{ matrix.network.name }}"
+          "${{ matrix.network.uri }}"
+          "${{ matrix.network.genesis }}"
+          "$GITHUB_OUTPUT"
 
       - name: Download runtime wasm
         uses: actions/download-artifact@v4
@@ -371,6 +373,40 @@ jobs:
             --output "$TRY_RUNTIME_BIN"
           chmod +x "$TRY_RUNTIME_BIN"
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
+
+      # A plain `live --uri` scrape can silently drop keys, so fresh state is
+      # scraped into a snapshot that must match the pinned header's stateRoot.
+      - name: Create verified fresh state snapshot
+        if: steps.state-mode.outputs.fresh-state == 'true'
+        env:
+          # Same client count as the nightly refresh; a single client cannot
+          # scrape devnet within the job timeout.
+          SNAPSHOT_RPC_CLIENTS: "4"
+          NETWORK_NAME: ${{ matrix.network.name }}
+          NETWORK_URI: ${{ matrix.network.uri }}
+          BLOCK_HASH: ${{ steps.source.outputs.block-hash }}
+          BLOCK_NUMBER: ${{ steps.source.outputs.block-number }}
+          STATE_ROOT: ${{ steps.source.outputs.state-root }}
+          SPEC_NAME: ${{ steps.source.outputs.spec-name }}
+          SPEC_VERSION: ${{ steps.source.outputs.spec-version }}
+        run: |
+          set -euo pipefail
+          snapshot="$RUNNER_TEMP/fresh-${NETWORK_NAME}.snap"
+          started=$(date -u +%s)
+          .github/scripts/try-runtime-verified-snapshot.sh create \
+            "$NETWORK_NAME" \
+            "$NETWORK_URI" \
+            "$BLOCK_HASH" \
+            "$STATE_ROOT" \
+            "$snapshot"
+          echo "TRY_RUNTIME_SNAP=$snapshot" >> "$GITHUB_ENV"
+          {
+            echo "### ${NETWORK_NAME} fresh state"
+            echo "- Finalized block: ${BLOCK_NUMBER} (${BLOCK_HASH})"
+            echo "- Runtime: ${SPEC_NAME}/${SPEC_VERSION}"
+            echo "- State root verified: ${STATE_ROOT}"
+            echo "- Scrape: $(($(date -u +%s) - started))s"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # State scraping dominates this job's wall clock (30-40 min for mainnet).
       # The nightly refresh-mainnet-snapshot workflow publishes a .snap per
@@ -436,18 +472,16 @@ jobs:
 
       - name: Check migrations
         env:
-          NODE_URI: ${{ matrix.network.uri }}
           FRESH_STATE: ${{ steps.state-mode.outputs.fresh-state }}
           MBM_ARGS: ${{ needs.build-try-runtime.outputs.mbm_args }}
         run: |
           set -euo pipefail
           export RUST_LOG=remote-ext=debug,runtime=debug
+          : "${TRY_RUNTIME_SNAP:?execution requires a validated or verified snapshot}"
+          state=(snap --path "$TRY_RUNTIME_SNAP")
           if [ "$FRESH_STATE" = true ]; then
-            state=(live --uri "$NODE_URI")
-            state_mode=live
+            state_mode=fresh
           else
-            : "${TRY_RUNTIME_SNAP:?cached execution requires a validated snapshot}"
-            state=(snap --path "$TRY_RUNTIME_SNAP")
             state_mode=cached
           fi
           mbm=()
@@ -524,7 +558,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: ci-standard
+    runs-on: ci-heavy
     timeout-minutes: 60
     env:
       # A syncing `uv run` would replace the shared wheel with a source build.
@@ -564,7 +598,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
-    runs-on: ci-light
+    runs-on: ci-standard
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -695,7 +729,7 @@ jobs:
   clone-upgrade:
     name: clone-upgrade (${{ matrix.phase }})
     needs: [changes, clone-plan, build-node-release, bittensor-core-wheel]
-    runs-on: ci-light
+    runs-on: ci-standard
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true') &&
       !contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade')
@@ -856,14 +890,18 @@ jobs:
           BUILD: ${{ needs.build-node-release.result }}
           RUNTIME_RELEVANT: ${{ needs.changes.outputs.runtime }}
           LABEL_SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade') }}
+          TRY_RUNTIME_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.try_runtime_only == true }}
         run: |
-          echo "changes=$CHANGES clone=$CLONE build=$BUILD runtime=$RUNTIME_RELEVANT label-skip=$LABEL_SKIP"
+          echo "changes=$CHANGES clone=$CLONE build=$BUILD runtime=$RUNTIME_RELEVANT label-skip=$LABEL_SKIP try-runtime-only=$TRY_RUNTIME_ONLY"
           # A failed path-filter job must not read as "nothing runtime-related
           # changed" — that would let build+clone skip and the gate pass.
           if [ "$CHANGES" != "success" ]; then
             exit 1
           fi
           if [ "$CLONE" = "success" ]; then
+            exit 0
+          fi
+          if [ "$CLONE" = "skipped" ] && [ "$TRY_RUNTIME_ONLY" = "true" ] && [ "$BUILD" = "skipped" ]; then
             exit 0
           fi
           if [ "$CLONE" = "skipped" ] && [ "$LABEL_SKIP" = "true" ]; then

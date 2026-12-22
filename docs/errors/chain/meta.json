@@ -437,6 +437,7 @@
     "SubnetLimitReached",
     "SubnetNotExists",
     "SubnetNotInEmission",
+    "SubnetOwnerRemarkTooLong",
     "SubtokenDisabled",
     "SudoKeyUnset",
     "SudoNotPqProtected",

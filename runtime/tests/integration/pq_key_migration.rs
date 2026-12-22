@@ -277,13 +277,14 @@ fn production_risc0_verifier_accepts_real_migration_through_runtime() {
     use subtensor_hashed::{Descriptor, Proof, Scheme, SignerAddress};
 
     let receipt = include_bytes!(
-        "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-succinct.borsh"
+        "../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-succinct.borsh"
     );
     let raw_desc = include_bytes!(
-        "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-descriptor.bin"
+        "../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-descriptor.bin"
     );
-    let journal =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-journal.bin");
+    let journal = include_bytes!(
+        "../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-journal.bin"
+    );
     let descriptor = Descriptor::decode(&mut &raw_desc[..]).expect("fixture V1 descriptor");
     let address = AccountId::new(journal[..32].try_into().expect("fixture address"));
     let genesis = sp_core::H256::from_slice(&journal[66..]);

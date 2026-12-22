@@ -124,13 +124,14 @@ fn validate(
 #[test]
 fn migrated_commitment_rejects_classical_signatures_through_executive() {
     let receipt =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-p384-rolling-succinct.borsh");
-    let journal = include_bytes!("../../pallets/pq-keys/src/fixtures/r0-p384-rolling-journal.bin");
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-p384-rolling-succinct.borsh");
+    let journal =
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-p384-rolling-journal.bin");
     let account = AccountId::new(journal[..32].try_into().expect("fixture address"));
     let genesis = H256::from_slice(&journal[66..]);
     let commitment = key_commitment(
         KeyAlg::P384Rolling,
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-p384-rolling-pq-public.bin"),
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-p384-rolling-pq-public.bin"),
     );
     new_test_ext().execute_with(|| {
         frame_system::BlockHash::<Runtime>::insert(0u32, genesis);

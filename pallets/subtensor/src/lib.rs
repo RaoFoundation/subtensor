@@ -3203,6 +3203,20 @@ pub mod pallet {
     pub type SubnetOwnerHotkey<T: Config> =
         StorageMap<_, Identity, NetUid, T::AccountId, ValueQuery, DefaultSubnetOwner<T>>;
 
+    /// DOUBLE MAP ( netuid, hotkey ) --> last block at which `hotkey` stopped being the
+    /// subnet owner hotkey on `netuid`. Enables O(1) owner-hotkey handovers by letting
+    /// individual conviction locks settle lazily across the owner-policy transition block.
+    #[pallet::storage]
+    pub type LastOwnerHotkeyLostBlock<T: Config> =
+        StorageDoubleMap<_, Identity, NetUid, Blake2_128Concat, T::AccountId, u64, OptionQuery>;
+
+    /// DOUBLE MAP ( netuid, hotkey ) --> block at which `hotkey` was last promoted to
+    /// `SubnetOwnerHotkey(netuid)`. Forbids same-block promotion + demotion so lazy
+    /// `LastOwnerHotkeyLostBlock` settlement (`lock.last_update < lost_at`) is never bypassed.
+    #[pallet::storage]
+    pub type LastOwnerHotkeyPromotedBlock<T: Config> =
+        StorageDoubleMap<_, Identity, NetUid, Blake2_128Concat, T::AccountId, u64, OptionQuery>;
+
     /// MAP ( netuid ) --> recycle_or_burn
     #[pallet::storage]
     pub type RecycleOrBurn<T: Config> =
@@ -5003,6 +5017,12 @@ impl<T: Config + pallet_balances::Config<Balance = TaoBalance>>
     }
 }
 
+/// Maximum byte length of a `SubtensorModule::subnet_owner_remark` payload.
+pub const MAX_SUBNET_OWNER_REMARK_BYTES: usize = 256;
+
+/// Per-subnet block cooldown for `SubtensorModule::subnet_owner_remark`.
+pub const SUBNET_OWNER_REMARK_RATE_LIMIT: u64 = 100;
+
 /// Enum that defines types of rate limited operations for
 /// storing last block when this operation occured
 #[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo)]
@@ -5028,6 +5048,9 @@ pub enum RateLimitKey<AccountId> {
     // "Add stake and burn" rate limit
     #[codec(index = 6)]
     AddStakeBurn(NetUid),
+    // Per-subnet rate limit for bounded subnet-owner remarks
+    #[codec(index = 7)]
+    SubnetOwnerRemark(NetUid),
 }
 
 pub trait ProxyInterface<AccountId> {

@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
 """Run a node build, or reuse the base commit's node when only the runtime changed.
 
-usage: build-node-reusing-base.py --node PATH [--base-node PATH] -- cargo build ...
+usage: build-node-reusing-base.py (--node PATH [--base-node PATH] | --wasm-only [--wasm-out PATH]) -- cargo build ...
 
 Without --base-node this runs the cargo command unchanged.
+
+With --wasm-only it stops cargo as soon as node-subtensor-runtime's build
+script has produced the runtime wasm, and builds neither the native runtime
+crate nor the node. Name the node package in the cargo command so the native
+dependencies keep the feature set of the node build (and of the hydrated
+target directory) instead of the runtime crate's narrower one. It fails, with
+no fallback build, unless the build script recorded the compact compressed
+wasm; --wasm-out copies that file to PATH.
 
 With --base-node it runs the same cargo command, so every compiler invocation
 keeps its sccache key, but stops cargo as soon as node-subtensor-runtime's build
@@ -34,6 +42,7 @@ WASM_INCLUDE = re.compile(
     r'pub const WASM_BINARY: Option<&\[u8\]> = Some\(include_bytes!\("([^"]+)"\)\);'
 )
 VERIFIER = Path(__file__).with_name("verify-base-node-runtime.py")
+RUNTIME_WASM_NAME = "node_subtensor_runtime.compact.compressed.wasm"
 
 
 def notice(level: str, message: str) -> None:
@@ -119,17 +128,47 @@ def build_runtime_wasm(cargo: list[str]) -> Path | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(usage=__doc__.splitlines()[2])
-    parser.add_argument(
-        "--node", type=Path, required=True, help="where the job expects node-subtensor"
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument(
+        "--node", type=Path, help="where the job expects node-subtensor"
+    )
+    target.add_argument(
+        "--wasm-only",
+        action="store_true",
+        help="build only the runtime wasm; skip the native runtime crate and the node",
     )
     parser.add_argument(
         "--base-node", type=Path, help="verified node binary from the base commit"
+    )
+    parser.add_argument(
+        "--wasm-out", type=Path, help="with --wasm-only, copy the runtime wasm here"
     )
     parser.add_argument("cargo", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     cargo = args.cargo[1:] if args.cargo[:1] == ["--"] else args.cargo
     if not cargo or cargo[0] != "cargo":
         parser.error("expected `-- cargo ...`")
+
+    if args.wasm_out is not None and not args.wasm_only:
+        parser.error("--wasm-out needs --wasm-only")
+    if args.wasm_only:
+        if args.base_node is not None:
+            parser.error("--base-node needs --node")
+        started = time.monotonic()
+        wasm = build_runtime_wasm(cargo)
+        if wasm is None or wasm.name != RUNTIME_WASM_NAME:
+            notice(
+                "error", f"cargo did not produce {RUNTIME_WASM_NAME} (recorded: {wasm})"
+            )
+            return 1
+        if args.wasm_out is not None:
+            args.wasm_out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(wasm, args.wasm_out)
+        append(
+            "GITHUB_STEP_SUMMARY",
+            f"### Runtime wasm\n- Built in {time.monotonic() - started:.0f}s ({wasm})\n",
+        )
+        return 0
 
     if args.base_node is None:
         return full_build(cargo)

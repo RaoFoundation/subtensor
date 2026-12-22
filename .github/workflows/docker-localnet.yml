@@ -96,9 +96,11 @@ jobs:
         id: image
         run: |
           repository="${GITHUB_REPOSITORY,,}-localnet"
-          echo "image=ghcr.io/$repository" >> "$GITHUB_OUTPUT"
-          echo "repository=$repository" >> "$GITHUB_OUTPUT"
-          echo "publication_id=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          {
+            echo "image=ghcr.io/$repository"
+            echo "repository=$repository"
+            echo "publication_id=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Check out immutable source revision
         uses: actions/checkout@v4
@@ -143,11 +145,13 @@ jobs:
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
+      # Every run of this workflow publishes an image, so the binaries keep
+      # the default linker and an explicit target triple.
       - name: Set up cached Rust build environment (amd64)
         if: matrix.platform.arch == 'amd64'
         uses: ./.github/actions/rust-setup
         with:
-          fast-linker: "true"
+          fast-linker: "false"
           sccache-credential-mode: auto
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
@@ -173,9 +177,7 @@ jobs:
       - name: Build binaries
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          if [ "${{ matrix.platform.arch }}" != "amd64" ]; then
-            export CARGO_BUILD_TARGET="${{ matrix.platform.triple }}"
-          fi
+          export CARGO_BUILD_TARGET="${{ matrix.platform.triple }}"
           if [ "${{ matrix.runtime }}" = "fast-runtime" ]; then
             ./scripts/localnet.sh --build-only
           else
@@ -191,15 +193,10 @@ jobs:
         run: |
           RUNTIME="${{ matrix.runtime }}"
           TRIPLE="${{ matrix.platform.triple }}"
-          if [ "${{ matrix.platform.arch }}" = "amd64" ]; then
-            SRC_DIR="target/${RUNTIME}/release"
-          else
-            SRC_DIR="target/${RUNTIME}/${TRIPLE}/release"
-          fi
           mkdir -p build/ci_target/${RUNTIME}/${TRIPLE}/release/wbuild/node-subtensor-runtime/
-          cp -v "${SRC_DIR}/node-subtensor" \
+          cp -v target/${RUNTIME}/${TRIPLE}/release/node-subtensor \
             build/ci_target/${RUNTIME}/${TRIPLE}/release/
-          cp -v "${SRC_DIR}/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm" \
+          cp -v target/${RUNTIME}/${TRIPLE}/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm \
             build/ci_target/${RUNTIME}/${TRIPLE}/release/wbuild/node-subtensor-runtime/
 
       - name: Upload artifact

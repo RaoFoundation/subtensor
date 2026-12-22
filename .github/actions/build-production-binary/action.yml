@@ -29,9 +29,10 @@ runs:
   steps:
     - uses: ./.github/actions/rust-setup
       with:
-        # amd64 builds run natively on the host where mold is available;
-        # arm64 runs inside a cross container without the host's mold binary.
-        fast-linker: ${{ inputs.arch == 'amd64' && 'true' || 'false' }}
+        # Published production binaries keep the default linker. Non-production
+        # amd64 checks run natively on the host where mold is available; arm64
+        # runs inside a cross container without the host's mold binary.
+        fast-linker: ${{ inputs.arch == 'amd64' && inputs.profile != 'production' && 'true' || 'false' }}
         sccache-credential-mode: ${{ inputs.sccache-credential-mode }}
         sccache-writer-access-key-id: ${{ inputs.sccache-writer-access-key-id }}
         sccache-writer-secret-access-key: ${{ inputs.sccache-writer-secret-access-key }}
@@ -86,10 +87,15 @@ runs:
         )
         case "$ARCH:$TARGET" in
           amd64:x86_64-unknown-linux-gnu)
-            # Build natively without an explicit --target so proc-macros and
-            # dependencies share the host sccache graph with release node and
-            # metadata-hash runtime builds instead of compiling twice.
-            cargo build "${build_args[@]}"
+            if [[ "$PROFILE" == production ]]; then
+              # Published binaries: explicit --target, as before.
+              cargo build --target "$TARGET" "${build_args[@]}"
+            else
+              # Checks build natively without --target so proc-macros and
+              # dependencies share the host sccache graph with release node
+              # and metadata-hash runtime builds instead of compiling twice.
+              cargo build "${build_args[@]}"
+            fi
             ;;
           arm64:aarch64-unknown-linux-gnu)
             cross build --target "$TARGET" "${build_args[@]}"
@@ -108,7 +114,7 @@ runs:
         PROFILE: ${{ inputs.profile }}
       run: |
         set -euo pipefail
-        if [[ "$ARCH:$TARGET" == "amd64:x86_64-unknown-linux-gnu" ]]; then
+        if [[ "$ARCH:$TARGET" == "amd64:x86_64-unknown-linux-gnu" && "$PROFILE" != production ]]; then
           binary="target/${PROFILE}/node-subtensor"
         else
           binary="target/${TARGET}/${PROFILE}/node-subtensor"

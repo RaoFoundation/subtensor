@@ -4,7 +4,6 @@ import type { KeyringPair } from "@moonwall/util";
 import { MultiAddress, subtensor } from "@polkadot-api/descriptors";
 import { Binary, type PolkadotClient, type TxCallData, type TypedApi } from "polkadot-api";
 import {
-    addNewSubnetwork,
     checkRuntime,
     encryptTransaction,
     generateKeyringPair,
@@ -14,9 +13,10 @@ import {
     getSignerFromKeypair,
     getStake,
     keyringPairFromUri,
-    startCall,
     tao,
     waitForFinalizedBlocks,
+    waitForShieldKeysReady,
+    waitForTransactionBestBlock,
     waitForTransactionCompletion,
 } from "../../utils";
 
@@ -76,7 +76,6 @@ describeSuite({
         let netuid: number;
 
         const hotkey = generateKeyringPair("sr25519");
-        const subnetOwner = generateKeyringPair("sr25519");
 
         // One isolated (real, delegate) pair per case: the cases run concurrently.
         const edOnly = newScenario("ed", false);
@@ -144,12 +143,11 @@ describeSuite({
             existentialDeposit = await api.constants.Balances.ExistentialDeposit();
             const alice = keyringPairFromUri("//Alice");
 
-            // Batch all Alice sudo setup (balances + lock reduction interval +
-            // zero network rate limit) into a single finalized block under the
-            // release runtime.
+            // Round 1 (wait for best-block inclusion): Alice funds every test
+            // account, sets lock reduction interval / zero network rate limit,
+            // and registers the subnet in a single atomic batch.
             const balances: [string, bigint][] = [
                 [hotkey.address, tao(1e10)],
-                [subnetOwner.address, tao(1e10)],
                 ...scenarios.flatMap(({ real, delegate, delegateFunds }): [string, bigint][] => [
                     [real.address, tao(1e4)],
                     [delegate.address, delegateFunds === "ed" ? existentialDeposit : DELEGATE_FUNDS],
@@ -166,13 +164,42 @@ describeSuite({
                     api.tx.AdminUtils.sudo_set_network_rate_limit({ rate_limit: 0n }).decodedCall,
                 ],
             });
-            await waitForTransactionCompletion(api.tx.Sudo.sudo({ call: sudoSetup.decodedCall }), alice);
+            const aliceNonce = await getAccountNonce(api, alice.address);
+            const round1Tx = api.tx.Utility.batch_all({
+                calls: [
+                    api.tx.Sudo.sudo({ call: sudoSetup.decodedCall }).decodedCall,
+                    api.tx.SubtensorModule.register_network({ hotkey: hotkey.address }).decodedCall,
+                ],
+            });
+            const round1 = await waitForTransactionBestBlock(round1Tx, alice, 3 * 60 * 1000, {
+                nonce: aliceNonce,
+                at: "best",
+            });
+            const addedEvents = findEvents(
+                round1.events as unknown as EventRecord["event"][],
+                "SubtensorModule",
+                "NetworkAdded"
+            ) as [number, number][];
+            if (addedEvents.length > 0) {
+                netuid = addedEvents[addedEvents.length - 1][0];
+            } else {
+                const totalNetworks = await api.query.SubtensorModule.TotalNetworks.getValue({ at: round1.blockHash });
+                netuid = totalNetworks - 1;
+            }
+            const registeredOwner = await api.query.SubtensorModule.SubnetOwner.getValue(netuid, {
+                at: round1.blockHash,
+            });
+            expect(registeredOwner).toBe(alice.address);
 
-            // Register the subnet and configure every real's Staking proxy in
-            // parallel: distinct signers and independent state. Batching
-            // add_proxy + set_real_pays_fee avoids a second finalized round.
-            const [registeredNetuid] = await Promise.all([
-                addNewSubnetwork(api, hotkey, subnetOwner),
+            // Round 2 (wait for full GRANDPA finalization): activate the subnet
+            // and configure every real's Staking proxy in parallel. Because
+            // Round 2 finalizes on top of Round 1, all balances, subnet setup,
+            // and proxy grants are finalized before any test case starts.
+            await Promise.all([
+                waitForTransactionCompletion(api.tx.SubtensorModule.start_call({ netuid }), alice, 3 * 60 * 1000, {
+                    nonce: aliceNonce + 1,
+                    at: "best",
+                }),
                 ...scenarios.map(async ({ real, delegate, realPaysFee }) => {
                     const addProxy = api.tx.Proxy.add_proxy({
                         delegate: MultiAddress.Id(delegate.address),
@@ -190,12 +217,10 @@ describeSuite({
                               ],
                           })
                         : addProxy;
-                    await waitForTransactionCompletion(tx, real);
+                    await waitForTransactionCompletion(tx, real, 3 * 60 * 1000, { nonce: 0, at: "best" });
                 }),
+                waitForShieldKeysReady(api),
             ]);
-            netuid = registeredNetuid;
-
-            await startCall(api, netuid, subnetOwner);
         }, 600_000);
 
         it({

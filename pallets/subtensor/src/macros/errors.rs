@@ -531,6 +531,8 @@ mod errors {
         InvalidPoolLiquidityTaxBps,
         /// Staker-yield EMA half-life must be at least one block.
         InvalidStakerYieldHalfLife,
+        /// The subnet owner remark exceeds the maximum allowed byte length (256 bytes).
+        SubnetOwnerRemarkTooLong,
         /// A messaging space configuration is invalid (empty/unsorted channels, bad name, duplicate moderators).
         InvalidMessagingSpace,
     }

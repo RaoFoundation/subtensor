@@ -284,7 +284,9 @@ fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         accrual: LongAccrual { seen, remainder: 0 },
         charge_by,
     };
+    let hotkey = pos.hotkey.clone();
     LongPositions::<T>::insert(netuid, who, pos);
+    Pallet::<T>::inc_holder_hotkey_use(who, &hotkey);
     Pallet::<T>::add_position_records(Side::Long, netuid, who, charge_by, now)
         .expect("the holder has room");
     LongLiftTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(LONG_LIFT));
@@ -548,6 +550,20 @@ mod benchmarks {
 
         #[extrinsic_call]
         _(RawOrigin::Signed(caller.clone()), netuid);
+
+        assert!(!BuyLongPositions::<T>::contains_key(netuid, &caller));
+    }
+
+    #[benchmark]
+    fn close_buy_long_v2() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        IsBuyLongingEnabled::<T>::put(true);
+        let caller = open_buy_long_of::<T>(0, netuid);
+        advance::<T>(1_000);
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller.clone()), netuid, u64::MAX);
 
         assert!(!BuyLongPositions::<T>::contains_key(netuid, &caller));
     }

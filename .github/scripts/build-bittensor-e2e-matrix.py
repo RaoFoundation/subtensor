@@ -2,9 +2,10 @@
 """Validate the Rust SDK E2E manifest and split every test into balanced shards.
 
 Shards are packed by expected duration (longest first onto the least-loaded
-shard). A manifest entry may carry a measured ``seconds`` hint; entries
-without one cost ``DEFAULT_SECONDS``, the typical single-test duration, so
-only outliers need a hint and new tests balance without one.
+shard). A manifest entry may carry a measured ``seconds`` hint: the median
+wall time of the test, including its localnet start, on a hosted runner.
+Entries without one cost ``DEFAULT_SECONDS``, the median of those hints, so
+new tests balance without one.
 
 Shards expected to take at least ``HEAVY_SHARD_SECONDS`` run on
 ``HEAVY_RUNNER``: the slowest test generates a RISC Zero proof, which is
@@ -21,12 +22,12 @@ import sys
 from pathlib import Path
 
 EXPECTED_TESTS = 112
-DEFAULT_SHARDS = 48
-DEFAULT_SECONDS = 35
+DEFAULT_SHARDS = 28
+DEFAULT_SECONDS = 30
 MAX_SECONDS = 3600
 HEAVY_SHARD_SECONDS = 300
 MAX_HEAVY_SHARDS = 2
-HEAVY_RUNNER = "ci-docker-standard"
+HEAVY_RUNNER = "ci-docker-heavy"
 TEST_NAME = re.compile(r"^(?:intent|test)_[A-Za-z0-9_]+$")
 
 

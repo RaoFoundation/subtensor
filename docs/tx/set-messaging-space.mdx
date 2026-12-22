@@ -10,7 +10,7 @@ targets that subnet's space (requires subnet owner or lease beneficiary).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | subnet owner | SubtensorModule | [`SubtensorModule.set_messaging_space`](/code/pallets/subtensor/src/macros/dispatches.rs#L2814-L2822) |
+| `coldkey` | subnet owner | SubtensorModule | [`SubtensorModule.set_messaging_space`](/code/pallets/subtensor/src/macros/dispatches.rs#L2823-L2831) |
 
 ## Parameters
 
@@ -61,10 +61,10 @@ result = sub.execute_tool("set_messaging_space", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.set_messaging_space` — [`pallets/subtensor/src/macros/dispatches.rs#L2816`](/code/pallets/subtensor/src/macros/dispatches.rs#L2814-L2822):
+`SubtensorModule.set_messaging_space` — [`pallets/subtensor/src/macros/dispatches.rs#L2825`](/code/pallets/subtensor/src/macros/dispatches.rs#L2823-L2831):
 
 ```rust
-#[pallet::call_index(181)]
+#[pallet::call_index(182)]
 #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::set_messaging_space())]
 pub fn set_messaging_space(
     origin: OriginFor<T>,

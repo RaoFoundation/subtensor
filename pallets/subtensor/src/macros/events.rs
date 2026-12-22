@@ -1187,6 +1187,15 @@ mod events {
             /// Conviction-locked collateral consumed by the sale.
             amount: AlphaBalance,
         },
+        /// A subnet owner published a bounded, per-subnet rate-limited remark.
+        SubnetOwnerRemark {
+            /// The subnet identifier.
+            netuid: NetUid,
+            /// The subnet owner coldkey that emitted the remark.
+            owner: T::AccountId,
+            /// The remark payload (at most 256 bytes).
+            remark: Vec<u8>,
+        },
         /// A public messaging space's channels or moderators were updated.
         MessagingSpaceSet {
             /// The subnet, or `None` for the general space.

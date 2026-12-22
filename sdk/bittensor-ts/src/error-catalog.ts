@@ -201,6 +201,7 @@ export const CHAIN_ERROR_CODES = {
   "BasketSellAllowanceExceeded": "policy_violation",
   "InvalidPoolLiquidityTaxBps": "invalid_argument",
   "InvalidStakerYieldHalfLife": "invalid_argument",
+  "SubnetOwnerRemarkTooLong": "invalid_argument",
   "InvalidMessagingSpace": "invalid_argument",
   "BasketLiquidityCapExceeded": "limit_exceeded",
   "BasketSwapBatchEmpty": "invalid_argument",
@@ -2414,6 +2415,13 @@ export const CHAIN_ERROR_CATALOG = [
   {
     "palletIndex": 7,
     "errorIndex": 217,
+    "pallet": "SubtensorModule",
+    "name": "SubnetOwnerRemarkTooLong",
+    "docs": "The subnet owner remark exceeds the maximum allowed byte length (256 bytes)."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 218,
     "pallet": "SubtensorModule",
     "name": "InvalidMessagingSpace",
     "docs": "A messaging space configuration is invalid (empty/unsorted channels, bad name, duplicate moderators)."

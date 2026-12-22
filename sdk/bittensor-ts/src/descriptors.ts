@@ -239,6 +239,8 @@ export const storage = Object.freeze({
     SavedYumaMaxAllowedValidators: ["SubtensorModule", "SavedYumaMaxAllowedValidators"] as const,
     SubnetOwner: ["SubtensorModule", "SubnetOwner"] as const,
     SubnetOwnerHotkey: ["SubtensorModule", "SubnetOwnerHotkey"] as const,
+    LastOwnerHotkeyLostBlock: ["SubtensorModule", "LastOwnerHotkeyLostBlock"] as const,
+    LastOwnerHotkeyPromotedBlock: ["SubtensorModule", "LastOwnerHotkeyPromotedBlock"] as const,
     RecycleOrBurn: ["SubtensorModule", "RecycleOrBurn"] as const,
     ServingRateLimit: ["SubtensorModule", "ServingRateLimit"] as const,
     Rho: ["SubtensorModule", "Rho"] as const,
@@ -617,12 +619,15 @@ export const storage = Object.freeze({
     LongFlowOpened: ["Lending", "LongFlowOpened"] as const,
     ShortRootCollateral: ["Lending", "ShortRootCollateral"] as const,
     RootStakeLockedTotal: ["Lending", "RootStakeLockedTotal"] as const,
+    ColdkeyRootStakeLockedTotal: ["Lending", "ColdkeyRootStakeLockedTotal"] as const,
+    HolderHotkeyUseCount: ["Lending", "HolderHotkeyUseCount"] as const,
     LongPositions: ["Lending", "LongPositions"] as const,
     BuyLongPositions: ["Lending", "BuyLongPositions"] as const,
     BuyLongLockedCollateral: ["Lending", "BuyLongLockedCollateral"] as const,
     MaxPositionsPerHolderStore: ["Lending", "MaxPositionsPerHolderStore"] as const,
     HolderPositions: ["Lending", "HolderPositions"] as const,
     TotalPositions: ["Lending", "TotalPositions"] as const,
+    OpensInBlock: ["Lending", "OpensInBlock"] as const,
     SyntheticOutstanding: ["Lending", "SyntheticOutstanding"] as const,
     ShortSettlePrice: ["Lending", "ShortSettlePrice"] as const,
     ShortSettleAlpha: ["Lending", "ShortSettleAlpha"] as const,
@@ -1203,6 +1208,7 @@ export const calls = Object.freeze({
     spend_gamma(service: string | Uint8Array, netuid: number, amount: ScaleValue): GeneratedCall { return ["SubtensorModule", "spend_gamma", { "service": service, "netuid": netuid, "amount": amount }] },
     stake_into_basket(hotkey: string | Uint8Array, amount_staked: bigint | number | string): GeneratedCall { return ["SubtensorModule", "stake_into_basket", { "hotkey": hotkey, "amount_staked": amount_staked }] },
     start_call(netuid: number): GeneratedCall { return ["SubtensorModule", "start_call", { "netuid": netuid }] },
+    subnet_owner_remark(netuid: number, remark: ScaleValue): GeneratedCall { return ["SubtensorModule", "subnet_owner_remark", { "netuid": netuid, "remark": remark }] },
     sudo_set_max_childkey_take(take: number): GeneratedCall { return ["SubtensorModule", "sudo_set_max_childkey_take", { "take": take }] },
     sudo_set_min_childkey_take(take: number): GeneratedCall { return ["SubtensorModule", "sudo_set_min_childkey_take", { "take": take }] },
     sudo_set_root_claim_threshold(netuid: number, new_value: bigint | number | string): GeneratedCall { return ["SubtensorModule", "sudo_set_root_claim_threshold", { "netuid": netuid, "new_value": new_value }] },
@@ -1554,6 +1560,7 @@ export const calls = Object.freeze({
   }),
   Lending: Object.freeze({
     close_buy_long(netuid: number): GeneratedCall { return ["Lending", "close_buy_long", { "netuid": netuid }] },
+    close_buy_long_v2(netuid: number, max_tao_in: bigint | number | string): GeneratedCall { return ["Lending", "close_buy_long_v2", { "netuid": netuid, "max_tao_in": max_tao_in }] },
     close_long(netuid: number): GeneratedCall { return ["Lending", "close_long", { "netuid": netuid }] },
     close_short(netuid: number, max_tao_in: bigint | number | string): GeneratedCall { return ["Lending", "close_short", { "netuid": netuid, "max_tao_in": max_tao_in }] },
     open_buy_long(netuid: number, lifted_tao: bigint | number | string, collateral_alpha: bigint | number | string, hotkey: string | Uint8Array, min_alpha_out: bigint | number | string): GeneratedCall { return ["Lending", "open_buy_long", { "netuid": netuid, "lifted_tao": lifted_tao, "collateral_alpha": collateral_alpha, "hotkey": hotkey, "min_alpha_out": min_alpha_out }] },
@@ -2537,6 +2544,14 @@ export const callDescriptors = [
     "function": "start_call",
     "args": [
       "netuid"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "subnet_owner_remark",
+    "args": [
+      "netuid",
+      "remark"
     ]
   },
   {
@@ -5031,6 +5046,14 @@ export const callDescriptors = [
     "function": "close_buy_long",
     "args": [
       "netuid"
+    ]
+  },
+  {
+    "pallet": "Lending",
+    "function": "close_buy_long_v2",
+    "args": [
+      "netuid",
+      "max_tao_in"
     ]
   },
   {

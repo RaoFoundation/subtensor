@@ -877,7 +877,7 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
     ) {
     }
 
-    fn root_hotkey_swap_weight(_coldkey: &U256) -> Weight {
+    fn root_hotkey_swap_weight(_coldkey: &U256, _old_hotkey: &U256) -> Weight {
         Weight::zero()
     }
 

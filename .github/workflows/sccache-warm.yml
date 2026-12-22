@@ -275,8 +275,8 @@ jobs:
             exit 1
           fi
 
-      - name: Warm localnet image node artifacts
-        run: .github/scripts/build-localnet-fast-node.sh
+      - name: Warm localnet image runtime wasm artifacts
+        run: .github/scripts/build-localnet-runtime-wasm.py
 
       - name: Report localnet compiler cache
         if: always()

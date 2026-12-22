@@ -101,6 +101,72 @@ fn runtime_fee_multiplier_clamps_floor_above_max_without_panicking() {
     });
 }
 
+#[test]
+fn runtime_fee_multiplier_recovers_promptly_from_zero_and_tiny_values() {
+    new_test_ext().execute_with(|| {
+        use frame_support::parameter_types;
+        use frame_support::traits::Get;
+        use pallet_transaction_payment::MultiplierUpdate;
+        use sp_runtime::traits::Convert;
+        use sp_runtime::{FixedPointNumber, Perquintill};
+
+        parameter_types! {
+            pub const TestTarget: Perquintill = Perquintill::from_percent(25);
+            pub TestVariability: pallet_transaction_payment::Multiplier =
+                pallet_transaction_payment::Multiplier::saturating_from_rational(5, 1_000);
+            pub TestMax: pallet_transaction_payment::Multiplier =
+                pallet_transaction_payment::Multiplier::saturating_from_integer(1);
+        }
+
+        type TestMultiplier =
+            crate::RuntimeFeeMultiplier<Test, TestTarget, TestVariability, TestMax>;
+
+        crate::transaction_fee_parameters::MinimumFeeMultiplier::<Test>::put(
+            pallet_transaction_payment::Multiplier::zero(),
+        );
+
+        let block_weights: frame_system::limits::BlockWeights =
+            <Test as frame_system::Config>::BlockWeights::get();
+        let max_normal = block_weights
+            .get(frame_support::dispatch::DispatchClass::Normal)
+            .max_total
+            .unwrap_or(block_weights.max_block);
+        System::set_block_consumed_resources(max_normal, 0);
+
+        // Starting from 0 or from_inner(1) (10^-18), a single full block must
+        // advance by a substantial step (~0.00075x) rather than stalling at 10^-18.
+        let after_one_from_zero =
+            TestMultiplier::convert(pallet_transaction_payment::Multiplier::zero());
+        let after_one_from_tiny =
+            TestMultiplier::convert(pallet_transaction_payment::Multiplier::from_inner(1));
+        let expected_min_step =
+            pallet_transaction_payment::Multiplier::saturating_from_rational(1, 10_000);
+        assert!(
+            after_one_from_zero >= expected_min_step,
+            "expected prompt step from 0, got {after_one_from_zero:?}"
+        );
+        assert!(
+            after_one_from_tiny > after_one_from_zero,
+            "expected from_inner(1) to advance past 0 step, got {after_one_from_tiny:?}"
+        );
+
+        // Sustained full blocks recover from from_inner(1) all the way to Self::min() (0.2x)
+        // within 300 blocks (and to 1.0x within 800 blocks).
+        let mut current = pallet_transaction_payment::Multiplier::from_inner(1);
+        for _ in 0..300 {
+            current = TestMultiplier::convert(current);
+        }
+        assert!(
+            current >= TestMultiplier::min(),
+            "expected recovery to Self::min() within 300 full blocks, got {current:?}"
+        );
+        for _ in 0..500 {
+            current = TestMultiplier::convert(current);
+        }
+        assert_eq!(current, TestMax::get());
+    });
+}
+
 fn mark_collateral(netuid: NetUid, hotkey: &U256, coldkey: &U256, locked: AlphaBalance) {
     MinerCollateral::<Test>::insert(
         (netuid, hotkey, coldkey),
