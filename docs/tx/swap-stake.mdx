@@ -22,7 +22,7 @@ not its declared weight.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L1468-L1500), [`SubtensorModule.swap_stake_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L1650-L1686) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L1485-L1517), [`SubtensorModule.swap_stake_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L1667-L1703) |
 
 ## Parameters
 
@@ -82,7 +82,7 @@ result = sub.execute_tool("swap_stake", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.swap_stake` — [`pallets/subtensor/src/macros/dispatches.rs#L1476`](/code/pallets/subtensor/src/macros/dispatches.rs#L1468-L1500):
+`SubtensorModule.swap_stake` — [`pallets/subtensor/src/macros/dispatches.rs#L1493`](/code/pallets/subtensor/src/macros/dispatches.rs#L1485-L1517):
 
 ```rust
 #[pallet::call_index(87)]
@@ -122,7 +122,7 @@ pub fn swap_stake(
 
 Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L2001), [`do_swap_stake`](/code/pallets/subtensor/src/staking/move_stake.rs#L350), [`lending_lock_actual_weight`](/code/pallets/subtensor/src/staking/lock.rs#L862).
 
-`SubtensorModule.swap_stake_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L1658`](/code/pallets/subtensor/src/macros/dispatches.rs#L1650-L1686):
+`SubtensorModule.swap_stake_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L1675`](/code/pallets/subtensor/src/macros/dispatches.rs#L1667-L1703):
 
 ```rust
 #[pallet::call_index(90)]

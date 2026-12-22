@@ -1793,7 +1793,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 128,
     "pallet": "SubtensorModule",
     "name": "Deprecated",
-    "docs": "Deprecated: no call returns it. Kept so SCALE error indices stay stable."
+    "docs": "Deprecated call."
   },
   {
     "palletIndex": 7,

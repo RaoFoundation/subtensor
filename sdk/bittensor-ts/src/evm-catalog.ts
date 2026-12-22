@@ -3010,6 +3010,32 @@ export const PRECOMPILE_CATALOG = {
       {
         "inputs": [
           {
+            "internalType": "bytes32",
+            "name": "newColdkeyHash",
+            "type": "bytes32"
+          }
+        ],
+        "name": "announceColdkeySwap",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
+            "internalType": "bytes32",
+            "name": "newColdkey",
+            "type": "bytes32"
+          }
+        ],
+        "name": "announceColdkeySwapV2",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
             "internalType": "uint16",
             "name": "netuid",
             "type": "uint16"
@@ -3110,6 +3136,13 @@ export const PRECOMPILE_CATALOG = {
           }
         ],
         "name": "batchSetWeights",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "clearColdkeySwapAnnouncement",
         "outputs": [],
         "stateMutability": "nonpayable",
         "type": "function"
@@ -3222,6 +3255,26 @@ export const PRECOMPILE_CATALOG = {
           }
         ],
         "name": "commitTimelockedWeights",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "disputeColdkeySwap",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
+            "internalType": "bytes32",
+            "name": "newColdkey",
+            "type": "bytes32"
+          }
+        ],
+        "name": "executeAnnouncedColdkeySwap",
         "outputs": [],
         "stateMutability": "nonpayable",
         "type": "function"
@@ -4261,7 +4314,13 @@ export const PRECOMPILE_CATALOG = {
       "servePrometheus": "hotkey (must be the registered hotkey)",
       "swapColdkey": "coldkey (moves everything it owns to the new coldkey)"
     },
-    "deprecatedFunctions": {}
+    "deprecatedFunctions": {
+      "announceColdkeySwap": "always reverts on chain; use swapColdkey",
+      "announceColdkeySwapV2": "always reverts on chain; use swapColdkey",
+      "executeAnnouncedColdkeySwap": "always reverts on chain; use swapColdkey",
+      "disputeColdkeySwap": "always reverts on chain; use swapColdkey",
+      "clearColdkeySwapAnnouncement": "always reverts on chain; use swapColdkey"
+    }
   },
   "staking-v2": {
     "name": "staking-v2",
@@ -5769,6 +5828,63 @@ export const PRECOMPILE_CATALOG = {
         "type": "function"
       },
       {
+        "inputs": [],
+        "name": "getColdkeySwapDelays",
+        "outputs": [
+          {
+            "internalType": "uint64",
+            "name": "announcementDelay",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint64",
+            "name": "reannouncementDelay",
+            "type": "uint64"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
+            "internalType": "bytes32",
+            "name": "coldkey",
+            "type": "bytes32"
+          }
+        ],
+        "name": "getColdkeySwapStatus",
+        "outputs": [
+          {
+            "internalType": "bool",
+            "name": "hasAnnouncement",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint64",
+            "name": "announcementBlock",
+            "type": "uint64"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "callHash",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bool",
+            "name": "hasDispute",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint64",
+            "name": "disputeBlock",
+            "type": "uint64"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
         "inputs": [
           {
             "internalType": "uint16",
@@ -6283,7 +6399,10 @@ export const PRECOMPILE_CATALOG = {
       "decreaseAllowance": "approving coldkey",
       "transferStakeFrom": "approved spender"
     },
-    "deprecatedFunctions": {}
+    "deprecatedFunctions": {
+      "getColdkeySwapStatus": "always returns empty status on chain; coldkey swaps are immediate",
+      "getColdkeySwapDelays": "always returns (0, 0) on chain; coldkey swaps are immediate"
+    }
   },
   "uid-lookup": {
     "name": "uid-lookup",

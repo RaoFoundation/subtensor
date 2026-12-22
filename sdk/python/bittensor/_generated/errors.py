@@ -168,7 +168,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (7, 125): ErrorInfo('SubtensorModule', 'TooManyUIDsPerMechanism', 'The maximum allowed UIDs times mechanism count should not exceed 256.'),
     (7, 126): ErrorInfo('SubtensorModule', 'VotingPowerTrackingNotEnabled', 'Voting power tracking is not enabled for this subnet.'),
     (7, 127): ErrorInfo('SubtensorModule', 'InvalidVotingPowerEmaAlpha', 'Invalid voting power EMA alpha value (must be <= 10^18).'),
-    (7, 128): ErrorInfo('SubtensorModule', 'Deprecated', 'Deprecated: no call returns it. Kept so SCALE error indices stay stable.'),
+    (7, 128): ErrorInfo('SubtensorModule', 'Deprecated', 'Deprecated call.'),
     (7, 129): ErrorInfo('SubtensorModule', 'SubnetBuybackRateLimitExceeded', 'Subnet buyback exceeded the operation rate limit'),
     (7, 130): ErrorInfo('SubtensorModule', 'NetworkDissolveAlreadyQueued', 'Network already in dissolved queue'),
     (7, 131): ErrorInfo('SubtensorModule', 'AddStakeBurnRateLimitExceeded', '"Add stake and burn" exceeded the operation rate limit'),

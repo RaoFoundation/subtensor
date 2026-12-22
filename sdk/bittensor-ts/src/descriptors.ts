@@ -1111,6 +1111,8 @@ export const calls = Object.freeze({
     add_stake_and_lock(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string, limit_price: ScaleValue, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "add_stake_and_lock", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked, "limit_price": limit_price, "allow_partial": allow_partial }] },
     add_stake_burn(hotkey: string | Uint8Array, netuid: number, amount: bigint | number | string, limit: ScaleValue): GeneratedCall { return ["SubtensorModule", "add_stake_burn", { "hotkey": hotkey, "netuid": netuid, "amount": amount, "limit": limit }] },
     add_stake_limit(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string, limit_price: bigint | number | string, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "add_stake_limit", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked, "limit_price": limit_price, "allow_partial": allow_partial }] },
+    announce_coldkey_swap(new_coldkey_hash: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "announce_coldkey_swap", { "new_coldkey_hash": new_coldkey_hash }] },
+    announce_coldkey_swap_v2(new_coldkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "announce_coldkey_swap_v2", { "new_coldkey": new_coldkey }] },
     associate_evm_key(netuid: number, evm_key: string | Uint8Array, block_number: bigint | number | string, signature: ScaleValue): GeneratedCall { return ["SubtensorModule", "associate_evm_key", { "netuid": netuid, "evm_key": evm_key, "block_number": block_number, "signature": signature }] },
     associate_pq_evm_key(netuid: number, hotkey: string | Uint8Array, evm_key: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "associate_pq_evm_key", { "netuid": netuid, "hotkey": hotkey, "evm_key": evm_key }] },
     batch_commit_weights(netuids: ScaleValue, commit_hashes: ScaleValue): GeneratedCall { return ["SubtensorModule", "batch_commit_weights", { "netuids": netuids, "commit_hashes": commit_hashes }] },
@@ -1120,6 +1122,7 @@ export const calls = Object.freeze({
     burned_register(netuid: number, hotkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "burned_register", { "netuid": netuid, "hotkey": hotkey }] },
     claim_root(subnets: ScaleValue): GeneratedCall { return ["SubtensorModule", "claim_root", { "subnets": subnets }] },
     claim_root_with_hotkey(hotkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "claim_root_with_hotkey", { "hotkey": hotkey }] },
+    clear_coldkey_swap_announcement(): GeneratedCall { return ["SubtensorModule", "clear_coldkey_swap_announcement", {  }] },
     close_gamma_deposit(hotkey: string | Uint8Array, netuid: number): GeneratedCall { return ["SubtensorModule", "close_gamma_deposit", { "hotkey": hotkey, "netuid": netuid }] },
     commit_crv3_mechanism_weights(netuid: number, mecid: number, commit: ScaleValue, reveal_round: bigint | number | string): GeneratedCall { return ["SubtensorModule", "commit_crv3_mechanism_weights", { "netuid": netuid, "mecid": mecid, "commit": commit, "reveal_round": reveal_round }] },
     commit_mechanism_weights(netuid: number, mecid: number, commit_hash: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "commit_mechanism_weights", { "netuid": netuid, "mecid": mecid, "commit_hash": commit_hash }] },
@@ -1132,6 +1135,7 @@ export const calls = Object.freeze({
     deposit_gamma(hotkey: string | Uint8Array, netuid: number, amount: ScaleValue, daily_spend_cap: ScaleValue): GeneratedCall { return ["SubtensorModule", "deposit_gamma", { "hotkey": hotkey, "netuid": netuid, "amount": amount, "daily_spend_cap": daily_spend_cap }] },
     disable_voting_power_tracking(netuid: number): GeneratedCall { return ["SubtensorModule", "disable_voting_power_tracking", { "netuid": netuid }] },
     disassociate_hotkey(hotkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "disassociate_hotkey", { "hotkey": hotkey }] },
+    dispute_coldkey_swap(): GeneratedCall { return ["SubtensorModule", "dispute_coldkey_swap", {  }] },
     dissolve_network(coldkey: string | Uint8Array, netuid: number): GeneratedCall { return ["SubtensorModule", "dissolve_network", { "coldkey": coldkey, "netuid": netuid }] },
     enable_voting_power_tracking(netuid: number): GeneratedCall { return ["SubtensorModule", "enable_voting_power_tracking", { "netuid": netuid }] },
     feed_tao_usd_price(price: bigint | number | string): GeneratedCall { return ["SubtensorModule", "feed_tao_usd_price", { "price": price }] },
@@ -1150,14 +1154,18 @@ export const calls = Object.freeze({
     register_limit(netuid: number, hotkey: string | Uint8Array, limit_price: bigint | number | string): GeneratedCall { return ["SubtensorModule", "register_limit", { "netuid": netuid, "hotkey": hotkey, "limit_price": limit_price }] },
     register_network(hotkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "register_network", { "hotkey": hotkey }] },
     register_network_with_identity(hotkey: string | Uint8Array, identity: ScaleValue): GeneratedCall { return ["SubtensorModule", "register_network_with_identity", { "hotkey": hotkey, "identity": identity }] },
+    release_own_coldkey_swap_destination_reservation(): GeneratedCall { return ["SubtensorModule", "release_own_coldkey_swap_destination_reservation", {  }] },
     remove_stake(hotkey: string | Uint8Array, netuid: number, amount_unstaked: bigint | number | string): GeneratedCall { return ["SubtensorModule", "remove_stake", { "hotkey": hotkey, "netuid": netuid, "amount_unstaked": amount_unstaked }] },
     remove_stake_full_limit(hotkey: string | Uint8Array, netuid: number, limit_price: ScaleValue): GeneratedCall { return ["SubtensorModule", "remove_stake_full_limit", { "hotkey": hotkey, "netuid": netuid, "limit_price": limit_price }] },
     remove_stake_limit(hotkey: string | Uint8Array, netuid: number, amount_unstaked: bigint | number | string, limit_price: bigint | number | string, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "remove_stake_limit", { "hotkey": hotkey, "netuid": netuid, "amount_unstaked": amount_unstaked, "limit_price": limit_price, "allow_partial": allow_partial }] },
+    reset_coldkey_swap(coldkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "reset_coldkey_swap", { "coldkey": coldkey }] },
+    reset_coldkey_swap_keep_locked(coldkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "reset_coldkey_swap_keep_locked", { "coldkey": coldkey }] },
     reveal_mechanism_weights(netuid: number, mecid: number, uids: ScaleValue, values: ScaleValue, salt: ScaleValue, version_key: bigint | number | string): GeneratedCall { return ["SubtensorModule", "reveal_mechanism_weights", { "netuid": netuid, "mecid": mecid, "uids": uids, "values": values, "salt": salt, "version_key": version_key }] },
     reveal_mechanism_weights_for(netuid: number, mecid: number, hotkey: string | Uint8Array, uids: ScaleValue, values: ScaleValue, salt: ScaleValue, version_key: bigint | number | string): GeneratedCall { return ["SubtensorModule", "reveal_mechanism_weights_for", { "netuid": netuid, "mecid": mecid, "hotkey": hotkey, "uids": uids, "values": values, "salt": salt, "version_key": version_key }] },
     reveal_weights(netuid: number, uids: ScaleValue, values: ScaleValue, salt: ScaleValue, version_key: bigint | number | string): GeneratedCall { return ["SubtensorModule", "reveal_weights", { "netuid": netuid, "uids": uids, "values": values, "salt": salt, "version_key": version_key }] },
     root_dissolve_network(netuid: number): GeneratedCall { return ["SubtensorModule", "root_dissolve_network", { "netuid": netuid }] },
     root_register(hotkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "root_register", { "hotkey": hotkey }] },
+    schedule_swap_coldkey(new_coldkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "schedule_swap_coldkey", { "new_coldkey": new_coldkey }] },
     serve_axon(netuid: number, version: number, ip: bigint | number | string, port: number, ip_type: number, protocol: number, placeholder1: number, placeholder2: number): GeneratedCall { return ["SubtensorModule", "serve_axon", { "netuid": netuid, "version": version, "ip": ip, "port": port, "ip_type": ip_type, "protocol": protocol, "placeholder1": placeholder1, "placeholder2": placeholder2 }] },
     serve_axon_tls(netuid: number, version: number, ip: bigint | number | string, port: number, ip_type: number, protocol: number, placeholder1: number, placeholder2: number, certificate: ScaleValue): GeneratedCall { return ["SubtensorModule", "serve_axon_tls", { "netuid": netuid, "version": version, "ip": ip, "port": port, "ip_type": ip_type, "protocol": protocol, "placeholder1": placeholder1, "placeholder2": placeholder2, "certificate": certificate }] },
     serve_prometheus(netuid: number, version: number, ip: bigint | number | string, port: number, ip_type: number): GeneratedCall { return ["SubtensorModule", "serve_prometheus", { "netuid": netuid, "version": version, "ip": ip, "port": port, "ip_type": ip_type }] },
@@ -1192,6 +1200,7 @@ export const calls = Object.freeze({
     swap_basket(hotkey: string | Uint8Array, origin_netuid: number, destination_netuid: number, amount: bigint | number | string, min_amount_out: bigint | number | string): GeneratedCall { return ["SubtensorModule", "swap_basket", { "hotkey": hotkey, "origin_netuid": origin_netuid, "destination_netuid": destination_netuid, "amount": amount, "min_amount_out": min_amount_out }] },
     swap_basket_many(hotkey: string | Uint8Array, legs: ScaleValue): GeneratedCall { return ["SubtensorModule", "swap_basket_many", { "hotkey": hotkey, "legs": legs }] },
     swap_coldkey(destination_coldkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "swap_coldkey", { "destination_coldkey": destination_coldkey }] },
+    swap_coldkey_announced(new_coldkey: string | Uint8Array): GeneratedCall { return ["SubtensorModule", "swap_coldkey_announced", { "new_coldkey": new_coldkey }] },
     swap_hotkey(hotkey: string | Uint8Array, new_hotkey: string | Uint8Array, netuid: ScaleValue): GeneratedCall { return ["SubtensorModule", "swap_hotkey", { "hotkey": hotkey, "new_hotkey": new_hotkey, "netuid": netuid }] },
     swap_hotkey_v2(hotkey: string | Uint8Array, new_hotkey: string | Uint8Array, netuid: ScaleValue, keep_stake: boolean): GeneratedCall { return ["SubtensorModule", "swap_hotkey_v2", { "hotkey": hotkey, "new_hotkey": new_hotkey, "netuid": netuid, "keep_stake": keep_stake }] },
     swap_stake(hotkey: string | Uint8Array, origin_netuid: number, destination_netuid: number, alpha_amount: bigint | number | string): GeneratedCall { return ["SubtensorModule", "swap_stake", { "hotkey": hotkey, "origin_netuid": origin_netuid, "destination_netuid": destination_netuid, "alpha_amount": alpha_amount }] },
@@ -1312,7 +1321,9 @@ export const calls = Object.freeze({
     sudo_set_burn_half_life(netuid: number, burn_half_life: number): GeneratedCall { return ["AdminUtils", "sudo_set_burn_half_life", { "netuid": netuid, "burn_half_life": burn_half_life }] },
     sudo_set_burn_increase_mult(netuid: number, burn_increase_mult: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_burn_increase_mult", { "netuid": netuid, "burn_increase_mult": burn_increase_mult }] },
     sudo_set_ck_burn(burn: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_ck_burn", { "burn": burn }] },
+    sudo_set_coldkey_swap_announcement_delay(duration: number): GeneratedCall { return ["AdminUtils", "sudo_set_coldkey_swap_announcement_delay", { "duration": duration }] },
     sudo_set_coldkey_swap_cost(cost: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_coldkey_swap_cost", { "cost": cost }] },
+    sudo_set_coldkey_swap_reannouncement_delay(duration: number): GeneratedCall { return ["AdminUtils", "sudo_set_coldkey_swap_reannouncement_delay", { "duration": duration }] },
     sudo_set_collateral_drain_ratio(netuid: number, drain_ratio: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_collateral_drain_ratio", { "netuid": netuid, "drain_ratio": drain_ratio }] },
     sudo_set_collateral_lock_share(netuid: number, lock_share: number): GeneratedCall { return ["AdminUtils", "sudo_set_collateral_lock_share", { "netuid": netuid, "lock_share": lock_share }] },
     sudo_set_commit_burn_enabled(netuid: number, mecid: number, channel: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_commit_burn_enabled", { "netuid": netuid, "mecid": mecid, "channel": channel, "enabled": enabled }] },
@@ -1787,6 +1798,20 @@ export const callDescriptors = [
   },
   {
     "pallet": "SubtensorModule",
+    "function": "announce_coldkey_swap",
+    "args": [
+      "new_coldkey_hash"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "announce_coldkey_swap_v2",
+    "args": [
+      "new_coldkey"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
     "function": "associate_evm_key",
     "args": [
       "netuid",
@@ -1862,6 +1887,11 @@ export const callDescriptors = [
     "args": [
       "hotkey"
     ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "clear_coldkey_swap_announcement",
+    "args": []
   },
   {
     "pallet": "SubtensorModule",
@@ -1972,6 +2002,11 @@ export const callDescriptors = [
     "args": [
       "hotkey"
     ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "dispute_coldkey_swap",
+    "args": []
   },
   {
     "pallet": "SubtensorModule",
@@ -2143,6 +2178,11 @@ export const callDescriptors = [
   },
   {
     "pallet": "SubtensorModule",
+    "function": "release_own_coldkey_swap_destination_reservation",
+    "args": []
+  },
+  {
+    "pallet": "SubtensorModule",
     "function": "remove_stake",
     "args": [
       "hotkey",
@@ -2168,6 +2208,20 @@ export const callDescriptors = [
       "amount_unstaked",
       "limit_price",
       "allow_partial"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "reset_coldkey_swap",
+    "args": [
+      "coldkey"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "reset_coldkey_swap_keep_locked",
+    "args": [
+      "coldkey"
     ]
   },
   {
@@ -2218,6 +2272,13 @@ export const callDescriptors = [
     "function": "root_register",
     "args": [
       "hotkey"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "schedule_swap_coldkey",
+    "args": [
+      "new_coldkey"
     ]
   },
   {
@@ -2529,6 +2590,13 @@ export const callDescriptors = [
     "function": "swap_coldkey",
     "args": [
       "destination_coldkey"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "swap_coldkey_announced",
+    "args": [
+      "new_coldkey"
     ]
   },
   {
@@ -3397,9 +3465,23 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
+    "function": "sudo_set_coldkey_swap_announcement_delay",
+    "args": [
+      "duration"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
     "function": "sudo_set_coldkey_swap_cost",
     "args": [
       "cost"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_coldkey_swap_reannouncement_delay",
+    "args": [
+      "duration"
     ]
   },
   {
