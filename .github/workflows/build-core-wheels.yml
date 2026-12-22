@@ -129,6 +129,7 @@ jobs:
       # that the CentOS-based manylinux images strip from their minimal perl;
       # the Ubuntu-based rust-cross images used for cross targets have a full
       # perl and take the no-op branch.
+      # Nothing comes from EPEL, whose index can take minutes to download.
       #
       # manylinux 2_28 for aarch64: the manylinux2014 toolchains are too old
       # for ring's ARMv8 assembly (#error "ARM assembler must define
@@ -167,7 +168,7 @@ jobs:
           manylinux: ${{ matrix.target == 'aarch64' && '2_28' || 'auto' }}
           before-script-linux: |
             if command -v yum >/dev/null && ! perl -MIPC::Cmd -e 1 2>/dev/null; then
-              yum install -y perl-core
+              yum install -y --disablerepo='epel*' perl-core
             fi
 
       - uses: actions/upload-artifact@v4
