@@ -35,7 +35,7 @@ if (JSON.stringify(registeredSelectors) !== JSON.stringify(plannerSelectors)) {
     );
 }
 const plan = buildE2EPlan(manifest, all);
-assert.equal(plan.state_count, 7);
+assert.equal(plan.state_count, 9);
 assert.equal(plan.shield_count, 7);
 assert.deepEqual(
     plan.build_matrix.include.map(({ variant }) => variant),
@@ -76,7 +76,7 @@ future.suites.evm.shards.push({
     files: ["suites/zombienet_evm/future.test.ts"],
 });
 const futurePlan = buildE2EPlan(validateShardManifest(future), all);
-assert.equal(futurePlan.state_count, 8, "a proposed shard must enter the matrix without changing trusted code");
+assert.equal(futurePlan.state_count, 10, "a proposed shard must enter the matrix without changing trusted code");
 
 const unsafe = structuredClone(manifest);
 unsafe.suites.evm.shards[0].files = ["suites/zombienet_evm/../zombienet_shield/00.00-basic.test.ts"];
@@ -110,7 +110,7 @@ const baseConfig = {
     ],
 };
 const materialized = materializeShardEnvironments(baseConfig, manifest);
-assert.equal(materialized.environments.length, 15);
+assert.equal(materialized.environments.length, 17);
 assert.deepEqual(materialized.environments.find(({ name }) => name === "zombienet_evm_a").include, [
     "suites/zombienet_evm/01-contract-deploy-call.test.ts",
 ]);
