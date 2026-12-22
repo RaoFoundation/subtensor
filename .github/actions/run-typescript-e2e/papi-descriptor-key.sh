@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Print the cache key of the PAPI descriptors for a runtime, leaving the
-# runtime's metadata registered in ts-tests/.papi. Run from the repository (or
-# prepared harness) root.
+# runtime's metadata registered in ts-tests/.papi. Run from the repository root.
 #
 # Descriptors are generated from the runtime metadata, the locked polkadot-api
 # toolchain, and (for ink) the contract metadata. Key on the metadata rather

@@ -269,8 +269,8 @@ for (const environment of config.environments.filter(({ foundation }) => foundat
         throw new Error(`${environment.name} must build its chain spec before generating exact-runtime descriptors`);
     }
 }
-if (!isDeepStrictEqual(environments.get("dev")?.runScripts, ["generate-types.sh"])) {
-    throw new Error("dev must retain live-node descriptor generation");
+if (!isDeepStrictEqual(environments.get("dev")?.runScripts, ["generate-types.sh", "build-dev-spec.sh"])) {
+    throw new Error("dev must retain live-node descriptor generation and build the spec its nodes boot");
 }
 
 for (const name of [

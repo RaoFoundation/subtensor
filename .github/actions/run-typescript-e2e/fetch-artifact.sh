@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Wait for this run's `node-subtensor-NODE` artifact (node and runtime wasm) and
-# unpack it into target/release. Tries the host artifact cache first.
+# Wait for an artifact of this workflow run and unpack it into DESTINATION.
+# Tries the host artifact cache first.
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-  echo "usage: $0 release|fast PRODUCER_JOB_NAME" >&2
+if [[ $# -ne 3 ]]; then
+  echo "usage: $0 ARTIFACT_NAME PRODUCER_JOB_NAME DESTINATION" >&2
   exit 2
 fi
-name="node-subtensor-$1"
+name=$1
+destination=$3
 scripts=.github/scripts
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -16,11 +17,10 @@ trap 'rm -rf "$tmp"' EXIT
 id=$(sed -n 's/^id=//p' "$tmp/artifact")
 digest=$(sed -n 's/^digest=//p' "$tmp/artifact")
 
-"$scripts/download-run-artifact.sh" "$id" "$name" "$digest" target/release "$tmp/cache"
+"$scripts/download-run-artifact.sh" "$id" "$name" "$digest" "$destination" "$tmp/cache"
 if ! grep -qx 'local=true' "$tmp/cache"; then
   gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$tmp/artifact.zip"
   echo "${digest#sha256:}  $tmp/artifact.zip" | sha256sum --check --quiet
-  mkdir -p target/release
-  unzip -qo "$tmp/artifact.zip" -d target/release
+  mkdir -p "$destination"
+  unzip -qo "$tmp/artifact.zip" -d "$destination"
 fi
-test -s target/release/node-subtensor

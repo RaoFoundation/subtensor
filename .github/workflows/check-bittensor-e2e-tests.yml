@@ -52,13 +52,15 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
-    runs-on: ubuntu-latest
+    runs-on: ci-light
     steps:
       - run: echo "Non-fork PR; self-hosted runners may execute checkout."
 
   plan:
     name: Plan Rust SDK E2E coverage
-    runs-on: ubuntu-latest
+    # Every build waits for this job, and warm self-hosted runners start in 1-2 s.
+    # Forks stay off self-hosted runners in this workflow; see trusted-pr.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'ci-light' }}
     permissions:
       contents: read
       pull-requests: read
@@ -484,20 +486,24 @@ jobs:
           done
           exit 1
 
-      - name: Wait for localnet node and runtime wasm
+      # Without a reusable base node, the node is there long before the wasm.
+      - name: Wait for localnet node
         env:
           GH_TOKEN: ${{ github.token }}
           # With a reusable base node, the runtime job verifies and uploads it.
           NODE_PRODUCER: ${{ needs.plan.outputs.node_reuse == 'true' && 'Build localnet runtime wasm' || 'Build localnet node' }}
-        run: |
-          .github/scripts/wait-for-run-artifact.sh localnet-node "$NODE_PRODUCER" /dev/null
-          .github/scripts/wait-for-run-artifact.sh localnet-runtime-wasm "Build localnet runtime wasm" /dev/null
+        run: .github/scripts/wait-for-run-artifact.sh localnet-node "$NODE_PRODUCER" /dev/null
 
       - name: Download localnet node
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: localnet-node
           path: build/ci_target/${{ env.RUNTIME }}/${{ env.BUILD_TRIPLE }}/release
+
+      - name: Wait for localnet runtime wasm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/wait-for-run-artifact.sh localnet-runtime-wasm "Build localnet runtime wasm" /dev/null
 
       - name: Download localnet runtime wasm
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
