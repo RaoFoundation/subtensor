@@ -5,7 +5,6 @@ import {useElapsed} from '../rails/hooks';
 import type {MockOrderRecord, PipelineStep, StepState} from '../rails/mock/store';
 import {TYPICAL_ETA_SECONDS} from '../config';
 import styles from '../page.module.css';
-import {WatchToken} from './WatchToken';
 
 const LABELS: Record<PipelineStep, string> = {
   baseTx: 'Deposit on Base',
@@ -164,10 +163,7 @@ export function OrderStepper({
           </p>
         )}
         {done && order.status === 'settled' && (
-          <>
-            <p className={styles.good}>Done. {orderLabel(order.supportId)}</p>
-            {order.receiveToken && <WatchToken token={order.receiveToken} />}
-          </>
+          <p className={styles.good}>Done. {orderLabel(order.supportId)}</p>
         )}
         {done && order.status === 'refunded' && (
           <p className={styles.bad}>
