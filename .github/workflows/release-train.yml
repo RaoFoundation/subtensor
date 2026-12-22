@@ -8,8 +8,8 @@ name: Release Train
 #     ├─ build wasm once (srtool)
 #     │    └─ deploy devnet ── smoke-check devnet
 #     │         └─ deploy testnet ── smoke-check testnet ── publish SDK rc
-#     ├─ srtool verification (advisory, GitHub-hosted rebuild at the same
-#     │    time, compared with the first build at the end)
+#     ├─ rebuild wasm on a GitHub-hosted runner at the same time
+#     │    └─ srtool verification (advisory, compares the two builds)
 #     └─ (after the srtool build) plan stable Python ── build stable dist
 #
 #   one `mainnet` approval starts three jobs together:
@@ -214,22 +214,22 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # srtool verification: the same srtool build again, on a GitHub-hosted
-  # runner rather than the shared self-hosted class `build` runs on, with the
-  # srtool image built from source and a fresh cargo home, compared with the
-  # artifact devnet and testnet received. It builds alongside `build` and waits
-  # for that artifact only at the end.
-  # Advisory canary: signers should check it is green before approving mainnet.
-  # No job needs it, so a mismatch or a skip blocks nothing.
-  srtool-verification:
-    name: srtool verification
+  # The same srtool build again, alongside `build`, on a GitHub-hosted runner
+  # rather than the shared self-hosted class `build` runs on, with the srtool
+  # image built from source and a fresh cargo home. srtool-verification compares
+  # the two.
+  srtool-rebuild:
+    name: Srtool rebuild (GitHub-hosted)
     if: ${{ !inputs.skip_srtool_verification }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
-      # Waiting for the train's artifact reads this run's jobs and artifacts.
-      actions: read
+    # Outputs, not an artifact: no other job of the run can replace them.
+    outputs:
+      spec_version: ${{ steps.spec.outputs.spec_version }}
+      wasm_sha256: ${{ steps.result.outputs.wasm_sha256 }}
+      digest: ${{ steps.result.outputs.digest }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -265,25 +265,44 @@ jobs:
               code=\$?; [ \$code -ne 0 ] && cat /build/runtime/node-subtensor/srtool-output.log && exit \$code; \
               tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
 
-      # Named after the spec_version this job read itself, so an artifact of
-      # another version is never found.
-      - name: Fetch the train's runtime
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SPEC: ${{ steps.spec.outputs.spec_version }}
-        run: |
-          .github/scripts/fetch-run-artifact.sh "runtime-$SPEC" "Srtool build (once per train)" train-wasm
-
       # The digest's tmsp fields are build timestamps; every other field is
       # identical between identical builds.
-      - name: Compare with the train's runtime
-        env:
-          SPEC: ${{ steps.spec.outputs.spec_version }}
+      - name: Report the result
+        id: result
         run: |
           set -euo pipefail
           wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
           : "${wasm_path:?srtool wasm not found}"
-          verified=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)
+          echo "wasm_sha256=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          digest=$(jq -cS 'walk(if type == "object" then del(.tmsp) else . end)' runtime/subtensor-digest.json)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  # Compares the rebuild with the artifact devnet and testnet received, which it
+  # downloads by the same name from the same output of `build` as they do.
+  # Advisory canary: signers should check it is green before approving mainnet.
+  # No job needs it, so a mismatch or a skip blocks nothing.
+  srtool-verification:
+    name: srtool verification
+    needs: [build, srtool-rebuild]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime-${{ needs.build.outputs.spec_version }}
+          path: train-wasm
+
+      - name: Compare with the train's runtime
+        env:
+          TRAIN_SPEC: ${{ needs.build.outputs.spec_version }}
+          SPEC: ${{ needs.srtool-rebuild.outputs.spec_version }}
+          verified: ${{ needs.srtool-rebuild.outputs.wasm_sha256 }}
+          DIGEST: ${{ needs.srtool-rebuild.outputs.digest }}
+        run: |
+          set -euo pipefail
+          : "${verified:?the rebuild reported no hash}" "${DIGEST:?the rebuild reported no digest}"
           train=$(sha256sum train-wasm/subtensor.wasm | cut -d ' ' -f 1)
           {
             echo "srtool verification (spec_version $SPEC): \`subtensor.wasm\` sha256"
@@ -292,12 +311,16 @@ jobs:
             echo "- GitHub-hosted build: \`$verified\`"
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
+          if [ "$SPEC" != "$TRAIN_SPEC" ]; then
+            echo "::error::spec_version differs: train build $TRAIN_SPEC, GitHub-hosted build $SPEC"
+            status=1
+          fi
           if [ "$verified" != "$train" ]; then
             echo "::error::subtensor.wasm differs: train build sha256 $train, GitHub-hosted build sha256 $verified"
             status=1
           fi
           normalize() { jq -S 'walk(if type == "object" then del(.tmsp) else . end)' "$1"; }
-          if ! diff <(normalize train-wasm/subtensor-digest.json) <(normalize runtime/subtensor-digest.json); then
+          if ! diff <(normalize train-wasm/subtensor-digest.json) <(jq -S . <<<"$DIGEST"); then
             echo "::error::subtensor-digest.json differs beyond its build timestamps (train build vs GitHub-hosted build)"
             status=1
           fi

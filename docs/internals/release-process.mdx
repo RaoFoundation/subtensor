@@ -14,7 +14,7 @@ executes.
 ```
 push to main
   ├─ Main CI green? (warning only)
-  ├─ srtool verification (advisory GitHub-hosted rebuild)
+  ├─ srtool rebuild (GitHub-hosted) ── srtool verification (advisory comparison)
   └─ srtool build (once per train)
        ├─ deploy devnet ───── smoke-check devnet
        │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
@@ -36,12 +36,11 @@ by running `scripts/srtool/build-srtool-image.sh` followed by
 `scripts/srtool/run-srtool.sh` locally (see
 [Repository scripts](/docs/internals/scripts)).
 
-The train also runs an advisory **srtool verification** job: a second srtool
-build of the same commit on a GitHub-hosted runner, with the srtool image
-built from source. It starts together with the first build and compares the two
-at the end. It fails, with both sha256 hashes in the error, unless its
-`subtensor.wasm` is byte-identical to the promoted artifact and the digest,
-which includes the `spec_version`, matches apart from build timestamps.
+At the same time, a GitHub-hosted runner builds the same commit again, with the
+srtool image built from source. The advisory **srtool verification** job then
+compares the two builds. It fails, with both sha256 hashes in the error, unless
+the rebuilt `subtensor.wasm` is byte-identical to the promoted artifact, the
+`spec_version` matches, and the digest matches apart from build timestamps.
 No job waits for it, so it blocks nothing; signers should check that it is
 green before approving mainnet. A manual dispatch can skip it with
 `skip_srtool_verification`. `publish-deployed-runtime.yml` runs the same
