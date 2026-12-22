@@ -1006,8 +1006,10 @@ jobs:
             base_json=$(python3 .github/scripts/check-release-notes.py versions --root "$tmp")
 
             if [ "$spec" -gt "$(jq -er .spec <<<"$base_json")" ]; then
+              # The packages are only ever published from this repository, so a
+              # fork must check these attestations, not its own.
               python3 .github/scripts/check-python-release.py --check-source \
-                --sdk-version "$sdk" --core-version "$core" --repository "$GITHUB_REPOSITORY"
+                --sdk-version "$sdk" --core-version "$core" --repository RaoFoundation/subtensor
               python3 .github/scripts/check-release-notes.py python --sdk "$sdk" --core "$core"
             fi
           else

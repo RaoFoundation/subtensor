@@ -110,7 +110,10 @@ jobs:
           # The tarball is already gzipped.
           compression-level: 0
 
+      # Mirror only from main, like the try-runtime mirror job below: runs in a
+      # fork have no key that can write to R2, and use the artifact itself.
       - name: Ensure verified AWS CLI for R2 mirror
+        if: github.ref == 'refs/heads/main'
         env:
           AWS_CLI_VERSION: "2.37.8"
           AWS_CLI_KEY_FINGERPRINT: "FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
@@ -189,6 +192,7 @@ jobs:
           aws --version
 
       - name: Mirror snapshot for fleet prefetch
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ steps.upload-snapshot.outputs.artifact-id }}
