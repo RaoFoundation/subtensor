@@ -73,7 +73,6 @@ jobs:
       test_count: ${{ steps.matrix.outputs.test_count }}
       shard_count: ${{ steps.matrix.outputs.shard_count }}
       test_matrix: ${{ steps.matrix.outputs.test_matrix }}
-      download_script: ${{ steps.download-script.outputs.content }}
     steps:
       # A PR must not be able to route itself around E2E by editing its own
       # classifier. Bootstrap absence and all lookup failures select everything.
@@ -192,22 +191,9 @@ jobs:
           sparse-checkout: |
             sdk/bittensor-core/tests/e2e-manifest.json
             .github/scripts/build-bittensor-e2e-matrix.py
-            .github/scripts/download-run-artifact.sh
           sparse-checkout-cone-mode: false
           path: .rust-sdk-e2e-manifest
           persist-credentials: false
-
-      # The shards need nothing else from the repository, and a checkout would
-      # take each of them longer than a cached download.
-      - name: Pass the artifact download script to the shards
-        id: download-script
-        if: steps.filter.outputs.e2e == 'true'
-        run: |
-          {
-            echo 'content<<END_OF_DOWNLOAD_SCRIPT'
-            cat .rust-sdk-e2e-manifest/.github/scripts/download-run-artifact.sh
-            echo 'END_OF_DOWNLOAD_SCRIPT'
-          } >> "$GITHUB_OUTPUT"
 
       - name: Build balanced test matrix
         id: matrix
@@ -433,8 +419,10 @@ jobs:
         run: |
           set -euo pipefail
           wasm=build/localnet/node_subtensor_runtime.compact.compressed.wasm
+          # pow-faucet adds this call to the localnet runtime. No node is built
+          # with that feature, neither the base node nor the fallback below.
           if [[ -n "$BASE_NODE" && -x "$BASE_NODE" ]] &&
-             python3 .github/scripts/verify-base-node-runtime.py --node "$BASE_NODE" --wasm "$wasm"; then
+             python3 .github/scripts/verify-base-node-runtime.py --node "$BASE_NODE" --wasm "$wasm" --feature-call faucet; then
             install -Dm0755 "$BASE_NODE" target/release/node-subtensor
             echo "Reused verified base fast-runtime node for localnet image."
           else
@@ -590,12 +578,23 @@ jobs:
     steps:
       # Shards on one host share a single download of the image and the binary.
       # Whatever the host's cache does not serve comes from GitHub, as before.
+      # The shards need nothing else from the repository, and a checkout would
+      # take each of them longer than a cached download, so they fetch just the
+      # script. (A job output cannot carry it: GitHub drops outputs that may
+      # contain a secret, and this one was dropped.) Without it they download
+      # from GitHub as before.
       - name: Prepare artifact download script
         env:
-          SCRIPT: ${{ needs.plan.outputs.download_script }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          printf '%s\n' "$SCRIPT" > "$RUNNER_TEMP/download-run-artifact.sh"
-          chmod +x "$RUNNER_TEMP/download-run-artifact.sh"
+          script="$RUNNER_TEMP/download-run-artifact.sh"
+          if ! gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$GITHUB_REPOSITORY/contents/.github/scripts/download-run-artifact.sh?ref=$GITHUB_SHA" \
+            > "$script"; then
+            echo "::warning::could not fetch download-run-artifact.sh; downloading from GitHub"
+            : > "$script"
+          fi
+          chmod +x "$script"
 
       # The localnet image arrives in the background while the test binary
       # downloads; "Wait for localnet image" fails the job if it did not.

@@ -13,12 +13,12 @@ executes.
 
 ```
 push to main
-  ├─ important CI for this commit (warning only)
+  ├─ Main CI green? (warning only)
+  ├─ srtool rebuild (GitHub-hosted) ── srtool verification (advisory comparison)
   └─ srtool build (once per train)
        ├─ deploy devnet ───── smoke-check devnet
        │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
-       ├─ plan stable Python ── build stable wheels + SDK (no credentials)
-       └─ srtool verification (advisory GitHub-hosted rebuild)
+       └─ plan stable Python ── build stable wheels + SDK (no credentials)
 
 one `mainnet` approval starts three jobs together:
   ├─ propose mainnet upgrade (multisig)
@@ -36,10 +36,10 @@ by running `scripts/srtool/build-srtool-image.sh` followed by
 `scripts/srtool/run-srtool.sh` locally (see
 [Repository scripts](/docs/internals/scripts)).
 
-The train also runs an advisory **srtool verification** job: a second srtool
-build of the same commit on a GitHub-hosted runner, with the srtool image
-built from source. It fails, with both sha256 hashes in the error, unless its
-`subtensor.wasm` is byte-identical to the promoted artifact, the
+At the same time, a GitHub-hosted runner builds the same commit again, with the
+srtool image built from source. The advisory **srtool verification** job then
+compares the two builds. It fails, with both sha256 hashes in the error, unless
+the rebuilt `subtensor.wasm` is byte-identical to the promoted artifact, the
 `spec_version` matches, and the digest matches apart from build timestamps.
 No job waits for it, so it blocks nothing; signers should check that it is
 green before approving mainnet. A manual dispatch can skip it with
@@ -47,17 +47,17 @@ green before approving mainnet. A manual dispatch can skip it with
 advisory check: it compares its own build with the artifact that workflow
 publishes and with the code mainnet finalized.
 
-### Is CI green for this commit?
+### Main CI green?
 
-The job **Important CI for this commit (warning only)** tells the people
-approving deploys whether the important tests passed for the commit being
-released: Check Rust, Runtime Checks (with the mainnet clone upgrade),
-Bittensor E2E Test, and Bittensor TS Checks (with Shield). It is red when one
-of them failed, was cancelled, did not run, or is not finished after 20
-minutes, and its summary names and links each one.
+The job **Main CI green?** tells the people approving deploys whether the
+important tests passed for the commit being released: Check Rust, Runtime
+Checks (with the mainnet clone upgrade), Bittensor E2E Test, and Bittensor TS
+Checks (with Shield). It is red when one of them failed, was cancelled, did not
+run, or is not finished after 20 minutes, and its summary names and links each
+one.
 
-It blocks nothing. The testnet approval appears once the check has reported,
-whatever the result.
+It blocks nothing, and no deploy waits for it. If it is still running when the
+testnet approval appears, its result is not known yet.
 
 Check Rust and Bittensor TS Checks run on every push to `main`. Runtime Checks
 and Bittensor E2E Test run there, in full, only for commits that could be
