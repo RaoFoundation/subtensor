@@ -4,6 +4,7 @@ name: Release Train
 # through the networks, gated by live smoke checks and environment approvals:
 #
 #   push to main
+#     ├─ important CI for this commit (warning only, blocks nothing)
 #     ├─ build wasm once (srtool)
 #     │    ├─ deploy devnet ── smoke-check devnet
 #     │    │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc
@@ -32,6 +33,10 @@ name: Release Train
 #     GitHub-hosted runner, with the srtool image built from source, and
 #     fails if the wasm differs; it is an advisory canary that blocks
 #     nothing, and dispatch can skip it (skip_srtool_verification)
+#   - ci-status is red when Check Rust, Runtime Checks, Bittensor E2E Test
+#     or Bittensor TS Checks did not pass for this commit. It is a warning
+#     for the people approving deploys: the testnet approval waits until it
+#     has reported, never for a green result
 #   - the ship lever is the spec_version bump: merges without a bump build
 #     and then no-op at every deploy guard
 #   - human gates live in environment settings, not in this file: `devnet`
@@ -72,6 +77,9 @@ name: Release Train
 # After the multisig executes on chain, watch-mainnet-release.yml cuts the
 # release without another approval: mainnet mirror (and with it the mainnet
 # Docker images) and GitHub release.
+#
+# Discord warning (repository secret RELEASE_ALERTS_DISCORD_WEBHOOK_URL,
+# optional): one post when ci-status is red.
 #
 # Discord (secret DISCORD_WEBHOOK_URL on mainnet and mainnet-release only):
 # one post when this train's propose job submits a mainnet upgrade, one from
@@ -115,6 +123,57 @@ env:
   MAINNET_HTTP: https://entrypoint-finney.opentensor.ai:443
 
 jobs:
+  # ------------------------------------------------------------------
+  # Is the important CI green for this commit? A warning for the people
+  # approving deploys. No job may list this one in `needs`: a red result
+  # would then skip every later deploy, and re-running this check would
+  # re-run them. ci-status-reported looks it up by name instead.
+  # ------------------------------------------------------------------
+  ci-status:
+    name: Important CI for this commit (warning only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    env:
+      MESSAGE_FILE: ${{ github.workspace }}/ci-status-message.txt
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # 20 minutes: the testnet approval normally appears 11 to 16 minutes
+      # after the train starts, and CI is normally done before that.
+      - name: Check the important CI workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_MINUTES: "20"
+        run: .github/scripts/release-train-ci-status.sh "$GITHUB_SHA"
+
+      # Not DISCORD_WEBHOOK_URL: that one belongs to the mainnet
+      # environments and posts the public release announcements.
+      - name: Warn on Discord
+        if: failure()
+        env:
+          WEBHOOK: ${{ secrets.RELEASE_ALERTS_DISCORD_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WEBHOOK" ]; then
+            echo "::notice::RELEASE_ALERTS_DISCORD_WEBHOOK_URL is not set, so no Discord warning was sent."
+            exit 0
+          fi
+          details=$(cat "$MESSAGE_FILE" 2>/dev/null || echo "- the check itself failed")
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          # flags 4 is SUPPRESS_EMBEDS, as in announce-release.sh.
+          jq -n --arg content "**Release train: important CI is not green for \`${GITHUB_SHA:0:9}\`**
+          $details
+          This blocks no deploy. Check it before approving: <$run_url>" \
+            '{username: "RaoFoundation", content: $content[0:2000], allowed_mentions: {parse: []}, flags: 4}' \
+            | curl -sS --fail --max-time 20 -o /dev/null -H "Content-Type: application/json" --data-binary @- "$WEBHOOK"
+
   # ------------------------------------------------------------------
   # Stage 0: build the runtime once, deterministically.
   # ------------------------------------------------------------------
@@ -378,12 +437,46 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm moonwall test smoke_devnet
 
+  # Holds the testnet approval back until ci-status has reported, red or
+  # green. It always succeeds: a check that never reports costs at most 25
+  # minutes and blocks nothing.
+  ci-status-reported:
+    name: Wait for the CI status report
+    needs: check-devnet
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+    steps:
+      - name: Wait until the CI status job has finished
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_JOB: Important CI for this commit (warning only)
+        run: |
+          deadline=$((SECONDS + 25 * 60))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            state=$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+              | jq -r --arg name "$REPORT_JOB" \
+                'first(.jobs[] | select(.name == $name) | "\(.status) \(.conclusion // "")") // ""') \
+              || state=""
+            case "$state" in
+              completed*)
+                echo "$REPORT_JOB: ${state#completed }"
+                exit 0
+                ;;
+            esac
+            echo "$REPORT_JOB is '${state:-not listed}'; waiting."
+            sleep 15
+          done
+          echo "::warning::$REPORT_JOB did not report within 25 minutes; continuing without it."
+
   # ------------------------------------------------------------------
-  # Stage 2: testnet — automatic once devnet is green.
+  # Stage 2: testnet — automatic once devnet is green and ci-status has
+  # reported (whatever its result).
   # ------------------------------------------------------------------
   deploy-testnet:
     name: Deploy testnet
-    needs: [build, check-devnet]
+    needs: [build, check-devnet, ci-status-reported]
     runs-on: ubuntu-latest
     # Gate is configured on the environment: required reviewers = one-click
     # promotion; no reviewers = automatic after devnet checks.

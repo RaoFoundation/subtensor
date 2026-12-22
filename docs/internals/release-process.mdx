@@ -13,6 +13,7 @@ executes.
 
 ```
 push to main
+  ├─ important CI for this commit (warning only)
   └─ srtool build (once per train)
        ├─ deploy devnet ───── smoke-check devnet
        │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
@@ -45,6 +46,29 @@ green before approving mainnet. A manual dispatch can skip it with
 `skip_srtool_verification`. `publish-deployed-runtime.yml` runs the same
 advisory check: it compares its own build with the artifact that workflow
 publishes and with the code mainnet finalized.
+
+### Is CI green for this commit?
+
+The job **Important CI for this commit (warning only)** tells the people
+approving deploys whether the important tests passed for the commit being
+released: Check Rust, Runtime Checks (with the mainnet clone upgrade),
+Bittensor E2E Test, and Bittensor TS Checks (with Shield). It is red when one
+of them failed, was cancelled, did not run, or is not finished after 20
+minutes, and its summary names and links each one.
+
+It blocks nothing. The testnet approval appears once the check has reported,
+whatever the result. Runtime Checks and Bittensor E2E Test run on pull
+requests, not on pushes to `main`, so the check uses the last run of the pull
+request that produced the commit, and only if the merged code is identical to
+the pull request's. If the pull request was behind `main`, start those two
+workflows by hand on `main` while the commit is still its head.
+
+To turn a red check green, get the named workflows to pass, then re-run the
+check. GitHub only re-runs jobs of a train that has stopped: before testnet is
+deployed, reject the testnet approval, wait for the run to finish and choose
+**Re-run failed jobs**, which checks CI again and asks for the approval again.
+Once testnet is deployed, leave the train running and follow the links in the
+summary instead.
 
 ### The ship lever: `spec_version`
 
