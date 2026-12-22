@@ -252,6 +252,7 @@ std = [
 	"sp-keyring/std",
 	"sp-keystore/std",
 	"sp-tracing/std",
+	"libsecp256k1/std",
 	"log/std",
 	"safe-math/std",
 	"sp-storage/std",

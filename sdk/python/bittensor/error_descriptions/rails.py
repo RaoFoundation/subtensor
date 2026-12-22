@@ -267,7 +267,8 @@ DESCRIPTIONS: dict[str, str] = {
         "That bridge key is not a bridge validator. `RailsApi.bridge_authorities` lists them."
     ),
     "InvalidAttestation": (
-        "The attestation is not signed by a bridge validator of its epoch, or does not match what the hub waits for. Bridge validators' nodes send these; nothing to do by hand."
+        "The attestation is not signed by a bridge validator of its epoch, or does not match "
+        "what the hub waits for. Bridge validators' nodes send these; nothing to do by hand."
     ),
     "InvalidThreshold": ("The threshold of bridge validators must be from one to their number."),
     "TooManyAuthorities": ("The bridge has as many validators as it can hold. Remove one first."),
@@ -276,27 +277,34 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "TaoReserveAdopted": ("The TAO reserve was moved into the TAO vault already. Nothing changed."),
     "MarketSalesOnly": (
-        "The subnet's market takes sales only: its pool is too thin, or root held it back. The order was refunded; `btcli bridge markets` shows what each market takes."
+        "The subnet's market takes sales only: its pool is too thin, or root held it back. The "
+        "order was refunded; `btcli bridge markets` shows what each market takes."
     ),
     "NotAllowlisted": (
-        "The payer is not on the beta allowlist, so the hub refunded the order in full. Only allowlisted wallets can send orders during the beta."
+        "The payer is not on the beta allowlist, so the hub refunded the order in full. Only "
+        "allowlisted wallets can send orders during the beta."
     ),
     "BinOutOfRange": (
-        "A bin of the deposit is beyond the prices that the pool has. Choose bins closer to the price."
+        "A bin of the deposit is beyond the prices that the pool has. Choose bins closer to the"
+        " price."
     ),
     "InvalidFees": (
         "The fee parameters are out of range: the fee would exceed 10%, or a period is zero."
     ),
     "PriceMoved": (
-        "The pool's price moved further than the deposit allows before it landed. Nothing changed: try again, or allow more bins of drift."
+        "The pool's price moved further than the deposit allows before it landed. Nothing "
+        "changed: try again, or allow more bins of drift."
     ),
     "PriceOffOracle": (
-        "The pool's price is too far from the oracle's, so swaps are held until it comes back. Try again later."
+        "The pool's price is too far from the oracle's, so swaps are held until it comes back. "
+        "Try again later."
     ),
     "TooManyBins": (
-        "The call names more bins than one call takes (64), or the pool holds as many bins as it can. Use fewer bins."
+        "The call names more bins than one call takes (64), or the pool holds as many bins as "
+        "it can. Use fewer bins."
     ),
     "WrongSide": (
-        "A deposit puts tUSD above the price or TAO below it. tUSD goes into bins below the active bin, TAO into bins above it."
+        "A deposit puts tUSD above the price or TAO below it. tUSD goes into bins below the "
+        "active bin, TAO into bins above it."
     ),
 }
