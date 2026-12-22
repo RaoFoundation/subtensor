@@ -9469,7 +9469,6 @@ dependencies = [
  "sc-executor",
  "sc-keystore",
  "sc-network",
- "sc-network-statement 0.38.1",
  "sc-network-sync",
  "sc-offchain",
  "sc-rpc",
@@ -13613,7 +13612,7 @@ dependencies = [
  "sc-executor",
  "sc-keystore",
  "sc-network",
- "sc-network-statement 0.33.0",
+ "sc-network-statement",
  "sc-network-sync",
  "sc-offchain",
  "sc-rpc",
@@ -17107,26 +17106,6 @@ dependencies = [
  "sp-runtime",
  "sp-statement-store",
  "substrate-prometheus-endpoint",
-]
-
-[[package]]
-name = "sc-network-statement"
-version = "0.38.1"
-dependencies = [
- "array-bytes 6.2.3",
- "async-channel 1.9.0",
- "futures",
- "governor",
- "log",
- "parity-scale-codec",
- "sc-network",
- "sc-network-sync",
- "sc-network-types",
- "sp-consensus",
- "sp-runtime",
- "substrate-prometheus-endpoint",
- "subtensor-statement",
- "tokio",
 ]
 
 [[package]]

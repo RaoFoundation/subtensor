@@ -1,154 +1,37 @@
-//! Versioned JSON operation boundary over [`crate::messaging`] shared by the Python (PyO3),
-//! Node (N-API), and browser (WASM) bindings.
-//!
-//! Private signing and decryption keys stay inside [`crate::keys::Keypair`] handles passed
-//! directly from the host binding and never cross the JSON boundary.
+//! Versioned JSON operation boundary over [`crate::messaging`] shared by PyO3, N-API, and WASM.
 
 use crate::keys::Keypair as WalletKeypair;
 use crate::messaging::{
-    crypto::{dm_topic, space_id, WalletKey},
+    crypto::{dm_topic, group_topic, WalletKey},
     statement::{
-        build_dm_message, build_public_message, build_public_mod_action, decode_and_verify,
-        open_dm_message, open_public_message, open_public_mod_action, sign_statement,
+        build_dm_message, build_group_message, build_public_message, build_public_mod_action,
+        decode_and_verify, open_dm_message, open_group_message, open_public_mod_action,
+        sign_statement, VerifiedStatement,
     },
     AccountId, Channel, Error, ModAction, Scope, SpaceId, Statement,
 };
-use rand_core::OsRng;
-use serde_json::{json, Map, Value};
+use codec::Encode;
+use rand_core::{OsRng, RngCore};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use subtensor_statement::HexBytes32;
 
-fn err_str(kind: &'static str, msg: impl Into<String>) -> Value {
-    json!({
-        "version": 1,
-        "error": { "kind": kind, "message": msg.into() }
-    })
-}
-
-fn ok_val(value: Value) -> Value {
-    json!({ "version": 1, "value": value })
-}
+type BridgeErr = (&'static str, String);
 
 fn hex_encode(bytes: &[u8]) -> String {
     format!("0x{}", hex::encode(bytes))
 }
 
-fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
-    let stripped = s.strip_prefix("0x").unwrap_or(s);
-    hex::decode(stripped).map_err(|e| format!("invalid hex: {e}"))
+fn hex_decode(s: &str) -> Result<Vec<u8>, BridgeErr> {
+    hex::decode(s.strip_prefix("0x").unwrap_or(s))
+        .map_err(|e| ("type", format!("invalid hex: {e}")))
 }
 
-fn req_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
-    obj.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing string field '{key}'"))
+fn parse<T: for<'de> Deserialize<'de>>(input: &str) -> Result<T, BridgeErr> {
+    serde_json::from_str(input).map_err(|e| ("type", format!("invalid input: {e}")))
 }
 
-fn opt_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
-    match obj.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.as_str())),
-        Some(_) => Err(format!("field '{key}' must be a string or null")),
-    }
-}
-
-fn req_u64(obj: &Map<String, Value>, key: &str) -> Result<u64, String> {
-    obj.get(key)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| format!("missing u64 field '{key}'"))
-}
-
-fn opt_u64(obj: &Map<String, Value>, key: &str) -> Result<Option<u64>, String> {
-    match obj.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| format!("field '{key}' must be a u64 or null")),
-    }
-}
-
-fn req_u16(obj: &Map<String, Value>, key: &str) -> Result<u16, String> {
-    let n = req_u64(obj, key)?;
-    u16::try_from(n).map_err(|_| format!("field '{key}' out of u16 range"))
-}
-
-fn req_bool(obj: &Map<String, Value>, key: &str) -> Result<bool, String> {
-    obj.get(key)
-        .and_then(Value::as_bool)
-        .ok_or_else(|| format!("missing bool field '{key}'"))
-}
-
-fn req_bytes(obj: &Map<String, Value>, key: &str) -> Result<Vec<u8>, String> {
-    hex_decode(req_str(obj, key)?)
-}
-
-fn req_fixed<const N: usize>(obj: &Map<String, Value>, key: &str) -> Result<[u8; N], String> {
-    let bytes = req_bytes(obj, key)?;
-    bytes
-        .try_into()
-        .map_err(|_| format!("field '{key}' must be {N} bytes"))
-}
-
-fn opt_fixed<const N: usize>(
-    obj: &Map<String, Value>,
-    key: &str,
-) -> Result<Option<[u8; N]>, String> {
-    match opt_str(obj, key)? {
-        None => Ok(None),
-        Some(s) => {
-            let bytes = hex_decode(s)?;
-            bytes
-                .try_into()
-                .map(Some)
-                .map_err(|_| format!("field '{key}' must be {N} bytes"))
-        }
-    }
-}
-
-fn wallet_from_signer(
-    obj: &Map<String, Value>,
-    signer: Option<&WalletKeypair>,
-) -> Result<WalletKey, (&'static str, String)> {
-    let genesis: [u8; 32] = req_fixed(obj, "genesis").map_err(|e| ("type", e))?;
-    let kp = signer.ok_or(("invalid_key", "missing signer keypair".to_owned()))?;
-    WalletKey::from_keypair(genesis, kp).map_err(map_proto_err)
-}
-
-fn author_or_signer(
-    obj: &Map<String, Value>,
-    wallet: &WalletKey,
-    key: &str,
-) -> Result<AccountId, (&'static str, String)> {
-    Ok(opt_fixed(obj, key)
-        .map_err(|e| ("type", e))?
-        .unwrap_or_else(|| wallet.public()))
-}
-
-fn mod_action_from_json(v: &Value) -> Result<ModAction, String> {
-    let obj = v.as_object().ok_or("action must be an object")?;
-    match req_str(obj, "kind")? {
-        "remove" => Ok(ModAction::Remove {
-            target: req_fixed(obj, "target")?,
-        }),
-        "ban" => Ok(ModAction::Ban {
-            account: req_fixed(obj, "account")?,
-            active: req_bool(obj, "active")?,
-        }),
-        other => Err(format!(
-            "unknown moderation action kind '{other}'; expected one of: remove, ban"
-        )),
-    }
-}
-
-fn mod_action_to_json(action: &ModAction) -> Value {
-    match action {
-        ModAction::Remove { target } => json!({ "kind": "remove", "target": hex_encode(target) }),
-        ModAction::Ban { account, active } => {
-            json!({ "kind": "ban", "account": hex_encode(account), "active": active })
-        }
-    }
-}
-
-fn map_proto_err(e: Error) -> (&'static str, String) {
+fn map_err(e: Error) -> BridgeErr {
     let kind = match e {
         Error::InvalidKey => "invalid_key",
         Error::InvalidSignature => "invalid_signature",
@@ -159,79 +42,183 @@ fn map_proto_err(e: Error) -> (&'static str, String) {
     (kind, e.to_string())
 }
 
+fn wallet_key(genesis: HexBytes32, signer: Option<&WalletKeypair>) -> Result<WalletKey, BridgeErr> {
+    let kp = signer.ok_or(("invalid_key", "missing signer keypair".to_owned()))?;
+    WalletKey::from_keypair(genesis.0, kp).map_err(map_err)
+}
+
+fn built_json(stmt: &VerifiedStatement, topic: Option<[u8; 32]>) -> Value {
+    let raw = stmt.encode();
+    let hash = hex_encode(&Statement::hash_encoded(&raw));
+    match topic {
+        Some(t) => json!({ "hash": hash, "raw": hex_encode(&raw), "topic": hex_encode(&t) }),
+        None => json!({ "hash": hash, "raw": hex_encode(&raw) }),
+    }
+}
+
+fn opened_json(raw: &[u8], stmt: &VerifiedStatement, data: &[u8]) -> Value {
+    json!({
+        "hash": hex_encode(&Statement::hash_encoded(raw)),
+        "author": hex_encode(&stmt.body.author),
+        "signer": hex_encode(&stmt.signer),
+        "time": stmt.body.time,
+        "data": hex_encode(data),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DmTopicIn {
+    genesis: HexBytes32,
+    recipient: HexBytes32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GenesisIn {
+    genesis: HexBytes32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupTopicIn {
+    genesis: HexBytes32,
+    group_key: HexBytes32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyIn {
+    genesis: HexBytes32,
+    raw: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignRawIn {
+    genesis: HexBytes32,
+    author: Option<HexBytes32>,
+    scope: Scope,
+    channel: Option<HexBytes32>,
+    time_ms: u64,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicBuildIn {
+    genesis: HexBytes32,
+    author: Option<HexBytes32>,
+    space: HexBytes32,
+    channel_id: u16,
+    time_ms: u64,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum ModActionIn {
+    Remove { target: HexBytes32 },
+    Ban { account: HexBytes32, active: bool },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModBuildIn {
+    genesis: HexBytes32,
+    moderator: Option<HexBytes32>,
+    space: HexBytes32,
+    time_ms: u64,
+    action: ModActionIn,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModOpenIn {
+    genesis: HexBytes32,
+    raw: String,
+    space: HexBytes32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DmBuildIn {
+    genesis: HexBytes32,
+    author: Option<HexBytes32>,
+    recipient: HexBytes32,
+    time_ms: u64,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DmOpenIn {
+    genesis: HexBytes32,
+    raw: String,
+    recipient: Option<HexBytes32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupBuildIn {
+    genesis: HexBytes32,
+    author: Option<HexBytes32>,
+    group_key: HexBytes32,
+    time_ms: u64,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupOpenIn {
+    genesis: HexBytes32,
+    group_key: HexBytes32,
+    raw: String,
+}
+
 fn dispatch(
     operation: &str,
-    input: Value,
+    input: &str,
     signer: Option<&WalletKeypair>,
-) -> Result<Value, (&'static str, String)> {
-    let obj = input
-        .as_object()
-        .ok_or(("type", "input must be a JSON object".to_owned()))?;
-    let arg_err = |e: String| ("type", e);
-
+) -> Result<Value, BridgeErr> {
     match operation {
-        "derive.space_id" => {
-            let genesis: [u8; 32] = req_fixed(obj, "genesis").map_err(arg_err)?;
-            let subnet = match opt_u64(obj, "netuid").map_err(arg_err)? {
-                None => None,
-                Some(n) => {
-                    let netuid = u16::try_from(n)
-                        .map_err(|_| ("type", "netuid out of u16 range".to_owned()))?;
-                    let counter = req_u64(obj, "counter").map_err(arg_err)?;
-                    Some((netuid, counter))
-                }
-            };
-            Ok(json!({ "spaceId": hex_encode(&space_id(&genesis, subnet)) }))
-        }
         "derive.dm_topic" => {
-            let genesis: [u8; 32] = req_fixed(obj, "genesis").map_err(arg_err)?;
-            let recipient: AccountId = req_fixed(obj, "recipient").map_err(arg_err)?;
-            Ok(json!({ "topic": hex_encode(&dm_topic(&genesis, &recipient)) }))
+            let p: DmTopicIn = parse(input)?;
+            Ok(json!({ "topic": hex_encode(&dm_topic(&p.genesis.0, &p.recipient.0)) }))
         }
-        "statement.hash" => {
-            let raw = req_bytes(obj, "raw").map_err(arg_err)?;
-            Ok(json!({ "hash": hex_encode(&Statement::hash_encoded(&raw)) }))
-        }
-        "statement.decode_header" => {
-            let raw = req_bytes(obj, "raw").map_err(arg_err)?;
-            let stmt =
-                Statement::decode_canonical(&raw).map_err(|m| ("invalid_payload", m.to_owned()))?;
-            let scope_json = serde_json::to_value(stmt.body.scope)
-                .map_err(|e| ("invalid_payload", e.to_string()))?;
+        "group.create" => {
+            let p: GenesisIn = parse(input)?;
+            let mut key = [0u8; 32];
+            OsRng.fill_bytes(&mut key);
             Ok(json!({
-                "hash": hex_encode(&Statement::hash_encoded(&raw)),
-                "author": hex_encode(&stmt.body.author),
-                "signer": hex_encode(&stmt.signer),
-                "scope": scope_json,
-                "channel": stmt.body.channel.as_ref().map(|c| hex_encode(c)),
-                "time": stmt.body.time,
-                "dataLen": stmt.body.data.len(),
+                "groupKey": hex_encode(&key),
+                "topic": hex_encode(&group_topic(&p.genesis.0, &key)),
             }))
+        }
+        "group.topic" => {
+            let p: GroupTopicIn = parse(input)?;
+            Ok(json!({ "topic": hex_encode(&group_topic(&p.genesis.0, &p.group_key.0)) }))
         }
         "statement.sign_raw" => {
-            let wallet = wallet_from_signer(obj, signer)?;
-            let author = author_or_signer(obj, &wallet, "author")?;
-            let scope: Scope = serde_json::from_value(
-                obj.get("scope")
-                    .cloned()
-                    .ok_or(("type", "missing field 'scope'".to_owned()))?,
+            let p: SignRawIn = parse(input)?;
+            let wallet = wallet_key(p.genesis, signer)?;
+            let author: AccountId = p.author.map_or_else(|| wallet.public(), |a| a.0);
+            let ch: Option<Channel> = p.channel.map(|c| c.0);
+            let verified = sign_statement(
+                &wallet,
+                author,
+                p.scope,
+                ch,
+                p.time_ms,
+                hex_decode(&p.data)?,
             )
-            .map_err(|e| ("type", format!("invalid scope: {e}")))?;
-            let channel: Option<Channel> = opt_fixed(obj, "channel").map_err(arg_err)?;
-            let time_ms = req_u64(obj, "timeMs").map_err(arg_err)?;
-            let data = req_bytes(obj, "data").map_err(arg_err)?;
-            let verified = sign_statement(&wallet, author, scope, channel, time_ms, data)
-                .map_err(map_proto_err)?;
-            let raw = verified.encode();
-            Ok(json!({
-                "hash": hex_encode(&Statement::hash_encoded(&raw)),
-                "raw": hex_encode(&raw),
-            }))
+            .map_err(map_err)?;
+            Ok(built_json(&verified, None))
         }
         "statement.verify" => {
-            let genesis: [u8; 32] = req_fixed(obj, "genesis").map_err(arg_err)?;
-            let raw = req_bytes(obj, "raw").map_err(arg_err)?;
-            let verified = decode_and_verify(&genesis, &raw).map_err(map_proto_err)?;
+            let p: VerifyIn = parse(input)?;
+            let raw = hex_decode(&p.raw)?;
+            let verified = decode_and_verify(&p.genesis.0, &raw).map_err(map_err)?;
             let scope_json = serde_json::to_value(verified.body.scope)
                 .map_err(|e| ("invalid_payload", e.to_string()))?;
             Ok(json!({
@@ -245,100 +232,112 @@ fn dispatch(
             }))
         }
         "public.build_message" => {
-            let wallet = wallet_from_signer(obj, signer)?;
-            let author = author_or_signer(obj, &wallet, "author")?;
-            let space: SpaceId = req_fixed(obj, "space").map_err(arg_err)?;
-            let channel_id = req_u16(obj, "channelId").map_err(arg_err)?;
-            let time_ms = req_u64(obj, "timeMs").map_err(arg_err)?;
-            let data = req_bytes(obj, "data").map_err(arg_err)?;
-            let verified = build_public_message(&wallet, author, space, channel_id, time_ms, data)
-                .map_err(map_proto_err)?;
-            let raw = verified.encode();
-            Ok(json!({
-                "hash": hex_encode(&Statement::hash_encoded(&raw)),
-                "raw": hex_encode(&raw),
-            }))
-        }
-        "public.open_message" => {
-            let genesis: [u8; 32] = req_fixed(obj, "genesis").map_err(arg_err)?;
-            let raw = req_bytes(obj, "raw").map_err(arg_err)?;
-            let space: SpaceId = req_fixed(obj, "space").map_err(arg_err)?;
-            let channel_id = req_u16(obj, "channelId").map_err(arg_err)?;
-            let verified = decode_and_verify(&genesis, &raw).map_err(map_proto_err)?;
-            let data = open_public_message(&space, channel_id, &verified).map_err(map_proto_err)?;
-            Ok(json!({
-                "hash": hex_encode(&Statement::hash_encoded(&raw)),
-                "author": hex_encode(&verified.body.author),
-                "signer": hex_encode(&verified.signer),
-                "time": verified.body.time,
-                "data": hex_encode(&data),
-            }))
+            let p: PublicBuildIn = parse(input)?;
+            let wallet = wallet_key(p.genesis, signer)?;
+            let author = p.author.map_or_else(|| wallet.public(), |a| a.0);
+            let verified = build_public_message(
+                &wallet,
+                author,
+                p.space.0,
+                p.channel_id,
+                p.time_ms,
+                hex_decode(&p.data)?,
+            )
+            .map_err(map_err)?;
+            Ok(built_json(&verified, None))
         }
         "public.build_mod_action" => {
-            let wallet = wallet_from_signer(obj, signer)?;
-            let moderator = author_or_signer(obj, &wallet, "moderator")?;
-            let space: SpaceId = req_fixed(obj, "space").map_err(arg_err)?;
-            let time_ms = req_u64(obj, "timeMs").map_err(arg_err)?;
-            let action = mod_action_from_json(
-                obj.get("action")
-                    .ok_or(("type", "missing field 'action'".to_owned()))?,
-            )
-            .map_err(arg_err)?;
-            let verified = build_public_mod_action(&wallet, moderator, space, time_ms, &action)
-                .map_err(map_proto_err)?;
-            let raw = verified.encode();
-            Ok(json!({
-                "hash": hex_encode(&Statement::hash_encoded(&raw)),
-                "raw": hex_encode(&raw),
-            }))
+            let p: ModBuildIn = parse(input)?;
+            let wallet = wallet_key(p.genesis, signer)?;
+            let moderator = p.moderator.map_or_else(|| wallet.public(), |a| a.0);
+            let action = match p.action {
+                ModActionIn::Remove { target } => ModAction::Remove { target: target.0 },
+                ModActionIn::Ban { account, active } => ModAction::Ban {
+                    account: account.0,
+                    active,
+                },
+            };
+            let verified =
+                build_public_mod_action(&wallet, moderator, p.space.0, p.time_ms, &action)
+                    .map_err(map_err)?;
+            Ok(built_json(&verified, None))
         }
         "public.open_mod_action" => {
-            let genesis: [u8; 32] = req_fixed(obj, "genesis").map_err(arg_err)?;
-            let raw = req_bytes(obj, "raw").map_err(arg_err)?;
-            let space: SpaceId = req_fixed(obj, "space").map_err(arg_err)?;
-            let verified = decode_and_verify(&genesis, &raw).map_err(map_proto_err)?;
-            let action = open_public_mod_action(&space, &verified).map_err(map_proto_err)?;
-            Ok(json!({
-                "hash": hex_encode(&Statement::hash_encoded(&raw)),
-                "author": hex_encode(&verified.body.author),
-                "signer": hex_encode(&verified.signer),
-                "time": verified.body.time,
-                "action": mod_action_to_json(&action),
-            }))
-        }
-        "dm.build_message" => {
-            let wallet = wallet_from_signer(obj, signer)?;
-            let author = author_or_signer(obj, &wallet, "author")?;
-            let recipient: AccountId = req_fixed(obj, "recipient").map_err(arg_err)?;
-            let time_ms = req_u64(obj, "timeMs").map_err(arg_err)?;
-            let data = req_bytes(obj, "data").map_err(arg_err)?;
-            let verified = build_dm_message(&wallet, author, recipient, time_ms, &data, &mut OsRng)
-                .map_err(map_proto_err)?;
-            let raw = verified.encode();
-            let topic = match verified.body.scope {
-                Scope::Private { topic } => topic,
-                _ => [0u8; 32],
+            let p: ModOpenIn = parse(input)?;
+            let raw = hex_decode(&p.raw)?;
+            let verified = decode_and_verify(&p.genesis.0, &raw).map_err(map_err)?;
+            let space: SpaceId = p.space.0;
+            let action = open_public_mod_action(&space, &verified).map_err(map_err)?;
+            let action_json = match action {
+                ModAction::Remove { target } => {
+                    json!({ "kind": "remove", "target": hex_encode(&target) })
+                }
+                ModAction::Ban { account, active } => {
+                    json!({ "kind": "ban", "account": hex_encode(&account), "active": active })
+                }
             };
             Ok(json!({
                 "hash": hex_encode(&Statement::hash_encoded(&raw)),
-                "raw": hex_encode(&raw),
-                "topic": hex_encode(&topic),
-            }))
-        }
-        "dm.open_message" => {
-            let wallet = wallet_from_signer(obj, signer)?;
-            let raw = req_bytes(obj, "raw").map_err(arg_err)?;
-            let recipient: Option<AccountId> = opt_fixed(obj, "recipient").map_err(arg_err)?;
-            let verified = decode_and_verify(&wallet.genesis(), &raw).map_err(map_proto_err)?;
-            let data =
-                open_dm_message(&wallet, recipient.as_ref(), &verified).map_err(map_proto_err)?;
-            Ok(json!({
-                "hash": hex_encode(&Statement::hash_encoded(&raw)),
                 "author": hex_encode(&verified.body.author),
                 "signer": hex_encode(&verified.signer),
                 "time": verified.body.time,
-                "data": hex_encode(&data),
+                "action": action_json,
             }))
+        }
+        "dm.build_message" => {
+            let p: DmBuildIn = parse(input)?;
+            let wallet = wallet_key(p.genesis, signer)?;
+            let author = p.author.map_or_else(|| wallet.public(), |a| a.0);
+            let verified = build_dm_message(
+                &wallet,
+                author,
+                p.recipient.0,
+                p.time_ms,
+                &hex_decode(&p.data)?,
+                &mut OsRng,
+            )
+            .map_err(map_err)?;
+            let topic = match verified.body.scope {
+                Scope::Private { topic } => Some(topic),
+                _ => None,
+            };
+            Ok(built_json(&verified, topic))
+        }
+        "dm.open_message" => {
+            let p: DmOpenIn = parse(input)?;
+            let wallet = wallet_key(p.genesis, signer)?;
+            let raw = hex_decode(&p.raw)?;
+            let verified = decode_and_verify(&wallet.genesis(), &raw).map_err(map_err)?;
+            let recipient = p.recipient.map(|r| r.0);
+            let data = open_dm_message(&wallet, recipient.as_ref(), &verified).map_err(map_err)?;
+            Ok(opened_json(&raw, &verified, &data))
+        }
+        "group.build_message" => {
+            let p: GroupBuildIn = parse(input)?;
+            let wallet = wallet_key(p.genesis, signer)?;
+            let author = p.author.map_or_else(|| wallet.public(), |a| a.0);
+            let verified = build_group_message(
+                &wallet,
+                author,
+                &p.group_key.0,
+                p.time_ms,
+                &hex_decode(&p.data)?,
+                &mut OsRng,
+            )
+            .map_err(map_err)?;
+            let topic = match verified.body.scope {
+                Scope::Private { topic } => Some(topic),
+                _ => None,
+            };
+            Ok(built_json(&verified, topic))
+        }
+        "group.open_message" => {
+            let p: GroupOpenIn = parse(input)?;
+            let raw = hex_decode(&p.raw)?;
+            let verified = decode_and_verify(&p.genesis.0, &raw).map_err(map_err)?;
+            let data =
+                open_group_message(&p.genesis.0, &p.group_key.0, &verified).map_err(map_err)?;
+            Ok(opened_json(&raw, &verified, &data))
         }
         other => Err((
             "unknown_operation",
@@ -349,10 +348,10 @@ fn dispatch(
 
 /// Versioned JSON bridge entry point exposed by PyO3, N-API, and WASM bindings.
 pub fn dispatch_json(operation: &str, input: &str, signer: Option<&WalletKeypair>) -> String {
-    let parsed: Result<Value, (&'static str, String)> = serde_json::from_str(input)
-        .map_err(|e| ("type", format!("invalid messaging input JSON: {e}")));
-    match parsed.and_then(|v| dispatch(operation, v, signer)) {
-        Ok(value) => ok_val(value).to_string(),
-        Err((kind, msg)) => err_str(kind, msg).to_string(),
+    match dispatch(operation, input, signer) {
+        Ok(value) => json!({ "version": 1, "value": value }).to_string(),
+        Err((kind, message)) => {
+            json!({ "version": 1, "error": { "kind": kind, "message": message } }).to_string()
+        }
     }
 }

@@ -95,7 +95,7 @@ Active moderators of a public space post canonical `SCALE(ModAction)` under `Sco
 
 ## Direct messages
 
-Zero-setup end-to-end encrypted DMs work across every combination of `sr25519` and `ed25519` keys with no prior recipient registration or handshake.
+End-to-end encrypted DMs work across every combination of `sr25519` and `ed25519` keys.
 
 Each account's canonical encryption key `P_target` is its first zero-delay `ProxyType::Messaging` delegate in `Proxy::Proxies(account)` when present, falling back to `account` itself. Senders resolve `P_target` from chain state automatically, allowing offline coldkeys, multisigs, and hashed/post-quantum accounts to receive DMs through their active `Messaging` proxy.
 
@@ -110,7 +110,16 @@ DMs to `P_target` are posted under `Scope::Private { topic: H("samp/inbox", g, P
 
 Security properties: `P_target` is resolved from the connected RPC node; inbox topics are publicly computable from `P_target` (so nodes can observe DM sender/recipient timing metadata); DMs are static-key encrypted without forward secrecy; and if an account registers multiple zero-delay `Messaging` proxies, adding or removing one can change which delegate is first in `Proxy::Proxies`.
 
-Higher-level features (private groups, structured message schemas, multi-device sync) can be built directly on top of `Scope::Private` statements without changing the node or chain protocol.
+## Private groups
+
+Symmetric-key encrypted private groups use a shared 32-byte key `K` over `Scope::Private`:
+
+1. Topic derivation: `topic = H("samp/group-topic", g, K)`.
+2. Each message generates a random 24-byte `salt`, derives `body_key = H("samp/group-body", g, K, salt)`, and encrypts plaintext with `XChaCha20-Poly1305(body_key, [0; 24], "samp/group" || g || author || signer || topic, plaintext)`.
+3. `body.data` carries canonical `SCALE(GroupEnvelope { salt, ciphertext })` with `channel == None`.
+4. Group keys and rotations are distributed to members over ordinary encrypted DMs (`{"type":"group_invite","groupKey":"0x...","name":"..."}`).
+
+Higher-level client protocols can build directly on `Scope::Private` statements without changing the node or chain protocol.
 
 ## Parameters
 

@@ -7,137 +7,97 @@
 
 use bittensor_core::keys::{Keypair, CRYPTO_ED25519, CRYPTO_SR25519};
 use bittensor_core::messaging::{
-    build_dm_message, build_public_message, build_public_mod_action, decode_and_verify,
-    dispatch_json, dm_topic, open_dm_message, open_public_message, open_public_mod_action,
-    space_id, ModAction, WalletKey,
+    build_dm_message, build_group_message, build_public_message, build_public_mod_action,
+    decode_and_verify, open_dm_message, open_group_message, open_public_mod_action, ModAction,
+    WalletKey,
 };
+use codec::Encode;
 use rand_core::OsRng;
 
-#[test]
-fn sr25519_and_ed25519_direct_and_proxy_public_messages() {
-    let genesis = [0x11; 32];
-    let space = space_id(&genesis, Some((7, 1)));
-    let alice = WalletKey::from_sr25519_seed(genesis, [0x01; 32]).unwrap();
-    let proxy = WalletKey::from_sr25519_seed(genesis, [0x02; 32]).unwrap();
-    let ed = WalletKey::from_ed25519_seed(genesis, [0x03; 32]);
-
-    // Direct sr25519 public message.
-    let s1 =
-        build_public_message(&alice, alice.public(), space, 0, 1_000, b"hello".to_vec()).unwrap();
-    let v1 = decode_and_verify(&genesis, &s1.encode()).unwrap();
-    assert_eq!(v1.body.author, alice.public());
-    assert_eq!(v1.signer, alice.public());
-    assert_eq!(open_public_message(&space, 0, &v1).unwrap(), b"hello");
-
-    // Proxy-signed public message (`author = alice`, `signer = proxy`).
-    let s2 =
-        build_public_message(&proxy, alice.public(), space, 0, 1_001, b"proxied".to_vec()).unwrap();
-    let v2 = decode_and_verify(&genesis, &s2.encode()).unwrap();
-    assert_eq!(v2.body.author, alice.public());
-    assert_eq!(v2.signer, proxy.public());
-    assert_eq!(open_public_message(&space, 0, &v2).unwrap(), b"proxied");
-
-    // Direct ed25519 public message.
-    let s3 = build_public_message(&ed, ed.public(), space, 0, 1_002, b"ed-hello".to_vec()).unwrap();
-    let v3 = decode_and_verify(&genesis, &s3.encode()).unwrap();
-    assert_eq!(v3.body.author, ed.public());
-    assert_eq!(open_public_message(&space, 0, &v3).unwrap(), b"ed-hello");
-
-    // Remove and Ban moderation actions (canonical SCALE, no Pin).
-    for act in [
-        ModAction::Remove { target: v1.hash() },
-        ModAction::Ban {
-            account: ed.public(),
-            active: true,
-        },
-    ] {
-        let m = build_public_mod_action(&proxy, alice.public(), space, 1_003, &act).unwrap();
-        let vm = decode_and_verify(&genesis, &m.encode()).unwrap();
-        assert_eq!(open_public_mod_action(&space, &vm).unwrap(), act);
-    }
+fn kp(seed: u8, crypto: u8) -> Keypair {
+    Keypair::from_seed(&[seed; 32], crypto).unwrap()
 }
 
 #[test]
-fn universal_zero_setup_dms_across_all_sr25519_and_ed25519_pairs() {
-    let genesis = [0x22; 32];
-    let sr_a = WalletKey::from_sr25519_seed(genesis, [0x11; 32]).unwrap();
-    let sr_b = WalletKey::from_sr25519_seed(genesis, [0x22; 32]).unwrap();
-    let ed_a = WalletKey::from_ed25519_seed(genesis, [0x33; 32]);
-    let ed_b = WalletKey::from_ed25519_seed(genesis, [0x44; 32]);
-    let outsider_sr = WalletKey::from_sr25519_seed(genesis, [0x55; 32]).unwrap();
-    let outsider_ed = WalletKey::from_ed25519_seed(genesis, [0x66; 32]);
+fn public_messages_and_moderation_roundtrip() {
+    let g = [0xAA; 32];
+    let space = [0xBB; 32];
+    let wallet = WalletKey::from_keypair(g, &kp(1, CRYPTO_SR25519)).unwrap();
 
-    let pairs: [(&str, &WalletKey, &WalletKey); 4] = [
-        ("sr->sr", &sr_a, &sr_b),
-        ("sr->ed", &sr_a, &ed_b),
-        ("ed->sr", &ed_a, &sr_b),
-        ("ed->ed", &ed_a, &ed_b),
-    ];
+    let stmt = build_public_message(
+        &wallet,
+        wallet.public(),
+        space,
+        0,
+        1_700_000_000_000,
+        b"hi".to_vec(),
+    )
+    .unwrap();
+    let decoded = decode_and_verify(&g, &stmt.encode()).unwrap();
+    assert_eq!(decoded.body.data, b"hi");
 
-    for (label, sender, recipient) in pairs {
-        let payload = format!("zero-setup {label}").into_bytes();
-        let sent = build_dm_message(
+    let ban = ModAction::Ban {
+        account: [0x99; 32],
+        active: true,
+    };
+    let mod_stmt =
+        build_public_mod_action(&wallet, wallet.public(), space, 1_700_000_001_000, &ban).unwrap();
+    let mod_dec = decode_and_verify(&g, &mod_stmt.encode()).unwrap();
+    assert_eq!(open_public_mod_action(&space, &mod_dec).unwrap(), ban);
+}
+
+#[test]
+fn dm_universal_sr25519_ed25519_matrix_and_private_groups() {
+    let g = [0x33; 32];
+    let sr_a = WalletKey::from_keypair(g, &kp(10, CRYPTO_SR25519)).unwrap();
+    let sr_b = WalletKey::from_keypair(g, &kp(11, CRYPTO_SR25519)).unwrap();
+    let ed_a = WalletKey::from_keypair(g, &kp(12, CRYPTO_ED25519)).unwrap();
+    let ed_b = WalletKey::from_keypair(g, &kp(13, CRYPTO_ED25519)).unwrap();
+    let outsider = WalletKey::from_keypair(g, &kp(14, CRYPTO_SR25519)).unwrap();
+
+    for (sender, recip) in [
+        (&sr_a, &sr_b),
+        (&sr_a, &ed_b),
+        (&ed_a, &sr_b),
+        (&ed_a, &ed_b),
+    ] {
+        let stmt = build_dm_message(
             sender,
             sender.public(),
-            recipient.public(),
-            2_000,
-            &payload,
+            recip.public(),
+            1_700_000_000_000,
+            b"secret dm",
             &mut OsRng,
         )
         .unwrap();
-        let verified = decode_and_verify(&genesis, &sent.encode()).unwrap();
-
-        // Recipient opens without knowing sender's scheme or doing any setup.
+        let verified = decode_and_verify(&g, &stmt.encode()).unwrap();
         assert_eq!(
-            open_dm_message(recipient, None, &verified).unwrap(),
-            payload,
-            "recipient failed for {label}"
+            open_dm_message(recip, None, &verified).unwrap(),
+            b"secret dm"
         );
-        // Sender re-opens its own outgoing DM deterministically.
         assert_eq!(
-            open_dm_message(sender, Some(&recipient.public()), &verified).unwrap(),
-            payload,
-            "sender self-decrypt failed for {label}"
+            open_dm_message(sender, Some(&recip.public()), &verified).unwrap(),
+            b"secret dm"
         );
-        // Outsiders cannot decrypt.
-        assert!(open_dm_message(&outsider_sr, None, &verified).is_err());
-        assert!(open_dm_message(&outsider_ed, None, &verified).is_err());
+        assert!(open_dm_message(&outsider, None, &verified).is_err());
     }
 
-    // Per-recipient DM topics are distinct per recipient key.
-    assert_ne!(
-        dm_topic(&genesis, &sr_b.public()),
-        dm_topic(&genesis, &ed_b.public())
-    );
-
-    // Bridge JSON roundtrip passing Keypair handles directly (sr25519 -> ed25519).
-    let sr_kp = Keypair::from_seed(&[0x11; 32], CRYPTO_SR25519).unwrap();
-    let ed_kp = Keypair::from_seed(&[0x44; 32], CRYPTO_ED25519).unwrap();
-    let dm_json: serde_json::Value = serde_json::from_str(&dispatch_json(
-        "dm.build_message",
-        &serde_json::json!({
-            "genesis": format!("0x{}", hex::encode(genesis)),
-            "recipient": format!("0x{}", hex::encode(ed_kp.public_key_bytes())),
-            "timeMs": 2_010,
-            "data": format!("0x{}", hex::encode(b"via-bridge")),
-        })
-        .to_string(),
-        Some(&sr_kp),
-    ))
+    // Symmetric-key private group: members with key decrypt, wrong key fails.
+    let group_key = [0x77; 32];
+    let wrong_key = [0x88; 32];
+    let gstmt = build_group_message(
+        &ed_a,
+        ed_a.public(),
+        &group_key,
+        1_700_000_002_000,
+        b"group hello",
+        &mut OsRng,
+    )
     .unwrap();
-    let raw_hex = dm_json["value"]["raw"].as_str().unwrap();
-    let opened_json: serde_json::Value = serde_json::from_str(&dispatch_json(
-        "dm.open_message",
-        &serde_json::json!({
-            "genesis": format!("0x{}", hex::encode(genesis)),
-            "raw": raw_hex,
-        })
-        .to_string(),
-        Some(&ed_kp),
-    ))
-    .unwrap();
+    let gver = decode_and_verify(&g, &gstmt.encode()).unwrap();
     assert_eq!(
-        opened_json["value"]["data"],
-        format!("0x{}", hex::encode(b"via-bridge"))
+        open_group_message(&g, &group_key, &gver).unwrap(),
+        b"group hello"
     );
+    assert!(open_group_message(&g, &wrong_key, &gver).is_err());
 }

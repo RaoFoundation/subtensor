@@ -52,7 +52,6 @@ sc-transaction-pool.workspace = true
 sc-transaction-pool-api.workspace = true
 sc-offchain.workspace = true
 sc-network.workspace = true
-sc-network-statement.workspace = true
 subtensor-statement = { workspace = true, features = ["std"] }
 async-channel = "1.8.0"
 sc-consensus-aura.workspace = true

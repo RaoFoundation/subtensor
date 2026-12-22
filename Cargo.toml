@@ -38,7 +38,7 @@ members = [
 	"support/*",
 	"chain-extensions",
 ]
-exclude = ["eco-tests", "vendor/w3f-bls", "vendor/frontier", "vendor/polkadot-sdk", "vendor/sc-informant", "vendor/fips204", "vendor/fips205", "vendor/risc0-zkvm", "vendor/risc0-circuit-rv32im", "vendor/hickory-dns/hickory-proto-0.24.4", "vendor/hickory-dns/hickory-proto-0.25.2", "vendor/sc-network-statement"]
+exclude = ["eco-tests", "vendor/w3f-bls", "vendor/frontier", "vendor/polkadot-sdk", "vendor/sc-informant", "vendor/fips204", "vendor/fips205", "vendor/risc0-zkvm", "vendor/risc0-circuit-rv32im", "vendor/hickory-dns/hickory-proto-0.24.4", "vendor/hickory-dns/hickory-proto-0.25.2"]
 resolver = "2"
 
 [workspace.package]
@@ -307,8 +307,7 @@ pallet-evm-precompile-bn128 = { path = "vendor/frontier/frame/evm/precompile/bn1
 pallet-evm-precompile-bls12381 = { path = "vendor/frontier/frame/evm/precompile/bls12381", default-features = false }
 pallet-hotfix-sufficients = { path = "vendor/frontier/frame/hotfix-sufficients", default-features = false }
 
-# Statement primitives and live gossip; see docs/messaging/node.mdx.
-sc-network-statement = { path = "vendor/sc-network-statement" }
+# Statement primitives; see docs/messaging/node.mdx.
 subtensor-statement = { path = "primitives/statement", default-features = false }
 
 #DRAND

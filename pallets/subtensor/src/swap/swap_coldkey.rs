@@ -143,14 +143,12 @@ impl<T: Config> Pallet<T> {
                     .reads_writes(2, 3)
                     .saturating_mul(u64::from(work.gamma_deposits)),
             )
-            // General space moderator rewrite.
-            .saturating_add(T::DbWeight::get().reads_writes(1, 1))
-            // Per subnet: the admission's gamma scan, balance merge, deposit index, and
-            // messaging space moderator rewrite.
+            // Per subnet: the admission's gamma scan, then the balance merge and the source's
+            // deposit index.
             .saturating_add(
                 T::DbWeight::get()
                     // Flow presence at admission and execution.
-                    .reads_writes(if tracking { 11 } else { 9 }, 3)
+                    .reads_writes(if tracking { 10 } else { 8 }, 2)
                     .saturating_mul(u64::from(subnets)),
             )
             // Only populated subnets require a full position transfer.
@@ -1076,7 +1074,6 @@ impl<T: Config> Pallet<T> {
                 {
                     IdentitiesV2::<T>::insert(new_coldkey.clone(), identity);
                 }
-                let _ = Self::rewrite_messaging_moderator(old_coldkey, new_coldkey);
 
                 // Lease rows outlive `NetworksAdded` while a dissolved subnet awaits cleanup,
                 // so discover them through the lease index rather than the active-subnet list.

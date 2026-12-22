@@ -143,13 +143,6 @@ def _as_unix(when: WhenLike) -> float:
 
 
 class Client:
-    """Async Bittensor chain and messaging client.
-
-    Use ``async with bittensor.Client(network) as client:`` (or
-    ``async with bittensor.Subtensor(network) as client:``) for typed reads,
-    intent execution, and off-chain messaging via ``client.messaging``.
-    """
-
     def __init__(
         self,
         network: str = DEFAULT_NETWORK,

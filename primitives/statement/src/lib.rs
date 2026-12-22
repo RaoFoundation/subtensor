@@ -23,8 +23,6 @@ pub type Channel = [u8; 32];
 pub const RETENTION_SECS: u64 = 30 * 24 * 3600;
 /// Rolling retention window in milliseconds.
 pub const RETENTION_MS: u64 = RETENTION_SECS * 1000;
-/// Recommended client republish interval for long-lived slotted statements (15 days in seconds).
-pub const REPUBLISH_INTERVAL_SECS: u64 = RETENTION_SECS / 2;
 /// Maximum allowed clock skew for timestamps (60 seconds).
 pub const CLOCK_SKEW_SECS: u64 = 60;
 /// Maximum allowed clock skew in milliseconds.
@@ -37,10 +35,6 @@ pub const MAX_RECORD_SIZE: usize = 64 * 1024;
 pub const STATEMENT_OVERHEAD: usize = 256;
 /// Dedicated per-space byte quota for `Scope::Moderation` statements (1 MiB).
 pub const SPACE_MOD_BUDGET: u64 = 1024 * 1024;
-/// Maximum channels in a space.
-pub const MAX_CHANNELS: usize = 32;
-/// Maximum listed moderators in a space.
-pub const MAX_MODERATORS: usize = 16;
 
 /// Domain-separated `BLAKE2b-256` over the raw concatenation of `parts`.
 pub fn blake2_256(parts: &[&[u8]]) -> [u8; 32] {
@@ -135,29 +129,6 @@ mod hex_bytes32_serde {
     }
 }
 
-impl Scope {
-    /// Fixed 35-byte database key representation (prefix tag + payload).
-    pub fn db_key(&self) -> [u8; 35] {
-        let mut out = [0u8; 35];
-        match *self {
-            Self::Public { space, channel_id } => {
-                out[0] = 0;
-                out[1..33].copy_from_slice(&space);
-                out[33..35].copy_from_slice(&channel_id.to_be_bytes());
-            }
-            Self::Moderation { space } => {
-                out[0] = 1;
-                out[1..33].copy_from_slice(&space);
-            }
-            Self::Private { topic } => {
-                out[0] = 2;
-                out[1..33].copy_from_slice(&topic);
-            }
-        }
-        out
-    }
-}
-
 /// Signed body of a statement.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct StatementBody {
@@ -227,9 +198,6 @@ impl Statement {
             return Err("statement exceeds max record size");
         }
         let stmt = Self::decode_all(&mut &*raw).map_err(|_| "malformed statement encoding")?;
-        if stmt.encode() != raw {
-            return Err("non-canonical statement encoding");
-        }
         if raw.len() > stmt.max_size() {
             return Err("statement exceeds max message size");
         }
@@ -264,18 +232,9 @@ impl ModAction {
         }
     }
 
-    /// Encodes as canonical `SCALE(ModAction)`.
-    pub fn encode_payload(&self) -> Vec<u8> {
-        self.encode()
-    }
-
     /// Decodes canonical `SCALE(ModAction)`.
     pub fn decode_canonical(data: &[u8]) -> Option<Self> {
-        let action = Self::decode_all(&mut &*data).ok()?;
-        if action.encode() != data {
-            return None;
-        }
-        Some(action)
+        Self::decode_all(&mut &*data).ok()
     }
 }
 
@@ -374,17 +333,6 @@ pub enum Filter {
     },
 }
 
-/// Minimal store interface required by `sc-network-statement` gossip.
-#[cfg(feature = "std")]
-pub trait StatementStore: Send + Sync {
-    /// Submit canonical encoded statement bytes from `source`.
-    fn submit_encoded(&self, raw: Vec<u8>, source: StatementSource) -> SubmitResult;
-    /// Whether the store already holds `hash`.
-    fn has_statement(&self, hash: &Hash) -> bool;
-    /// Drains newly admitted `(hash, raw_bytes)` ready to propagate to gossip peers.
-    fn take_recent_statements(&self) -> Vec<(Hash, Vec<u8>)>;
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -403,27 +351,6 @@ mod tests {
             signer: [0x22; 32],
             signature: StatementSignature::Sr25519([0x33; 64]),
         }
-    }
-
-    #[test]
-    fn scope_db_keys_are_disjoint() {
-        let id = [0xAA; 32];
-        let k_pub0 = Scope::Public {
-            space: id,
-            channel_id: 0,
-        }
-        .db_key();
-        let k_pub1 = Scope::Public {
-            space: id,
-            channel_id: 1,
-        }
-        .db_key();
-        let k_mod = Scope::Moderation { space: id }.db_key();
-        let k_priv = Scope::Private { topic: id }.db_key();
-        assert_ne!(k_pub0, k_pub1);
-        assert_ne!(k_pub0, k_mod);
-        assert_ne!(k_pub0, k_priv);
-        assert_ne!(k_mod, k_priv);
     }
 
     #[test]
@@ -488,7 +415,7 @@ mod tests {
         assert_ne!(rm.expected_channel(), ban.expected_channel());
 
         for action in [&rm, &ban] {
-            let mut enc = action.encode_payload();
+            let mut enc = action.encode();
             assert_eq!(ModAction::decode_canonical(&enc).as_ref(), Some(action));
             enc.push(0);
             assert!(ModAction::decode_canonical(&enc).is_none());

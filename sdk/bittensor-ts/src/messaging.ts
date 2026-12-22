@@ -1,11 +1,5 @@
-/**
- * Chain-gated off-chain account messaging client (public spaces, moderation, and zero-setup DMs).
- *
- * Statements are signed directly by the account's Bittensor keypair (`sr25519` or `ed25519`)
- * or by a zero-delay `ProxyType::Messaging` delegate. Direct messages use universal zero-setup
- * Ristretto255/X25519 ECDH + XChaCha20-Poly1305 in Rust `bittensor-core` across Node (N-API)
- * and browser (WASM); private keys never cross the JSON boundary.
- */
+// Off-chain account messaging over Subtensor's chain-gated statement store.
+
 import { messagingCall as rawMessagingCall } from '#bittensor-messaging'
 import { bytesHex, hexBytes } from './portable'
 
@@ -52,7 +46,7 @@ export type ModAction =
 export interface MessagingChannelInfo {
   id: number
   name: string
-  post: unknown
+  post: string | { MinStake: bigint }
 }
 
 export interface MessagingSpaceInfo {
@@ -105,8 +99,8 @@ export interface VerifiedMessage {
   timeMs: number
   data: Uint8Array
   text: string | null
-  spaceId?: string | null
-  channelId?: number | null
+  spaceId?: string
+  channelId?: number
 }
 
 export interface VerifiedModAction {
@@ -130,40 +124,57 @@ export interface SentStatement {
   result: StatementSubmitResult
 }
 
+export interface GroupInfo {
+  groupKey: string
+  topic: string
+}
+
 export type LiveMessageEvent =
   | { kind: 'page'; page: MessagePage }
   | { kind: 'caughtUp'; caughtUp: boolean }
   | { kind: 'message'; message: VerifiedMessage }
 
-export interface MessagingSubscription<T> extends AsyncIterable<T> {
-  unsubscribe(): Promise<void>
+export interface MessagingCodecAdapter {
+  publicKeyFromSs58(address: string): Uint8Array
+  ss58FromPublic(publicKey: Uint8Array, format?: number): string
+}
+
+export interface MessagingHostClient {
+  genesisHash(): Promise<string>
+  query(pallet: string, item: string, params?: unknown[]): Promise<unknown>
+  runtime(api: string, method: string, params?: unknown[]): Promise<unknown>
+  rpc(method: string, params?: unknown[]): Promise<unknown>
+  rpcSubscribe(
+    subscribeMethod: string,
+    params: unknown[],
+    unsubscribeMethod: string,
+    onEvent: (value: unknown) => void,
+  ): Promise<() => Promise<void>>
 }
 
 const REFUSAL_HINTS: Record<string, string> = {
-  unauthorized:
-    'account lacks authority: verify stake or neuron registration, PostRule (client.messaging.canPost), ProxyType::Messaging delegation when author != signer, ban status, and moderator status for moderation actions',
-  rateLimited: 'per-author token bucket or byte quota reached; wait for refill or stake more TAO',
-  outOfWindow: 'statement timeMs is outside the node clock window',
-  superseded: 'a newer statement with a higher (timeMs, hash) already occupies this slot',
-  removed: 'this statement was removed by a moderator',
+  outOfWindow: 'timestamp outside node clock skew (60s) or 30-day retention window',
+  unauthorized: 'signer not authorized, account below 0.1 TAO / neuron floor, or PostRule failed',
+  removed: 'message was removed by a space moderator',
+  banned: 'author is banned in this space',
+  superseded: 'a newer statement already occupies this replacement slot',
+  budgetExceeded: 'account byte quota exceeded; stake more TAO or let older messages age out',
+  rateLimited: 'local ingress rate limit reached; retry shortly',
+  malformed: 'invalid statement encoding, size limit exceeded, or bad signature',
+  internalError: 'node statement store reported an internal error',
 }
 
 export class MessagingError extends Error {
   readonly kind: string
-  readonly status?: string
-  readonly reason?: string
   readonly statementId?: string
-  constructor(
-    message: string,
-    kind = 'messaging',
-    extra?: { status?: string; reason?: string; statementId?: string },
-  ) {
+  readonly reason?: string
+
+  constructor(message: string, kind = 'messaging_error', statementId?: string, reason?: string) {
     super(message)
     this.name = 'MessagingError'
     this.kind = kind
-    this.status = extra?.status
-    this.reason = extra?.reason
-    this.statementId = extra?.statementId
+    this.statementId = statementId
+    this.reason = reason
   }
 }
 
@@ -171,79 +182,60 @@ function checkSubmit(result: StatementSubmitResult, statementId: string, check: 
   if (!check || result.ok) return
   const reason = result.reason ?? result.status
   const hint = REFUSAL_HINTS[reason]
-  const detail = hint ? ` (${hint})` : ''
-  throw new MessagingError(`statement ${result.status}: ${reason}${detail}`, reason, {
-    status: result.status,
-    reason: result.reason,
+  throw new MessagingError(
+    `statement ${statementId} rejected: ${reason}${hint ? ` (${hint})` : ''}`,
+    result.status,
     statementId,
-  })
+    result.reason,
+  )
 }
 
 function resolveKeypair(signer: MessagingSigner, useHotkey = false): MessagingKeypairLike {
-  if (signer == null || typeof signer !== 'object') {
-    throw new TypeError('signer must be a Keypair or Wallet')
+  if (!signer || typeof signer !== 'object') {
+    throw new MessagingError('expected a Keypair or wallet-like signer', 'invalid_key')
   }
   const direct = signer as MessagingKeypairLike
   if (typeof direct.nativeHandle === 'function' || typeof direct.wasmHandle === 'function') {
     return direct
   }
-  const container = signer as {
-    coldkey?: MessagingKeypairLike
-    hotkey?: MessagingKeypairLike
-    keypair?: MessagingKeypairLike
-  }
-  const chosen = useHotkey
-    ? (container.hotkey ?? container.keypair)
-    : (container.coldkey ?? container.keypair ?? container.hotkey)
-  if (
-    chosen != null &&
-    (typeof chosen.nativeHandle === 'function' || typeof chosen.wasmHandle === 'function')
-  ) {
+  const c = signer as { coldkey?: MessagingKeypairLike; hotkey?: MessagingKeypairLike; keypair?: MessagingKeypairLike }
+  const chosen = useHotkey ? (c.hotkey ?? c.keypair) : (c.coldkey ?? c.keypair ?? c.hotkey)
+  if (chosen && (typeof chosen.nativeHandle === 'function' || typeof chosen.wasmHandle === 'function')) {
     return chosen
   }
-  throw new TypeError('signer must be a Keypair or Wallet with a Keypair handle')
-}
-
-function signerHandle(signer?: MessagingSigner | null, useHotkey = false): unknown {
-  if (signer == null) return undefined
-  const kp = resolveKeypair(signer, useHotkey)
-  return typeof kp.nativeHandle === 'function' ? kp.nativeHandle() : kp.wasmHandle!()
+  throw new MessagingError('expected a Keypair or wallet-like signer', 'invalid_key')
 }
 
 export function messagingCall<T = Record<string, unknown>>(
   operation: string,
   payload: Record<string, unknown>,
   signer?: MessagingSigner | null,
+  useHotkey = false,
 ): T {
-  const handle = signerHandle(signer)
-  const parsed = JSON.parse(rawMessagingCall(operation, JSON.stringify(payload), handle)) as {
-    value?: T
-    error?: { kind?: string; message?: string }
+  const kp = signer ? resolveKeypair(signer, useHotkey) : null
+  const handle = kp ? (typeof kp.nativeHandle === 'function' ? kp.nativeHandle() : kp.wasmHandle!()) : undefined
+  const raw = rawMessagingCall(operation, JSON.stringify(payload), handle)
+  const resp = JSON.parse(raw) as { value?: T; error?: { kind?: string; message?: string } }
+  if (resp.error) {
+    throw new MessagingError(resp.error.message ?? 'messaging core error', resp.error.kind ?? 'error')
   }
-  if (parsed.error) {
-    throw new MessagingError(parsed.error.message ?? 'messaging operation failed', parsed.error.kind ?? 'messaging')
-  }
-  return parsed.value as T
+  return resp.value as T
 }
 
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
 
 function toHex(value: MessagingBytesLike, expectedLen?: number, label = 'bytes'): string {
-  if (typeof value !== 'string' && !(value instanceof Uint8Array)) {
-    throw new TypeError(`${label} must be a hex string or Uint8Array (got ${value === null ? 'null' : typeof value})`)
+  const raw = value instanceof Uint8Array ? value : hexBytes(value.trim())
+  if (expectedLen !== undefined && raw.length !== expectedLen) {
+    throw new MessagingError(`${label} must be ${expectedLen} bytes, got ${raw.length}`, 'type')
   }
-  const bytes = typeof value === 'string' ? hexBytes(value) : value
-  if (expectedLen != null && bytes.length !== expectedLen) {
-    throw new RangeError(`${label} must be ${expectedLen} bytes (got ${bytes.length})`)
-  }
-  return bytesHex(bytes)
+  return bytesHex(raw)
 }
 
 function payloadHex(data: string | Uint8Array): string {
-  if (typeof data === 'string') return bytesHex(utf8Encoder.encode(data))
-  if (data instanceof Uint8Array) return bytesHex(data)
-  throw new TypeError(`message data must be string or Uint8Array (got ${typeof data})`)
+  const raw = typeof data === 'string' ? utf8Encoder.encode(data) : data
+  return bytesHex(raw)
 }
 
 function decodeUtf8(bytes: Uint8Array): string | null {
@@ -254,17 +246,18 @@ function decodeUtf8(bytes: Uint8Array): string | null {
   }
 }
 
-function rejectUnknownOptions(options: Record<string, unknown>, allowed: readonly string[], context: string): void {
-  for (const key of Object.keys(options)) {
-    if (!allowed.includes(key)) {
-      throw new MessagingError(`unknown ${context} option '${key}'; allowed: ${allowed.join(', ')}`, 'type')
-    }
-  }
+function accountHex(account: MessagingBytesLike, codec: MessagingCodecAdapter): string {
+  if (account instanceof Uint8Array) return toHex(account, 32, 'account')
+  const s = account.trim()
+  if (/^(0x)?[0-9a-fA-F]{64}$/.test(s)) return toHex(s, 32, 'account')
+  return bytesHex(codec.publicKeyFromSs58(s))
 }
 
-const ZERO_HASH_HEX = '0x' + '00'.repeat(32)
+function accountSs58(account: MessagingBytesLike, codec: MessagingCodecAdapter): string {
+  return codec.ss58FromPublic(hexBytes(accountHex(account, codec)), 42)
+}
 
-function normalizeAuthorsInput(
+function normalizeAuthors(
   authors: MessagingBytesLike | MessagingBytesLike[],
   codec: MessagingCodecAdapter,
 ): string[] {
@@ -272,40 +265,21 @@ function normalizeAuthorsInput(
   return list.map(a => accountHex(a, codec))
 }
 
-function resolveBefore(
-  before?: [number, MessagingBytesLike],
-  cursor?: [number, MessagingBytesLike],
-  until?: number,
-): [number, string] | undefined {
-  if (before != null && cursor != null) {
-    throw new MessagingError("pass either 'cursor' or 'before', not both", 'type')
+function pageFields(options: {
+  since?: number
+  until?: number
+  cursor?: [number, MessagingBytesLike]
+  limit?: number
+}): { since?: number; before?: [number, string]; limit?: number } {
+  const out: { since?: number; before?: [number, string]; limit?: number } = {}
+  if (options.since !== undefined) out.since = Math.trunc(options.since)
+  if (options.cursor !== undefined) {
+    out.before = [Math.trunc(options.cursor[0]), toHex(options.cursor[1], 32, 'cursor')]
+  } else if (options.until !== undefined) {
+    out.before = [Math.trunc(options.until), `0x${'ff'.repeat(32)}`]
   }
-  const raw = cursor ?? before
-  const explicit: [number, string] | undefined = raw
-    ? [Math.trunc(raw[0]), toHex(raw[1], 32, 'cursorId')]
-    : undefined
-  if (until == null) return explicit
-  const untilBound: [number, string] = [Math.trunc(until) + 1, ZERO_HASH_HEX]
-  if (!explicit) return untilBound
-  if (explicit[0] < untilBound[0]) return explicit
-  if (explicit[0] > untilBound[0]) return untilBound
-  return explicit[1] <= untilBound[1] ? explicit : untilBound
-}
-
-export function foldActiveBans(actions: VerifiedModAction[]): string[] {
-  const latest = new Map<string, { timeMs: number; id: string; active: boolean }>()
-  for (const item of actions) {
-    if (item.action.kind !== 'ban') continue
-    const prev = latest.get(item.action.account)
-    const newer = !prev || item.timeMs > prev.timeMs || (item.timeMs === prev.timeMs && item.id > prev.id)
-    if (newer) {
-      latest.set(item.action.account, { timeMs: item.timeMs, id: item.id, active: item.action.active })
-    }
-  }
-  return [...latest.entries()]
-    .filter(([, v]) => v.active)
-    .sort((a, b) => (b[1].timeMs !== a[1].timeMs ? b[1].timeMs - a[1].timeMs : b[1].id.localeCompare(a[1].id)))
-    .map(([k]) => k)
+  if (options.limit !== undefined) out.limit = Math.trunc(options.limit)
+  return out
 }
 
 export function scopePublic(spaceId: MessagingBytesLike, channelId = 0): MessagingScope {
@@ -321,224 +295,107 @@ export function scopePrivate(topic: MessagingBytesLike): MessagingScope {
 }
 
 export function filterIds(ids: MessagingBytesLike[]): MessagingFilter {
-  return { type: 'ids', ids: ids.map(id => toHex(id, 32, 'id')) }
-}
-
-export interface MessagingCodecAdapter {
-  publicKeyFromSs58(address: string): Uint8Array
-  ss58FromPublic(publicKey: Uint8Array, format?: number): string
-}
-
-export interface MessagingHostClient {
-  genesisHash(): Promise<string>
-  rpc<T = unknown>(method: string, params?: unknown[]): Promise<T>
-  query(pallet: string, item: string, params?: unknown[]): Promise<unknown>
-  runtime(api: string, method: string, params?: unknown[]): Promise<unknown>
-  execute(intent: { op: string; [key: string]: unknown }, wallet: unknown, options?: Record<string, unknown>): Promise<unknown>
-  readonly transport: {
-    subscribe(
-      subscribeMethod: string,
-      params: unknown[],
-      unsubscribeMethod: string,
-      options?: Record<string, unknown>,
-    ): Promise<AsyncIterable<unknown> & { unsubscribe(): Promise<void> }>
-  }
-}
-
-function accountHex(account: MessagingBytesLike, codec: MessagingCodecAdapter): string {
-  if (account instanceof Uint8Array) return toHex(account, 32, 'account')
-  const trimmed = account.trim()
-  if (/^0x[0-9a-fA-F]{64}$/.test(trimmed) || /^[0-9a-fA-F]{64}$/.test(trimmed)) {
-    return toHex(trimmed, 32, 'account')
-  }
-  return bytesHex(codec.publicKeyFromSs58(trimmed))
-}
-
-function accountSs58(account: MessagingBytesLike, codec: MessagingCodecAdapter): string {
-  if (typeof account === 'string') {
-    const trimmed = account.trim()
-    if (!/^0x[0-9a-fA-F]{64}$/.test(trimmed) && !/^[0-9a-fA-F]{64}$/.test(trimmed)) {
-      codec.publicKeyFromSs58(trimmed)
-      return trimmed
-    }
-  }
-  return codec.ss58FromPublic(hexBytes(accountHex(account, codec)))
-}
-
-function formatModActionOut(action: ModAction, codec: MessagingCodecAdapter): ModAction {
-  if (action.kind === 'ban') {
-    return { ...action, account: accountSs58(action.account, codec) }
-  }
-  return action
+  return { type: 'ids', ids: ids.map(h => toHex(h, 32, 'statementId')) }
 }
 
 function parseSubmitResult(raw: unknown): StatementSubmitResult {
   if (typeof raw === 'string') return { status: raw, ok: raw === 'new' || raw === 'known' }
-  if (raw != null && typeof raw === 'object') {
-    const rec = raw as { status?: string; reason?: string }
-    const status = String(rec.status ?? '')
-    return { status, reason: rec.reason, ok: status === 'new' || status === 'known' }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { status?: string; reason?: string }
+    const status = String(obj.status ?? 'unknown')
+    return { status, reason: obj.reason, ok: status === 'new' || status === 'known' }
   }
   throw new MessagingError(`unexpected statement_submit response: ${String(raw)}`)
 }
 
 function parseStatementPage(raw: unknown): StatementPage {
-  const rec = (raw ?? {}) as { statements?: string[]; nextCursor?: [number, string]; truncated?: boolean }
+  const obj = (raw ?? {}) as { statements?: unknown[]; nextCursor?: [number, string] | null; truncated?: boolean }
+  const nc = Array.isArray(obj.nextCursor) && obj.nextCursor.length === 2
+    ? ([Number(obj.nextCursor[0]), String(obj.nextCursor[1])] as [number, string])
+    : null
   return {
-    statements: (rec.statements ?? []).map(String),
-    nextCursor: rec.nextCursor ? [Number(rec.nextCursor[0]), String(rec.nextCursor[1])] : null,
-    truncated: Boolean(rec.truncated),
+    statements: Array.isArray(obj.statements) ? obj.statements.map(String) : [],
+    nextCursor: nc,
+    truncated: Boolean(obj.truncated),
   }
 }
 
 function parseStatementStatus(raw: unknown): StatementStatus {
-  const rec = (raw ?? {}) as {
-    archive?: boolean
-    retentionMs?: number
-    maxStoreBytes?: number
-    globalBytes?: number
-    diskHorizonMs?: number
-    caughtUp?: boolean
-    account?: {
-      usedBytes?: number
-      budgetBytes?: number
-      remainingBytes?: number
-      tokenBucketBytes?: number
-    } | null
-  }
+  const obj = (raw ?? {}) as Record<string, any>
+  const acc = obj.account && typeof obj.account === 'object' ? obj.account : null
   return {
-    archive: Boolean(rec.archive),
-    retentionMs: Number(rec.retentionMs ?? 0),
-    maxStoreBytes: Number(rec.maxStoreBytes ?? 0),
-    globalBytes: Number(rec.globalBytes ?? 0),
-    diskHorizonMs: Number(rec.diskHorizonMs ?? 0),
-    caughtUp: Boolean(rec.caughtUp),
-    account: rec.account
+    archive: Boolean(obj.archive),
+    retentionMs: Number(obj.retentionMs ?? 0),
+    maxStoreBytes: Number(obj.maxStoreBytes ?? 0),
+    globalBytes: Number(obj.globalBytes ?? 0),
+    diskHorizonMs: Number(obj.diskHorizonMs ?? 0),
+    caughtUp: Boolean(obj.caughtUp),
+    account: acc
       ? {
-          usedBytes: Number(rec.account.usedBytes ?? 0),
-          budgetBytes: Number(rec.account.budgetBytes ?? 0),
-          remainingBytes: Number(rec.account.remainingBytes ?? 0),
-          tokenBucketBytes: Number(rec.account.tokenBucketBytes ?? 0),
+          usedBytes: Number(acc.usedBytes ?? 0),
+          budgetBytes: Number(acc.budgetBytes ?? 0),
+          remainingBytes: Number(acc.remainingBytes ?? 0),
+          tokenBucketBytes: Number(acc.tokenBucketBytes ?? 0),
         }
       : null,
   }
 }
 
 function parseStatementEvent(raw: unknown): StatementEvent {
-  const rec = (raw ?? {}) as { page?: unknown; caughtUp?: boolean; statement?: string }
-  if ('page' in rec) return { kind: 'page', page: parseStatementPage(rec.page) }
-  if ('caughtUp' in rec) return { kind: 'caughtUp', caughtUp: Boolean(rec.caughtUp) }
-  if ('statement' in rec) return { kind: 'statement', statement: String(rec.statement) }
-  throw new MessagingError(`unexpected statement_event payload: ${JSON.stringify(raw)}`)
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+    if ('page' in obj) return { kind: 'page', page: parseStatementPage(obj.page) }
+    if ('caughtUp' in obj) return { kind: 'caughtUp', caughtUp: Boolean(obj.caughtUp) }
+    if ('statement' in obj) return { kind: 'statement', statement: String(obj.statement) }
+  }
+  throw new MessagingError(`unexpected statement_subscribe event: ${String(raw)}`)
 }
 
-function createSubscription<T>(
-  run: (
-    emit: (value: T) => void,
-    setCleanup: (cleanup: () => Promise<void>) => void,
-  ) => Promise<void>,
+async function* rpcEventStream(
+  client: MessagingHostClient,
+  filter: MessagingFilter,
   signal?: AbortSignal,
-): MessagingSubscription<T> {
-  const queue: T[] = []
-  let waiters: Array<(res: IteratorResult<T>) => void> = []
-  let finished = false
-  let failure: unknown = null
-  let cleanup: (() => Promise<void>) | null = null
-  let cleanupPromise: Promise<void> | null = null
-
-  const wakeAllDone = () => {
-    const pending = waiters
-    waiters = []
-    for (const resolve of pending) resolve({ value: undefined as unknown as T, done: true })
+): AsyncGenerator<StatementEvent> {
+  const queue: StatementEvent[] = []
+  let wake: (() => void) | null = null
+  let closed = false
+  let unsub: (() => Promise<void>) | null = null
+  const onAbort = () => {
+    closed = true
+    wake?.()
   }
-
-  const emit = (value: T) => {
-    if (finished) return
-    const waiter = waiters.shift()
-    if (waiter) waiter({ value, done: false })
-    else queue.push(value)
-  }
-
-  const unsubscribe = (): Promise<void> => {
-    finished = true
-    wakeAllDone()
-    if (!cleanupPromise) {
-      cleanupPromise = cleanup ? cleanup().catch(() => {}) : Promise.resolve()
-    }
-    return cleanupPromise
-  }
-
-  const onAbort = () => { void unsubscribe() }
-  if (signal) {
-    if (signal.aborted) finished = true
-    else signal.addEventListener('abort', onAbort, { once: true })
-  }
-
-  if (!finished) {
-    void run(emit, fn => {
-      cleanup = fn
-      if (finished) void unsubscribe()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    unsub = await client.rpcSubscribe('statement_subscribe', [filter], 'statement_unsubscribe', raw => {
+      if (closed) return
+      queue.push(parseStatementEvent(raw))
+      const w = wake
+      wake = null
+      w?.()
     })
-      .catch(err => {
-        if (!finished) failure = err
-      })
-      .finally(() => {
-        if (signal) signal.removeEventListener('abort', onAbort)
-        finished = true
-        wakeAllDone()
-      })
-  }
-
-  return {
-    unsubscribe,
-    [Symbol.asyncIterator](): AsyncIterator<T> {
-      return {
-        next(): Promise<IteratorResult<T>> {
-          if (queue.length > 0) return Promise.resolve({ value: queue.shift()!, done: false })
-          if (failure != null) {
-            const err = failure
-            failure = null
-            return Promise.reject(err)
-          }
-          if (finished) return Promise.resolve({ value: undefined as unknown as T, done: true })
-          return new Promise(resolve => { waiters.push(resolve) })
-        },
-        async return(): Promise<IteratorResult<T>> {
-          await unsubscribe()
-          return { value: undefined as unknown as T, done: true }
-        },
+    while (!closed) {
+      while (queue.length > 0) {
+        yield queue.shift()!
+        if (closed) return
       }
-    },
+      await new Promise<void>(resolve => {
+        wake = resolve
+      })
+    }
+  } finally {
+    closed = true
+    signal?.removeEventListener('abort', onAbort)
+    if (unsub) await unsub().catch(() => {})
   }
 }
 
 export class MessagingClient {
-  private readonly slotClock = new Map<string, number>()
+  private cachedGenesis: string | null = null
 
   constructor(
     private readonly client: MessagingHostClient,
     private readonly codec: MessagingCodecAdapter,
   ) {}
-
-  private nextTimeMs(slotKey: string | null, timeMs?: number): number {
-    if (timeMs != null) return Math.trunc(timeMs)
-    const now = Date.now()
-    if (slotKey == null) return now
-    const prev = this.slotClock.get(slotKey) ?? 0
-    const ts = now > prev ? now : prev + 1
-    this.slotClock.set(slotKey, ts)
-    return ts
-  }
-
-  private async resolveSpaceId(space: MessagingSpaceRef): Promise<string> {
-    if (space === null || typeof space === 'number') {
-      for (const info of await this.spaces()) {
-        if (info.netuid === space) return info.id
-      }
-      throw new MessagingError(`no live messaging space for netuid=${String(space)}`, 'not_found')
-    }
-    return toHex(space, 32, 'spaceId')
-  }
 
   filterScopes(
     scopes: MessagingScope[],
@@ -546,20 +403,13 @@ export class MessagingClient {
       authors?: MessagingBytesLike | MessagingBytesLike[]
       since?: number
       until?: number
-      before?: [number, MessagingBytesLike]
       cursor?: [number, MessagingBytesLike]
       limit?: number
     } = {},
   ): MessagingFilter {
-    const before = resolveBefore(options.before, options.cursor, options.until)
-    return {
-      type: 'scopes',
-      scopes,
-      ...(options.authors != null ? { authors: normalizeAuthorsInput(options.authors, this.codec) } : {}),
-      ...(options.since != null ? { since: Math.trunc(options.since) } : {}),
-      ...(before ? { before } : {}),
-      ...(options.limit != null ? { limit: Math.trunc(options.limit) } : {}),
-    }
+    const flt: MessagingFilter = { type: 'scopes', scopes: [...scopes], ...pageFields(options) }
+    if (options.authors !== undefined) flt.authors = normalizeAuthors(options.authors, this.codec)
+    return flt
   }
 
   filterAuthors(
@@ -567,118 +417,68 @@ export class MessagingClient {
     options: {
       since?: number
       until?: number
-      before?: [number, MessagingBytesLike]
       cursor?: [number, MessagingBytesLike]
       limit?: number
     } = {},
   ): MessagingFilter {
-    const before = resolveBefore(options.before, options.cursor, options.until)
-    return {
-      type: 'authors',
-      authors: normalizeAuthorsInput(authors, this.codec),
-      ...(options.since != null ? { since: Math.trunc(options.since) } : {}),
-      ...(before ? { before } : {}),
-      ...(options.limit != null ? { limit: Math.trunc(options.limit) } : {}),
-    }
+    return { type: 'authors', authors: normalizeAuthors(authors, this.codec), ...pageFields(options) }
   }
 
   async genesisHash(): Promise<string> {
-    return toHex(await this.client.genesisHash(), 32, 'genesisHash')
+    if (!this.cachedGenesis) {
+      this.cachedGenesis = toHex(await this.client.genesisHash(), 32, 'genesis')
+    }
+    return this.cachedGenesis
   }
 
-  // --- On-chain authority ---------------------------------------------------
-
-  async addProxy(
-    wallet: unknown,
-    delegate: MessagingBytesLike,
-    options: { delay?: number; waitForFinalization?: boolean } = {},
-  ): Promise<unknown> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['delay', 'waitForFinalization'], 'addProxy')
-    return this.client.execute(
-      {
-        op: 'add_proxy',
-        delegate_ss58: accountSs58(delegate, this.codec),
-        proxy_type: 'Messaging',
-        delay: Math.trunc(options.delay ?? 0),
-      },
-      wallet,
-      { waitForFinalization: options.waitForFinalization ?? true },
-    )
-  }
-
-  async removeProxy(
-    wallet: unknown,
-    delegate: MessagingBytesLike,
-    options: { delay?: number; waitForFinalization?: boolean } = {},
-  ): Promise<unknown> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['delay', 'waitForFinalization'], 'removeProxy')
-    return this.client.execute(
-      {
-        op: 'remove_proxy',
-        delegate_ss58: accountSs58(delegate, this.codec),
-        proxy_type: 'Messaging',
-        delay: Math.trunc(options.delay ?? 0),
-      },
-      wallet,
-      { waitForFinalization: options.waitForFinalization ?? true },
-    )
-  }
-
-  async configureSpace(
-    wallet: unknown,
-    netuid: number | null,
-    channels: Array<{ id: number; name: string; post?: unknown }>,
-    moderators: string[] = [],
-    options: { waitForFinalization?: boolean } = {},
-  ): Promise<unknown> {
-    return this.client.execute(
-      { op: 'set_messaging_space', netuid, channels, moderators },
-      wallet,
-      { waitForFinalization: options.waitForFinalization ?? true },
-    )
-  }
+  // --- Chain reads & proxy encryption-key resolution ------------------------
 
   async spaces(): Promise<MessagingSpaceInfo[]> {
-    const rows = (await this.client.runtime('MessagingRuntimeApi', 'messaging_spaces', [])) as any[] ?? []
-    const toText = (v: unknown) => typeof v === 'string' ? v : new TextDecoder().decode(v instanceof Uint8Array ? v : Uint8Array.from(v as number[]))
-    return rows.map((row: any) => ({
-      netuid: row.netuid == null ? null : Number(row.netuid),
-      id: toHex(row.id instanceof Uint8Array ? row.id : typeof row.id === 'string' ? row.id : Uint8Array.from(row.id), 32),
-      owner: row.owner == null ? null : String(row.owner),
-      channels: (row.channels ?? []).map((ch: any) => ({ id: Number(ch.id), name: toText(ch.name), post: ch.post })),
-      moderators: (row.moderators ?? []).map(String),
+    const raw = (await this.client.runtime('MessagingRuntimeApi', 'messaging_spaces', [])) as any[]
+    return (raw ?? []).map(sp => ({
+      netuid: sp.netuid == null ? null : Number(sp.netuid),
+      id: toHex(sp.id, 32, 'spaceId'),
+      owner: sp.owner == null ? null : accountSs58(sp.owner, this.codec),
+      channels: (sp.channels ?? []).map((ch: any) => ({
+        id: Number(ch.id),
+        name: typeof ch.name === 'string' ? ch.name : (decodeUtf8(new Uint8Array(ch.name ?? [])) ?? ''),
+        post: ch.post,
+      })),
+      moderators: (sp.moderators ?? []).map((m: any) => accountSs58(m, this.codec)),
     }))
   }
 
   async canSign(author: MessagingBytesLike, signer: MessagingBytesLike): Promise<boolean> {
-    const authorHex = accountHex(author, this.codec)
-    const signerHex = accountHex(signer, this.codec)
-    if (authorHex === signerHex) return true
-    const value = await this.client.runtime('MessagingRuntimeApi', 'messaging_can_sign', [
-      accountSs58(authorHex, this.codec),
-      accountSs58(signerHex, this.codec),
-    ])
-    return Boolean(value)
+    const a = accountHex(author, this.codec)
+    const s = accountHex(signer, this.codec)
+    if (a === s) return true
+    return Boolean(
+      await this.client.runtime('MessagingRuntimeApi', 'messaging_can_sign', [
+        accountSs58(a, this.codec),
+        accountSs58(s, this.codec),
+      ]),
+    )
   }
 
   async budget(account: MessagingBytesLike): Promise<number> {
-    const value = await this.client.runtime('MessagingRuntimeApi', 'messaging_budget', [accountSs58(account, this.codec)])
-    return Number(value ?? 0)
+    return Number(
+      await this.client.runtime('MessagingRuntimeApi', 'messaging_budget', [accountSs58(account, this.codec)]),
+    )
   }
 
   async canPost(account: MessagingBytesLike, netuid: number | null = null, channelId = 0): Promise<boolean> {
-    const value = await this.client.runtime('MessagingRuntimeApi', 'messaging_can_post', [
-      accountSs58(account, this.codec),
-      netuid,
-      Math.trunc(channelId),
-    ])
-    return Boolean(value)
+    return Boolean(
+      await this.client.runtime('MessagingRuntimeApi', 'messaging_can_post', [
+        accountSs58(account, this.codec),
+        netuid,
+        Math.trunc(channelId),
+      ]),
+    )
   }
 
   async resolveEncryptionKey(account: MessagingBytesLike): Promise<string> {
     const accHex = accountHex(account, this.codec)
-    const accSs58 = accountSs58(accHex, this.codec)
-    const raw = (await this.client.query('Proxy', 'Proxies', [accSs58])) as any
+    const raw = (await this.client.query('Proxy', 'Proxies', [accountSs58(accHex, this.codec)])) as any
     const rows = Array.isArray(raw) ? raw[0] : null
     if (Array.isArray(rows)) {
       for (const entry of rows) {
@@ -694,7 +494,7 @@ export class MessagingClient {
     return accHex
   }
 
-  // --- Raw statement store RPC & helpers ------------------------------------
+  // --- Low-level statement store RPC ----------------------------------------
 
   async submitStatement(raw: MessagingBytesLike): Promise<StatementSubmitResult> {
     return parseSubmitResult(await this.client.rpc('statement_submit', [toHex(raw)]))
@@ -709,209 +509,160 @@ export class MessagingClient {
     return parseStatementStatus(await this.client.rpc('statement_status', [param]))
   }
 
-  subscribeStatements(filter: MessagingFilter, options: { signal?: AbortSignal } = {}): MessagingSubscription<StatementEvent> {
-    return createSubscription(async (emit, setCleanup) => {
-      const sub = await this.client.transport.subscribe('statement_subscribe', [filter], 'statement_unsubscribe', {
-        signal: options.signal,
-        resubscribe: false,
-      })
-      setCleanup(() => sub.unsubscribe())
-      for await (const item of sub) {
-        if (item != null && typeof item === 'object') emit(parseStatementEvent(item))
-      }
-    }, options.signal)
-  }
-
-  decodeStatementHeader(raw: MessagingBytesLike): Record<string, unknown> {
-    return messagingCall('statement.decode_header', { raw: toHex(raw) })
+  subscribeStatements(
+    filter: MessagingFilter,
+    options: { signal?: AbortSignal } = {},
+  ): AsyncGenerator<StatementEvent> {
+    return rpcEventStream(this.client, filter, options.signal)
   }
 
   async verifyStatement(raw: MessagingBytesLike): Promise<Record<string, unknown>> {
-    const verified = messagingCall<Record<string, unknown>>('statement.verify', {
-      genesis: await this.genesisHash(),
-      raw: toHex(raw),
-    })
-    if (!(await this.canSign(String(verified.author), String(verified.signer)))) {
-      throw new MessagingError('signer is not authorized for statement author', 'invalid_signature')
-    }
-    return verified
+    return messagingCall('statement.verify', { genesis: await this.genesisHash(), raw: toHex(raw) })
   }
 
   async signRawStatement(
     signer: MessagingSigner,
     scope: MessagingScope,
-    data: MessagingBytesLike,
+    data: string | Uint8Array,
     options: { author?: MessagingBytesLike | null; channel?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean } = {},
   ): Promise<{ hash: string; raw: string }> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['author', 'channel', 'timeMs', 'useHotkey'], 'signRawStatement')
-    const kp = resolveKeypair(signer, options.useHotkey ?? false)
     const payload: Record<string, unknown> = {
       genesis: await this.genesisHash(),
       scope,
-      channel: options.channel == null ? null : toHex(options.channel, 32, 'channel'),
-      timeMs: options.timeMs ?? Date.now(),
-      data: toHex(data),
-    }
-    if (options.author != null) payload.author = accountHex(options.author, this.codec)
-    return messagingCall('statement.sign_raw', payload, kp)
-  }
-
-  // --- Internal helpers -----------------------------------------------------
-
-  private async checkSigner(authorHex: string, signerHex: string, cache: Map<string, boolean>): Promise<boolean> {
-    if (authorHex === signerHex) return true
-    const key = `${authorHex}:${signerHex}`
-    if (cache.has(key)) return cache.get(key)!
-    const ok = await this.canSign(authorHex, signerHex)
-    cache.set(key, ok)
-    return ok
-  }
-
-  private toVerifiedMessage(
-    opened: any,
-    extra: { spaceId?: string | null; channelId?: number | null } = {},
-  ): VerifiedMessage {
-    const data = hexBytes(String(opened.data))
-    return {
-      id: String(opened.hash),
-      author: accountSs58(opened.author, this.codec),
-      authorHex: String(opened.author),
-      signer: String(opened.signer),
-      timeMs: Number(opened.time),
-      data,
-      text: decodeUtf8(data),
-      ...(extra.spaceId !== undefined ? { spaceId: extra.spaceId } : {}),
-      ...(extra.channelId !== undefined ? { channelId: extra.channelId } : {}),
-    }
-  }
-
-  private async *iterMessages(
-    buildFilter: (cursor?: [number, string]) => MessagingFilter,
-    decodeBatch: (raws: string[]) => Promise<VerifiedMessage[]>,
-    maxItems?: number,
-  ): AsyncIterable<VerifiedMessage> {
-    let cursor: [number, string] | undefined
-    let yielded = 0
-    while (true) {
-      const page = await this.readStatements(buildFilter(cursor))
-      for (const msg of await decodeBatch(page.statements)) {
-        yield msg
-        yielded += 1
-        if (maxItems != null && yielded >= maxItems) return
-      }
-      if (!page.truncated || !page.nextCursor || (cursor && page.nextCursor[0] === cursor[0] && page.nextCursor[1] === cursor[1])) {
-        return
-      }
-      cursor = page.nextCursor
-    }
-  }
-
-  private subscribeMessages(
-    setup: () => Promise<{ filter: MessagingFilter; decode: (raws: string[]) => Promise<VerifiedMessage[]> } | null>,
-    signal?: AbortSignal,
-  ): MessagingSubscription<LiveMessageEvent> {
-    return createSubscription(async (emit, setCleanup) => {
-      const resolved = await setup()
-      if (!resolved) return
-      const sub = this.subscribeStatements(resolved.filter, { signal })
-      setCleanup(() => sub.unsubscribe())
-      for await (const evt of sub) {
-        if (evt.kind === 'page') {
-          const messages = await resolved.decode(evt.page.statements)
-          emit({ kind: 'page', page: { messages, nextCursor: evt.page.nextCursor, truncated: evt.page.truncated } })
-        } else if (evt.kind === 'caughtUp') {
-          emit({ kind: 'caughtUp', caughtUp: evt.caughtUp })
-        } else {
-          for (const message of await resolved.decode([evt.statement])) emit({ kind: 'message', message })
-        }
-      }
-    }, signal)
-  }
-
-  // --- Public channels & moderation -----------------------------------------
-
-  async sendPublic(
-    signer: MessagingSigner,
-    space: MessagingSpaceRef,
-    data: string | Uint8Array,
-    options: {
-      channelId?: number
-      author?: MessagingBytesLike | null
-      timeMs?: number
-      useHotkey?: boolean
-      check?: boolean
-    } = {},
-  ): Promise<SentStatement> {
-    rejectUnknownOptions(
-      options as Record<string, unknown>,
-      ['channelId', 'author', 'timeMs', 'useHotkey', 'check'],
-      'sendPublic',
-    )
-    const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const spaceHex = await this.resolveSpaceId(space)
-    const payload: Record<string, unknown> = {
-      genesis: await this.genesisHash(),
-      space: spaceHex,
-      channelId: Math.trunc(options.channelId ?? 0),
       timeMs: options.timeMs ?? Date.now(),
       data: payloadHex(data),
     }
     if (options.author != null) payload.author = accountHex(options.author, this.codec)
-    const built = messagingCall<{ hash: string; raw: string }>('public.build_message', payload, kp)
-    const result = await this.submitStatement(built.raw)
-    checkSubmit(result, built.hash, options.check ?? true)
-    return { id: built.hash, raw: built.raw, result }
+    if (options.channel != null) payload.channel = toHex(options.channel, 32, 'channel')
+    return messagingCall('statement.sign_raw', payload, signer, options.useHotkey ?? false)
+  }
+
+  // --- Internal helpers -----------------------------------------------------
+
+  private async resolveSpaceId(space: MessagingSpaceRef): Promise<string> {
+    if (space === null || typeof space === 'number') {
+      const match = (await this.spaces()).find(s => s.netuid === space)
+      if (!match) {
+        throw new MessagingError(
+          `no live messaging space for ${space === null ? 'general space' : `subnet ${space}`}`,
+          'unknown_space',
+        )
+      }
+      return match.id
+    }
+    return toHex(space, 32, 'spaceId')
+  }
+
+  private async checkSigner(authorHex: string, signerHex: string, cache: Map<string, boolean>): Promise<boolean> {
+    if (authorHex === signerHex) return true
+    const key = `${authorHex}:${signerHex}`
+    let ok = cache.get(key)
+    if (ok === undefined) {
+      ok = await this.canSign(authorHex, signerHex)
+      cache.set(key, ok)
+    }
+    return ok
+  }
+
+  private toMessage(opened: any, extra: { spaceId?: string; channelId?: number } = {}): VerifiedMessage {
+    const authorHex = String(opened.author)
+    const data = hexBytes(String(opened.data))
+    return {
+      id: String(opened.hash),
+      author: accountSs58(authorHex, this.codec),
+      authorHex,
+      signer: String(opened.signer),
+      timeMs: Number(opened.time),
+      data,
+      text: decodeUtf8(data),
+      ...extra,
+    }
+  }
+
+  private async *streamMessages(
+    filter: MessagingFilter,
+    openBatch: (raws: string[], cache: Map<string, boolean>) => Promise<VerifiedMessage[]>,
+    signal?: AbortSignal,
+  ): AsyncGenerator<LiveMessageEvent> {
+    const cache = new Map<string, boolean>()
+    for await (const ev of this.subscribeStatements(filter, { signal })) {
+      if (ev.kind === 'page') {
+        const messages = await openBatch(ev.page.statements, cache)
+        yield {
+          kind: 'page',
+          page: { messages, nextCursor: ev.page.nextCursor, truncated: ev.page.truncated },
+        }
+      } else if (ev.kind === 'caughtUp') {
+        yield ev
+      } else {
+        for (const message of await openBatch([ev.statement], cache)) {
+          yield { kind: 'message', message }
+        }
+      }
+    }
   }
 
   private async openPublicBatch(
     raws: string[],
     genesis: string,
-    signerCache: Map<string, boolean>,
+    cache: Map<string, boolean>,
     expected: { space?: string; channels?: Set<number> } = {},
   ): Promise<VerifiedMessage[]> {
     const out: VerifiedMessage[] = []
     for (const raw of raws) {
+      let ver: any
       try {
-        const hdr = this.decodeStatementHeader(raw)
-        const scope = hdr.scope as { kind?: string; space?: string; channelId?: number } | undefined
-        if (!scope || scope.kind !== 'public' || !scope.space || scope.channelId == null) continue
-        const sp = String(scope.space)
-        const ch = Math.trunc(Number(scope.channelId))
-        if (expected.space != null && sp !== expected.space) continue
-        if (expected.channels != null && !expected.channels.has(ch)) continue
-        if (!(await this.checkSigner(String(hdr.author), String(hdr.signer), signerCache))) continue
-        const opened = messagingCall('public.open_message', { genesis, raw, space: sp, channelId: ch })
-        out.push(this.toVerifiedMessage(opened, { spaceId: sp, channelId: ch }))
+        ver = messagingCall('statement.verify', { genesis, raw })
       } catch (err) {
         if (err instanceof MessagingError) continue
         throw err
       }
+      const scope = ver.scope as { kind?: string; space?: string; channelId?: number } | undefined
+      if (!scope || scope.kind !== 'public' || ver.channel != null || !scope.space || scope.channelId == null) {
+        continue
+      }
+      const sp = String(scope.space)
+      const ch = Math.trunc(Number(scope.channelId))
+      if (expected.space != null && sp !== expected.space) continue
+      if (expected.channels != null && !expected.channels.has(ch)) continue
+      if (!(await this.checkSigner(String(ver.author), String(ver.signer), cache))) continue
+      out.push(this.toMessage(ver, { spaceId: sp, channelId: ch }))
     }
     return out
   }
 
   private async resolvePublicChannels(
-    spaceHex: string,
+    space: MessagingSpaceRef,
     channelId: number | null | undefined,
     channels?: number[],
-  ): Promise<number[]> {
-    if (channels != null) return [...new Set(channels.map(c => Math.trunc(c)))]
-    if (channelId !== null && channelId !== undefined) return [Math.trunc(channelId)]
+  ): Promise<{ spaceHex: string; chIds: number[] }> {
+    const spaceHex = await this.resolveSpaceId(space)
+    if (channels != null) return { spaceHex, chIds: [...new Set(channels.map(c => Math.trunc(c)))] }
+    if (channelId !== null && channelId !== undefined) return { spaceHex, chIds: [Math.trunc(channelId)] }
     const match = (await this.spaces()).find(s => s.id === spaceHex)
-    return match ? match.channels.map(c => c.id) : []
+    return { spaceHex, chIds: match ? match.channels.map(c => c.id) : [] }
   }
 
-  async getPublicMessages(ids: MessagingBytesLike[]): Promise<VerifiedMessage[]> {
-    const unique = [...new Set(ids.map(id => toHex(id, 32, 'id')))]
-    if (!unique.length) return []
-    const genesis = await this.genesisHash()
-    const signerCache = new Map<string, boolean>()
-    const out: VerifiedMessage[] = []
-    for (let i = 0; i < unique.length; i += 128) {
-      const page = await this.readStatements(filterIds(unique.slice(i, i + 128)))
-      out.push(...await this.openPublicBatch(page.statements, genesis, signerCache))
+  // --- Public channels ------------------------------------------------------
+
+  async sendPublic(
+    signer: MessagingSigner,
+    space: MessagingSpaceRef,
+    data: string | Uint8Array,
+    options: { channelId?: number; author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+  ): Promise<SentStatement> {
+    const payload: Record<string, unknown> = {
+      genesis: await this.genesisHash(),
+      space: await this.resolveSpaceId(space),
+      channelId: Math.trunc(options.channelId ?? 0),
+      timeMs: options.timeMs ?? Date.now(),
+      data: payloadHex(data),
     }
-    return out
+    if (options.author != null) payload.author = accountHex(options.author, this.codec)
+    const built = messagingCall<{ hash: string; raw: string }>('public.build_message', payload, signer, options.useHotkey ?? false)
+    const result = await this.submitStatement(built.raw)
+    checkSubmit(result, built.hash, options.check ?? true)
+    return { id: built.hash, raw: built.raw, result }
   }
 
   async readPublic(
@@ -922,60 +673,27 @@ export class MessagingClient {
       authors?: MessagingBytesLike | MessagingBytesLike[]
       since?: number
       until?: number
-      before?: [number, MessagingBytesLike]
       cursor?: [number, MessagingBytesLike]
       limit?: number
     } = {},
   ): Promise<MessagePage> {
-    rejectUnknownOptions(
-      options as Record<string, unknown>,
-      ['channelId', 'channels', 'authors', 'since', 'until', 'before', 'cursor', 'limit'],
-      'readPublic',
+    const { spaceHex, chIds } = await this.resolvePublicChannels(
+      space,
+      options.channelId === undefined ? 0 : options.channelId,
+      options.channels,
     )
-    const spaceHex = await this.resolveSpaceId(space)
-    const channelIds = await this.resolvePublicChannels(spaceHex, options.channelId === undefined ? 0 : options.channelId, options.channels)
-    if (!channelIds.length) return { messages: [], nextCursor: null, truncated: false }
-    const genesis = await this.genesisHash()
-    const page = await this.readStatements(this.filterScopes(channelIds.map(ch => scopePublic(spaceHex, ch)), options))
-    const messages = await this.openPublicBatch(page.statements, genesis, new Map(), {
+    if (chIds.length === 0) return { messages: [], nextCursor: null, truncated: false }
+    const page = await this.readStatements(
+      this.filterScopes(chIds.map(id => scopePublic(spaceHex, id)), options),
+    )
+    const messages = await this.openPublicBatch(page.statements, await this.genesisHash(), new Map(), {
       space: spaceHex,
-      channels: new Set(channelIds),
+      channels: new Set(chIds),
     })
     return { messages, nextCursor: page.nextCursor, truncated: page.truncated }
   }
 
-  async *iterPublic(
-    space: MessagingSpaceRef = null,
-    options: {
-      channelId?: number | null
-      channels?: number[]
-      authors?: MessagingBytesLike | MessagingBytesLike[]
-      since?: number
-      until?: number
-      pageSize?: number
-      maxItems?: number
-    } = {},
-  ): AsyncIterable<VerifiedMessage> {
-    rejectUnknownOptions(
-      options as Record<string, unknown>,
-      ['channelId', 'channels', 'authors', 'since', 'until', 'pageSize', 'maxItems'],
-      'iterPublic',
-    )
-    const spaceHex = await this.resolveSpaceId(space)
-    const channelIds = await this.resolvePublicChannels(spaceHex, options.channelId === undefined ? 0 : options.channelId, options.channels)
-    if (!channelIds.length) return
-    const genesis = await this.genesisHash()
-    const scopes = channelIds.map(ch => scopePublic(spaceHex, ch))
-    const expected = { space: spaceHex, channels: new Set(channelIds) }
-    const signerCache = new Map<string, boolean>()
-    yield* this.iterMessages(
-      cursor => this.filterScopes(scopes, { authors: options.authors, since: options.since, until: options.until, cursor, limit: options.pageSize ?? 100 }),
-      raws => this.openPublicBatch(raws, genesis, signerCache, expected),
-      options.maxItems,
-    )
-  }
-
-  subscribePublic(
+  async *subscribePublic(
     space: MessagingSpaceRef = null,
     options: {
       channelId?: number | null
@@ -985,71 +703,44 @@ export class MessagingClient {
       limit?: number
       signal?: AbortSignal
     } = {},
-  ): MessagingSubscription<LiveMessageEvent> {
-    rejectUnknownOptions(
-      options as Record<string, unknown>,
-      ['channelId', 'channels', 'authors', 'since', 'limit', 'signal'],
-      'subscribePublic',
+  ): AsyncGenerator<LiveMessageEvent> {
+    const { spaceHex, chIds } = await this.resolvePublicChannels(
+      space,
+      options.channelId === undefined ? 0 : options.channelId,
+      options.channels,
     )
-    return this.subscribeMessages(async () => {
-      const spaceHex = await this.resolveSpaceId(space)
-      const channelIds = await this.resolvePublicChannels(spaceHex, options.channelId === undefined ? 0 : options.channelId, options.channels)
-      if (!channelIds.length) return null
-      const genesis = await this.genesisHash()
-      const expected = { space: spaceHex, channels: new Set(channelIds) }
-      const signerCache = new Map<string, boolean>()
-      return {
-        filter: this.filterScopes(channelIds.map(ch => scopePublic(spaceHex, ch)), options),
-        decode: raws => this.openPublicBatch(raws, genesis, signerCache, expected),
-      }
-    }, options.signal)
+    if (chIds.length === 0) return
+    const genesis = await this.genesisHash()
+    const chSet = new Set(chIds)
+    yield* this.streamMessages(
+      this.filterScopes(chIds.map(id => scopePublic(spaceHex, id)), options),
+      (raws, c) => this.openPublicBatch(raws, genesis, c, { space: spaceHex, channels: chSet }),
+      options.signal,
+    )
   }
 
   async readByAuthor(
     authors: MessagingBytesLike | MessagingBytesLike[],
-    options: {
-      since?: number
-      until?: number
-      before?: [number, MessagingBytesLike]
-      cursor?: [number, MessagingBytesLike]
-      limit?: number
-    } = {},
+    options: { since?: number; until?: number; cursor?: [number, MessagingBytesLike]; limit?: number } = {},
   ): Promise<MessagePage> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['since', 'until', 'before', 'cursor', 'limit'], 'readByAuthor')
-    const genesis = await this.genesisHash()
     const page = await this.readStatements(this.filterAuthors(authors, options))
-    const messages = await this.openPublicBatch(page.statements, genesis, new Map())
+    const messages = await this.openPublicBatch(page.statements, await this.genesisHash(), new Map())
     return { messages, nextCursor: page.nextCursor, truncated: page.truncated }
   }
 
-  async *iterByAuthor(
+  async *subscribeByAuthor(
     authors: MessagingBytesLike | MessagingBytesLike[],
-    options: { since?: number; until?: number; pageSize?: number; maxItems?: number } = {},
-  ): AsyncIterable<VerifiedMessage> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['since', 'until', 'pageSize', 'maxItems'], 'iterByAuthor')
+    options: { since?: number; limit?: number; signal?: AbortSignal } = {},
+  ): AsyncGenerator<LiveMessageEvent> {
     const genesis = await this.genesisHash()
-    const signerCache = new Map<string, boolean>()
-    yield* this.iterMessages(
-      cursor => this.filterAuthors(authors, { since: options.since, until: options.until, cursor, limit: options.pageSize ?? 100 }),
-      raws => this.openPublicBatch(raws, genesis, signerCache),
-      options.maxItems,
+    yield* this.streamMessages(
+      this.filterAuthors(authors, options),
+      (raws, c) => this.openPublicBatch(raws, genesis, c),
+      options.signal,
     )
   }
 
-  subscribeByAuthor(
-    authors: MessagingBytesLike | MessagingBytesLike[],
-    options: { since?: number; limit?: number; signal?: AbortSignal } = {},
-  ): MessagingSubscription<LiveMessageEvent> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['since', 'limit', 'signal'], 'subscribeByAuthor')
-    return this.subscribeMessages(async () => {
-      const genesis = await this.genesisHash()
-      const signerCache = new Map<string, boolean>()
-      return {
-        filter: this.filterAuthors(authors, options),
-        decode: raws => this.openPublicBatch(raws, genesis, signerCache),
-      }
-    }, options.signal)
-  }
+  // --- Moderation -----------------------------------------------------------
 
   private async sendMod(
     signer: MessagingSigner,
@@ -1057,22 +748,14 @@ export class MessagingClient {
     action: ModAction,
     options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
   ): Promise<SentStatement> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['author', 'timeMs', 'useHotkey', 'check'], 'moderation')
-    const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const modHex = options.author != null ? accountHex(options.author, this.codec) : accountHex(kp.ss58Address, this.codec)
-    const spaceHex = await this.resolveSpaceId(space)
-    const targetKey = action.kind === 'remove' ? action.target : action.account
-    const built = messagingCall<{ hash: string; raw: string }>(
-      'public.build_mod_action',
-      {
-        genesis: await this.genesisHash(),
-        moderator: modHex,
-        space: spaceHex,
-        timeMs: this.nextTimeMs(`pubmod:${modHex}:${spaceHex}:${action.kind}:${targetKey}`, options.timeMs),
-        action,
-      },
-      kp,
-    )
+    const payload: Record<string, unknown> = {
+      genesis: await this.genesisHash(),
+      space: await this.resolveSpaceId(space),
+      timeMs: options.timeMs ?? Date.now(),
+      action,
+    }
+    if (options.author != null) payload.moderator = accountHex(options.author, this.codec)
+    const built = messagingCall<{ hash: string; raw: string }>('public.build_mod_action', payload, signer, options.useHotkey ?? false)
     const result = await this.submitStatement(built.raw)
     checkSubmit(result, built.hash, options.check ?? true)
     return { id: built.hash, raw: built.raw, result }
@@ -1083,7 +766,7 @@ export class MessagingClient {
     space: MessagingSpaceRef,
     targetId: MessagingBytesLike,
     options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
-  ) {
+  ): Promise<SentStatement> {
     return this.sendMod(signer, space, { kind: 'remove', target: toHex(targetId, 32, 'targetId') }, options)
   }
 
@@ -1092,81 +775,80 @@ export class MessagingClient {
     space: MessagingSpaceRef,
     account: MessagingBytesLike,
     options: { active?: boolean; author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
-  ) {
-    const { active = true, ...rest } = options
-    return this.sendMod(signer, space, { kind: 'ban', account: accountHex(account, this.codec), active }, rest)
+  ): Promise<SentStatement> {
+    return this.sendMod(
+      signer,
+      space,
+      { kind: 'ban', account: accountHex(account, this.codec), active: options.active ?? true },
+      options,
+    )
   }
 
-  async readModeration(
-    space: MessagingSpaceRef = null,
-    options: { since?: number; until?: number; before?: [number, MessagingBytesLike]; cursor?: [number, MessagingBytesLike]; limit?: number } = {},
+  private async openModBatch(
+    raws: string[],
+    genesis: string,
+    spaceHex: string,
+    cache: Map<string, boolean>,
   ): Promise<VerifiedModAction[]> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['since', 'until', 'before', 'cursor', 'limit'], 'readModeration')
-    const spaceHex = await this.resolveSpaceId(space)
-    const genesis = await this.genesisHash()
-    const page = await this.readStatements(this.filterScopes([scopeModeration(spaceHex)], options))
-    const signerCache = new Map<string, boolean>()
     const out: VerifiedModAction[] = []
-    for (const raw of page.statements) {
+    for (const raw of raws) {
+      let opened: any
       try {
-        const hdr = this.decodeStatementHeader(raw)
-        if (!(await this.checkSigner(String(hdr.author), String(hdr.signer), signerCache))) continue
-        const opened = messagingCall<any>('public.open_mod_action', { genesis, raw, space: spaceHex })
-        out.push({
-          id: opened.hash,
-          author: accountSs58(opened.author, this.codec),
-          authorHex: opened.author,
-          signer: opened.signer,
-          timeMs: Number(opened.time),
-          action: formatModActionOut(opened.action as ModAction, this.codec),
-        })
+        opened = messagingCall('public.open_mod_action', { genesis, raw, space: spaceHex })
       } catch (err) {
         if (err instanceof MessagingError) continue
         throw err
       }
+      if (!(await this.checkSigner(String(opened.author), String(opened.signer), cache))) continue
+      const action: ModAction = opened.action.kind === 'ban'
+        ? { kind: 'ban', account: accountSs58(opened.action.account, this.codec), active: Boolean(opened.action.active) }
+        : { kind: 'remove', target: String(opened.action.target) }
+      out.push({
+        id: String(opened.hash),
+        author: accountSs58(opened.author, this.codec),
+        authorHex: String(opened.author),
+        signer: String(opened.signer),
+        timeMs: Number(opened.time),
+        action,
+      })
     }
     return out
   }
 
+  async readModeration(
+    space: MessagingSpaceRef = null,
+    options: { since?: number; until?: number; cursor?: [number, MessagingBytesLike]; limit?: number } = {},
+  ): Promise<VerifiedModAction[]> {
+    const spaceHex = await this.resolveSpaceId(space)
+    const page = await this.readStatements(this.filterScopes([scopeModeration(spaceHex)], options))
+    return this.openModBatch(page.statements, await this.genesisHash(), spaceHex, new Map())
+  }
+
   async activeBans(space: MessagingSpaceRef = null, options: { limit?: number } = {}): Promise<string[]> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['limit'], 'activeBans')
     const maxActions = options.limit ?? 500
     const spaceHex = await this.resolveSpaceId(space)
     const genesis = await this.genesisHash()
-    const signerCache = new Map<string, boolean>()
-    const actions: VerifiedModAction[] = []
+    const cache = new Map<string, boolean>()
+    const banned = new Set<string>()
     let cursor: [number, string] | undefined
-    while (actions.length < maxActions) {
+    let seen = 0
+    while (seen < maxActions) {
       const page = await this.readStatements(
-        this.filterScopes([scopeModeration(spaceHex)], { cursor, limit: Math.min(maxActions - actions.length, 500) }),
+        this.filterScopes([scopeModeration(spaceHex)], { cursor, limit: Math.min(maxActions - seen, 500) }),
       )
-      for (const raw of page.statements) {
-        try {
-          const hdr = this.decodeStatementHeader(raw)
-          if (!(await this.checkSigner(String(hdr.author), String(hdr.signer), signerCache))) continue
-          const opened = messagingCall<any>('public.open_mod_action', { genesis, raw, space: spaceHex })
-          actions.push({
-            id: opened.hash,
-            author: accountSs58(opened.author, this.codec),
-            authorHex: opened.author,
-            signer: opened.signer,
-            timeMs: Number(opened.time),
-            action: formatModActionOut(opened.action as ModAction, this.codec),
-          })
-        } catch (err) {
-          if (err instanceof MessagingError) continue
-          throw err
-        }
+      for (const item of await this.openModBatch(page.statements, genesis, spaceHex, cache)) {
+        seen += 1
+        if (item.action.kind === 'ban' && item.action.active) banned.add(item.action.account)
       }
       if (!page.truncated || !page.nextCursor || (cursor && page.nextCursor[0] === cursor[0] && page.nextCursor[1] === cursor[1])) {
         break
       }
       cursor = page.nextCursor
     }
-    return foldActiveBans(actions)
+    return [...banned].sort()
   }
 
-  // --- Universal zero-setup direct messages ---------------------------------
+  // --- Universal direct messages --------------------------------------------
 
   async sendDm(
     signer: MessagingSigner,
@@ -1174,17 +856,14 @@ export class MessagingClient {
     data: string | Uint8Array,
     options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
   ): Promise<SentStatement> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['author', 'timeMs', 'useHotkey', 'check'], 'sendDm')
-    const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const targetKey = await this.resolveEncryptionKey(recipient)
     const payload: Record<string, unknown> = {
       genesis: await this.genesisHash(),
-      recipient: targetKey,
+      recipient: await this.resolveEncryptionKey(recipient),
       timeMs: options.timeMs ?? Date.now(),
       data: payloadHex(data),
     }
     if (options.author != null) payload.author = accountHex(options.author, this.codec)
-    const built = messagingCall<{ hash: string; raw: string }>('dm.build_message', payload, kp)
+    const built = messagingCall<{ hash: string; raw: string }>('dm.build_message', payload, signer, options.useHotkey ?? false)
     const result = await this.submitStatement(built.raw)
     checkSubmit(result, built.hash, options.check ?? true)
     return { id: built.hash, raw: built.raw, result }
@@ -1194,173 +873,208 @@ export class MessagingClient {
     raws: string[],
     genesis: string,
     kp: MessagingKeypairLike,
-    signerCache: Map<string, boolean>,
+    cache: Map<string, boolean>,
     outgoingRecipients: string[] = [],
   ): Promise<VerifiedMessage[]> {
-    const mePubHex = accountHex(kp.ss58Address, this.codec)
+    const mePub = accountHex(kp.ss58Address, this.codec)
     const out: VerifiedMessage[] = []
     for (const raw of raws) {
+      let opened: any = null
       try {
-        const hdr = this.decodeStatementHeader(raw)
-        if (!(await this.checkSigner(String(hdr.author), String(hdr.signer), signerCache))) continue
-        if (String(hdr.signer) === mePubHex && outgoingRecipients.length > 0) {
-          let opened: unknown = null
-          for (const recip of outgoingRecipients) {
-            try {
-              opened = messagingCall('dm.open_message', { genesis, raw, recipient: recip }, kp)
-              break
-            } catch {
-              continue
-            }
-          }
-          if (opened != null) out.push(this.toVerifiedMessage(opened))
-        } else {
-          const opened = messagingCall('dm.open_message', { genesis, raw }, kp)
-          out.push(this.toVerifiedMessage(opened))
-        }
+        opened = messagingCall('dm.open_message', { genesis, raw }, kp)
       } catch (err) {
-        if (err instanceof MessagingError) continue
-        throw err
+        if (!(err instanceof MessagingError)) throw err
+        for (const recip of outgoingRecipients) {
+          try {
+            const cand = messagingCall<any>('dm.open_message', { genesis, raw, recipient: recip }, kp)
+            if (String(cand.signer) === mePub) {
+              opened = cand
+              break
+            }
+          } catch (e2) {
+            if (!(e2 instanceof MessagingError)) throw e2
+          }
+        }
       }
+      if (!opened) continue
+      if (!(await this.checkSigner(String(opened.author), String(opened.signer), cache))) continue
+      out.push(this.toMessage(opened))
     }
     return out
   }
 
+  private async dmFilter(
+    kp: MessagingKeypairLike,
+    peer?: MessagingBytesLike,
+    author?: MessagingBytesLike | null,
+  ): Promise<{ genesis: string; scopes: MessagingScope[]; authors?: string[]; outgoingRecipients: string[] }> {
+    const genesis = await this.genesisHash()
+    const mePub = accountHex(kp.ss58Address, this.codec)
+    const myTopic = messagingCall<{ topic: string }>('derive.dm_topic', { genesis, recipient: mePub }).topic
+    if (peer == null) return { genesis, scopes: [scopePrivate(myTopic)], outgoingRecipients: [] }
+    const meAuthor = author != null ? accountHex(author, this.codec) : mePub
+    const peerHex = accountHex(peer, this.codec)
+    const peerTarget = await this.resolveEncryptionKey(peerHex)
+    const peerTopic = messagingCall<{ topic: string }>('derive.dm_topic', { genesis, recipient: peerTarget }).topic
+    const scopes = [scopePrivate(myTopic)]
+    if (peerTopic !== myTopic) scopes.push(scopePrivate(peerTopic))
+    return {
+      genesis,
+      scopes,
+      authors: [...new Set([meAuthor, peerHex])],
+      outgoingRecipients: [peerTarget],
+    }
+  }
+
   async readInbox(
     signer: MessagingSigner,
-    options: {
-      since?: number
-      until?: number
-      before?: [number, MessagingBytesLike]
-      cursor?: [number, MessagingBytesLike]
-      limit?: number
-      useHotkey?: boolean
-    } = {},
+    options: { since?: number; until?: number; cursor?: [number, MessagingBytesLike]; limit?: number; useHotkey?: boolean } = {},
   ): Promise<MessagePage> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['since', 'until', 'before', 'cursor', 'limit', 'useHotkey'], 'readInbox')
     const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const genesis = await this.genesisHash()
-    const topic = messagingCall<{ topic: string }>('derive.dm_topic', {
-      genesis,
-      recipient: accountHex(kp.ss58Address, this.codec),
-    }).topic
-    const page = await this.readStatements(this.filterScopes([scopePrivate(topic)], options))
+    const { genesis, scopes } = await this.dmFilter(kp)
+    const page = await this.readStatements(this.filterScopes(scopes, options))
     const messages = await this.openDmBatch(page.statements, genesis, kp, new Map())
     return { messages, nextCursor: page.nextCursor, truncated: page.truncated }
   }
 
-  subscribeInbox(
+  async *subscribeInbox(
     signer: MessagingSigner,
     options: { since?: number; limit?: number; useHotkey?: boolean; signal?: AbortSignal } = {},
-  ): MessagingSubscription<LiveMessageEvent> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['since', 'limit', 'useHotkey', 'signal'], 'subscribeInbox')
+  ): AsyncGenerator<LiveMessageEvent> {
     const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    return this.subscribeMessages(async () => {
-      const genesis = await this.genesisHash()
-      const topic = messagingCall<{ topic: string }>('derive.dm_topic', {
-        genesis,
-        recipient: accountHex(kp.ss58Address, this.codec),
-      }).topic
-      const signerCache = new Map<string, boolean>()
-      return {
-        filter: this.filterScopes([scopePrivate(topic)], options),
-        decode: raws => this.openDmBatch(raws, genesis, kp, signerCache),
-      }
-    }, options.signal)
-  }
-
-  private async dmConversation(
-    genesis: string,
-    mePubHex: string,
-    peerHex: string,
-  ): Promise<{ scopes: MessagingScope[]; outgoingTargets: string[] }> {
-    const peerTarget = await this.resolveEncryptionKey(peerHex)
-    const outgoingTargets = [...new Set([peerTarget, peerHex])]
-    const targets = [...new Set([mePubHex, ...outgoingTargets])]
-    const topics = [...new Set(targets.map(t => messagingCall<{ topic: string }>('derive.dm_topic', { genesis, recipient: t }).topic))]
-    return { scopes: topics.map(t => scopePrivate(t)), outgoingTargets }
+    const { genesis, scopes } = await this.dmFilter(kp)
+    yield* this.streamMessages(
+      this.filterScopes(scopes, options),
+      (raws, c) => this.openDmBatch(raws, genesis, kp, c),
+      options.signal,
+    )
   }
 
   async readDm(
     signer: MessagingSigner,
     peer: MessagingBytesLike,
-    options: {
-      author?: MessagingBytesLike | null
-      since?: number
-      until?: number
-      before?: [number, MessagingBytesLike]
-      cursor?: [number, MessagingBytesLike]
-      limit?: number
-      useHotkey?: boolean
-    } = {},
+    options: { author?: MessagingBytesLike | null; since?: number; until?: number; cursor?: [number, MessagingBytesLike]; limit?: number; useHotkey?: boolean } = {},
   ): Promise<MessagePage> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['author', 'since', 'until', 'before', 'cursor', 'limit', 'useHotkey'], 'readDm')
     const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const genesis = await this.genesisHash()
-    const mePubHex = accountHex(kp.ss58Address, this.codec)
-    const meAuthorHex = options.author != null ? accountHex(options.author, this.codec) : mePubHex
-    const peerHex = accountHex(peer, this.codec)
-    const { scopes, outgoingTargets } = await this.dmConversation(genesis, mePubHex, peerHex)
-    const authors = [...new Set([meAuthorHex, peerHex])]
+    const { genesis, scopes, authors, outgoingRecipients } = await this.dmFilter(kp, peer, options.author)
     const page = await this.readStatements(this.filterScopes(scopes, { ...options, authors }))
-    const messages = await this.openDmBatch(page.statements, genesis, kp, new Map(), outgoingTargets)
+    const messages = await this.openDmBatch(page.statements, genesis, kp, new Map(), outgoingRecipients)
     return { messages, nextCursor: page.nextCursor, truncated: page.truncated }
   }
 
-  async *iterDm(
+  async *subscribeDm(
     signer: MessagingSigner,
     peer: MessagingBytesLike,
-    options: {
-      author?: MessagingBytesLike | null
-      since?: number
-      until?: number
-      pageSize?: number
-      maxItems?: number
-      useHotkey?: boolean
-    } = {},
-  ): AsyncIterable<VerifiedMessage> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['author', 'since', 'until', 'pageSize', 'maxItems', 'useHotkey'], 'iterDm')
+    options: { author?: MessagingBytesLike | null; since?: number; limit?: number; useHotkey?: boolean; signal?: AbortSignal } = {},
+  ): AsyncGenerator<LiveMessageEvent> {
     const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const genesis = await this.genesisHash()
-    const mePubHex = accountHex(kp.ss58Address, this.codec)
-    const meAuthorHex = options.author != null ? accountHex(options.author, this.codec) : mePubHex
-    const peerHex = accountHex(peer, this.codec)
-    const { scopes, outgoingTargets } = await this.dmConversation(genesis, mePubHex, peerHex)
-    const authors = [...new Set([meAuthorHex, peerHex])]
-    const signerCache = new Map<string, boolean>()
-    yield* this.iterMessages(
-      cursor => this.filterScopes(scopes, { authors, since: options.since, until: options.until, cursor, limit: options.pageSize ?? 100 }),
-      raws => this.openDmBatch(raws, genesis, kp, signerCache, outgoingTargets),
-      options.maxItems,
+    const { genesis, scopes, authors, outgoingRecipients } = await this.dmFilter(kp, peer, options.author)
+    yield* this.streamMessages(
+      this.filterScopes(scopes, { ...options, authors }),
+      (raws, c) => this.openDmBatch(raws, genesis, kp, c, outgoingRecipients),
+      options.signal,
     )
   }
 
-  subscribeDm(
+  // --- Symmetric-key encrypted private groups -------------------------------
+
+  async createGroup(): Promise<GroupInfo> {
+    return messagingCall<GroupInfo>('group.create', { genesis: await this.genesisHash() })
+  }
+
+  async groupTopic(groupKey: MessagingBytesLike): Promise<string> {
+    return messagingCall<{ topic: string }>('group.topic', {
+      genesis: await this.genesisHash(),
+      groupKey: toHex(groupKey, 32, 'groupKey'),
+    }).topic
+  }
+
+  async inviteGroup(
     signer: MessagingSigner,
-    peer: MessagingBytesLike,
+    recipient: MessagingBytesLike,
+    groupKey: MessagingBytesLike,
+    options: { name?: string; author?: MessagingBytesLike | null; useHotkey?: boolean; check?: boolean } = {},
+  ): Promise<SentStatement> {
+    const body: Record<string, string> = { type: 'group_invite', groupKey: toHex(groupKey, 32, 'groupKey') }
+    if (options.name !== undefined) body.name = options.name
+    return this.sendDm(signer, recipient, JSON.stringify(body), options)
+  }
+
+  async sendGroup(
+    signer: MessagingSigner,
+    groupKey: MessagingBytesLike,
+    data: string | Uint8Array,
+    options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+  ): Promise<SentStatement> {
+    const payload: Record<string, unknown> = {
+      genesis: await this.genesisHash(),
+      groupKey: toHex(groupKey, 32, 'groupKey'),
+      timeMs: options.timeMs ?? Date.now(),
+      data: payloadHex(data),
+    }
+    if (options.author != null) payload.author = accountHex(options.author, this.codec)
+    const built = messagingCall<{ hash: string; raw: string }>('group.build_message', payload, signer, options.useHotkey ?? false)
+    const result = await this.submitStatement(built.raw)
+    checkSubmit(result, built.hash, options.check ?? true)
+    return { id: built.hash, raw: built.raw, result }
+  }
+
+  private async openGroupBatch(
+    raws: string[],
+    genesis: string,
+    keyHex: string,
+    cache: Map<string, boolean>,
+  ): Promise<VerifiedMessage[]> {
+    const out: VerifiedMessage[] = []
+    for (const raw of raws) {
+      let opened: any
+      try {
+        opened = messagingCall('group.open_message', { genesis, groupKey: keyHex, raw })
+      } catch (err) {
+        if (err instanceof MessagingError) continue
+        throw err
+      }
+      if (!(await this.checkSigner(String(opened.author), String(opened.signer), cache))) continue
+      out.push(this.toMessage(opened))
+    }
+    return out
+  }
+
+  async readGroup(
+    groupKey: MessagingBytesLike,
     options: {
-      author?: MessagingBytesLike | null
+      authors?: MessagingBytesLike | MessagingBytesLike[]
+      since?: number
+      until?: number
+      cursor?: [number, MessagingBytesLike]
+      limit?: number
+    } = {},
+  ): Promise<MessagePage> {
+    const genesis = await this.genesisHash()
+    const keyHex = toHex(groupKey, 32, 'groupKey')
+    const topic = await this.groupTopic(keyHex)
+    const page = await this.readStatements(this.filterScopes([scopePrivate(topic)], options))
+    const messages = await this.openGroupBatch(page.statements, genesis, keyHex, new Map())
+    return { messages, nextCursor: page.nextCursor, truncated: page.truncated }
+  }
+
+  async *subscribeGroup(
+    groupKey: MessagingBytesLike,
+    options: {
+      authors?: MessagingBytesLike | MessagingBytesLike[]
       since?: number
       limit?: number
-      useHotkey?: boolean
       signal?: AbortSignal
     } = {},
-  ): MessagingSubscription<LiveMessageEvent> {
-    rejectUnknownOptions(options as Record<string, unknown>, ['author', 'since', 'limit', 'useHotkey', 'signal'], 'subscribeDm')
-    const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    return this.subscribeMessages(async () => {
-      const genesis = await this.genesisHash()
-      const mePubHex = accountHex(kp.ss58Address, this.codec)
-      const meAuthorHex = options.author != null ? accountHex(options.author, this.codec) : mePubHex
-      const peerHex = accountHex(peer, this.codec)
-      const { scopes, outgoingTargets } = await this.dmConversation(genesis, mePubHex, peerHex)
-      const authors = [...new Set([meAuthorHex, peerHex])]
-      const signerCache = new Map<string, boolean>()
-      return {
-        filter: this.filterScopes(scopes, { ...options, authors }),
-        decode: raws => this.openDmBatch(raws, genesis, kp, signerCache, outgoingTargets),
-      }
-    }, options.signal)
+  ): AsyncGenerator<LiveMessageEvent> {
+    const genesis = await this.genesisHash()
+    const keyHex = toHex(groupKey, 32, 'groupKey')
+    const topic = await this.groupTopic(keyHex)
+    yield* this.streamMessages(
+      this.filterScopes([scopePrivate(topic)], options),
+      (raws, c) => this.openGroupBatch(raws, genesis, keyHex, c),
+      options.signal,
+    )
   }
 }
 

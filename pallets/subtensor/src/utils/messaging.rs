@@ -102,42 +102,6 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Rewrites `old` to `new` across all configured space moderator lists (deduplicating).
-    /// Returns `(reads, writes)` performed.
-    pub fn rewrite_messaging_moderator(old: &T::AccountId, new: &T::AccountId) -> (u64, u64) {
-        if old == new {
-            return (0, 0);
-        }
-        let mut reads = 0u64;
-        let mut writes = 0u64;
-        for (netuid, mut config) in MessagingSpaces::<T>::iter() {
-            reads = reads.saturating_add(1);
-            if !config.moderators.contains(old) {
-                continue;
-            }
-            if config.moderators.contains(new) {
-                config.moderators.retain(|m| m != old);
-            } else {
-                for m in config.moderators.iter_mut() {
-                    if m == old {
-                        *m = new.clone();
-                    }
-                }
-            }
-            MessagingSpaces::<T>::insert(netuid, config);
-            writes = writes.saturating_add(1);
-        }
-        (reads, writes)
-    }
-
-    pub fn remove_messaging_space(netuid: NetUid) {
-        MessagingSpaces::<T>::remove(Some(netuid));
-    }
-
-    fn messaging_genesis() -> T::Hash {
-        frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero())
-    }
-
     /// The account that owns a subnet's messaging space: a leased subnet's beneficiary,
     /// otherwise the subnet owner.
     pub fn messaging_owner(netuid: NetUid) -> T::AccountId {
@@ -146,22 +110,19 @@ impl<T: Config> Pallet<T> {
             .map_or_else(|| SubnetOwner::<T>::get(netuid), |lease| lease.beneficiary)
     }
 
-    fn messaging_hash(label: &[u8], tail: &[u8]) -> H256 {
-        H256(blake2_256(
-            &[label, Self::messaging_genesis().as_ref(), tail].concat(),
-        ))
-    }
-
     /// Space ID: `H("samp/space", g, netuid_le16, RegisteredSubnetCounter_le64)` or
     /// `H("samp/space", g)` for the general space (`None`).
     pub fn messaging_space_id(netuid: Option<NetUid>) -> H256 {
+        let genesis = frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero());
         let tail = netuid.map_or_else(Vec::new, |netuid| {
             let mut buf = Vec::with_capacity(10);
             buf.extend_from_slice(&u16::from(netuid).to_le_bytes());
             buf.extend_from_slice(&RegisteredSubnetCounter::<T>::get(netuid).to_le_bytes());
             buf
         });
-        Self::messaging_hash(b"samp/space", &tail)
+        H256(blake2_256(
+            &[b"samp/space", genesis.as_ref(), &tail].concat(),
+        ))
     }
 
     fn has_messaging_space(netuid: NetUid) -> bool {

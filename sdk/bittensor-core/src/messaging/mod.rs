@@ -1,25 +1,20 @@
 //! Sans-I/O account messaging engine over `subtensor-statement`.
-//!
-//! Signs statements directly with Bittensor `sr25519` or `ed25519` wallet keypairs (or a
-//! zero-delay `ProxyType::Messaging` delegate), and provides universal zero-setup DMs across
-//! all `sr25519`/`ed25519` combinations using Ristretto255 and X25519 ECDH + XChaCha20-Poly1305.
 
 pub mod bridge;
-pub mod crypto;
-pub mod statement;
+pub(crate) mod crypto;
+pub(crate) mod statement;
 
 pub use bridge::dispatch_json;
-pub use crypto::{dm_topic, space_id, verify_signature, DmEnvelope, WalletKey};
+pub use crypto::{dm_topic, group_topic, verify_signature, DmEnvelope, GroupEnvelope, WalletKey};
 pub use statement::{
-    build_dm_message, build_public_message, build_public_mod_action, decode_and_verify,
-    open_dm_message, open_public_message, open_public_mod_action, sign_statement,
+    build_dm_message, build_group_message, build_public_message, build_public_mod_action,
+    decode_and_verify, open_dm_message, open_group_message, open_public_mod_action, sign_statement,
     VerifiedStatement,
 };
 pub use subtensor_statement::{
     blake2_256, AccountId, Channel, Hash, ModAction, Scope, SpaceId, Statement, StatementBody,
-    StatementSignature, Topic, CLOCK_SKEW_MS, CLOCK_SKEW_SECS, MAX_CHANNELS, MAX_MESSAGE_SIZE,
-    MAX_MODERATORS, MAX_RECORD_SIZE, REPUBLISH_INTERVAL_SECS, RETENTION_MS, RETENTION_SECS,
-    SPACE_MOD_BUDGET, STATEMENT_OVERHEAD,
+    StatementSignature, Topic, CLOCK_SKEW_MS, CLOCK_SKEW_SECS, MAX_MESSAGE_SIZE, MAX_RECORD_SIZE,
+    RETENTION_MS, RETENTION_SECS, SPACE_MOD_BUDGET, STATEMENT_OVERHEAD,
 };
 
 /// Errors returned by the messaging engine.

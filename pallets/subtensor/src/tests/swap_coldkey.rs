@@ -5315,7 +5315,7 @@ fn test_swap_coldkey_subnet_walk_is_paid_from_the_declared_weight() {
         let declared = SubtensorModule::swap_coldkey_declared_weight();
         let walk = |subnets: u16| {
             <Test as frame_system::Config>::DbWeight::get()
-                .reads_writes(9, 3)
+                .reads_writes(8, 2)
                 .saturating_mul(u64::from(subnets))
         };
         TotalNetworks::<Test>::put(0);

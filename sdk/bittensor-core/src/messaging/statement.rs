@@ -1,35 +1,16 @@
-//! Statement signing, verification, and public/moderation/DM builders on top of `subtensor-statement`.
+//! Statement signing, verification, and public/moderation/DM/group builders on `subtensor-statement`.
 
 use crate::messaging::{
-    crypto::{dm_topic, verify_signature, WalletKey},
-    AccountId, Channel, Error, Hash, ModAction, Scope, SpaceId, Statement, StatementBody,
+    crypto::{dm_topic, group_topic, open_group, seal_group, verify_signature, WalletKey},
+    AccountId, Channel, Error, ModAction, Scope, SpaceId, Statement, StatementBody,
 };
 use codec::Encode;
 use core::ops::Deref;
 use rand_core::{CryptoRng, RngCore};
 
-/// A canonical [`Statement`] whose signature has been verified against `genesis` and `stmt.signer`
-/// (or freshly signed by [`sign_statement`]).
+/// A canonical [`Statement`] verified against `genesis` and `stmt.signer` (or freshly signed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedStatement(Statement);
-
-impl VerifiedStatement {
-    pub fn statement(&self) -> &Statement {
-        &self.0
-    }
-
-    pub fn into_inner(self) -> Statement {
-        self.0
-    }
-
-    pub fn hash(&self) -> Hash {
-        self.0.hash()
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        self.0.encode()
-    }
-}
 
 impl Deref for VerifiedStatement {
     type Target = Statement;
@@ -73,9 +54,6 @@ pub fn sign_statement(
 }
 
 /// Decodes a canonical statement and verifies its signature under `stmt.signer`.
-///
-/// Callers checking statements from untrusted nodes must also verify on-chain authorization
-/// (`stmt.body.author == stmt.signer` or `messaging_can_sign(author, signer)`).
 pub fn decode_and_verify(genesis: &[u8; 32], raw: &[u8]) -> Result<VerifiedStatement, Error> {
     let stmt = Statement::decode_canonical(raw).map_err(Error::InvalidPayload)?;
     let signing_msg = Statement::signing_message(genesis, &stmt.body);
@@ -105,23 +83,6 @@ pub fn build_public_message(
     )
 }
 
-pub fn open_public_message(
-    expected_space: &SpaceId,
-    expected_channel: u16,
-    stmt: &VerifiedStatement,
-) -> Result<Vec<u8>, Error> {
-    if stmt.body.scope
-        != (Scope::Public {
-            space: *expected_space,
-            channel_id: expected_channel,
-        })
-        || stmt.body.channel.is_some()
-    {
-        return Err(Error::InvalidPayload("not a matching public message"));
-    }
-    Ok(stmt.body.data.clone())
-}
-
 pub fn build_public_mod_action(
     wallet: &WalletKey,
     moderator: AccountId,
@@ -135,7 +96,7 @@ pub fn build_public_mod_action(
         Scope::Moderation { space },
         Some(action.expected_channel()),
         time_ms,
-        action.encode_payload(),
+        action.encode(),
     )
 }
 
@@ -158,7 +119,7 @@ pub fn open_public_mod_action(
     Ok(action)
 }
 
-// --- Universal zero-setup direct messages ---
+// --- Universal direct messages ---
 
 fn dm_aad(
     genesis: &[u8; 32],
@@ -178,8 +139,6 @@ fn dm_aad(
     .concat()
 }
 
-/// Builds a zero-setup DM encrypted directly to `recipient` (`sr25519` or `ed25519`) and posted
-/// to `dm_topic(g, recipient)`.
 pub fn build_dm_message<R: RngCore + CryptoRng>(
     wallet: &WalletKey,
     author: AccountId,
@@ -202,8 +161,6 @@ pub fn build_dm_message<R: RngCore + CryptoRng>(
     )
 }
 
-/// Opens a DM statement encrypted for `wallet` (when `outgoing_recipient` is `None`) or sent by
-/// `wallet` to `outgoing_recipient` (`Some(target_key)`).
 pub fn open_dm_message(
     wallet: &WalletKey,
     outgoing_recipient: Option<&AccountId>,
@@ -218,13 +175,65 @@ pub fn open_dm_message(
             "DM message must not set channel slot",
         ));
     }
-    let target = match outgoing_recipient {
-        Some(r) => *r,
-        None => wallet.public(),
-    };
+    let target = outgoing_recipient
+        .copied()
+        .unwrap_or_else(|| wallet.public());
     if topic != dm_topic(&g, &target) {
         return Err(Error::InvalidPayload("DM topic mismatch"));
     }
     let aad = dm_aad(&g, &stmt.body.author, &stmt.signer, &target, &topic);
     wallet.open_dm(&aad, &stmt.body.data, outgoing_recipient)
+}
+
+// --- Symmetric-key private groups ---
+
+fn group_aad(
+    genesis: &[u8; 32],
+    author: &AccountId,
+    signer: &[u8; 32],
+    topic: &[u8; 32],
+) -> Vec<u8> {
+    [b"samp/group".as_slice(), genesis, author, signer, topic].concat()
+}
+
+pub fn build_group_message<R: RngCore + CryptoRng>(
+    wallet: &WalletKey,
+    author: AccountId,
+    group_key: &[u8; 32],
+    time_ms: u64,
+    plaintext: &[u8],
+    rng: &mut R,
+) -> Result<VerifiedStatement, Error> {
+    let g = wallet.genesis();
+    let topic = group_topic(&g, group_key);
+    let aad = group_aad(&g, &author, &wallet.public(), &topic);
+    let data = seal_group(&g, group_key, &aad, plaintext, rng)?;
+    sign_statement(
+        wallet,
+        author,
+        Scope::Private { topic },
+        None,
+        time_ms,
+        data,
+    )
+}
+
+pub fn open_group_message(
+    genesis: &[u8; 32],
+    group_key: &[u8; 32],
+    stmt: &VerifiedStatement,
+) -> Result<Vec<u8>, Error> {
+    let Scope::Private { topic } = stmt.body.scope else {
+        return Err(Error::InvalidPayload("not a private group statement"));
+    };
+    if stmt.body.channel.is_some() {
+        return Err(Error::InvalidPayload(
+            "group message must not set channel slot",
+        ));
+    }
+    if topic != group_topic(genesis, group_key) {
+        return Err(Error::InvalidPayload("group topic mismatch"));
+    }
+    let aad = group_aad(genesis, &stmt.body.author, &stmt.signer, &topic);
+    open_group(genesis, group_key, &aad, &stmt.body.data)
 }

@@ -1,4 +1,4 @@
-//! JSON-RPC interface: `statement_submit`, `statement_read`, `statement_subscribe`.
+//! JSON-RPC API (`statement_submit`, `statement_read`, `statement_subscribe`, `statement_status`).
 
 use crate::{ReadPage, StatementStatus, Store};
 use jsonrpsee::{
@@ -7,40 +7,23 @@ use jsonrpsee::{
     proc_macros::rpc,
     types::{ErrorCode, ErrorObjectOwned},
 };
-use serde::Serialize;
 use sp_core::Bytes;
-use std::{collections::HashSet, sync::Arc};
-use subtensor_statement::{Filter, Hash, HexBytes32, Statement, StatementSource, SubmitResult};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use std::sync::Arc;
+use subtensor_statement::{Filter, HexBytes32, StatementSource, SubmitResult};
+use tokio::sync::{Semaphore, broadcast::error::RecvError};
 
-/// Maximum concurrent subscription replay disk scans.
-const MAX_CONCURRENT_REPLAYS: usize = 8;
-
-/// Maximum concurrent active `statement_subscribe` streams per node.
+/// Maximum concurrent disk scans across `statement_read` and `statement_subscribe`.
+const MAX_CONCURRENT_SCANS: usize = 8;
+/// Maximum concurrent active `statement_subscribe` sessions.
 const MAX_SUBSCRIPTIONS: usize = 256;
 
-/// Notification event pushed by `statement_subscribe`.
-#[derive(Clone, Debug, Serialize)]
+/// Event pushed over `statement_subscribe`.
+#[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SubscriptionEvent {
-    /// Initial bounded page (newest-first) with `truncated` flag.
+pub enum SubscribeEvent {
     Page(ReadPage),
-    /// Emitted once initial node catch-up completes.
     CaughtUp(bool),
-    /// Newly admitted live statement bytes.
     Statement(Bytes),
-}
-
-struct SubGuard {
-    store: Arc<Store>,
-    sub_id: u64,
-    _permit: OwnedSemaphorePermit,
-}
-
-impl Drop for SubGuard {
-    fn drop(&mut self) {
-        self.store.unsubscribe(self.sub_id);
-    }
 }
 
 #[rpc(server)]
@@ -55,16 +38,17 @@ pub trait StatementApi {
     async fn status(&self, account: Option<HexBytes32>) -> RpcResult<StatementStatus>;
 
     #[subscription(
-        name = "statement_subscribe" => "statement_event",
+        name = "statement_subscribe" => "statement_subscription",
         unsubscribe = "statement_unsubscribe",
-        item = SubscriptionEvent
+        item = SubscribeEvent,
     )]
     async fn subscribe(&self, filter: Filter) -> SubscriptionResult;
 }
 
+/// JSON-RPC handler backed by [`Store`].
 pub struct StatementRpc {
     store: Arc<Store>,
-    replay_permits: Arc<Semaphore>,
+    scan_permits: Arc<Semaphore>,
     sub_permits: Arc<Semaphore>,
 }
 
@@ -72,14 +56,19 @@ impl StatementRpc {
     pub fn new(store: Arc<Store>) -> Self {
         Self {
             store,
-            replay_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_REPLAYS)),
+            scan_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SCANS)),
             sub_permits: Arc::new(Semaphore::new(MAX_SUBSCRIPTIONS)),
         }
     }
 }
 
-fn invalid_params(msg: impl Into<String>) -> ErrorObjectOwned {
-    ErrorObjectOwned::owned(ErrorCode::InvalidParams.code(), msg.into(), None::<()>)
+fn map_store_error(err: crate::Error) -> ErrorObjectOwned {
+    match err {
+        crate::Error::InvalidFilter(m) => {
+            ErrorObjectOwned::owned(ErrorCode::InvalidParams.code(), m, None::<()>)
+        }
+        crate::Error::Db(m) => internal_error(m),
+    }
 }
 
 fn internal_error(msg: impl Into<String>) -> ErrorObjectOwned {
@@ -96,14 +85,17 @@ impl StatementApiServer for StatementRpc {
     }
 
     async fn read(&self, filter: Filter) -> RpcResult<ReadPage> {
+        let _permit = self
+            .scan_permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| internal_error("server shutting down"))?;
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || store.read(&filter))
             .await
             .map_err(|e| internal_error(format!("read worker failed: {e}")))?
-            .map_err(|e| match e {
-                crate::Error::InvalidFilter(m) => invalid_params(m),
-                crate::Error::Db(m) => internal_error(m),
-            })
+            .map_err(map_store_error)
     }
 
     async fn status(&self, account: Option<HexBytes32>) -> RpcResult<StatementStatus> {
@@ -112,10 +104,7 @@ impl StatementApiServer for StatementRpc {
         tokio::task::spawn_blocking(move || store.status(acct))
             .await
             .map_err(|e| internal_error(format!("status worker failed: {e}")))?
-            .map_err(|e| match e {
-                crate::Error::InvalidFilter(m) => invalid_params(m),
-                crate::Error::Db(m) => internal_error(m),
-            })
+            .map_err(map_store_error)
     }
 
     async fn subscribe(
@@ -129,97 +118,78 @@ impl StatementApiServer for StatementRpc {
                 .await;
             return Ok(());
         };
-        // Hold replay permit ONLY while registering and scanning disk (never across WS sends).
-        let (page, sub_id, mut live_rx) = {
-            let Ok(_permit) = self.replay_permits.clone().acquire_owned().await else {
+        let (page, matcher, mut live_rx) = {
+            let Ok(_permit) = self.scan_permits.clone().acquire_owned().await else {
                 return Err(internal_error("server shutting down").into());
             };
             let store = self.store.clone();
-            let filter_clone = filter.clone();
-            match tokio::task::spawn_blocking(move || store.subscribe(&filter_clone)).await {
-                Ok(Ok(res)) => res,
-                Ok(Err(crate::Error::InvalidFilter(m))) => {
-                    pending.reject(invalid_params(m)).await;
-                    return Ok(());
-                }
-                Ok(Err(crate::Error::Db(m))) => {
-                    pending.reject(internal_error(m)).await;
+            match tokio::task::spawn_blocking(move || store.subscribe(&filter)).await {
+                Ok(Ok(triple)) => triple,
+                Ok(Err(err)) => {
+                    pending.reject(map_store_error(err)).await;
                     return Ok(());
                 }
                 Err(e) => {
                     pending
-                        .reject(internal_error(format!("replay failed: {e}")))
+                        .reject(internal_error(format!("subscribe worker failed: {e}")))
                         .await;
                     return Ok(());
                 }
             }
         };
-        let _sub_guard = SubGuard {
-            store: self.store.clone(),
-            sub_id,
-            _permit: sub_permit,
-        };
 
         let sink = pending.accept().await?;
-        let mut seen: HashSet<Hash> = page
-            .statements
-            .iter()
-            .map(|b| Statement::hash_encoded(&b.0))
-            .collect();
-
-        let send_event = |evt: &SubscriptionEvent| -> Option<SubscriptionMessage> {
-            SubscriptionMessage::from_json(evt).ok()
-        };
-
-        if let Some(msg) = send_event(&SubscriptionEvent::Page(page))
-            && sink.send(msg).await.is_err()
+        let send =
+            |ev: &SubscribeEvent| SubscriptionMessage::from_json(ev).map(|msg| sink.send(msg));
+        if let Ok(fut) = send(&SubscribeEvent::Page(page))
+            && fut.await.is_err()
         {
+            drop(sub_permit);
             return Ok(());
         }
 
-        // Wait for initial catch-up while draining live events so bounded queue cannot overflow.
         let mut caught_up_rx = self.store.caught_up_receiver();
-        let mut sent_caught_up = *caught_up_rx.borrow();
-        if sent_caught_up
-            && let Some(msg) = send_event(&SubscriptionEvent::CaughtUp(true))
-            && sink.send(msg).await.is_err()
-        {
-            return Ok(());
+        let mut caught_up_sent = false;
+        if *caught_up_rx.borrow() {
+            if let Ok(fut) = send(&SubscribeEvent::CaughtUp(true))
+                && fut.await.is_err()
+            {
+                drop(sub_permit);
+                return Ok(());
+            }
+            caught_up_sent = true;
         }
 
         loop {
             tokio::select! {
                 _ = sink.closed() => break,
-                res = caught_up_rx.changed(), if !sent_caught_up => {
-                    if res.is_err() {
-                        break;
-                    }
-                    if *caught_up_rx.borrow() {
-                        sent_caught_up = true;
-                        if let Some(msg) = send_event(&SubscriptionEvent::CaughtUp(true))
-                            && sink.send(msg).await.is_err()
+                res = caught_up_rx.changed(), if !caught_up_sent => {
+                    if res.is_ok() && *caught_up_rx.borrow() {
+                        caught_up_sent = true;
+                        if let Ok(fut) = send(&SubscribeEvent::CaughtUp(true))
+                            && fut.await.is_err()
                         {
                             break;
                         }
                     }
                 }
-                maybe_raw = live_rx.recv() => {
-                    let Some(raw) = maybe_raw else {
-                        break;
-                    };
-                    let h = Statement::hash_encoded(&raw);
-                    if seen.remove(&h) {
-                        continue;
-                    }
-                    if let Some(msg) = send_event(&SubscriptionEvent::Statement(Bytes::from(raw)))
-                        && sink.send(msg).await.is_err()
-                    {
-                        break;
+                ev = live_rx.recv() => {
+                    match ev {
+                        Ok(item) => {
+                            if matcher.matches(&item)
+                                && let Ok(fut) = send(&SubscribeEvent::Statement(Bytes::from(item.raw)))
+                                && fut.await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) | Err(RecvError::Closed) => break,
                     }
                 }
             }
         }
 
+        drop(sub_permit);
         Ok(())
     }
 }

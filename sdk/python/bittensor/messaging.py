@@ -1,69 +1,65 @@
-"""Chain-gated off-chain account messaging client (public spaces, moderation, and zero-setup DMs).
-
-Statements are signed directly by the account's Bittensor keypair (``sr25519`` or ``ed25519``) or
-by a zero-delay ``ProxyType::Messaging`` delegate. Direct messages use universal zero-setup
-Ristretto255/X25519 ECDH + XChaCha20-Poly1305 in ``bittensor_core`` so private keys never leave
-Rust memory and senders need neither recipient setup nor key-scheme knowledge.
-"""
+"""Off-chain account messaging over Subtensor's chain-gated statement store."""
 
 from __future__ import annotations
 
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Callable, Optional, Sequence, Union
 
 import bittensor_core as _core
 
-from .intents.messaging import SetMessagingSpace
-from .intents.proxy import AddProxy, RemoveProxy
-from .reads.messaging import MessagingChannelInfo, MessagingSpaceInfo
-from .reads.messaging import messaging_budget as _read_budget
-from .reads.messaging import messaging_can_post as _read_can_post
-from .reads.messaging import messaging_can_sign as _read_can_sign
-from .reads.messaging import messaging_spaces as _read_spaces
-from .result import BittensorError, ExtrinsicResult
-from .sp_core import ss58_decode, ss58_encode
+from ._transport.codec import ss58_decode, ss58_encode
+from .reads.messaging import (
+    MessagingSpaceInfo,
+)
+from .reads.messaging import (
+    messaging_budget as _read_budget,
+)
+from .reads.messaging import (
+    messaging_can_post as _read_can_post,
+)
+from .reads.messaging import (
+    messaging_can_sign as _read_can_sign,
+)
+from .reads.messaging import (
+    messaging_spaces as _read_spaces,
+)
+from .result import BittensorError
 
 BytesLike = Union[str, bytes, bytearray]
 SpaceRef = Union[BytesLike, int, None]
 
-_U64_MAX = (1 << 64) - 1
-_ZERO_HASH_HEX = "0x" + "00" * 32
-_MAX_HASH_HEX = "0x" + "ff" * 32
-
 _REFUSAL_HINTS: dict[str, str] = {
+    "outOfWindow": "timestamp outside node clock skew (60s) or 30-day retention window",
     "unauthorized": (
-        "account lacks authority: verify stake or neuron registration, "
-        "PostRule (client.messaging.can_post), ProxyType::Messaging delegation when "
-        "author != signer, ban status, and moderator status for moderation actions"
+        "signer not authorized, account below 0.1 TAO / neuron floor, or PostRule failed"
     ),
-    "rateLimited": (
-        "per-author token bucket or byte quota reached; wait for refill or stake more TAO"
-    ),
-    "outOfWindow": "statement time_ms is outside the node's accepted clock window",
-    "superseded": "a newer statement with a higher (time_ms, hash) already occupies this slot",
-    "removed": "this statement was removed by a moderator",
+    "removed": "message was removed by a space moderator",
+    "banned": "author is banned in this space",
+    "superseded": "a newer statement already occupies this replacement slot",
+    "budgetExceeded": "account byte quota exceeded; stake more TAO or let older messages age out",
+    "rateLimited": "local ingress rate limit reached; retry shortly",
+    "malformed": "invalid statement encoding, size limit exceeded, or bad signature",
+    "internalError": "node statement store reported an internal error",
 }
 
 
 class MessagingError(BittensorError):
-    """Error raised by the messaging cryptographic bridge or protocol layer."""
+    """Error raised by client-side messaging crypto or node refusal."""
 
     def __init__(
         self,
         message: str,
         *,
-        kind: str = "messaging",
-        status: Optional[str] = None,
-        reason: Optional[str] = None,
+        kind: str = "messaging_error",
         statement_id: Optional[str] = None,
+        reason: Optional[str] = None,
     ):
         super().__init__(message)
         self.kind = kind
-        self.status = status
-        self.reason = reason
         self.statement_id = statement_id
+        self.reason = reason
 
 
 def _check_submit(result: SubmitResult, statement_id: str, check: bool) -> None:
@@ -73,40 +69,37 @@ def _check_submit(result: SubmitResult, statement_id: str, check: bool) -> None:
     hint = _REFUSAL_HINTS.get(reason)
     detail = f" ({hint})" if hint else ""
     raise MessagingError(
-        f"statement {result.status}: {reason}{detail}",
-        kind=reason,
-        status=result.status,
-        reason=result.reason,
+        f"statement {statement_id} rejected: {reason}{detail}",
+        kind=result.status,
         statement_id=statement_id,
+        reason=result.reason,
     )
 
 
 def _resolve_keypair(signer: Any, *, use_hotkey: bool = False) -> Any:
     if isinstance(signer, _core.Keypair):
         return signer
-    if use_hotkey and hasattr(signer, "hotkey"):
-        kp = signer.hotkey
-    elif hasattr(signer, "coldkey"):
-        kp = signer.coldkey
-    elif hasattr(signer, "keypair"):
-        kp = signer.keypair
-    else:
-        raise TypeError(f"signer must be a Wallet or Keypair (got {type(signer).__name__})")
-    if not isinstance(kp, _core.Keypair):
-        raise TypeError(f"resolved signer is not a Keypair (got {type(kp).__name__})")
-    return kp
+    for attr in ("hotkey", "keypair") if use_hotkey else ("coldkey", "keypair", "hotkey"):
+        candidate = getattr(signer, attr, None)
+        if candidate is None:
+            continue
+        if isinstance(candidate, _core.Keypair):
+            return candidate
+        inner = getattr(candidate, "_kp", None) or getattr(candidate, "keypair", None)
+        if isinstance(inner, _core.Keypair):
+            return inner
+    raise MessagingError("expected a Wallet or bittensor_core.Keypair signer", kind="invalid_key")
 
 
 def _call_core(operation: str, payload: dict[str, Any], signer: Any = None) -> dict[str, Any]:
-    raw = _core.messaging_call(operation, json.dumps(payload), signer)
-    decoded = json.loads(raw)
-    if "error" in decoded:
-        err = decoded["error"]
+    raw_resp = _core.messaging_call(operation, json.dumps(payload), signer)
+    resp = json.loads(raw_resp)
+    if "error" in resp:
+        err = resp["error"]
         raise MessagingError(
-            str(err.get("message", "messaging operation failed")),
-            kind=str(err.get("kind", "messaging")),
+            err.get("message", "messaging core error"), kind=err.get("kind", "error")
         )
-    return decoded["value"]
+    return resp["value"]
 
 
 def _now_ms() -> int:
@@ -114,57 +107,42 @@ def _now_ms() -> int:
 
 
 def _to_hex(value: BytesLike, *, expected_len: Optional[int] = None, label: str = "bytes") -> str:
-    if isinstance(value, str):
-        try:
-            raw = bytes.fromhex(value.removeprefix("0x"))
-        except ValueError as exc:
-            raise ValueError(f"{label} must be valid hex: {exc}") from None
-    elif isinstance(value, (bytes, bytearray)):
+    if isinstance(value, (bytes, bytearray)):
         raw = bytes(value)
     else:
-        raise TypeError(f"{label} must be a hex str or bytes (got {type(value).__name__})")
+        s = value.strip()
+        s = s[2:] if s.startswith(("0x", "0X")) else s
+        raw = bytes.fromhex(s)
     if expected_len is not None and len(raw) != expected_len:
-        raise ValueError(f"{label} must be {expected_len} bytes (got {len(raw)})")
+        raise ValueError(f"{label} must be {expected_len} bytes, got {len(raw)}")
     return "0x" + raw.hex()
 
 
 def _payload_hex(data: Union[str, bytes, bytearray]) -> str:
-    if isinstance(data, str):
-        return "0x" + data.encode("utf-8").hex()
-    if isinstance(data, (bytes, bytearray)):
-        return "0x" + bytes(data).hex()
-    raise TypeError(f"message data must be str or bytes (got {type(data).__name__})")
+    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+    return "0x" + raw.hex()
 
 
 def _from_hex(value: str) -> bytes:
-    return bytes.fromhex(value.removeprefix("0x"))
+    s = value[2:] if value.startswith(("0x", "0X")) else value
+    return bytes.fromhex(s)
 
 
 def _account_hex(account: BytesLike) -> str:
     if isinstance(account, (bytes, bytearray)):
-        if len(account) != 32:
-            raise ValueError(f"account must be 32 bytes (got {len(account)})")
-        return "0x" + bytes(account).hex()
-    text = str(account).strip()
-    if text.startswith("0x") and len(text) == 66:
-        return "0x" + bytes.fromhex(text[2:]).hex()
-    if len(text) == 64:
+        return _to_hex(account, expected_len=32, label="account")
+    s = account.strip()
+    if s.startswith(("0x", "0X")):
+        return _to_hex(s, expected_len=32, label="account")
+    if len(s) == 64:
         try:
-            return "0x" + bytes.fromhex(text).hex()
+            return _to_hex(s, expected_len=32, label="account")
         except ValueError:
             pass
-    pub = bytes(ss58_decode(text))
-    if len(pub) != 32:
-        raise ValueError(f"invalid SS58 account {account!r}")
-    return "0x" + pub.hex()
+    return _to_hex(ss58_decode(s), expected_len=32, label="account")
 
 
 def _account_ss58(account: BytesLike, ss58_format: int = 42) -> str:
-    if isinstance(account, str):
-        text = account.strip()
-        if not text.startswith("0x") and len(text) != 64:
-            ss58_decode(text)
-            return text
     return ss58_encode(_from_hex(_account_hex(account)), ss58_format)
 
 
@@ -174,30 +152,21 @@ def _normalize_authors(authors: Union[BytesLike, Sequence[BytesLike]]) -> list[s
     return [_account_hex(a) for a in authors]
 
 
-def _resolve_before(
-    before: Optional[tuple[int, BytesLike]] = None,
+def _page_filter(
+    base: dict[str, Any],
+    *,
+    since: Optional[int] = None,
     cursor: Optional[tuple[int, BytesLike]] = None,
-    until: Optional[int] = None,
-) -> Optional[tuple[int, str]]:
-    if before is not None and cursor is not None:
-        raise ValueError("pass either 'cursor' or 'before', not both")
-    raw = cursor if cursor is not None else before
-    explicit = (
-        (int(raw[0]), _to_hex(raw[1], expected_len=32, label="cursor_id"))
-        if raw is not None
-        else None
-    )
-    if until is None:
-        return explicit
-    u = int(until)
-    until_bound = (_U64_MAX, _MAX_HASH_HEX) if u >= _U64_MAX else (u + 1, _ZERO_HASH_HEX)
-    return until_bound if explicit is None else min(explicit, until_bound)
-
-
-def _format_mod_action_out(action: dict[str, Any]) -> dict[str, Any]:
-    if action.get("kind") == "ban" and "account" in action:
-        return {**action, "account": _account_ss58(action["account"])}
-    return action
+    limit: Optional[int] = None,
+) -> dict[str, Any]:
+    out = dict(base)
+    if since is not None:
+        out["since"] = int(since)
+    if cursor is not None:
+        out["before"] = [int(cursor[0]), _to_hex(cursor[1], expected_len=32, label="cursor hash")]
+    if limit is not None:
+        out["limit"] = int(limit)
+    return out
 
 
 # --- Scope & Filter builders --------------------------------------------------
@@ -212,24 +181,15 @@ def scope_public(space_id: BytesLike, channel_id: int = 0) -> dict[str, Any]:
 
 
 def scope_moderation(space_id: BytesLike) -> dict[str, Any]:
-    return {
-        "kind": "moderation",
-        "space": _to_hex(space_id, expected_len=32, label="space_id"),
-    }
+    return {"kind": "moderation", "space": _to_hex(space_id, expected_len=32, label="space_id")}
 
 
 def scope_private(topic: BytesLike) -> dict[str, Any]:
-    return {
-        "kind": "private",
-        "topic": _to_hex(topic, expected_len=32, label="topic"),
-    }
+    return {"kind": "private", "topic": _to_hex(topic, expected_len=32, label="topic")}
 
 
 def filter_ids(ids: Sequence[BytesLike]) -> dict[str, Any]:
-    return {
-        "type": "ids",
-        "ids": [_to_hex(h, expected_len=32, label="id") for h in ids],
-    }
+    return {"type": "ids", "ids": [_to_hex(h, expected_len=32, label="statement id") for h in ids]}
 
 
 def filter_scopes(
@@ -237,43 +197,31 @@ def filter_scopes(
     *,
     authors: Optional[Union[BytesLike, Sequence[BytesLike]]] = None,
     since: Optional[int] = None,
-    until: Optional[int] = None,
-    before: Optional[tuple[int, BytesLike]] = None,
+    cursor: Optional[tuple[int, BytesLike]] = None,
     limit: Optional[int] = None,
 ) -> dict[str, Any]:
-    out: dict[str, Any] = {"type": "scopes", "scopes": list(scopes)}
+    base: dict[str, Any] = {"type": "scopes", "scopes": list(scopes)}
     if authors is not None:
-        out["authors"] = _normalize_authors(authors)
-    if since is not None:
-        out["since"] = int(since)
-    resolved_before = _resolve_before(before=before, until=until)
-    if resolved_before is not None:
-        out["before"] = [resolved_before[0], resolved_before[1]]
-    if limit is not None:
-        out["limit"] = int(limit)
-    return out
+        base["authors"] = _normalize_authors(authors)
+    return _page_filter(base, since=since, cursor=cursor, limit=limit)
 
 
 def filter_authors(
     authors: Union[BytesLike, Sequence[BytesLike]],
     *,
     since: Optional[int] = None,
-    until: Optional[int] = None,
-    before: Optional[tuple[int, BytesLike]] = None,
+    cursor: Optional[tuple[int, BytesLike]] = None,
     limit: Optional[int] = None,
 ) -> dict[str, Any]:
-    out: dict[str, Any] = {"type": "authors", "authors": _normalize_authors(authors)}
-    if since is not None:
-        out["since"] = int(since)
-    resolved_before = _resolve_before(before=before, until=until)
-    if resolved_before is not None:
-        out["before"] = [resolved_before[0], resolved_before[1]]
-    if limit is not None:
-        out["limit"] = int(limit)
-    return out
+    return _page_filter(
+        {"type": "authors", "authors": _normalize_authors(authors)},
+        since=since,
+        cursor=cursor,
+        limit=limit,
+    )
 
 
-# --- Data types ---------------------------------------------------------------
+# --- Typed RPC & verified models ----------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -288,9 +236,9 @@ class SubmitResult:
     @classmethod
     def from_rpc(cls, value: Any) -> SubmitResult:
         if isinstance(value, str):
-            return cls(status=value, reason=None)
+            return cls(status=value)
         if isinstance(value, dict):
-            return cls(status=str(value.get("status", "")), reason=value.get("reason"))
+            return cls(status=str(value.get("status", "unknown")), reason=value.get("reason"))
         raise MessagingError(f"unexpected statement_submit response: {value!r}")
 
 
@@ -303,9 +251,11 @@ class StatementPage:
     @classmethod
     def from_rpc(cls, value: dict[str, Any]) -> StatementPage:
         nc = value.get("nextCursor")
-        cursor = (int(nc[0]), str(nc[1])) if nc is not None else None
+        cursor = (
+            (int(nc[0]), str(nc[1])) if isinstance(nc, (list, tuple)) and len(nc) == 2 else None
+        )
         return cls(
-            statements=[str(s) for s in value.get("statements") or []],
+            statements=[str(s) for s in value.get("statements", ())],
             next_cursor=cursor,
             truncated=bool(value.get("truncated", False)),
         )
@@ -326,7 +276,7 @@ class StatementEvent:
             return cls(kind="caughtUp", caught_up=bool(value["caughtUp"]))
         if "statement" in value:
             return cls(kind="statement", statement=str(value["statement"]))
-        raise MessagingError(f"unexpected statement_event payload: {value!r}")
+        raise MessagingError(f"unexpected statement_subscribe event: {value!r}")
 
 
 @dataclass(frozen=True)
@@ -360,12 +310,12 @@ class StatementStatus:
     def from_rpc(cls, value: dict[str, Any]) -> StatementStatus:
         acc = value.get("account")
         return cls(
-            archive=bool(value.get("archive", False)),
+            archive=bool(value["archive"]),
             retention_ms=int(value["retentionMs"]),
             max_store_bytes=int(value["maxStoreBytes"]),
             global_bytes=int(value["globalBytes"]),
             disk_horizon_ms=int(value["diskHorizonMs"]),
-            caught_up=bool(value.get("caughtUp", False)),
+            caught_up=bool(value["caughtUp"]),
             account=AccountStatus.from_rpc(acc) if isinstance(acc, dict) else None,
         )
 
@@ -375,6 +325,12 @@ class SentStatement:
     id: str
     raw: str
     result: SubmitResult
+
+
+@dataclass(frozen=True)
+class GroupInfo:
+    group_key: str
+    topic: str
 
 
 @dataclass(frozen=True)
@@ -421,126 +377,50 @@ class LiveMessageEvent:
     message: Optional[VerifiedMessage] = None
 
 
-def _fold_active_bans(actions: Sequence[VerifiedModAction]) -> list[str]:
-    latest: dict[str, tuple[tuple[int, str], bool]] = {}
-    for item in actions:
-        if item.action.get("kind") != "ban":
-            continue
-        account = str(item.action["account"])
-        order = (item.time_ms, item.id)
-        prev = latest.get(account)
-        if prev is None or order > prev[0]:
-            latest[account] = (order, bool(item.action["active"]))
-    return [
-        account
-        for account, (_ord, active) in sorted(latest.items(), key=lambda kv: kv[1][0], reverse=True)
-        if active
-    ]
+def _format_mod_action(action: dict[str, Any]) -> dict[str, Any]:
+    out = dict(action)
+    if out.get("kind") == "ban" and "account" in out:
+        out["account"] = _account_ss58(out["account"])
+    return out
 
 
-# --- Messaging client ---------------------------------------------------------
+# --- High-level async client namespace (`client.messaging`) -------------------
 
 
 class Messaging:
-    """Account messaging namespace on :class:`Client` (``client.messaging``)."""
+    """Async messaging namespace attached as ``client.messaging`` (and synced on ``Subtensor``)."""
 
     def __init__(self, client: Any):
         self._client = client
-        self._genesis_cache: Optional[str] = None
-        self._slot_clock: dict[str, int] = {}
-
-    def _next_time_ms(self, slot_key: Optional[str], time_ms: Optional[int]) -> int:
-        if time_ms is not None:
-            return int(time_ms)
-        now = _now_ms()
-        if slot_key is None:
-            return now
-        prev = self._slot_clock.get(slot_key, 0)
-        ts = now if now > prev else prev + 1
-        self._slot_clock[slot_key] = ts
-        return ts
+        self._genesis_hash: Optional[str] = None
 
     async def genesis_hash(self) -> str:
-        if self._genesis_cache is None:
-            gh = await self._client._substrate.block_hash(0)
-            self._genesis_cache = _to_hex(gh, expected_len=32, label="genesis_hash")
-        return self._genesis_cache
+        if self._genesis_hash is None:
+            self._genesis_hash = _to_hex(
+                await self._client._substrate.block_hash(0), expected_len=32, label="genesis"
+            )
+        return self._genesis_hash
 
     async def _resolve_space_id(self, space: SpaceRef) -> str:
         if space is None or isinstance(space, int):
-            for info in await self.spaces():
-                if info.netuid == space:
-                    return info.id
-            raise MessagingError(f"no live messaging space for netuid={space!r}", kind="not_found")
+            for sp in await self.spaces():
+                if sp.netuid == space:
+                    return sp.id
+            label = "general space" if space is None else f"subnet {space}"
+            raise MessagingError(f"no live messaging space for {label}", kind="unknown_space")
         return _to_hex(space, expected_len=32, label="space_id")
 
-    # --- On-chain authority ---------------------------------------------------
-
-    async def add_proxy(
-        self,
-        wallet: Any,
-        delegate: BytesLike,
-        *,
-        delay: int = 0,
-        wait_for_finalization: bool = True,
-    ) -> ExtrinsicResult:
-        """Authorize ``delegate`` as a ``ProxyType::Messaging`` signer for ``wallet``."""
-        intent = AddProxy(
-            delegate_ss58=_account_ss58(delegate),
-            proxy_type="Messaging",
-            delay=int(delay),
-        )
-        return await self._client.execute(
-            intent, wallet, wait_for_finalization=wait_for_finalization
-        )
-
-    async def remove_proxy(
-        self,
-        wallet: Any,
-        delegate: BytesLike,
-        *,
-        delay: int = 0,
-        wait_for_finalization: bool = True,
-    ) -> ExtrinsicResult:
-        """Revoke ``delegate``'s ``ProxyType::Messaging`` proxy from ``wallet``."""
-        intent = RemoveProxy(
-            delegate_ss58=_account_ss58(delegate),
-            proxy_type="Messaging",
-            delay=int(delay),
-        )
-        return await self._client.execute(
-            intent, wallet, wait_for_finalization=wait_for_finalization
-        )
-
-    async def configure_space(
-        self,
-        wallet: Any,
-        netuid: Optional[int],
-        channels: Sequence[dict[str, Any]],
-        moderators: Sequence[str] = (),
-        *,
-        wait_for_finalization: bool = True,
-    ) -> ExtrinsicResult:
-        """Configure channels and extra moderators for a public space on chain."""
-        intent = SetMessagingSpace(
-            netuid=netuid,
-            channels=list(channels),
-            moderators=list(moderators),
-        )
-        return await self._client.execute(
-            intent, wallet, wait_for_finalization=wait_for_finalization
-        )
+    # --- On-chain reads & encryption key resolution ---------------------------
 
     async def spaces(self) -> list[MessagingSpaceInfo]:
         return await _read_spaces(self._client)
 
     async def can_sign(self, author: BytesLike, signer: BytesLike) -> bool:
-        author_hex = _account_hex(author)
-        signer_hex = _account_hex(signer)
-        if author_hex == signer_hex:
-            return True
-        return await _read_can_sign(
-            self._client, _account_ss58(author_hex), _account_ss58(signer_hex)
+        a, s = _account_hex(author), _account_hex(signer)
+        return (
+            True
+            if a == s
+            else await _read_can_sign(self._client, _account_ss58(a), _account_ss58(s))
         )
 
     async def budget(self, account: BytesLike) -> int:
@@ -552,26 +432,23 @@ class Messaging:
         return await _read_can_post(self._client, _account_ss58(account), netuid, channel_id)
 
     async def resolve_encryption_key(self, account: BytesLike) -> str:
-        """Resolve an account's canonical encryption key (0x-hex): first zero-delay
-        ``ProxyType::Messaging`` delegate in ``Proxy::Proxies``, else ``account`` itself."""
+        """First zero-delay ``Messaging`` delegate in ``Proxy::Proxies``, else ``account``."""
         acc_hex = _account_hex(account)
-        acc_ss58 = _account_ss58(acc_hex)
-        raw = await self._client._substrate.query("Proxy", "Proxies", [acc_ss58])
-        if raw:
-            delegations = raw[0] if isinstance(raw, (list, tuple)) else []
-            for entry in delegations or ():
-                if not isinstance(entry, dict):
-                    continue
-                ptype = entry.get("proxy_type")
-                if isinstance(ptype, dict):
-                    ptype = next(iter(ptype.keys()), None)
-                if str(ptype) == "Messaging" and int(entry.get("delay", 0)) == 0:
-                    delegate = entry.get("delegate")
-                    if delegate is not None:
-                        return _account_hex(delegate)
+        raw = await self._client._substrate.query("Proxy", "Proxies", [_account_ss58(acc_hex)])
+        delegations = raw[0] if isinstance(raw, (list, tuple)) and raw else []
+        for entry in delegations or ():
+            if not isinstance(entry, dict):
+                continue
+            ptype = entry.get("proxy_type")
+            if isinstance(ptype, dict):
+                ptype = next(iter(ptype.keys()), None)
+            if str(ptype) == "Messaging" and int(entry.get("delay", 0)) == 0:
+                delegate = entry.get("delegate")
+                if delegate is not None:
+                    return _account_hex(delegate)
         return acc_hex
 
-    # --- Raw statement store RPC & helpers ------------------------------------
+    # --- Low-level statement store RPC ----------------------------------------
 
     async def submit_statement(self, raw: BytesLike) -> SubmitResult:
         res = await self._client._substrate.rpc_request("statement_submit", [_to_hex(raw)])
@@ -582,133 +459,141 @@ class Messaging:
         return StatementPage.from_rpc(res)
 
     async def status(self, account: Optional[BytesLike] = None) -> StatementStatus:
-        params: list[Any] = [_account_hex(account) if account is not None else None]
-        res = await self._client._substrate.rpc_request("statement_status", params)
+        param = _account_hex(account) if account is not None else None
+        res = await self._client._substrate.rpc_request("statement_status", [param])
         return StatementStatus.from_rpc(res)
 
     async def subscribe_statements(self, flt: dict[str, Any]) -> AsyncIterator[StatementEvent]:
-        async for raw_evt in self._client._substrate.rpc_subscribe(
+        async for ev in self._client._substrate.rpc_subscribe(
             "statement_subscribe", [flt], "statement_unsubscribe"
         ):
-            if isinstance(raw_evt, dict):
-                yield StatementEvent.from_rpc(raw_evt)
-
-    def decode_statement_header(self, raw: BytesLike) -> dict[str, Any]:
-        return _call_core("statement.decode_header", {"raw": _to_hex(raw)})
+            yield StatementEvent.from_rpc(ev)
 
     async def verify_statement(self, raw: BytesLike) -> dict[str, Any]:
-        verified = _call_core(
-            "statement.verify",
-            {"genesis": await self.genesis_hash(), "raw": _to_hex(raw)},
+        return _call_core(
+            "statement.verify", {"genesis": await self.genesis_hash(), "raw": _to_hex(raw)}
         )
-        if not await self.can_sign(verified["author"], verified["signer"]):
-            raise MessagingError(
-                "signer is not authorized for statement author", kind="invalid_signature"
-            )
-        return verified
 
     async def sign_raw_statement(
         self,
         signer: Any,
         scope: dict[str, Any],
-        data: BytesLike,
+        data: Union[str, bytes, bytearray],
         *,
         author: Optional[BytesLike] = None,
         channel: Optional[BytesLike] = None,
         time_ms: Optional[int] = None,
         use_hotkey: bool = False,
-    ) -> tuple[str, str]:
+    ) -> dict[str, str]:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
         payload: dict[str, Any] = {
             "genesis": await self.genesis_hash(),
             "scope": scope,
-            "channel": (
-                _to_hex(channel, expected_len=32, label="channel") if channel is not None else None
-            ),
             "timeMs": _now_ms() if time_ms is None else int(time_ms),
-            "data": _to_hex(data),
+            "data": _payload_hex(data),
         }
         if author is not None:
             payload["author"] = _account_hex(author)
-        res = _call_core("statement.sign_raw", payload, kp)
-        return (res["hash"], res["raw"])
+        if channel is not None:
+            payload["channel"] = _to_hex(channel, expected_len=32, label="channel")
+        return _call_core("statement.sign_raw", payload, kp)
 
-    # --- Internal helpers -----------------------------------------------------
+    # --- Shared verification & streaming helpers ------------------------------
 
     async def _check_signer(
         self, author_hex: str, signer_hex: str, cache: dict[tuple[str, str], bool]
     ) -> bool:
         if author_hex == signer_hex:
             return True
-        pair = (author_hex, signer_hex)
-        if pair in cache:
-            return cache[pair]
-        ok = await self.can_sign(author_hex, signer_hex)
-        cache[pair] = ok
-        return ok
+        key = (author_hex, signer_hex)
+        if key not in cache:
+            cache[key] = await self.can_sign(author_hex, signer_hex)
+        return cache[key]
 
-    def _to_verified_message(
+    def _to_message(
         self,
         opened: dict[str, Any],
         *,
         space_id: Optional[str] = None,
         channel_id: Optional[int] = None,
     ) -> VerifiedMessage:
-        author_hex = opened["author"]
+        author_hex = str(opened["author"])
         return VerifiedMessage(
-            id=opened["hash"],
+            id=str(opened["hash"]),
             author=_account_ss58(author_hex),
             author_hex=author_hex,
-            signer=opened["signer"],
+            signer=str(opened["signer"]),
             time_ms=int(opened["time"]),
-            data=_from_hex(opened["data"]),
+            data=_from_hex(str(opened["data"])),
             space_id=space_id,
             channel_id=channel_id,
         )
 
-    async def _iter_messages(
-        self,
-        build_filter: Callable[[Optional[tuple[int, str]]], dict[str, Any]],
-        decode_batch: Callable[[Sequence[str]], Awaitable[list[VerifiedMessage]]],
-        *,
-        max_items: Optional[int] = None,
-    ) -> AsyncIterator[VerifiedMessage]:
-        cursor: Optional[tuple[int, str]] = None
-        yielded = 0
-        while True:
-            page = await self.read_statements(build_filter(cursor))
-            for item in await decode_batch(page.statements):
-                yield item
-                yielded += 1
-                if max_items is not None and yielded >= max_items:
-                    return
-            if not page.truncated or page.next_cursor is None or page.next_cursor == cursor:
-                return
-            cursor = page.next_cursor
-
-    async def _subscribe_messages(
+    async def _stream_messages(
         self,
         flt: dict[str, Any],
-        decode_batch: Callable[[Sequence[str]], Awaitable[list[VerifiedMessage]]],
+        open_batch: Callable[[Sequence[str], dict[tuple[str, str], bool]], Any],
     ) -> AsyncIterator[LiveMessageEvent]:
-        async for evt in self.subscribe_statements(flt):
-            if evt.kind == "page" and evt.page is not None:
-                msgs = await decode_batch(evt.page.statements)
+        cache: dict[tuple[str, str], bool] = {}
+        async for ev in self.subscribe_statements(flt):
+            if ev.kind == "page" and ev.page is not None:
+                msgs = await open_batch(ev.page.statements, cache)
                 yield LiveMessageEvent(
                     kind="page",
                     page=MessagePage(
                         messages=msgs,
-                        next_cursor=evt.page.next_cursor,
-                        truncated=evt.page.truncated,
+                        next_cursor=ev.page.next_cursor,
+                        truncated=ev.page.truncated,
                     ),
                 )
-            elif evt.kind == "caughtUp":
-                yield LiveMessageEvent(kind="caughtUp", caught_up=evt.caught_up)
-            elif evt.kind == "statement" and evt.statement is not None:
-                for m in await decode_batch([evt.statement]):
-                    yield LiveMessageEvent(kind="message", message=m)
+            elif ev.kind == "caughtUp":
+                yield LiveMessageEvent(kind="caughtUp", caught_up=ev.caught_up)
+            elif ev.kind == "statement" and ev.statement is not None:
+                for msg in await open_batch([ev.statement], cache):
+                    yield LiveMessageEvent(kind="message", message=msg)
 
-    # --- Public channels & moderation -----------------------------------------
+    async def _open_public_batch(
+        self,
+        raws: Sequence[str],
+        genesis: str,
+        cache: dict[tuple[str, str], bool],
+        *,
+        expected_space: Optional[str] = None,
+        expected_channels: Optional[set[int]] = None,
+    ) -> list[VerifiedMessage]:
+        out: list[VerifiedMessage] = []
+        for raw in raws:
+            try:
+                ver = _call_core("statement.verify", {"genesis": genesis, "raw": raw})
+            except MessagingError:
+                continue
+            scope = ver.get("scope") or {}
+            if scope.get("kind") != "public" or ver.get("channel") is not None:
+                continue
+            sp, ch = str(scope["space"]), int(scope["channelId"])
+            if expected_space is not None and sp != expected_space:
+                continue
+            if expected_channels is not None and ch not in expected_channels:
+                continue
+            if not await self._check_signer(str(ver["author"]), str(ver["signer"]), cache):
+                continue
+            out.append(self._to_message(ver, space_id=sp, channel_id=ch))
+        return out
+
+    async def _public_scopes(
+        self, space: SpaceRef, channel_id: Optional[int], channels: Optional[Sequence[int]]
+    ) -> tuple[str, list[int]]:
+        space_hex = await self._resolve_space_id(space)
+        if channels is not None:
+            return space_hex, list(dict.fromkeys(int(c) for c in channels))
+        if channel_id is not None:
+            return space_hex, [int(channel_id)]
+        for sp in await self.spaces():
+            if sp.id == space_hex:
+                return space_hex, [ch.id for ch in sp.channels]
+        return space_hex, []
+
+    # --- Public channels ------------------------------------------------------
 
     async def send_public(
         self,
@@ -722,12 +607,10 @@ class Messaging:
         use_hotkey: bool = False,
         check: bool = True,
     ) -> SentStatement:
-        """Build, sign, and submit a public channel message."""
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        space_hex = await self._resolve_space_id(space)
         payload: dict[str, Any] = {
             "genesis": await self.genesis_hash(),
-            "space": space_hex,
+            "space": await self._resolve_space_id(space),
             "channelId": int(channel_id),
             "timeMs": _now_ms() if time_ms is None else int(time_ms),
             "data": _payload_hex(data),
@@ -735,69 +618,9 @@ class Messaging:
         if author is not None:
             payload["author"] = _account_hex(author)
         built = _call_core("public.build_message", payload, kp)
-        result = await self.submit_statement(built["raw"])
-        _check_submit(result, built["hash"], check)
-        return SentStatement(id=built["hash"], raw=built["raw"], result=result)
-
-    async def _open_public_batch(
-        self,
-        raws: Sequence[str],
-        genesis: str,
-        signer_cache: dict[tuple[str, str], bool],
-        *,
-        expected_space: Optional[str] = None,
-        expected_channels: Optional[set[int]] = None,
-    ) -> list[VerifiedMessage]:
-        out: list[VerifiedMessage] = []
-        for raw in raws:
-            try:
-                hdr = self.decode_statement_header(raw)
-                scope = hdr.get("scope") or {}
-                if scope.get("kind") != "public":
-                    continue
-                sp = str(scope["space"])
-                ch = int(scope["channelId"])
-                if expected_space is not None and sp != expected_space:
-                    continue
-                if expected_channels is not None and ch not in expected_channels:
-                    continue
-                if not await self._check_signer(hdr["author"], hdr["signer"], signer_cache):
-                    continue
-                opened = _call_core(
-                    "public.open_message",
-                    {"genesis": genesis, "raw": raw, "space": sp, "channelId": ch},
-                )
-                out.append(self._to_verified_message(opened, space_id=sp, channel_id=ch))
-            except MessagingError:
-                continue
-        return out
-
-    async def _resolve_public_channels(
-        self,
-        space_hex: str,
-        channel_id: Optional[int],
-        channels: Optional[Sequence[int]],
-    ) -> list[int]:
-        if channels is not None:
-            return list(dict.fromkeys(int(c) for c in channels))
-        if channel_id is not None:
-            return [int(channel_id)]
-        for info in await self.spaces():
-            if info.id == space_hex:
-                return [ch.id for ch in info.channels]
-        return []
-
-    async def get_public_messages(self, ids: Sequence[BytesLike]) -> list[VerifiedMessage]:
-        unique_ids = list(dict.fromkeys(_to_hex(h, expected_len=32, label="id") for h in ids))
-        if not unique_ids:
-            return []
-        genesis = await self.genesis_hash()
-        signer_cache: dict[tuple[str, str], bool] = {}
-        out: list[VerifiedMessage] = []
-        for start in range(0, len(unique_ids), 128):
-            page = await self.read_statements(filter_ids(unique_ids[start : start + 128]))
-            out.extend(await self._open_public_batch(page.statements, genesis, signer_cache))
-        return out
+        res = await self.submit_statement(built["raw"])
+        _check_submit(res, built["hash"], check)
+        return SentStatement(id=built["hash"], raw=built["raw"], result=res)
 
     async def read_public(
         self,
@@ -808,71 +631,34 @@ class Messaging:
         authors: Optional[Union[BytesLike, Sequence[BytesLike]]] = None,
         since: Optional[int] = None,
         until: Optional[int] = None,
-        before: Optional[tuple[int, BytesLike]] = None,
         cursor: Optional[tuple[int, BytesLike]] = None,
         limit: int = 100,
     ) -> MessagePage:
-        space_hex = await self._resolve_space_id(space)
-        channel_ids = await self._resolve_public_channels(space_hex, channel_id, channels)
-        if not channel_ids:
+        space_hex, ch_ids = await self._public_scopes(space, channel_id, channels)
+        if not ch_ids:
             return MessagePage(messages=[], next_cursor=None, truncated=False)
-        genesis = await self.genesis_hash()
+        eff_cursor = (
+            cursor
+            if cursor is not None
+            else ((int(until), "0x" + "ff" * 32) if until is not None else None)
+        )
         page = await self.read_statements(
             filter_scopes(
-                [scope_public(space_hex, ch) for ch in channel_ids],
+                [scope_public(space_hex, cid) for cid in ch_ids],
                 authors=authors,
                 since=since,
-                before=_resolve_before(before=before, cursor=cursor, until=until),
+                cursor=eff_cursor,
                 limit=limit,
             )
         )
         msgs = await self._open_public_batch(
             page.statements,
-            genesis,
+            await self.genesis_hash(),
             {},
             expected_space=space_hex,
-            expected_channels=set(channel_ids),
+            expected_channels=set(ch_ids),
         )
         return MessagePage(messages=msgs, next_cursor=page.next_cursor, truncated=page.truncated)
-
-    async def iter_public(
-        self,
-        space: SpaceRef = None,
-        *,
-        channel_id: Optional[int] = 0,
-        channels: Optional[Sequence[int]] = None,
-        authors: Optional[Union[BytesLike, Sequence[BytesLike]]] = None,
-        since: Optional[int] = None,
-        until: Optional[int] = None,
-        page_size: int = 100,
-        max_items: Optional[int] = None,
-    ) -> AsyncIterator[VerifiedMessage]:
-        space_hex = await self._resolve_space_id(space)
-        channel_ids = await self._resolve_public_channels(space_hex, channel_id, channels)
-        if not channel_ids:
-            return
-        genesis = await self.genesis_hash()
-        scopes = [scope_public(space_hex, ch) for ch in channel_ids]
-        expected_channels = set(channel_ids)
-        signer_cache: dict[tuple[str, str], bool] = {}
-        async for msg in self._iter_messages(
-            lambda cur: filter_scopes(
-                scopes,
-                authors=authors,
-                since=since,
-                before=_resolve_before(cursor=cur, until=until),
-                limit=page_size,
-            ),
-            lambda raws: self._open_public_batch(
-                raws,
-                genesis,
-                signer_cache,
-                expected_space=space_hex,
-                expected_channels=expected_channels,
-            ),
-            max_items=max_items,
-        ):
-            yield msg
 
     async def subscribe_public(
         self,
@@ -884,30 +670,24 @@ class Messaging:
         since: Optional[int] = None,
         limit: int = 100,
     ) -> AsyncIterator[LiveMessageEvent]:
-        space_hex = await self._resolve_space_id(space)
-        channel_ids = await self._resolve_public_channels(space_hex, channel_id, channels)
-        if not channel_ids:
+        space_hex, ch_ids = await self._public_scopes(space, channel_id, channels)
+        if not ch_ids:
             return
         genesis = await self.genesis_hash()
-        expected_channels = set(channel_ids)
-        signer_cache: dict[tuple[str, str], bool] = {}
+        ch_set = set(ch_ids)
         flt = filter_scopes(
-            [scope_public(space_hex, ch) for ch in channel_ids],
+            [scope_public(space_hex, cid) for cid in ch_ids],
             authors=authors,
             since=since,
             limit=limit,
         )
-        async for evt in self._subscribe_messages(
+        async for ev in self._stream_messages(
             flt,
-            lambda raws: self._open_public_batch(
-                raws,
-                genesis,
-                signer_cache,
-                expected_space=space_hex,
-                expected_channels=expected_channels,
+            lambda raws, c: self._open_public_batch(
+                raws, genesis, c, expected_space=space_hex, expected_channels=ch_set
             ),
         ):
-            yield evt
+            yield ev
 
     async def read_by_author(
         self,
@@ -915,44 +695,19 @@ class Messaging:
         *,
         since: Optional[int] = None,
         until: Optional[int] = None,
-        before: Optional[tuple[int, BytesLike]] = None,
         cursor: Optional[tuple[int, BytesLike]] = None,
         limit: int = 100,
     ) -> MessagePage:
-        genesis = await self.genesis_hash()
-        page = await self.read_statements(
-            filter_authors(
-                authors,
-                since=since,
-                before=_resolve_before(before=before, cursor=cursor, until=until),
-                limit=limit,
-            )
+        eff_cursor = (
+            cursor
+            if cursor is not None
+            else ((int(until), "0x" + "ff" * 32) if until is not None else None)
         )
-        msgs = await self._open_public_batch(page.statements, genesis, {})
+        page = await self.read_statements(
+            filter_authors(authors, since=since, cursor=eff_cursor, limit=limit)
+        )
+        msgs = await self._open_public_batch(page.statements, await self.genesis_hash(), {})
         return MessagePage(messages=msgs, next_cursor=page.next_cursor, truncated=page.truncated)
-
-    async def iter_by_author(
-        self,
-        authors: Union[BytesLike, Sequence[BytesLike]],
-        *,
-        since: Optional[int] = None,
-        until: Optional[int] = None,
-        page_size: int = 100,
-        max_items: Optional[int] = None,
-    ) -> AsyncIterator[VerifiedMessage]:
-        genesis = await self.genesis_hash()
-        signer_cache: dict[tuple[str, str], bool] = {}
-        async for msg in self._iter_messages(
-            lambda cur: filter_authors(
-                authors,
-                since=since,
-                before=_resolve_before(cursor=cur, until=until),
-                limit=page_size,
-            ),
-            lambda raws: self._open_public_batch(raws, genesis, signer_cache),
-            max_items=max_items,
-        ):
-            yield msg
 
     async def subscribe_by_author(
         self,
@@ -962,12 +717,13 @@ class Messaging:
         limit: int = 100,
     ) -> AsyncIterator[LiveMessageEvent]:
         genesis = await self.genesis_hash()
-        signer_cache: dict[tuple[str, str], bool] = {}
-        async for evt in self._subscribe_messages(
-            filter_authors(authors, since=since, limit=limit),
-            lambda raws: self._open_public_batch(raws, genesis, signer_cache),
+        flt = filter_authors(authors, since=since, limit=limit)
+        async for ev in self._stream_messages(
+            flt, lambda raws, c: self._open_public_batch(raws, genesis, c)
         ):
-            yield evt
+            yield ev
+
+    # --- Public space moderation ----------------------------------------------
 
     async def _send_mod(
         self,
@@ -981,24 +737,18 @@ class Messaging:
         check: bool = True,
     ) -> SentStatement:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        mod_hex = _account_hex(author) if author is not None else _account_hex(kp.ss58_address)
-        space_hex = await self._resolve_space_id(space)
-        target_key = action.get("target") or action.get("account") or ""
-        slot_key = f"pubmod:{mod_hex}:{space_hex}:{action['kind']}:{target_key}"
-        built = _call_core(
-            "public.build_mod_action",
-            {
-                "genesis": await self.genesis_hash(),
-                "moderator": mod_hex,
-                "space": space_hex,
-                "timeMs": self._next_time_ms(slot_key, time_ms),
-                "action": action,
-            },
-            kp,
-        )
-        result = await self.submit_statement(built["raw"])
-        _check_submit(result, built["hash"], check)
-        return SentStatement(id=built["hash"], raw=built["raw"], result=result)
+        payload: dict[str, Any] = {
+            "genesis": await self.genesis_hash(),
+            "space": await self._resolve_space_id(space),
+            "timeMs": _now_ms() if time_ms is None else int(time_ms),
+            "action": action,
+        }
+        if author is not None:
+            payload["moderator"] = _account_hex(author)
+        built = _call_core("public.build_mod_action", payload, kp)
+        res = await self.submit_statement(built["raw"])
+        _check_submit(res, built["hash"], check)
+        return SentStatement(id=built["hash"], raw=built["raw"], result=res)
 
     async def remove_message(
         self,
@@ -1049,86 +799,76 @@ class Messaging:
         *,
         since: Optional[int] = None,
         until: Optional[int] = None,
-        before: Optional[tuple[int, BytesLike]] = None,
         cursor: Optional[tuple[int, BytesLike]] = None,
         limit: int = 100,
     ) -> list[VerifiedModAction]:
         space_hex = await self._resolve_space_id(space)
         genesis = await self.genesis_hash()
+        eff_cursor = (
+            cursor
+            if cursor is not None
+            else ((int(until), "0x" + "ff" * 32) if until is not None else None)
+        )
         page = await self.read_statements(
             filter_scopes(
-                [scope_moderation(space_hex)],
-                since=since,
-                before=_resolve_before(before=before, cursor=cursor, until=until),
-                limit=limit,
+                [scope_moderation(space_hex)], since=since, cursor=eff_cursor, limit=limit
             )
         )
-        signer_cache: dict[tuple[str, str], bool] = {}
+        return await self._open_mod_batch(page.statements, genesis, space_hex, {})
+
+    async def _open_mod_batch(
+        self,
+        raws: Sequence[str],
+        genesis: str,
+        space_hex: str,
+        cache: dict[tuple[str, str], bool],
+    ) -> list[VerifiedModAction]:
         out: list[VerifiedModAction] = []
-        for raw in page.statements:
+        for raw in raws:
             try:
-                hdr = self.decode_statement_header(raw)
-                if not await self._check_signer(hdr["author"], hdr["signer"], signer_cache):
-                    continue
                 opened = _call_core(
-                    "public.open_mod_action",
-                    {"genesis": genesis, "raw": raw, "space": space_hex},
-                )
-                out.append(
-                    VerifiedModAction(
-                        id=opened["hash"],
-                        author=_account_ss58(opened["author"]),
-                        author_hex=opened["author"],
-                        signer=opened["signer"],
-                        time_ms=int(opened["time"]),
-                        action=_format_mod_action_out(opened["action"]),
-                    )
+                    "public.open_mod_action", {"genesis": genesis, "raw": raw, "space": space_hex}
                 )
             except MessagingError:
                 continue
+            if not await self._check_signer(str(opened["author"]), str(opened["signer"]), cache):
+                continue
+            author_hex = str(opened["author"])
+            out.append(
+                VerifiedModAction(
+                    id=str(opened["hash"]),
+                    author=_account_ss58(author_hex),
+                    author_hex=author_hex,
+                    signer=str(opened["signer"]),
+                    time_ms=int(opened["time"]),
+                    action=_format_mod_action(opened["action"]),
+                )
+            )
         return out
 
     async def active_bans(self, space: SpaceRef = None, *, limit: int = 500) -> list[str]:
         space_hex = await self._resolve_space_id(space)
-        actions: list[VerifiedModAction] = []
+        genesis = await self.genesis_hash()
+        cache: dict[tuple[str, str], bool] = {}
+        banned: list[str] = []
         cursor: Optional[tuple[int, str]] = None
-        while len(actions) < limit:
+        seen = 0
+        while seen < limit:
             page = await self.read_statements(
                 filter_scopes(
-                    [scope_moderation(space_hex)],
-                    before=cursor,
-                    limit=min(limit - len(actions), 500),
+                    [scope_moderation(space_hex)], cursor=cursor, limit=min(limit - seen, 500)
                 )
             )
-            genesis = await self.genesis_hash()
-            signer_cache: dict[tuple[str, str], bool] = {}
-            for raw in page.statements:
-                try:
-                    hdr = self.decode_statement_header(raw)
-                    if not await self._check_signer(hdr["author"], hdr["signer"], signer_cache):
-                        continue
-                    opened = _call_core(
-                        "public.open_mod_action",
-                        {"genesis": genesis, "raw": raw, "space": space_hex},
-                    )
-                    actions.append(
-                        VerifiedModAction(
-                            id=opened["hash"],
-                            author=_account_ss58(opened["author"]),
-                            author_hex=opened["author"],
-                            signer=opened["signer"],
-                            time_ms=int(opened["time"]),
-                            action=_format_mod_action_out(opened["action"]),
-                        )
-                    )
-                except MessagingError:
-                    continue
+            for item in await self._open_mod_batch(page.statements, genesis, space_hex, cache):
+                seen += 1
+                if item.action.get("kind") == "ban" and item.action.get("active"):
+                    banned.append(str(item.action["account"]))
             if not page.truncated or page.next_cursor is None or page.next_cursor == cursor:
                 break
             cursor = page.next_cursor
-        return _fold_active_bans(actions)
+        return sorted(set(banned))
 
-    # --- Universal zero-setup direct messages ---------------------------------
+    # --- Universal direct messages --------------------------------------------
 
     async def send_dm(
         self,
@@ -1141,58 +881,73 @@ class Messaging:
         use_hotkey: bool = False,
         check: bool = True,
     ) -> SentStatement:
-        """Encrypt and submit a zero-setup DM to ``recipient`` (or its active Messaging proxy)."""
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        target_key = await self.resolve_encryption_key(recipient)
         payload: dict[str, Any] = {
             "genesis": await self.genesis_hash(),
-            "recipient": target_key,
+            "recipient": await self.resolve_encryption_key(recipient),
             "timeMs": _now_ms() if time_ms is None else int(time_ms),
             "data": _payload_hex(data),
         }
         if author is not None:
             payload["author"] = _account_hex(author)
         built = _call_core("dm.build_message", payload, kp)
-        result = await self.submit_statement(built["raw"])
-        _check_submit(result, built["hash"], check)
-        return SentStatement(id=built["hash"], raw=built["raw"], result=result)
+        res = await self.submit_statement(built["raw"])
+        _check_submit(res, built["hash"], check)
+        return SentStatement(id=built["hash"], raw=built["raw"], result=res)
 
     async def _open_dm_batch(
         self,
         raws: Sequence[str],
         genesis: str,
         kp: Any,
-        signer_cache: dict[tuple[str, str], bool],
+        cache: dict[tuple[str, str], bool],
         *,
         outgoing_recipients: Sequence[str] = (),
     ) -> list[VerifiedMessage]:
-        me_pub_hex = _account_hex(kp.ss58_address)
+        me_pub = _account_hex(kp.ss58_address)
         out: list[VerifiedMessage] = []
         for raw in raws:
+            opened: Optional[dict[str, Any]] = None
             try:
-                hdr = self.decode_statement_header(raw)
-                if not await self._check_signer(hdr["author"], hdr["signer"], signer_cache):
-                    continue
-                if hdr["signer"] == me_pub_hex and outgoing_recipients:
-                    opened = None
-                    for recip in outgoing_recipients:
-                        try:
-                            opened = _call_core(
-                                "dm.open_message",
-                                {"genesis": genesis, "raw": raw, "recipient": recip},
-                                kp,
-                            )
-                            break
-                        except MessagingError:
-                            continue
-                    if opened is not None:
-                        out.append(self._to_verified_message(opened))
-                else:
-                    opened = _call_core("dm.open_message", {"genesis": genesis, "raw": raw}, kp)
-                    out.append(self._to_verified_message(opened))
+                opened = _call_core("dm.open_message", {"genesis": genesis, "raw": raw}, kp)
             except MessagingError:
+                for recip in outgoing_recipients:
+                    try:
+                        cand = _call_core(
+                            "dm.open_message",
+                            {"genesis": genesis, "raw": raw, "recipient": recip},
+                            kp,
+                        )
+                    except MessagingError:
+                        continue
+                    if str(cand["signer"]) == me_pub:
+                        opened = cand
+                        break
+            if opened is None:
                 continue
+            if not await self._check_signer(str(opened["author"]), str(opened["signer"]), cache):
+                continue
+            out.append(self._to_message(opened))
         return out
+
+    async def _dm_filter(
+        self, kp: Any, peer: Optional[BytesLike], author: Optional[BytesLike]
+    ) -> tuple[str, list[dict[str, Any]], Optional[list[str]], list[str]]:
+        genesis = await self.genesis_hash()
+        me_pub = _account_hex(kp.ss58_address)
+        my_topic = _call_core("derive.dm_topic", {"genesis": genesis, "recipient": me_pub})["topic"]
+        if peer is None:
+            return genesis, [scope_private(my_topic)], None, []
+        me_author = _account_hex(author) if author is not None else me_pub
+        peer_hex = _account_hex(peer)
+        peer_target = await self.resolve_encryption_key(peer_hex)
+        peer_topic = _call_core("derive.dm_topic", {"genesis": genesis, "recipient": peer_target})[
+            "topic"
+        ]
+        scopes = [scope_private(my_topic)]
+        if peer_topic != my_topic:
+            scopes.append(scope_private(peer_topic))
+        return genesis, scopes, list(dict.fromkeys([me_author, peer_hex])), [peer_target]
 
     async def read_inbox(
         self,
@@ -1200,24 +955,19 @@ class Messaging:
         *,
         since: Optional[int] = None,
         until: Optional[int] = None,
-        before: Optional[tuple[int, BytesLike]] = None,
         cursor: Optional[tuple[int, BytesLike]] = None,
         limit: int = 100,
         use_hotkey: bool = False,
     ) -> MessagePage:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis = await self.genesis_hash()
-        topic = _call_core(
-            "derive.dm_topic",
-            {"genesis": genesis, "recipient": _account_hex(kp.ss58_address)},
-        )["topic"]
+        genesis, scopes, _, _ = await self._dm_filter(kp, None, None)
+        eff_cursor = (
+            cursor
+            if cursor is not None
+            else ((int(until), "0x" + "ff" * 32) if until is not None else None)
+        )
         page = await self.read_statements(
-            filter_scopes(
-                [scope_private(topic)],
-                since=since,
-                before=_resolve_before(before=before, cursor=cursor, until=until),
-                limit=limit,
-            )
+            filter_scopes(scopes, since=since, cursor=eff_cursor, limit=limit)
         )
         msgs = await self._open_dm_batch(page.statements, genesis, kp, {})
         return MessagePage(messages=msgs, next_cursor=page.next_cursor, truncated=page.truncated)
@@ -1231,28 +981,12 @@ class Messaging:
         use_hotkey: bool = False,
     ) -> AsyncIterator[LiveMessageEvent]:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis = await self.genesis_hash()
-        topic = _call_core(
-            "derive.dm_topic",
-            {"genesis": genesis, "recipient": _account_hex(kp.ss58_address)},
-        )["topic"]
-        signer_cache: dict[tuple[str, str], bool] = {}
-        async for evt in self._subscribe_messages(
-            filter_scopes([scope_private(topic)], since=since, limit=limit),
-            lambda raws: self._open_dm_batch(raws, genesis, kp, signer_cache),
+        genesis, scopes, _, _ = await self._dm_filter(kp, None, None)
+        async for ev in self._stream_messages(
+            filter_scopes(scopes, since=since, limit=limit),
+            lambda raws, c: self._open_dm_batch(raws, genesis, kp, c),
         ):
-            yield evt
-
-    async def _dm_conversation(
-        self, genesis: str, me_pub_hex: str, peer_hex: str
-    ) -> tuple[list[dict[str, Any]], list[str]]:
-        peer_target = await self.resolve_encryption_key(peer_hex)
-        outgoing_targets = list(dict.fromkeys([peer_target, peer_hex]))
-        topics = [
-            _call_core("derive.dm_topic", {"genesis": genesis, "recipient": target})["topic"]
-            for target in dict.fromkeys([me_pub_hex, *outgoing_targets])
-        ]
-        return ([scope_private(t) for t in dict.fromkeys(topics)], outgoing_targets)
+            yield ev
 
     async def read_dm(
         self,
@@ -1262,66 +996,24 @@ class Messaging:
         author: Optional[BytesLike] = None,
         since: Optional[int] = None,
         until: Optional[int] = None,
-        before: Optional[tuple[int, BytesLike]] = None,
         cursor: Optional[tuple[int, BytesLike]] = None,
         limit: int = 100,
         use_hotkey: bool = False,
     ) -> MessagePage:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis = await self.genesis_hash()
-        me_pub_hex = _account_hex(kp.ss58_address)
-        me_author_hex = _account_hex(author) if author is not None else me_pub_hex
-        peer_hex = _account_hex(peer)
-        scopes, outgoing_targets = await self._dm_conversation(genesis, me_pub_hex, peer_hex)
-        authors = list(dict.fromkeys([me_author_hex, peer_hex]))
+        genesis, scopes, authors, recips = await self._dm_filter(kp, peer, author)
+        eff_cursor = (
+            cursor
+            if cursor is not None
+            else ((int(until), "0x" + "ff" * 32) if until is not None else None)
+        )
         page = await self.read_statements(
-            filter_scopes(
-                scopes,
-                authors=authors,
-                since=since,
-                before=_resolve_before(before=before, cursor=cursor, until=until),
-                limit=limit,
-            )
+            filter_scopes(scopes, authors=authors, since=since, cursor=eff_cursor, limit=limit)
         )
         msgs = await self._open_dm_batch(
-            page.statements, genesis, kp, {}, outgoing_recipients=outgoing_targets
+            page.statements, genesis, kp, {}, outgoing_recipients=recips
         )
         return MessagePage(messages=msgs, next_cursor=page.next_cursor, truncated=page.truncated)
-
-    async def iter_dm(
-        self,
-        signer: Any,
-        peer: BytesLike,
-        *,
-        author: Optional[BytesLike] = None,
-        since: Optional[int] = None,
-        until: Optional[int] = None,
-        page_size: int = 100,
-        max_items: Optional[int] = None,
-        use_hotkey: bool = False,
-    ) -> AsyncIterator[VerifiedMessage]:
-        kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis = await self.genesis_hash()
-        me_pub_hex = _account_hex(kp.ss58_address)
-        me_author_hex = _account_hex(author) if author is not None else me_pub_hex
-        peer_hex = _account_hex(peer)
-        scopes, outgoing_targets = await self._dm_conversation(genesis, me_pub_hex, peer_hex)
-        authors = list(dict.fromkeys([me_author_hex, peer_hex]))
-        signer_cache: dict[tuple[str, str], bool] = {}
-        async for msg in self._iter_messages(
-            lambda cur: filter_scopes(
-                scopes,
-                authors=authors,
-                since=since,
-                before=_resolve_before(cursor=cur, until=until),
-                limit=page_size,
-            ),
-            lambda raws: self._open_dm_batch(
-                raws, genesis, kp, signer_cache, outgoing_recipients=outgoing_targets
-            ),
-            max_items=max_items,
-        ):
-            yield msg
 
     async def subscribe_dm(
         self,
@@ -1334,41 +1026,139 @@ class Messaging:
         use_hotkey: bool = False,
     ) -> AsyncIterator[LiveMessageEvent]:
         kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis = await self.genesis_hash()
-        me_pub_hex = _account_hex(kp.ss58_address)
-        me_author_hex = _account_hex(author) if author is not None else me_pub_hex
-        peer_hex = _account_hex(peer)
-        scopes, outgoing_targets = await self._dm_conversation(genesis, me_pub_hex, peer_hex)
-        authors = list(dict.fromkeys([me_author_hex, peer_hex]))
-        signer_cache: dict[tuple[str, str], bool] = {}
-        async for evt in self._subscribe_messages(
+        genesis, scopes, authors, recips = await self._dm_filter(kp, peer, author)
+        async for ev in self._stream_messages(
             filter_scopes(scopes, authors=authors, since=since, limit=limit),
-            lambda raws: self._open_dm_batch(
-                raws, genesis, kp, signer_cache, outgoing_recipients=outgoing_targets
-            ),
+            lambda raws, c: self._open_dm_batch(raws, genesis, kp, c, outgoing_recipients=recips),
         ):
-            yield evt
+            yield ev
 
+    # --- Symmetric-key encrypted private groups -------------------------------
 
-__all__ = [
-    "AccountStatus",
-    "LiveMessageEvent",
-    "MessagePage",
-    "Messaging",
-    "MessagingChannelInfo",
-    "MessagingError",
-    "MessagingSpaceInfo",
-    "SentStatement",
-    "StatementEvent",
-    "StatementPage",
-    "StatementStatus",
-    "SubmitResult",
-    "VerifiedMessage",
-    "VerifiedModAction",
-    "filter_authors",
-    "filter_ids",
-    "filter_scopes",
-    "scope_moderation",
-    "scope_private",
-    "scope_public",
-]
+    async def create_group(self) -> GroupInfo:
+        """Generate a new 32-byte symmetric private group key and its derived topic."""
+        res = _call_core("group.create", {"genesis": await self.genesis_hash()})
+        return GroupInfo(group_key=str(res["groupKey"]), topic=str(res["topic"]))
+
+    async def group_topic(self, group_key: BytesLike) -> str:
+        res = _call_core(
+            "group.topic",
+            {
+                "genesis": await self.genesis_hash(),
+                "groupKey": _to_hex(group_key, expected_len=32, label="group_key"),
+            },
+        )
+        return str(res["topic"])
+
+    async def invite_group(
+        self,
+        signer: Any,
+        recipient: BytesLike,
+        group_key: BytesLike,
+        *,
+        name: Optional[str] = None,
+        author: Optional[BytesLike] = None,
+        use_hotkey: bool = False,
+        check: bool = True,
+    ) -> SentStatement:
+        """Share a private group key with ``recipient`` over an encrypted DM."""
+        key_hex = _to_hex(group_key, expected_len=32, label="group_key")
+        body: dict[str, Any] = {"type": "group_invite", "groupKey": key_hex}
+        if name is not None:
+            body["name"] = name
+        return await self.send_dm(
+            signer,
+            recipient,
+            json.dumps(body, separators=(",", ":")),
+            author=author,
+            use_hotkey=use_hotkey,
+            check=check,
+        )
+
+    async def send_group(
+        self,
+        signer: Any,
+        group_key: BytesLike,
+        data: Union[str, bytes, bytearray],
+        *,
+        author: Optional[BytesLike] = None,
+        time_ms: Optional[int] = None,
+        use_hotkey: bool = False,
+        check: bool = True,
+    ) -> SentStatement:
+        kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
+        payload: dict[str, Any] = {
+            "genesis": await self.genesis_hash(),
+            "groupKey": _to_hex(group_key, expected_len=32, label="group_key"),
+            "timeMs": _now_ms() if time_ms is None else int(time_ms),
+            "data": _payload_hex(data),
+        }
+        if author is not None:
+            payload["author"] = _account_hex(author)
+        built = _call_core("group.build_message", payload, kp)
+        res = await self.submit_statement(built["raw"])
+        _check_submit(res, built["hash"], check)
+        return SentStatement(id=built["hash"], raw=built["raw"], result=res)
+
+    async def _open_group_batch(
+        self,
+        raws: Sequence[str],
+        genesis: str,
+        key_hex: str,
+        cache: dict[tuple[str, str], bool],
+    ) -> list[VerifiedMessage]:
+        out: list[VerifiedMessage] = []
+        for raw in raws:
+            try:
+                opened = _call_core(
+                    "group.open_message", {"genesis": genesis, "groupKey": key_hex, "raw": raw}
+                )
+            except MessagingError:
+                continue
+            if not await self._check_signer(str(opened["author"]), str(opened["signer"]), cache):
+                continue
+            out.append(self._to_message(opened))
+        return out
+
+    async def read_group(
+        self,
+        group_key: BytesLike,
+        *,
+        authors: Optional[Union[BytesLike, Sequence[BytesLike]]] = None,
+        since: Optional[int] = None,
+        until: Optional[int] = None,
+        cursor: Optional[tuple[int, BytesLike]] = None,
+        limit: int = 100,
+    ) -> MessagePage:
+        genesis = await self.genesis_hash()
+        key_hex = _to_hex(group_key, expected_len=32, label="group_key")
+        topic = await self.group_topic(key_hex)
+        eff_cursor = (
+            cursor
+            if cursor is not None
+            else ((int(until), "0x" + "ff" * 32) if until is not None else None)
+        )
+        page = await self.read_statements(
+            filter_scopes(
+                [scope_private(topic)], authors=authors, since=since, cursor=eff_cursor, limit=limit
+            )
+        )
+        msgs = await self._open_group_batch(page.statements, genesis, key_hex, {})
+        return MessagePage(messages=msgs, next_cursor=page.next_cursor, truncated=page.truncated)
+
+    async def subscribe_group(
+        self,
+        group_key: BytesLike,
+        *,
+        authors: Optional[Union[BytesLike, Sequence[BytesLike]]] = None,
+        since: Optional[int] = None,
+        limit: int = 100,
+    ) -> AsyncIterator[LiveMessageEvent]:
+        genesis = await self.genesis_hash()
+        key_hex = _to_hex(group_key, expected_len=32, label="group_key")
+        topic = await self.group_topic(key_hex)
+        flt = filter_scopes([scope_private(topic)], authors=authors, since=since, limit=limit)
+        async for ev in self._stream_messages(
+            flt, lambda raws, c: self._open_group_batch(raws, genesis, key_hex, c)
+        ):
+            yield ev

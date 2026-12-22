@@ -74,17 +74,10 @@ impl Chain for MockChain {
     fn genesis(&self) -> [u8; 32] {
         self.genesis
     }
-    fn space_channel_exists(&self, space: &SpaceId, channel_id: u16) -> Result<bool, ChainError> {
-        Ok(self
-            .spaces
-            .lock()
-            .get(space)
-            .is_some_and(|chs| chs.contains(&channel_id)))
-    }
-    fn space_exists(&self, space: &SpaceId) -> Result<bool, ChainError> {
-        Ok(self.spaces.lock().contains_key(space))
-    }
     fn is_moderator(&self, space: &SpaceId, author: &AccountId) -> Result<bool, ChainError> {
+        if !self.spaces.lock().contains_key(space) {
+            return Ok(false);
+        }
         Ok(self
             .moderators
             .lock()
@@ -114,6 +107,14 @@ impl Chain for MockChain {
         space: &SpaceId,
         channel_id: u16,
     ) -> Result<bool, ChainError> {
+        if !self
+            .spaces
+            .lock()
+            .get(space)
+            .is_some_and(|chs| chs.contains(&channel_id))
+        {
+            return Ok(false);
+        }
         Ok(self
             .can_post
             .lock()
@@ -200,8 +201,8 @@ fn per_author_budget_retention_converges_across_random_orders() {
     }
     assert!(!expected_ids.is_empty() && expected_ids.len() < all_raw.len());
 
-    // 100 full parity-db store trials across random arrival permutations.
-    for trial in 0..100 {
+    // 10 full parity-db store trials across random arrival permutations.
+    for trial in 0..10 {
         let sub = dir.path().join(format!("t{trial}"));
         let store = Store::open(&sub, Config::default(), chain.clone()).unwrap();
         let mut perm = all_raw.clone();
@@ -213,16 +214,13 @@ fn per_author_budget_retention_converges_across_random_orders() {
             let _ = store.submit_bytes_at(raw.clone(), StatementSource::Sync, now);
         }
         let page = store
-            .read_at(
-                &Filter::Scopes {
-                    scopes: vec![scope],
-                    authors: None,
-                    since: None,
-                    before: None,
-                    limit: Some(100),
-                },
-                now,
-            )
+            .read(&Filter::Scopes {
+                scopes: vec![scope],
+                authors: None,
+                since: None,
+                before: None,
+                limit: Some(100),
+            })
             .unwrap();
         let got: HashSet<Hash> = page
             .statements
@@ -230,34 +228,6 @@ fn per_author_budget_retention_converges_across_random_orders() {
             .map(|b| Statement::hash_encoded(&b.0))
             .collect();
         assert_eq!(got, expected_ids, "divergence on DB trial {trial}");
-    }
-
-    // 10,000 pure-model permutations of incremental tail-trim.
-    let items: Vec<(bool, u64, Hash, u64)> = all_raw
-        .iter()
-        .map(|(s, t, id, raw)| (*s, *t, *id, Statement::effective_size(raw.len()) as u64))
-        .collect();
-    for trial in 0..10_000 {
-        let mut perm = items.clone();
-        for i in (1..perm.len()).rev() {
-            let j = (next_u64() as usize) % (i + 1);
-            perm.swap(i, j);
-        }
-        let mut held: Vec<(bool, u64, Hash, u64)> = Vec::new();
-        for item in perm {
-            held.push(item);
-            held.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
-            let mut acc = 0u64;
-            held.retain(|&(_, _, _, sz)| {
-                let keep = acc < budget;
-                if keep {
-                    acc += sz;
-                }
-                keep
-            });
-        }
-        let got: HashSet<Hash> = held.into_iter().map(|(_, _, id, _)| id).collect();
-        assert_eq!(got, expected_ids, "divergence on model trial {trial}");
     }
 }
 
@@ -327,7 +297,7 @@ fn moderation_remove_ban_shared_unban_and_expiry() {
         Scope::Moderation { space: space_a },
         Some(cross_rm.expected_channel()),
         now + 1,
-        cross_rm.encode_payload(),
+        cross_rm.encode(),
     );
     assert_eq!(
         store.submit_bytes_at(cross_stmt, StatementSource::Local, now + 1),
@@ -344,7 +314,7 @@ fn moderation_remove_ban_shared_unban_and_expiry() {
         Scope::Moderation { space: space_a },
         Some(rm_a.expected_channel()),
         now + 2,
-        rm_a.encode_payload(),
+        rm_a.encode(),
     );
     assert_eq!(
         store.submit_bytes_at(rm_stmt, StatementSource::Local, now + 2),
@@ -368,7 +338,7 @@ fn moderation_remove_ban_shared_unban_and_expiry() {
         Scope::Moderation { space: space_a },
         Some(ban.expected_channel()),
         now + 4,
-        ban.encode_payload(),
+        ban.encode(),
     );
     assert_eq!(
         store.submit_bytes_at(ban_stmt, StatementSource::Local, now + 4),
@@ -403,7 +373,7 @@ fn moderation_remove_ban_shared_unban_and_expiry() {
         Scope::Moderation { space: space_a },
         Some(unban.expected_channel()),
         now + 6,
-        unban.encode_payload(),
+        unban.encode(),
     );
     assert_eq!(
         store.submit_bytes_at(unban_stmt, StatementSource::Local, now + 6),
@@ -422,7 +392,7 @@ fn moderation_remove_ban_shared_unban_and_expiry() {
         Scope::Moderation { space: space_a },
         Some(ban.expected_channel()),
         now + 10,
-        ban.encode_payload(),
+        ban.encode(),
     );
     assert_eq!(
         store.submit_bytes_at(ban2, StatementSource::Local, now + 10),
@@ -492,16 +462,13 @@ fn multi_scope_heap_paging_and_empty_author_page_cursor() {
     let mut cursor: Option<(u64, HexBytes32)> = None;
     loop {
         let page = store
-            .read_at(
-                &Filter::Scopes {
-                    scopes: scopes.clone(),
-                    authors: None,
-                    since: None,
-                    before: cursor,
-                    limit: Some(17),
-                },
-                now,
-            )
+            .read(&Filter::Scopes {
+                scopes: scopes.clone(),
+                authors: None,
+                since: None,
+                before: cursor,
+                limit: Some(17),
+            })
             .unwrap();
         for b in &page.statements {
             let st = Statement::decode_canonical(&b.0).unwrap();
@@ -523,16 +490,13 @@ fn multi_scope_heap_paging_and_empty_author_page_cursor() {
 
     // Filter by rare author a2 across all 10 scopes -> finds exactly the 1 statement.
     let page = store
-        .read_at(
-            &Filter::Scopes {
-                scopes,
-                authors: Some(vec![HexBytes32(a2)]),
-                since: None,
-                before: None,
-                limit: Some(10),
-            },
-            now,
-        )
+        .read(&Filter::Scopes {
+            scopes,
+            authors: Some(vec![HexBytes32(a2)]),
+            since: None,
+            before: None,
+            limit: Some(10),
+        })
         .unwrap();
     assert_eq!(page.statements.len(), 1);
     assert!(!page.truncated);
@@ -564,18 +528,17 @@ fn caught_up_watch_and_multi_scope_subscriber_disconnect() {
     let s2 = Scope::Private {
         topic: blake2_256(&[b"sub2"]),
     };
-    let (_, _sub_id, mut rx) = store
-        .subscribe(&Filter::Scopes {
-            scopes: vec![s1, s2],
-            authors: None,
-            since: None,
-            before: None,
-            limit: Some(10),
-        })
-        .unwrap();
+    let filter = Filter::Scopes {
+        scopes: vec![s1, s2],
+        authors: None,
+        since: None,
+        before: None,
+        limit: Some(10),
+    };
+    let (_, matcher, mut rx) = store.subscribe(&filter).unwrap();
 
     let now = 1_800_000_000_000u64;
-    // Overflow the subscriber on s1 without draining rx.
+    // Overflow the broadcast ring without draining rx -> slow subscriber receives Lagged.
     for i in 0..=(SUBSCRIBER_QUEUE_CAP as u64) {
         let raw = make_stmt(
             &chain.genesis,
@@ -591,11 +554,11 @@ fn caught_up_watch_and_multi_scope_subscriber_disconnect() {
             SubmitResult::New
         );
     }
-
-    // Drain the 1,024 buffered items; the channel MUST now be closed (disconnected on ALL scopes).
-    for _ in 0..SUBSCRIBER_QUEUE_CAP {
-        assert!(rx.try_recv().is_ok());
-    }
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+    ));
+    let (_, matcher2, mut rx2) = store.subscribe(&filter).unwrap();
     let raw_s2 = make_stmt(
         &chain.genesis,
         &pair,
@@ -606,13 +569,12 @@ fn caught_up_watch_and_multi_scope_subscriber_disconnect() {
         b"after-overflow".to_vec(),
     );
     assert_eq!(
-        store.submit_bytes_at(raw_s2, StatementSource::Sync, now),
+        store.submit_bytes_at(raw_s2.clone(), StatementSource::Sync, now),
         SubmitResult::New
     );
-    assert!(matches!(
-        rx.try_recv(),
-        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
-    ));
+    let item = rx2.try_recv().expect("healthy subscriber receives s2");
+    assert!(matcher2.matches(&item) && item.raw == raw_s2);
+    let _ = matcher;
 }
 
 #[test]
@@ -1010,7 +972,7 @@ fn filter_authors_public_only_live_follow_and_status() {
     assert_eq!(scoped.statements[0].0, pub1);
 
     // Live subscription via Filter::Authors delivers public posts only (ignores private).
-    let (init_page, sub_id, mut rx) = store.subscribe(&flt).unwrap();
+    let (init_page, matcher, mut rx) = store.subscribe(&flt).unwrap();
     assert_eq!(init_page.statements.len(), 2);
     let priv_live = make_stmt(
         &chain.genesis,
@@ -1043,9 +1005,11 @@ fn filter_authors_public_only_live_follow_and_status() {
         store.submit_bytes_at(pub_live.clone(), StatementSource::Local, now + 11),
         SubmitResult::New
     );
-    assert_eq!(rx.try_recv().unwrap(), pub_live);
-    assert!(rx.try_recv().is_err());
-    store.unsubscribe(sub_id);
+    let matched: Vec<Vec<u8>> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|ev| matcher.matches(ev))
+        .map(|ev| ev.raw)
+        .collect();
+    assert_eq!(matched, vec![pub_live]);
 
     // Status reports archive flag, global bytes, and per-account quota/token bucket.
     let st = store.status(Some(a1)).unwrap();

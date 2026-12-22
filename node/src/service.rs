@@ -426,13 +426,12 @@ where
         );
 
     let statement_protos = statement_store_config.map(|store_cfg| {
-        let (proto, protocol_config) =
-            sc_network_statement::StatementHandlerPrototype::new::<_, _, NB>(
-                genesis_hash,
-                config.chain_spec.fork_id(),
-                metrics.clone(),
-                peer_store_handle,
-            );
+        let (proto, protocol_config) = crate::statement_gossip::GossipPrototype::new::<Block, NB>(
+            genesis_hash,
+            config.chain_spec.fork_id(),
+            metrics.clone(),
+            peer_store_handle,
+        );
         net_config.add_notification_protocol(protocol_config);
         let (sync_proto_name, sync_proto_cfg, sync_inbound) =
             crate::statement_sync::protocol_config::<Block, NB>(
@@ -491,24 +490,18 @@ where
                 )
                 .map_err(|error| ServiceError::Application(error.into()))?,
             );
-            let spawn_handle = task_manager.spawn_handle();
-            let handler = proto.build(
-                network.clone(),
-                sync_service.clone(),
-                store.clone(),
-                store.gossip_notify(),
-                config.prometheus_registry(),
-                move |future| {
-                    spawn_handle.spawn("network-statement-validator", Some("networking"), future)
-                },
-                1,
-                sc_network_statement::config::DEFAULT_STATEMENTS_PER_SECOND,
-            )?;
-            task_manager.spawn_handle().spawn(
-                "network-statement-handler",
-                Some("networking"),
-                handler.run(),
-            );
+            if let Some(gossip_rx) = store.take_gossip_rx() {
+                task_manager.spawn_handle().spawn(
+                    "network-statement-gossip",
+                    Some("networking"),
+                    proto.run(
+                        network.clone(),
+                        sync_service.clone(),
+                        store.clone(),
+                        gossip_rx,
+                    ),
+                );
+            }
             task_manager.spawn_handle().spawn(
                 "network-statement-sync",
                 Some("networking"),

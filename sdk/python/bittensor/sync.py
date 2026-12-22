@@ -143,11 +143,7 @@ class _SyncNamespace:
             return self._call(attr(*args, **kwargs))
 
         wrapper.__name__ = name
-        wrapper.__doc__ = attr.__doc__
         return wrapper
-
-    def __dir__(self):
-        return dir(self._target)
 
 
 class SyncSnapshot:
@@ -280,9 +276,7 @@ class SyncClient:
         self.staking = _SyncNamespace(self._client.staking, self._call)
         self.subnets = _SyncNamespace(self._client.subnets, self._call)
         self.weights = _SyncNamespace(self._client.weights, self._call)
-        self.limit_orders = _SyncNamespace(
-            self._client.limit_orders, self._call, lambda: self._loop_thread
-        )
+        self.limit_orders = _SyncNamespace(self._client.limit_orders, self._call)
         self.messaging = _SyncNamespace(
             self._client.messaging, self._call, lambda: self._loop_thread
         )
