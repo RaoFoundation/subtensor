@@ -419,8 +419,10 @@ jobs:
         run: |
           set -euo pipefail
           wasm=build/localnet/node_subtensor_runtime.compact.compressed.wasm
+          # pow-faucet adds this call to the localnet runtime. No node is built
+          # with that feature, neither the base node nor the fallback below.
           if [[ -n "$BASE_NODE" && -x "$BASE_NODE" ]] &&
-             python3 .github/scripts/verify-base-node-runtime.py --node "$BASE_NODE" --wasm "$wasm"; then
+             python3 .github/scripts/verify-base-node-runtime.py --node "$BASE_NODE" --wasm "$wasm" --feature-call faucet; then
             install -Dm0755 "$BASE_NODE" target/release/node-subtensor
             echo "Reused verified base fast-runtime node for localnet image."
           else

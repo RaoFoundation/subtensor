@@ -14,6 +14,10 @@ with the candidate wasm through SUBTENSOR_LOCALNET_RUNTIME_WASM, and requires:
 4. `BabeApi_configuration` is unchanged. The node reads its staged BABE
    constants natively once the runtime reports BABE authorities.
 
+--feature-call NAME ignores a pallet-subtensor call that only the candidate has,
+because it was built with a feature the node is never built with. It would
+otherwise count as a changed RuntimeCall type.
+
 Exit status 0 means the base node is equivalent for E2E purposes; any other
 status means the caller must build the node.
 """
@@ -38,6 +42,7 @@ from pathlib import Path
 OVERRIDE_ENV = "SUBTENSOR_LOCALNET_RUNTIME_WASM"
 CODE_KEY = "0x" + b":code".hex()
 METADATA_V15 = "0x0f000000"
+SUBTENSOR_CALL = ["pallet_subtensor", "pallet", "Call"]
 RPC_TIMEOUT_SECONDS = 180
 
 
@@ -91,7 +96,7 @@ class Scale:
 
 
 def decode_metadata_v15(
-    raw: bytes,
+    raw: bytes, feature_call: str | None = None
 ) -> tuple[dict[int, tuple], dict[str, dict[str, tuple]]]:
     """Return (type registry, runtime APIs) from Metadata_metadata_at_version(15)."""
     outer = Scale(raw)
@@ -138,9 +143,13 @@ def decode_metadata_v15(
     registry: dict[int, tuple] = {}
     for _ in range(s.compact()):
         type_id = s.compact()
-        s.vec(s.text)  # path
+        path = list(s.vec(s.text))
         s.vec(lambda: (s.text(), s.option(s.compact)))  # type params
-        registry[type_id] = type_def()
+        definition = type_def()
+        if feature_call and path == SUBTENSOR_CALL:
+            kind, variants = definition
+            definition = (kind, tuple(v for v in variants if v[1] != feature_call))
+        registry[type_id] = definition
         s.vec(s.text)  # docs
 
     def storage_entry():
@@ -232,8 +241,8 @@ def type_shape(registry: dict[int, tuple], root: int) -> str:
     return hashlib.sha256(json.dumps(nodes, separators=(",", ":")).encode()).hexdigest()
 
 
-def api_signatures(raw_metadata: bytes) -> dict[str, str]:
-    registry, apis = decode_metadata_v15(raw_metadata)
+def api_signatures(raw_metadata: bytes, feature_call: str | None) -> dict[str, str]:
+    registry, apis = decode_metadata_v15(raw_metadata, feature_call)
     signatures = {}
     for api, methods in apis.items():
         for method, (inputs, output) in methods.items():
@@ -284,7 +293,9 @@ def build_spec(node: Path, env: dict[str, str], destination: Path) -> dict:
     return json.loads(destination.read_text(encoding="utf-8"))
 
 
-def query_runtime(node: Path, spec: Path, workdir: Path, label: str) -> dict:
+def query_runtime(
+    node: Path, spec: Path, workdir: Path, label: str, feature_call: str | None = None
+) -> dict:
     rpc_port = free_port()
     log_path = workdir / f"{label}.log"
     args = [
@@ -328,7 +339,9 @@ def query_runtime(node: Path, spec: Path, workdir: Path, label: str) -> dict:
         babe = rpc(rpc_port, "state_call", ["BabeApi_configuration", "0x", genesis])
         return {
             "version": version,
-            "signatures": api_signatures(bytes.fromhex(metadata["result"][2:])),
+            "signatures": api_signatures(
+                bytes.fromhex(metadata["result"][2:]), feature_call
+            ),
             "babe": babe.get("result", babe.get("error")),
         }
     finally:
@@ -374,6 +387,11 @@ def main() -> int:
     parser.add_argument(
         "--wasm", type=Path, required=True, help="candidate runtime wasm"
     )
+    parser.add_argument(
+        "--feature-call",
+        metavar="NAME",
+        help="pallet-subtensor call only the candidate has, to leave out of the comparison",
+    )
     args = parser.parse_args()
 
     wasm = args.wasm.resolve()
@@ -402,7 +420,12 @@ def main() -> int:
 
             base_fut = pool.submit(query_runtime, args.node, base_spec, workdir, "base")
             cand_fut = pool.submit(
-                query_runtime, args.node, candidate_spec, workdir, "candidate"
+                query_runtime,
+                args.node,
+                candidate_spec,
+                workdir,
+                "candidate",
+                args.feature_call,
             )
             base = base_fut.result()
             candidate = cand_fut.result()
