@@ -317,8 +317,11 @@ jobs:
 
       # Exactly the target seed's fast-runtime build, so only crates this
       # revision changed are compiled. The node's embedded runtime is unused:
-      # the image boots the wasm from build-localnet-runtime.
+      # the image boots the wasm from build-localnet-runtime, so don't build a
+      # second one here and make the native crates wait for it.
       - name: Build fast-runtime node
+        env:
+          SKIP_WASM_BUILD: 1
         run: cargo build --profile release --features fast-runtime -p node-subtensor
 
       - name: Report localnet node compiler cache
