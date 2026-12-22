@@ -153,22 +153,32 @@ pub(crate) fn create_and_compile(
 	#[cfg(feature = "metadata-hash")]
 	let raw_blob_path = match enable_metadata_hash {
 		Some(extra_info) => {
-			// When the metadata hash is enabled we need to build the runtime twice.
-			// Pass 1 only computes the metadata hash and is discarded; for production
-			// (fat LTO) builds, link Pass 1's temporary cdylib with parallel thin LTO
-			// while keeping all dependency `.rlib`s compiled under the exact production
-			// profile so Pass 2 reuses them and emits a byte-identical fat-LTO WASM.
+			// The metadata hash is part of the runtime, so the runtime is linked twice.
+			// Pass 1 only computes the hash and its cdylib is discarded, so it is linked as
+			// fast as possible; every dependency `.rlib` still gets the exact profile. Pass 2
+			// links the blob at full optimization.
+			//
+			// The hash also is a compile time input of the runtime crate. Pass 1 uses the hash
+			// of the previous build of this project: if it still is the hash (a change that
+			// leaves the metadata alone), Pass 2 reuses all `.rlib`s and only links. The blob
+			// depends on the final hash alone, never on where Pass 1 got its value from.
+			let hash_file = project.join("metadata-hash");
+			let previous_hash = read_metadata_hash(&hash_file);
 			let raw_blob_path = build_bloaty_blob(
 				target,
 				&build_config.blob_build_profile,
 				&project,
 				default_rustflags,
 				cargo_cmd.clone(),
-				None,
-				matches!(build_config.blob_build_profile, Profile::Production),
+				previous_hash,
+				Some(match build_config.blob_build_profile {
+					Profile::Production => "lto=thin",
+					_ => "opt-level=0",
+				}),
 			);
 
 			let hash = crate::metadata_hash::generate_metadata_hash(&raw_blob_path, extra_info);
+			write_file_if_changed(hash_file, array_bytes::bytes2hex("0x", &hash));
 
 			build_bloaty_blob(
 				target,
@@ -177,7 +187,7 @@ pub(crate) fn create_and_compile(
 				default_rustflags,
 				cargo_cmd,
 				Some(hash),
-				false,
+				None,
 			)
 		},
 		None => build_bloaty_blob(
@@ -187,7 +197,7 @@ pub(crate) fn create_and_compile(
 			default_rustflags,
 			cargo_cmd,
 			None,
-			false,
+			None,
 		),
 	};
 
@@ -849,6 +859,12 @@ fn offline_build() -> bool {
 	env::var(OFFLINE).map_or(false, |v| v == "true")
 }
 
+/// The metadata hash recorded by the previous build of this project, if any.
+#[cfg(feature = "metadata-hash")]
+fn read_metadata_hash(path: &Path) -> Option<[u8; 32]> {
+	array_bytes::hex2array(fs::read_to_string(path).ok()?.trim()).ok()
+}
+
 /// Build the project and create the bloaty runtime blob.
 ///
 /// Returns the path to the generated bloaty runtime blob.
@@ -859,7 +875,7 @@ fn build_bloaty_blob(
 	default_rustflags: &str,
 	cargo_cmd: CargoCommandVersioned,
 	#[cfg(feature = "metadata-hash")] metadata_hash: Option<[u8; 32]>,
-	#[cfg(feature = "metadata-hash")] fast_metadata_pass: bool,
+	#[cfg(feature = "metadata-hash")] metadata_pass_codegen: Option<&str>,
 ) -> PathBuf {
 	let manifest_path = project.join("Cargo.toml");
 	let mut build_cmd = cargo_cmd.command();
@@ -980,11 +996,13 @@ fn build_bloaty_blob(
 	}
 
 	#[cfg(feature = "metadata-hash")]
-	if fast_metadata_pass && target == RuntimeTarget::Wasm && !has_rustc_separator {
-		// Override LTO only for the temporary Pass-1 cdylib; arguments after `--`
-		// apply only to the top-level crate, so dependency `.rlib` fingerprints
-		// remain identical for Pass 2's full fat-LTO link.
-		build_cmd.args(["--", "-C", "lto=thin"]);
+	if let Some(codegen) = metadata_pass_codegen {
+		if target == RuntimeTarget::Wasm && !has_rustc_separator {
+			// Override codegen only for the temporary Pass-1 cdylib; arguments after `--`
+			// apply only to the top-level crate, so dependency `.rlib` fingerprints
+			// remain identical for Pass 2's full link.
+			build_cmd.args(["--", "-C", codegen]);
+		}
 	}
 	#[cfg(not(feature = "metadata-hash"))]
 	let _ = has_rustc_separator;
