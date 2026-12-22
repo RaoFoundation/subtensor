@@ -285,8 +285,10 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Every E2E shard waits for this package, so the job only builds it. The
+  # package's own tests run against the same artifact in test-bittensor-ts-node.
   build-bittensor-ts:
-    name: Build and test bittensor-ts package
+    name: Build bittensor-ts package
     runs-on: ci-standard
     # Pull requests stay in the reader environment. Main pushes write the
     # native addon and wasm objects, which no other job produces.
@@ -347,7 +349,7 @@ jobs:
           path: sdk/bittensor-ts/dist/wasm
           key: ${{ steps.wasm-key.outputs.key }}
 
-      - name: Build and test bittensor-ts (Node)
+      - name: Build bittensor-ts (Node)
         env:
           WASM_CACHE_HIT: ${{ steps.wasm-cache.outputs.cache-hit }}
         run: |
@@ -361,7 +363,6 @@ jobs:
           else
             npm --prefix sdk/bittensor-ts run build
           fi
-          node --test sdk/bittensor-ts/test/*.test.cjs
 
       - name: Report SDK compiler cache
         if: always()
@@ -457,20 +458,26 @@ jobs:
       - name: Run browser smoke tests
         run: node sdk/bittensor-ts/scripts/browser-smoke.cjs
 
-  test-bittensor-ts-node-min:
-    name: bittensor-ts package test (Node 22)
+  # Node 22 is the minimum supported version; Node 24 matches ts-tests/.nvmrc,
+  # which the build and the E2E shards use.
+  test-bittensor-ts-node:
+    name: bittensor-ts package test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
-    needs: [typescript-formatting, changes, build-bittensor-ts]
+    needs: [changes, build-bittensor-ts]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
 
       - name: Install bittensor-ts dependencies
         run: npm --prefix sdk/bittensor-ts ci
@@ -487,7 +494,7 @@ jobs:
           test -s sdk/bittensor-ts/dist/index.js
           test -s sdk/bittensor-ts/native.cjs
 
-      - name: Test package on minimum supported Node
+      - name: Test package
         run: |
           node --version
           node -e "if (typeof globalThis.WebSocket !== 'function') throw new Error('globalThis.WebSocket is required by the default WSS client path')"

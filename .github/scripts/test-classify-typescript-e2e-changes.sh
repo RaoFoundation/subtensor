@@ -355,7 +355,12 @@ build_job = job_code("build-bittensor-ts")
 for forbidden in ("sudo ", "apt-get", "curl ", "gpg "):
     assert forbidden not in build_job, f"build-bittensor-ts must not run {forbidden!r}"
 assert "npm --prefix sdk/bittensor-ts run build" in build_job
-assert "node --test sdk/bittensor-ts/test/*.test.cjs" in build_job
+# The package tests consume the built artifact so that E2E shards never wait for them.
+assert "node --test" not in build_job
+package_test_job = job_code("test-bittensor-ts-node")
+assert "needs: [changes, build-bittensor-ts]" in package_test_job
+assert "node: [22, 24]" in package_test_job
+assert "node --test sdk/bittensor-ts/test/*.test.cjs" in package_test_job
 for packaged in ("dist/browser.mjs", "dist/extension-dapp.js", "dist/wasm/bittensor_core_wasm_bg.wasm"):
     assert packaged in build_job, f"build-bittensor-ts must verify packaged {packaged}"
 
