@@ -3,6 +3,7 @@ import { evaluatePolicy } from './policy'
 import { Balance, UnitMismatchError } from './balance'
 import { chainErrorFromDispatch, type ChainErrorInfo, type ModuleErrorResolver } from './chain-errors'
 import type { IntentContext, IntentDescriptor, IntentReader, IntentSpend } from './intents'
+import { withBigIntJson } from './reads/base'
 import { eventName } from './receipt'
 
 export const GAMMA_UNITS = BigInt(POLICY_CATALOG.financial.GAMMA_UNITS)
@@ -16,6 +17,24 @@ export function gammaAmount(value: unknown, allowAll = false): string {
   if (value instanceof Balance) throw new UnitMismatchError('gamma amounts are plain numbers or decimal strings, not Balance')
   if (typeof value !== 'number' && typeof value !== 'string') throw new TypeError('gamma amount must be a decimal string or number')
   return evaluatePolicy('financial.gamma.amount', { value, allow_all: allowAll })
+}
+/** Beta basket shares are positive exact decimal counts (1 beta = 10^9 raw units), never Balance or raw bigint. */
+export function betaAmount(value: unknown, allowAll = false): string {
+  if (value instanceof Balance) throw new UnitMismatchError('beta share amounts are plain numbers or decimal strings, not Balance')
+  if (typeof value !== 'number' && typeof value !== 'string') throw new TypeError('beta share amount must be a decimal string or number')
+  let normalized: string
+  try {
+    normalized = evaluatePolicy('financial.gamma.amount', { value, allow_all: allowAll })
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new RangeError(`invalid beta share amount: ${error.message.replace(/^gamma amount/, 'beta share amount')}`)
+    }
+    throw error
+  }
+  if (normalized !== 'all' && gammaUnits(normalized) <= 0n) {
+    throw new RangeError('beta share amount must be greater than zero.')
+  }
+  return normalized
 }
 export function gammaUnits(value: number | string): bigint { return BigInt(evaluatePolicy<string>('financial.gamma.units', { value })) }
 export function gammaFromUnits(value: bigint | number | string): string { return evaluatePolicy('financial.gamma.from_units', { value }) }
@@ -181,7 +200,7 @@ export async function prepareGammaIntent(op: string, args: Record<string, any>, 
     const terms = { netuid: args.netuid, min_amount_out: minimum, daily_spend_cap: dailyCap }
     call(op === 'mint_gamma' ? { hotkey: args.hotkey_ss58, amount: sent, ...terms } : { origin_hotkey: args.origin_hotkey_ss58, destination_hotkey: args.hotkey_ss58, alpha_amount: sent, ...terms })
     if (existing) dailyCap = cap(existing)
-    plan.preview = { gamma: gammaFromUnits(gamma), minimum_gamma: gammaFromUnits(minimum), alpha_burned: Balance.fromRao(alpha, args.netuid).amountString, tao_value: Balance.fromRao(value).amountString, deposit_balance_gamma: existing ? gammaFromUnits(existing.balance) : null, daily_spend_cap_gamma: dailyCap == null ? null : gammaFromUnits(dailyCap) }
+    plan.preview = withBigIntJson({ gamma: gammaFromUnits(gamma), minimum_gamma: gammaFromUnits(minimum), alpha_burned: Balance.fromRao(alpha, args.netuid).amountString, alpha_burned_rao: alpha, tao_value: Balance.fromRao(value).amountString, tao_value_rao: value, deposit_balance_gamma: existing ? gammaFromUnits(existing.balance) : null, daily_spend_cap_gamma: dailyCap == null ? null : gammaFromUnits(dailyCap) })
   } else if (op === 'move_gamma') {
     if (own(args.origin_hotkey_ss58, args.destination_hotkey_ss58)) throw new RangeError('move_gamma: origin and destination hotkeys are the same')
     const [origin, destination] = await Promise.all([deposit(args.origin_hotkey_ss58), deposit(args.destination_hotkey_ss58)])

@@ -216,13 +216,16 @@ describeSuite({
                 const submitBlock = await api.query.System.Number.getValue({ at: "best" });
                 // Send without waiting — the tx enters the pool but the block
                 // proposer will skip it because the key_hash doesn't match.
-                client.submit(signedHex).catch(() => {});
+                const submission = client.submitAndWatch(signedHex).subscribe({ error: () => {} });
 
                 await waitUntilBlockFinalized(api, submitBlock + 2);
 
                 // The inner transfer should NOT have executed.
                 const balanceAfter = await getBalance(api, dave.address);
                 expect(balanceAfter).toBe(balanceBefore);
+                // The pool still holds the tx. Left open, its watch can fail the whole run
+                // when Moonwall disconnects the client while a block is being checked.
+                submission.unsubscribe();
             },
         });
 
@@ -274,13 +277,16 @@ describeSuite({
                 const submitBlock = await api.query.System.Number.getValue({ at: "best" });
                 // Send without waiting — the block proposer will reject because
                 // key_hash no longer matches currentKey or nextKey.
-                client.submit(signedHex).catch(() => {});
+                const submission = client.submitAndWatch(signedHex).subscribe({ error: () => {} });
 
                 await waitUntilBlockFinalized(api, submitBlock + 2);
 
                 // The inner transfer should NOT have executed.
                 const balanceAfter = await getBalance(api, dave.address);
                 expect(balanceAfter).toBe(balanceBefore);
+                // The pool still holds the tx. Left open, its watch can fail the whole run
+                // when Moonwall disconnects the client while a block is being checked.
+                submission.unsubscribe();
             },
         });
     },

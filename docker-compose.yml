@@ -35,7 +35,7 @@ services:
       - --rpc-external
       - --rpc-cors=all
       - --no-mdns
-      - --bootnodes=/dns/bootnode.finney.chain.opentensor.ai/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC
+      - --bootnodes=/dns/bootnode.finney.bittensor.com/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC
       - --sync=warp
       - --database paritydb
       - --db-cache 4096
@@ -52,7 +52,7 @@ services:
       - --rpc-external
       - --rpc-cors=all
       - --no-mdns
-      - --bootnodes=/dns/bootnode.finney.chain.opentensor.ai/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC
+      - --bootnodes=/dns/bootnode.finney.bittensor.com/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC
       - --pruning=archive
 
   testnet-lite:
@@ -66,7 +66,7 @@ services:
       - --rpc-external
       - --rpc-cors=all
       - --no-mdns
-      - --bootnodes=/dns/bootnode.test.finney.opentensor.ai/tcp/30333/p2p/12D3KooWPM4mLcKJGtyVtkggqdG84zWrd7Rij6PGQDoijh1X86Vr
+      - --bootnodes=/dns/bootnode.test.bittensor.com/tcp/30333/p2p/12D3KooWARkNu5N7NN89GkmCgRm6f8TR1HPge9cxjTFaxvApieoj
       - --sync=warp
       - --database paritydb
       - --db-cache 4096
@@ -83,5 +83,5 @@ services:
       - --rpc-external
       - --rpc-cors=all
       - --no-mdns
-      - --bootnodes=/dns/bootnode.test.finney.opentensor.ai/tcp/30333/p2p/12D3KooWPM4mLcKJGtyVtkggqdG84zWrd7Rij6PGQDoijh1X86Vr
+      - --bootnodes=/dns/bootnode.test.bittensor.com/tcp/30333/p2p/12D3KooWARkNu5N7NN89GkmCgRm6f8TR1HPge9cxjTFaxvApieoj
       - --pruning=archive

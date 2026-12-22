@@ -508,6 +508,10 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         }
     }
 
+    fn uses_staking_hotkey_weight() -> Weight {
+        T::DbWeight::get().reads(u64::from(T::MaxPositionsPerHolder::get()).saturating_add(1))
+    }
+
     fn alpha_held_per_subnet() -> (BTreeMap<NetUid, u128>, u64) {
         let mut held = BTreeMap::<NetUid, u128>::new();
         let mut reads = 2u64;

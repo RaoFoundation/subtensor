@@ -159,4 +159,16 @@ if PATH="${mock_bin}:${PATH}" "${installer}" 'clippy,bad/component' >/dev/null 2
   exit 1
 fi
 
+# Composite actions cannot read repository variables, so each pull request workflow
+# that sets up Rust on a seeded runner passes the incremental-build switch on.
+for workflow in "${repo_root}"/.github/workflows/*.yml; do
+  grep -Fq 'uses: ./.github/actions/rust-setup' "${workflow}" || continue
+  grep -Eq 'ci-(standard|heavy)' "${workflow}" || continue
+  grep -Eq '^  (pull_request|workflow_call):' "${workflow}" || continue
+  if ! grep -Fxq '  CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}' "${workflow}"; then
+    echo "${workflow##*/} does not pass on CI_INCREMENTAL" >&2
+    exit 1
+  fi
+done
+
 echo "rust setup preflight tests passed"

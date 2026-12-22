@@ -1407,6 +1407,7 @@ mod tests {
                 "SubtensorModule::move_stake_limit",
                 "SubtensorModule::set_min_collateral",
                 "SubtensorModule::stake_into_basket",
+                "SubtensorModule::redeem_basket",
                 "SubtensorModule::swap_stake",
                 "SubtensorModule::swap_stake_limit",
                 "SubtensorModule::claim_root",

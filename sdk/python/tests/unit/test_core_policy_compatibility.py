@@ -42,7 +42,9 @@ def test_python_dependency_excludes_cores_before_shared_policy_release():
     assert Version("0.1.19") not in requirement.specifier
     assert Version("0.1.20") not in requirement.specifier
     assert Version("0.1.21") not in requirement.specifier
-    assert Version("0.1.22") in requirement.specifier
+    assert Version("0.1.22") not in requirement.specifier
+    assert Version("0.1.23") not in requirement.specifier
+    assert Version("0.1.24") in requirement.specifier
     assert Version(core["version"]) in requirement.specifier
     assert Version("0.2.0") not in requirement.specifier
 
@@ -52,7 +54,7 @@ def test_incompatible_policy_backend_has_actionable_import_error(monkeypatch, ex
     backend = ModuleType("bittensor_core")
     if export is not None:
         backend.policy_evaluate = export
-    with pytest.raises(ImportError, match=r"bittensor-core>=0\.1\.22.*shared Rust policy binding"):
+    with pytest.raises(ImportError, match=r"bittensor-core>=0\.1\.24.*shared Rust policy binding"):
         load_policy(monkeypatch, backend)
 
 

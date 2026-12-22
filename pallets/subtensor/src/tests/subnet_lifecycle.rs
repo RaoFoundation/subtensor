@@ -254,3 +254,29 @@ fn migration_classifies_and_is_idempotent() {
         assert_eq!(SubnetState::<Test>::iter().collect::<Vec<_>>(), before);
     });
 }
+
+#[test]
+fn selective_mechagraph_matches_mechagraph_existence_check() {
+    new_test_ext(1).execute_with(|| {
+        let owner_hotkey = U256::from(9_101);
+        let owner_coldkey = U256::from(9_102);
+        let netuid = add_dynamic_network(&owner_hotkey, &owner_coldkey);
+        crate::MechanismCountCurrent::<Test>::insert(
+            netuid,
+            subtensor_runtime_common::MechId::from(2),
+        );
+
+        let indices = vec![52, 59, 62];
+        for valid in [0u8, 1u8] {
+            let mecid = subtensor_runtime_common::MechId::from(valid);
+            assert!(SubtensorModule::get_mechagraph(netuid, mecid).is_some());
+            assert!(
+                SubtensorModule::get_selective_mechagraph(netuid, mecid, indices.clone()).is_some()
+            );
+        }
+
+        let invalid = subtensor_runtime_common::MechId::from(2);
+        assert!(SubtensorModule::get_mechagraph(netuid, invalid).is_none());
+        assert!(SubtensorModule::get_selective_mechagraph(netuid, invalid, indices).is_none());
+    });
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.17"},
+    {"name": "bittensor-core", "version": "0.1.24"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v602-upgrade/page.tsx",
+  "public_path": "/releases/v602-upgrade",
+  "audiences": ["Python SDK users", "wallets and indexers", "miners and validators", "subnet owners"],
+  "summary": "Bittensor 11.3.17 and bittensor-core 0.1.24 ship the paired Python SDK release for runtime spec 602, raising the bittensor-core dependency floor to >=0.1.24,<0.2.0. Generated bindings expose SubtensorModule::redeem_basket (call index 182), BasketRedeemed (appended at event index 184, preserving LendingBuyLongLockReduced at 182 and SubnetOwnerRemark at 183), and BetaBasketRuntimeApi v6 get_basket_redeem_preview. Adds the redeem_basket intent, basket_redeem_preview read, and btcli root redeem / btcli query basket-redeem-preview commands. Routes bare 40-hex and uppercase 0X-prefixed EVM transfer recipients correctly, validates bytesN precompile argument lengths, and preserves duplicate keys and ordering in bittensor-core batched storage queries."
+}

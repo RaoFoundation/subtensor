@@ -1,17 +1,36 @@
 name: Bittensor TS Checks
 
+# The MEV Shield suite depends on block time. Pushes always run it on the
+# production runtime with 12 s blocks. A pull request does so too when it changes
+# Shield, block production, finality or block-time code (see shield_12s in
+# classify-typescript-e2e-changes.sh), or when it has the `shield-12s` label.
+#
+# On every other pull request the same tests run on the same runtime built with
+# 2 s blocks. These are then checked with 12 s blocks only after the merge:
+# - the timing boundaries of 03-timing at their production lengths (submission
+#   0, 6, 11 and 12 s after a block);
+# - key rotation, inclusion, finality and mortality at the production block rate;
+# - the exact runtime binary of the release build under the Shield suite.
 on:
   pull_request:
+    # Labels select the Shield block time, so changing them starts a new run.
+    types: [labeled, unlabeled, synchronize, opened, reopened]
   push:
     branches: [staging, main]
 
+# A new push supersedes a pull request's older run. On main every run finishes:
+# each commit that could be released needs its own result.
 concurrency:
-  group: bittensor-ts-checks-${{ github.ref }}
+  group: bittensor-ts-checks-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
   actions: read
+
+env:
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
+  CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
 
 jobs:
   # typescript-formatting is a required merge check, so the workflow must
@@ -20,7 +39,9 @@ jobs:
   # they exercise; `skipped` satisfies branch protection.
   changes:
     name: detect e2e-relevant changes
-    runs-on: ubuntu-latest
+    # Every build waits for this job, and the gates below end the workflow. Warm
+    # self-hosted runners start in 1-2 s; hosted ones take 4-20 s each time.
+    runs-on: ci-light
     permissions:
       contents: read
       pull-requests: read
@@ -30,6 +51,9 @@ jobs:
       shield: ${{ steps.filter.outputs.shield }}
       topology_audit: ${{ steps.filter.outputs.topology_audit }}
       plain_release: ${{ steps.filter.outputs.plain_release }}
+      # Appended to the Shield jobs' runtime: `-2s` selects 2 s blocks, empty the
+      # production runtime. Anything unexpected selects production.
+      shield_suffix: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && steps.filter.outputs.shield_12s == 'false' && '-2s' || '' }}
       shield_count: ${{ steps.plan.outputs.shield_count }}
       shield_matrix: ${{ steps.plan.outputs.shield_matrix }}
       fast_state_count: ${{ steps.lanes.outputs.fast_state_count }}
@@ -97,6 +121,7 @@ jobs:
               echo 'shield=true'
               echo 'topology_audit=true'
               echo 'plain_release=true'
+              echo 'shield_12s=true'
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -126,7 +151,8 @@ jobs:
             exit 0
           fi
 
-          printf '%s\n' "$paths" | "$classifier" "$GITHUB_OUTPUT"
+          printf '%s\n' "$files" > "$RUNNER_TEMP/pull-files.json"
+          printf '%s\n' "$paths" | PULL_FILES="$RUNNER_TEMP/pull-files.json" "$classifier" "$GITHUB_OUTPUT"
 
           # The fast and release nodes may come from the base commit only when
           # the trusted node classifier finds no natively compiled change.
@@ -201,7 +227,8 @@ jobs:
           node ts-tests/scripts/validate-e2e-config.mjs
 
       - name: Test E2E suite routing
-        run: .github/scripts/test-classify-typescript-e2e-changes.sh
+        run: |
+          .github/scripts/test-classify-typescript-e2e-changes.sh
 
       - name: Install bittensor-ts dependencies
         run: npm --prefix sdk/bittensor-ts ci
@@ -222,71 +249,30 @@ jobs:
           cd ts-tests
           pnpm run fmt
 
-  # Like the SDK E2E binary producer, install the test harness once. Workers
-  # consume this exact-run artifact instead of cloning and resolving the same
-  # dependency graph for every shard.
-  prepare-typescript-e2e:
-    name: Prepare TypeScript E2E harness
+  # The E2E jobs restore their dependencies from the cache this job fills, and
+  # install them themselves while it holds none for their lock files. Nothing
+  # waits for this job.
+  cache-typescript-e2e-dependencies:
+    name: Cache TypeScript E2E dependencies
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ci-light
     timeout-minutes: 15
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github/actions/run-typescript-e2e
-            .github/scripts/download-run-artifact.sh
-            .github/scripts/verify-base-node-runtime.py
-            ts-tests
-            sdk/bittensor-ts/package.json
-            sdk/bittensor-ts/package-lock.json
-          sparse-checkout-cone-mode: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - name: Install and cache dependencies unless cached
+        uses: ./.github/actions/typescript-e2e-dependencies
         with:
-          node-version-file: ts-tests/.nvmrc
+          fill-cache: true
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
-
-      - name: Install locked harness dependencies
-        run: |
-          npm --prefix sdk/bittensor-ts ci --omit=dev --ignore-scripts
-          pnpm --dir ts-tests install --frozen-lockfile
-          node ts-tests/scripts/prepare-ci-harness.mjs ts-tests
-
-      - name: Package harness and dependencies
-        run: |
-          tar -I 'gzip -1' -cf "$RUNNER_TEMP/typescript-e2e-harness.tar.gz" \
-            .github/actions/run-typescript-e2e \
-            .github/scripts/download-run-artifact.sh \
-            .github/scripts/verify-base-node-runtime.py \
-            ts-tests \
-            sdk/bittensor-ts/package.json \
-            sdk/bittensor-ts/package-lock.json \
-            sdk/bittensor-ts/node_modules
-
-      - name: Upload TypeScript E2E harness
-        id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness.tar.gz
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 3
-
+  # Every E2E job waits for this package, so the job only builds it. The
+  # package's own tests run against the same artifact in test-bittensor-ts-node.
   build-bittensor-ts:
-    name: Build and test bittensor-ts package
+    name: Build bittensor-ts package
     runs-on: ci-standard
     # Pull requests stay in the reader environment. Main pushes write the
     # native addon and wasm objects, which no other job produces.
@@ -296,12 +282,20 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 60
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: ts-tests/.nvmrc
+
+      # The Rust set-up below does not need them; the build step waits for them.
+      - name: Install package dependencies
+        id: install-dependencies
+        background: true
+        run: npm --prefix sdk/bittensor-ts ci
 
       - name: Set up Rust build environment
         uses: ./.github/actions/rust-setup
@@ -309,11 +303,6 @@ jobs:
           sccache-credential-mode: auto
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version-file: ts-tests/.nvmrc
 
       - name: Install wasm-pack
         run: |
@@ -347,21 +336,26 @@ jobs:
           path: sdk/bittensor-ts/dist/wasm
           key: ${{ steps.wasm-key.outputs.key }}
 
-      - name: Build and test bittensor-ts (Node)
+      - name: Wait for package dependencies
+        wait: [install-dependencies]
+
+      # The same scripts as `npm run build`, except that the TypeScript build
+      # runs next to the Rust ones: it uses nothing they produce.
+      - name: Build bittensor-ts (Node)
         env:
           WASM_CACHE_HIT: ${{ steps.wasm-cache.outputs.cache-hit }}
         run: |
-          npm --prefix sdk/bittensor-ts ci
+          npm --prefix sdk/bittensor-ts run build:ts &
+          build_ts=$!
+          npm --prefix sdk/bittensor-ts run build:native
+          npm --prefix sdk/bittensor-ts run check:policy-catalog
           if [[ "$WASM_CACHE_HIT" == "true" && -s sdk/bittensor-ts/dist/wasm/bittensor_core_wasm_bg.wasm ]]; then
             echo "Reusing cached wasm-pack output for unchanged bittensor_core_wasm.wasm."
-            npm --prefix sdk/bittensor-ts run build:native
-            npm --prefix sdk/bittensor-ts run check:policy-catalog
-            npm --prefix sdk/bittensor-ts run build:ts
-            npm --prefix sdk/bittensor-ts run check:binding-parity
           else
-            npm --prefix sdk/bittensor-ts run build
+            npm --prefix sdk/bittensor-ts run build:wasm
           fi
-          node --test sdk/bittensor-ts/test/*.test.cjs
+          wait "$build_ts"
+          npm --prefix sdk/bittensor-ts run check:binding-parity
 
       - name: Report SDK compiler cache
         if: always()
@@ -389,7 +383,6 @@ jobs:
           grep -qx 'native.cjs' "$RUNNER_TEMP/bittensor-ts-build.files"
 
       - name: Upload bittensor-ts build
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bittensor-ts
@@ -457,20 +450,26 @@ jobs:
       - name: Run browser smoke tests
         run: node sdk/bittensor-ts/scripts/browser-smoke.cjs
 
-  test-bittensor-ts-node-min:
-    name: bittensor-ts package test (Node 22)
+  # Node 22 is the minimum supported version; Node 24 matches ts-tests/.nvmrc,
+  # which the build and the E2E shards use.
+  test-bittensor-ts-node:
+    name: bittensor-ts package test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
-    needs: [typescript-formatting, changes, build-bittensor-ts]
+    needs: [changes, build-bittensor-ts]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
 
       - name: Install bittensor-ts dependencies
         run: npm --prefix sdk/bittensor-ts ci
@@ -487,7 +486,7 @@ jobs:
           test -s sdk/bittensor-ts/dist/index.js
           test -s sdk/bittensor-ts/native.cjs
 
-      - name: Test package on minimum supported Node
+      - name: Test package
         run: |
           node --version
           node -e "if (typeof globalThis.WebSocket !== 'function') throw new Error('globalThis.WebSocket is required by the default WSS client path')"
@@ -510,9 +509,6 @@ jobs:
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     permissions:
       contents: read
       actions: read
@@ -552,7 +548,6 @@ jobs:
       # to pull requests based on this commit, so keep it for as long as such
       # a pull request is likely to stay open.
       - name: Upload node and runtime wasm
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-subtensor-release
@@ -578,9 +573,6 @@ jobs:
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     permissions:
       contents: read
       actions: read
@@ -619,7 +611,6 @@ jobs:
       # Like the release node, main's fast node is the base node for pull
       # requests based on this commit.
       - name: Upload node and runtime wasm
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-subtensor-fast
@@ -629,16 +620,20 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 3 }}
 
+  # E2E jobs are deliberately not queued behind the builds: they do their set-up
+  # while the node compiles, and wait for its artifact inside
+  # run-typescript-e2e. A failed build fails them there.
+  #
   # State-focused suites do not exercise multi-validator consensus. They use a
   # single immediately-finalized node; EVM and staking are split by measured
   # file runtime without changing coverage. Shield retains the production-like
   # multi-node topology below. Workers are latency-bound (at most ~2 cores on
   # average), so they run on the light class.
   run-fast-e2e-tests:
-    needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes]
     if: needs.changes.outputs.fast_state_count != '0'
     runs-on: ci-light
-    timeout-minutes: 30
+    timeout-minutes: 90
 
     strategy:
       fail-fast: false
@@ -647,43 +642,10 @@ jobs:
     name: "typescript-e2e-${{ matrix.test }}"
 
     steps:
-      - name: Try host cache for prepared TypeScript E2E harness
-        id: harness-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
-          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
-          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
-          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          t0=$(date -u +%s)
-          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
-            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
-            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
-            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
-            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "local=false" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared TypeScript E2E harness
-        if: steps.harness-cache.outputs.local != 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness
-
-      - name: Extract TypeScript E2E harness
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          # A reused runner must not retain another runtime's generated types.
-          rm -rf -- ts-tests sdk/bittensor-ts target/release
-          tar -xzf "$RUNNER_TEMP/typescript-e2e-harness/typescript-e2e-harness.tar.gz"
+          persist-credentials: false
 
       - name: Run E2E suite
         uses: ./.github/actions/run-typescript-e2e
@@ -691,64 +653,27 @@ jobs:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
-          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   run-release-e2e-tests:
-    needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes]
     # On non-SDK/harness PRs, run-release-metadata-hash-tests covers the exact
     # same pallets and runtime paths (CheckMetadataHash Mode::Disabled is a
     # no-op in both builds). Pushes and SDK/harness PRs run both lanes.
     if: needs.changes.outputs.release_state_count != '0' && needs.changes.outputs.plain_release != 'false'
-    # The dev suite runs up to three test files in parallel, and each starts its
-    # own node with a 30 s startup limit; one CPU is not enough under load.
+    # The dev suite runs up to six test files in parallel, and each starts its own
+    # node: about 11 s of CPU time, due within 30 s. One CPU is not enough.
     runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
     name: "typescript-e2e-${{ matrix.test }}"
     steps:
-      - name: Try host cache for prepared TypeScript E2E harness
-        id: harness-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
-          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
-          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
-          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          t0=$(date -u +%s)
-          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
-            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
-            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
-            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
-            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "local=false" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared TypeScript E2E harness
-        if: steps.harness-cache.outputs.local != 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness
-
-      - name: Extract TypeScript E2E harness
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          # A reused runner must not retain another runtime's generated types.
-          rm -rf -- ts-tests sdk/bittensor-ts target/release
-          tar -xzf "$RUNNER_TEMP/typescript-e2e-harness/typescript-e2e-harness.tar.gz"
+          persist-credentials: false
 
       - name: Run E2E suite
         uses: ./.github/actions/run-typescript-e2e
@@ -756,10 +681,6 @@ jobs:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   # Keep the historical EVM check context stable while the implementation is
@@ -769,7 +690,7 @@ jobs:
     name: typescript-e2e-zombienet_evm
     if: always()
     needs: [changes, build-fast, run-fast-e2e-tests, sharding-audit-fast]
-    runs-on: ubuntu-latest
+    runs-on: ci-light
     steps:
       - name: Check EVM shard prerequisites
         env:
@@ -805,70 +726,36 @@ jobs:
           fi
 
   # Shield validates consensus, key rotation, timing, and transaction
-  # mortality, so every shard retains the six-node topology and production
-  # slot duration. A 250 ms runtime outruns the asynchronous key-rotation
-  # pipeline and can finalize a wrapper without unshielding its inner call.
+  # mortality, so it retains the six-node topology. Its length is a count of
+  # blocks, so all files share one network and run concurrently instead of being
+  # sharded. The header of this file says when blocks take 12 s and when 2 s.
+  # Do not shorten them further: a 250 ms runtime outruns the asynchronous
+  # key-rotation pipeline and can finalize a wrapper without unshielding its
+  # inner call.
   run-shield-tests:
-    needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes]
     # On non-SDK/harness PRs, run-shield-metadata-hash-tests exercises every
     # Shield path identically; pushes and SDK/harness PRs keep both lanes.
     if: needs.changes.outputs.shield_count != '0' && needs.changes.outputs.plain_release != 'false'
     # Shield runs a six-node network (3 validators + 3 full nodes); one CPU
     # throttles startup and block production.
     runs-on: ci-standard
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
     name: "typescript-e2e-${{ matrix.test }}"
     steps:
-      - name: Try host cache for prepared TypeScript E2E harness
-        id: harness-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
-          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
-          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
-          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          t0=$(date -u +%s)
-          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
-            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
-            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
-            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
-            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "local=false" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared TypeScript E2E harness
-        if: steps.harness-cache.outputs.local != 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness
-
-      - name: Extract TypeScript E2E harness
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          # A reused runner must not retain another runtime's generated types.
-          rm -rf -- ts-tests sdk/bittensor-ts target/release
-          tar -xzf "$RUNNER_TEMP/typescript-e2e-harness/typescript-e2e-harness.tar.gz"
+          persist-credentials: false
 
       - name: Run Shield shard
         uses: ./.github/actions/run-typescript-e2e
         with:
-          binary: ${{ matrix.binary }}
+          binary: ${{ matrix.binary }}${{ needs.changes.outputs.shield_suffix }}
           test: ${{ matrix.test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   # Only topology/matrix changes pay for this audit. It proves that the fast
@@ -876,10 +763,10 @@ jobs:
   # catches hidden cross-file state or concurrency assumptions before merge.
   sharding-audit-fast:
     name: Audit canonical unsharded ${{ matrix.test }}
-    needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-light
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -889,61 +776,24 @@ jobs:
           - test: zombienet_staking
             binary: fast
     steps:
-      - name: Try host cache for prepared TypeScript E2E harness
-        id: harness-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
-          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
-          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
-          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          t0=$(date -u +%s)
-          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
-            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
-            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
-            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
-            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "local=false" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared TypeScript E2E harness
-        if: steps.harness-cache.outputs.local != 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness
-
-      - name: Extract TypeScript E2E harness
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          # A reused runner must not retain another runtime's generated types.
-          rm -rf -- ts-tests sdk/bittensor-ts target/release
-          tar -xzf "$RUNNER_TEMP/typescript-e2e-harness/typescript-e2e-harness.tar.gz"
+          persist-credentials: false
 
       - name: Run canonical environment
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
-          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   sharding-audit-release:
     name: Audit canonical unsharded ${{ matrix.test }}
-    needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-standard
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -951,60 +801,23 @@ jobs:
           - test: zombienet_shield
             binary: release
     steps:
-      - name: Try host cache for prepared TypeScript E2E harness
-        id: harness-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
-          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
-          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
-          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          t0=$(date -u +%s)
-          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
-            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
-            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
-            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
-            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "local=false" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared TypeScript E2E harness
-        if: steps.harness-cache.outputs.local != 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness
-
-      - name: Extract TypeScript E2E harness
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          # A reused runner must not retain another runtime's generated types.
-          rm -rf -- ts-tests sdk/bittensor-ts target/release
-          tar -xzf "$RUNNER_TEMP/typescript-e2e-harness/typescript-e2e-harness.tar.gz"
+          persist-credentials: false
 
       - name: Run canonical environment
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   shield-result:
     name: typescript-e2e-zombienet_shield
     if: always()
-    needs: [changes, build-release, build-release-metadata-hash, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]
-    runs-on: ubuntu-latest
+    needs: [changes, build-release, build-release-metadata-hash, build-release-2s, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]
+    runs-on: ci-light
     steps:
       - name: Check Shield shard results
         env:
@@ -1013,6 +826,8 @@ jobs:
           PLAIN_RELEASE: ${{ needs.changes.outputs.plain_release }}
           BUILD_RESULT: ${{ needs.build-release.result }}
           BUILD_METADATA_RESULT: ${{ needs.build-release-metadata-hash.result }}
+          SHIELD_SUFFIX: ${{ needs.changes.outputs.shield_suffix }}
+          BUILD_2S_RESULT: ${{ needs.build-release-2s.result }}
           SHIELD_RESULT: ${{ needs.run-shield-tests.result }}
           SHIELD_METADATA_RESULT: ${{ needs.run-shield-metadata-hash-tests.result }}
           TOPOLOGY_AUDIT: ${{ needs.changes.outputs.topology_audit }}
@@ -1035,6 +850,10 @@ jobs:
           esac
           if [[ "$BUILD_RESULT" != "success" || "$BUILD_METADATA_RESULT" != "success" || "$SHIELD_METADATA_RESULT" != "success" ]]; then
             echo "Shield metadata-hash prerequisites failed: build=$BUILD_RESULT wasm=$BUILD_METADATA_RESULT shards=$SHIELD_METADATA_RESULT" >&2
+            exit 1
+          fi
+          if [[ -n "$SHIELD_SUFFIX" && "$BUILD_2S_RESULT" != "success" ]]; then
+            echo "Shield prerequisites failed: 2 s runtime build=$BUILD_2S_RESULT" >&2
             exit 1
           fi
           if [[ "$PLAIN_RELEASE" != "false" && "$SHIELD_RESULT" != "success" ]]; then
@@ -1060,8 +879,8 @@ jobs:
     name: Build runtime (fast-metadata-hash)
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true' && github.event_name != 'pull_request'
-    # Cached runtime compile on the heavy class; harness preparation and
-    # state workers run on the light class. Pull requests stay in the reader
+    # Cached runtime compile on the heavy class; state workers run on the light
+    # class. Pull requests stay in the reader
     # environment; main pushes write this feature set's objects, which no
     # other job produces.
     runs-on: ci-heavy
@@ -1069,9 +888,6 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     timeout-minutes: 60
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     env:
       RUST_BACKTRACE: full
     steps:
@@ -1101,7 +917,6 @@ jobs:
         run: .github/scripts/sccache-report.sh "E2E metadata-hash compiler cache"
 
       - name: Upload metadata-hash runtime wasm
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-fast-metadata-hash
@@ -1113,8 +928,8 @@ jobs:
     name: Build runtime (release-metadata-hash)
     needs: [changes]
     if: needs.changes.outputs.release_build == 'true'
-    # Cached runtime compile on the heavy class; harness preparation and
-    # state workers run on the light class. Pull requests stay in the reader
+    # Cached runtime compile on the heavy class; state workers run on the light
+    # class. Pull requests stay in the reader
     # environment; main pushes write this feature set's objects, which no
     # other job produces.
     runs-on: ci-heavy
@@ -1122,9 +937,6 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     timeout-minutes: 60
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     env:
       RUST_BACKTRACE: full
     steps:
@@ -1149,7 +961,6 @@ jobs:
         run: .github/scripts/sccache-report.sh "E2E metadata-hash compiler cache"
 
       - name: Upload metadata-hash runtime wasm
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-release-metadata-hash
@@ -1157,53 +968,68 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The production runtime with 2 s blocks, only for the Shield jobs of pull
+  # requests; it never leaves this workflow. The plain variant is needed only
+  # when the plain Shield job runs.
+  build-release-2s:
+    name: Build runtime (${{ matrix.variant }})
+    needs: [changes]
+    if: needs.changes.outputs.shield_count != '0' && needs.changes.outputs.shield_suffix == '-2s'
+    runs-on: ci-heavy
+    # PR HEAD executes here; never attach sccache-writer / pass R2 write keys.
+    environment:
+      name: sccache-reader
+      deployment: false
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.changes.outputs.plain_release == 'false' && '["release-2s-metadata-hash"]' || '["release-2s", "release-2s-metadata-hash"]') }}
+    env:
+      RUST_BACKTRACE: full
+    steps:
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Rust build environment
+        uses: ./.github/actions/rust-setup
+        with:
+          sccache-credential-mode: reader
+
+      # Only the wasm is consumed; see build-fast-metadata-hash.
+      - name: Build runtime (2 s blocks)
+        env:
+          FEATURES: ${{ endsWith(matrix.variant, '-metadata-hash') && 'two-second-blocks,metadata-hash' || 'two-second-blocks' }}
+        run: |
+          .github/scripts/build-node-reusing-base.py --wasm-only \
+            -- cargo build --profile release --features "$FEATURES" -p node-subtensor
+
+      - name: Report 2 s runtime compiler cache
+        if: always()
+        run: .github/scripts/sccache-report.sh "E2E 2 s runtime compiler cache"
+
+      - name: Upload 2 s runtime wasm
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: runtime-${{ matrix.variant }}
+          path: target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          if-no-files-found: error
+          retention-days: 3
+
   run-fast-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
-    needs: [changes, build-fast, build-fast-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes]
     if: needs.changes.outputs.fast_state_count != '0' && github.event_name != 'pull_request'
     runs-on: ci-light
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}
     steps:
-      - name: Try host cache for prepared TypeScript E2E harness
-        id: harness-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
-          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
-          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
-          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          t0=$(date -u +%s)
-          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
-            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
-            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
-            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
-            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "local=false" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared TypeScript E2E harness
-        if: steps.harness-cache.outputs.local != 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness
-
-      - name: Extract TypeScript E2E harness
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          # A reused runner must not retain another runtime's generated types.
-          rm -rf -- ts-tests sdk/bittensor-ts target/release
-          tar -xzf "$RUNNER_TEMP/typescript-e2e-harness/typescript-e2e-harness.tar.gz"
+          persist-credentials: false
 
       - name: Run E2E suite with metadata-hash
         uses: ./.github/actions/run-typescript-e2e
@@ -1211,62 +1037,23 @@ jobs:
           binary: ${{ matrix.binary }}-metadata-hash
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
-          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
-          runtime-artifact-id: ${{ needs.build-fast-metadata-hash.outputs.artifact_id }}
-          runtime-artifact-digest: ${{ needs.build-fast-metadata-hash.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   run-release-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
-    needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes]
     if: needs.changes.outputs.release_state_count != '0'
     # See run-release-e2e-tests: the dev suite needs more than one CPU.
     runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
     steps:
-      - name: Try host cache for prepared TypeScript E2E harness
-        id: harness-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
-          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
-          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
-          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          t0=$(date -u +%s)
-          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
-            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
-            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
-            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
-            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "local=false" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared TypeScript E2E harness
-        if: steps.harness-cache.outputs.local != 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness
-
-      - name: Extract TypeScript E2E harness
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          # A reused runner must not retain another runtime's generated types.
-          rm -rf -- ts-tests sdk/bittensor-ts target/release
-          tar -xzf "$RUNNER_TEMP/typescript-e2e-harness/typescript-e2e-harness.tar.gz"
+          persist-credentials: false
 
       - name: Run E2E suite with metadata-hash
         uses: ./.github/actions/run-typescript-e2e
@@ -1274,71 +1061,26 @@ jobs:
           binary: ${{ matrix.binary }}-metadata-hash
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          runtime-artifact-id: ${{ needs.build-release-metadata-hash.outputs.artifact_id }}
-          runtime-artifact-digest: ${{ needs.build-release-metadata-hash.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   run-shield-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
-    needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes]
     if: needs.changes.outputs.shield_count != '0'
     runs-on: ci-standard
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
     steps:
-      - name: Try host cache for prepared TypeScript E2E harness
-        id: harness-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare-typescript-e2e.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.prepare-typescript-e2e.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/typescript-e2e-harness"; mkdir -p "$out"
-          [[ "${FIREACTIONS_ARTIFACT_CACHE_DISABLE:-false}" != true && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -n "$ARTIFACT_DIGEST" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-          tok=$(curl -fsS --connect-timeout 1 --max-time 2 -X PUT -H 'X-Metadata-Token-TTL-Seconds: 60' http://169.254.169.254/latest/api/token 2>/dev/null || true)
-          [[ -n "$tok" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          ep=$(curl -fsS --connect-timeout 1 --max-time 2 -H "X-Metadata-Token: $tok" -H 'Accept: application/json' http://169.254.169.254/latest/meta-data/artifact-cache 2>/dev/null | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert d.get("schema_version")==1 and d.get("endpoint")=="http://192.168.128.1:8093" and str(d.get("repository_id"))==os.environ["GITHUB_REPOSITORY_ID"]; print(d["endpoint"],end="")' 2>/dev/null || true)
-          [[ -n "$ep" ]] || { echo "local=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          t0=$(date -u +%s)
-          if curl -fsS --connect-timeout 2 --max-time 180 -H "Authorization: Bearer $GH_TOKEN" -D "$tmp/h" -o "$tmp/a.zip" "$ep/v1/artifacts/$ARTIFACT_ID" 2>/dev/null && [[ "$(sha256sum "$tmp/a.zip" | awk '{print $1}')" == "${ARTIFACT_DIGEST#sha256:}" ]]; then
-            python3 -c 'import pathlib,stat,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert all(m.filename and not m.filename.startswith(("/","\\")) and ".." not in pathlib.PurePosixPath(m.filename).parts and not stat.S_ISLNK(m.external_attr>>16) for m in z.infolist()); z.extractall(sys.argv[2])' "$tmp/a.zip" "$out"
-            src=$(awk -F': *' 'tolower($1)=="x-fireactions-cache"{gsub("\r","",$2);print tolower($2)}' "$tmp/h" | tail -1)
-            echo "Downloaded typescript-e2e-harness ($ARTIFACT_ID) via local-${src:-ok} in $(($(date -u +%s)-t0))s."
-            echo "local=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "local=false" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared TypeScript E2E harness
-        if: steps.harness-cache.outputs.local != 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: typescript-e2e-harness
-          path: ${{ runner.temp }}/typescript-e2e-harness
-
-      - name: Extract TypeScript E2E harness
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          # A reused runner must not retain another runtime's generated types.
-          rm -rf -- ts-tests sdk/bittensor-ts target/release
-          tar -xzf "$RUNNER_TEMP/typescript-e2e-harness/typescript-e2e-harness.tar.gz"
+          persist-credentials: false
 
       - name: Run E2E suite with metadata-hash
         uses: ./.github/actions/run-typescript-e2e
         with:
-          binary: ${{ matrix.binary }}-metadata-hash
+          binary: ${{ matrix.binary }}${{ needs.changes.outputs.shield_suffix }}-metadata-hash
           test: ${{ matrix.test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          runtime-artifact-id: ${{ needs.build-release-metadata-hash.outputs.artifact_id }}
-          runtime-artifact-digest: ${{ needs.build-release-metadata-hash.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}

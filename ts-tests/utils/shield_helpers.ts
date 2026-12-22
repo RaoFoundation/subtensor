@@ -1,22 +1,47 @@
 import { hexToBytes, sealMevShieldTransaction } from "@bittensor/sdk";
 import type { KeyringPair } from "@moonwall/util";
 import type { subtensor } from "@polkadot-api/descriptors";
+import { sleep } from "@zombienet/utils";
 import { type TypedApi, Binary } from "polkadot-api";
 import { getSignerFromKeypair } from "./account.ts";
 
-export type ShieldRuntimeMode = "release" | "fast";
+// `release-2s` is the production runtime built with `two-second-blocks`: only the
+// slot is shorter. A 250 ms slot is not an option, because it outruns the key
+// rotation and can finalize a wrapper without unshielding its inner call.
+const SLOT_DURATION_MS = { release: 12_000, "release-2s": 2_000 } as const;
 
-const FAST_RUNTIME_THRESHOLD_MS = 6_000;
+export type ShieldRuntimeMode = keyof typeof SLOT_DURATION_MS;
 
 export const getShieldRuntimeMode = (): ShieldRuntimeMode => {
     const mode = process.env.SHIELD_RUNTIME ?? "release";
-    if (mode !== "release" && mode !== "fast") {
+    if (mode !== "release" && mode !== "release-2s") {
         throw new Error(`Unsupported SHIELD_RUNTIME value: ${mode}`);
     }
     return mode;
 };
 
-export const getShieldSlotDurationMs = (): number => (getShieldRuntimeMode() === "fast" ? 250 : 12_000);
+export const getShieldSlotDurationMs = (): number => SLOT_DURATION_MS[getShieldRuntimeMode()];
+
+/**
+ * Waits for a new best block, then until `fraction` of that block's slot has
+ * passed. Blocks are authored at the wall-clock slot boundaries, so a fraction
+ * close to 1 is just before the next block. The finalized head cannot serve as
+ * the reference: it moves more than a second after a block, which is late in a
+ * two-second slot.
+ */
+export const waitForSlotPosition = async (api: TypedApi<typeof subtensor>, fraction: number): Promise<void> => {
+    const slotMs = getShieldSlotDurationMs();
+    const startBlock = await api.query.System.Number.getValue({ at: "best" });
+    const deadline = Date.now() + 10 * slotMs;
+    while ((await api.query.System.Number.getValue({ at: "best" })) <= startBlock) {
+        if (Date.now() > deadline) {
+            throw new Error(`Timed out waiting for a best block after #${startBlock}`);
+        }
+        await sleep(20);
+    }
+    const slotStart = Math.floor(Date.now() / slotMs) * slotMs;
+    await sleep(Math.max(0, slotStart + fraction * slotMs - Date.now()));
+};
 
 const keyToBytes = (key: unknown): Uint8Array => {
     if (key instanceof Uint8Array) {
@@ -42,17 +67,17 @@ export const getNextKey = async (api: TypedApi<typeof subtensor>): Promise<Uint8
 };
 
 export const checkRuntime = async (api: TypedApi<typeof subtensor>) => {
-    // Timestamp.MinimumPeriod is SLOT_DURATION / 2 (6000 ms for release, 125 ms
-    // for fast-runtime), so reading the runtime constant verifies the active
-    // runtime without spending a full finalized block waiting on Timestamp.Now.
+    // Timestamp.MinimumPeriod is SLOT_DURATION / 2, so reading the runtime
+    // constant verifies the active runtime without spending a full finalized
+    // block waiting on Timestamp.Now.
     const minimumPeriodMs = Number(await api.constants.Timestamp.MinimumPeriod());
     const slotDurationMs = minimumPeriodMs * 2;
 
     const expectedMode = getShieldRuntimeMode();
-    const detectedMode: ShieldRuntimeMode = slotDurationMs < FAST_RUNTIME_THRESHOLD_MS ? "fast" : "release";
-    if (detectedMode !== expectedMode) {
+    const expectedSlotDurationMs = getShieldSlotDurationMs();
+    if (slotDurationMs !== expectedSlotDurationMs) {
         throw new Error(
-            `Expected the ${expectedMode} Shield runtime, but detected ${detectedMode} from a ${slotDurationMs}ms slot duration (MinimumPeriod=${minimumPeriodMs}ms).`
+            `Expected the ${expectedMode} Shield runtime with ${expectedSlotDurationMs}ms slots, but detected a ${slotDurationMs}ms slot duration (MinimumPeriod=${minimumPeriodMs}ms).`
         );
     }
 };

@@ -1,8 +1,8 @@
 name: Warm R2 sccache
 
-# Normal same-repository PR and main CI writes through while it compiles. This
-# workflow is maintenance only: refresh deployed-state branches when they move,
-# repair expired/missing main entries once daily, or recover manually.
+# Main CI writes through to R2 while it compiles; pull requests only read it.
+# This workflow is maintenance only: refresh deployed-state branches when they
+# move, repair expired/missing main entries once daily, or recover manually.
 
 on:
   push:

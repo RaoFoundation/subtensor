@@ -20,7 +20,7 @@ from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
 from eth_utils import function_abi_to_4byte_selector
 
-from .addresses import is_h160, pubkey_to_ss58, ss58_to_pubkey
+from .addresses import pubkey_to_ss58, ss58_to_pubkey
 
 _ABI_DIR = Path(__file__).parent / "abi"
 
@@ -414,10 +414,22 @@ def coerce_argument(abi_type: str, raw: Any) -> Any:
     if abi_type == "address":
         return text
     if abi_type.startswith("bytes"):
-        if not text.startswith("0x") and not is_h160("0x" + text):
-            # ss58 -> 32-byte public key, the shape hotkey/coldkey params take
-            return bytes.fromhex(ss58_to_pubkey(text)[2:])
-        return bytes.fromhex(text.removeprefix("0x"))
+        if not text.startswith(("0x", "0X")):
+            if abi_type == "bytes32":
+                # ss58 -> 32-byte public key, the shape hotkey/coldkey params take
+                return bytes.fromhex(ss58_to_pubkey(text)[2:])
+            raise ValueError(f"{abi_type} expects 0x-hex, got {raw!r}")
+        try:
+            raw_bytes = bytes.fromhex(text[2:])
+        except ValueError:
+            raise ValueError(f"{abi_type} expects 0x-hex, got {raw!r}") from None
+        suffix = abi_type[5:]
+        if suffix.isdigit() and len(raw_bytes) != int(suffix):
+            raise ValueError(
+                f"{abi_type} expects exactly {int(suffix)} bytes, "
+                f"got {len(raw_bytes)} bytes ({raw!r})"
+            )
+        return raw_bytes
     return text
 
 

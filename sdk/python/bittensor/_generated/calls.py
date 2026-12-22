@@ -432,6 +432,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'recycle_alpha', {'hotkey': hotkey, 'amount': amount, 'netuid': netuid})
 
     @staticmethod
+    def redeem_basket(hotkey: 'AccountId32', shares: 'Any', min_tao_out: 'TaoBalance') -> Call:
+        "Redeems `shares` (or all owed shares when `None`) of a validator's beta basket directly to the caller's free TAO balance, leaving root stake, the root withdrawal hold, and separately owed deferred dividends untouched."
+        return Call('SubtensorModule', 'redeem_basket', {'hotkey': hotkey, 'shares': shares, 'min_tao_out': min_tao_out})
+
+    @staticmethod
     def register(netuid: 'NetUid', block_number: 'u64', nonce: 'u64', work: 'Any', hotkey: 'AccountId32', coldkey: 'AccountId32') -> Call:
         'Registers a new neuron to the subnetwork.  # Arguments * `origin`: The signature of the calling hotkey.  * `netuid`: The u16 network identifier.  * `block_number`: Block hash used to prove work done.  * `nonce`: Positive integer nonce used in POW.  * `work`: Vector encoded bytes representing work done.  * `hotkey`: Hotkey to be registered to the network.  * `coldkey`: Associated coldkey account.  # Events * `NeuronRegistered`: On successfully registering a uid to a neuron slot on a subnetwork.  # Errors * `MechanismDoesNotExist`: Attempting to register to a non existent network.  * `TooManyRegistrationsThisBlock`: This registration exceeds the total allowed on this network this block.  * `HotKeyAlreadyRegisteredInSubNet`: The hotkey is already registered on this network.  * `InvalidWorkBlock`: The work has been performed on a stale, future, or non existent block.  * `InvalidDifficulty`: The work does not match the difficulty.  * `InvalidSeal`: The seal is incorrect.'
         return Call('SubtensorModule', 'register', {'netuid': netuid, 'block_number': block_number, 'nonce': nonce, 'work': work, 'hotkey': hotkey, 'coldkey': coldkey})

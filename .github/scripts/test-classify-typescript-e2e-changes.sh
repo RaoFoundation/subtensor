@@ -20,7 +20,7 @@ value() {
 
 classify() {
   : > "$output"
-  printf '%s\n' "$@" | "$classifier" "$output"
+  printf '%s\n' "$@" | PULL_FILES="${pull_files:-}" "$classifier" "$output"
 }
 
 assert_value() {
@@ -206,10 +206,85 @@ for path in \
   assert_value shield true
 done
 
+# Pull requests run the Shield suite with 2 s blocks, unless they change Shield,
+# block production, finality or block-time code.
+for path in \
+  pallets/shield/src/extension.rs \
+  vendor/polkadot-sdk/substrate/client/shield/src/key_rotation.rs \
+  vendor/polkadot-sdk/substrate/primitives/shield/src/lib.rs \
+  vendor/polkadot-sdk/substrate/client/basic-authorship/src/basic_authorship.rs \
+  vendor/polkadot-sdk/substrate/client/consensus/slots/src/lib.rs \
+  vendor/polkadot-sdk/substrate/primitives/consensus/grandpa/src/lib.rs \
+  vendor/polkadot-sdk/substrate/frame/timestamp/src/lib.rs \
+  node/src/consensus/aura_consensus.rs \
+  node/src/service.rs \
+  runtime/src/check_mortality.rs \
+  sdk/bittensor-core/src/mlkem/mod.rs \
+  sdk/bittensor-ts/src/shield-carrier.ts \
+  ts-tests/suites/zombienet_shield/03-timing.test.ts \
+  ts-tests/utils/shield_helpers.ts \
+  ts-tests/utils/transactions.ts \
+  ts-tests/scripts/patch-shield-genesis.mjs \
+  ts-tests/configs/zombie_extended.json; do
+  classify pallets/subtensor/src/lib.rs "$path"
+  assert_value shield_12s true
+done
+for path in \
+  pallets/subtensor/src/staking/stake.rs \
+  pallets/proxy/src/lib.rs \
+  pallets/transaction-fee/src/lib.rs \
+  pallets/shield/src/tests.rs \
+  node/src/rpc.rs \
+  vendor/polkadot-sdk/substrate/client/network/src/service.rs \
+  sdk/bittensor-ts/src/index.ts \
+  ts-tests/utils/staking.ts \
+  runtime/src/check_nonce.rs \
+  Cargo.lock \
+  rust-toolchain.toml; do
+  classify pallets/subtensor/src/lib.rs "$path"
+  assert_value shield true
+  assert_value shield_12s false
+done
+
+# These two files hold the block time and consensus configuration among much
+# else, so their hunks decide. Without hunks they count as changed.
+pull_files=$(mktemp)
+for file in runtime/src/lib.rs common/src/lib.rs; do
+  classify "$file"
+  assert_value shield_12s true
+  while IFS=$'\t' read -r expected patch; do
+    jq -n --arg file "$file" --arg patch "$patch" \
+      '[{filename: "README.md", patch: "+slot"}, {filename: $file} + if $patch == "" then {} else {patch: $patch} end]' > "$pull_files"
+    classify "$file"
+    assert_value shield_12s "$expected"
+  done <<< "true	
+true	@@ -801,3 +801,3 @@ impl pallet_aura::Config for Runtime {
+true	+    pub const MILLISECS_PER_BLOCK: u64 = 6000;
+false	@@ -230,3 +230,3 @@ pub const VERSION: RuntimeVersion = RuntimeVersion { +    spec_version: 602,"
+done
+rm -f "$pull_files"
+unset pull_files
+
+# Only this workflow may build the 2 s runtime, and only for the Shield jobs of
+# pull requests: pushes, the label and a missing classifier output select 12 s.
+two_second_users=$(git -C "$repo_root" grep -l 'two-second-blocks' -- ':!*.md' ':!*.mdx' | sort)
+if [[ "$two_second_users" != "$(printf '%s\n' \
+  .github/scripts/test-classify-typescript-e2e-changes.sh \
+  .github/workflows/bittensor-ts-e2e.yml \
+  common/Cargo.toml common/src/lib.rs node/Cargo.toml runtime/Cargo.toml \
+  ts-tests/utils/shield_helpers.ts | sort)" ]]; then
+  echo "two-second-blocks is for the pull-request Shield jobs only; found it in:" >&2
+  echo "$two_second_users" >&2
+  exit 1
+fi
+grep -Fq "shield_suffix: \${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && steps.filter.outputs.shield_12s == 'false' && '-2s' || '' }}" "$workflow"
+grep -Fq 'types: [labeled, unlabeled, synchronize, opened, reopened]' "$workflow"
+
 : > "$output"
 "$classifier" --all "$output"
 assert_value e2e true
 assert_value plain_release true
+assert_value shield_12s true
 while IFS= read -r selector; do
   assert_value "$selector" true
 done < <(jq -r '.suites[] | select(.owner == "pull_request") | .selector' "$suite_registry")
@@ -296,20 +371,15 @@ fi
 grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}' "$workflow"
 grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}' "$workflow"
 grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}' "$workflow"
-grep -Fq 'needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
-grep -Fq 'needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
 grep -Fq 'needs: [changes, build-fast, run-fast-e2e-tests, sharding-audit-fast]' "$workflow"
-grep -Fq 'needs: [changes, build-release, build-release-metadata-hash, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]' "$workflow"
+grep -Fq 'needs: [changes, build-release, build-release-metadata-hash, build-release-2s, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]' "$workflow"
 grep -Fq 'plain_release: ${{ steps.filter.outputs.plain_release }}' "$workflow"
 grep -Fq 'fast_build: ${{ steps.lanes.outputs.fast_build }}' "$workflow"
 grep -Fq 'release_build: ${{ steps.lanes.outputs.release_build }}' "$workflow"
 grep -Fq 'name: Audit canonical unsharded ${{ matrix.test }}' "$workflow"
 grep -Fq 'EVM_SELECTED: ${{ needs.changes.outputs.evm }}' "$workflow"
 grep -Fq 'SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}' "$workflow"
-# Hash-enabled lanes must wait for both their WASM and matching ordinary node,
-# without waiting for the other runtime variant or rebuilding native nodes.
-grep -Fq 'needs: [changes, build-fast, build-fast-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
-grep -Fq 'needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
+# Hash-enabled lanes reuse the matching ordinary node instead of rebuilding it.
 for features in metadata-hash fast-runtime,metadata-hash; do
   if ! awk -v cmd="            -- cargo build --profile release --features $features -p node-subtensor" '
       $0 == cmd { found = 1; if (prev != "          .github/scripts/build-node-reusing-base.py --wasm-only \\") bad = 1 }
@@ -321,25 +391,58 @@ for features in metadata-hash fast-runtime,metadata-hash; do
   fi
 done
 e2e_action="$repo_root/.github/actions/run-typescript-e2e/action.yml"
-grep -Fq 'name: node-subtensor-${{ steps.artifacts.outputs.node }}' "$e2e_action"
-grep -Fq 'name: runtime-${{ inputs.binary }}' "$e2e_action"
+grep -Fq 'RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}' "$e2e_action"
+grep -Fq 'fetch-run-artifact.sh "runtime-$RUNTIME"' "$e2e_action"
 grep -Fq 'python3 .github/scripts/verify-base-node-runtime.py' "$e2e_action"
-# E2E workers must consume the prepared harness, not repeat checkout/install.
-python3 - "$workflow" "$e2e_action" <<'PYTEST'
+# E2E workers check out the tested commit and share one way to get dependencies.
+python3 - "$workflow" "$e2e_action" "$repo_root/.github/actions/typescript-e2e-dependencies/action.yml" <<'PYTEST'
 import pathlib
 import re
 import sys
 workflow = pathlib.Path(sys.argv[1]).read_text()
 action = pathlib.Path(sys.argv[2]).read_text()
+dependencies = pathlib.Path(sys.argv[3]).read_text()
 workers = re.findall(r"^  ((?:run-(?:fast|release|shield)[a-z0-9-]*tests|sharding-audit-(?:fast|release))):\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S)
 assert len(workers) == 8, [name for name, _ in workers]
 for name, job in workers:
-    assert "prepare-typescript-e2e]" in job, name
-    assert "name: typescript-e2e-harness" in job, name
-    assert "actions/checkout@" not in job, name
-assert "npm ci" not in action
-assert "pnpm install" not in action
-assert "ts-tests/node_modules/.bin" in action
+    # Without a `ref`, checkout takes the run's own commit in every job.
+    assert job.count("actions/checkout@") == 1 and "ref:" not in job, name
+    assert "uses: ./.github/actions/run-typescript-e2e" in job, name
+    # Set-up overlaps the builds; the action waits for their artifacts.
+    assert "needs: [changes]" in job, name
+# The action waits on producers by job name, so the names must stay in step.
+producers = set(re.findall(r'node_job="([^"]+)"', action))
+assert len(producers) == 2, producers
+producers |= {"Build runtime (release-metadata-hash)", "Build runtime (fast-metadata-hash)", "Build bittensor-ts package"}
+assert '"Build runtime ($RUNTIME)"' in action and '"Build bittensor-ts package"' in action
+for producer in producers:
+    assert f"    name: {producer}\n" in workflow, f"missing artifact producer {producer!r}"
+# The 2 s runtimes come from a matrix, whose variants name the job and artifact.
+two_second_job = re.search(r"^  build-release-2s:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
+assert "    name: Build runtime (${{ matrix.variant }})\n" in two_second_job
+assert "          name: runtime-${{ matrix.variant }}\n" in two_second_job
+assert "build-node-reusing-base.py --wasm-only" in two_second_job
+variants = set(re.findall(r'"(release-2s[a-z-]*)"', two_second_job))
+assert variants == {"release-2s", "release-2s-metadata-hash"}, variants
+assert "release|release-metadata-hash|release-2s|release-2s-metadata-hash)" in action
+# The Shield jobs of pull requests may use them, the audits may not.
+suffix = "${{ needs.changes.outputs.shield_suffix }}"
+for name, job in workers:
+    expected = {"run-shield-tests": f"binary: ${{{{ matrix.binary }}}}{suffix}\n",
+                "run-shield-metadata-hash-tests": f"binary: ${{{{ matrix.binary }}}}{suffix}-metadata-hash\n"}.get(name)
+    assert (expected in job) if expected else ("shield_suffix" not in job), name
+for artifact in ("node-subtensor-release", "node-subtensor-fast", "runtime-release-metadata-hash", "runtime-fast-metadata-hash", "bittensor-ts"):
+    assert f"          name: {artifact}\n" in workflow, f"missing artifact {artifact!r}"
+assert "uses: ./.github/actions/typescript-e2e-dependencies" in action
+assert "ts-tests/node_modules/.bin" in dependencies
+# A dependency tree may only be reused for exactly the files it came from.
+assert "restore-keys" not in dependencies
+key = re.search(r"hashFiles\((.*?)\)", dependencies, re.S).group(1)
+for source in ("ts-tests/.nvmrc", "ts-tests/package.json", "ts-tests/pnpm-lock.yaml",
+               "ts-tests/pnpm-workspace.yaml", "ts-tests/patches/**",
+               "sdk/bittensor-ts/package.json", "sdk/bittensor-ts/package-lock.json",
+               ".github/actions/typescript-e2e-dependencies/action.yml"):
+    assert f"'{source}'" in key, f"dependency cache key must cover {source}"
 
 # Browser smoke tests must use the maintained ubuntu-latest runner image rather
 # than downloading signing keys or installing third-party browser packages.
@@ -355,7 +458,12 @@ build_job = job_code("build-bittensor-ts")
 for forbidden in ("sudo ", "apt-get", "curl ", "gpg "):
     assert forbidden not in build_job, f"build-bittensor-ts must not run {forbidden!r}"
 assert "npm --prefix sdk/bittensor-ts run build" in build_job
-assert "node --test sdk/bittensor-ts/test/*.test.cjs" in build_job
+# The package tests consume the built artifact so that E2E shards never wait for them.
+assert "node --test" not in build_job
+package_test_job = job_code("test-bittensor-ts-node")
+assert "needs: [changes, build-bittensor-ts]" in package_test_job
+assert "node: [22, 24]" in package_test_job
+assert "node --test sdk/bittensor-ts/test/*.test.cjs" in package_test_job
 for packaged in ("dist/browser.mjs", "dist/extension-dapp.js", "dist/wasm/bittensor_core_wasm_bg.wasm"):
     assert packaged in build_job, f"build-bittensor-ts must verify packaged {packaged}"
 

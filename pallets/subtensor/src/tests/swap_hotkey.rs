@@ -331,6 +331,127 @@ fn root_swap_retained_stake_keeps_earned_basket_credit_without_list_growth() {
     });
 }
 
+#[test]
+fn basket_portfolios_include_hotkey_swap_credits_and_respect_cap() {
+    new_test_ext(1).execute_with(|| {
+        let (owner, staker, old, new) = (
+            U256::from(725),
+            U256::from(726),
+            U256::from(727),
+            U256::from(728),
+        );
+        let other = NetUid::from(1);
+        add_network(other, 13, 0);
+        Owner::<Test>::insert(old, owner);
+        for n in [NetUid::ROOT, other] {
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &old,
+                &staker,
+                n,
+                100.into(),
+            );
+        }
+        BasketRate::<Test>::insert(old, substrate_fixed::types::I96F32::from_num(2));
+        BasketShares::<Test>::insert(old, 300);
+        BasketClaimed::<Test>::insert(old, staker, 50);
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &old,
+            &escrow,
+            NetUid::ROOT,
+            1_000.into(),
+        );
+        assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
+            RuntimeOrigin::signed(staker),
+            true
+        ));
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_one_subnet(
+            &old,
+            &new,
+            &mut Weight::zero(),
+            NetUid::ROOT,
+            false
+        ));
+
+        let check_views = |coldkey: &U256, expect_beta: bool| {
+            let Some(direct) = SubtensorModule::get_basket_position(&new, coldkey) else {
+                panic!("direct basket position missing");
+            };
+            assert_eq!(
+                SubtensorModule::get_root_basket_portfolio(coldkey),
+                vec![direct.clone()]
+            );
+            assert_eq!(
+                SubtensorModule::get_root_basket_positions(coldkey),
+                vec![(new, 150, direct.value_tao)]
+            );
+            assert_eq!(
+                SubtensorModule::get_root_basket_owed_tao(coldkey),
+                direct.value_tao
+            );
+            let beta = SubtensorModule::get_beta_portfolio(coldkey);
+            if expect_beta {
+                assert_eq!(beta.len(), 1);
+                assert_eq!(
+                    (beta[0].hotkey, beta[0].beta, beta[0].value_tao),
+                    (new, 150, direct.value_tao)
+                );
+            } else {
+                assert!(beta.is_empty());
+            }
+        };
+
+        let cap = crate::staking::beta_pricing::BETA_PRICING_PAGE_FUNDS;
+        check_views(&staker, true);
+        let replacement = U256::from(729);
+        assert_ok!(SubtensorModule::do_swap_coldkey(&staker, &replacement));
+        check_views(&replacement, true);
+        // Full ordinary staking list does not starve swap-credit discovery.
+        StakingHotkeys::<Test>::mutate(replacement, |hotkeys| {
+            for i in 0..cap {
+                hotkeys.push(U256::from(20_000u64.saturating_add(u64::from(i))));
+            }
+        });
+        check_views(&replacement, true);
+        // Present in both indexes: reported once.
+        StakingHotkeys::<Test>::mutate(replacement, |hotkeys| hotkeys.push(new));
+        check_views(&replacement, true);
+        // Payable position beyond the first 256 `StakingHotkeys` entries stays visible in root views.
+        HotkeySwapBasketCredits::<Test>::remove(replacement, new);
+        check_views(&replacement, false);
+
+        // Credit enumeration stays bounded to `BETA_PRICING_PAGE_FUNDS`, and mixed disjoint
+        // sources still cap `get_beta_portfolio` at `BETA_PRICING_PAGE_FUNDS` priced funds.
+        let heavy = U256::from(730);
+        let mut staked = Vec::new();
+        for i in 0..cap {
+            let hk = U256::from(30_000u64.saturating_add(u64::from(i)));
+            BasketShares::<Test>::insert(hk, 100);
+            BasketClaimed::<Test>::insert(hk, heavy, -10);
+            staked.push(hk);
+        }
+        StakingHotkeys::<Test>::insert(heavy, staked);
+        for i in 0..cap.saturating_add(5) {
+            let hk = U256::from(10_000u64.saturating_add(u64::from(i)));
+            BasketShares::<Test>::insert(hk, 100);
+            BasketClaimed::<Test>::insert(hk, heavy, -10);
+            HotkeySwapBasketCredits::<Test>::insert(heavy, hk, ());
+        }
+        assert_eq!(
+            SubtensorModule::basket_hotkeys_for_coldkey(&heavy, None).len(),
+            (cap as usize).saturating_mul(2)
+        );
+        assert_eq!(
+            SubtensorModule::get_beta_portfolio(&heavy).len(),
+            cap as usize
+        );
+        assert_eq!(
+            SubtensorModule::get_root_basket_portfolio(&heavy).len(),
+            (cap as usize).saturating_mul(2)
+        );
+    });
+}
+
 // PROTECTED_REGRESSION: auto stake target and hotkey creation cannot grow a full list; changes require explicit human approval.
 #[test]
 fn auto_stake_target_and_hotkey_creation_cannot_grow_a_full_list() {

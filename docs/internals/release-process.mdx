@@ -13,6 +13,7 @@ executes.
 
 ```
 push to main
+  ├─ important CI for this commit (warning only)
   └─ srtool build (once per train)
        ├─ deploy devnet ───── smoke-check devnet
        │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
@@ -45,6 +46,49 @@ green before approving mainnet. A manual dispatch can skip it with
 `skip_srtool_verification`. `publish-deployed-runtime.yml` runs the same
 advisory check: it compares its own build with the artifact that workflow
 publishes and with the code mainnet finalized.
+
+### Is CI green for this commit?
+
+The job **Important CI for this commit (warning only)** tells the people
+approving deploys whether the important tests passed for the commit being
+released: Check Rust, Runtime Checks (with the mainnet clone upgrade),
+Bittensor E2E Test, and Bittensor TS Checks (with Shield). It is red when one
+of them failed, was cancelled, did not run, or is not finished after 20
+minutes, and its summary names and links each one.
+
+It blocks nothing. The testnet approval appears once the check has reported,
+whatever the result.
+
+Check Rust and Bittensor TS Checks run on every push to `main`. Runtime Checks
+and Bittensor E2E Test run there, in full, only for commits that could be
+released:
+
+- `main`'s `spec_version` is newer than the one live on mainnet (or mainnet
+  cannot be read), so a fix merged after an unreleased bump is tested too, and
+- the push changes something these workflows test. Documentation, the website
+  and similar files do not count.
+
+A newer push never cancels these runs on `main`. For those two workflows the
+check accepts, in this order:
+
+| Situation | Result |
+|-----------|--------|
+| No release is pending | fine: "nothing to release: spec_version N is already live" |
+| They tested this commit on `main` | that result |
+| They have no run on `main` for this commit | the last run of the pull request that produced it, if that run certainly tested this pull request against `main` and the merged code is identical |
+| Nothing they test changed since an earlier commit on `main` that they tested | that commit's result; the summary names the commit |
+| Anything else | not green |
+
+A run that skipped its tests is never counted as passed. To get a missing
+result, start the workflow by hand on `main` while the commit is still its
+head.
+
+To turn a red check green, get the named workflows to pass, then re-run the
+check. GitHub only re-runs jobs of a train that has stopped: before testnet is
+deployed, reject the testnet approval, wait for the run to finish and choose
+**Re-run failed jobs**, which checks CI again and asks for the approval again.
+Once testnet is deployed, leave the train running and follow the links in the
+summary instead.
 
 ### The ship lever: `spec_version`
 
