@@ -46,10 +46,6 @@ DESCRIPTIONS: dict[str, str] = {
         "The tUSD/TAO pool holds no liquidity yet, so it cannot swap. Someone must make the "
         "first deposit with `btcli pool add`."
     ),
-    "SlippageExceeded": (
-        "The result is worse than the minimum the caller set: fewer shares, less of an asset, "
-        "or less of an order's destination. Quote again and resubmit, or raise the tolerance."
-    ),
     "SwapTooLarge": (
         "The swap pays in more than the pool allows in one swap, a fraction of the reserve "
         "(`CanonicalPool.Caps.per_swap`). Split the amount into smaller swaps."

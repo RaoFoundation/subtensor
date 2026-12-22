@@ -329,18 +329,23 @@ impl<T: Config> Pallet<T> {
     /// weight used.
     pub fn walk_baskets(remaining: Weight) -> Weight {
         let db = T::DbWeight::get();
+        // Room for the rules, the bridges and root's validators, before any of them is read.
+        let mut used = db.reads(3);
+        if remaining.any_lt(used.saturating_add(T::Staking::root_validators_weight())) {
+            return Weight::zero();
+        }
         let rules = BasketRulesOf::<T>::get();
         if !rules.automatic {
             return db.reads(1);
         }
         let bridges = Self::listing_bridges();
         let count = u32::try_from(bridges.len()).unwrap_or(u32::MAX);
-        let mut used = db
-            .reads(3u64.saturating_add(u64::from(count)))
-            .saturating_add(T::Staking::root_validators_weight());
-        if remaining.any_lt(used) {
-            return Weight::zero();
+        used = used.saturating_add(db.reads(u64::from(count)));
+        // What it read of the bridges is spent, whether or not root's validators fit.
+        if remaining.any_lt(used.saturating_add(T::Staking::root_validators_weight())) {
+            return used;
         }
+        used = used.saturating_add(T::Staking::root_validators_weight());
         let mut validators = T::Staking::root_validators();
         validators.sort_by_key(|(uid, _)| *uid);
         let look = Self::basket_look_weight(count);

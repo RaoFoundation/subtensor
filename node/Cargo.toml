@@ -202,6 +202,7 @@ runtime-benchmarks = [
 	"pallet-shield/runtime-benchmarks",
 	"pallet-balances/runtime-benchmarks",
 	"subtensor-runtime-common/runtime-benchmarks",
+	"pallet-rails/runtime-benchmarks",
 ]
 
 pow-faucet = []
@@ -221,6 +222,7 @@ try-runtime = [
 	"pallet-subtensor/try-runtime",
 	"pallet-shield/try-runtime",
 	"pallet-balances/try-runtime",
+	"pallet-rails/try-runtime",
 ]
 
 metadata-hash = ["node-subtensor-runtime/metadata-hash"]

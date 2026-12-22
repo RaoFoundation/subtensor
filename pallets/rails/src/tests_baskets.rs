@@ -262,10 +262,7 @@ fn only_the_admin_sets_the_terms_of_the_baskets() {
                 DispatchError::BadOrigin
             );
         }
-        assert_ok!(Rails::set_basket_rules(
-            RuntimeOrigin::root(),
-            rules
-        ));
+        assert_ok!(Rails::set_basket_rules(RuntimeOrigin::root(), rules));
         assert_eq!(BasketRulesOf::<Test>::get(), rules);
         assert_noop!(
             Rails::set_basket_token_code(RuntimeOrigin::root(), 77, H160::repeat_byte(0xC0)),
