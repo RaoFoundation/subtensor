@@ -527,6 +527,56 @@ jobs:
     env:
       BASE_IMAGE_REF: ${{ needs.plan.outputs.base_image_ref }}
     steps:
+      # The localnet image arrives in the background while the test binary
+      # downloads; "Wait for localnet image" fails the job if it did not.
+      - name: Load PR localnet image
+        id: load-localnet-image
+        background: true
+        if: needs.plan.outputs.build_image == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name localnet-image --dir localnet-image && break
+            [[ "$i" -lt 3 ]] || { echo "::error::localnet image download failed"; exit 1; }
+            echo "image download failed (attempt $i), retrying in $((i * 10))s..."
+            sleep $((i * 10))
+          done
+          zstd -dcq localnet-image/localnet-image.tar.zst | docker load
+          docker tag "$LOCALNET_IMAGE_CI" "$LOCALNET_IMAGE"
+
+      - name: Login to GHCR
+        if: needs.plan.outputs.build_image != 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in 1 2 3; do
+            if printf '%s' "$GHCR_TOKEN" \
+              | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin; then
+              exit 0
+            fi
+            echo "GHCR login failed (attempt $i), retrying in $((i * 15))s..."
+            sleep $((i * 15))
+          done
+          printf '%s' "$GHCR_TOKEN" \
+            | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Pull base localnet image
+        id: pull-localnet-image
+        background: true
+        if: needs.plan.outputs.build_image != 'true'
+        # GHCR intermittently returns permission_denied/timeouts under the
+        # concurrent pull fan-out, so retry with backoff instead of failing the shard.
+        run: |
+          test -n "$BASE_IMAGE_REF"
+          for i in 1 2 3; do
+            docker pull "$BASE_IMAGE_REF" && exit 0
+            echo "docker pull failed (attempt $i), retrying in $((i * 15))s..."
+            sleep $((i * 15))
+          done
+          docker pull "$BASE_IMAGE_REF"
+
       - name: Download compiled Rust e2e binary
         id: download-rust-e2e
         # The artifact service can return an intermediary 403 to individual shards.
@@ -561,49 +611,9 @@ jobs:
           name: bittensor-core-e2e
           path: rust-e2e
 
-      - name: Load PR localnet image
-        if: needs.plan.outputs.build_image == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for i in 1 2 3; do
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name localnet-image --dir localnet-image && break
-            [[ "$i" -lt 3 ]] || { echo "::error::localnet image download failed"; exit 1; }
-            echo "image download failed (attempt $i), retrying in $((i * 10))s..."
-            sleep $((i * 10))
-          done
-          zstd -dcq localnet-image/localnet-image.tar.zst | docker load
-          docker tag "$LOCALNET_IMAGE_CI" "$LOCALNET_IMAGE"
-
-      - name: Login to GHCR
-        if: needs.plan.outputs.build_image != 'true'
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          for i in 1 2 3; do
-            if printf '%s' "$GHCR_TOKEN" \
-              | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin; then
-              exit 0
-            fi
-            echo "GHCR login failed (attempt $i), retrying in $((i * 15))s..."
-            sleep $((i * 15))
-          done
-          printf '%s' "$GHCR_TOKEN" \
-            | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-
-      - name: Pull base localnet image
-        if: needs.plan.outputs.build_image != 'true'
-        # GHCR intermittently returns permission_denied/timeouts under the
-        # concurrent pull fan-out, so retry with backoff instead of failing the shard.
-        run: |
-          test -n "$BASE_IMAGE_REF"
-          for i in 1 2 3; do
-            docker pull "$BASE_IMAGE_REF" && exit 0
-            echo "docker pull failed (attempt $i), retrying in $((i * 15))s..."
-            sleep $((i * 15))
-          done
-          docker pull "$BASE_IMAGE_REF"
+      # Whichever of the two did not apply was skipped and is ignored here.
+      - name: Wait for localnet image
+        wait: [load-localnet-image, pull-localnet-image]
 
       - name: Retag base localnet image
         if: needs.plan.outputs.build_image != 'true'
