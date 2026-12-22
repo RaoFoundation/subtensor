@@ -288,8 +288,11 @@ export async function loadHoldings(
   const holdings: Record<string, Holding> = {};
   const held: Token[] = [];
   tokens.forEach((token, i) => {
+    // A token that the hub listed and the portal has not created yet has no code: the
+    // call returns nothing.
     const data = balances[i];
-    const balance = data ? (ERC20.decodeFunctionResult('balanceOf', data)[0] as bigint) : ZERO;
+    const balance =
+      data && data !== '0x' ? (ERC20.decodeFunctionResult('balanceOf', data)[0] as bigint) : ZERO;
     holdings[token.address] = {balance, worth: null, principal: null};
     if (balance > ZERO) held.push(token);
   });
@@ -370,7 +373,8 @@ export async function setPayout(rails: Rails, signer: Signer, coin: Stablecoin):
 export async function loadHolding(rails: Rails, token: Token, account: string): Promise<Holding> {
   const contract = new Contract(token.address, INDEX_TOKEN_ABI, rails.spoke);
   const [balance, principal, reported, live] = await Promise.all([
-    contract.balanceOf(account) as Promise<bigint>,
+    // Nothing is held of a token that the portal has not created yet.
+    (contract.balanceOf(account) as Promise<bigint>).catch(() => ZERO),
     (contract.principalOf(account) as Promise<bigint>).catch(() => null),
     (contract.rate() as Promise<bigint>).catch(() => ZERO),
     // The live rate is on Bittensor. The token's own is what the hub last reported.

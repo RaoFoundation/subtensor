@@ -1625,7 +1625,8 @@ function ModeFields(props: {
           </select>
         </label>
         <p className={styles.note}>
-          A basket is TAO staked with several validators of Bittensor&rsquo;s root network.
+          A basket is TAO staked with one validator of Bittensor&rsquo;s root network: its
+          share of that validator&rsquo;s beta, the alpha that its root dividends buy.
         </p>
         {chosen && (
           <ul className={styles.validators}>
