@@ -441,12 +441,14 @@ jobs:
 
   # Holds the testnet approval back until ci-status has reported, red or
   # green. It always succeeds: a check that never reports costs at most 25
-  # minutes and blocks nothing.
+  # minutes and blocks nothing. continue-on-error covers a lost runner, which
+  # would otherwise skip the testnet deploy.
   ci-status-reported:
     name: Wait for the CI status report
     needs: check-devnet
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    continue-on-error: true
     permissions:
       actions: read
     steps:
