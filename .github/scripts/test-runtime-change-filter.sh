@@ -92,4 +92,65 @@ grep -Fq 'Runtime classifier failed or emitted invalid outputs; enabling every c
 grep -Fq 'RUNTIME_RELEVANT: ${{ needs.changes.outputs.runtime }}' "$runtime_workflow"
 grep -Fq '[ "$RUNTIME_RELEVANT" = "false" ]' "$runtime_workflow"
 
+# On main, Runtime Checks and Bittensor E2E Test run in full for every commit
+# that could be released, and not at all otherwise.
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *contents/runtime/src/lib.rs*) echo "    spec_version: $MOCK_SPEC," ;;
+  *compare/*) jq -Rn --arg status "$MOCK_STATUS" '{status: $status, files: [inputs | {filename: .}]}' <<<"$MOCK_FILES" ;;
+  *) exit 2 ;;
+esac
+EOF
+cat > "$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+[ -n "$MOCK_MAINNET" ] || exit 28
+echo "{\"result\":{\"specVersion\":$MOCK_MAINNET}}"
+EOF
+chmod +x "$tmp/bin/gh" "$tmp/bin/curl"
+
+assert_needed() { # name expected spec mainnet files [compare-status]
+  local actual status=0
+  actual=$(PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=RaoFoundation/subtensor \
+    MOCK_SPEC="$3" MOCK_MAINNET="$4" MOCK_FILES="$5" MOCK_STATUS="${6:-ahead}" \
+    "$script_dir/release-tests-on-main.sh" needed base head 2>/dev/null) || status=$?
+  # The workflows run everything when the script fails.
+  [[ "$actual $status" == "$2 0" ]] || { echo "$1: expected $2, got '$actual' (exit $status)" >&2; exit 1; }
+}
+
+assert_needed "docs-only push" false 601 601 docs/concepts/client.mdx
+assert_needed "code without a pending release" false 601 601 pallets/subtensor/src/lib.rs
+assert_needed "the bump" true 602 601 runtime/src/lib.rs
+assert_needed "a fix after the bump" true 602 601 pallets/subtensor/src/lib.rs
+assert_needed "docs after the bump" false 602 601 $'docs/concepts/client.mdx\nREADME.md\nwebsite/package.json'
+assert_needed "docs and code after the bump" true 602 601 $'docs/concepts/client.mdx\nnode/src/service.rs'
+assert_needed "SDK change after the bump" true 602 601 sdk/python/bittensor/core.py
+assert_needed "mainnet unreadable" true 601 "" pallets/subtensor/src/lib.rs
+assert_needed "docs-only push, mainnet unreadable" false 601 "" docs/concepts/client.mdx
+assert_needed "force push" true 602 601 docs/concepts/client.mdx diverged
+assert_needed "truncated file list" true 602 601 "$(printf 'docs/%s.mdx\n' {1..300})"
+
+# Newer pushes must not cancel a run on main: check-rust and the TypeScript
+# suite count for the release too.
+for workflow in runtime-checks check-bittensor-e2e-tests check-rust bittensor-ts-e2e; do
+  grep -Eq "^  group: [a-z0-9-]+-\\$\\{\\{ github.ref == 'refs/heads/main' && github.run_id \\|\\| github.ref \\}\\}$" \
+    "$script_dir/../workflows/$workflow.yml"
+done
+# With nothing to release, only the deciding job starts.
+python3 - "$runtime_workflow" <<'PY'
+import re, sys
+
+_, *jobs = re.split(r"^  (?=[\w-]+:\n)", open(sys.argv[1], encoding="utf-8").read().split("\njobs:\n", 1)[1], flags=re.M)
+gated = re.compile(r"needs\.changes\.outputs\.\w+ == 'true'")
+for job in jobs:
+    name = re.search(r"([\w-]+):\n", job).group(1)
+    head = job.split("\n    steps:", 1)[0]
+    condition = re.search(r"\n    if:(.*(?:\n      .*)*)", head)
+    if name in ("changes", "try-runtime"):  # try-runtime follows its build
+        continue
+    assert condition and gated.search(condition.group(1)), f"{name} would run on every push to main"
+    assert "github.event_name != 'pull_request'" not in condition.group(1), name
+PY
+
 echo "runtime change filter tests passed"

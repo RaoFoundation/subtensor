@@ -765,6 +765,11 @@ on the **trusted base** SHA. Outputs: `runtime`, `docs`, `python_sdk`,
 `.github/workflows/runtime-checks.yml`. That is why an SDK-only
 change still runs the docs drift gate.
 
+On pushes to `main`, Runtime Checks and Bittensor E2E Test run everything or
+nothing: everything when `main`'s `spec_version` is newer than mainnet's (or
+mainnet cannot be read) and the push changes something they test
+(`.github/scripts/release-tests-on-main.sh`).
+
 Check Rust uses `.github/scripts/classify-rust-changes.sh` and
 `.github/rust-ci-paths.txt`. Non-Rust PRs get placeholder Clippy
 jobs so the required names still exist.

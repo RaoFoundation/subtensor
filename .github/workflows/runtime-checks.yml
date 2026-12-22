@@ -1,15 +1,22 @@
 name: Runtime Checks
 
-# Build-artifacts-once, fan-out gate for every PR: independent jobs compile the
+# Build-artifacts-once, fan-out gate for every PR, and for every push to main
+# that could be released: independent jobs compile the
 # runtime wasm and release node in parallel, then try-runtime
 # (devnet/testnet/mainnet), the spec-version comparison, and the mainnet
 # clone-upgrade suite consume the artifacts instead of rebuilding. Consolidates the former try-runtime.yml,
 # check-spec-version.yml, and check-clone-upgrade.yml (artifacts are scoped to
 # a single workflow run, so the fan-out jobs must live in one file).
+#
+# On main, `changes` runs everything when main carries a spec_version newer
+# than mainnet's and the push changes more than documentation, website or
+# similar files, and nothing otherwise (release-tests-on-main.sh).
 
 on:
   pull_request:
     types: [labeled, unlabeled, synchronize, opened, reopened]
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       fresh_state:
@@ -20,8 +27,10 @@ on:
         description: "Run only the try-runtime build and cached network checks"
         type: boolean
         default: false
+# A new push supersedes a pull request's older run. On main every run finishes:
+# each commit that could be released needs its own result.
 concurrency:
-  group: runtime-checks-${{ github.ref }}
+  group: runtime-checks-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -44,25 +53,38 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    # On a push to main, all are true or all are false.
     outputs:
-      runtime: ${{ steps.filter.outputs.runtime }}
-      docs: ${{ steps.filter.outputs.docs }}
-      python_sdk: ${{ steps.filter.outputs.python_sdk }}
-      sdk_drift: ${{ steps.filter.outputs.sdk_drift }}
-      snapshot_ci: ${{ steps.filter.outputs.snapshot_ci }}
+      runtime: ${{ steps.filter.outputs.runtime || steps.main.outputs.needed }}
+      docs: ${{ steps.filter.outputs.docs || steps.main.outputs.needed }}
+      python_sdk: ${{ steps.filter.outputs.python_sdk || steps.main.outputs.needed }}
+      sdk_drift: ${{ steps.filter.outputs.sdk_drift || steps.main.outputs.needed }}
+      snapshot_ci: ${{ steps.filter.outputs.snapshot_ci || steps.main.outputs.needed }}
       node_reuse: ${{ steps.filter.outputs.node_reuse }}
     steps:
       - name: Checkout trusted path classifier
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'workflow_dispatch'
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
           sparse-checkout: |
             .github/scripts/classify-runtime-changes.sh
             .github/scripts/classify-node-changes.sh
+            .github/scripts/classify-bittensor-e2e-changes.sh
+            .github/scripts/release-tests-on-main.sh
           sparse-checkout-cone-mode: false
           path: .trusted-runtime-filter
           persist-credentials: false
+
+      - name: Decide whether main could be released
+        id: main
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          needed=$(.trusted-runtime-filter/.github/scripts/release-tests-on-main.sh needed "$BEFORE" "$GITHUB_SHA") || needed=true
+          echo "needed=$needed" | tee -a "$GITHUB_OUTPUT"
 
       # Plain gh-api file listing instead of a marketplace action: the org's
       # Actions allowlist rejects unlisted third-party actions (startup_failure).
@@ -144,7 +166,7 @@ jobs:
   snapshot-artifact-tests:
     name: snapshot artifact contract tests
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.snapshot_ci == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.snapshot_ci == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -157,7 +179,7 @@ jobs:
   # Build the try-runtime wasm independently so its consumers do not wait for
   # the unrelated release node build. The source check also makes the
   # --disable-mbm-checks optimization self-disabling when MBMs are introduced.
-  # Pull requests build the wasm with the release profile: try-runtime
+  # Pull requests and main build the wasm with the release profile: try-runtime
   # exercises migration logic and state decoding, which LTO does not change,
   # while the production profile's single-codegen-unit LTO build is serial.
   # Manual dispatches keep the production profile. Cached compile; standard
@@ -165,7 +187,7 @@ jobs:
   build-try-runtime:
     name: build try-runtime wasm
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true'
     runs-on: ci-heavy
     outputs:
       mbm_args: ${{ steps.mbm.outputs.args }}
@@ -175,7 +197,7 @@ jobs:
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
-      TRY_RUNTIME_PROFILE: ${{ github.event_name == 'pull_request' && 'release' || 'production' }}
+      TRY_RUNTIME_PROFILE: ${{ github.event_name == 'workflow_dispatch' && 'production' || 'release' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -231,7 +253,7 @@ jobs:
     name: build release node
     needs: changes
     if: >-
-      (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     # Self-hosted runners probe the host-local tier and fail open to direct R2.
     # This build gates clone-upgrade and TypeScript release reuse; it is a
@@ -506,13 +528,15 @@ jobs:
   # at every deploy guard. Label a PR `no-spec-version-bump` when the change
   # deliberately ships without a runtime release. No compilation: the local
   # value is the literal in runtime/src/lib.rs (grep fails loudly unless it
-  # matches exactly once) and mainnet's comes from one RPC call.
+  # matches exactly once) and mainnet's comes from one RPC call. On main the
+  # same comparison already decided in `changes` whether anything runs.
   spec-version:
     name: spec_version newer than mainnet
     needs: changes
     if: >-
+      github.event_name != 'push' &&
       !contains(github.event.pull_request.labels.*.name, 'no-spec-version-bump') &&
-      (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true') &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: ubuntu-latest
     steps:
@@ -521,21 +545,19 @@ jobs:
       - name: Compare against mainnet
         run: |
           set -euo pipefail
-          matches=$(grep -cE '^\s*spec_version: [0-9]+,' runtime/src/lib.rs)
-          if [ "$matches" -ne 1 ]; then
-            echo "::error::expected exactly one 'spec_version: <n>,' literal in runtime/src/lib.rs, found $matches"
-            exit 1
-          fi
-          local_spec=$(grep -oE '^\s*spec_version: [0-9]+,' runtime/src/lib.rs | grep -oE '[0-9]+')
-          chain_spec=$(curl -sS -m 30 -H 'Content-Type: application/json' \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "$MAINNET_RPC" | jq -er '.result.specVersion')
-          echo "mainnet spec_version: $chain_spec"
-          echo "local spec_version:   $local_spec"
-          if [ "$local_spec" -le "$chain_spec" ]; then
-            echo "spec_version must be bumped above mainnet's, or label the PR 'no-spec-version-bump'."
-            exit 1
-          fi
+          state=$(.github/scripts/release-tests-on-main.sh pending < runtime/src/lib.rs)
+          echo "$state"
+          case "$state" in
+            *pending=true) ;;
+            *pending=false)
+              echo "spec_version must be bumped above mainnet's, or label the PR 'no-spec-version-bump'."
+              exit 1
+              ;;
+            *)
+              echo "::error::could not read mainnet's spec_version"
+              exit 1
+              ;;
+          esac
 
   # Build the bittensor-core wheel once (cached by content) for every job that
   # installs the Python SDK: sdk-checks, sdk-protected-e2e, clone-upgrade's
@@ -546,9 +568,11 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.docs == 'true' ||
-      ((github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
+      ((github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
        !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only))
     uses: ./.github/workflows/bittensor-core-wheel.yml
+    with:
+      share: true
 
   # Ruff, ty, pytest, and the codegen checks need no chain and no Rust
   # artifact; running them inside clone-upgrade serialized minutes of Python
@@ -559,7 +583,7 @@ jobs:
     name: SDK offline checks
     needs: [changes, bittensor-core-wheel]
     if: >-
-      (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: ci-heavy
     timeout-minutes: 60
@@ -600,7 +624,7 @@ jobs:
     # Starts with the wheel and waits for the node after its own set-up.
     needs: [changes, bittensor-core-wheel]
     if: >-
-      (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: ci-standard
     timeout-minutes: 105
@@ -658,6 +682,7 @@ jobs:
   clone-plan:
     name: plan clone regression execution
     needs: changes
+    if: github.event_name != 'push' || needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -749,7 +774,7 @@ jobs:
     needs: [changes, clone-plan, bittensor-core-wheel]
     runs-on: ci-standard
     if: >-
-      (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true') &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true') &&
       !contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade')
     timeout-minutes: 150
     permissions:
@@ -905,7 +930,7 @@ jobs:
   clone-upgrade-gate:
     name: Sudo-upgrade mainnet clone and test
     needs: [changes, build-node-release, clone-upgrade]
-    if: always()
+    if: always() && (github.event_name != 'push' || needs.changes.outputs.runtime == 'true')
     runs-on: ci-light
     steps:
       - name: Evaluate clone result
@@ -947,7 +972,11 @@ jobs:
   # renders the Discord message. It does not call Discord or the model.
   release-notes:
     name: Release notes
-    if: github.event_name != 'workflow_dispatch' || inputs.try_runtime_only != true
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'push' || needs.changes.outputs.runtime == 'true') &&
+      !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -57,11 +57,31 @@ of them failed, was cancelled, did not run, or is not finished after 20
 minutes, and its summary names and links each one.
 
 It blocks nothing. The testnet approval appears once the check has reported,
-whatever the result. Runtime Checks and Bittensor E2E Test run on pull
-requests, not on pushes to `main`, so the check uses the last run of the pull
-request that produced the commit, and only if the merged code is identical to
-the pull request's. If the pull request was behind `main`, start those two
-workflows by hand on `main` while the commit is still its head.
+whatever the result.
+
+Check Rust and Bittensor TS Checks run on every push to `main`. Runtime Checks
+and Bittensor E2E Test run there, in full, only for commits that could be
+released:
+
+- `main`'s `spec_version` is newer than the one live on mainnet (or mainnet
+  cannot be read), so a fix merged after an unreleased bump is tested too, and
+- the push changes something these workflows test. Documentation, the website
+  and similar files do not count.
+
+A newer push never cancels these runs on `main`. For those two workflows the
+check accepts, in this order:
+
+| Situation | Result |
+|-----------|--------|
+| No release is pending | fine: "nothing to release: spec_version N is already live" |
+| They tested this commit on `main` | that result |
+| They have no run on `main` for this commit | the last run of the pull request that produced it, if that run certainly tested this pull request against `main` and the merged code is identical |
+| Nothing they test changed since an earlier commit on `main` that they tested | that commit's result; the summary names the commit |
+| Anything else | not green |
+
+A run that skipped its tests is never counted as passed. To get a missing
+result, start the workflow by hand on `main` while the commit is still its
+head.
 
 To turn a red check green, get the named workflows to pass, then re-run the
 check. GitHub only re-runs jobs of a train that has stopped: before testnet is
