@@ -73,6 +73,7 @@ jobs:
       test_count: ${{ steps.matrix.outputs.test_count }}
       shard_count: ${{ steps.matrix.outputs.shard_count }}
       test_matrix: ${{ steps.matrix.outputs.test_matrix }}
+      download_script: ${{ steps.download-script.outputs.content }}
     steps:
       # A PR must not be able to route itself around E2E by editing its own
       # classifier. Bootstrap absence and all lookup failures select everything.
@@ -191,9 +192,22 @@ jobs:
           sparse-checkout: |
             sdk/bittensor-core/tests/e2e-manifest.json
             .github/scripts/build-bittensor-e2e-matrix.py
+            .github/scripts/download-run-artifact.sh
           sparse-checkout-cone-mode: false
           path: .rust-sdk-e2e-manifest
           persist-credentials: false
+
+      # The shards need nothing else from the repository, and a checkout would
+      # take each of them longer than a cached download.
+      - name: Pass the artifact download script to the shards
+        id: download-script
+        if: steps.filter.outputs.e2e == 'true'
+        run: |
+          {
+            echo 'content<<END_OF_DOWNLOAD_SCRIPT'
+            cat .rust-sdk-e2e-manifest/.github/scripts/download-run-artifact.sh
+            echo 'END_OF_DOWNLOAD_SCRIPT'
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build balanced test matrix
         id: matrix
@@ -257,6 +271,9 @@ jobs:
       needs.plan.outputs.run_e2e == 'true'
     # Cached compile; runs on the standard class next to the localnet image.
     runs-on: ci-standard
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     # PR HEAD (and its local actions/scripts) execute in this job. Never attach
     # the sccache-writer environment or pass R2 write keys here — writer
     # credentials are exported into the job env for sccache and would be
@@ -313,6 +330,7 @@ jobs:
         run: .github/scripts/sccache-report.sh "Rust SDK E2E compiler cache"
 
       - name: Upload compiled Rust e2e binary
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bittensor-core-e2e
@@ -460,6 +478,9 @@ jobs:
       contents: read
       actions: read
     timeout-minutes: 75
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     env:
       BUILD_TRIPLE: x86_64-unknown-linux-gnu
       RUNTIME: fast-runtime
@@ -535,6 +556,7 @@ jobs:
           docker save "$LOCALNET_IMAGE_CI" | zstd -T0 -3 -q -o "$RUNNER_TEMP/localnet-image.tar.zst"
 
       - name: Upload image
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: localnet-image
@@ -572,6 +594,15 @@ jobs:
     env:
       BASE_IMAGE_REF: ${{ needs.plan.outputs.base_image_ref }}
     steps:
+      # Shards on one host share a single download of the image and the binary.
+      # Whatever the host's cache does not serve comes from GitHub, as before.
+      - name: Prepare artifact download script
+        env:
+          SCRIPT: ${{ needs.plan.outputs.download_script }}
+        run: |
+          printf '%s\n' "$SCRIPT" > "$RUNNER_TEMP/download-run-artifact.sh"
+          chmod +x "$RUNNER_TEMP/download-run-artifact.sh"
+
       # The localnet image arrives in the background while the test binary
       # downloads; "Wait for localnet image" fails the job if it did not.
       - name: Load PR localnet image
@@ -580,14 +611,21 @@ jobs:
         if: needs.plan.outputs.build_image == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build-localnet-image.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.build-localnet-image.outputs.artifact_digest }}
         run: |
           set -euo pipefail
-          for i in 1 2 3; do
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name localnet-image --dir localnet-image && break
-            [[ "$i" -lt 3 ]] || { echo "::error::localnet image download failed"; exit 1; }
-            echo "image download failed (attempt $i), retrying in $((i * 10))s..."
-            sleep $((i * 10))
-          done
+          cache="$RUNNER_TEMP/localnet-image-cache"
+          "$RUNNER_TEMP/download-run-artifact.sh" \
+            "$ARTIFACT_ID" localnet-image "$ARTIFACT_DIGEST" localnet-image "$cache"
+          if ! grep -qx 'local=true' "$cache"; then
+            for i in 1 2 3; do
+              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name localnet-image --dir localnet-image && break
+              [[ "$i" -lt 3 ]] || { echo "::error::localnet image download failed"; exit 1; }
+              echo "image download failed (attempt $i), retrying in $((i * 10))s..."
+              sleep $((i * 10))
+            done
+          fi
           zstd -dcq localnet-image/localnet-image.tar.zst | docker load
           docker tag "$LOCALNET_IMAGE_CI" "$LOCALNET_IMAGE"
 
@@ -622,8 +660,19 @@ jobs:
           done
           docker pull "$BASE_IMAGE_REF"
 
+      - name: Try host cache for compiled Rust e2e binary
+        id: rust-e2e-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build-rust-e2e-test-binary.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.build-rust-e2e-test-binary.outputs.artifact_digest }}
+        run: |
+          "$RUNNER_TEMP/download-run-artifact.sh" \
+            "$ARTIFACT_ID" bittensor-core-e2e "$ARTIFACT_DIGEST" rust-e2e "$GITHUB_OUTPUT"
+
       - name: Download compiled Rust e2e binary
         id: download-rust-e2e
+        if: steps.rust-e2e-cache.outputs.local != 'true'
         # The artifact service can return an intermediary 403 to individual shards.
         # Retry the pinned action, but keep a persistent download failure fatal.
         continue-on-error: true
