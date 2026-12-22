@@ -647,17 +647,12 @@ jobs:
           fi
           PATH="$HOME/.local/bin:$PATH" .github/scripts/sync-sdk-with-core-wheel.sh \
             "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
-      - name: Wait for release node + runtime wasm
+      - name: Fetch release node + runtime wasm
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          .github/scripts/wait-for-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
-            "build release node" /dev/null
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: node-subtensor-release-${{ github.sha }}
-          path: target/release
+          .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
+            "build release node" target/release
 
       - name: Test protected-account CLI on a disposable chain
         env:
@@ -857,36 +852,22 @@ jobs:
         run: npm ci
 
       # Only the emission/combined phases run the SDK drift check.
-      - name: Wait for bittensor-core wheel
-        id: wheel
+      - name: Fetch bittensor-core wheel
         if: >-
           (matrix.phase == 'emission' || matrix.phase == 'combined') &&
           (github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          .github/scripts/wait-for-run-artifact.sh bittensor-core-wheel \
-            "bittensor-core wheel / build bittensor-core wheel" "$GITHUB_OUTPUT"
+          .github/scripts/fetch-run-artifact.sh bittensor-core-wheel \
+            "bittensor-core wheel / build bittensor-core wheel" "$RUNNER_TEMP/bittensor-core-wheel"
 
-      - name: Download bittensor-core wheel
-        if: steps.wheel.outputs.id != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: bittensor-core-wheel
-          path: ${{ runner.temp }}/bittensor-core-wheel
-
-      - name: Wait for release node + runtime wasm
+      - name: Fetch release node + runtime wasm
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          .github/scripts/wait-for-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
-            "build release node" /dev/null
-
-      - name: Download release node + runtime wasm
-        uses: actions/download-artifact@v4
-        with:
-          name: node-subtensor-release-${{ github.sha }}
-          path: target/release
+          .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
+            "build release node" target/release
 
       - name: Make node binary executable
         run: chmod +x target/release/node-subtensor

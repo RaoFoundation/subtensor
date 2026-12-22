@@ -63,40 +63,21 @@ runs:
         ARTIFACT_POLL_SECONDS: 3
       run: |
         action=.github/actions/run-typescript-e2e
+        fetch=.github/scripts/fetch-run-artifact.sh
         "$action/background.sh" start node \
-          "$action/fetch-artifact.sh" "node-subtensor-$NODE" "$NODE_JOB" target/release
+          "$fetch" "node-subtensor-$NODE" "$NODE_JOB" target/release
         "$action/background.sh" start sdk \
-          "$action/fetch-artifact.sh" bittensor-ts "Build bittensor-ts package" "$RUNNER_TEMP/bittensor-ts"
+          "$fetch" bittensor-ts "Build bittensor-ts package" "$RUNNER_TEMP/bittensor-ts"
 
-    - name: Wait for separately built runtime
-      id: runtime
+    - name: Fetch separately built runtime
       if: steps.artifacts.outputs.early_runtime != ''
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}
-      run: .github/scripts/wait-for-run-artifact.sh "runtime-$RUNTIME" "Build runtime ($RUNTIME)" "$GITHUB_OUTPUT"
-
-    - name: Try host cache for separately built runtime
-      id: runtime-cache
-      if: steps.artifacts.outputs.early_runtime != ''
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
       run: |
-        .github/scripts/download-run-artifact.sh \
-          "${{ steps.runtime.outputs.id }}" \
-          "runtime-${{ steps.artifacts.outputs.early_runtime }}" \
-          "${{ steps.runtime.outputs.digest }}" \
-          "${{ runner.temp }}/early-runtime" \
-          "$GITHUB_OUTPUT"
-
-    - name: Download separately built runtime
-      if: steps.artifacts.outputs.early_runtime != '' && steps.runtime-cache.outputs.local != 'true'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-      with:
-        name: runtime-${{ steps.artifacts.outputs.early_runtime }}
-        path: ${{ runner.temp }}/early-runtime
+        .github/scripts/fetch-run-artifact.sh "runtime-$RUNTIME" "Build runtime ($RUNTIME)" \
+          "$RUNNER_TEMP/early-runtime"
 
     # Without an early runtime, the descriptors need the wasm that comes with
     # the node, so they wait for it; see the matching step below.

@@ -391,7 +391,8 @@ for features in metadata-hash fast-runtime,metadata-hash; do
   fi
 done
 e2e_action="$repo_root/.github/actions/run-typescript-e2e/action.yml"
-grep -Fq 'name: runtime-${{ steps.artifacts.outputs.early_runtime }}' "$e2e_action"
+grep -Fq 'RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}' "$e2e_action"
+grep -Fq 'fetch-run-artifact.sh "runtime-$RUNTIME"' "$e2e_action"
 grep -Fq 'python3 .github/scripts/verify-base-node-runtime.py' "$e2e_action"
 # E2E workers check out the tested commit and share one way to get dependencies.
 python3 - "$workflow" "$e2e_action" "$repo_root/.github/actions/typescript-e2e-dependencies/action.yml" <<'PYTEST'
