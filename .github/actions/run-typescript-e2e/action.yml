@@ -46,15 +46,8 @@ runs:
           echo "early_runtime=$early_runtime"
         } >> "$GITHUB_OUTPUT"
 
-    - name: Setup Node.js
-      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-      with:
-        node-version-file: ts-tests/.nvmrc
-
-    # pnpm and all locked dependencies travel with the prepared harness.
-    - name: Use prepared package manager
-      shell: bash
-      run: echo "$GITHUB_WORKSPACE/ts-tests/node_modules/.bin" >> "$GITHUB_PATH"
+    - name: Set up test dependencies
+      uses: ./.github/actions/typescript-e2e-dependencies
 
     - name: Wait for bittensor-ts build
       id: sdk

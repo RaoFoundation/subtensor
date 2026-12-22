@@ -318,21 +318,22 @@ done
 e2e_action="$repo_root/.github/actions/run-typescript-e2e/action.yml"
 grep -Fq 'name: runtime-${{ steps.artifacts.outputs.early_runtime }}' "$e2e_action"
 grep -Fq 'python3 .github/scripts/verify-base-node-runtime.py' "$e2e_action"
-# E2E workers must consume the prepared harness, not repeat checkout/install.
-python3 - "$workflow" "$e2e_action" <<'PYTEST'
+# E2E workers check out the tested commit and share one way to get dependencies.
+python3 - "$workflow" "$e2e_action" "$repo_root/.github/actions/typescript-e2e-dependencies/action.yml" <<'PYTEST'
 import pathlib
 import re
 import sys
 workflow = pathlib.Path(sys.argv[1]).read_text()
 action = pathlib.Path(sys.argv[2]).read_text()
+dependencies = pathlib.Path(sys.argv[3]).read_text()
 workers = re.findall(r"^  ((?:run-(?:fast|release|shield)[a-z0-9-]*tests|sharding-audit-(?:fast|release))):\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S)
 assert len(workers) == 8, [name for name, _ in workers]
 for name, job in workers:
-    assert "prepare-typescript-e2e]" in job, name
-    assert "name: typescript-e2e-harness" in job, name
-    assert "actions/checkout@" not in job, name
+    # Without a `ref`, checkout takes the run's own commit in every job.
+    assert job.count("actions/checkout@") == 1 and "ref:" not in job, name
+    assert "uses: ./.github/actions/run-typescript-e2e" in job, name
     # Set-up overlaps the builds; the action waits for their artifacts.
-    assert "needs: [changes, prepare-typescript-e2e]" in job, name
+    assert "needs: [changes]" in job, name
 # The action waits on producers by job name, so the names must stay in step.
 producers = set(re.findall(r'node_job="([^"]+)"', action))
 assert len(producers) == 2, producers
@@ -342,9 +343,16 @@ for producer in producers:
     assert f"    name: {producer}\n" in workflow, f"missing artifact producer {producer!r}"
 for artifact in ("node-subtensor-release", "node-subtensor-fast", "runtime-release-metadata-hash", "runtime-fast-metadata-hash", "bittensor-ts"):
     assert f"          name: {artifact}\n" in workflow, f"missing artifact {artifact!r}"
-assert "npm ci" not in action
-assert "pnpm install" not in action
-assert "ts-tests/node_modules/.bin" in action
+assert "uses: ./.github/actions/typescript-e2e-dependencies" in action
+assert "ts-tests/node_modules/.bin" in dependencies
+# A dependency tree may only be reused for exactly the files it came from.
+assert "restore-keys" not in dependencies
+key = re.search(r"hashFiles\((.*?)\)", dependencies, re.S).group(1)
+for source in ("ts-tests/.nvmrc", "ts-tests/package.json", "ts-tests/pnpm-lock.yaml",
+               "ts-tests/pnpm-workspace.yaml", "ts-tests/patches/**",
+               "sdk/bittensor-ts/package.json", "sdk/bittensor-ts/package-lock.json",
+               ".github/actions/typescript-e2e-dependencies/action.yml"):
+    assert f"'{source}'" in key, f"dependency cache key must cover {source}"
 
 # Browser smoke tests must use the maintained ubuntu-latest runner image rather
 # than downloading signing keys or installing third-party browser packages.
