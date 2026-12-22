@@ -19,6 +19,9 @@
 //! one node never skip each other's orders. A key without a cursor (a new validator, or a
 //! node whose offchain database was lost) starts [`BACKFILL`] blocks behind the safe block
 //! and reads forward from there, so that an order sent while it was away still settles.
+//! An operator can move a cursor further back, to reach an order older than that, with
+//! the node's `offchain_localStorageSet` RPC: kind `PERSISTENT`, key
+//! `rails/cursor/<bridge>/<key address>`, value the SCALE `u64` of the first block to read.
 
 use alloc::{format, string::String, vec, vec::Vec};
 use frame_system::{offchain::SubmitTransaction, pallet_prelude::BlockNumberFor};
