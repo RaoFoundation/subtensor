@@ -226,3 +226,209 @@ async def test_proxy_encryption_key_resolution_for_dms():
         "hello offline coldkey",
         "reply from ed25519 proxy",
     }
+
+
+def test_btcli_msg_commands(tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    from bittensor_core import Keypair
+    from typer.testing import CliRunner
+
+    from bittensor.cli.context import AppContext
+    from bittensor.cli.main import app
+    from bittensor.messaging import (
+        AccountStatus,
+        MessagePage,
+        SentStatement,
+        StatementStatus,
+        SubmitResult,
+        VerifiedMessage,
+    )
+    from bittensor.reads.messaging import MessagingChannelInfo, MessagingSpaceInfo
+
+    alice = Keypair.create_from_uri("//Alice")
+    bob = Keypair.create_from_uri("//Bob")
+    calls: list[tuple[str, tuple, dict]] = []
+    submitted: list[object] = []
+
+    sample_msg = VerifiedMessage(
+        id="0x" + "ab" * 32,
+        author=alice.ss58_address,
+        author_hex="0x" + bytes(alice.public_key).hex(),
+        signer="0x" + bytes(alice.public_key).hex(),
+        time_ms=1_700_000_000_000,
+        data=b"hello world",
+        space_id="0x" + "cc" * 32,
+        channel_id=0,
+    )
+    sample_sent = SentStatement(id="0x" + "11" * 32, raw="0x00", result=SubmitResult(status="new"))
+
+    class FakeMessaging:
+        async def send_dm(self, kp, recipient, data, **kw):
+            calls.append(("send_dm", (kp.ss58_address, recipient, data), kw))
+            return sample_sent
+
+        async def read_inbox(self, kp, **kw):
+            calls.append(("read_inbox", (kp.ss58_address,), kw))
+            return MessagePage(messages=[sample_msg], next_cursor=None, truncated=False)
+
+        async def read_dm(self, kp, peer, **kw):
+            calls.append(("read_dm", (kp.ss58_address, peer), kw))
+            return MessagePage(messages=[sample_msg], next_cursor=None, truncated=False)
+
+        async def send_public(self, kp, space, data, **kw):
+            calls.append(("send_public", (kp.ss58_address, space, data), kw))
+            return sample_sent
+
+        async def read_public(self, space, **kw):
+            calls.append(("read_public", (space,), kw))
+            return MessagePage(messages=[sample_msg], next_cursor=None, truncated=False)
+
+        async def read_by_author(self, authors, **kw):
+            calls.append(("read_by_author", (list(authors),), kw))
+            return MessagePage(messages=[sample_msg], next_cursor=None, truncated=False)
+
+        async def spaces(self):
+            return [
+                MessagingSpaceInfo(
+                    netuid=None,
+                    id="0x" + "aa" * 32,
+                    owner=None,
+                    channels=(MessagingChannelInfo(id=0, name="general", post="Staked"),),
+                    moderators=(),
+                ),
+                MessagingSpaceInfo(
+                    netuid=1,
+                    id="0x" + "bb" * 32,
+                    owner=alice.ss58_address,
+                    channels=(MessagingChannelInfo(id=0, name="general", post="Staked"),),
+                    moderators=(bob.ss58_address,),
+                ),
+            ]
+
+        async def status(self, account=None):
+            return StatementStatus(
+                archive=False,
+                retention_ms=30 * 86_400_000,
+                max_store_bytes=16 * 1024**3,
+                global_bytes=1024,
+                disk_horizon_ms=0,
+                caught_up=True,
+                account=AccountStatus(
+                    used_bytes=512,
+                    budget_bytes=262_144,
+                    remaining_bytes=261_632,
+                    token_bucket_bytes=262_144,
+                )
+                if account
+                else None,
+            )
+
+        async def remove_message(self, kp, space, target_id, **kw):
+            calls.append(("remove_message", (kp.ss58_address, space, target_id), kw))
+            return sample_sent
+
+        async def ban(self, kp, space, account, **kw):
+            calls.append(("ban", (kp.ss58_address, space, account), kw))
+            return sample_sent
+
+        async def active_bans(self, space=None, **kw):
+            calls.append(("active_bans", (space,), kw))
+            return [bob.ss58_address]
+
+    class FakeClient:
+        messaging = FakeMessaging()
+
+    def fake_run(self, work):
+        return asyncio.run(work(FakeClient()))
+
+    monkeypatch.setattr(AppContext, "run", fake_run)
+    monkeypatch.setattr(AppContext, "_unlock_coldkey", lambda self, _w: alice)
+    monkeypatch.setattr(AppContext, "submit", lambda self, intent, **kw: submitted.append(intent))
+    monkeypatch.setattr("bittensor.cli.commands.messaging.confirm_wallet", lambda *a, **kw: None)
+    monkeypatch.setattr(AppContext, "wallet", lambda self: type("W", (), {"coldkeypub": alice})())
+
+    runner = CliRunner()
+
+    # Aliases work
+    for alias in ("msg", "message", "messaging"):
+        res = runner.invoke(app, [alias, "--help"])
+        assert res.exit_code == 0, res.output
+
+    # DM send (with stdin) and inbox / thread reads
+    res = runner.invoke(app, ["msg", "dm", bob.ss58_address, "-", "--json"], input="secret hi")
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output)["recipient"] == bob.ss58_address
+    assert calls[-1][0] == "send_dm" and calls[-1][1][2] == "secret hi"
+
+    res = runner.invoke(app, ["msg", "inbox", "--json"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output)[0]["text"] == "hello world"
+    assert calls[-1][0] == "read_inbox"
+
+    res = runner.invoke(app, ["msg", "inbox", bob.ss58_address, "--json"])
+    assert res.exit_code == 0, res.output
+    assert calls[-1][0] == "read_dm" and calls[-1][1][1] == bob.ss58_address
+
+    # Public send, space read, and global author read
+    res = runner.invoke(app, ["msg", "send", "hi sn1", "--netuid", "1", "--channel", "0", "--json"])
+    assert res.exit_code == 0, res.output
+    assert calls[-1][0] == "send_public" and calls[-1][1][1] == 1
+
+    res = runner.invoke(app, ["msg", "read", "--netuid", "1", "--json"])
+    assert res.exit_code == 0, res.output
+    assert calls[-1][0] == "read_public" and calls[-1][1][0] == 1
+
+    res = runner.invoke(app, ["msg", "read", "--from", alice.ss58_address, "--json"])
+    assert res.exit_code == 0, res.output
+    assert calls[-1][0] == "read_by_author" and calls[-1][1][0] == [alice.ss58_address]
+
+    # Spaces & status
+    res = runner.invoke(app, ["msg", "spaces", "--json"])
+    assert res.exit_code == 0, res.output
+    assert len(json.loads(res.output)) == 2
+
+    res = runner.invoke(app, ["msg", "status", "--json"])
+    assert res.exit_code == 0, res.output
+    st = json.loads(res.output)
+    assert st["caught_up"] is True and st["account"]["used_bytes"] == 512
+
+    # Moderation
+    res = runner.invoke(app, ["msg", "remove", sample_msg.id, "--netuid", "1", "--json"])
+    assert res.exit_code == 0, res.output
+    assert calls[-1][0] == "remove_message"
+
+    res = runner.invoke(app, ["msg", "ban", bob.ss58_address, "--netuid", "1", "--unban", "--json"])
+    assert res.exit_code == 0, res.output
+    assert calls[-1][0] == "ban" and calls[-1][2]["active"] is False
+
+    res = runner.invoke(app, ["msg", "bans", "--netuid", "1", "--json"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output) == [{"account": bob.ss58_address}]
+
+    # On-chain delegate & configure
+    res = runner.invoke(app, ["msg", "delegate", bob.ss58_address])
+    assert res.exit_code == 0, res.output
+    assert submitted[-1].op == "add_proxy" and submitted[-1].proxy_type == "Messaging"
+
+    res = runner.invoke(app, ["msg", "delegate", bob.ss58_address, "--remove"])
+    assert res.exit_code == 0, res.output
+    assert submitted[-1].op == "remove_proxy" and submitted[-1].proxy_type == "Messaging"
+
+    res = runner.invoke(
+        app,
+        [
+            "msg",
+            "configure",
+            "--netuid",
+            "1",
+            "--channels",
+            '[{"id":0,"name":"general","post":"Staked"}]',
+            "--moderators",
+            bob.ss58_address,
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert submitted[-1].op == "set_messaging_space"
+    assert submitted[-1].moderators == [bob.ss58_address]

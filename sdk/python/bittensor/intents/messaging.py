@@ -40,6 +40,7 @@ class SetMessagingSpace(Intent):
     op = "set_messaging_space"
     signer = "coldkey"
     origin = "subnet_owner"
+    cli_example = "btcli msg configure"
     wraps = (("SubtensorModule", "set_messaging_space"),)
 
     channels: list[dict] = field(
