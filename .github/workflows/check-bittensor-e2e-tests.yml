@@ -31,7 +31,7 @@ on:
         default: ""
 
 env:
-  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper.py.
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
   VERBOSE: ${{ github.event.inputs.verbose }}
   # The Rust SDK e2e harness reads LOCALNET_IMAGE from the environment. Test

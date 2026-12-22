@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper.py.
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
 
 jobs:

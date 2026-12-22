@@ -75,7 +75,7 @@ else
         ;;
 
       # CI plumbing changes are exercised fail-closed with the complete path.
-      .github/workflows/check-bittensor-e2e-tests.yml|.github/workflows/docker-localnet.yml|.github/actions/rust-setup/*|.github/actions/sccache-setup/*|.github/scripts/rust-setup-preflight.sh|.github/scripts/install-rust-toolchain.sh|.github/scripts/sccache-configure.sh|.github/scripts/sccache-config.py|.github/scripts/sccache-report.sh|.github/scripts/classify-bittensor-e2e-changes.sh|.github/scripts/build-bittensor-e2e-matrix.py|.github/scripts/test-classify-bittensor-e2e-changes.sh|.github/scripts/extract-pull-file-paths.sh)
+      .github/workflows/check-bittensor-e2e-tests.yml|.github/workflows/docker-localnet.yml|.github/actions/rust-setup/*|.github/actions/sccache-setup/*|.github/scripts/rust-setup-preflight.sh|.github/scripts/install-rust-toolchain.sh|.github/scripts/sccache-configure.sh|.github/scripts/sccache-config.py|.github/scripts/rustc-cache-wrapper/*|.github/scripts/sccache-report.sh|.github/scripts/classify-bittensor-e2e-changes.sh|.github/scripts/build-bittensor-e2e-matrix.py|.github/scripts/test-classify-bittensor-e2e-changes.sh|.github/scripts/extract-pull-file-paths.sh)
         enable_all
         ;;
 

@@ -163,5 +163,5 @@ runs:
       run: |
         if [[ "$GITHUB_EVENT_NAME" == pull_request && "${RUSTC_WRAPPER:-}" == sccache &&
               "${SCCACHE_LOCAL_TIER:-}" == true ]]; then
-          echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/.github/scripts/rustc-cache-wrapper.py" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/.github/scripts/rustc-cache-wrapper/sccache.py" >> "$GITHUB_ENV"
         fi

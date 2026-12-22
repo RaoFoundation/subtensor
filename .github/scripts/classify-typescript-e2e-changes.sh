@@ -129,7 +129,7 @@ else
       # rather than guessing. On PRs, the metadata-hash release lane already
       # covers Shield and dev identically to plain; plain release reruns stay
       # on pushes and SDK/harness PRs.
-      common/*|node/*|pallets/*|primitives/*|runtime/*|support/*|chain-extensions/*|src/*|vendor/*|Cargo.toml|Cargo.lock|build.rs|rust-toolchain.toml|.github/actions/rust-setup/*|.github/actions/sccache-setup/*|.github/scripts/rust-setup-preflight.sh|.github/scripts/install-rust-toolchain.sh|.github/scripts/sccache-configure.sh|.github/scripts/sccache-config.py|.github/scripts/sccache-report.sh|.github/scripts/extract-pull-file-paths.sh)
+      common/*|node/*|pallets/*|primitives/*|runtime/*|support/*|chain-extensions/*|src/*|vendor/*|Cargo.toml|Cargo.lock|build.rs|rust-toolchain.toml|.github/actions/rust-setup/*|.github/actions/sccache-setup/*|.github/scripts/rust-setup-preflight.sh|.github/scripts/install-rust-toolchain.sh|.github/scripts/sccache-configure.sh|.github/scripts/sccache-config.py|.github/scripts/rustc-cache-wrapper/*|.github/scripts/sccache-report.sh|.github/scripts/extract-pull-file-paths.sh)
         enable_all
         ;;
 

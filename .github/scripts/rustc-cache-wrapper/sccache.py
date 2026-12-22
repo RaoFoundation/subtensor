@@ -30,6 +30,10 @@ Cargo's own flags and ignore the seed's state. To switch it off for every job, s
 the repository variable CI_INCREMENTAL to 0; workflows pass it on (composite
 actions cannot read repository variables). It applies to runs started afterwards.
 
+The file must be called sccache: the cc crate caches C and C++ through
+RUSTC_WRAPPER only when it knows the program's name. Under another name every
+rerun build script compiles its C++ from scratch, 15 minutes for risc0's.
+
 Not a shell script: sh drops environment variables whose name is not an
 identifier, such as the CARGO_BIN_EXE_node-subtensor that tests read.
 """

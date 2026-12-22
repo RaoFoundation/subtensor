@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper.py.
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
   WS_ENDPOINT: ws://127.0.0.1:9944
   MAINNET_RPC: https://entrypoint-finney.opentensor.ai

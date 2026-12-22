@@ -7,6 +7,7 @@ on:
       - ".github/actions/sccache-setup/**"
       - ".github/scripts/sccache-configure.sh"
       - ".github/scripts/sccache-config.py"
+      - ".github/scripts/rustc-cache-wrapper/**"
       - ".github/scripts/test-sccache-configure.sh"
       - ".github/scripts/rust-setup-preflight.sh"
       - ".github/scripts/install-rust-toolchain.sh"
@@ -63,7 +64,7 @@ permissions:
   contents: read
 
 env:
-  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper.py.
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
 
 jobs:
