@@ -22,7 +22,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    BuyLongPositions, Error, Event, IsBuyLongingEnabled, IsLongingEnabled, LongParamsStore,
+    BuyLongLockedCollateral, BuyLongPositions, Error, Event, IsBuyLongingEnabled, IsLongingEnabled,
+    LongParamsStore,
     params::LongParams,
     views::{BuyLongCloseQuote, BuyLongOpenQuote},
 };
@@ -39,6 +40,243 @@ fn set_long_duration(blocks: u32) {
             ..LongParamsStore::<Test>::get()
         }
     ));
+}
+
+#[test]
+fn conviction_locked_collateral_is_accepted_and_returns_still_locked() {
+    for collateral in [LONG_COLLATERAL / 2, LONG_COLLATERAL] {
+        new_test_ext().execute_with(|| {
+            let netuid = long_subnet();
+            // Only the conviction-locked collateral is on this wallet's source hotkey.
+            assert_ok!(SubtensorModule::remove_stake(
+                RuntimeOrigin::signed(alice()),
+                long_hotkey(),
+                netuid,
+                AlphaBalance::from(START_STAKE - LONG_COLLATERAL),
+            ));
+            assert_ok!(Lending::set_is_buy_longing_enabled(
+                RuntimeOrigin::root(),
+                true
+            ));
+            assert_ok!(SubtensorModule::do_lock_stake(
+                &alice(),
+                netuid,
+                &long_hotkey(),
+                AlphaBalance::from(collateral),
+            ));
+            assert_noop!(
+                open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+                Error::<Test>::InsufficientStake
+            );
+            assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+            let (_, lock) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+            assert_eq!(lock.locked_mass.to_u64(), collateral);
+            assert!(
+                pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none()
+            );
+            if collateral == LONG_COLLATERAL {
+                // Closing immediately at a loss (swap fee) would burn locked collateral
+                // and must be rejected without touching free wallet TAO; closing after a
+                // price rise preserves the full lock.
+                let tao_before = balance(&alice());
+                assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+                assert_eq!(balance(&alice()), tao_before);
+                let alpha = pool_alpha(netuid);
+                SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
+                begin_block_on(netuid);
+            }
+            let tao_before_close = balance(&alice());
+            assert_ok!(close(alice(), netuid));
+            assert_eq!(balance(&alice()), tao_before_close);
+            let returned =
+                pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+            assert!(returned.locked_mass > AlphaBalance::ZERO);
+            assert!(returned.locked_mass <= AlphaBalance::from(LONG_COLLATERAL));
+            assert!(returned.locked_mass <= lock.locked_mass);
+            assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
+            assert_invariants();
+        });
+    }
+}
+
+#[test]
+fn an_open_buy_long_lock_keeps_decaying_without_being_recreated_at_close() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        begin_block(200);
+        let decayed = SubtensorModule::get_coldkey_lock(&alice(), netuid).unwrap();
+        assert!(decayed.locked_mass.to_u64() < LONG_COLLATERAL);
+        assert_ok!(close(alice(), netuid));
+        let returned =
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        assert!(returned.locked_mass <= decayed.locked_mass);
+        assert_invariants();
+    });
+}
+#[test]
+fn a_natural_lock_expiry_clears_the_buy_long_lock_record() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let expiry = pallet_subtensor::UnlockRate::<Test>::get() * 50;
+        begin_block(expiry);
+        // Ordinary stake accounting uses this cleanup path, not the exact-hotkey test helper.
+        SubtensorModule::cleanup_lock_if_zero(&alice(), netuid);
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn additional_stake_locked_on_the_source_keeps_its_own_conviction_accounting() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        begin_block(100);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(10 * RAO),
+        ));
+        let extra = SubtensorModule::get_coldkey_lock(&alice(), netuid)
+            .unwrap()
+            .locked_mass
+            .saturating_sub(
+                BuyLongLockedCollateral::<Test>::get(netuid, alice())
+                    .unwrap()
+                    .1
+                    .locked_mass,
+            );
+        assert!(extra >= AlphaBalance::from(10 * RAO));
+        assert_invariants();
+        assert_ok!(close(alice(), netuid));
+        let remaining = SubtensorModule::get_coldkey_lock(&alice(), netuid).unwrap();
+        assert!(remaining.locked_mass >= extra);
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn an_explicit_move_with_other_locked_stake_preserves_only_the_collateral_contribution() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let destination = U256::from(99);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &bob(),
+            &destination
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        begin_block(100);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(10 * RAO),
+        ));
+        let collateral_mass = BuyLongLockedCollateral::<Test>::get(netuid, alice())
+            .unwrap()
+            .1
+            .locked_mass;
+        assert_ok!(SubtensorModule::do_move_lock(
+            &alice(),
+            &destination,
+            netuid
+        ));
+        let moved = pallet_subtensor::Lock::<Test>::get((alice(), netuid, destination)).unwrap();
+        let (_, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        assert!(side.locked_mass > AlphaBalance::ZERO);
+        let combined = SubtensorModule::get_coldkey_lock(&alice(), netuid).unwrap();
+        assert!(moved.locked_mass > AlphaBalance::ZERO);
+        assert!(side.locked_mass <= collateral_mass);
+        assert!(combined.locked_mass <= collateral_mass + AlphaBalance::from(10 * RAO));
+        // This destination is owned by another coldkey, so the ordinary move resets conviction.
+        assert_eq!(
+            moved.conviction,
+            substrate_fixed::types::U64F64::from_num(0)
+        );
+        assert_eq!(side.conviction, substrate_fixed::types::U64F64::from_num(0));
+        run_lending_to(1_801);
+        let (_, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        assert!(side.locked_mass < collateral_mass);
+        // Conviction restarts at zero, then matures normally with the surviving mass.
+        assert!(
+            side.conviction < substrate_fixed::types::U64F64::from_num(collateral_mass.to_u64())
+        );
+        assert_ok!(close(alice(), netuid));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn moving_a_buy_long_lock_moves_its_position_and_future_reductions() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let destination = U256::from(99);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &destination
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert_ok!(SubtensorModule::do_move_lock(
+            &alice(),
+            &destination,
+            netuid
+        ));
+        assert_eq!(buy_long(alice(), netuid).unwrap().hotkey, destination);
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, destination)).is_none());
+        let (source, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        assert_eq!(source, destination);
+        assert!(side.locked_mass > AlphaBalance::ZERO);
+        assert_invariants();
+        run_lending_to(1_801);
+        assert!(long_charges()[0].2 > 0);
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+        let (_, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        let moved = SubtensorModule::get_coldkey_lock(&alice(), netuid).unwrap();
+        assert_eq!(side.locked_mass, moved.locked_mass);
+        assert_eq!(side.conviction, moved.conviction);
+        assert_ok!(close(alice(), netuid));
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, destination)).is_some());
+        assert_invariants();
+    });
 }
 
 #[test]
@@ -312,7 +550,8 @@ fn the_checks_of_an_open_are_those_of_a_borrow_and_the_bought_alpha_covers_nothi
                 least,
                 long_hotkey(),
                 bought + 1
-            ),
+            )
+            .map_err(|e| e.error),
             Error::<Test>::SlippageExceeded
         );
         assert_ok!(Lending::open_buy_long(
@@ -403,6 +642,37 @@ fn a_buying_long_pays_interest_by_sales_of_its_locked_alpha() {
 }
 
 #[test]
+fn interest_reduces_the_buy_long_lock_and_hotkey_aggregate() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let held = balance(&alice());
+        let aggregate_before =
+            pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, long_hotkey()).unwrap();
+        run_lending_to(1_801);
+        let sold = long_charges()[0].2;
+        assert!(sold > 0);
+        let (_, lock) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        let aggregate =
+            pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, long_hotkey()).unwrap();
+        assert!(lock.locked_mass < AlphaBalance::from(LONG_COLLATERAL));
+        assert!(aggregate.locked_mass < aggregate_before.locked_mass);
+        assert_eq!(
+            BuyLongLockedCollateral::<Test>::get(netuid, alice()),
+            Some((long_hotkey(), lock))
+        );
+        assert_eq!(balance(&alice()), held);
+        assert_invariants();
+    });
+}
+
+#[test]
 fn a_close_returns_more_alpha_after_a_rise_and_is_refused_under_water() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
@@ -475,6 +745,12 @@ fn an_expired_buying_long_defaults_and_nothing_is_taken_from_the_holder() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
         set_long_duration(7_200);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
         let staked = stake(alice(), netuid);
         let held = balance(&alice());
@@ -511,6 +787,10 @@ fn an_expired_buying_long_defaults_and_nothing_is_taken_from_the_holder() {
         // The holder never received the lifted TAO, and none is asked of it.
         assert_eq!(balance(&alice()), held);
         assert_eq!((lift_total(netuid), collateral_total(netuid)), (0, 0));
+        let lock = pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey()))
+            .expect("the surviving collateral remains conviction locked");
+        assert!(lock.locked_mass < AlphaBalance::from(alpha_refunded));
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
         assert_invariants();
     });
 }
@@ -519,6 +799,12 @@ fn an_expired_buying_long_defaults_and_nothing_is_taken_from_the_holder() {
 fn a_charge_that_uses_up_the_locked_alpha_defaults_the_buying_long() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
         // Interest has eaten nearly all of the locked alpha: the test writes the books.
         BuyLongPositions::<Test>::mutate(netuid, alice(), |pos| {
@@ -527,6 +813,12 @@ fn a_charge_that_uses_up_the_locked_alpha_defaults_the_buying_long() {
                 *total = *total - pos.collateral + 1_000;
             });
             pos.collateral = 1_000;
+            pallet_subtensor::DecayingHotkeyLock::<Test>::mutate(netuid, long_hotkey(), |lock| {
+                lock.as_mut().unwrap().locked_mass = AlphaBalance::from(1_000);
+            });
+            crate::BuyLongLockedCollateral::<Test>::mutate(netuid, alice(), |entry| {
+                entry.as_mut().unwrap().1.locked_mass = AlphaBalance::from(1_000);
+            });
         });
         System::reset_events();
         run_lending_to(1_801);
@@ -539,6 +831,8 @@ fn a_charge_that_uses_up_the_locked_alpha_defaults_the_buying_long() {
                 ..
             }
         )));
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
         assert_invariants();
     });
 }
@@ -547,6 +841,12 @@ fn a_charge_that_uses_up_the_locked_alpha_defaults_the_buying_long() {
 fn a_dissolution_settles_a_buying_long_on_the_share_of_its_locked_alpha() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
         let pos = buy_long(alice(), netuid).unwrap();
         let held = balance(&alice());
@@ -570,6 +870,7 @@ fn a_dissolution_settles_a_buying_long_on_the_share_of_its_locked_alpha() {
         assert!(balance(&alice()) >= held + refund);
         assert!(pos.collateral > LONG_COLLATERAL);
         assert!(buy_long(alice(), netuid).is_none());
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
         assert!(!has_lending_records(netuid));
         assert_invariants();
     });
@@ -586,6 +887,207 @@ fn a_coldkey_swap_moves_a_buying_long() {
         assert!(buy_long(alice(), netuid).is_none());
         assert_eq!(buy_long(new, netuid), Some(pos));
         assert_eq!(Lending::buy_longs_of(&new).len(), 1);
+        assert_invariants();
+    });
+}
+
+// Separating conviction collateral must preserve unrelated main locked stake and leave
+// 90k available after taking 10k collateral from 100k stake.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn a_partial_buy_long_lock_is_separate_and_returns_without_erasing_the_remainder() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let collateral = LONG_COLLATERAL;
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(collateral),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, collateral));
+        let main = pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey()));
+        assert!(main.is_none());
+        let (_, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        assert_eq!(side.locked_mass, AlphaBalance::from(collateral));
+        assert_eq!(
+            SubtensorModule::available_to_unstake(&alice(), netuid),
+            AlphaBalance::from(90_000 * RAO)
+        );
+        run_lending_to(1_801);
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+        let before = SubtensorModule::get_coldkey_lock(&alice(), netuid).unwrap();
+        assert_ok!(close(alice(), netuid));
+        let returned =
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        assert!(returned.locked_mass <= before.locked_mass);
+        assert!(returned.locked_mass > AlphaBalance::ZERO);
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
+        assert_invariants();
+    });
+}
+
+// A sibling lock backed only by stake on the buy-long source cannot be used as collateral.
+// The fixture starts with 40k on the sibling, then adds 10k so the buy-long can proceed.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn a_second_hotkeys_lock_cannot_back_a_buy_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let other = U256::from(9_777);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &other
+        ));
+        give_stake(alice(), other, netuid, 40_000 * RAO);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &other,
+            AlphaBalance::from(50_000 * RAO),
+        ));
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::InsufficientStake
+        );
+        give_stake(alice(), other, netuid, 10_000 * RAO);
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert_invariants();
+    });
+}
+
+// An open buy-long's separated lock cannot leave its hotkey through a stake transfer.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn an_open_buy_long_lock_cannot_move_on_a_same_subnet_transfer() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let side = BuyLongLockedCollateral::<Test>::get(netuid, alice());
+        // Sender with no normal Lock and a live BuyLongLockedCollateral can transfer
+        // unrelated free stake while the off-stake buy-long lock stays intact.
+        assert_ok!(SubtensorModule::transfer_lock_with_policy(
+            &alice(),
+            &bob(),
+            &long_hotkey(),
+            netuid,
+            AlphaBalance::from(100 * RAO),
+            None,
+            false,
+        ));
+        assert_eq!(BuyLongLockedCollateral::<Test>::get(netuid, alice()), side);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(100 * RAO),
+        ));
+        let other = U256::from(9_778);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &other
+        ));
+        assert_noop!(
+            SubtensorModule::do_lock_stake(&alice(), netuid, &other, AlphaBalance::from(RAO)),
+            pallet_subtensor::Error::<Test>::LockHotkeyMismatch
+        );
+        // Recipient with a live BuyLongLockedCollateral rejects incoming locked stake on a
+        // different hotkey so two Lock rows on different hotkeys cannot be created.
+        give_stake(bob(), other, netuid, 1_000 * RAO);
+        let bob_total = SubtensorModule::total_coldkey_alpha_on_subnet(&bob(), netuid);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &bob(),
+            netuid,
+            &other,
+            bob_total,
+        ));
+        assert_noop!(
+            SubtensorModule::transfer_lock_with_policy(
+                &bob(),
+                &alice(),
+                &other,
+                netuid,
+                AlphaBalance::from(1_000 * RAO),
+                None,
+                false,
+            ),
+            pallet_subtensor::Error::<Test>::LockHotkeyMismatch
+        );
+        assert_invariants();
+    });
+}
+
+// A separated contribution must move aggregate buckets before the perpetual policy flips.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn switching_perpetual_mode_rebuckets_a_separated_buy_long_lock() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        begin_block(100);
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        let (_, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        let perpetual = pallet_subtensor::HotkeyLock::<Test>::get(netuid, long_hotkey()).unwrap();
+        assert!(side.locked_mass < AlphaBalance::from(LONG_COLLATERAL));
+        assert!(side.locked_mass > AlphaBalance::ZERO);
+        assert_eq!(perpetual.locked_mass, side.locked_mass);
+        assert!(pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, long_hotkey()).is_none());
+        assert_ok!(close(alice(), netuid));
+        assert_invariants();
+    });
+}
+
+// A same-block open/close must not launder a perpetual lock through gross collateral sales.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn one_block_perpetual_open_and_close_preserves_the_returned_lock() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let before = SubtensorModule::get_coldkey_lock(&alice(), netuid).unwrap();
+        // Same-block close at a loss (swap fee) cannot burn perpetual locked collateral
+        // and never debits free wallet TAO even when the holder holds plenty of free TAO.
+        let tao_before = balance(&alice());
+        assert!(tao_before >= START_BALANCE);
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+        // Once the position is in profit so sellable alpha covers the loan without burning
+        // locked collateral, close succeeds and returns the full perpetual lock.
+        let alpha = pool_alpha(netuid);
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
+        assert_ok!(close(alice(), netuid));
+        assert_eq!(balance(&alice()), tao_before);
+        let returned =
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        assert_eq!(returned.locked_mass, before.locked_mass);
+        assert!(pallet_subtensor::HotkeyLock::<Test>::get(netuid, long_hotkey()).is_some());
         assert_invariants();
     });
 }
@@ -686,5 +1188,1103 @@ fn the_sale_of_a_close_misses_the_lifted_tao_by_rounding_only() {
             worst <= 10,
             "a close sale came up short by {worst} rao: {worst_case}"
         );
+    });
+}
+
+#[test]
+fn buy_long_principal_cannot_print_flow_at_open_close_or_expiry() {
+    for expire in [true, false] {
+        new_test_ext().execute_with(|| {
+            let net = buy_long_subnet();
+            set_long_duration(7200);
+            SubtensorModule::start_flow();
+            assert_ok!(open_buy_long(alice(), net, LIFT, LONG_COLLATERAL));
+            assert_eq!(SubtensorModule::credited_flow(net), Default::default());
+            if expire {
+                run_lending_to(7201);
+                assert!(buy_long(alice(), net).is_none());
+                // Only the sale paying interest can debit the pool.
+                assert!(SubtensorModule::credited_flow(net).0 <= 0);
+            } else {
+                assert_ok!(close(alice(), net));
+                assert_eq!(SubtensorModule::credited_flow(net), Default::default());
+            }
+        });
+    }
+}
+
+#[test]
+fn cash_borrow_debits_lift_and_repayment_does_not_touch_unmatured_u() {
+    new_test_ext().execute_with(|| {
+        let net = long_subnet();
+        SubtensorModule::start_flow();
+        open_standard_long(alice(), net);
+        assert_eq!(SubtensorModule::credited_flow(net).0, -i128::from(LIFT));
+        assert!(crate::LongFlowOpened::<Test>::contains_key(net, alice()));
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), net));
+        assert!(!crate::LongFlowOpened::<Test>::contains_key(net, alice()));
+        let (n, u, r) = SubtensorModule::credited_flow(net);
+        assert_eq!(n, 0);
+        assert_eq!(u.to_num::<u64>(), 0);
+        assert_eq!(r.to_num::<i128>(), 0);
+        assert_eq!(SubtensorModule::pending_short_covers(net), 0);
+    });
+}
+
+#[test]
+fn finding3_cash_borrow_long_churn_100x_and_held_close_never_shrink_u_or_pump_r() {
+    use substrate_fixed::types::{I96F32, U64F64};
+    // (a) & (c): 100x same-block open_long + close_long leaves DeltaN = 0, DeltaU = 0, DeltaR = 0
+    // both when U = 0 and when U > 0 (never shrinks someone else's U).
+    for with_u in [false, true] {
+        new_test_ext().execute_with(|| {
+            let net = long_subnet();
+            SubtensorModule::start_flow();
+            if with_u {
+                assert_ok!(SubtensorModule::add_stake(
+                    RuntimeOrigin::signed(bob()),
+                    long_hotkey(),
+                    net,
+                    TaoBalance::from(50 * RAO),
+                ));
+            }
+            let before = SubtensorModule::credited_flow(net);
+            if with_u {
+                assert!(before.1 > U64F64::default());
+            }
+            for _ in 0..100 {
+                open_standard_long(alice(), net);
+                let during = SubtensorModule::credited_flow(net);
+                assert_eq!(during.0, before.0 - i128::from(LIFT));
+                assert_eq!(during.1, before.1);
+                assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), net));
+                assert_eq!(SubtensorModule::credited_flow(net), before);
+            }
+        });
+    }
+
+    // (b): holding a cash-borrow long for dt > 0 and closing gives DeltaR <= 0 (never pumps R).
+    new_test_ext().execute_with(|| {
+        let net = long_subnet();
+        SubtensorModule::start_flow();
+        open_standard_long(alice(), net);
+        run_lending_to(1_000);
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), net));
+        let (n, u, r) = SubtensorModule::credited_flow(net);
+        assert_eq!(u, U64F64::default());
+        assert!(n <= 0);
+        assert!(r <= I96F32::default());
+    });
+}
+
+#[test]
+fn buy_long_unwind_cannot_mature_an_external_purchase() {
+    new_test_ext().execute_with(|| {
+        let net = buy_long_subnet();
+        SubtensorModule::start_flow();
+        assert_ok!(SubtensorModule::add_stake(
+            RuntimeOrigin::signed(alice()),
+            long_hotkey(),
+            net,
+            TaoBalance::from(RAO)
+        ));
+        let held = SubtensorModule::credited_flow(net);
+        assert!(held.0 > 0);
+        assert_ok!(open_buy_long(alice(), net, LIFT, LONG_COLLATERAL));
+        assert_eq!(SubtensorModule::credited_flow(net), held);
+        assert_ok!(close(alice(), net));
+        assert_eq!(SubtensorModule::credited_flow(net), held);
+    });
+}
+
+#[test]
+fn audit_fix_1_set_perpetual_lock_rebuckets_normal_and_buy_long_together() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        // Lock both a buy-long portion and an additional normal portion on the same hotkey.
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL * 2),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_some());
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_some());
+
+        begin_block(100);
+        // Flip decaying -> perpetual: both locks must roll under decaying and move to HotkeyLock.
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        let normal = pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        let (_, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        let perp = pallet_subtensor::HotkeyLock::<Test>::get(netuid, long_hotkey()).unwrap();
+        assert!(pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, long_hotkey()).is_none());
+        assert_eq!(
+            perp.locked_mass,
+            normal.locked_mass.saturating_add(side.locked_mass)
+        );
+        assert_eq!(
+            perp.conviction,
+            normal.conviction.saturating_add(side.conviction)
+        );
+        assert_invariants();
+
+        // Flip perpetual -> decaying: both locks must move cleanly back to DecayingHotkeyLock.
+        begin_block(200);
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            false,
+        ));
+        let normal2 =
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        let (_, side2) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        let dec = pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, long_hotkey()).unwrap();
+        assert!(pallet_subtensor::HotkeyLock::<Test>::get(netuid, long_hotkey()).is_none());
+        assert_eq!(
+            dec.locked_mass,
+            normal2.locked_mass.saturating_add(side2.locked_mass)
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn audit_fix_2_lock_stake_inner_does_not_double_count_buy_long_collateral() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let extra = 500 * RAO;
+        // Leave alice with exactly LONG_COLLATERAL + extra on-stake alpha.
+        assert_ok!(SubtensorModule::remove_stake(
+            RuntimeOrigin::signed(alice()),
+            long_hotkey(),
+            netuid,
+            AlphaBalance::from(START_STAKE - LONG_COLLATERAL - extra),
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        // Only `extra` remains on-stake; trying to lock more than `extra` must fail.
+        assert_noop!(
+            SubtensorModule::do_lock_stake(
+                &alice(),
+                netuid,
+                &long_hotkey(),
+                AlphaBalance::from(extra + 1),
+            ),
+            pallet_subtensor::Error::<Test>::InsufficientStakeForLock
+        );
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(extra),
+        ));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn audit_fix_4_voluntary_close_rejects_interest_or_loss_burn_of_locked_collateral() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let before_pos = BuyLongPositions::<Test>::get(netuid, alice()).unwrap();
+        let before_lock = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+
+        // Advance time so interest accrues and would burn into the perpetual locked collateral.
+        run_lending_to(500);
+        // Voluntary close rejects with CloseInsolvent rather than burning locked collateral
+        // or debiting free wallet TAO (even when Alice holds plenty of free TAO).
+        let tao_before = balance(&alice());
+        assert!(tao_before >= START_BALANCE);
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+        // Storage layer rolled back cleanly: position and locked collateral are unchanged.
+        assert_eq!(
+            BuyLongPositions::<Test>::get(netuid, alice()),
+            Some(before_pos)
+        );
+        assert_eq!(
+            BuyLongLockedCollateral::<Test>::get(netuid, alice()),
+            Some(before_lock)
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn audit_fix_5_locking_coldkeys_preserved_on_self_move_and_zero_normal_lock() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL * 2),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        // Self-move must not delete LockingColdkeys.
+        assert_ok!(SubtensorModule::do_move_lock(
+            &alice(),
+            &long_hotkey(),
+            netuid
+        ));
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            long_hotkey(),
+            alice()
+        )));
+
+        // Zeroing the normal Lock while BuyLongLockedCollateral is live must keep LockingColdkeys.
+        SubtensorModule::insert_lock_state(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            pallet_subtensor::staking::lock::LockState {
+                locked_mass: AlphaBalance::ZERO,
+                conviction: substrate_fixed::types::U64F64::from_num(0),
+                last_update: System::block_number(),
+            },
+        );
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            long_hotkey(),
+            alice()
+        )));
+    });
+}
+
+#[test]
+fn audit_fix_7_conviction_debit_before_zeroing_and_zero_mass_reduce() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let src = U256::from(9_801);
+        let dst = U256::from(9_802);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &src
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &bob(),
+            &dst
+        ));
+
+        let now = System::block_number();
+        // Conviction-only residual lock (locked_mass = 0, conviction > 0) on `src`.
+        let residual = pallet_subtensor::staking::lock::LockState {
+            locked_mass: AlphaBalance::ZERO,
+            conviction: substrate_fixed::types::U64F64::from_num(500 * RAO),
+            last_update: now,
+        };
+        pallet_subtensor::DecayingHotkeyLock::<Test>::insert(netuid, src, residual.clone());
+
+        // Migrating with preserve_conviction = false must debit source conviction before returning None.
+        let moved = SubtensorModule::lending_lock_after_migration(
+            &alice(),
+            netuid,
+            &src,
+            &dst,
+            &residual,
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(false),
+            false,
+        );
+        assert!(moved.is_none());
+        assert!(pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, src).is_none());
+        assert!(pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, dst).is_none());
+
+        // Reducing a conviction-only lock with remaining_collateral = 0 must debit aggregate conviction.
+        pallet_subtensor::DecayingHotkeyLock::<Test>::insert(netuid, src, residual.clone());
+        let reduced = SubtensorModule::lending_reduce_buy_long_lock(
+            netuid,
+            &alice(),
+            &src,
+            residual,
+            AlphaBalance::ZERO,
+        )
+        .unwrap();
+        assert!(reduced.is_zero());
+        assert!(pallet_subtensor::DecayingHotkeyLock::<Test>::get(netuid, src).is_none());
+    });
+}
+
+#[test]
+fn audit_fix_10_take_buy_long_stake_subtracts_sibling_miner_collateral_and_rolls() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let sibling = U256::from(9_810);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &sibling
+        ));
+        // Sibling has 20_000 RAO stake, 15_000 RAO locked, and 10_000 RAO miner collateral.
+        // Remaining unencumbered sibling stake is 20_000 - 10_000 = 10_000 < 15_000 locked,
+        // so taking buy-long stake from `long_hotkey()` must be rejected.
+        give_stake(alice(), sibling, netuid, 20_000 * RAO);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &sibling,
+            AlphaBalance::from(15_000 * RAO),
+        ));
+        pallet_subtensor::MinerCollateral::<Test>::insert(
+            (netuid, sibling, alice()),
+            pallet_subtensor::MinerCollateralState {
+                locked: AlphaBalance::from(10_000 * RAO),
+                drain_ratio: substrate_fixed::types::U64F64::from_num(0),
+                min_locked: AlphaBalance::ZERO,
+                earned: AlphaBalance::ZERO,
+            },
+        );
+        pallet_subtensor::ColdkeyMinerCollateral::<Test>::insert(
+            netuid,
+            alice(),
+            AlphaBalance::from(10_000 * RAO),
+        );
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::InsufficientStake
+        );
+
+        // After enough blocks pass, the decaying sibling lock rolls down below 10_000 RAO,
+        // so rolling forward allows the buy-long open to succeed.
+        begin_block(1_000_000);
+        begin_block_on(netuid);
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn audit_fix_11_set_subnet_owner_hotkey_rolls_incoming_buy_long_before_insert() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let incoming = U256::from(9_820);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &incoming
+        ));
+        give_stake(alice(), incoming, netuid, LONG_COLLATERAL);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &incoming,
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            incoming,
+            0,
+        ));
+        begin_block(100);
+        // Promoting `incoming` to SubnetOwnerHotkey is O(1) lazy: individual locks settle
+        // on next touch, preserving decayed locked_mass and try_state invariants.
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &incoming));
+        let (_, side) = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+        let rolled = SubtensorModule::lending_roll_lock(&alice(), netuid, &incoming, side);
+        assert!(rolled.locked_mass < AlphaBalance::from(LONG_COLLATERAL));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn audit_fix_12_auto_lock_owner_cut_targets_buy_long_hotkey() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let owner_ck = pallet_subtensor::SubnetOwner::<Test>::get(netuid);
+        let owner_hk = pallet_subtensor::SubnetOwnerHotkey::<Test>::get(netuid);
+        let other_hk = U256::from(9_830);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &owner_ck, &other_hk
+        ));
+        give_stake(owner_ck, other_hk, netuid, LONG_COLLATERAL);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &owner_ck,
+            netuid,
+            &other_hk,
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(owner_ck),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            other_hk,
+            0,
+        ));
+        assert!(pallet_subtensor::Lock::<Test>::get((owner_ck, netuid, other_hk)).is_none());
+
+        pallet_subtensor::OwnerCutAutoLockEnabled::<Test>::insert(netuid, true);
+        let cut = AlphaBalance::from(1_000 * RAO);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &owner_hk, &owner_ck, netuid, cut,
+        );
+        SubtensorModule::auto_lock_owner_cut(netuid, cut);
+
+        let lock = pallet_subtensor::Lock::<Test>::get((owner_ck, netuid, other_hk))
+            .expect("auto_lock_owner_cut must lock onto the owner's buy-long hotkey");
+        assert_eq!(lock.locked_mass, cut);
+        assert!(pallet_subtensor::Lock::<Test>::get((owner_ck, netuid, owner_hk)).is_none());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn buy_long_default_cleans_up_locking_coldkeys_and_allows_new_lock_on_other_hotkey() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let other_hk = U256::from(9_840);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &other_hk
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).is_none());
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            long_hotkey(),
+            alice()
+        )));
+
+        // Exhaust collateral via scheduled interest charge -> default.
+        BuyLongPositions::<Test>::mutate(netuid, alice(), |pos| {
+            let pos = pos.as_mut().unwrap();
+            crate::LongCollateralTotal::<Test>::mutate(netuid, |total| {
+                *total = *total - pos.collateral + 1_000;
+            });
+            pos.collateral = 1_000;
+            pallet_subtensor::DecayingHotkeyLock::<Test>::mutate(netuid, long_hotkey(), |lock| {
+                lock.as_mut().unwrap().locked_mass = AlphaBalance::from(1_000);
+            });
+            crate::BuyLongLockedCollateral::<Test>::mutate(netuid, alice(), |entry| {
+                entry.as_mut().unwrap().1.locked_mass = AlphaBalance::from(1_000);
+            });
+        });
+        System::reset_events();
+        run_lending_to(1_801);
+
+        assert!(buy_long(alice(), netuid).is_none());
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
+        assert!(
+            !pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+                netuid,
+                long_hotkey(),
+                alice()
+            )),
+            "defaulting a buy-long must remove stale LockingColdkeys on the old hotkey"
+        );
+
+        // Creating a new conviction lock on another hotkey succeeds cleanly without stale index.
+        give_stake(alice(), other_hk, netuid, 5_000 * RAO);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &other_hk,
+            AlphaBalance::from(5_000 * RAO),
+        ));
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            other_hk,
+            alice()
+        )));
+        assert!(!pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            long_hotkey(),
+            alice()
+        )));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn buy_long_lock_decay_removal_in_hooks_cleans_up_locking_coldkeys() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let incoming = U256::from(9_845);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &incoming
+        ));
+        give_stake(alice(), incoming, netuid, LONG_COLLATERAL);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &incoming,
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            incoming,
+            0,
+        ));
+        assert!(pallet_subtensor::Lock::<Test>::get((alice(), netuid, incoming)).is_none());
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            incoming,
+            alice()
+        )));
+
+        // Advance past full decay of the decaying lock, then trigger on_lock_policy_change.
+        begin_block(100_000_000);
+        <Lending as pallet_subtensor::LendingInterface<U256>>::on_lock_policy_change(
+            &alice(),
+            netuid,
+            &incoming,
+        );
+
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
+        assert!(
+            !pallet_subtensor::LockingColdkeys::<Test>::contains_key((netuid, incoming, alice())),
+            "removing a decayed BuyLongLockedCollateral in hooks must clean up LockingColdkeys"
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn move_buy_long_lock_releases_unused_old_hotkey_from_staking_hotkeys() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let old_hk = U256::from(9_850);
+        let new_hk = U256::from(9_851);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &old_hk
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &new_hk
+        ));
+        give_stake(alice(), old_hk, netuid, LONG_COLLATERAL);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &old_hk,
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            old_hk,
+            0,
+        ));
+        assert!(pallet_subtensor::StakingHotkeys::<Test>::get(alice()).contains(&old_hk));
+
+        assert_ok!(SubtensorModule::do_move_lock(&alice(), &new_hk, netuid));
+
+        assert_eq!(buy_long(alice(), netuid).unwrap().hotkey, new_hk);
+        assert!(
+            !pallet_subtensor::StakingHotkeys::<Test>::get(alice()).contains(&old_hk),
+            "old hotkey with no remaining stake or positions must be removed from StakingHotkeys"
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn move_buy_long_lock_keeps_old_hotkey_in_staking_hotkeys_when_other_stake_exists() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let other_netuid = another_subnet(2);
+        let old_hk = U256::from(9_860);
+        let new_hk = U256::from(9_861);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &old_hk
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &new_hk
+        ));
+        give_stake(alice(), old_hk, netuid, LONG_COLLATERAL);
+        give_stake(alice(), old_hk, other_netuid, 1_000 * RAO);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &old_hk,
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            old_hk,
+            0,
+        ));
+
+        assert_ok!(SubtensorModule::do_move_lock(&alice(), &new_hk, netuid));
+
+        assert_eq!(buy_long(alice(), netuid).unwrap().hotkey, new_hk);
+        assert!(
+            pallet_subtensor::StakingHotkeys::<Test>::get(alice()).contains(&old_hk),
+            "old hotkey holding stake on another subnet must remain in StakingHotkeys"
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn followup_1_dual_lock_escape_rejected_on_move_lock_and_migrated_on_fallback() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let owner_hk = U256::from(9_902);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &U256::from(1),
+            &owner_hk
+        ));
+        pallet_subtensor::SubnetOwnerHotkey::<Test>::insert(netuid, owner_hk);
+        let hk1 = long_hotkey();
+        let hk2 = U256::from(9_901);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &bob(),
+            &hk2
+        ));
+
+        // Alice locks `A = LONG_COLLATERAL + 100` perpetually on `hk1`, stakes dust on
+        // `owner_hk`, and opts into RejectStakingHotkeyGrowth.
+        let total_locked = LONG_COLLATERAL + 100;
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &hk1,
+            AlphaBalance::from(total_locked),
+        ));
+        give_stake(alice(), owner_hk, netuid, 1_000);
+        pallet_subtensor::AccountFlags::<Test>::insert(
+            alice(),
+            pallet_subtensor::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH,
+        );
+
+        // Open buy-long with `A - 100`, leaving 100 rao in `Lock(alice, netuid, hk1)`.
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            hk1,
+            0,
+        ));
+        assert_eq!(
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, hk1))
+                .unwrap()
+                .locked_mass,
+            AlphaBalance::from(100)
+        );
+
+        // Moving the lock onto unadmitted third-party `hk2` must be rejected.
+        assert_noop!(
+            SubtensorModule::do_move_lock(&alice(), &hk2, netuid),
+            pallet_subtensor::Error::<Test>::AccountRejectsStakingHotkeyGrowth
+        );
+        assert_eq!(buy_long(alice(), netuid).unwrap().hotkey, hk1);
+
+        // Directly exercise the `return_collateral` fallback path: retire `hk1`, refuse it
+        // under the hotkey owner policy so `return_collateral` falls back to `owner_hk`,
+        // and raise the pool price so sellable alpha covers `lifted_tao` without burning
+        // locked collateral.
+        pallet_subtensor::Owner::<Test>::remove(hk1);
+        RefusedHotkeys::mutate(|refused| refused.push(hk1));
+        let alpha = pool_alpha(netuid);
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
+        assert_ok!(close(alice(), netuid));
+
+        // No dual `Lock` rows: `hk1`'s 100 rao lock was atomically migrated onto `owner_hk`
+        // and merged with the returned buy-long lock.
+        let rows: Vec<_> = pallet_subtensor::Lock::<Test>::iter_prefix((alice(), netuid)).collect();
+        assert_eq!(rows.len(), 1, "coldkey must never hold dual Lock rows");
+        assert_eq!(rows[0].0, owner_hk);
+        assert_eq!(rows[0].1.locked_mass, AlphaBalance::from(total_locked));
+        assert!(!pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            hk1,
+            alice()
+        )));
+        assert!(pallet_subtensor::LockingColdkeys::<Test>::contains_key((
+            netuid,
+            owner_hk,
+            alice()
+        )));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn close_buy_long_never_debits_free_wallet_tao_and_rejects_insolvent_locked_close() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        // Give Alice abundant free TAO to prove close_buy_long never touches it.
+        fund(&alice(), 50_000 * RAO);
+        let tao_before = balance(&alice());
+        let pos_before = buy_long(alice(), netuid).unwrap();
+        let lock_before = BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap();
+
+        // 1. Entry-price close (swap-fee shortfall): rejected with CloseInsolvent, free TAO
+        //    and position state completely untouched.
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+        assert_eq!(buy_long(alice(), netuid).unwrap(), pos_before);
+        assert_eq!(
+            BuyLongLockedCollateral::<Test>::get(netuid, alice()).unwrap(),
+            lock_before
+        );
+
+        // 2. Price drop (principal shortfall) + accrued interest: still rejected with
+        //    CloseInsolvent, free TAO completely untouched, and storage rolled back cleanly.
+        let alpha = pool_alpha(netuid);
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha + alpha / 4));
+        run_lending_to(200);
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+        assert_invariants();
+
+        // 3. Normal close once sellable alpha covers lifted_tao + accrued interest: succeeds,
+        //    leaves free TAO untouched, and returns the full locked collateral still locked.
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 3));
+        assert_ok!(close(alice(), netuid));
+        assert_eq!(balance(&alice()), tao_before);
+        let returned =
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        assert_eq!(returned.locked_mass, AlphaBalance::from(LONG_COLLATERAL));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn followup_2b_12s_pump_blocked_and_day8_expiry_cannot_launder_perpetual_lock() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        set_long_duration(7_200);
+        // Seed ShortSlowPrice at the unpumped pool spot.
+        run_lending_to(2);
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+
+        // Simulate a 12s pump in block 2 (doubling spot price) and advance to block 3 so
+        // BlockStartPools records the pumped pool while ShortSlowPrice lags.
+        let tao = pool_tao(netuid);
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao * 2));
+        run_lending_to(3);
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::CoverageNotMet
+        );
+
+        // Restore unpumped pool, open legitimately, and let passive Day-8 expiry run:
+        // holder receives zero liquid TAO and all surviving collateral remains locked.
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao));
+        run_lending_to(4);
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let tao_before = balance(&alice());
+        run_lending_to(4 + 7_201);
+        assert!(buy_long(alice(), netuid).is_none());
+        assert_eq!(balance(&alice()), tao_before);
+        let lock = pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey()))
+            .expect("surviving collateral must remain perpetually locked");
+        assert!(lock.locked_mass > AlphaBalance::ZERO);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn followup_3_expire_buy_long_is_unblockable_and_never_launders_locked_collateral() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        set_long_duration(7_200);
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+
+        // Make every return hotkey unusable (retire+refuse source, remove owner hotkey).
+        pallet_subtensor::Owner::<Test>::remove(long_hotkey());
+        RefusedHotkeys::mutate(|refused| refused.push(long_hotkey()));
+        pallet_subtensor::SubnetOwnerHotkey::<Test>::remove(netuid);
+
+        let tao_before = balance(&alice());
+        System::reset_events();
+        run_lending_to(7_201);
+
+        // Expiry settles atomically without CollateralReturnRefused, retires the position,
+        // and never pays liquid TAO for locked collateral.
+        assert!(buy_long(alice(), netuid).is_none());
+        assert!(BuyLongLockedCollateral::<Test>::get(netuid, alice()).is_none());
+        assert!(
+            !lending_events()
+                .iter()
+                .any(|e| matches!(e, Event::CollateralReturnRefused { .. }))
+        );
+        assert_eq!(balance(&alice()), tao_before);
+        assert_eq!((lift_total(netuid), collateral_total(netuid)), (0, 0));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn followup_10_take_buy_long_stake_counts_source_miner_collateral() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let sibling = U256::from(9_910);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &sibling
+        ));
+        // `long_hotkey()` has START_STAKE (100_000 RAO); `sibling` has 20_000 RAO locked.
+        // Putting 99_500 RAO miner collateral on `long_hotkey()` leaves total - miner_collateral
+        // = 20_500 RAO, so taking 1_000 RAO from `long_hotkey()` would leave 19_500 < 20_000
+        // locked and must be rejected.
+        give_stake(alice(), sibling, netuid, 20_000 * RAO);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &sibling,
+            AlphaBalance::from(20_000 * RAO),
+        ));
+        let source_mc = START_STAKE - 500 * RAO;
+        pallet_subtensor::MinerCollateral::<Test>::insert(
+            (netuid, long_hotkey(), alice()),
+            pallet_subtensor::MinerCollateralState {
+                locked: AlphaBalance::from(source_mc),
+                drain_ratio: substrate_fixed::types::U64F64::from_num(0),
+                min_locked: AlphaBalance::ZERO,
+                earned: AlphaBalance::ZERO,
+            },
+        );
+        pallet_subtensor::ColdkeyMinerCollateral::<Test>::insert(
+            netuid,
+            alice(),
+            AlphaBalance::from(source_mc),
+        );
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::InsufficientStake
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn close_buy_long_v2_allows_bounded_tao_topup_even_when_sellable_alpha_is_zero() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        fund(&alice(), 50_000 * RAO);
+        let tao_before = balance(&alice());
+
+        // Simulate scheduled interest consuming all levered/bought alpha so
+        // `pos.collateral == required_locked` (sellable_alpha == 0), then advance blocks so
+        // additional accrued interest is also due at close.
+        let mut pos = buy_long(alice(), netuid).unwrap();
+        let burned_alpha = pos.collateral.saturating_sub(LONG_COLLATERAL);
+        assert!(burned_alpha > 0);
+        let _ = Lending::sell_and_burn(netuid, burned_alpha);
+        Lending::lower_collateral_total(netuid, burned_alpha);
+        pos.collateral = LONG_COLLATERAL;
+        BuyLongPositions::<Test>::insert(netuid, alice(), pos);
+        run_lending_to(200);
+
+        // 1. Legacy close_buy_long still rejects with CloseInsolvent and never debits free TAO.
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(balance(&alice()), tao_before);
+
+        // 2. close_buy_long_v2 rejects when max_tao_in is below the required top-up.
+        assert_noop!(
+            Lending::close_buy_long_v2(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                LIFT.saturating_sub(1),
+            ),
+            Error::<Test>::CloseInsolvent
+        );
+        assert_eq!(balance(&alice()), tao_before);
+
+        // 3. close_buy_long_v2 succeeds when max_tao_in covers LIFT (+ any accrued interest),
+        //    even with sellable_alpha == 0, and returns the full conviction-locked collateral.
+        assert_ok!(Lending::close_buy_long_v2(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT + 1_000 * RAO,
+        ));
+        assert!(buy_long(alice(), netuid).is_none());
+        let spent = tao_before - balance(&alice());
+        assert!((LIFT..=LIFT + 1_000 * RAO).contains(&spent));
+        let returned =
+            pallet_subtensor::Lock::<Test>::get((alice(), netuid, long_hotkey())).unwrap();
+        assert_eq!(returned.locked_mass, AlphaBalance::from(LONG_COLLATERAL));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn former_owner_hotkey_with_more_than_8_lockers_settles_buy_long_lock_lazily() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        let owner_ck = pallet_subtensor::SubnetOwner::<Test>::get(netuid);
+        let new_owner_hk = U256::from(9_950);
+        let dest_hk = U256::from(9_951);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &owner_ck,
+            &new_owner_hk
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &dest_hk
+        ));
+
+        // Promote long_hotkey() to subnet owner hotkey at block 10.
+        run_lending_to(10);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(
+            netuid,
+            &long_hotkey()
+        ));
+
+        // Add 12 lockers (> MAX_EAGER_OWNER_LOCKER_ROLLS = 8) on long_hotkey().
+        for i in 0..12u64 {
+            let locker = U256::from(90_000 + i);
+            give_stake(locker, long_hotkey(), netuid, 10 * RAO);
+            assert_ok!(SubtensorModule::do_lock_stake(
+                &locker,
+                netuid,
+                &long_hotkey(),
+                AlphaBalance::from(10 * RAO),
+            ));
+        }
+        // Alice locks and opens a buy-long on long_hotkey() (decaying lock).
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &alice(),
+            netuid,
+            &long_hotkey(),
+            AlphaBalance::from(LONG_COLLATERAL),
+        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+
+        // Advance and demote long_hotkey() -> new_owner_hk; with > 8 lockers this takes the
+        // lazy LastOwnerHotkeyLostBlock handover path.
+        run_lending_to(200);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(
+            netuid,
+            &new_owner_hk
+        ));
+        assert_eq!(
+            pallet_subtensor::LastOwnerHotkeyLostBlock::<Test>::get(netuid, long_hotkey()),
+            Some(200u64)
+        );
+
+        // Advance further, then move_lock to dest_hk (exercises lending_lock_after_migration
+        // with source_owner_lock = None) and verify aggregate invariants hold with zero
+        // phantom conviction.
+        run_lending_to(400);
+        assert_ok!(SubtensorModule::move_lock(
+            RuntimeOrigin::signed(alice()),
+            dest_hk,
+            netuid,
+        ));
+        assert_invariants();
+
+        // Also test closing into a subnet owner hotkey via move_lock -> new_owner_hk and
+        // close_buy_long_v2 (exercises lending_return_stake_for and dest_owner_lock roll).
+        fund(&alice(), 50_000 * RAO);
+        run_lending_to(405);
+        assert_ok!(SubtensorModule::move_lock(
+            RuntimeOrigin::signed(alice()),
+            new_owner_hk,
+            netuid,
+        ));
+        let (src, lock_on_owner) =
+            BuyLongLockedCollateral::<Test>::get(netuid, alice()).expect("buy-long lock exists");
+        assert_eq!(src, new_owner_hk);
+        assert_eq!(
+            lock_on_owner.conviction,
+            substrate_fixed::types::U64F64::saturating_from_num(lock_on_owner.locked_mass.to_u64()),
+            "moved buy-long lock onto SubnetOwnerHotkey must be rolled to full owner conviction"
+        );
+        assert_ok!(Lending::close_buy_long_v2(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT + 5_000 * RAO,
+        ));
+        assert_invariants();
     });
 }

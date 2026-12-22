@@ -17,7 +17,7 @@ burn, the commitment is free apart from the normal transaction fee.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Commitments | [`Commitments.set_commitment_to`](/code/pallets/commitments/src/lib.rs#L632-L699) |
+| `coldkey` | signed account (pallet role may apply) | Commitments | [`Commitments.set_commitment_to`](/code/pallets/commitments/src/lib.rs#L633-L708) |
 
 ## Verify
 
@@ -82,7 +82,7 @@ result = sub.execute_tool("set_channel_commitment", {...}, wallet)
 
 ## On-chain implementation
 
-`Commitments.set_commitment_to` — [`pallets/commitments/src/lib.rs#L640`](/code/pallets/commitments/src/lib.rs#L632-L699):
+`Commitments.set_commitment_to` — [`pallets/commitments/src/lib.rs#L641`](/code/pallets/commitments/src/lib.rs#L633-L708):
 
 ```rust
 #[pallet::call_index(3)]
@@ -134,7 +134,15 @@ pub fn set_commitment_to(
         (TaoBalance::ZERO, AlphaBalance::ZERO, TaoBalance::ZERO, 0)
     };
 
-    Self::put_channel_commitment(netuid, mecid, channel, &hotkey, &coldkey, *info.clone())?;
+    Self::put_channel_commitment(
+        netuid,
+        mecid,
+        channel,
+        &hotkey,
+        &coldkey,
+        *info.clone(),
+        burn_config.is_some(),
+    )?;
     let content_hash = BlakeTwo256::hash(&info.encode()).to_fixed_bytes();
     Self::deposit_event(Event::CommitmentBurned {
         netuid,
@@ -155,6 +163,6 @@ pub fn set_commitment_to(
 }
 ```
 
-Delegates to [`channel_migration_pending`](/code/pallets/commitments/src/lib.rs#L1685).
+Delegates to [`channel_migration_pending`](/code/pallets/commitments/src/lib.rs#L1700).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

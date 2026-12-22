@@ -107,7 +107,8 @@ parameter_types! {
     pub const InitialMinAllowedWeights: u16 = 0;
     pub const InitialEmissionValue: u16 = 0;
     pub BlockWeights: limits::BlockWeights = limits::BlockWeights::with_sensible_defaults(
-        Weight::from_parts(2_000_000_000_000, u64::MAX),
+        // Match the production runtime's block budget for coldkey-swap admission tests.
+        Weight::from_parts(4_000_000_000_000, u64::MAX),
         Perbill::from_percent(75),
     );
     pub const TransactionByteFee: Balance = TaoBalance::new(100);
@@ -472,7 +473,7 @@ parameter_types! {
 }
 
 /// The most shorts one coldkey holds in the mock.
-pub const MAX_POSITIONS_PER_HOLDER: u32 = 4;
+pub const MAX_POSITIONS_PER_HOLDER: u32 = 256;
 
 impl pallet_lending::Config for Test {
     type WeightInfo = ();

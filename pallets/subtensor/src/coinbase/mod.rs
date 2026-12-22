@@ -2,6 +2,7 @@ use super::*;
 pub mod alpha;
 pub mod block_emission;
 pub mod block_step;
+pub mod credited_flow;
 pub mod pool_liquidity_tax;
 pub mod reveal_commits;
 pub mod root;

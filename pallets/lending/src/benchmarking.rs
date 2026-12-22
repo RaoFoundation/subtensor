@@ -122,6 +122,7 @@ fn long_holder<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
 /// opens.
 fn setup_chain<T: Config>() {
     migrations::initialize::<T>();
+    let _ = pallet_subtensor::Pallet::<T>::start_flow();
     <T as Config>::BenchmarkHelper::setup_block_author();
     IsShortingEnabled::<T>::put(true);
     IsLongingEnabled::<T>::put(true);
@@ -283,7 +284,9 @@ fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         accrual: LongAccrual { seen, remainder: 0 },
         charge_by,
     };
+    let hotkey = pos.hotkey.clone();
     LongPositions::<T>::insert(netuid, who, pos);
+    Pallet::<T>::inc_holder_hotkey_use(who, &hotkey);
     Pallet::<T>::add_position_records(Side::Long, netuid, who, charge_by, now)
         .expect("the holder has room");
     LongLiftTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(LONG_LIFT));
@@ -547,6 +550,20 @@ mod benchmarks {
 
         #[extrinsic_call]
         _(RawOrigin::Signed(caller.clone()), netuid);
+
+        assert!(!BuyLongPositions::<T>::contains_key(netuid, &caller));
+    }
+
+    #[benchmark]
+    fn close_buy_long_v2() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        IsBuyLongingEnabled::<T>::put(true);
+        let caller = open_buy_long_of::<T>(0, netuid);
+        advance::<T>(1_000);
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller.clone()), netuid, u64::MAX);
 
         assert!(!BuyLongPositions::<T>::contains_key(netuid, &caller));
     }
@@ -865,7 +882,8 @@ mod benchmarks {
     }
 
     /// The re-key of a coldkey swap that moves `n` shorts, each with its custody, its
-    /// scheduled charge and its expiry entry.
+    /// scheduled charge and its expiry entry. The checked-in formula is measured through
+    /// 32; the wallet cap may be larger than the single-call swap admission cap.
     #[benchmark]
     fn rekey_positions(n: Linear<1, { T::MaxPositionsPerHolder::get() }>) {
         let old: T::AccountId = account("old", 0, 0);
@@ -888,7 +906,8 @@ mod benchmarks {
     }
 
     /// The re-key of a coldkey swap that moves `n` longs, each with its scheduled charge
-    /// and its expiry entry.
+    /// and its expiry entry. The checked-in formula is measured through 32; the wallet cap
+    /// may be larger than the single-call swap admission cap.
     #[benchmark]
     fn rekey_long_positions(n: Linear<1, { T::MaxPositionsPerHolder::get() }>) {
         let old: T::AccountId = account("old", 0, 0);

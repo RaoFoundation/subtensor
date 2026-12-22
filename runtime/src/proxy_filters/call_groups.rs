@@ -36,10 +36,16 @@ use subtensor_macros::call_filter_group;
 use subtensor_runtime_common::{SMALL_ALPHA_TRANSFER_LIMIT, SMALL_TRANSFER_LIMIT};
 
 call_filter_group!(
-    SystemCalls,
+    SystemRemarkCalls,
     [
         RuntimeCall::System(SystemCall::remark),
         RuntimeCall::System(SystemCall::remark_with_event),
+    ]
+);
+
+call_filter_group!(
+    SystemAdminCalls,
+    [
         RuntimeCall::System(SystemCall::set_heap_pages),
         RuntimeCall::System(SystemCall::set_code),
         RuntimeCall::System(SystemCall::set_code_without_checks),
@@ -51,6 +57,8 @@ call_filter_group!(
         RuntimeCall::System(SystemCall::apply_authorized_upgrade),
     ]
 );
+
+pub(super) type SystemCalls = (SystemRemarkCalls, SystemAdminCalls);
 
 call_filter_group!(
     TimestampCalls,
@@ -177,6 +185,16 @@ call_filter_group!(
     ]
 );
 
+// Swap's root calls. Inventory-only: every one needs `ensure_root`, and no restricted
+// proxy lists them.
+call_filter_group!(
+    SwapRootCalls,
+    [
+        RuntimeCall::Swap(SwapCall::set_default_fee_rate),
+        RuntimeCall::Swap(SwapCall::clear_fee_rate),
+    ]
+);
+
 call_filter_group!(
     ContractsCalls,
     [
@@ -252,6 +270,7 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::close_long),
         RuntimeCall::Lending(LendingCall::open_buy_long),
         RuntimeCall::Lending(LendingCall::close_buy_long),
+        RuntimeCall::Lending(LendingCall::close_buy_long_v2),
     ]
 );
 
@@ -269,6 +288,7 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::set_short_funding),
         RuntimeCall::Lending(LendingCall::set_short_yield_per_root_proportion),
         RuntimeCall::Lending(LendingCall::set_long_yield_per_root_proportion),
+        RuntimeCall::Lending(LendingCall::set_max_positions_per_holder),
     ]
 );
 
@@ -620,12 +640,13 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::set_service),]
 );
 
-// A subnet's public identity and token symbol.
+// A subnet's public identity, token symbol, and bounded owner remarks.
 call_filter_group!(
     SubnetIdentityCalls,
     [
         RuntimeCall::SubtensorModule(SubtensorCall::set_subnet_identity),
         RuntimeCall::SubtensorModule(SubtensorCall::update_symbol),
+        RuntimeCall::SubtensorModule(SubtensorCall::subnet_owner_remark),
     ]
 );
 
@@ -635,8 +656,9 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::start_call),]
 );
 
-// Stake conviction-lock lifecycle. Kept separate from general stake management
-// so it can be delegated through the least-privilege `Lock` proxy type.
+// Stake conviction-lock lifecycle on already-staked alpha. Kept separate from
+// general stake management so it can be delegated through the least-privilege
+// `Lock` proxy type without granting free-TAO spending authority.
 call_filter_group!(
     LockCalls,
     [
@@ -644,6 +666,16 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::move_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::set_perpetual_lock),
     ]
+);
+
+// Combined stake-and-lock call: spends free TAO to acquire alpha and locks it.
+// Excluded from both `Lock` (must not spend free TAO) and `Staking` (must not
+// lock stake); admitted only by `NonTransfer`, `NonCritical`, and `Any`.
+call_filter_group!(
+    StakeAndLockCalls,
+    [RuntimeCall::SubtensorModule(
+        SubtensorCall::add_stake_and_lock
+    ),]
 );
 
 // pallet-subtensor calls that spend or destroy the signer's TAO or alpha
@@ -862,6 +894,17 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_flow_normalization_exponent),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_bar_quantile),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_bar_rank),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_enable_flow_gate),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_maturity_rate),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_cover_cap_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_short_min_hold),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_pending_cover_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_burn_bonus_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_gate_temperature),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_price_maturity_lambda),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_price_gate_enabled),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_lock_bonus_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_decay_rate),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_gate_exponent),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_flow_smoothing_factor),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_net_tao_flow_enabled),
@@ -887,6 +930,12 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_pool_liquidity_tax_bps),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_staker_yield_half_life_blocks),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_removal_mode),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_weight_fee),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_length_fee),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_minimum_fee_multiplier),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_default_swap_fee_rate),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_coldkey_swap_cost),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_hotkey_swap_cost),
     ]
 );
 
@@ -1006,6 +1055,7 @@ type WholesalePalletCalls = (
     ContractsCalls,
     LendingCalls,
     LendingRootCalls,
+    SwapRootCalls,
 );
 
 // Balances + pallet-subtensor, split by proxy membership.
@@ -1032,6 +1082,7 @@ type SubtensorSplitCalls = (
     SubnetIdentityCalls,
     SubnetActivationCalls,
     LockCalls,
+    StakeAndLockCalls,
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,

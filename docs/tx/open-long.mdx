@@ -41,7 +41,7 @@ A coldkey holds at most one long on a subnet. A plan's `preview` holds
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L953-L964) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L1045-L1065) |
 
 ## Parameters
 
@@ -95,23 +95,32 @@ result = sub.execute_tool("open_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_long` — [`pallets/lending/src/lib.rs#L955`](/code/pallets/lending/src/lib.rs#L953-L964):
+`Lending.open_long` — [`pallets/lending/src/lib.rs#L1050`](/code/pallets/lending/src/lib.rs#L1045-L1065):
 
 ```rust
 #[pallet::call_index(2)]
-#[pallet::weight(<T as Config>::WeightInfo::open_long())]
+#[pallet::weight(
+    <T as Config>::WeightInfo::open_long()
+        .saturating_add(pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_bound())
+)]
 pub fn open_long(
     origin: OriginFor<T>,
     netuid: NetUid,
     lifted_tao: u64,
     collateral_alpha: u64,
     hotkey: T::AccountId,
-) -> DispatchResult {
+) -> DispatchResultWithPostInfo {
     let who = ensure_signed(origin)?;
-    Self::do_open_long(&who, netuid, lifted_tao, collateral_alpha, &hotkey)
+    let result = Self::do_open_long(&who, netuid, lifted_tao, collateral_alpha, &hotkey);
+    pallet_subtensor::Pallet::<T>::with_actual_weight(
+        result,
+        <T as Config>::WeightInfo::open_long().saturating_add(
+            pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_actual(&who),
+        ),
+    )
 }
 ```
 
-Delegates to [`do_open_long`](/code/pallets/lending/src/longs.rs#L642).
+Delegates to [`do_open_long`](/code/pallets/lending/src/longs.rs#L809).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

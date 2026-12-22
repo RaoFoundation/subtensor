@@ -201,8 +201,7 @@ mod tests {
 		fn rpc_prove_finality(
 			&self,
 			_block: NumberFor<Block>,
-		) -> Result<Option<EncodedFinalityProof>, sc_consensus_grandpa::FinalityProofError>
-		{
+		) -> Result<Option<EncodedFinalityProof>, sc_consensus_grandpa::FinalityProofError> {
 			Ok(Some(EncodedFinalityProof(
 				self.finality_proof
 					.as_ref()

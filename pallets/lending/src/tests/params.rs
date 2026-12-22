@@ -532,9 +532,9 @@ fn set_long_yield_per_root_proportion_applies_and_emits_its_event() {
 }
 
 #[test]
-fn yield_per_root_proportion_setters_refuse_out_of_range_values() {
+fn yield_per_root_proportion_setters_accept_full_range() {
     new_test_ext().execute_with(|| {
-        let max = crate::params::MAX_YIELD_PER_ROOT_PROPORTION;
+        let max = u32::MAX;
         assert_ok!(Lending::set_short_yield_per_root_proportion(
             RuntimeOrigin::root(),
             0
@@ -543,10 +543,7 @@ fn yield_per_root_proportion_setters_refuse_out_of_range_values() {
             RuntimeOrigin::root(),
             max
         ));
-        assert_noop!(
-            Lending::set_short_yield_per_root_proportion(RuntimeOrigin::root(), max + 1),
-            Error::<Test>::InvalidParams
-        );
+        assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), max);
         assert_ok!(Lending::set_long_yield_per_root_proportion(
             RuntimeOrigin::root(),
             0
@@ -555,10 +552,7 @@ fn yield_per_root_proportion_setters_refuse_out_of_range_values() {
             RuntimeOrigin::root(),
             max
         ));
-        assert_noop!(
-            Lending::set_long_yield_per_root_proportion(RuntimeOrigin::root(), max + 1),
-            Error::<Test>::InvalidParams
-        );
+        assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), max);
     });
 }
 
@@ -717,46 +711,22 @@ fn set_long_params_applies_at_once_and_emits_its_event() {
 }
 
 #[test]
-fn set_long_params_refuses_every_field_outside_its_bounds() {
+fn set_long_params_accepts_full_range() {
     new_test_ext().execute_with(|| {
-        let base = LongParams::default();
-        let mut below_apr = base.clone();
-        below_apr.rate_cap_bps = below_apr.apr_bps - 1;
-        assert_noop!(
-            Lending::set_long_params(RuntimeOrigin::root(), below_apr),
-            Error::<Test>::InvalidParams
-        );
-        // The dump cover starts at zero, which turns the check off: it has no lower bound.
-        let bounds: [(fn(&mut LongParams, u32), u32, u32); 5] = [
-            (|p, v| p.dump_cover_bps = v, 0, 100_000),
-            (|p, v| p.max_long_share_bps = v, 1, 90_000),
-            (|p, v| p.max_long_duration_blocks = v, 7_200, u32::MAX),
-            (|p, v| p.apr_bps = v, 1, 10_000),
-            (|p, v| p.rate_cap_bps = v, 1_800, 10_000_000),
-        ];
-        for (field, (set, min, max)) in bounds.into_iter().enumerate() {
-            for (value, ok) in [
-                (Some(min), true),
-                (Some(max), true),
-                (min.checked_sub(1), false),
-                (max.checked_add(1), false),
-                (Some(u32::MAX), max == u32::MAX),
-            ] {
-                let Some(value) = value else { continue };
-                let mut params = base.clone();
-                set(&mut params, value);
-                if field != 4 {
-                    params.rate_cap_bps = params.rate_cap_bps.max(params.apr_bps);
-                }
-                if ok {
-                    assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), params));
-                } else {
-                    assert_noop!(
-                        Lending::set_long_params(RuntimeOrigin::root(), params),
-                        Error::<Test>::InvalidParams
-                    );
-                }
-            }
+        for v in [0, u32::MAX] {
+            let params = LongParams {
+                dump_cover_bps: v,
+                max_long_share_bps: v,
+                max_long_duration_blocks: v,
+                apr_bps: v,
+                rate_cap_bps: v,
+            };
+            assert_ok!(Lending::set_long_params(
+                RuntimeOrigin::root(),
+                params.clone()
+            ));
+            assert_eq!(LongParamsStore::<Test>::get(), params);
+            assert_invariants();
         }
     });
 }
@@ -806,122 +776,57 @@ fn set_short_params_applies_at_once_and_emits_its_event() {
 }
 
 #[test]
-fn set_short_params_refuses_every_field_outside_its_bounds() {
+fn set_short_params_enforces_cover_bps_floor_and_accepts_full_range_otherwise() {
     new_test_ext().execute_with(|| {
-        let base = ShortParams::default();
-        let bounds: [(fn(&mut ShortParams, u32), u32, u32); 3] = [
-            (|p, v| p.cover_bps = v, 10_000, 100_000),
-            (|p, v| p.max_short_share_bps = v, 1, u32::MAX),
-            (|p, v| p.max_short_duration_blocks = v, 7_200, u32::MAX),
-        ];
-        for (set, min, max) in bounds {
-            for (value, ok) in [
-                (Some(min), true),
-                (Some(max), true),
-                (min.checked_sub(1), false),
-                (max.checked_add(1), false),
-                (Some(u32::MAX), max == u32::MAX),
-            ] {
-                let Some(value) = value else { continue };
-                let mut params = base.clone();
-                set(&mut params, value);
-                if ok {
-                    assert_ok!(Lending::set_short_params(RuntimeOrigin::root(), params));
-                } else {
-                    assert_noop!(
-                        Lending::set_short_params(RuntimeOrigin::root(), params),
-                        Error::<Test>::InvalidParams
-                    );
-                }
-            }
+        let before = ShortParamsStore::<Test>::get();
+        for bad_cover in [0, crate::params::MIN_SHORT_COVER_BPS - 1] {
+            let params = ShortParams {
+                cover_bps: bad_cover,
+                ..before.clone()
+            };
+            assert_noop!(
+                Lending::set_short_params(RuntimeOrigin::root(), params),
+                Error::<Test>::InvalidParams
+            );
+            assert_eq!(ShortParamsStore::<Test>::get(), before);
+        }
+        for (cover, v) in [
+            (crate::params::MIN_SHORT_COVER_BPS, 0),
+            (u32::MAX, u32::MAX),
+        ] {
+            let params = ShortParams {
+                cover_bps: cover,
+                max_short_share_bps: v,
+                max_short_duration_blocks: v,
+            };
+            assert_ok!(Lending::set_short_params(
+                RuntimeOrigin::root(),
+                params.clone()
+            ));
+            assert_eq!(ShortParamsStore::<Test>::get(), params);
+            assert_invariants();
         }
     });
 }
 
 #[test]
-fn set_lending_params_refuses_every_field_outside_its_bounds() {
+fn set_lending_params_accepts_full_range() {
     new_test_ext().execute_with(|| {
-        let base = LendingParams::default();
-        assert_eq!(lending(), base);
-        // Every accepted value is live when the call returns.
-        let check = |params: LendingParams, ok: bool| {
-            if ok {
-                assert_ok!(Lending::set_lending_params(
-                    RuntimeOrigin::root(),
-                    params.clone()
-                ));
-                assert_eq!(lending(), params);
-            } else {
-                assert_noop!(
-                    Lending::set_lending_params(RuntimeOrigin::root(), params),
-                    Error::<Test>::InvalidParams
-                );
-            }
-        };
-        for (value, ok) in [
-            (RAO / 10, true),
-            (10_000 * RAO, true),
-            (RAO / 10 - 1, false),
-            (10_000 * RAO + 1, false),
-            (0, false),
-        ] {
-            check(
-                LendingParams {
-                    min_notional: value,
-                    ..base.clone()
-                },
-                ok,
-            );
+        for v in [0, u32::MAX] {
+            let params = LendingParams {
+                min_notional: u64::from(v),
+                apr_bps: v,
+                yield_margin_bps: v,
+                rate_cap_bps: v,
+                charge_interval_blocks: v,
+            };
+            assert_ok!(Lending::set_lending_params(
+                RuntimeOrigin::root(),
+                params.clone()
+            ));
+            assert_eq!(LendingParamsStore::<Test>::get(), params);
+            assert_invariants();
         }
-        for (value, ok) in [(1, true), (10_000, true), (0, false), (10_001, false)] {
-            check(
-                LendingParams {
-                    apr_bps: value,
-                    ..base.clone()
-                },
-                ok,
-            );
-        }
-        for (value, ok) in [(0, true), (10_000, true), (10_001, false)] {
-            check(
-                LendingParams {
-                    yield_margin_bps: value,
-                    ..base.clone()
-                },
-                ok,
-            );
-        }
-        // The cap's lower bound is the APR of the same group. Its upper bound is
-        // 10,000,000 bps: 100,000% a year.
-        for (apr, cap, ok) in [
-            (2_000, 2_000, true),
-            (2_000, 1_999, false),
-            (2_000, 1_000_000, true),
-            (2_000, 10_000_000, true),
-            (2_000, 10_000_001, false),
-            (2_000, u32::MAX, false),
-            (10_000, 9_999, false),
-            (1, 1, true),
-        ] {
-            check(
-                LendingParams {
-                    apr_bps: apr,
-                    rate_cap_bps: cap,
-                    ..base.clone()
-                },
-                ok,
-            );
-        }
-        for (value, ok) in [(1, true), (7_200, true), (0, false), (7_201, false)] {
-            check(
-                LendingParams {
-                    charge_interval_blocks: value,
-                    ..base.clone()
-                },
-                ok,
-            );
-        }
-        assert_invariants();
     });
 }
 
@@ -1001,20 +906,20 @@ fn a_raise_of_the_rate_is_charged_from_the_next_block() {
 }
 
 #[test]
-fn an_invalid_group_changes_nothing() {
+fn root_can_set_a_cap_below_apr_and_maximum_notional() {
     new_test_ext().execute_with(|| {
-        let live = lending();
-        assert_noop!(
-            Lending::set_lending_params(
-                RuntimeOrigin::root(),
-                LendingParams {
-                    apr_bps: 0,
-                    ..live.clone()
-                }
-            ),
-            Error::<Test>::InvalidParams
-        );
-        assert_eq!(lending(), live);
+        let params = LendingParams {
+            min_notional: u64::MAX,
+            apr_bps: u32::MAX,
+            rate_cap_bps: 0,
+            ..lending()
+        };
+        assert_ok!(Lending::set_lending_params(
+            RuntimeOrigin::root(),
+            params.clone()
+        ));
+        assert_eq!(lending(), params);
+        assert_eq!(lending().base_rate_bps(u32::MAX), 0);
     });
 }
 

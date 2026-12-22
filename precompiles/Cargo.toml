@@ -80,6 +80,7 @@ std = [
 	"pallet-subtensor-swap/std",
 	"pallet-subtensor/std",
 	"pallet-timestamp/std",
+	"pallet-transaction-payment/std",
 	"precompile-utils/std",
 	"scale-info/std",
 	"serde_json/std",
@@ -90,6 +91,7 @@ std = [
 	"substrate-fixed/std",
 	"subtensor-runtime-common/std",
 	"subtensor-swap-interface/std",
+	"subtensor-transaction-fee/std",
 ]
 runtime-benchmarks = [
 	"frame-support/runtime-benchmarks",
@@ -106,9 +108,11 @@ runtime-benchmarks = [
 	"pallet-subtensor-proxy/runtime-benchmarks",
 	"pallet-subtensor/runtime-benchmarks",
 	"pallet-timestamp/runtime-benchmarks",
+	"pallet-transaction-payment/runtime-benchmarks",
 	"sp-runtime/runtime-benchmarks",
 	"subtensor-runtime-common/runtime-benchmarks",
-	"subtensor-swap-interface/runtime-benchmarks"
+	"subtensor-swap-interface/runtime-benchmarks",
+	"subtensor-transaction-fee/runtime-benchmarks"
 ]
 
 [dev-dependencies]
@@ -116,4 +120,6 @@ hex = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 pallet-preimage = { workspace = true, features = ["std"] }
 pallet-commitments = { workspace = true }
+pallet-transaction-payment.workspace = true
+subtensor-transaction-fee.workspace = true
 precompile-utils = { workspace = true, features = ["std", "testing"] }

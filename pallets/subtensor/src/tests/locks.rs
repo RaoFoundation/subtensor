@@ -5947,3 +5947,371 @@ fn test_sub_threshold_transfer_and_move_rejected() {
         assert!(DecayingHotkeyLock::<Test>::get(netuid, hk1).is_some());
     });
 }
+
+#[test]
+fn test_set_perpetual_lock_lock_stake_and_auto_lock_weight_accounting() {
+    new_test_ext(1).execute_with(|| {
+        use frame_support::dispatch::GetDispatchInfo;
+
+        let coldkey = U256::from(10);
+        let hotkey = U256::from(11);
+        let netuid = setup_subnet_with_stake(coldkey, hotkey, 10_000_000_000);
+
+        // 1. set_perpetual_lock declared weight includes lending_lock_change_weight().
+        let perpetual_call = crate::Call::<Test>::set_perpetual_lock {
+            netuid,
+            enabled: true,
+        };
+        let perpetual_weight = perpetual_call.get_dispatch_info().call_weight;
+        assert!(
+            perpetual_weight.all_gte(SubtensorModule::lending_lock_change_weight()),
+            "set_perpetual_lock weight {perpetual_weight:?} must include lending_lock_change_weight"
+        );
+
+        // 2. lock_stake declared weight includes staking_hotkeys_walk_bound() and refunds post-dispatch.
+        let lock_call = crate::Call::<Test>::lock_stake {
+            hotkey,
+            netuid,
+            amount: 1_000_000u64.into(),
+        };
+        let lock_declared = lock_call.get_dispatch_info().call_weight;
+        assert!(
+            lock_declared.all_gte(
+                SubtensorModule::lending_lock_change_weight()
+                    .saturating_add(SubtensorModule::staking_hotkeys_walk_bound())
+            ),
+            "lock_stake declared weight {lock_declared:?} must include walk bound + lending lock change"
+        );
+        let post = SubtensorModule::lock_stake(
+            RuntimeOrigin::signed(coldkey),
+            hotkey,
+            netuid,
+            1_000_000u64.into(),
+        )
+        .expect("lock_stake succeeds");
+        let actual = post.actual_weight.expect("post-dispatch weight returned");
+        assert!(
+            actual.ref_time() < lock_declared.ref_time(),
+            "lock_stake actual weight {actual:?} must refund unused walk bound from {lock_declared:?}"
+        );
+
+        // 3. auto_lock_owner_cut_weighing returns 0 when disabled and lending_lock_change_weight when enabled.
+        OwnerCutAutoLockEnabled::<Test>::insert(netuid, false);
+        assert_eq!(
+            SubtensorModule::auto_lock_owner_cut_weighing(netuid, 1_000u64.into()),
+            Weight::zero()
+        );
+        OwnerCutAutoLockEnabled::<Test>::insert(netuid, true);
+        assert_eq!(
+            SubtensorModule::auto_lock_owner_cut_weighing(netuid, 1_000u64.into()),
+            SubtensorModule::lending_lock_change_weight()
+        );
+    });
+}
+
+#[test]
+fn test_owner_hotkey_handover_is_o1_and_succeeds_with_over_256_lockers() {
+    new_test_ext(1).execute_with(|| {
+        let owner = U256::from(20);
+        let old_hk = U256::from(21);
+        let new_hk = U256::from(22);
+        let third_hk = U256::from(23);
+        let netuid = setup_subnet_with_stake(owner, old_hk, 10_000_000_000);
+        SubnetOwner::<Test>::insert(netuid, owner);
+        SubnetOwnerHotkey::<Test>::insert(netuid, old_hk);
+        Owner::<Test>::insert(old_hk, owner);
+        Owner::<Test>::insert(new_hk, owner);
+        Owner::<Test>::insert(third_hk, owner);
+        add_balance_to_coldkey_account(&owner, TaoBalance::from(100_000_000_000u64));
+
+        // Populate 300 lockers (> 256) on both `old_hk` and `new_hk`.
+        for i in 0..300u64 {
+            LockingColdkeys::<Test>::insert((netuid, old_hk, U256::from(10_000 + i)), ());
+            LockingColdkeys::<Test>::insert((netuid, new_hk, U256::from(20_000 + i)), ());
+        }
+
+        // 1. Direct `set_subnet_owner_hotkey_weighing` succeeds in O(1) weight.
+        let w = SubtensorModule::set_subnet_owner_hotkey_weighing(netuid, &new_hk)
+            .expect("handover with 300 lockers on both hotkeys must succeed");
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), new_hk);
+        assert!(w.all_lte(SubtensorModule::set_sn_owner_hotkey_locks_weight_bound()));
+        assert_eq!(
+            LastOwnerHotkeyLostBlock::<Test>::get(netuid, old_hk),
+            Some(1u64)
+        );
+
+        // 2. `do_set_sn_owner_hotkey_weighing` (used by `AdminUtils::sudo_set_sn_owner_hotkey`)
+        //    succeeds even for Root with 300 lockers.
+        System::set_block_number(5);
+        assert_ok!(SubtensorModule::do_set_sn_owner_hotkey_weighing(
+            RuntimeOrigin::root(),
+            netuid,
+            &old_hk,
+        ));
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), old_hk);
+        assert_eq!(
+            LastOwnerHotkeyLostBlock::<Test>::get(netuid, new_hk),
+            Some(5u64)
+        );
+
+        // 3. Owner `swap_hotkey_v2` with `keep_stake = true` succeeds with 300 lockers.
+        System::set_block_number(10);
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner),
+            old_hk,
+            third_hk,
+            Some(netuid),
+            true,
+        ));
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), third_hk);
+
+        // 4. Subnet takeover (`change_subnet_owner_if_needed_weighing`) succeeds with 300 lockers.
+        let challenger_ck = U256::from(30);
+        let challenger_hk = U256::from(31);
+        Owner::<Test>::insert(challenger_hk, challenger_ck);
+        for i in 0..300u64 {
+            LockingColdkeys::<Test>::insert((netuid, third_hk, U256::from(30_000 + i)), ());
+            LockingColdkeys::<Test>::insert((netuid, challenger_hk, U256::from(40_000 + i)), ());
+        }
+        // Make subnet > ONE_YEAR old and give challenger_hk overwhelming conviction.
+        let takeover_block = crate::staking::lock::ONE_YEAR + 100;
+        System::set_block_number(takeover_block);
+        NetworkRegisteredAt::<Test>::insert(netuid, 1u64);
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(100_000_000_000u64));
+        HotkeyLock::<Test>::insert(
+            netuid,
+            challenger_hk,
+            LockState {
+                locked_mass: AlphaBalance::from(50_000_000_000u64),
+                conviction: U64F64::saturating_from_num(50_000_000_000u64),
+                last_update: takeover_block,
+            },
+        );
+        let takeover_w = SubtensorModule::change_subnet_owner_if_needed_weighing(netuid);
+        assert!(takeover_w.ref_time() > 0);
+        assert_eq!(SubnetOwner::<Test>::get(netuid), challenger_ck);
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), challenger_hk);
+    });
+}
+
+#[test]
+fn test_lazy_owner_policy_settlement_matches_aggregates_across_multiple_transitions() {
+    new_test_ext(1).execute_with(|| {
+        let owner = U256::from(40);
+        let hk_a = U256::from(41);
+        let hk_b = U256::from(42);
+        let hk_c = U256::from(43);
+        let staker_perp = U256::from(44);
+        let staker_dec = U256::from(45);
+        let amount = AlphaBalance::from(10_000_000_000u64);
+        let netuid = setup_subnet_with_stake(owner, hk_a, 100_000_000_000);
+        SubnetOwner::<Test>::insert(netuid, owner);
+        SubnetOwnerHotkey::<Test>::insert(netuid, hk_a);
+
+        // Give stake on hk_a to both perpetual and decaying stakers and lock at block 1
+        // while hk_a is the owner hotkey (so initial conviction == locked_mass).
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hk_a,
+            &staker_perp,
+            netuid,
+            amount,
+        );
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hk_a,
+            &staker_dec,
+            netuid,
+            amount,
+        );
+        assert_ok!(SubtensorModule::do_set_perpetual_lock(
+            &staker_perp,
+            netuid,
+            true
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &staker_perp,
+            netuid,
+            &hk_a,
+            amount
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &staker_dec,
+            netuid,
+            &hk_a,
+            amount
+        ));
+
+        // Add >8 extra LockingColdkeys rows on hk_a so transitions exercise the O(1) lazy
+        // settlement path rather than opportunistic eager rolling.
+        for i in 0..12u64 {
+            LockingColdkeys::<Test>::insert((netuid, hk_a, U256::from(90_000 + i)), ());
+        }
+
+        // Transition 1 at block 100: hk_a -> hk_b (neither staker touched!).
+        System::set_block_number(100);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey_weighing(
+            netuid, &hk_b
+        ));
+
+        // Transition 2 at block 250: hk_b -> hk_a (hk_a regains owner status).
+        System::set_block_number(250);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey_weighing(
+            netuid, &hk_a
+        ));
+
+        // Transition 3 at block 400: hk_a -> hk_c (hk_a loses owner status again).
+        System::set_block_number(400);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey_weighing(
+            netuid, &hk_c
+        ));
+        assert_eq!(
+            LastOwnerHotkeyLostBlock::<Test>::get(netuid, hk_a),
+            Some(400u64)
+        );
+
+        // At block 600, roll both stakers lazily and compare against rolled aggregates.
+        let now = 600u64;
+        System::set_block_number(now);
+        let unlock_rate = UnlockRate::<Test>::get();
+        let maturity_rate = MaturityRate::<Test>::get();
+
+        let mut perp_model =
+            SubtensorModule::read_conviction_model_for_hotkey(&staker_perp, netuid, &hk_a, now);
+        perp_model.roll_forward(now, unlock_rate, maturity_rate);
+        assert_eq!(
+            perp_model.individual_lock().locked_mass,
+            perp_model.agg_perpetual_general().locked_mass
+        );
+        assert_eq!(
+            perp_model.individual_lock().conviction,
+            perp_model.agg_perpetual_general().conviction
+        );
+
+        let mut dec_model =
+            SubtensorModule::read_conviction_model_for_hotkey(&staker_dec, netuid, &hk_a, now);
+        dec_model.roll_forward(now, unlock_rate, maturity_rate);
+        // Decaying individual lock settled lazily at block 400 under owner rule then
+        // decayed from 400 -> 600 under general rule, matching DecayingHotkeyLock.
+        let mass_diff = u64::from(dec_model.individual_lock().locked_mass)
+            .abs_diff(u64::from(dec_model.agg_decaying_general().locked_mass));
+        assert!(mass_diff <= 2, "decaying mass drift {mass_diff} too large");
+        let conv_diff = if dec_model.individual_lock().conviction
+            >= dec_model.agg_decaying_general().conviction
+        {
+            dec_model.individual_lock().conviction - dec_model.agg_decaying_general().conviction
+        } else {
+            dec_model.agg_decaying_general().conviction - dec_model.individual_lock().conviction
+        };
+        assert!(
+            conv_diff <= U64F64::saturating_from_num(5u64),
+            "decaying conviction drift {conv_diff:?} too large"
+        );
+    });
+}
+
+#[test]
+fn swap_hotkey_v2_keep_stake_true_retains_ordinary_locks_and_false_does_not_refund_unmetered_work()
+{
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let owner = U256::from(500);
+        let old_hk = U256::from(501);
+        let new_hk = U256::from(502);
+        let new_hk_2 = U256::from(503);
+        let staker = U256::from(504);
+
+        add_network_disable_commit_reveal(netuid, 100, 0);
+        register_ok_neuron(netuid, old_hk, owner, 0);
+        add_balance_to_coldkey_account(&owner, TaoBalance::from(100_000_000_000u64));
+        add_balance_to_coldkey_account(&staker, TaoBalance::from(100_000_000_000u64));
+        assert_ok!(SubtensorModule::add_stake(
+            RuntimeOrigin::signed(staker),
+            old_hk,
+            netuid,
+            TaoBalance::from(10_000_000_000u64),
+        ));
+        let staked =
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&old_hk, &staker, netuid);
+        assert_ok!(SubtensorModule::lock_stake(
+            RuntimeOrigin::signed(staker),
+            old_hk,
+            netuid,
+            staked,
+        ));
+        assert!(Lock::<Test>::contains_key((staker, netuid, old_hk)));
+
+        // 1. keep_stake = true: ordinary locks MUST stay on old_hk (no unbounded migration).
+        let keep_post = SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner),
+            old_hk,
+            new_hk,
+            Some(netuid),
+            true,
+        )
+        .expect("keep_stake = true succeeds");
+        assert!(keep_post.actual_weight.is_some());
+        assert!(
+            Lock::<Test>::contains_key((staker, netuid, old_hk)),
+            "keep_stake = true must retain ordinary locks on old_hotkey"
+        );
+        assert!(
+            !Lock::<Test>::contains_key((staker, netuid, new_hk)),
+            "keep_stake = true must not migrate ordinary locks to new_hotkey"
+        );
+
+        // 2. keep_stake = false: moves stake + ordinary locks and does not refund unmetered work.
+        System::set_block_number(100_000);
+        let move_post = SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner),
+            old_hk,
+            new_hk_2,
+            Some(netuid),
+            false,
+        )
+        .expect("keep_stake = false succeeds");
+        assert_eq!(
+            move_post.actual_weight, None,
+            "keep_stake = false must not refund unmetered loop work"
+        );
+        assert!(!Lock::<Test>::contains_key((staker, netuid, old_hk)));
+        assert!(Lock::<Test>::contains_key((staker, netuid, new_hk_2)));
+    });
+}
+
+#[test]
+fn same_block_owner_hotkey_promotion_and_demotion_is_forbidden() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let owner = U256::from(600);
+        let hk_a = U256::from(601);
+        let hk_b = U256::from(602);
+        let hk_c = U256::from(603);
+
+        add_network_disable_commit_reveal(netuid, 100, 0);
+        SubnetOwner::<Test>::insert(netuid, owner);
+        Owner::<Test>::insert(hk_a, owner);
+        Owner::<Test>::insert(hk_b, owner);
+        Owner::<Test>::insert(hk_c, owner);
+        SubnetOwnerHotkey::<Test>::insert(netuid, hk_a);
+
+        // Promote hk_b at block 10.
+        System::set_block_number(10);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_b));
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_b);
+
+        // Same-block demotion of hk_b -> hk_c at block 10 must be rejected.
+        assert_noop!(
+            SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_c),
+            Error::<Test>::TxRateLimitExceeded
+        );
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_b);
+
+        // Next block (11): demotion succeeds cleanly.
+        System::set_block_number(11);
+        assert_ok!(SubtensorModule::set_subnet_owner_hotkey(netuid, &hk_c));
+        assert_eq!(SubnetOwnerHotkey::<Test>::get(netuid), hk_c);
+        assert_eq!(
+            LastOwnerHotkeyLostBlock::<Test>::get(netuid, hk_b),
+            Some(11u64)
+        );
+    });
+}

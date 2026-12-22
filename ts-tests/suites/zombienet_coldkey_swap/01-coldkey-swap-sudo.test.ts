@@ -103,7 +103,7 @@ describeSuite({
                     "old coldkey should have no staking hotkeys"
                 ).toBe(0);
                 expect(await getBalance(api, oldColdkey.address), "old coldkey balance should be 0").toBe(0n);
-                const swapCost = await api.constants.SubtensorModule.KeySwapCost();
+                const swapCost = await api.query.TransactionFeeParameters.ColdkeySwapCost.getValue();
                 expect(
                     await getBalance(api, newColdkey.address),
                     "new coldkey should hold the balance less the key swap cost"

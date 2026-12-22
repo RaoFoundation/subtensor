@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     name: build ${{ matrix.version.name }}
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     # PR HEAD executes here; never attach sccache-writer or pass R2 write keys.
     environment:
       name: sccache-reader
@@ -43,10 +43,19 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends \
-            -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-            build-essential clang curl git make libssl-dev llvm libudev-dev protobuf-compiler pkg-config unzip
+          set -euo pipefail
+          missing=()
+          for pkg in build-essential clang curl git make libssl-dev llvm libudev-dev protobuf-compiler pkg-config unzip; do
+            if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "${pkg}" 2>/dev/null || true)" != "ii " ]]; then
+              missing+=("${pkg}")
+            fi
+          done
+          if ((${#missing[@]} > 0)); then
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends \
+              -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+              "${missing[@]}"
+          fi
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
@@ -77,7 +86,7 @@ jobs:
   test:
     name: run compat harness
     needs: build
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-light
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 

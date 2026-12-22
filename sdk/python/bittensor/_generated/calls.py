@@ -227,6 +227,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'add_stake', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked})
 
     @staticmethod
+    def add_stake_and_lock(hotkey: 'AccountId32', netuid: 'NetUid', amount_staked: 'TaoBalance', limit_price: 'Any', allow_partial: 'bool') -> Call:
+        'Atomically stakes TAO onto `hotkey` on a non-root subnet (with optional price limit and partial fill) and locks 100% of the newly bought alpha under the existing conviction lock system, earning `FlowLockBonusBps` on the actual TAO swapped.'
+        return Call('SubtensorModule', 'add_stake_and_lock', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked, 'limit_price': limit_price, 'allow_partial': allow_partial})
+
+    @staticmethod
     def add_stake_burn(hotkey: 'AccountId32', netuid: 'NetUid', amount: 'TaoBalance', limit: 'Any') -> Call:
         'The extrinsic is a combination of add_stake(add_stake_limit) and burn_alpha. We buy alpha token first and immediately burn the acquired amount of alpha (aka Subnet buyback).'
         return Call('SubtensorModule', 'add_stake_burn', {'hotkey': hotkey, 'netuid': netuid, 'amount': amount, 'limit': limit})
@@ -595,6 +600,11 @@ class SubtensorModule:
     def start_call(netuid: 'NetUid') -> Call:
         'Initiates a call on a subnet.  # Arguments * `origin`: The origin of the call, which must be signed by the subnet owner. * `netuid`: The unique identifier of the subnet on which the call is being initiated.  # Events Emits a `FirstEmissionBlockNumberSet` event on success.'
         return Call('SubtensorModule', 'start_call', {'netuid': netuid})
+
+    @staticmethod
+    def subnet_owner_remark(netuid: 'NetUid', remark: 'Any') -> Call:
+        'Emit a bounded (at most 256 bytes), per-subnet rate-limited remark scoped to `netuid`.  Signed origin must be the current owner coldkey of `netuid` (including via `ProxyType::Owner`). Enforces a 100-block cooldown per subnet.'
+        return Call('SubtensorModule', 'subnet_owner_remark', {'netuid': netuid, 'remark': remark})
 
     @staticmethod
     def sudo_set_max_childkey_take(take: 'PerU16') -> Call:
@@ -1069,6 +1079,11 @@ class AdminUtils:
         return Call('AdminUtils', 'schedule_legacy_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
 
     @staticmethod
+    def sudo_enable_flow_gate() -> Call:
+        'Cut over to credited flow, preserving the history collected since upgrade. Clear the cached price bar. Flow ranking uses K directly.'
+        return Call('AdminUtils', 'sudo_enable_flow_gate', {})
+
+    @staticmethod
     def sudo_set_activity_cutoff(netuid: 'NetUid', activity_cutoff: 'u16') -> Call:
         'The extrinsic sets the activity cutoff for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the activity cutoff.'
         return Call('AdminUtils', 'sudo_set_activity_cutoff', {'netuid': netuid, 'activity_cutoff': activity_cutoff})
@@ -1184,6 +1199,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_ck_burn', {'burn': burn})
 
     @staticmethod
+    def sudo_set_coldkey_swap_cost(cost: 'TaoBalance') -> Call:
+        'Set the coldkey-swap cost. Zero makes future swaps free.'
+        return Call('AdminUtils', 'sudo_set_coldkey_swap_cost', {'cost': cost})
+
+    @staticmethod
     def sudo_set_collateral_drain_ratio(netuid: 'NetUid', drain_ratio: 'FixedU128') -> Call:
         'Sets the miner collateral drain ratio (k) for a subnet: how much locked collateral is released per alpha of hotkey emission earned (miner incentive and validator dividends). Must be positive, at most 10. Callable by root and subnet owner. Snapshot per miner at registration; changing it never affects already-locked collateral.'
         return Call('AdminUtils', 'sudo_set_collateral_drain_ratio', {'netuid': netuid, 'drain_ratio': drain_ratio})
@@ -1234,6 +1254,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_commit_reveal_weights_interval', {'netuid': netuid, 'interval': interval})
 
     @staticmethod
+    def sudo_set_default_swap_fee_rate(rate: 'u16') -> Call:
+        'Set the global fallback swap fee. Explicit per-subnet rates are unchanged.'
+        return Call('AdminUtils', 'sudo_set_default_swap_fee_rate', {'rate': rate})
+
+    @staticmethod
     def sudo_set_default_take(default_take: 'PerU16') -> Call:
         'The extrinsic sets the default take for the network. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the default take.'
         return Call('AdminUtils', 'sudo_set_default_take', {'default_take': default_take})
@@ -1279,6 +1304,51 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_evm_chain_id', {'chain_id': chain_id})
 
     @staticmethod
+    def sudo_set_flow_burn_bonus_bps(value: 'u64') -> Call:
+        'Set the bonus for gamma, registration burns, alpha burns and recycling in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_burn_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_cover_cap_bps(value: 'u64') -> Call:
+        'Set the scale of the surviving opening debit eligible for cover.'
+        return Call('AdminUtils', 'sudo_set_flow_cover_cap_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_decay_rate(blocks: 'u64') -> Call:
+        'Set the time constant for credited flow forgetting.'
+        return Call('AdminUtils', 'sudo_set_flow_decay_rate', {'blocks': blocks})
+
+    @staticmethod
+    def sudo_set_flow_gate_temperature(value: 'FixedU128') -> Call:
+        'Set the flow gate temperature in ranks.'
+        return Call('AdminUtils', 'sudo_set_flow_gate_temperature', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_lock_bonus_bps(value: 'u64') -> Call:
+        'Set the bonus in basis points for TAO atomically bought and locked via `add_stake_and_lock`.'
+        return Call('AdminUtils', 'sudo_set_flow_lock_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_maturity_rate(value: 'u64') -> Call:
+        'Set the liquid purchase maturity period in blocks.'
+        return Call('AdminUtils', 'sudo_set_flow_maturity_rate', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_pending_cover_bps(value: 'u64') -> Call:
+        'Set the weight of pending short covers against open interest.'
+        return Call('AdminUtils', 'sudo_set_flow_pending_cover_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_price_maturity_lambda(value: 'FixedU128') -> Call:
+        'Set the maturity discount strength on emission EMA prices (0 disables it).'
+        return Call('AdminUtils', 'sudo_set_flow_price_maturity_lambda', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_short_min_hold(value: 'u64') -> Call:
+        'Set the minimum interest duration in blocks on voluntary short close.'
+        return Call('AdminUtils', 'sudo_set_flow_short_min_hold', {'value': value})
+
+    @staticmethod
     def sudo_set_gamma_enabled(enabled: 'bool') -> Call:
         'Enables or disables gamma minting network-wide; a subnet also needs its own flag. Root-only.'
         return Call('AdminUtils', 'sudo_set_gamma_enabled', {'enabled': enabled})
@@ -1294,6 +1364,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_hashed_accounts_enabled', {'enabled': enabled})
 
     @staticmethod
+    def sudo_set_hotkey_swap_cost(cost: 'TaoBalance') -> Call:
+        'Set the per-subnet hotkey-swap cost. Zero makes future swaps free.'
+        return Call('AdminUtils', 'sudo_set_hotkey_swap_cost', {'cost': cost})
+
+    @staticmethod
     def sudo_set_immunity_period(netuid: 'NetUid', immunity_period: 'u16') -> Call:
         'The extrinsic sets the immunity period for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the immunity period.'
         return Call('AdminUtils', 'sudo_set_immunity_period', {'netuid': netuid, 'immunity_period': immunity_period})
@@ -1302,6 +1377,11 @@ class AdminUtils:
     def sudo_set_kappa(netuid: 'NetUid', kappa: 'u16') -> Call:
         'The extrinsic sets the kappa for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the kappa.'
         return Call('AdminUtils', 'sudo_set_kappa', {'netuid': netuid, 'kappa': kappa})
+
+    @staticmethod
+    def sudo_set_length_fee(parts: 'u32') -> Call:
+        'Set native length fee in Perbill parts. Zero disables this component.'
+        return Call('AdminUtils', 'sudo_set_length_fee', {'parts': parts})
 
     @staticmethod
     def sudo_set_liquid_alpha_consensus_mode(netuid: 'NetUid', mode: 'ConsensusMode') -> Call:
@@ -1404,6 +1484,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_min_non_immune_uids', {'netuid': netuid, 'min': min})
 
     @staticmethod
+    def sudo_set_minimum_fee_multiplier(multiplier: 'FixedU128') -> Call:
+        'Set the native fee multiplier and update the active multiplier immediately.'
+        return Call('AdminUtils', 'sudo_set_minimum_fee_multiplier', {'multiplier': multiplier})
+
+    @staticmethod
     def sudo_set_net_tao_flow_enabled(enabled: 'bool') -> Call:
         'Enables or disables net TAO flow (protocol cost deduction from emission shares). When enabled, emission shares use net flow = user flow - protocol cost. When disabled, emission shares use gross user flow only (current behavior).'
         return Call('AdminUtils', 'sudo_set_net_tao_flow_enabled', {'enabled': enabled})
@@ -1462,6 +1547,11 @@ class AdminUtils:
     def sudo_set_pool_liquidity_tax_bps(bps: 'u16') -> Call:
         "Sets the annual pool liquidity tax in basis points (default 0 = off). Applied each block to every non-root subnet's TAO and alpha reserves at a matched fraction so the pool price does not change. Root only. `bps` must be at most 5_000."
         return Call('AdminUtils', 'sudo_set_pool_liquidity_tax_bps', {'bps': bps})
+
+    @staticmethod
+    def sudo_set_price_gate_enabled(enabled: 'bool') -> Call:
+        'Enable or disable the Stage-2 Hill price gate independently of the flow gate.'
+        return Call('AdminUtils', 'sudo_set_price_gate_enabled', {'enabled': enabled})
 
     @staticmethod
     def sudo_set_rao_recycled(netuid: 'NetUid', rao_recycled: 'TaoBalance') -> Call:
@@ -1607,6 +1697,11 @@ class AdminUtils:
     def sudo_set_tx_rate_limit(tx_rate_limit: 'u64') -> Call:
         'The extrinsic sets the transaction rate limit for the network. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the transaction rate limit.'
         return Call('AdminUtils', 'sudo_set_tx_rate_limit', {'tx_rate_limit': tx_rate_limit})
+
+    @staticmethod
+    def sudo_set_weight_fee(parts: 'u32') -> Call:
+        'Set native weight fee in Perbill parts. Zero disables this component.'
+        return Call('AdminUtils', 'sudo_set_weight_fee', {'parts': parts})
 
     @staticmethod
     def sudo_set_weights_set_rate_limit(netuid: 'NetUid', weights_set_rate_limit: 'u64') -> Call:
@@ -1833,6 +1928,11 @@ class Swap:
         return Call('Swap', 'add_liquidity', {'hotkey': hotkey, 'netuid': netuid, 'tick_low': tick_low, 'tick_high': tick_high, 'liquidity': liquidity})
 
     @staticmethod
+    def clear_fee_rate(netuid: 'NetUid') -> Call:
+        "Remove a subnet's explicit fee, returning it to the global fallback."
+        return Call('Swap', 'clear_fee_rate', {'netuid': netuid})
+
+    @staticmethod
     def disable_lp() -> Call:
         'DEPRECATED'
         return Call('Swap', 'disable_lp', {})
@@ -1846,6 +1946,11 @@ class Swap:
     def remove_liquidity(hotkey: 'AccountId32', netuid: 'NetUid', position_id: 'PositionId') -> Call:
         'DEPRECATED'
         return Call('Swap', 'remove_liquidity', {'hotkey': hotkey, 'netuid': netuid, 'position_id': position_id})
+
+    @staticmethod
+    def set_default_fee_rate(rate: 'u16') -> Call:
+        'Set the global fallback swap fee. Subnets with an explicit `FeeRate` keep it.'
+        return Call('Swap', 'set_default_fee_rate', {'rate': rate})
 
     @staticmethod
     def set_fee_rate(netuid: 'NetUid', rate: 'u16') -> Call:
@@ -2107,6 +2212,11 @@ class Lending:
         return Call('Lending', 'close_buy_long', {'netuid': netuid})
 
     @staticmethod
+    def close_buy_long_v2(netuid: 'NetUid', max_tao_in: 'u64') -> Call:
+        "Closes the caller's buying long with an opt-in free-TAO top-up cap (`max_tao_in`) to cover any interest or principal shortfall when unlocked/sellable alpha is insufficient to repay `lifted_tao` + accrued interest without burning conviction-locked collateral."
+        return Call('Lending', 'close_buy_long_v2', {'netuid': netuid, 'max_tao_in': max_tao_in})
+
+    @staticmethod
     def close_long(netuid: 'NetUid') -> Call:
         "Closes the caller's whole long on `netuid`: settles the accrued interest from the collateral, takes the lifted TAO from the caller, puts it and the lifted alpha back into the pool and returns what is left of the collateral to the caller's stake."
         return Call('Lending', 'close_long', {'netuid': netuid})
@@ -2165,6 +2275,11 @@ class Lending:
     def set_long_yield_per_root_proportion(multiplier: 'u32') -> Call:
         'Sets the long-side multiplier on root proportion for the long staker yield: `y_long = multiplier × root_proportion`. Default 2.'
         return Call('Lending', 'set_long_yield_per_root_proportion', {'multiplier': multiplier})
+
+    @staticmethod
+    def set_max_positions_per_holder(limit: 'u32') -> Call:
+        "Sets the active per-wallet position limit, within the encoded vector's bound."
+        return Call('Lending', 'set_max_positions_per_holder', {'limit': limit})
 
     @staticmethod
     def set_short_funding(kind: 'ShortKind') -> Call:

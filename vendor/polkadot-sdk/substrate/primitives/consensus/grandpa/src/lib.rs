@@ -154,11 +154,9 @@ impl Decode for AuthoritySignature {
 				if !legacy.starts_with(&[0xff, 0xff]) {
 					return Err("non-canonical escaped legacy GRANDPA signature".into());
 				}
-				return Ok(Self::Legacy(
-					app::Signature::try_from(legacy.as_slice()).map_err(|_| {
-						codec::Error::from("invalid legacy GRANDPA signature length")
-					})?,
-				));
+				return Ok(Self::Legacy(app::Signature::try_from(legacy.as_slice()).map_err(
+					|_| codec::Error::from("invalid legacy GRANDPA signature length"),
+				)?));
 			}
 			let scheme = match prefix[2] {
 				1 => ConsensusSchemeId::SlhDsaShake128s,
@@ -208,23 +206,25 @@ pub fn verify_signature(
 ) -> bool {
 	match signature {
 		AuthoritySignature::Legacy(signature) => match (id, id.legacy_bytes()) {
-			(PqAuthorityId::Legacy(_), Some(bytes)) if !slh_grandpa_enabled(set_id, activation) =>
+			(PqAuthorityId::Legacy(_), Some(bytes)) if !slh_grandpa_enabled(set_id, activation) => {
 				sp_core::ed25519::Pair::verify(
 					&signature.clone().into_inner(),
 					payload,
 					&(*bytes).into(),
-				),
+				)
+			},
 			_ => false,
 		},
-		AuthoritySignature::Slh(signature) if slh_grandpa_enabled(set_id, activation) =>
-			id.scheme() == Some(ConsensusSchemeId::SlhDsaShake128s) &&
-				SlhDsaShake128s::verify(
+		AuthoritySignature::Slh(signature) if slh_grandpa_enabled(set_id, activation) => {
+			id.scheme() == Some(ConsensusSchemeId::SlhDsaShake128s)
+				&& SlhDsaShake128s::verify(
 					id.as_ref(),
 					payload,
 					GRANDPA_CONTEXT,
 					signature.as_ref(),
-				),
-		AuthoritySignature::Ml(signature) if slh_grandpa_enabled(set_id, activation) =>
+				)
+		},
+		AuthoritySignature::Ml(signature) if slh_grandpa_enabled(set_id, activation) => {
 			id.scheme().is_some_and(|scheme| {
 				scheme != ConsensusSchemeId::SlhDsaShake128s && scheme == signature.scheme
 			}) && signature.scheme.verify(
@@ -232,7 +232,8 @@ pub fn verify_signature(
 				payload,
 				GRANDPA_CONTEXT,
 				&signature.signature,
-			),
+			)
+		},
 		_ => false,
 	}
 }
@@ -261,7 +262,9 @@ pub type LegacyAuthorityList = Vec<(SessionAuthorityId, AuthorityWeight)>;
 /// Convert an authority list to raw 32-byte legacy Ed25519 keys for v498 runtime API
 /// compatibility. Returns an empty list once any PQ authority is present so un-upgraded
 /// v498 nodes fail closed instead of misdecoding tagged PQ keys.
-pub fn legacy_authority_list(authorities: &[(AuthorityId, AuthorityWeight)]) -> LegacyAuthorityList {
+pub fn legacy_authority_list(
+	authorities: &[(AuthorityId, AuthorityWeight)],
+) -> LegacyAuthorityList {
 	authorities
 		.iter()
 		.map(|(id, weight)| {
@@ -433,7 +436,9 @@ impl<N: Codec> ConsensusLog<N> {
 	/// tagged `PqAuthorityId` encoding is emitted so upgraded nodes decode PQ keys and
 	/// un-upgraded v498 nodes fail closed.
 	pub fn encode_for_digest(&self) -> Vec<u8> {
-		fn encode_legacy_scheduled_change<N: Codec>(change: &ScheduledChange<N>) -> Option<Vec<u8>> {
+		fn encode_legacy_scheduled_change<N: Codec>(
+			change: &ScheduledChange<N>,
+		) -> Option<Vec<u8>> {
 			if change.next_authorities.is_empty() {
 				return None;
 			}
@@ -613,8 +618,8 @@ where
 	macro_rules! check {
 		( $equivocation:expr, $message:expr ) => {
 			// if both votes have the same target the equivocation is invalid.
-			if $equivocation.first.0.target_hash == $equivocation.second.0.target_hash &&
-				$equivocation.first.0.target_number == $equivocation.second.0.target_number
+			if $equivocation.first.0.target_hash == $equivocation.second.0.target_hash
+				&& $equivocation.first.0.target_number == $equivocation.second.0.target_number
 			{
 				return false;
 			}
@@ -800,8 +805,9 @@ where
 	let pq_enabled = slh_grandpa_enabled(set_id, activation);
 	let (crypto_id, scheme) = match (&public, pq_enabled) {
 		(PqAuthorityId::Legacy(_), false) => (sp_core::ed25519::CRYPTO_ID, None),
-		(PqAuthorityId::Pq { scheme, .. }, true) =>
-			(subtensor_pq_consensus::PQ_CRYPTO_ID, Some(*scheme)),
+		(PqAuthorityId::Pq { scheme, .. }, true) => {
+			(subtensor_pq_consensus::PQ_CRYPTO_ID, Some(*scheme))
+		},
 		_ => return None,
 	};
 	let keystore_public = public.keystore_public_bytes();
@@ -810,8 +816,9 @@ where
 		.ok()
 		.flatten()?;
 	let signature = match scheme {
-		Some(ConsensusSchemeId::SlhDsaShake128s) =>
-			AuthoritySignature::Slh(slh_dsa::Signature::try_from(bytes.as_slice()).ok()?),
+		Some(ConsensusSchemeId::SlhDsaShake128s) => {
+			AuthoritySignature::Slh(slh_dsa::Signature::try_from(bytes.as_slice()).ok()?)
+		},
 		Some(scheme) => AuthoritySignature::Ml(subtensor_pq_consensus::PqAuthoritySignature::new(
 			scheme, bytes,
 		)?),
@@ -941,9 +948,9 @@ mod pq_signature_tests {
 				public: &[u8],
 				msg: &[u8],
 			) -> Result<Option<Vec<u8>>, sp_keystore::Error> {
-				if id == KEY_TYPE &&
-					crypto_id == subtensor_pq_consensus::PQ_CRYPTO_ID &&
-					public == self.public.to_raw_vec()
+				if id == KEY_TYPE
+					&& crypto_id == subtensor_pq_consensus::PQ_CRYPTO_ID
+					&& public == self.public.to_raw_vec()
 				{
 					return Ok(SlhDsaShake128s::sign(&self.seed, msg, GRANDPA_CONTEXT, None));
 				}
@@ -975,8 +982,7 @@ mod pq_signature_tests {
 				id: sp_core::crypto::KeyTypeId,
 				public: &sp_core::sr25519::Public,
 				data: &sp_core::sr25519::vrf::VrfSignData,
-			) -> Result<Option<sp_core::sr25519::vrf::VrfSignature>, sp_keystore::Error>
-			{
+			) -> Result<Option<sp_core::sr25519::vrf::VrfSignature>, sp_keystore::Error> {
 				self.inner.sr25519_vrf_sign(id, public, data)
 			}
 			fn sr25519_vrf_pre_output(
@@ -984,8 +990,7 @@ mod pq_signature_tests {
 				id: sp_core::crypto::KeyTypeId,
 				public: &sp_core::sr25519::Public,
 				input: &sp_core::sr25519::vrf::VrfInput,
-			) -> Result<Option<sp_core::sr25519::vrf::VrfPreOutput>, sp_keystore::Error>
-			{
+			) -> Result<Option<sp_core::sr25519::vrf::VrfPreOutput>, sp_keystore::Error> {
 				self.inner.sr25519_vrf_pre_output(id, public, input)
 			}
 			fn ed25519_public_keys(

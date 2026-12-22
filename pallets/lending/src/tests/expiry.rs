@@ -295,9 +295,9 @@ fn a_cut_that_makes_many_shorts_due_ends_them_all_in_the_next_block() {
         System::set_block_number(15_000);
         set_duration(7_200);
         assert!(Lending::ends_by(Side::Short, 1) < 15_000);
-        // There is no per-block budget: the next block ends all 150.
+        // Per-block due caps bound each hook step; three blocks drain all 150.
         System::reset_events();
-        step_lending(1);
+        step_lending(3);
         assert_eq!(expiries().len(), 150);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid).0, 0);

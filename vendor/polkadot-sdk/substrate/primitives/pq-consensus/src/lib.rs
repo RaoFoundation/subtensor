@@ -370,8 +370,9 @@ impl std::fmt::Display for PqAuthorityId {
 		use sp_core::crypto::Ss58Codec;
 		match self {
 			// Raw 32-byte authorities keep the SS58 text they always had.
-			Self::Legacy(bytes) =>
-				write!(formatter, "{}", sp_core::crypto::AccountId32::new(*bytes).to_ss58check()),
+			Self::Legacy(bytes) => {
+				write!(formatter, "{}", sp_core::crypto::AccountId32::new(*bytes).to_ss58check())
+			},
 			Self::Pq { .. } => write!(formatter, "0x{}", hex::encode(self.encode())),
 		}
 	}

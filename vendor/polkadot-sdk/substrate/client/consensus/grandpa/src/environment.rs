@@ -364,8 +364,8 @@ impl<Block: BlockT> VoterSetState<Block> {
 			return None;
 		}
 		let mut unsigned_input = bytes;
-		if Self::decode_legacy_current_rounds(&mut unsigned_input, false).is_ok() &&
-			unsigned_input.is_empty()
+		if Self::decode_legacy_current_rounds(&mut unsigned_input, false).is_ok()
+			&& unsigned_input.is_empty()
 		{
 			return None;
 		}
@@ -707,8 +707,8 @@ impl<Header: HeaderT> HasVoted<Header> {
 	pub fn propose(&self) -> Option<&PrimaryPropose<Header>> {
 		match self {
 			HasVoted::Yes(_, Vote::Propose(propose)) => Some(propose),
-			HasVoted::Yes(_, Vote::Prevote(propose, _)) |
-			HasVoted::Yes(_, Vote::Precommit(propose, _, _)) => propose.as_ref(),
+			HasVoted::Yes(_, Vote::Prevote(propose, _))
+			| HasVoted::Yes(_, Vote::Precommit(propose, _, _)) => propose.as_ref(),
 			_ => None,
 		}
 	}
@@ -716,8 +716,8 @@ impl<Header: HeaderT> HasVoted<Header> {
 	/// Returns the prevote we should vote with (if any.)
 	pub fn prevote(&self) -> Option<&Prevote<Header>> {
 		match self {
-			HasVoted::Yes(_, Vote::Prevote(_, prevote)) |
-			HasVoted::Yes(_, Vote::Precommit(_, prevote, _)) => Some(prevote),
+			HasVoted::Yes(_, Vote::Prevote(_, prevote))
+			| HasVoted::Yes(_, Vote::Precommit(_, prevote, _)) => Some(prevote),
 			_ => None,
 		}
 	}
@@ -880,12 +880,13 @@ impl<Block: BlockT> SharedVoterSetState<Block> {
 		local_id: Option<&AuthorityId>,
 	) -> HasVoted<Block::Header> {
 		match self.has_voted(round) {
-			HasVoted::Yes(id, vote) =>
+			HasVoted::Yes(id, vote) => {
 				if local_id.map(|key| key == &id).unwrap_or(false) {
 					HasVoted::Yes(id, vote)
 				} else {
 					HasVoted::No
-				},
+				}
+			},
 			HasVoted::No => HasVoted::No,
 			HasVoted::LegacyYes(id) => HasVoted::LegacyYes(id),
 		}
@@ -1065,7 +1066,9 @@ where
 		// find the hash of the latest block in the current set
 		let current_set_latest_hash = match next_change {
 			Some((_, n)) if n.is_zero() => {
-				return Err(Error::Safety("Authority set change signalled at genesis.".to_string()));
+				return Err(Error::Safety(
+					"Authority set change signalled at genesis.".to_string(),
+				));
 			},
 			// the next set starts at `n` so the current one lasts until `n - 1`. if
 			// `n` is later than the best block, then the current set is still live
@@ -1807,10 +1810,10 @@ where
 
 	let is_descendent_of = is_descendent_of(&*client, None);
 
-	if target_header.number() > best_header.number() ||
-		target_header.number() == best_header.number() &&
-			target_header.hash() != best_header.hash() ||
-		!is_descendent_of(&target_header.hash(), &best_header.hash())?
+	if target_header.number() > best_header.number()
+		|| target_header.number() == best_header.number()
+			&& target_header.hash() != best_header.hash()
+		|| !is_descendent_of(&target_header.hash(), &best_header.hash())?
 	{
 		debug!(
 			target: LOG_TARGET,
@@ -2080,8 +2083,8 @@ where
 			let matured: Vec<_> = authority_set_guard
 				.pending_changes()
 				.filter(|change| {
-					matches!(change.delay_kind, crate::authorities::DelayKind::Best { .. }) &&
-						change.effective_number() <= best_number
+					matches!(change.delay_kind, crate::authorities::DelayKind::Best { .. })
+						&& change.effective_number() <= best_number
 				})
 				.cloned()
 				.collect();
@@ -2089,7 +2092,7 @@ where
 				let height = change.effective_number();
 				let Some(eff_hash) = client.hash(height)? else { continue };
 				if eff_hash != change.canon_hash && !is_descendent(&change.canon_hash, &eff_hash)? {
-					continue
+					continue;
 				}
 				match authority_set_guard.apply_forced_changes(
 					eff_hash,
@@ -2117,7 +2120,7 @@ where
 							set_id: new_id,
 							authorities: set_ref.to_vec(),
 						});
-						break
+						break;
 					},
 					Ok(None) => {},
 					Err(

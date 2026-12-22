@@ -420,10 +420,11 @@ where
         handle: &mut impl PrecompileHandle,
         netuid: u16,
     ) -> EvmResult<(u16, bool, u64, u64, u64)> {
-        handle.record_db_reads::<R>(5)?;
+        // The effective fee may read both the subnet override and global default.
+        handle.record_db_reads::<R>(6)?;
         let netuid = NetUid::from(netuid);
         Ok((
-            pallet_subtensor_swap::FeeRate::<R>::get(netuid),
+            pallet_subtensor_swap::Pallet::<R>::effective_fee_rate(netuid),
             pallet_subtensor_swap::PalSwapInitialized::<R>::get(netuid),
             pallet_subtensor_swap::SwapBalancer::<R>::get(netuid)
                 .get_quote_weight()
@@ -905,7 +906,7 @@ mod tests {
                 "getSwapState(uint16)",
                 (DYNAMIC_NETUID_U16,),
                 (
-                    pallet_subtensor_swap::FeeRate::<Runtime>::get(netuid),
+                    pallet_subtensor_swap::Pallet::<Runtime>::effective_fee_rate(netuid),
                     pallet_subtensor_swap::PalSwapInitialized::<Runtime>::get(netuid),
                     balancer.get_quote_weight().deconstruct(),
                     pallet_subtensor_swap::BalancerTaoReservoir::<Runtime>::get(netuid).to_u64(),

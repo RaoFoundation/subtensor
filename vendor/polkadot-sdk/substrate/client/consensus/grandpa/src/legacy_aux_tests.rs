@@ -104,10 +104,11 @@ fn encode_legacy_completed_rounds<Block: BlockT>(rounds: &CompletedRounds<Block>
 					.map(|vote| LegacySignedMessage {
 						message: &vote.message,
 						signature: match &vote.signature {
-							sp_consensus_grandpa::AuthoritySignature::Legacy(signature) =>
+							sp_consensus_grandpa::AuthoritySignature::Legacy(signature) => {
 								sp_core::ed25519::Signature::from_raw(
 									AsRef::<[u8]>::as_ref(&signature).try_into().unwrap(),
-								),
+								)
+							},
 							_ => panic!("legacy fixture must contain a legacy signature"),
 						},
 						id: *vote.id.legacy_bytes().unwrap(),

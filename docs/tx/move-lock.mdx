@@ -16,7 +16,7 @@ existing lock on the subnet to move.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_lock`](/code/pallets/subtensor/src/macros/dispatches.rs#L2607-L2616) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_lock`](/code/pallets/subtensor/src/macros/dispatches.rs#L2695-L2705) |
 
 ## Parameters
 
@@ -68,11 +68,12 @@ result = sub.execute_tool("move_lock", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.move_lock` — [`pallets/subtensor/src/macros/dispatches.rs#L2609`](/code/pallets/subtensor/src/macros/dispatches.rs#L2607-L2616):
+`SubtensorModule.move_lock` — [`pallets/subtensor/src/macros/dispatches.rs#L2698`](/code/pallets/subtensor/src/macros/dispatches.rs#L2695-L2705):
 
 ```rust
 #[pallet::call_index(137)]
-#[pallet::weight(<T as crate::pallet::Config>::WeightInfo::move_lock())]
+#[pallet::weight(<T as crate::pallet::Config>::WeightInfo::move_lock()
+    .saturating_add(Pallet::<T>::lending_lock_change_weight()))]
 pub fn move_lock(
     origin: OriginFor<T>,
     destination_hotkey: T::AccountId,
@@ -83,6 +84,6 @@ pub fn move_lock(
 }
 ```
 
-Delegates to [`do_move_lock`](/code/pallets/subtensor/src/staking/lock.rs#L1609).
+Delegates to [`do_move_lock`](/code/pallets/subtensor/src/staking/lock.rs#L2123).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

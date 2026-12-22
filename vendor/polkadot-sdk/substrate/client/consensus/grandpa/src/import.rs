@@ -119,9 +119,9 @@ where
 			self.authority_set.inner().pending_changes().cloned().collect();
 
 		for pending_change in pending_changes {
-			if pending_change.delay_kind == DelayKind::Finalized &&
-				pending_change.effective_number() > chain_info.finalized_number &&
-				pending_change.effective_number() <= chain_info.best_number
+			if pending_change.delay_kind == DelayKind::Finalized
+				&& pending_change.effective_number() > chain_info.finalized_number
+				&& pending_change.effective_number() <= chain_info.best_number
 			{
 				let effective_block_hash = if !pending_change.delay.is_zero() {
 					self.select_chain
@@ -246,7 +246,7 @@ pub fn find_legacy_change<N: codec::Codec>(
 	header.digest().convert_first(|log| {
 		let (id, item) = log.as_consensus()?;
 		if id != GRANDPA_ENGINE_ID {
-			return None
+			return None;
 		}
 		let mut input = &item[..];
 		let kind = u8::decode(&mut input).ok()?;
@@ -265,11 +265,11 @@ pub fn find_legacy_change<N: codec::Codec>(
 				)?,
 			)
 		} else {
-			return None
+			return None;
 		};
 		let delay = codec::Decode::decode(&mut input).ok()?;
 		if !input.is_empty() {
-			return None
+			return None;
 		}
 		Some((median, ScheduledChange { next_authorities: list, delay }))
 	})
@@ -393,7 +393,7 @@ where
 	) -> Result<Option<PendingChange<Block::Hash, NumberFor<Block>>>, ConsensusError> {
 		// check for forced authority set hard forks
 		if let Some(change) = self.authority_set_hard_forks.lock().get(&hash) {
-			return Ok(Some(change.clone()))
+			return Ok(Some(change.clone()));
 		}
 
 		if header.number().is_zero() {
@@ -453,7 +453,7 @@ where
 				canon_height: *header.number(),
 				canon_hash: hash,
 				delay_kind: DelayKind::Best { median_last_finalized },
-			}))
+			}));
 		}
 
 		// check normal scheduled change.
@@ -509,8 +509,7 @@ where
 
 			fn consume(
 				mut self,
-			) -> Option<(AuthoritySet<H, N>, SharedDataLocked<'a, AuthoritySet<H, N>>)>
-			{
+			) -> Option<(AuthoritySet<H, N>, SharedDataLocked<'a, AuthoritySet<H, N>>)> {
 				self.old
 					.take()
 					.map(|old| (old, self.guard.take().expect("only taken on deconstruction; qed")))
@@ -660,7 +659,7 @@ where
 					self.inner.storage(hash, &sc_client_api::StorageKey(k.to_vec()))
 				{
 					if let Ok(id) = SetId::decode(&mut id.0.as_ref()) {
-						return Ok(id)
+						return Ok(id);
 					}
 				}
 			}
@@ -703,9 +702,9 @@ where
 		)) = block.state_action
 		{
 			let has_pending_change = imported_state.state.0.iter().any(|level| {
-				level.state_root.is_empty() &&
-					level.parent_storage_keys.is_empty() &&
-					level.key_values.iter().any(|(key, _)| key == &pending_change_key)
+				level.state_root.is_empty()
+					&& level.parent_storage_keys.is_empty()
+					&& level.key_values.iter().any(|(key, _)| key == &pending_change_key)
 			});
 			if has_pending_change {
 				return Err(ConsensusError::ClientImport(
@@ -787,22 +786,22 @@ where
 			Ok(BlockStatus::InChain) => {
 				// Strip justifications when re-importing an existing block.
 				let _justifications = block.justifications.take();
-				return (&*self.inner).import_block(block).await
+				return (&*self.inner).import_block(block).await;
 			},
 			Ok(BlockStatus::Unknown) => {},
 			Err(e) => return Err(ConsensusError::ClientImport(e.to_string())),
 		}
 
 		if block.with_state() {
-			return self.import_state(block).await
+			return self.import_state(block).await;
 		}
 
 		if number <= self.inner.info().finalized_number {
 			// Importing an old block (e.g. gap sync where parent state may be pruned).
 			// Detect authority changes statelessly so pruned state never skips a change.
-			let has_change = self.authority_set_hard_forks.lock().contains_key(&hash) ||
-				find_forced_change_stateless::<Block>(&block.header).is_some() ||
-				find_scheduled_change_stateless::<Block>(&block.header, true).is_some();
+			let has_change = self.authority_set_hard_forks.lock().contains_key(&hash)
+				|| find_forced_change_stateless::<Block>(&block.header).is_some()
+				|| find_scheduled_change_stateless::<Block>(&block.header, true).is_some();
 			if has_change {
 				if block.justifications.is_none() {
 					if self.skip_block_justifications(&hash) {
@@ -831,7 +830,7 @@ where
 					},
 				);
 			}
-			return (&*self.inner).import_block(block).await
+			return (&*self.inner).import_block(block).await;
 		}
 
 		// on initial sync we will restrict logging under info to avoid spam.
@@ -852,7 +851,7 @@ where
 						"Restoring old authority set after block import result: {:?}", r,
 					);
 					pending_changes.revert();
-					return Ok(r)
+					return Ok(r);
 				},
 				Err(e) => {
 					debug!(
@@ -860,7 +859,7 @@ where
 						"Restoring old authority set after block import error: {}", e,
 					);
 					pending_changes.revert();
-					return Err(ConsensusError::ClientImport(e.to_string()))
+					return Err(ConsensusError::ClientImport(e.to_string()));
 				},
 			}
 		};
@@ -951,7 +950,7 @@ where
 					);
 				}
 			},
-			None =>
+			None => {
 				if needs_justification {
 					debug!(
 						target: LOG_TARGET,
@@ -960,7 +959,8 @@ where
 					);
 
 					imported_aux.needs_justification = true;
-				},
+				}
+			},
 		}
 
 		Ok(ImportResult::Imported(imported_aux))
@@ -1055,7 +1055,7 @@ where
 			// justification import pipeline similar to what we do for `BlockImport`. In the
 			// meantime we'll just drop the justification, since this is only used for BEEFY which
 			// is still WIP.
-			return Ok(())
+			return Ok(());
 		}
 
 		if !enacts_change {
@@ -1116,7 +1116,7 @@ where
 						)
 					};
 					aux_res.map_err(|e| ConsensusError::ClientImport(e.to_string()))?;
-					return Ok(())
+					return Ok(());
 				}
 			}
 		}
@@ -1166,7 +1166,7 @@ where
 				// send the command to the voter
 				let _ = self.send_voter_commands.unbounded_send(command);
 			},
-			Err(CommandOrError::Error(e)) =>
+			Err(CommandOrError::Error(e)) => {
 				return Err(match e {
 					Error::Grandpa(error) => ConsensusError::ClientImport(error.to_string()),
 					Error::Network(error) => ConsensusError::ClientImport(error),
@@ -1176,7 +1176,8 @@ where
 					Error::Signing(error) => ConsensusError::ClientImport(error),
 					Error::Timer(error) => ConsensusError::ClientImport(error.to_string()),
 					Error::RuntimeApi(error) => ConsensusError::ClientImport(error.to_string()),
-				}),
+				})
+			},
 			Ok(_) => {
 				assert!(
 					!enacts_change,

@@ -15,6 +15,7 @@ import {
     shieldAccount,
     submitEncrypted,
     waitForFinalizedBlocks,
+    waitForShieldKeysReady,
 } from "../../utils";
 
 describeSuite({
@@ -47,6 +48,7 @@ describeSuite({
 
             await checkRuntime(api);
             await fundShieldAccounts(api, "timing", [alice, bob, charlie, dave, eve, ferdie, one, two]);
+            await waitForShieldKeysReady(api);
         }, 120000);
 
         // This environment runs the four cases concurrently. Every case uses a

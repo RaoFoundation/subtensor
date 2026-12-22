@@ -12,6 +12,7 @@ function reader(overrides = {}) {
     async query(pallet, item, params) {
       switch (item) {
         case 'Account': return { data: { free: 100_000_000_000n } }
+        case 'ColdkeySwapCost': return 100_000_000n
         case 'StakingHotkeys': return ['hotkey']
         case 'BasketClaimed': return -1n
         case 'DeferredBasketDebts': return {}
@@ -263,6 +264,18 @@ test('root claim reserves use the actual sponsored fee account while retaining s
   assert.deepEqual(plan.violations, [])
 })
 
+test('root claim fee preview preserves a 0 NextFeeMultiplier instead of coercing to 1x', async () => {
+  const base = reader()
+  for (const zeroMultiplier of [0n, { bits: 0n }]) {
+    const view = reader({
+      query: async (pallet, item, params) => item === 'NextFeeMultiplier' ? zeroMultiplier : base.query(pallet, item, params),
+      estimateFee: async () => { throw new Error('rpc estimate unavailable') },
+    })
+    const plan = await buildIntent('claim_root_with_hotkey', { hotkey_ss58: 'hotkey' }).prepare(view, context)
+    assert.equal(plan.preview.rootClaim.reservedFeeRao, 0n)
+  }
+})
+
 test('claim and full root unstake use the post-claim u64 cap atomically', async () => {
   const plan = await buildIntent('remove_stake', { hotkey_ss58: 'hotkey', netuid: 0, amount_alpha: 'all', claim: true }).prepare(reader(), context)
   assert.equal(plan.call.call, 'batch_all')
@@ -409,4 +422,93 @@ test('nested multisig and announced proxy weights use the dispatch hotkey identi
     assert.equal(prepared.dispatchOrigin, announced ? 'real' : 'multisig')
     assert.equal(prepared.feePayer, 'coldkey')
   }
+})
+
+test('swap_coldkey falls back to SubtensorModule.KeySwapCost on spec-600 nodes, preserves 0, and propagates RPC errors', async () => {
+  const base = reader()
+
+  // 1. spec-600 fallback via metadata hasStorage === false
+  let constantCalls = 0
+  let queriedColdkeySwapCost = false
+  const spec600MetadataReader = reader({
+    blockHash: async () => '0x' + 'aa'.repeat(32),
+    hasStorage: async (pallet, item) => !(pallet === 'TransactionFeeParameters' && item === 'ColdkeySwapCost'),
+    query: async (pallet, item, params) => {
+      if (pallet === 'TransactionFeeParameters' && item === 'ColdkeySwapCost') {
+        queriedColdkeySwapCost = true
+        throw new Error('should not query absent storage')
+      }
+      return base.query(pallet, item, params)
+    },
+    constant: async (pallet, name) => {
+      constantCalls += 1
+      assert.equal(pallet, 'SubtensorModule')
+      assert.equal(name, 'KeySwapCost')
+      return 100_000_000n
+    },
+  })
+  const fallbackByMetadata = await buildIntent('swap_coldkey', { new_coldkey_ss58: 'dest' }).prepare(spec600MetadataReader, context)
+  assert.equal(queriedColdkeySwapCost, false)
+  assert.equal(constantCalls, 1)
+  assert.equal(fallbackByMetadata.preview.key_swap_cost_rao, 100_000_000n)
+  assert.ok(fallbackByMetadata.effects.includes(`Key swap cost: ${Balance.fromRao(100_000_000n)} recycled on success`))
+
+  // 2. spec-600 fallback via missing-storage error when hasStorage is absent
+  let errorFallbackCalls = 0
+  const spec600ErrorReader = reader({
+    query: async (pallet, item, params) => {
+      if (pallet === 'TransactionFeeParameters' && item === 'ColdkeySwapCost') {
+        throw new Error('TransactionFeeParameters.ColdkeySwapCost not found in this runtime')
+      }
+      return base.query(pallet, item, params)
+    },
+    constant: async (pallet, name) => {
+      errorFallbackCalls += 1
+      assert.equal(pallet, 'SubtensorModule')
+      assert.equal(name, 'KeySwapCost')
+      return 100_000_000n
+    },
+  })
+  const fallbackByError = await buildIntent('swap_coldkey', { new_coldkey_ss58: 'dest' }).prepare(spec600ErrorReader, context)
+  assert.equal(errorFallbackCalls, 1)
+  assert.equal(fallbackByError.preview.key_swap_cost_rao, 100_000_000n)
+
+  // 3. spec-601 explicit 0 cost is preserved without falling back to constant
+  let zeroFallbackCalls = 0
+  const zeroCostReader = reader({
+    blockHash: async () => '0x' + 'bb'.repeat(32),
+    hasStorage: async () => true,
+    query: async (pallet, item, params) => {
+      if (pallet === 'TransactionFeeParameters' && item === 'ColdkeySwapCost') return 0n
+      return base.query(pallet, item, params)
+    },
+    constant: async () => {
+      zeroFallbackCalls += 1
+      return 100_000_000n
+    },
+  })
+  const zeroPlan = await buildIntent('swap_coldkey', { new_coldkey_ss58: 'dest' }).prepare(zeroCostReader, context)
+  assert.equal(zeroFallbackCalls, 0)
+  assert.equal(zeroPlan.preview.key_swap_cost_rao, 0n)
+  assert.ok(zeroPlan.effects.includes(`Key swap cost: ${Balance.fromRao(0n)} recycled on success`))
+
+  // 4. real RPC errors propagate and do NOT fall back to constant
+  let rpcFallbackCalls = 0
+  const rpcErrorReader = reader({
+    query: async (pallet, item, params) => {
+      if (pallet === 'TransactionFeeParameters' && item === 'ColdkeySwapCost') {
+        throw new Error('RPC unavailable')
+      }
+      return base.query(pallet, item, params)
+    },
+    constant: async () => {
+      rpcFallbackCalls += 1
+      return 100_000_000n
+    },
+  })
+  await assert.rejects(
+    buildIntent('swap_coldkey', { new_coldkey_ss58: 'dest' }).prepare(rpcErrorReader, context),
+    /RPC unavailable/,
+  )
+  assert.equal(rpcFallbackCalls, 0)
 })

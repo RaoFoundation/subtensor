@@ -41,7 +41,7 @@ jobs:
     environment:
       name: sccache-writer
       deployment: false
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     timeout-minutes: 120
     env:
       SKIP_WASM_BUILD: 1
@@ -113,7 +113,7 @@ jobs:
     environment:
       name: sccache-writer
       deployment: false
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-heavy
     timeout-minutes: 120
     env:
       CAPTURE_HOST_WARM_SET: >-
@@ -160,6 +160,66 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The pull-request Docker check packages a release-profile binary built for
+  # an explicit target with metadata-hash; no trusted job builds that variant.
+  release-amd64:
+    name: Populate amd64 Docker check cache
+    if: >-
+      (github.event_name == 'push' &&
+       (github.ref == 'refs/heads/devnet' || github.ref == 'refs/heads/testnet')) ||
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    environment:
+      name: sccache-writer
+      deployment: false
+    runs-on: ci-standard
+    timeout-minutes: 120
+    env:
+      CAPTURE_HOST_WARM_SET: >-
+        ${{ github.ref == 'refs/heads/main' &&
+            (github.event_name == 'schedule' ||
+             (github.event_name == 'workflow_dispatch' && inputs.source_ref == 'main')) &&
+            'true' || 'false' }}
+    steps:
+      - name: Check out trusted cache source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || github.sha }}
+
+      - name: Enable exact compiler-key capture
+        if: env.CAPTURE_HOST_WARM_SET == 'true'
+        shell: bash
+        run: |
+          echo "SCCACHE_ERROR_LOG=$RUNNER_TEMP/sccache-warm-release.log" >> "$GITHUB_ENV"
+          echo "SCCACHE_LOG=sccache::compiler::compiler=debug" >> "$GITHUB_ENV"
+
+      - name: Warm amd64 release binary artifacts
+        uses: ./.github/actions/build-production-binary
+        with:
+          arch: amd64
+          target: x86_64-unknown-linux-gnu
+          profile: release
+          sccache-credential-mode: writer
+          sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+          sccache-local-tier: disabled
+
+      - name: Extract exact release compiler object keys
+        if: env.CAPTURE_HOST_WARM_SET == 'true'
+        run: >-
+          .github/scripts/r2-sccache-warmset.py extract
+          "$SCCACHE_ERROR_LOG"
+          "$RUNNER_TEMP/sccache-warm-keys/release.keys"
+
+      - name: Upload release compiler object keys
+        if: env.CAPTURE_HOST_WARM_SET == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sccache-warm-keys-release-${{ github.run_id }}
+          path: ${{ runner.temp }}/sccache-warm-keys/release.keys
+          if-no-files-found: error
+          retention-days: 1
+
   # The Rust SDK E2E localnet image builds a patched node with its own feature
   # set, target, and linker, so no other job produces its compiler objects.
   localnet:
@@ -172,22 +232,34 @@ jobs:
     environment:
       name: sccache-writer
       deployment: false
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     timeout-minutes: 120
     env:
       BUILD_TRIPLE: x86_64-unknown-linux-gnu
       RUNTIME: fast-runtime
+      CAPTURE_HOST_WARM_SET: >-
+        ${{ github.ref == 'refs/heads/main' &&
+            (github.event_name == 'schedule' ||
+             (github.event_name == 'workflow_dispatch' && inputs.source_ref == 'main')) &&
+            'true' || 'false' }}
     steps:
       - name: Check out trusted cache source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || github.sha }}
 
+      - name: Enable exact compiler-key capture
+        if: env.CAPTURE_HOST_WARM_SET == 'true'
+        shell: bash
+        run: |
+          echo "SCCACHE_ERROR_LOG=$RUNNER_TEMP/sccache-warm-localnet.log" >> "$GITHUB_ENV"
+          echo "SCCACHE_LOG=sccache::compiler::compiler=debug" >> "$GITHUB_ENV"
+
       - name: Install Rust and enable trusted R2 writer
         uses: ./.github/actions/rust-setup
         with:
           # Must match the Rust SDK E2E image job; the linker is part of the key.
-          fast-linker: "false"
+          fast-linker: "true"
           sccache-credential-mode: writer
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
@@ -203,20 +275,38 @@ jobs:
             exit 1
           fi
 
-      - name: Warm localnet image node artifacts
-        run: .github/scripts/build-localnet-fast-node.sh
+      - name: Warm localnet image runtime wasm artifacts
+        run: .github/scripts/build-localnet-runtime-wasm.py
 
       - name: Report localnet compiler cache
         if: always()
         run: .github/scripts/sccache-report.sh "Localnet warm compiler cache"
 
+      - name: Extract exact localnet compiler object keys
+        if: env.CAPTURE_HOST_WARM_SET == 'true'
+        run: >-
+          .github/scripts/r2-sccache-warmset.py extract
+          "$SCCACHE_ERROR_LOG"
+          "$RUNNER_TEMP/sccache-warm-keys/localnet.keys"
+
+      - name: Upload localnet compiler object keys
+        if: env.CAPTURE_HOST_WARM_SET == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sccache-warm-keys-localnet-${{ github.run_id }}
+          path: ${{ runner.temp }}/sccache-warm-keys/localnet.keys
+          if-no-files-found: error
+          retention-days: 1
+
   publish-host-warm-set:
     name: Publish bounded host warm set
-    needs: [native, production-amd64]
+    needs: [native, production-amd64, release-amd64, localnet]
     if: >-
       always() &&
       needs.native.result == 'success' &&
       needs.production-amd64.result == 'success' &&
+      needs.release-amd64.result == 'success' &&
+      needs.localnet.result == 'success' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.source_ref == 'main'))
@@ -232,20 +322,32 @@ jobs:
       - name: Check out trusted publisher
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Download production compiler keys
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: sccache-warm-keys-production-${{ github.run_id }}
-          path: ${{ runner.temp }}/sccache-warm-keys/production
-
       - name: Download native compiler keys
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sccache-warm-keys-native-${{ github.run_id }}
           path: ${{ runner.temp }}/sccache-warm-keys/native
 
-      # Production keys are passed first so the node binary remains in the
-      # bounded set even if every native variant together exceeds 6 GiB.
+      - name: Download release compiler keys
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sccache-warm-keys-release-${{ github.run_id }}
+          path: ${{ runner.temp }}/sccache-warm-keys/release
+
+      - name: Download localnet compiler keys
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sccache-warm-keys-localnet-${{ github.run_id }}
+          path: ${{ runner.temp }}/sccache-warm-keys/localnet
+
+      - name: Download production compiler keys
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sccache-warm-keys-production-${{ github.run_id }}
+          path: ${{ runner.temp }}/sccache-warm-keys/production
+
+      # Pull-request workloads are passed first so every PR critical-path build
+      # stays in the bounded warm set ahead of release-only production objects.
       - name: Publish the latest generation-stamped warm-set manifest
         env:
           SCCACHE_BUCKET: subtensor-ci-sccache
@@ -255,5 +357,7 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
         run: >-
           .github/scripts/r2-sccache-warmset.py publish
-          "$RUNNER_TEMP/sccache-warm-keys/production/production.keys"
           "$RUNNER_TEMP/sccache-warm-keys/native/native.keys"
+          "$RUNNER_TEMP/sccache-warm-keys/release/release.keys"
+          "$RUNNER_TEMP/sccache-warm-keys/localnet/localnet.keys"
+          "$RUNNER_TEMP/sccache-warm-keys/production/production.keys"

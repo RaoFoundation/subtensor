@@ -62,9 +62,9 @@
         "pallet": "SubtensorModule",
         "call": "add_collateral",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2812,
-        "end_line": 2825,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2809-L2825",
+        "line": 2909,
+        "end_line": 2922,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2906-L2922",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -195,18 +195,18 @@
         "pallet": "SubtensorModule",
         "call": "add_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 564,
-        "end_line": 571,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L560-L571",
+        "line": 562,
+        "end_line": 569,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L560-L569",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "add_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1510,
-        "end_line": 1527,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1506-L1527",
+        "line": 1539,
+        "end_line": 1556,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1534-L1556",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -280,9 +280,9 @@
         "pallet": "SubtensorModule",
         "call": "add_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1510,
-        "end_line": 1527,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1506-L1527",
+        "line": 1539,
+        "end_line": 1556,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1534-L1556",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -384,9 +384,9 @@
         "pallet": "SubtensorModule",
         "call": "associate_evm_key",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1763,
-        "end_line": 1771,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1753-L1771",
+        "line": 1808,
+        "end_line": 1816,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1798-L1816",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -424,9 +424,9 @@
         "pallet": "SubtensorModule",
         "call": "try_associate_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1701,
-        "end_line": 1707,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1699-L1707",
+        "line": 1746,
+        "end_line": 1752,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1744-L1752",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -580,9 +580,9 @@
         "pallet": "SubtensorModule",
         "call": "register_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2537,
-        "end_line": 2544,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2535-L2544",
+        "line": 2617,
+        "end_line": 2624,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2615-L2624",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -674,9 +674,9 @@
         "pallet": "SubtensorModule",
         "call": "claim_root",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2133,
-        "end_line": 2179,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2129-L2179",
+        "line": 2182,
+        "end_line": 2228,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2178-L2228",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -716,9 +716,9 @@
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2224,
-        "end_line": 2268,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2220-L2268",
+        "line": 2273,
+        "end_line": 2317,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2269-L2317",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -758,9 +758,9 @@
         "pallet": "Lending",
         "call": "close_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1055,
-        "end_line": 1058,
-        "url": "/code/pallets/lending/src/lib.rs#L1053-L1058",
+        "line": 1165,
+        "end_line": 1168,
+        "url": "/code/pallets/lending/src/lib.rs#L1163-L1168",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -805,9 +805,9 @@
         "pallet": "SubtensorModule",
         "call": "close_gamma_deposit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2938,
-        "end_line": 2944,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2936-L2944",
+        "line": 3035,
+        "end_line": 3041,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3033-L3041",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -847,9 +847,9 @@
         "pallet": "Lending",
         "call": "close_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 972,
-        "end_line": 975,
-        "url": "/code/pallets/lending/src/lib.rs#L970-L975",
+        "line": 1073,
+        "end_line": 1076,
+        "url": "/code/pallets/lending/src/lib.rs#L1071-L1076",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -893,9 +893,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 941,
-        "end_line": 948,
-        "url": "/code/pallets/lending/src/lib.rs#L939-L948",
+        "line": 1033,
+        "end_line": 1040,
+        "url": "/code/pallets/lending/src/lib.rs#L1031-L1040",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -961,9 +961,9 @@
         "pallet": "SubtensorModule",
         "call": "commit_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3092,
-        "end_line": 3100,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3090-L3100",
+        "line": 3189,
+        "end_line": 3197,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3187-L3197",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1041,18 +1041,18 @@
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2075,
-        "end_line": 2091,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2073-L2091",
+        "line": 2124,
+        "end_line": 2140,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2122-L2140",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3130,
-        "end_line": 3148,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3128-L3148",
+        "line": 3227,
+        "end_line": 3245,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3225-L3245",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1412,9 +1412,9 @@
         "pallet": "SubtensorModule",
         "call": "deposit_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2985,
-        "end_line": 2993,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2983-L2993",
+        "line": 3082,
+        "end_line": 3090,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3080-L3090",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1452,9 +1452,9 @@
         "pallet": "SubtensorModule",
         "call": "disassociate_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3156,
-        "end_line": 3159,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3154-L3159",
+        "line": 3253,
+        "end_line": 3256,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3251-L3256",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2001,9 +2001,9 @@
         "pallet": "SubtensorModule",
         "call": "lock_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2585,
-        "end_line": 2593,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2583-L2593",
+        "line": 2667,
+        "end_line": 2681,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2663-L2681",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2079,9 +2079,9 @@
         "pallet": "SubtensorModule",
         "call": "mint_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2875,
-        "end_line": 2891,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2873-L2891",
+        "line": 2972,
+        "end_line": 2988,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2970-L2988",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2168,9 +2168,9 @@
         "pallet": "SubtensorModule",
         "call": "mint_gamma_with_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2899,
-        "end_line": 2917,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2897-L2917",
+        "line": 2996,
+        "end_line": 3014,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2994-L3014",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2240,9 +2240,9 @@
         "pallet": "SubtensorModule",
         "call": "move_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2925,
-        "end_line": 2933,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2923-L2933",
+        "line": 3022,
+        "end_line": 3030,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3020-L3030",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2287,9 +2287,9 @@
         "pallet": "SubtensorModule",
         "call": "move_lock",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2609,
-        "end_line": 2616,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2607-L2616",
+        "line": 2698,
+        "end_line": 2705,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2695-L2705",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -2388,27 +2388,27 @@
         "pallet": "SubtensorModule",
         "call": "move_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1344,
-        "end_line": 1365,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1337-L1365",
+        "line": 1347,
+        "end_line": 1373,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1339-L1373",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "move_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1664,
-        "end_line": 1689,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1657-L1689",
+        "line": 1704,
+        "end_line": 1734,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1696-L1734",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2224,
-        "end_line": 2268,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2220-L2268",
+        "line": 2273,
+        "end_line": 2317,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2269-L2317",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
@@ -2512,27 +2512,27 @@
         "pallet": "SubtensorModule",
         "call": "move_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1344,
-        "end_line": 1365,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1337-L1365",
+        "line": 1347,
+        "end_line": 1373,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1339-L1373",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "swap_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1453,
-        "end_line": 1472,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1446-L1472",
+        "line": 1476,
+        "end_line": 1500,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1468-L1500",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "swap_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1624,
-        "end_line": 1647,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1617-L1647",
+        "line": 1658,
+        "end_line": 1686,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1650-L1686",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
@@ -2868,9 +2868,9 @@
         "pallet": "Lending",
         "call": "open_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1031,
-        "end_line": 1048,
-        "url": "/code/pallets/lending/src/lib.rs#L1029-L1048",
+        "line": 1135,
+        "end_line": 1158,
+        "url": "/code/pallets/lending/src/lib.rs#L1130-L1158",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2958,9 +2958,9 @@
         "pallet": "Lending",
         "call": "open_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 955,
-        "end_line": 964,
-        "url": "/code/pallets/lending/src/lib.rs#L953-L964",
+        "line": 1050,
+        "end_line": 1065,
+        "url": "/code/pallets/lending/src/lib.rs#L1045-L1065",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3031,9 +3031,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 925,
-        "end_line": 934,
-        "url": "/code/pallets/lending/src/lib.rs#L923-L934",
+        "line": 1017,
+        "end_line": 1026,
+        "url": "/code/pallets/lending/src/lib.rs#L1015-L1026",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3109,9 +3109,9 @@
         "pallet": "Lending",
         "call": "open_short_with_root_stake",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1112,
-        "end_line": 1122,
-        "url": "/code/pallets/lending/src/lib.rs#L1110-L1122",
+        "line": 1257,
+        "end_line": 1280,
+        "url": "/code/pallets/lending/src/lib.rs#L1252-L1280",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3189,9 +3189,9 @@
         "pallet": "SubtensorModule",
         "call": "pow_register",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 866,
-        "end_line": 875,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L864-L875",
+        "line": 868,
+        "end_line": 877,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L866-L877",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3277,9 +3277,9 @@
         "pallet": "SubtensorModule",
         "call": "register_leased_network",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1886,
-        "end_line": 1892,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1884-L1892",
+        "line": 1935,
+        "end_line": 1941,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1933-L1941",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3317,9 +3317,9 @@
         "pallet": "SubtensorModule",
         "call": "register_network",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1062,
-        "end_line": 1064,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1060-L1064",
+        "line": 1064,
+        "end_line": 1066,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1062-L1066",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3624,26 +3624,26 @@
         "call": "remove_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
         "line": 603,
-        "end_line": 615,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L596-L615",
+        "end_line": 617,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L594-L617",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "remove_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1568,
-        "end_line": 1589,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1561-L1589",
+        "line": 1599,
+        "end_line": 1622,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1590-L1622",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2224,
-        "end_line": 2268,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2220-L2268",
+        "line": 2273,
+        "end_line": 2317,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2269-L2317",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
@@ -3742,9 +3742,9 @@
         "pallet": "SubtensorModule",
         "call": "remove_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1568,
-        "end_line": 1589,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1561-L1589",
+        "line": 1599,
+        "end_line": 1622,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1590-L1622",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
@@ -3752,17 +3752,17 @@
         "call": "remove_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
         "line": 603,
-        "end_line": 615,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L596-L615",
+        "end_line": 617,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L594-L617",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2224,
-        "end_line": 2268,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2220-L2268",
+        "line": 2273,
+        "end_line": 2317,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2269-L2317",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
@@ -3811,9 +3811,9 @@
         "pallet": "SubtensorModule",
         "call": "serve_axon",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 655,
-        "end_line": 678,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L653-L678",
+        "line": 657,
+        "end_line": 680,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L655-L680",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3915,9 +3915,9 @@
         "pallet": "SubtensorModule",
         "call": "reveal_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3105,
-        "end_line": 3125,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3103-L3125",
+        "line": 3202,
+        "end_line": 3222,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3200-L3222",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3955,9 +3955,9 @@
         "pallet": "SubtensorModule",
         "call": "root_register",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 840,
-        "end_line": 848,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L838-L848",
+        "line": 842,
+        "end_line": 850,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L840-L850",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4015,9 +4015,9 @@
         "pallet": "SubtensorModule",
         "call": "serve_axon",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 655,
-        "end_line": 678,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L653-L678",
+        "line": 657,
+        "end_line": 680,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L655-L680",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4080,9 +4080,9 @@
         "pallet": "SubtensorModule",
         "call": "serve_axon_tls",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 721,
-        "end_line": 745,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L719-L745",
+        "line": 723,
+        "end_line": 747,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L721-L747",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4136,9 +4136,9 @@
         "pallet": "SubtensorModule",
         "call": "serve_prometheus",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 763,
-        "end_line": 772,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L761-L772",
+        "line": 765,
+        "end_line": 774,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L763-L774",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4182,9 +4182,9 @@
         "pallet": "SubtensorModule",
         "call": "set_coldkey_auto_stake_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1999,
-        "end_line": 2049,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1997-L2049",
+        "line": 2048,
+        "end_line": 2098,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2046-L2098",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4228,9 +4228,9 @@
         "pallet": "Lending",
         "call": "set_is_buy_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1064,
-        "end_line": 1069,
-        "url": "/code/pallets/lending/src/lib.rs#L1062-L1069",
+        "line": 1192,
+        "end_line": 1197,
+        "url": "/code/pallets/lending/src/lib.rs#L1190-L1197",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4307,9 +4307,9 @@
         "pallet": "Commitments",
         "call": "set_commitment_to",
         "path": "pallets/commitments/src/lib.rs",
-        "line": 640,
-        "end_line": 699,
-        "url": "/code/pallets/commitments/src/lib.rs#L632-L699",
+        "line": 641,
+        "end_line": 708,
+        "url": "/code/pallets/commitments/src/lib.rs#L633-L708",
         "raw_url": "/code/raw/pallets/commitments/src/lib.rs"
       }
     ]
@@ -4362,9 +4362,9 @@
         "pallet": "SubtensorModule",
         "call": "set_childkey_take",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 985,
-        "end_line": 995,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L983-L995",
+        "line": 987,
+        "end_line": 997,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L985-L997",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4413,9 +4413,9 @@
         "pallet": "SubtensorModule",
         "call": "set_children",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1138,
-        "end_line": 1146,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1136-L1146",
+        "line": 1140,
+        "end_line": 1148,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1138-L1148",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4494,45 +4494,45 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3750,
-        "end_line": 3761,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3748-L3761",
+        "line": 3913,
+        "end_line": 3924,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3911-L3924",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_min",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3766,
-        "end_line": 3779,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3764-L3779",
+        "line": 3929,
+        "end_line": 3942,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3927-L3942",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_max",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3784,
-        "end_line": 3797,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3782-L3797",
+        "line": 3947,
+        "end_line": 3960,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3945-L3960",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3802,
-        "end_line": 3817,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3800-L3817",
+        "line": 3965,
+        "end_line": 3980,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3963-L3980",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3822,
-        "end_line": 3834,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3820-L3834",
+        "line": 3985,
+        "end_line": 3997,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3983-L3997",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -4649,9 +4649,9 @@
         "pallet": "SubtensorModule",
         "call": "set_gamma_deposit_daily_spend_cap",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2954,
-        "end_line": 2961,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2952-L2961",
+        "line": 3051,
+        "end_line": 3058,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3049-L3058",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4833,297 +4833,297 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_epoch_consensus",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2121,
-        "end_line": 2143,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2116-L2143",
+        "line": 2174,
+        "end_line": 2196,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2169-L2196",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_tempo",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1798,
-        "end_line": 1802,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1787-L1802",
+        "line": 1851,
+        "end_line": 1855,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1840-L1855",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_immunity_period",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1164,
-        "end_line": 1190,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1162-L1190",
+        "line": 1217,
+        "end_line": 1243,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1215-L1243",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_allowed_weights",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1197,
-        "end_line": 1223,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1195-L1223",
+        "line": 1250,
+        "end_line": 1276,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1248-L1276",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_weights_version_key",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1049,
-        "end_line": 1077,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1047-L1077",
+        "line": 1102,
+        "end_line": 1130,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1100-L1130",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_activity_cutoff_factor",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1373,
-        "end_line": 1387,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1371-L1387",
+        "line": 1426,
+        "end_line": 1440,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1424-L1440",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1508,
-        "end_line": 1540,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1506-L1540",
+        "line": 1561,
+        "end_line": 1593,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1559-L1593",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1547,
-        "end_line": 1579,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1545-L1579",
+        "line": 1600,
+        "end_line": 1632,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1598-L1632",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_moving_average",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1663,
-        "end_line": 1695,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1661-L1695",
+        "line": 1716,
+        "end_line": 1748,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1714-L1748",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_penalty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1702,
-        "end_line": 1726,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1700-L1726",
+        "line": 1755,
+        "end_line": 1779,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1753-L1779",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_serving_rate_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 948,
-        "end_line": 967,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L946-L967",
+        "line": 1001,
+        "end_line": 1020,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L999-L1020",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_interval",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2195,
-        "end_line": 2222,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2193-L2222",
+        "line": 2248,
+        "end_line": 2275,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2246-L2275",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1230,
-        "end_line": 1277,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1228-L1277",
+        "line": 1283,
+        "end_line": 1330,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1281-L1330",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3118,
-        "end_line": 3156,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3116-L3156",
+        "line": 3281,
+        "end_line": 3319,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3279-L3319",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3076,
-        "end_line": 3112,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3074-L3112",
+        "line": 3239,
+        "end_line": 3275,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3237-L3275",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_lock_share",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3232,
-        "end_line": 3265,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3230-L3265",
+        "line": 3395,
+        "end_line": 3428,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3393-L3428",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_drain_ratio",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3275,
-        "end_line": 3314,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3273-L3314",
+        "line": 3438,
+        "end_line": 3477,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3436-L3477",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_adjustment_alpha",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1133,
-        "end_line": 1157,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1131-L1157",
+        "line": 1186,
+        "end_line": 1210,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1184-L1210",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_rho",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1300,
-        "end_line": 1320,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1298-L1320",
+        "line": 1353,
+        "end_line": 1373,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1351-L1373",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_difficulty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1016,
-        "end_line": 1042,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1014-L1042",
+        "line": 1069,
+        "end_line": 1095,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1067-L1095",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_sigmoid_steepness",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2520,
-        "end_line": 2552,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2518-L2552",
+        "line": 2573,
+        "end_line": 2605,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2571-L2605",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_childkey_take_per_subnet",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1966,
-        "end_line": 1998,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1964-L1998",
+        "line": 2019,
+        "end_line": 2051,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2017-L2051",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_immune_neuron_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2706,
-        "end_line": 2724,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2704-L2724",
+        "line": 2771,
+        "end_line": 2789,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2769-L2789",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_values",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2067,
-        "end_line": 2090,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2065-L2090",
+        "line": 2120,
+        "end_line": 2143,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2118-L2143",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2005,
-        "end_line": 2030,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2003-L2030",
+        "line": 2058,
+        "end_line": 2083,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2056-L2083",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_liquid_alpha_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2043,
-        "end_line": 2062,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2041-L2062",
+        "line": 2096,
+        "end_line": 2115,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2094-L2115",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1394,
-        "end_line": 1436,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1392-L1436",
+        "line": 1447,
+        "end_line": 1489,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1445-L1489",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_pow_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1443,
-        "end_line": 1474,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1441-L1474",
+        "line": 1496,
+        "end_line": 1527,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1494-L1527",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3548,
-        "end_line": 3574,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3546-L3574",
+        "line": 3711,
+        "end_line": 3737,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3709-L3737",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_yuma3_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2565,
-        "end_line": 2586,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2563-L2586",
+        "line": 2618,
+        "end_line": 2639,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2616-L2639",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_reset_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2599,
-        "end_line": 2620,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2597-L2620",
+        "line": 2652,
+        "end_line": 2673,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2650-L2673",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_toggle_transfer",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2358,
-        "end_line": 2378,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2356-L2378",
+        "line": 2411,
+        "end_line": 2431,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2409-L2431",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_cut_auto_lock_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3176,
-        "end_line": 3194,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3174-L3194",
+        "line": 3339,
+        "end_line": 3357,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3337-L3357",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5187,9 +5187,9 @@
         "pallet": "SubtensorModule",
         "call": "set_identity",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1164,
-        "end_line": 1184,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1162-L1184",
+        "line": 1166,
+        "end_line": 1186,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1164-L1186",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5256,9 +5256,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1000,
-        "end_line": 1003,
-        "url": "/code/pallets/lending/src/lib.rs#L998-L1003",
+        "line": 1101,
+        "end_line": 1104,
+        "url": "/code/pallets/lending/src/lib.rs#L1099-L1104",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5316,9 +5316,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1020,
-        "end_line": 1023,
-        "url": "/code/pallets/lending/src/lib.rs#L1018-L1023",
+        "line": 1121,
+        "end_line": 1124,
+        "url": "/code/pallets/lending/src/lib.rs#L1119-L1124",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5362,9 +5362,9 @@
         "pallet": "Lending",
         "call": "set_long_yield_per_root_proportion",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1098,
-        "end_line": 1104,
-        "url": "/code/pallets/lending/src/lib.rs#L1096-L1104",
+        "line": 1240,
+        "end_line": 1246,
+        "url": "/code/pallets/lending/src/lib.rs#L1238-L1246",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5408,9 +5408,9 @@
         "pallet": "Lending",
         "call": "set_is_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1010,
-        "end_line": 1015,
-        "url": "/code/pallets/lending/src/lib.rs#L1008-L1015",
+        "line": 1111,
+        "end_line": 1116,
+        "url": "/code/pallets/lending/src/lib.rs#L1109-L1116",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5458,9 +5458,9 @@
         "pallet": "SubtensorModule",
         "call": "set_mech_weight_delegate",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3053,
-        "end_line": 3060,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3051-L3060",
+        "line": 3150,
+        "end_line": 3157,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3148-L3157",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5505,9 +5505,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_mechanism_count",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2767,
-        "end_line": 2787,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2764-L2787",
+        "line": 2832,
+        "end_line": 2852,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2829-L2852",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5565,9 +5565,9 @@
         "pallet": "SubtensorModule",
         "call": "set_min_collateral",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2852,
-        "end_line": 2859,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2850-L2859",
+        "line": 2949,
+        "end_line": 2956,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2947-L2956",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5612,9 +5612,9 @@
         "pallet": "SubtensorModule",
         "call": "set_perpetual_lock",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2625,
-        "end_line": 2632,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2623-L2632",
+        "line": 2715,
+        "end_line": 2722,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2712-L2722",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5654,9 +5654,9 @@
         "pallet": "SubtensorModule",
         "call": "set_reject_locked_alpha",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2680,
-        "end_line": 2685,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2678-L2685",
+        "line": 2770,
+        "end_line": 2775,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2768-L2775",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5696,9 +5696,9 @@
         "pallet": "SubtensorModule",
         "call": "set_reject_staking_hotkey_growth",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2691,
-        "end_line": 2707,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2689-L2707",
+        "line": 2781,
+        "end_line": 2797,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2779-L2797",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5751,9 +5751,9 @@
         "pallet": "SubtensorModule",
         "call": "sudo_set_root_claim_threshold",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2416,
-        "end_line": 2435,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2414-L2435",
+        "line": 2465,
+        "end_line": 2484,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2463-L2484",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5802,9 +5802,9 @@
         "pallet": "SubtensorModule",
         "call": "set_service",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3041,
-        "end_line": 3048,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3039-L3048",
+        "line": 3138,
+        "end_line": 3145,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3136-L3145",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5848,9 +5848,9 @@
         "pallet": "Lending",
         "call": "set_short_funding",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1075,
-        "end_line": 1080,
-        "url": "/code/pallets/lending/src/lib.rs#L1073-L1080",
+        "line": 1203,
+        "end_line": 1208,
+        "url": "/code/pallets/lending/src/lib.rs#L1201-L1208",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5900,9 +5900,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 992,
-        "end_line": 995,
-        "url": "/code/pallets/lending/src/lib.rs#L990-L995",
+        "line": 1093,
+        "end_line": 1096,
+        "url": "/code/pallets/lending/src/lib.rs#L1091-L1096",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5946,9 +5946,9 @@
         "pallet": "Lending",
         "call": "set_short_yield_per_root_proportion",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1086,
-        "end_line": 1092,
-        "url": "/code/pallets/lending/src/lib.rs#L1084-L1092",
+        "line": 1228,
+        "end_line": 1234,
+        "url": "/code/pallets/lending/src/lib.rs#L1226-L1234",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5992,9 +5992,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 982,
-        "end_line": 987,
-        "url": "/code/pallets/lending/src/lib.rs#L980-L987",
+        "line": 1083,
+        "end_line": 1088,
+        "url": "/code/pallets/lending/src/lib.rs#L1081-L1088",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -6046,9 +6046,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3204,
-        "end_line": 3222,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3202-L3222",
+        "line": 3367,
+        "end_line": 3385,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3365-L3385",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6119,9 +6119,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_weights_v2",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3619,
-        "end_line": 3639,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3613-L3639",
+        "line": 3782,
+        "end_line": 3802,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3776-L3802",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6170,9 +6170,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_emission_whitelisted",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3654,
-        "end_line": 3675,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3643-L3675",
+        "line": 3817,
+        "end_line": 3838,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3806-L3838",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6245,9 +6245,9 @@
         "pallet": "SubtensorModule",
         "call": "set_subnet_identity",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1199,
-        "end_line": 1223,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1197-L1223",
+        "line": 1201,
+        "end_line": 1225,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1199-L1225",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6401,27 +6401,27 @@
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2075,
-        "end_line": 2091,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2073-L2091",
+        "line": 2124,
+        "end_line": 2140,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2122-L2140",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "set_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3065,
-        "end_line": 3087,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3063-L3087",
+        "line": 3162,
+        "end_line": 3184,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3160-L3184",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3130,
-        "end_line": 3148,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3128-L3148",
+        "line": 3227,
+        "end_line": 3245,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3225-L3245",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6480,9 +6480,9 @@
         "pallet": "SubtensorModule",
         "call": "spend_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2970,
-        "end_line": 2977,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2968-L2977",
+        "line": 3067,
+        "end_line": 3074,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3065-L3074",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6548,9 +6548,9 @@
         "pallet": "SubtensorModule",
         "call": "add_stake_burn",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2521,
-        "end_line": 2529,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2519-L2529",
+        "line": 2570,
+        "end_line": 2578,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2568-L2578",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6610,9 +6610,9 @@
         "pallet": "SubtensorModule",
         "call": "stake_into_basket",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2309,
-        "end_line": 2318,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2302-L2318",
+        "line": 2358,
+        "end_line": 2367,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2351-L2367",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6652,9 +6652,9 @@
         "pallet": "SubtensorModule",
         "call": "start_call",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1719,
-        "end_line": 1722,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1717-L1722",
+        "line": 1764,
+        "end_line": 1767,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1762-L1767",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6737,9 +6737,9 @@
         "pallet": "SubtensorModule",
         "call": "swap_basket",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2365,
-        "end_line": 2384,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2359-L2384",
+        "line": 2414,
+        "end_line": 2433,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2408-L2433",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6787,9 +6787,9 @@
         "pallet": "SubtensorModule",
         "call": "swap_basket_many",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2397,
-        "end_line": 2406,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2395-L2406",
+        "line": 2446,
+        "end_line": 2455,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2444-L2455",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6833,9 +6833,9 @@
         "pallet": "SubtensorModule",
         "call": "swap_coldkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 940,
-        "end_line": 959,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L938-L959",
+        "line": 942,
+        "end_line": 961,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L940-L961",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6883,9 +6883,9 @@
         "pallet": "SubtensorModule",
         "call": "swap_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 893,
-        "end_line": 900,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L887-L900",
+        "line": 895,
+        "end_line": 902,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L889-L902",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6967,18 +6967,18 @@
         "pallet": "SubtensorModule",
         "call": "swap_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1453,
-        "end_line": 1472,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1446-L1472",
+        "line": 1476,
+        "end_line": 1500,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1468-L1500",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "swap_stake_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1624,
-        "end_line": 1647,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1617-L1647",
+        "line": 1658,
+        "end_line": 1686,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1650-L1686",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -7022,9 +7022,9 @@
         "pallet": "SubtensorModule",
         "call": "terminate_lease",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1909,
-        "end_line": 1915,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1907-L1915",
+        "line": 1958,
+        "end_line": 1964,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1956-L1964",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -7197,9 +7197,9 @@
         "pallet": "SubtensorModule",
         "call": "transfer_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3017,
-        "end_line": 3033,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3015-L3033",
+        "line": 3114,
+        "end_line": 3130,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3112-L3130",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -7282,18 +7282,18 @@
         "pallet": "SubtensorModule",
         "call": "transfer_stake",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1400,
-        "end_line": 1421,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1393-L1421",
+        "line": 1410,
+        "end_line": 1443,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1401-L1443",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "transfer_stake_and_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2748,
-        "end_line": 2771,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2741-L2771",
+        "line": 2840,
+        "end_line": 2868,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2831-L2868",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -7338,9 +7338,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_null_uids_batch",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2852,
-        "end_line": 2876,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2850-L2876",
+        "line": 2917,
+        "end_line": 2941,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2915-L2941",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -7385,9 +7385,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_to_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2825,
-        "end_line": 2845,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2819-L2845",
+        "line": 2890,
+        "end_line": 2910,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2884-L2910",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -7439,18 +7439,18 @@
         "pallet": "SubtensorModule",
         "call": "unstake_all",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1261,
-        "end_line": 1274,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1259-L1274",
+        "line": 1263,
+        "end_line": 1276,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1261-L1276",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "claim_root_with_hotkey",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2224,
-        "end_line": 2268,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2220-L2268",
+        "line": 2273,
+        "end_line": 2317,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2269-L2317",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
@@ -7499,9 +7499,9 @@
         "pallet": "SubtensorModule",
         "call": "unstake_all_alpha",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1301,
-        "end_line": 1318,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1299-L1318",
+        "line": 1303,
+        "end_line": 1320,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1301-L1320",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -7705,9 +7705,9 @@
         "pallet": "SubtensorModule",
         "call": "update_symbol",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 1934,
-        "end_line": 1949,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1932-L1949",
+        "line": 1983,
+        "end_line": 1998,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L1981-L1998",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -7814,9 +7814,9 @@
         "pallet": "SubtensorModule",
         "call": "withdraw_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3000,
-        "end_line": 3007,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2998-L3007",
+        "line": 3097,
+        "end_line": 3104,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3095-L3104",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]

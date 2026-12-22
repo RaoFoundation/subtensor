@@ -440,6 +440,8 @@ pub fn open_long(
         collateral,
         long_hotkey(),
     )
+    .map(|_| ())
+    .map_err(|e| e.error)
 }
 
 /// The buying long of `who` on `netuid`, if it is open.
@@ -462,6 +464,8 @@ pub fn open_buy_long(
         long_hotkey(),
         0,
     )
+    .map(|_| ())
+    .map_err(|e| e.error)
 }
 
 /// [`long_subnet`] with buying longs on as well.

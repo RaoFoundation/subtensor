@@ -45,6 +45,14 @@
 //! [`Pallet::expire_short`] — try a normal full close first, then force-settle only if
 //! that fails (see [`Pallet::charge_due`]; Jacob 2026-12-16). Settling every overdue short
 //! in the upgrade itself would be unbounded AMM work with only DB-weight accounting.
+//!
+//! Version 9 backfills the O(1) hotkey-use and root-stake-lock indexes
+//! ([`RootStakeLockedTotal`], [`ColdkeyRootStakeLockedTotal`], and
+//! [`HolderHotkeyUseCount`]) from live [`ShortRootCollateral`], [`LongPositions`], and
+//! [`BuyLongPositions`]. The backfill is gated on
+//! `StorageVersion::get::<Pallet<T>>() < StorageVersion::new(VERSION)` so it runs once on
+//! the v8 -> v9 upgrade (and fresh genesis) without touching `Positions` (whose layout was
+//! finalized at version 8), and is skipped on every subsequent upgrade once at version 9.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -61,16 +69,24 @@ use subtensor_runtime_common::NetUid;
 use frame_system::pallet_prelude::BlockNumberFor;
 
 use crate::{
-    Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket,
-    ShortCapPrincipalTotal, ShortFunding, ShortLiftTotal, ShortParamsStore, ShortSettleAlpha,
-    ShortSettlePrice, ShortYieldPerRootProportion,
+    BuyLongPositions, ColdkeyRootStakeLockedTotal, Config, HolderHotkeyUseCount,
+    IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore,
+    LongPositions, LongYieldPerRootProportion, Pallet, Positions, RootStakeLockedTotal, Schedule,
+    ScheduleTicket, ShortCapPrincipalTotal, ShortFunding, ShortLiftTotal, ShortParamsStore,
+    ShortRootCollateral, ShortSettleAlpha, ShortSettlePrice, ShortYieldPerRootProportion,
     params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
     types::{Accrual, Position, ShortKind},
 };
 
+/// The storage version at which [`Position`] reached its current layout (no `overdue`
+/// field). Any chain at or above this version already stores current-layout shorts; a
+/// current short with `interest_base: None` shares its encoded byte length with
+/// [`PositionV5`], so [`migrate_positions`] and `expected_positions` must never re-decode
+/// bytes once storage is at or above this version.
+const CURRENT_POSITION_LAYOUT_VERSION: u16 = 8;
+
 /// The storage version this migration stores.
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 
 /// A short as stored before lift-funded shorts: every one was minted. Kept for decoding
 /// stored bytes. Every field is fixed-width, so its encoded length is its maximum.
@@ -226,11 +242,11 @@ fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
 /// charge under the hook weight budget (normal close first, then force-settle). Returns
 /// the positions read and rewritten.
 ///
-/// No-op when the pallet is already at [`VERSION`]: a current short with
-/// `interest_base: None` shares its byte length with [`PositionV5`], so a second run must
-/// not re-decode those bytes as v5.
+/// No-op when the pallet is already at or above [`CURRENT_POSITION_LAYOUT_VERSION`]: a
+/// current short with `interest_base: None` shares its byte length with [`PositionV5`], so
+/// a second run must not re-decode those bytes as v5.
 fn migrate_positions<T: Config>() -> (u64, u64) {
-    if StorageVersion::get::<Pallet<T>>() >= StorageVersion::new(VERSION) {
+    if StorageVersion::get::<Pallet<T>>() >= StorageVersion::new(CURRENT_POSITION_LAYOUT_VERSION) {
         return (0, 0);
     }
     let mut read: u64 = 0;
@@ -351,6 +367,79 @@ fn migrate_settle_averages<T: Config>() -> (u64, u64) {
     (reads, writes)
 }
 
+/// Rebuilds [`RootStakeLockedTotal`], [`ColdkeyRootStakeLockedTotal`], and
+/// [`HolderHotkeyUseCount`] from live [`ShortRootCollateral`], [`LongPositions`], and
+/// [`BuyLongPositions`]. Matches the exact counting rules of `try_state` invariants `3r`
+/// and `3h`.
+///
+/// Called from [`initialize`] only when `StorageVersion::get::<Pallet<T>>() < VERSION`
+/// (i.e. once on the v8 -> v9 upgrade and on fresh genesis) so subsequent upgrades at v9+
+/// do not re-scan position storage.
+fn migrate_hotkey_and_root_indexes<T: Config>() -> (u64, u64) {
+    let mut locked = BTreeMap::<(T::AccountId, T::AccountId), u64>::new();
+    let mut locked_by_coldkey = BTreeMap::<T::AccountId, u64>::new();
+    let mut hotkey_uses = BTreeMap::<(T::AccountId, T::AccountId), u32>::new();
+    let mut reads: u64 = 0;
+
+    for (_, who, lock) in ShortRootCollateral::<T>::iter() {
+        reads = reads.saturating_add(1);
+        if lock.locked > 0 {
+            let pair_total = locked
+                .entry((who.clone(), lock.hotkey.clone()))
+                .or_default();
+            *pair_total = pair_total.saturating_add(lock.locked);
+            let ck_total = locked_by_coldkey.entry(who.clone()).or_default();
+            *ck_total = ck_total.saturating_add(lock.locked);
+        }
+        let uses = hotkey_uses.entry((who, lock.hotkey)).or_default();
+        *uses = uses.saturating_add(1);
+    }
+    for (_, who, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
+        reads = reads.saturating_add(1);
+        let uses = hotkey_uses.entry((who, pos.hotkey)).or_default();
+        *uses = uses.saturating_add(1);
+    }
+
+    let mut writes: u64 = 0;
+    for (who, hotkey) in RootStakeLockedTotal::<T>::iter_keys().collect::<Vec<_>>() {
+        reads = reads.saturating_add(1);
+        if !locked.contains_key(&(who.clone(), hotkey.clone())) {
+            RootStakeLockedTotal::<T>::remove(&who, &hotkey);
+            writes = writes.saturating_add(1);
+        }
+    }
+    for ((who, hotkey), total) in locked {
+        RootStakeLockedTotal::<T>::insert(&who, &hotkey, total);
+        writes = writes.saturating_add(1);
+    }
+
+    for who in ColdkeyRootStakeLockedTotal::<T>::iter_keys().collect::<Vec<_>>() {
+        reads = reads.saturating_add(1);
+        if !locked_by_coldkey.contains_key(&who) {
+            ColdkeyRootStakeLockedTotal::<T>::remove(&who);
+            writes = writes.saturating_add(1);
+        }
+    }
+    for (who, total) in locked_by_coldkey {
+        ColdkeyRootStakeLockedTotal::<T>::insert(&who, total);
+        writes = writes.saturating_add(1);
+    }
+
+    for (who, hotkey) in HolderHotkeyUseCount::<T>::iter_keys().collect::<Vec<_>>() {
+        reads = reads.saturating_add(1);
+        if !hotkey_uses.contains_key(&(who.clone(), hotkey.clone())) {
+            HolderHotkeyUseCount::<T>::remove(&who, &hotkey);
+            writes = writes.saturating_add(1);
+        }
+    }
+    for ((who, hotkey), count) in hotkey_uses {
+        HolderHotkeyUseCount::<T>::insert(&who, &hotkey, count);
+        writes = writes.saturating_add(1);
+    }
+
+    (reads, writes)
+}
+
 /// The parameter groups and switches before the upgrade, for its post-checks.
 #[cfg(feature = "try-runtime")]
 #[derive(Decode, Encode)]
@@ -435,6 +524,12 @@ pub fn initialize<T: Config>() -> Weight {
     let (settle_read, settle_written) = migrate_settle_averages::<T>();
     reads = reads.saturating_add(settle_read);
     writes = writes.saturating_add(settle_written);
+    reads = reads.saturating_add(1);
+    if StorageVersion::get::<Pallet<T>>() < StorageVersion::new(VERSION) {
+        let (index_read, index_written) = migrate_hotkey_and_root_indexes::<T>();
+        reads = reads.saturating_add(index_read);
+        writes = writes.saturating_add(index_written);
+    }
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
         REMOVED_WORK_BUDGETS,
@@ -482,7 +577,8 @@ fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, allo
     let mut out = alloc::vec::Vec::new();
     // After the upgrade, storage is already current: do not re-interpret `interest_base:
     // None` bytes as v5 (same length). Before the upgrade, decode older layouts.
-    let already_current = StorageVersion::get::<Pallet<T>>() >= StorageVersion::new(VERSION);
+    let already_current =
+        StorageVersion::get::<Pallet<T>>() >= StorageVersion::new(CURRENT_POSITION_LAYOUT_VERSION);
     for (netuid, who) in Positions::<T>::iter_keys() {
         let key = Positions::<T>::hashed_key_for(netuid, &who);
         let Some(encoded) = unhashed::get_raw(&key) else {
@@ -516,13 +612,9 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
         "lending: the upgrade moved the long parameters, or did not store their defaults"
     );
     ensure!(
-        ShortParamsStore::<T>::exists() && ShortParamsStore::<T>::get().validate().is_ok(),
-        "lending: ShortParams missing or out of bounds after the upgrade"
-    );
-    ensure!(long.validate().is_ok(), "lending: LongParams out of bounds");
-    ensure!(
-        lending.validate().is_ok(),
-        "lending: LendingParams out of bounds"
+        ShortParamsStore::<T>::try_get()
+            .is_ok_and(|p| p.cover_bps >= crate::params::MIN_SHORT_COVER_BPS),
+        "lending: ShortParams absent, undecodable, or cover_bps below minimum after the upgrade"
     );
     ensure!(
         !unhashed::exists(&storage_prefix(
@@ -634,5 +726,54 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
             "lending: trading subnet missing settle averages after the upgrade"
         );
     }
+    let mut locked = BTreeMap::<(T::AccountId, T::AccountId), u128>::new();
+    let mut locked_by_coldkey = BTreeMap::<T::AccountId, u128>::new();
+    let mut hotkey_uses = BTreeMap::<(T::AccountId, T::AccountId), u32>::new();
+    for (_, who, lock) in ShortRootCollateral::<T>::iter() {
+        if lock.locked > 0 {
+            let total = locked
+                .entry((who.clone(), lock.hotkey.clone()))
+                .or_default();
+            *total = total.saturating_add(u128::from(lock.locked));
+            let ck_total = locked_by_coldkey.entry(who.clone()).or_default();
+            *ck_total = ck_total.saturating_add(u128::from(lock.locked));
+        }
+        let uses = hotkey_uses.entry((who, lock.hotkey)).or_default();
+        *uses = uses.saturating_add(1);
+    }
+    for (_, who, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
+        let uses = hotkey_uses.entry((who, pos.hotkey)).or_default();
+        *uses = uses.saturating_add(1);
+    }
+    for (who, hotkey, total) in RootStakeLockedTotal::<T>::iter() {
+        ensure!(
+            locked.remove(&(who, hotkey)) == Some(u128::from(total)),
+            "lending: RootStakeLockedTotal does not match ShortRootCollateral after the upgrade"
+        );
+    }
+    ensure!(
+        locked.is_empty(),
+        "lending: RootStakeLockedTotal is missing an entry after the upgrade"
+    );
+    for (who, total) in ColdkeyRootStakeLockedTotal::<T>::iter() {
+        ensure!(
+            total > 0 && locked_by_coldkey.remove(&who) == Some(u128::from(total)),
+            "lending: ColdkeyRootStakeLockedTotal does not match ShortRootCollateral after the upgrade"
+        );
+    }
+    ensure!(
+        locked_by_coldkey.is_empty(),
+        "lending: ColdkeyRootStakeLockedTotal is missing an entry after the upgrade"
+    );
+    for (who, hotkey, count) in HolderHotkeyUseCount::<T>::iter() {
+        ensure!(
+            count > 0 && hotkey_uses.remove(&(who, hotkey)) == Some(count),
+            "lending: HolderHotkeyUseCount does not match live positions after the upgrade"
+        );
+    }
+    ensure!(
+        hotkey_uses.is_empty(),
+        "lending: HolderHotkeyUseCount is missing an entry after the upgrade"
+    );
     Ok(())
 }

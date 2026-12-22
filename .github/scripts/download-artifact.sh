@@ -25,11 +25,8 @@ output_file="$6"
 [[ -n "$destination" && "$destination" != / ]] || usage
 case "$artifact_name" in
   mainnet-snapshot|try-runtime-snap-v0.10.1-mainnet|try-runtime-snap-v0.10.1-testnet|try-runtime-snap-v0.10.1-devnet) ;;
-  "node-subtensor-release-${GITHUB_SHA:-invalid}")
-    [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || usage
-    ;;
-  # Base-commit localnet nodes for build-node-reusing-base.py.
-  binaries-x86_64-unknown-linux-gnu-fast-runtime|binaries-x86_64-unknown-linux-gnu-non-fast-runtime) ;;
+  # Base-commit nodes for build-node-reusing-base.py.
+  node-subtensor-fast|node-subtensor-release) ;;
   *) echo "artifact is outside the host-cache allowlist: $artifact_name" >&2; exit 2 ;;
 esac
 

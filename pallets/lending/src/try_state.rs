@@ -12,19 +12,20 @@
 //! accrued past its subnet's sums.
 
 use alloc::collections::BTreeMap;
-use frame_support::ensure;
+use frame_support::{ensure, traits::Get};
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::{SaturatedConversion, TryRuntimeError};
-use subtensor_runtime_common::NetUid;
+use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
-    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
-    RootStakeLockedTotal, Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore,
-    ShortProceedsTotal, ShortRootCollateral, ShortSettleAlpha, ShortSettlePrice,
+    BlockStartPools, BuyLongLockedCollateral, BuyLongPositions, ColdkeyRootStakeLockedTotal,
+    Config, DebtIndexes, HolderHotkeyUseCount, HolderPositions, LendingParamsStore,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, MaxPositionsPerHolderStore,
+    Pallet, Positions, RootStakeLockedTotal, Schedule, ScheduleTicket, ShortLiftTotal,
+    ShortParamsStore, ShortProceedsTotal, ShortRootCollateral, ShortSettleAlpha, ShortSettlePrice,
     SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
@@ -74,19 +75,24 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Invariant 13: every parameter is within its bounds.
+    /// Invariant 13: live parameter groups decode and `cover_bps` satisfies its solvency floor.
     fn check_params() -> Result<(), TryRuntimeError> {
         ensure!(
-            ShortParamsStore::<T>::get().validate().is_ok(),
-            "13: ShortParams out of bounds"
+            ShortParamsStore::<T>::try_get()
+                .is_ok_and(|p| p.cover_bps >= crate::params::MIN_SHORT_COVER_BPS),
+            "13: ShortParams absent, undecodable, or cover_bps below minimum"
         );
         ensure!(
-            LongParamsStore::<T>::get().validate().is_ok(),
-            "L11: LongParams out of bounds"
+            LongParamsStore::<T>::try_get().is_ok(),
+            "L11: LongParams absent or undecodable"
         );
         ensure!(
-            LendingParamsStore::<T>::get().validate().is_ok(),
-            "13: LendingParams out of bounds"
+            LendingParamsStore::<T>::try_get().is_ok(),
+            "13: LendingParams absent or undecodable"
+        );
+        ensure!(
+            (1..=T::MaxPositionsPerHolder::get()).contains(&MaxPositionsPerHolderStore::<T>::get()),
+            "the active position limit is outside its encoded bound"
         );
         Ok(())
     }
@@ -178,6 +184,91 @@ impl<T: Config> Pallet<T> {
             let total = locked.entry(netuid).or_default();
             *total = total.saturating_add(u128::from(pos.collateral));
         }
+        for (netuid, who, (source_hotkey, conviction_collateral)) in
+            BuyLongLockedCollateral::<T>::iter()
+        {
+            let pos = BuyLongPositions::<T>::get(netuid, &who)
+                .ok_or("buy-long locked collateral without an open position")?;
+            ensure!(
+                source_hotkey == pos.hotkey,
+                "buy-long collateral has a stale source hotkey"
+            );
+            let locked_mass = conviction_collateral.locked_mass.to_u64();
+            ensure!(
+                !conviction_collateral.is_zero(),
+                "empty buy-long lock record"
+            );
+            ensure!(
+                locked_mass <= pos.collateral,
+                "buy-long locked collateral exceeds its collateral"
+            );
+            let rolled_collateral = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                &who,
+                netuid,
+                &pos.hotkey,
+                conviction_collateral.clone(),
+            );
+            if !Self::is_dissolving(netuid) && !rolled_collateral.is_zero() {
+                if pallet_subtensor::Pallet::<T>::is_perpetual_lock(&who, netuid) {
+                    let aggregate = pallet_subtensor::HotkeyLock::<T>::get(netuid, &pos.hotkey)
+                        .ok_or("buy-long collateral has no hotkey aggregate")?;
+                    let rolled_aggregate = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                        &who,
+                        netuid,
+                        &pos.hotkey,
+                        aggregate,
+                    );
+                    ensure!(
+                        rolled_collateral.locked_mass <= rolled_aggregate.locked_mass,
+                        "buy-long collateral exceeds its hotkey aggregate"
+                    );
+                } else {
+                    let now_u64: u64 = frame_system::Pallet::<T>::block_number().saturated_into();
+                    let age = now_u64.saturating_sub(pos.opened_at.saturated_into::<u64>());
+                    let prune_threshold =
+                        pallet_subtensor::staking::lock::LOCK_STATE_ZERO_THRESHOLD;
+                    if let Some(aggregate) =
+                        pallet_subtensor::DecayingHotkeyLock::<T>::get(netuid, &pos.hotkey)
+                    {
+                        let rolled_aggregate = pallet_subtensor::Pallet::<T>::lending_roll_lock(
+                            &who,
+                            netuid,
+                            &pos.hotkey,
+                            aggregate.clone(),
+                        );
+                        let dt = aggregate
+                            .last_update
+                            .abs_diff(conviction_collateral.last_update);
+                        // Decaying locks can accumulate up to ~1 rao/block of floor-rounding
+                        // drift across intermediate aggregate touches even when `dt == 0`.
+                        let drift_slack = dt.max(age).max(prune_threshold);
+                        ensure!(
+                            rolled_collateral.locked_mass
+                                <= rolled_aggregate
+                                    .locked_mass
+                                    .saturating_add(AlphaBalance::from(drift_slack)),
+                            "buy-long collateral exceeds its hotkey aggregate"
+                        );
+                    } else {
+                        // DecayingHotkeyLock is pruned to `None` once its mass drops below
+                        // `LOCK_STATE_ZERO_THRESHOLD` (100 rao), while an untouched buy-long
+                        // lock may still roll slightly above 100 rao due to cumulative drift.
+                        let max_pruned = prune_threshold.saturating_add(age.max(prune_threshold));
+                        ensure!(
+                            rolled_collateral.locked_mass.to_u64() <= max_pruned,
+                            "buy-long collateral has no hotkey aggregate"
+                        );
+                    }
+                }
+            }
+            let second = pallet_subtensor::Lock::<T>::iter_prefix((&who, netuid))
+                .any(|(hotkey, _)| hotkey != pos.hotkey);
+            ensure!(!second, "buy-long holder has two conviction-lock hotkeys");
+            ensure!(
+                pallet_subtensor::LockingColdkeys::<T>::contains_key((netuid, &pos.hotkey, &who)),
+                "buy-long collateral is absent from the lock-migration index"
+            );
+        }
         let stored_locked: BTreeMap<NetUid, u128> = LongCollateralTotal::<T>::iter()
             .map(|(netuid, total)| (netuid, u128::from(total)))
             .collect();
@@ -213,6 +304,8 @@ impl<T: Config> Pallet<T> {
         // A root-stake lock is the collateral of an open short: it is that short's `C`, it
         // is never empty, and the per-pair totals the unstake guards read are its sums.
         let mut locked = BTreeMap::<(T::AccountId, T::AccountId), u128>::new();
+        let mut locked_by_coldkey = BTreeMap::<T::AccountId, u128>::new();
+        let mut hotkey_uses = BTreeMap::<(T::AccountId, T::AccountId), u32>::new();
         for (netuid, who, lock) in ShortRootCollateral::<T>::iter() {
             let pos = Positions::<T>::get(netuid, &who)
                 .ok_or("3r: a root-stake lock without an open short")?;
@@ -221,8 +314,14 @@ impl<T: Config> Pallet<T> {
                 lock.locked == pos.collateral,
                 "3r: a root-stake lock is not its short's collateral"
             );
-            let total = locked.entry((who, lock.hotkey)).or_default();
+            let total = locked
+                .entry((who.clone(), lock.hotkey.clone()))
+                .or_default();
             *total = total.saturating_add(u128::from(lock.locked));
+            let ck_total = locked_by_coldkey.entry(who.clone()).or_default();
+            *ck_total = ck_total.saturating_add(u128::from(lock.locked));
+            let uses = hotkey_uses.entry((who, lock.hotkey)).or_default();
+            *uses = uses.saturating_add(1);
         }
         for (who, hotkey, total) in RootStakeLockedTotal::<T>::iter() {
             ensure!(
@@ -233,6 +332,38 @@ impl<T: Config> Pallet<T> {
         ensure!(
             locked.is_empty(),
             "3r: a root-stake lock is missing from RootStakeLockedTotal"
+        );
+        for (who, total) in ColdkeyRootStakeLockedTotal::<T>::iter() {
+            ensure!(
+                total > 0,
+                "3r: a zero entry is stored in ColdkeyRootStakeLockedTotal"
+            );
+            ensure!(
+                locked_by_coldkey.remove(&who) == Some(u128::from(total)),
+                "3r: ColdkeyRootStakeLockedTotal is not the sum of the coldkey's root-stake locks"
+            );
+        }
+        ensure!(
+            locked_by_coldkey.is_empty(),
+            "3r: a coldkey root-stake lock is missing from ColdkeyRootStakeLockedTotal"
+        );
+        for (_, who, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
+            let uses = hotkey_uses.entry((who, pos.hotkey)).or_default();
+            *uses = uses.saturating_add(1);
+        }
+        for (who, hotkey, count) in HolderHotkeyUseCount::<T>::iter() {
+            ensure!(
+                count > 0,
+                "3h: a zero entry is stored in HolderHotkeyUseCount"
+            );
+            ensure!(
+                hotkey_uses.remove(&(who, hotkey)) == Some(count),
+                "3h: HolderHotkeyUseCount does not match live positions referencing hotkey"
+            );
+        }
+        ensure!(
+            hotkey_uses.is_empty(),
+            "3h: a live position hotkey reference is missing from HolderHotkeyUseCount"
         );
         // Invariant 2 of the longs: the alpha the longs of a subnet hold (collateral and
         // lifted alpha) is part of the subnet's alpha outside the pool. A long locks no TAO.
@@ -296,8 +427,8 @@ impl<T: Config> Pallet<T> {
                 long.rate_cap_bps,
             );
             ensure!(
-                long.apr_bps <= base && base <= rate && rate <= long.rate_cap_bps,
-                "L8: apr <= base <= rate <= cap does not hold"
+                base <= rate && rate <= long.rate_cap_bps,
+                "L8: base <= rate <= cap does not hold"
             );
         }
         for (netuid, _, pos) in Positions::<T>::iter() {

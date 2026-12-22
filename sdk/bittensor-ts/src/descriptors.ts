@@ -164,6 +164,24 @@ export const storage = Object.freeze({
     EmissionBarRank: ["SubtensorModule", "EmissionBarRank"] as const,
     EmissionGateExponent: ["SubtensorModule", "EmissionGateExponent"] as const,
     EmissionGateBar: ["SubtensorModule", "EmissionGateBar"] as const,
+    FlowStartBlock: ["SubtensorModule", "FlowStartBlock"] as const,
+    FlowGateEnabled: ["SubtensorModule", "FlowGateEnabled"] as const,
+    FlowDecayRate: ["SubtensorModule", "FlowDecayRate"] as const,
+    FlowDecayCheckpoint: ["SubtensorModule", "FlowDecayCheckpoint"] as const,
+    FlowMaturityCheckpoint: ["SubtensorModule", "FlowMaturityCheckpoint"] as const,
+    FlowGateTemperature: ["SubtensorModule", "FlowGateTemperature"] as const,
+    PriceGateEnabled: ["SubtensorModule", "PriceGateEnabled"] as const,
+    FlowPriceMaturityLambda: ["SubtensorModule", "FlowPriceMaturityLambda"] as const,
+    SubnetInitialFunding: ["SubtensorModule", "SubnetInitialFunding"] as const,
+    FlowMaturityRate: ["SubtensorModule", "FlowMaturityRate"] as const,
+    FlowCoverCapBps: ["SubtensorModule", "FlowCoverCapBps"] as const,
+    FlowShortMinHold: ["SubtensorModule", "FlowShortMinHold"] as const,
+    FlowPendingCoverBps: ["SubtensorModule", "FlowPendingCoverBps"] as const,
+    FlowBurnBonusBps: ["SubtensorModule", "FlowBurnBonusBps"] as const,
+    FlowLockBonusBps: ["SubtensorModule", "FlowLockBonusBps"] as const,
+    FlowNetLast: ["SubtensorModule", "FlowNetLast"] as const,
+    FlowNet: ["SubtensorModule", "FlowNet"] as const,
+    FlowUnmatured: ["SubtensorModule", "FlowUnmatured"] as const,
     FlowEmaSmoothingFactor: ["SubtensorModule", "FlowEmaSmoothingFactor"] as const,
     UsedWork: ["SubtensorModule", "UsedWork"] as const,
     MaxRegistrationsPerBlock: ["SubtensorModule", "MaxRegistrationsPerBlock"] as const,
@@ -215,6 +233,8 @@ export const storage = Object.freeze({
     SavedYumaMaxAllowedValidators: ["SubtensorModule", "SavedYumaMaxAllowedValidators"] as const,
     SubnetOwner: ["SubtensorModule", "SubnetOwner"] as const,
     SubnetOwnerHotkey: ["SubtensorModule", "SubnetOwnerHotkey"] as const,
+    LastOwnerHotkeyLostBlock: ["SubtensorModule", "LastOwnerHotkeyLostBlock"] as const,
+    LastOwnerHotkeyPromotedBlock: ["SubtensorModule", "LastOwnerHotkeyPromotedBlock"] as const,
     RecycleOrBurn: ["SubtensorModule", "RecycleOrBurn"] as const,
     ServingRateLimit: ["SubtensorModule", "ServingRateLimit"] as const,
     Rho: ["SubtensorModule", "Rho"] as const,
@@ -301,6 +321,7 @@ export const storage = Object.freeze({
     LastTxBlockDelegateTake: ["SubtensorModule", "LastTxBlockDelegateTake"] as const,
     StakeThreshold: ["SubtensorModule", "StakeThreshold"] as const,
     PoolLiquidityTaxBps: ["SubtensorModule", "PoolLiquidityTaxBps"] as const,
+    PendingPoolLiquidityTax: ["SubtensorModule", "PendingPoolLiquidityTax"] as const,
     StakerYieldHalfLifeBlocks: ["SubtensorModule", "StakerYieldHalfLifeBlocks"] as const,
     SubnetStakerYieldEma: ["SubtensorModule", "SubnetStakerYieldEma"] as const,
     SubnetStakerYieldStakePeak: ["SubtensorModule", "SubnetStakerYieldStakePeak"] as const,
@@ -502,6 +523,7 @@ export const storage = Object.freeze({
     PreimageOwned: ["Crowdloan", "PreimageOwned"] as const,
   }),
   Swap: Object.freeze({
+    DefaultFeeRateStore: ["Swap", "DefaultFeeRateStore"] as const,
     FeeRate: ["Swap", "FeeRate"] as const,
     SwapBalancer: ["Swap", "SwapBalancer"] as const,
     PalSwapInitialized: ["Swap", "PalSwapInitialized"] as const,
@@ -585,12 +607,19 @@ export const storage = Object.freeze({
     LongParamsStore: ["Lending", "LongParamsStore"] as const,
     LendingParamsStore: ["Lending", "LendingParamsStore"] as const,
     Positions: ["Lending", "Positions"] as const,
+    ShortFlowOpened: ["Lending", "ShortFlowOpened"] as const,
+    LongFlowOpened: ["Lending", "LongFlowOpened"] as const,
     ShortRootCollateral: ["Lending", "ShortRootCollateral"] as const,
     RootStakeLockedTotal: ["Lending", "RootStakeLockedTotal"] as const,
+    ColdkeyRootStakeLockedTotal: ["Lending", "ColdkeyRootStakeLockedTotal"] as const,
+    HolderHotkeyUseCount: ["Lending", "HolderHotkeyUseCount"] as const,
     LongPositions: ["Lending", "LongPositions"] as const,
     BuyLongPositions: ["Lending", "BuyLongPositions"] as const,
+    BuyLongLockedCollateral: ["Lending", "BuyLongLockedCollateral"] as const,
+    MaxPositionsPerHolderStore: ["Lending", "MaxPositionsPerHolderStore"] as const,
     HolderPositions: ["Lending", "HolderPositions"] as const,
     TotalPositions: ["Lending", "TotalPositions"] as const,
+    OpensInBlock: ["Lending", "OpensInBlock"] as const,
     SyntheticOutstanding: ["Lending", "SyntheticOutstanding"] as const,
     ShortSettlePrice: ["Lending", "ShortSettlePrice"] as const,
     ShortSettleAlpha: ["Lending", "ShortSettleAlpha"] as const,
@@ -606,6 +635,13 @@ export const storage = Object.freeze({
     BlockStartPools: ["Lending", "BlockStartPools"] as const,
     Schedule: ["Lending", "Schedule"] as const,
     ScheduleTicket: ["Lending", "ScheduleTicket"] as const,
+  }),
+  TransactionFeeParameters: Object.freeze({
+    WeightFeePerRefTime: ["TransactionFeeParameters", "WeightFeePerRefTime"] as const,
+    LengthFeePerByte: ["TransactionFeeParameters", "LengthFeePerByte"] as const,
+    MinimumFeeMultiplier: ["TransactionFeeParameters", "MinimumFeeMultiplier"] as const,
+    ColdkeySwapCost: ["TransactionFeeParameters", "ColdkeySwapCost"] as const,
+    HotkeySwapCost: ["TransactionFeeParameters", "HotkeySwapCost"] as const,
   }),
 })
 
@@ -992,6 +1028,11 @@ export const runtimeApi = Object.freeze({
     get_subnet_hyperparams_v3: ["SubnetInfoRuntimeApi", "get_subnet_hyperparams_v3"] as const,
     get_subnet_emission_weights: ["SubnetInfoRuntimeApi", "get_subnet_emission_weights"] as const,
     get_subnet_emission_weights_v2: ["SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2"] as const,
+    get_credited_flow: ["SubnetInfoRuntimeApi", "get_credited_flow"] as const,
+    get_all_credited_flow: ["SubnetInfoRuntimeApi", "get_all_credited_flow"] as const,
+    get_emission_gate_info: ["SubnetInfoRuntimeApi", "get_emission_gate_info"] as const,
+    get_all_emission_gate_info: ["SubnetInfoRuntimeApi", "get_all_emission_gate_info"] as const,
+    get_flow_params: ["SubnetInfoRuntimeApi", "get_flow_params"] as const,
   }),
   SubnetRegistrationRuntimeApi: Object.freeze({
     get_network_registration_cost: ["SubnetRegistrationRuntimeApi", "get_network_registration_cost"] as const,
@@ -1067,6 +1108,7 @@ export const calls = Object.freeze({
   SubtensorModule: Object.freeze({
     add_collateral(netuid: number, hotkey: string | Uint8Array, alpha: bigint | number | string, limit_price: bigint | number | string): GeneratedCall { return ["SubtensorModule", "add_collateral", { "netuid": netuid, "hotkey": hotkey, "alpha": alpha, "limit_price": limit_price }] },
     add_stake(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string): GeneratedCall { return ["SubtensorModule", "add_stake", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked }] },
+    add_stake_and_lock(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string, limit_price: ScaleValue, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "add_stake_and_lock", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked, "limit_price": limit_price, "allow_partial": allow_partial }] },
     add_stake_burn(hotkey: string | Uint8Array, netuid: number, amount: bigint | number | string, limit: ScaleValue): GeneratedCall { return ["SubtensorModule", "add_stake_burn", { "hotkey": hotkey, "netuid": netuid, "amount": amount, "limit": limit }] },
     add_stake_limit(hotkey: string | Uint8Array, netuid: number, amount_staked: bigint | number | string, limit_price: bigint | number | string, allow_partial: boolean): GeneratedCall { return ["SubtensorModule", "add_stake_limit", { "hotkey": hotkey, "netuid": netuid, "amount_staked": amount_staked, "limit_price": limit_price, "allow_partial": allow_partial }] },
     associate_evm_key(netuid: number, evm_key: string | Uint8Array, block_number: bigint | number | string, signature: ScaleValue): GeneratedCall { return ["SubtensorModule", "associate_evm_key", { "netuid": netuid, "evm_key": evm_key, "block_number": block_number, "signature": signature }] },
@@ -1141,6 +1183,7 @@ export const calls = Object.freeze({
     spend_gamma(service: string | Uint8Array, netuid: number, amount: ScaleValue): GeneratedCall { return ["SubtensorModule", "spend_gamma", { "service": service, "netuid": netuid, "amount": amount }] },
     stake_into_basket(hotkey: string | Uint8Array, amount_staked: bigint | number | string): GeneratedCall { return ["SubtensorModule", "stake_into_basket", { "hotkey": hotkey, "amount_staked": amount_staked }] },
     start_call(netuid: number): GeneratedCall { return ["SubtensorModule", "start_call", { "netuid": netuid }] },
+    subnet_owner_remark(netuid: number, remark: ScaleValue): GeneratedCall { return ["SubtensorModule", "subnet_owner_remark", { "netuid": netuid, "remark": remark }] },
     sudo_set_max_childkey_take(take: number): GeneratedCall { return ["SubtensorModule", "sudo_set_max_childkey_take", { "take": take }] },
     sudo_set_min_childkey_take(take: number): GeneratedCall { return ["SubtensorModule", "sudo_set_min_childkey_take", { "take": take }] },
     sudo_set_root_claim_threshold(netuid: number, new_value: bigint | number | string): GeneratedCall { return ["SubtensorModule", "sudo_set_root_claim_threshold", { "netuid": netuid, "new_value": new_value }] },
@@ -1245,6 +1288,7 @@ export const calls = Object.freeze({
     remove_pq_authority(aura: ScaleValue): GeneratedCall { return ["AdminUtils", "remove_pq_authority", { "aura": aura }] },
     schedule_grandpa_change(next_authorities: ScaleValue, in_blocks: number, forced: ScaleValue): GeneratedCall { return ["AdminUtils", "schedule_grandpa_change", { "next_authorities": next_authorities, "in_blocks": in_blocks, "forced": forced }] },
     schedule_legacy_grandpa_change(next_authorities: ScaleValue, in_blocks: number, forced: ScaleValue): GeneratedCall { return ["AdminUtils", "schedule_legacy_grandpa_change", { "next_authorities": next_authorities, "in_blocks": in_blocks, "forced": forced }] },
+    sudo_enable_flow_gate(): GeneratedCall { return ["AdminUtils", "sudo_enable_flow_gate", {  }] },
     sudo_set_activity_cutoff(netuid: number, activity_cutoff: number): GeneratedCall { return ["AdminUtils", "sudo_set_activity_cutoff", { "netuid": netuid, "activity_cutoff": activity_cutoff }] },
     sudo_set_activity_cutoff_factor(netuid: number, factor_milli: number): GeneratedCall { return ["AdminUtils", "sudo_set_activity_cutoff_factor", { "netuid": netuid, "factor_milli": factor_milli }] },
     sudo_set_adjustment_alpha(netuid: number, adjustment_alpha: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_adjustment_alpha", { "netuid": netuid, "adjustment_alpha": adjustment_alpha }] },
@@ -1268,6 +1312,7 @@ export const calls = Object.freeze({
     sudo_set_burn_half_life(netuid: number, burn_half_life: number): GeneratedCall { return ["AdminUtils", "sudo_set_burn_half_life", { "netuid": netuid, "burn_half_life": burn_half_life }] },
     sudo_set_burn_increase_mult(netuid: number, burn_increase_mult: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_burn_increase_mult", { "netuid": netuid, "burn_increase_mult": burn_increase_mult }] },
     sudo_set_ck_burn(burn: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_ck_burn", { "burn": burn }] },
+    sudo_set_coldkey_swap_cost(cost: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_coldkey_swap_cost", { "cost": cost }] },
     sudo_set_collateral_drain_ratio(netuid: number, drain_ratio: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_collateral_drain_ratio", { "netuid": netuid, "drain_ratio": drain_ratio }] },
     sudo_set_collateral_lock_share(netuid: number, lock_share: number): GeneratedCall { return ["AdminUtils", "sudo_set_collateral_lock_share", { "netuid": netuid, "lock_share": lock_share }] },
     sudo_set_commit_burn_enabled(netuid: number, mecid: number, channel: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_commit_burn_enabled", { "netuid": netuid, "mecid": mecid, "channel": channel, "enabled": enabled }] },
@@ -1278,6 +1323,7 @@ export const calls = Object.freeze({
     sudo_set_commit_reveal_version(version: number): GeneratedCall { return ["AdminUtils", "sudo_set_commit_reveal_version", { "version": version }] },
     sudo_set_commit_reveal_weights_enabled(netuid: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_commit_reveal_weights_enabled", { "netuid": netuid, "enabled": enabled }] },
     sudo_set_commit_reveal_weights_interval(netuid: number, interval: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_commit_reveal_weights_interval", { "netuid": netuid, "interval": interval }] },
+    sudo_set_default_swap_fee_rate(rate: number): GeneratedCall { return ["AdminUtils", "sudo_set_default_swap_fee_rate", { "rate": rate }] },
     sudo_set_default_take(default_take: number): GeneratedCall { return ["AdminUtils", "sudo_set_default_take", { "default_take": default_take }] },
     sudo_set_difficulty(netuid: number, difficulty: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_difficulty", { "netuid": netuid, "difficulty": difficulty }] },
     sudo_set_dissolve_network_schedule_duration(duration: number): GeneratedCall { return ["AdminUtils", "sudo_set_dissolve_network_schedule_duration", { "duration": duration }] },
@@ -1287,11 +1333,22 @@ export const calls = Object.freeze({
     sudo_set_emission_gate_exponent(exponent: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_emission_gate_exponent", { "exponent": exponent }] },
     sudo_set_epoch_consensus(netuid: number, mode: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_epoch_consensus", { "netuid": netuid, "mode": mode }] },
     sudo_set_evm_chain_id(chain_id: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_evm_chain_id", { "chain_id": chain_id }] },
+    sudo_set_flow_burn_bonus_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_burn_bonus_bps", { "value": value }] },
+    sudo_set_flow_cover_cap_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_cover_cap_bps", { "value": value }] },
+    sudo_set_flow_decay_rate(blocks: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_decay_rate", { "blocks": blocks }] },
+    sudo_set_flow_gate_temperature(value: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_flow_gate_temperature", { "value": value }] },
+    sudo_set_flow_lock_bonus_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_lock_bonus_bps", { "value": value }] },
+    sudo_set_flow_maturity_rate(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_maturity_rate", { "value": value }] },
+    sudo_set_flow_pending_cover_bps(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_pending_cover_bps", { "value": value }] },
+    sudo_set_flow_price_maturity_lambda(value: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_flow_price_maturity_lambda", { "value": value }] },
+    sudo_set_flow_short_min_hold(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_flow_short_min_hold", { "value": value }] },
     sudo_set_gamma_enabled(enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_gamma_enabled", { "enabled": enabled }] },
     sudo_set_hashed_account_registration_deposit(value: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_hashed_account_registration_deposit", { "value": value }] },
     sudo_set_hashed_accounts_enabled(enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_hashed_accounts_enabled", { "enabled": enabled }] },
+    sudo_set_hotkey_swap_cost(cost: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_hotkey_swap_cost", { "cost": cost }] },
     sudo_set_immunity_period(netuid: number, immunity_period: number): GeneratedCall { return ["AdminUtils", "sudo_set_immunity_period", { "netuid": netuid, "immunity_period": immunity_period }] },
     sudo_set_kappa(netuid: number, kappa: number): GeneratedCall { return ["AdminUtils", "sudo_set_kappa", { "netuid": netuid, "kappa": kappa }] },
+    sudo_set_length_fee(parts: number): GeneratedCall { return ["AdminUtils", "sudo_set_length_fee", { "parts": parts }] },
     sudo_set_liquid_alpha_consensus_mode(netuid: number, mode: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_liquid_alpha_consensus_mode", { "netuid": netuid, "mode": mode }] },
     sudo_set_liquid_alpha_enabled(netuid: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_liquid_alpha_enabled", { "netuid": netuid, "enabled": enabled }] },
     sudo_set_lock_reduction_interval(interval: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_lock_reduction_interval", { "interval": interval }] },
@@ -1312,6 +1369,7 @@ export const calls = Object.freeze({
     sudo_set_min_delegate_take(take: number): GeneratedCall { return ["AdminUtils", "sudo_set_min_delegate_take", { "take": take }] },
     sudo_set_min_difficulty(netuid: number, min_difficulty: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_min_difficulty", { "netuid": netuid, "min_difficulty": min_difficulty }] },
     sudo_set_min_non_immune_uids(netuid: number, min: number): GeneratedCall { return ["AdminUtils", "sudo_set_min_non_immune_uids", { "netuid": netuid, "min": min }] },
+    sudo_set_minimum_fee_multiplier(multiplier: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_minimum_fee_multiplier", { "multiplier": multiplier }] },
     sudo_set_net_tao_flow_enabled(enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_net_tao_flow_enabled", { "enabled": enabled }] },
     sudo_set_network_immunity_period(immunity_period: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_network_immunity_period", { "immunity_period": immunity_period }] },
     sudo_set_network_min_lock_cost(lock_cost: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_network_min_lock_cost", { "lock_cost": lock_cost }] },
@@ -1324,6 +1382,7 @@ export const calls = Object.freeze({
     sudo_set_owner_hparam_rate_limit(epochs: number): GeneratedCall { return ["AdminUtils", "sudo_set_owner_hparam_rate_limit", { "epochs": epochs }] },
     sudo_set_owner_immune_neuron_limit(netuid: number, immune_neurons: number): GeneratedCall { return ["AdminUtils", "sudo_set_owner_immune_neuron_limit", { "netuid": netuid, "immune_neurons": immune_neurons }] },
     sudo_set_pool_liquidity_tax_bps(bps: number): GeneratedCall { return ["AdminUtils", "sudo_set_pool_liquidity_tax_bps", { "bps": bps }] },
+    sudo_set_price_gate_enabled(enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_price_gate_enabled", { "enabled": enabled }] },
     sudo_set_rao_recycled(netuid: number, rao_recycled: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_rao_recycled", { "netuid": netuid, "rao_recycled": rao_recycled }] },
     sudo_set_recycle_or_burn(netuid: number, recycle_or_burn: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_recycle_or_burn", { "netuid": netuid, "recycle_or_burn": recycle_or_burn }] },
     sudo_set_rho(netuid: number, rho: number): GeneratedCall { return ["AdminUtils", "sudo_set_rho", { "netuid": netuid, "rho": rho }] },
@@ -1353,6 +1412,7 @@ export const calls = Object.freeze({
     sudo_set_total_issuance(total_issuance: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_total_issuance", { "total_issuance": total_issuance }] },
     sudo_set_tx_delegate_take_rate_limit(tx_rate_limit: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_tx_delegate_take_rate_limit", { "tx_rate_limit": tx_rate_limit }] },
     sudo_set_tx_rate_limit(tx_rate_limit: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_tx_rate_limit", { "tx_rate_limit": tx_rate_limit }] },
+    sudo_set_weight_fee(parts: number): GeneratedCall { return ["AdminUtils", "sudo_set_weight_fee", { "parts": parts }] },
     sudo_set_weights_set_rate_limit(netuid: number, weights_set_rate_limit: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_weights_set_rate_limit", { "netuid": netuid, "weights_set_rate_limit": weights_set_rate_limit }] },
     sudo_set_weights_version_key(netuid: number, weights_version_key: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_weights_version_key", { "netuid": netuid, "weights_version_key": weights_version_key }] },
     sudo_set_yuma3_enabled(netuid: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_yuma3_enabled", { "netuid": netuid, "enabled": enabled }] },
@@ -1407,9 +1467,11 @@ export const calls = Object.freeze({
   }),
   Swap: Object.freeze({
     add_liquidity(hotkey: string | Uint8Array, netuid: number, tick_low: ScaleValue, tick_high: ScaleValue, liquidity: bigint | number | string): GeneratedCall { return ["Swap", "add_liquidity", { "hotkey": hotkey, "netuid": netuid, "tick_low": tick_low, "tick_high": tick_high, "liquidity": liquidity }] },
+    clear_fee_rate(netuid: number): GeneratedCall { return ["Swap", "clear_fee_rate", { "netuid": netuid }] },
     disable_lp(): GeneratedCall { return ["Swap", "disable_lp", {  }] },
     modify_position(hotkey: string | Uint8Array, netuid: number, position_id: ScaleValue, liquidity_delta: bigint | number | string): GeneratedCall { return ["Swap", "modify_position", { "hotkey": hotkey, "netuid": netuid, "position_id": position_id, "liquidity_delta": liquidity_delta }] },
     remove_liquidity(hotkey: string | Uint8Array, netuid: number, position_id: ScaleValue): GeneratedCall { return ["Swap", "remove_liquidity", { "hotkey": hotkey, "netuid": netuid, "position_id": position_id }] },
+    set_default_fee_rate(rate: number): GeneratedCall { return ["Swap", "set_default_fee_rate", { "rate": rate }] },
     set_fee_rate(netuid: number, rate: number): GeneratedCall { return ["Swap", "set_fee_rate", { "netuid": netuid, "rate": rate }] },
     toggle_user_liquidity(netuid: number, enable: boolean): GeneratedCall { return ["Swap", "toggle_user_liquidity", { "netuid": netuid, "enable": enable }] },
   }),
@@ -1470,6 +1532,7 @@ export const calls = Object.freeze({
   }),
   Lending: Object.freeze({
     close_buy_long(netuid: number): GeneratedCall { return ["Lending", "close_buy_long", { "netuid": netuid }] },
+    close_buy_long_v2(netuid: number, max_tao_in: bigint | number | string): GeneratedCall { return ["Lending", "close_buy_long_v2", { "netuid": netuid, "max_tao_in": max_tao_in }] },
     close_long(netuid: number): GeneratedCall { return ["Lending", "close_long", { "netuid": netuid }] },
     close_short(netuid: number, max_tao_in: bigint | number | string): GeneratedCall { return ["Lending", "close_short", { "netuid": netuid, "max_tao_in": max_tao_in }] },
     open_buy_long(netuid: number, lifted_tao: bigint | number | string, collateral_alpha: bigint | number | string, hotkey: string | Uint8Array, min_alpha_out: bigint | number | string): GeneratedCall { return ["Lending", "open_buy_long", { "netuid": netuid, "lifted_tao": lifted_tao, "collateral_alpha": collateral_alpha, "hotkey": hotkey, "min_alpha_out": min_alpha_out }] },
@@ -1482,6 +1545,7 @@ export const calls = Object.freeze({
     set_lending_params(params: ScaleValue): GeneratedCall { return ["Lending", "set_lending_params", { "params": params }] },
     set_long_params(params: ScaleValue): GeneratedCall { return ["Lending", "set_long_params", { "params": params }] },
     set_long_yield_per_root_proportion(multiplier: number): GeneratedCall { return ["Lending", "set_long_yield_per_root_proportion", { "multiplier": multiplier }] },
+    set_max_positions_per_holder(limit: number): GeneratedCall { return ["Lending", "set_max_positions_per_holder", { "limit": limit }] },
     set_short_funding(kind: ScaleValue): GeneratedCall { return ["Lending", "set_short_funding", { "kind": kind }] },
     set_short_params(params: ScaleValue): GeneratedCall { return ["Lending", "set_short_params", { "params": params }] },
     set_short_yield_per_root_proportion(multiplier: number): GeneratedCall { return ["Lending", "set_short_yield_per_root_proportion", { "multiplier": multiplier }] },
@@ -1687,6 +1751,17 @@ export const callDescriptors = [
       "hotkey",
       "netuid",
       "amount_staked"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "add_stake_and_lock",
+    "args": [
+      "hotkey",
+      "netuid",
+      "amount_staked",
+      "limit_price",
+      "allow_partial"
     ]
   },
   {
@@ -2383,6 +2458,14 @@ export const callDescriptors = [
     "function": "start_call",
     "args": [
       "netuid"
+    ]
+  },
+  {
+    "pallet": "SubtensorModule",
+    "function": "subnet_owner_remark",
+    "args": [
+      "netuid",
+      "remark"
     ]
   },
   {
@@ -3132,6 +3215,11 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
+    "function": "sudo_enable_flow_gate",
+    "args": []
+  },
+  {
+    "pallet": "AdminUtils",
     "function": "sudo_set_activity_cutoff",
     "args": [
       "netuid",
@@ -3309,6 +3397,13 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
+    "function": "sudo_set_coldkey_swap_cost",
+    "args": [
+      "cost"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
     "function": "sudo_set_collateral_drain_ratio",
     "args": [
       "netuid",
@@ -3398,6 +3493,13 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
+    "function": "sudo_set_default_swap_fee_rate",
+    "args": [
+      "rate"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
     "function": "sudo_set_default_take",
     "args": [
       "default_take"
@@ -3464,6 +3566,69 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
+    "function": "sudo_set_flow_burn_bonus_bps",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_cover_cap_bps",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_decay_rate",
+    "args": [
+      "blocks"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_gate_temperature",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_lock_bonus_bps",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_maturity_rate",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_pending_cover_bps",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_price_maturity_lambda",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_flow_short_min_hold",
+    "args": [
+      "value"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
     "function": "sudo_set_gamma_enabled",
     "args": [
       "enabled"
@@ -3485,6 +3650,13 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
+    "function": "sudo_set_hotkey_swap_cost",
+    "args": [
+      "cost"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
     "function": "sudo_set_immunity_period",
     "args": [
       "netuid",
@@ -3497,6 +3669,13 @@ export const callDescriptors = [
     "args": [
       "netuid",
       "kappa"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_length_fee",
+    "args": [
+      "parts"
     ]
   },
   {
@@ -3657,6 +3836,13 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
+    "function": "sudo_set_minimum_fee_multiplier",
+    "args": [
+      "multiplier"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
     "function": "sudo_set_net_tao_flow_enabled",
     "args": [
       "enabled"
@@ -3742,6 +3928,13 @@ export const callDescriptors = [
     "function": "sudo_set_pool_liquidity_tax_bps",
     "args": [
       "bps"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_price_gate_enabled",
+    "args": [
+      "enabled"
     ]
   },
   {
@@ -3960,6 +4153,13 @@ export const callDescriptors = [
     "function": "sudo_set_tx_rate_limit",
     "args": [
       "tx_rate_limit"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_weight_fee",
+    "args": [
+      "parts"
     ]
   },
   {
@@ -4287,6 +4487,13 @@ export const callDescriptors = [
   },
   {
     "pallet": "Swap",
+    "function": "clear_fee_rate",
+    "args": [
+      "netuid"
+    ]
+  },
+  {
+    "pallet": "Swap",
     "function": "disable_lp",
     "args": []
   },
@@ -4307,6 +4514,13 @@ export const callDescriptors = [
       "hotkey",
       "netuid",
       "position_id"
+    ]
+  },
+  {
+    "pallet": "Swap",
+    "function": "set_default_fee_rate",
+    "args": [
+      "rate"
     ]
   },
   {
@@ -4729,6 +4943,14 @@ export const callDescriptors = [
   },
   {
     "pallet": "Lending",
+    "function": "close_buy_long_v2",
+    "args": [
+      "netuid",
+      "max_tao_in"
+    ]
+  },
+  {
+    "pallet": "Lending",
     "function": "close_long",
     "args": [
       "netuid"
@@ -4824,6 +5046,13 @@ export const callDescriptors = [
     "function": "set_long_yield_per_root_proportion",
     "args": [
       "multiplier"
+    ]
+  },
+  {
+    "pallet": "Lending",
+    "function": "set_max_positions_per_holder",
+    "args": [
+      "limit"
     ]
   },
   {

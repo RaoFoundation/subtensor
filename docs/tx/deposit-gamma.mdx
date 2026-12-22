@@ -14,7 +14,7 @@ deposit with another.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.deposit_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L2983-L2993) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.deposit_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3080-L3090) |
 
 ## Parameters
 
@@ -70,7 +70,7 @@ result = sub.execute_tool("deposit_gamma", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.deposit_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L2985`](/code/pallets/subtensor/src/macros/dispatches.rs#L2983-L2993):
+`SubtensorModule.deposit_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3082`](/code/pallets/subtensor/src/macros/dispatches.rs#L3080-L3090):
 
 ```rust
 #[pallet::call_index(175)]
@@ -86,6 +86,6 @@ pub fn deposit_gamma(
 }
 ```
 
-Delegates to [`do_deposit_gamma`](/code/pallets/subtensor/src/subnets/gamma.rs#L695).
+Delegates to [`do_deposit_gamma`](/code/pallets/subtensor/src/subnets/gamma.rs#L697).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

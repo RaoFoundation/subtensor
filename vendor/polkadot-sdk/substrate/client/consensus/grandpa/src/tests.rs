@@ -125,8 +125,7 @@ impl TestNetFactory for GrandpaTestNet {
 	fn make_block_import(
 		&self,
 		client: PeersClient,
-	) -> (BlockImportAdapter<Self::BlockImport>, Option<BoxJustificationImport<Block>>, PeerData)
-	{
+	) -> (BlockImportAdapter<Self::BlockImport>, Option<BoxJustificationImport<Block>>, PeerData) {
 		let (client, backend) = (client.as_client(), client.as_backend());
 		let (import, link) = block_import(
 			client.clone(),
@@ -1767,8 +1766,8 @@ async fn voter_persists_its_votes() {
 					Pin::new(&mut *round_tx.lock())
 						.start_send(finality_grandpa::Message::Prevote(prevote))
 						.unwrap();
-				} else if state.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).unwrap() ==
-					1
+				} else if state.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).unwrap()
+					== 1
 				{
 					// the next message we receive should be our own prevote
 					let prevote = match signed.message {
@@ -1782,8 +1781,8 @@ async fn voter_persists_its_votes() {
 				// after alice restarts it should send its previous prevote
 				// therefore we won't ever receive it again since it will be a
 				// known message on the gossip layer
-				} else if state.compare_exchange(2, 3, Ordering::SeqCst, Ordering::SeqCst).unwrap() ==
-					2
+				} else if state.compare_exchange(2, 3, Ordering::SeqCst, Ordering::SeqCst).unwrap()
+					== 2
 				{
 					// we then receive a precommit from alice for block 15
 					// even though we casted a prevote for block 30
@@ -1952,8 +1951,8 @@ async fn voter_catches_up_to_latest_round_when_behind() {
 				let caught_up_and_clean = match &*set_state.read() {
 					VoterSetState::Live { completed_rounds, current_rounds } => {
 						let last_completed = completed_rounds.last().number;
-						last_completed >= 4 &&
-							current_rounds.keys().all(|round| *round > last_completed)
+						last_completed >= 4
+							&& current_rounds.keys().all(|round| *round > last_completed)
 					},
 					VoterSetState::Paused { .. } => false,
 				};
@@ -3170,8 +3169,8 @@ async fn legacy_to_pq_and_slh_handoff_between_independent_nodes() {
 		}
 		fn has_keys(&self, public_keys: &[(Vec<u8>, sp_core::crypto::KeyTypeId)]) -> bool {
 			public_keys.iter().all(|(pub_bytes, id)| {
-				if *id == sp_application_crypto::key_types::GRANDPA &&
-					self.pq_keys.iter().any(|(pk, _, _)| pk.to_raw_vec() == *pub_bytes)
+				if *id == sp_application_crypto::key_types::GRANDPA
+					&& self.pq_keys.iter().any(|(pk, _, _)| pk.to_raw_vec() == *pub_bytes)
 				{
 					return true;
 				}
@@ -3353,20 +3352,20 @@ async fn runtime_first_classical_digest_imports_pre_pq_and_rejects_post_pq() {
 
 	let genesis_authorities = make_ids(&[Ed25519Keyring::Alice, Ed25519Keyring::Bob]);
 	let next_classical = make_ids(&[Ed25519Keyring::Charlie, Ed25519Keyring::Dave]);
-	let legacy_digest = sp_consensus_grandpa::ConsensusLog::<BlockNumber>::ScheduledChange(
-		ScheduledChange { next_authorities: next_classical.clone(), delay: 0 },
-	)
-	.encode_for_digest();
+	let legacy_digest =
+		sp_consensus_grandpa::ConsensusLog::<BlockNumber>::ScheduledChange(ScheduledChange {
+			next_authorities: next_classical.clone(),
+			delay: 0,
+		})
+		.encode_for_digest();
 	let legacy_forced_digest = sp_consensus_grandpa::ConsensusLog::<BlockNumber>::ForcedChange(
 		0,
 		ScheduledChange { next_authorities: next_classical.clone(), delay: 0 },
 	)
 	.encode_for_digest();
 	// Confirm digests are in exact v498 32-byte layout (smaller than canonical 33-byte layout).
-	assert!(
-		sp_consensus_grandpa::ConsensusLog::<BlockNumber>::decode_all(&mut &legacy_digest[..])
-			.is_err()
-	);
+	assert!(sp_consensus_grandpa::ConsensusLog::<BlockNumber>::decode_all(&mut &legacy_digest[..])
+		.is_err());
 	assert!(sp_consensus_grandpa::ConsensusLog::<BlockNumber>::decode_all(
 		&mut &legacy_forced_digest[..]
 	)
@@ -3436,12 +3435,15 @@ async fn runtime_first_classical_digest_imports_pre_pq_and_rejects_post_pq() {
 	let ml_pk = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44
 		.public_from_seed(&[55u8; 32])
 		.unwrap();
-	let ml_id = AuthorityId::new(subtensor_pq_consensus::ConsensusSchemeId::MlDsa44, ml_pk).unwrap();
+	let ml_id =
+		AuthorityId::new(subtensor_pq_consensus::ConsensusSchemeId::MlDsa44, ml_pk).unwrap();
 	let next_pq = vec![(ml_id, 1)];
-	let canonical_pq_digest = sp_consensus_grandpa::ConsensusLog::<BlockNumber>::ScheduledChange(
-		ScheduledChange { next_authorities: next_pq.clone(), delay: 0 },
-	)
-	.encode_for_digest();
+	let canonical_pq_digest =
+		sp_consensus_grandpa::ConsensusLog::<BlockNumber>::ScheduledChange(ScheduledChange {
+			next_authorities: next_pq.clone(),
+			delay: 0,
+		})
+		.encode_for_digest();
 	net_post.peer(0).generate_blocks(1, BlockOrigin::File, |mut builder| {
 		builder
 			.push_deposit_log_digest_item(DigestItem::Consensus(
@@ -3467,9 +3469,7 @@ async fn runtime_first_classical_digest_imports_pre_pq_and_rejects_post_pq() {
 async fn scheduled_pq_activation_does_not_halt_legacy_set_under_runtime_client_set_id_skew() {
 	use codec::DecodeAll;
 	use sc_client_api::BlockBackend;
-	use subtensor_pq_consensus::{
-		ConsensusSchemeId, PqAuthorityId, GRANDPA_CONTEXT, PQ_CRYPTO_ID,
-	};
+	use subtensor_pq_consensus::{ConsensusSchemeId, PqAuthorityId, GRANDPA_CONTEXT, PQ_CRYPTO_ID};
 
 	struct SkewKeystore {
 		ed_inner: sp_keystore::testing::MemoryKeystore,
@@ -3493,7 +3493,10 @@ async fn scheduled_pq_activation_does_not_halt_legacy_set_under_runtime_client_s
 			}
 			self.ed_inner.sign_with(id, crypto_id, public, msg)
 		}
-		fn sr25519_public_keys(&self, id: sp_core::crypto::KeyTypeId) -> Vec<sp_core::sr25519::Public> {
+		fn sr25519_public_keys(
+			&self,
+			id: sp_core::crypto::KeyTypeId,
+		) -> Vec<sp_core::sr25519::Public> {
 			self.ed_inner.sr25519_public_keys(id)
 		}
 		fn sr25519_generate_new(
@@ -3527,7 +3530,10 @@ async fn scheduled_pq_activation_does_not_halt_legacy_set_under_runtime_client_s
 		) -> Result<Option<sp_core::sr25519::vrf::VrfPreOutput>, sp_keystore::Error> {
 			self.ed_inner.sr25519_vrf_pre_output(id, public, input)
 		}
-		fn ed25519_public_keys(&self, id: sp_core::crypto::KeyTypeId) -> Vec<sp_core::ed25519::Public> {
+		fn ed25519_public_keys(
+			&self,
+			id: sp_core::crypto::KeyTypeId,
+		) -> Vec<sp_core::ed25519::Public> {
 			self.ed_inner.ed25519_public_keys(id)
 		}
 		fn ed25519_generate_new(
@@ -3584,8 +3590,8 @@ async fn scheduled_pq_activation_does_not_halt_legacy_set_under_runtime_client_s
 		}
 		fn has_keys(&self, public_keys: &[(Vec<u8>, sp_core::crypto::KeyTypeId)]) -> bool {
 			public_keys.iter().all(|(pk, id)| {
-				if *id == sp_application_crypto::key_types::GRANDPA &&
-					self.pq_keys.iter().any(|(known, _, _)| known.to_raw_vec() == *pk)
+				if *id == sp_application_crypto::key_types::GRANDPA
+					&& self.pq_keys.iter().any(|(known, _, _)| known.to_raw_vec() == *pk)
 				{
 					return true;
 				}
@@ -3625,7 +3631,11 @@ async fn scheduled_pq_activation_does_not_halt_legacy_set_under_runtime_client_s
 			.unwrap();
 		let ks: KeystorePtr = Arc::new(SkewKeystore {
 			ed_inner,
-			pq_keys: vec![(ml_ids[idx].clone(), ConsensusSchemeId::MlDsa44, ml_seeds[idx].to_vec())],
+			pq_keys: vec![(
+				ml_ids[idx].clone(),
+				ConsensusSchemeId::MlDsa44,
+				ml_seeds[idx].to_vec(),
+			)],
 		});
 		let (net_service, link, sync, notification_service) = {
 			let mut net = net.lock();
@@ -3775,10 +3785,9 @@ async fn scheduled_pq_activation_does_not_halt_legacy_set_under_runtime_client_s
 // to advance once (0 -> 1) while runtime CurrentSetId advances twice (0 -> 1 -> 2).
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[tokio::test]
-async fn initial_forced_pq_activation_advances_finality_past_pre_activation_canon_and_unfinalized_change() {
-	use subtensor_pq_consensus::{
-		ConsensusSchemeId, PqAuthorityId, GRANDPA_CONTEXT, PQ_CRYPTO_ID,
-	};
+async fn initial_forced_pq_activation_advances_finality_past_pre_activation_canon_and_unfinalized_change(
+) {
+	use subtensor_pq_consensus::{ConsensusSchemeId, PqAuthorityId, GRANDPA_CONTEXT, PQ_CRYPTO_ID};
 
 	struct ForcedKeystore {
 		ed_inner: sp_keystore::testing::MemoryKeystore,
@@ -3802,7 +3811,10 @@ async fn initial_forced_pq_activation_advances_finality_past_pre_activation_cano
 			}
 			self.ed_inner.sign_with(id, crypto_id, public, msg)
 		}
-		fn sr25519_public_keys(&self, id: sp_core::crypto::KeyTypeId) -> Vec<sp_core::sr25519::Public> {
+		fn sr25519_public_keys(
+			&self,
+			id: sp_core::crypto::KeyTypeId,
+		) -> Vec<sp_core::sr25519::Public> {
 			self.ed_inner.sr25519_public_keys(id)
 		}
 		fn sr25519_generate_new(
@@ -3836,7 +3848,10 @@ async fn initial_forced_pq_activation_advances_finality_past_pre_activation_cano
 		) -> Result<Option<sp_core::sr25519::vrf::VrfPreOutput>, sp_keystore::Error> {
 			self.ed_inner.sr25519_vrf_pre_output(id, public, input)
 		}
-		fn ed25519_public_keys(&self, id: sp_core::crypto::KeyTypeId) -> Vec<sp_core::ed25519::Public> {
+		fn ed25519_public_keys(
+			&self,
+			id: sp_core::crypto::KeyTypeId,
+		) -> Vec<sp_core::ed25519::Public> {
 			self.ed_inner.ed25519_public_keys(id)
 		}
 		fn ed25519_generate_new(
@@ -3893,8 +3908,8 @@ async fn initial_forced_pq_activation_advances_finality_past_pre_activation_cano
 		}
 		fn has_keys(&self, public_keys: &[(Vec<u8>, sp_core::crypto::KeyTypeId)]) -> bool {
 			public_keys.iter().all(|(pk, id)| {
-				if *id == sp_application_crypto::key_types::GRANDPA &&
-					self.pq_keys.iter().any(|(known, _, _)| known.to_raw_vec() == *pk)
+				if *id == sp_application_crypto::key_types::GRANDPA
+					&& self.pq_keys.iter().any(|(known, _, _)| known.to_raw_vec() == *pk)
 				{
 					return true;
 				}
@@ -3959,7 +3974,11 @@ async fn initial_forced_pq_activation_advances_finality_past_pre_activation_cano
 		let ed_inner = sp_keystore::testing::MemoryKeystore::new();
 		let ks: KeystorePtr = Arc::new(ForcedKeystore {
 			ed_inner,
-			pq_keys: vec![(ml_ids[idx].clone(), ConsensusSchemeId::MlDsa44, ml_seeds[idx].to_vec())],
+			pq_keys: vec![(
+				ml_ids[idx].clone(),
+				ConsensusSchemeId::MlDsa44,
+				ml_seeds[idx].to_vec(),
+			)],
 		});
 		let (net_service, link, sync, notification_service) = {
 			let mut net = net.lock();
@@ -4518,7 +4537,10 @@ async fn recovered_finalized_handoff_backfills_missing_justification_for_finalit
 	assert_eq!(just.on_start().await, vec![(h1, 1)]);
 
 	// A bogus justification must be rejected and keep the request active.
-	assert!(just.import_justification(h1, 1, (GRANDPA_ENGINE_ID, vec![0xde, 0xad])).await.is_err());
+	assert!(just
+		.import_justification(h1, 1, (GRANDPA_ENGINE_ID, vec![0xde, 0xad]))
+		.await
+		.is_err());
 	assert_eq!(just.on_start().await, vec![(h1, 1)]);
 
 	// A valid outgoing set-0 justification must be verified, persisted, and cleared from on_start.
@@ -4662,11 +4684,8 @@ async fn warp_synced_classical_database_reopens_across_header_gap() {
 		}
 	}
 
-	let mut net = GrandpaTestNet::new(
-		TestApi::new(vec![(Ed25519Keyring::Alice.public().into(), 1)]),
-		1,
-		0,
-	);
+	let mut net =
+		GrandpaTestNet::new(TestApi::new(vec![(Ed25519Keyring::Alice.public().into(), 1)]), 1, 0);
 	let peer = net.peer(0).client().clone();
 	let client = peer.as_client();
 	let select_chain = sc_consensus::LongestChain::new(peer.as_backend());
@@ -4713,7 +4732,9 @@ async fn warp_synced_classical_database_reopens_across_header_gap() {
 
 	// Case A: Persisted PQ_WARP_FLOOR_KEY at snapshot #2 stops scan cleanly before gap #1.
 	let floor_encoded = (h2, 2u64).encode();
-	client.insert_aux(&[(crate::PQ_WARP_FLOOR_KEY, floor_encoded.as_slice())], &[]).unwrap();
+	client
+		.insert_aux(&[(crate::PQ_WARP_FLOOR_KEY, floor_encoded.as_slice())], &[])
+		.unwrap();
 	let mut persistent_a = make_persistent();
 	crate::recover_missed_pq_changes::<Block, _, _, _>(
 		&gap_client,

@@ -481,7 +481,12 @@ where
 		if pq_api_version.is_some_and(|v| v >= 3) {
 			return self
 				.executor()
-				.call(at, "PqGrandpaConsensusApi_pq_grandpa_authorities", &[], CallContext::Offchain)
+				.call(
+					at,
+					"PqGrandpaConsensusApi_pq_grandpa_authorities",
+					&[],
+					CallContext::Offchain,
+				)
 				.and_then(|call_result| {
 					DecodeAll::decode_all(&mut &call_result[..]).map_err(|err| {
 						ClientError::CallResultDecode(
@@ -489,7 +494,7 @@ where
 							err,
 						)
 					})
-				})
+				});
 		}
 		self.executor()
 			.call(at, "GrandpaApi_grandpa_authorities", &[], CallContext::Offchain)
@@ -615,11 +620,9 @@ where
 			let encoded = activation_set_id.encode();
 			client.insert_aux(&[(PQ_ACTIVATION_SET_ID_KEY, encoded.as_slice())], &[])?;
 		}
-		persistent_data
-			.authority_set
-			.set_pq_grandpa_from_set_id(authorities::PqGrandpaActivation::Legacy(Some(
-				activation_set_id,
-			)));
+		persistent_data.authority_set.set_pq_grandpa_from_set_id(
+			authorities::PqGrandpaActivation::Legacy(Some(activation_set_id)),
+		);
 	}
 
 	let (voter_commands_tx, voter_commands_rx) =
@@ -728,7 +731,7 @@ fn scan_recovery_forks<Block: BlockT, Signal>(
 		while !checked.contains(&hash) && !stale.contains(&hash) {
 			let header = read(hash)?;
 			if *header.number() <= finalized_number {
-				break
+				break;
 			}
 			path.push(hash);
 			signals.extend(signal(&header));
@@ -803,7 +806,7 @@ where
 		.iter()
 		.any(|(id, _)| id.scheme().is_some())
 	{
-		return Ok(())
+		return Ok(());
 	}
 
 	let ancestry = is_descendent_of(client, None);
@@ -812,14 +815,14 @@ where
 
 	let extract_pq_signal = |header: &Block::Header| {
 		let (delay_kind, change) = match import::find_forced_change_exact::<Block>(header) {
-			Some((median_last_finalized, change)) =>
-				(DelayKind::Best { median_last_finalized }, change),
-			None =>
-				(DelayKind::Finalized, import::find_scheduled_change_exact::<Block>(header)?),
+			Some((median_last_finalized, change)) => {
+				(DelayKind::Best { median_last_finalized }, change)
+			},
+			None => (DelayKind::Finalized, import::find_scheduled_change_exact::<Block>(header)?),
 		};
 		let hash = header.hash();
-		(change.next_authorities.iter().any(|(id, _)| id.scheme().is_some()) &&
-			!hard_forks.iter().any(|fork| fork.block.0 == hash))
+		(change.next_authorities.iter().any(|(id, _)| id.scheme().is_some())
+			&& !hard_forks.iter().any(|fork| fork.block.0 == hash))
 		.then_some(PendingChange {
 			next_authorities: change.next_authorities,
 			delay: change.delay,
@@ -844,8 +847,8 @@ where
 	// header hashes have since been imported again by an older binary.
 	let mut finalized_stop_hash = None;
 	if let Some(previous) = &previous {
-		if previous.authority_state == frontier.authority_state &&
-			previous.hard_forks == frontier.hard_forks
+		if previous.authority_state == frontier.authority_state
+			&& previous.hard_forks == frontier.hard_forks
 		{
 			if previous.finalized == frontier.finalized {
 				finalized_stop_hash = Some(previous.finalized);
@@ -882,14 +885,14 @@ where
 					target: LOG_TARGET,
 					"Stopping PQ GRANDPA recovery scan at missing historical parent header {hash:?}"
 				);
-				break
+				break;
 			};
 			let number = *header.number();
-			if number.is_zero() ||
-				number < finalized_floor ||
-				warp_floor.is_some_and(|floor| number <= floor)
+			if number.is_zero()
+				|| number < finalized_floor
+				|| warp_floor.is_some_and(|floor| number <= floor)
 			{
-				break
+				break;
 			}
 			// Pre-V501 blocks cannot emit PQ GRANDPA digests; stop early when state
 			// confirms the runtime predates PqGrandpaConsensusApi v3. If historical state
@@ -904,14 +907,15 @@ where
 			{
 				Ok(false) => break,
 				Ok(true) => {},
-				Err(err) =>
+				Err(err) => {
 					if pq_scan_beyond_pruned_lookback(info.finalized_number, number) {
 						info!(
 							target: LOG_TARGET,
 							"Stopping PQ GRANDPA recovery scan at #{number} ({hash:?}): historical runtime state is pruned and the block is more than {PQ_PRUNED_SCAN_LOOKBACK} blocks behind the finalized tip ({err})"
 						);
-						break
-					},
+						break;
+					}
+				},
 			}
 			if let Some(signal) = extract_pq_signal(&header) {
 				signals.push(signal);
@@ -939,9 +943,9 @@ where
 	// A previously scanned change may have matured, finalized, or become canonical since
 	// the last restart. Its signal header need not be read again to check enactment.
 	for pending in set.pending_changes() {
-		if pending.next_authorities.iter().any(|(id, _)| id.scheme().is_some()) &&
-			!hard_forks.iter().any(|fork| fork.block.0 == pending.canon_hash) &&
-			!signals.iter().any(|signal| signal.canon_hash == pending.canon_hash)
+		if pending.next_authorities.iter().any(|(id, _)| id.scheme().is_some())
+			&& !hard_forks.iter().any(|fork| fork.block.0 == pending.canon_hash)
+			&& !signals.iter().any(|signal| signal.canon_hash == pending.canon_hash)
 		{
 			signals.push(pending.clone());
 		}
@@ -960,7 +964,7 @@ where
 				let eff_num = signal.effective_number();
 				let Some(eff_hash) = client.hash(eff_num)? else { continue };
 				if signal.canon_hash != eff_hash && !ancestry(&signal.canon_hash, &eff_hash)? {
-					continue
+					continue;
 				}
 				if authorities::downgrades_authorities(
 					&set.current_authorities,
@@ -968,7 +972,7 @@ where
 				) {
 					return Err(ClientError::Backend(
 						"Invalid finalized GRANDPA authority set downgrade".into(),
-					))
+					));
 				}
 				let old_set_id = set.set_id;
 				let old_authorities = set.current_authorities.clone();
@@ -990,22 +994,21 @@ where
 				let mut pending = set.pending_changes().cloned().collect::<Vec<_>>();
 				pending.sort_by_key(|change| change.canon_height);
 				for pending in pending {
-					if pending.effective_number() > eff_num &&
-						(pending.canon_hash == eff_hash ||
-							ancestry(&eff_hash, &pending.canon_hash)? ||
-							ancestry(&pending.canon_hash, &eff_hash)?)
+					if pending.effective_number() > eff_num
+						&& (pending.canon_hash == eff_hash
+							|| ancestry(&eff_hash, &pending.canon_hash)?
+							|| ancestry(&pending.canon_hash, &eff_hash)?)
 					{
 						next.add_pending_change(pending, &ancestry)
 							.map_err(|err| ClientError::Backend(err.to_string()))?;
 					}
 				}
-				let has_grandpa_justification = client
-					.stored_justifications(eff_hash)?
-					.is_some_and(|justifications| {
+				let has_grandpa_justification =
+					client.stored_justifications(eff_hash)?.is_some_and(|justifications| {
 						justifications.get(sp_consensus_grandpa::GRANDPA_ENGINE_ID).is_some()
 					});
-				if !has_grandpa_justification &&
-					!missing_justifications.iter().any(|entry| entry.hash == eff_hash)
+				if !has_grandpa_justification
+					&& !missing_justifications.iter().any(|entry| entry.hash == eff_hash)
 				{
 					missing_justifications.push(MissingFinalizedJustification {
 						hash: eff_hash,
@@ -1043,17 +1046,18 @@ where
 						.hash(height)?
 						.ok_or_else(|| ClientError::UnknownBlock(format!("{height:?}")))?;
 					if hash != signal.canon_hash && !ancestry(&signal.canon_hash, &hash)? {
-						continue
+						continue;
 					}
 					// A forced handoff has no quorum justification. Cross-check the enacted
 					// roster in executed local state when that state is still retained; on
 					// state-pruning nodes, fall back to the locally executed canonical header
 					// digest rather than aborting startup.
 					match client.runtime_api().pq_grandpa_authorities(hash) {
-						Ok(enacted) if enacted != signal.next_authorities =>
+						Ok(enacted) if enacted != signal.next_authorities => {
 							return Err(ClientError::Backend(format!(
 								"Forced GRANDPA handoff at {hash:?} differs from executed runtime state"
-							))),
+							)))
+						},
 						Ok(_) => {},
 						Err(err) => {
 							log::warn!(
@@ -1065,11 +1069,9 @@ where
 					match set.apply_forced_changes(hash, height, &ancestry, true, None) {
 						Ok(Some((median, next))) => {
 							let canon_number = median.min(info.finalized_number);
-							let canon_hash = client
-								.hash(canon_number)?
-								.ok_or_else(|| {
-									ClientError::UnknownBlock(format!("{canon_number:?}"))
-								})?;
+							let canon_hash = client.hash(canon_number)?.ok_or_else(|| {
+								ClientError::UnknownBlock(format!("{canon_number:?}"))
+							})?;
 							handoff = Some(NewAuthoritySet {
 								canon_hash,
 								canon_number,

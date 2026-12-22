@@ -56,7 +56,7 @@ jobs:
     if: >-
       (github.event_name != 'workflow_dispatch' || !inputs.try_runtime_only) &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
-    runs-on: [self-hosted, fireactions-turbo-8]
+    runs-on: ci-standard
     environment:
       name: sccache-writer
       deployment: false
@@ -66,6 +66,9 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          # AWS CLI signature verification below needs gpg; skipped when
+          # preinstalled in the runner image.
+          extra-packages: gnupg
           sccache-credential-mode: auto
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
@@ -130,6 +133,7 @@ jobs:
               --output "$signature"
             cat > "$key_file" <<'KEY'
           -----BEGIN PGP PUBLIC KEY BLOCK-----
+
           mQINBF2Cr7UBEADJZHcgusOJl7ENSyumXh85z0TRV0xJorM2B/JL0kHOyigQluUG
           ZMLhENaG0bYatdrKP+3H91lvK050pXwnO/R7fB/FSTouki4ciIx5OuLlnJZIxSzx
           PqGl0mkxImLNbGWoi6Lto0LYxqHN2iQtzlwTVmq9733zd3XfcXrZ3+LblHAgEt5G
@@ -144,16 +148,17 @@ jobs:
           tCFBV1MgQ0xJIFRlYW0gPGF3cy1jbGlAYW1hem9uLmNvbT6JAlQEEwEIAD4CGwMF
           CwkIBwIGFQoJCAsCBBYCAwECHgECF4AWIQT7Xbd/1cEYuAURraimMQrMRnJHXAUC
           akV0ygUJDqP4lQAKCRCmMQrMRnJHXFHjD/9eyZLYcKuQOlLvtqSDtUBiEZf6ZZjM
+          i3ygYH8rJNtuToUH+HvSpe819urJCquXhDrlK6N+aqW0hCLtNABJG/vsafIgvIYJ
           hSGgpgtNnQyMV1jViRWqPjbouw8OkYKBThUfT1i2Y+wn58ifs6ODBCmTexWtXspA
           Si+Gt49xDOW0APmbOPnI+a4HJW6tVEo6MWS0WjzpiBayR3d1A4pt4YrPfSdDgpLo
           h2SLQqlRqvvVZJaWBjhkErNFpfsBA06sDcPEOb0G8LBUbR4WOcdvhe5LubJbZuxC
           AG9kNPCVeQP1ixwjgjXKysaxeQ6rv0VzIQgRp6tLVLWhy6AKDNvLjFSsmXZ1Wl08
           Y/RlOHXlzLuQMRE6sR1wOdRxc9TsrNWTGiBK65cvSWOy03JeBkQQ8pesqltiyxI9
           U21kkgiXtTSKNGfKK8pO27D81YANhRqPK7iTp6kuFiY2WtOg90KTMNlIT+Ff85Y2
-          XPKL2Hjk6ZrKkCjJujhWk3IBPic/wJgz01LEc/OAdUPlby90RJZcIBhSlWhT7mXnXIO
+          b1rHj6Z0SrCkJujhWk3IBPic/wJgz01LEc/OAdUPlby90RJZcIBhSlWhT7mXnXIO
           c0HWlNQrns2s3CTyYwZSiSlYe9ApeLwhjDo8NhbFuCAy61l6O5UsR4AfZxx/rGKv
-          2wFb1/RN/P4gNe6vmZAPjR0AQcwD3tc2McimOLr/22kmPz8IH3I0X7WoSFr0Biz
-          E91G7bb0hObcA==
+          2wFb1/RN/P4gNe6vmxZAPjR0AQcwD3tc2McimOLr/22kmPz8IH3I0X7WoSFr0Biz
+          E91G7bb0hOb/cA==
           =knv7
           -----END PGP PUBLIC KEY BLOCK-----
           KEY
@@ -178,6 +183,8 @@ jobs:
               --install-dir "$install_dir" \
               --update
             echo "$bin_dir" >> "$GITHUB_PATH"
+            # GITHUB_PATH only applies to later steps.
+            export PATH="$bin_dir:$PATH"
           fi
           aws --version
 
@@ -205,9 +212,9 @@ jobs:
   try-runtime-snapshot:
     name: try-runtime snapshot ${{ matrix.network.name }}
     # Snapshot assembly exceeds the memory available on ubuntu-latest. This is
-    # scheduled, off-critical-path work, so use the shared 8-core pool instead
-    # of retaining a dedicated runner host.
-    runs-on: [self-hosted, fireactions-turbo-8]
+    # scheduled, off-critical-path, network-bound work, so it runs on the
+    # light self-hosted class instead of a dedicated runner host.
+    runs-on: ci-light
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -228,50 +235,18 @@ jobs:
             uri: wss://dev.chain.opentensor.ai:443
             genesis: "0x077899043eb684c5277b6814a39161f4ce072b45e782e12c81a521c63fb4f3e5"
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          sparse-checkout: .github/scripts
+
       - name: Resolve and verify finalized source state
         id: source
-        run: |
-          set -euo pipefail
-          http_uri="${{ matrix.network.uri }}"
-          http_uri="${http_uri/wss:/https:}"
-          rpc() {
-            curl -fsS -m 30 -H 'Content-Type: application/json' -d "$1" "$http_uri"
-          }
-          genesis=$(rpc \
-            '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' \
-            | jq -er '.result')
-          echo "endpoint genesis: $genesis"
-          if [ "$genesis" != "${{ matrix.network.genesis }}" ]; then
-            echo "::error::${{ matrix.network.name }} endpoint $http_uri serves genesis $genesis, expected ${{ matrix.network.genesis }}"
-            exit 1
-          fi
-
-          finalized_hash=$(rpc \
-            '{"id":1,"jsonrpc":"2.0","method":"chain_getFinalizedHead","params":[]}' \
-            | jq -er '.result')
-          header=$(rpc \
-            "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"chain_getHeader\",\"params\":[\"$finalized_hash\"]}")
-          number_hex=$(jq -er '.result.number' <<< "$header")
-          finalized_number=$((16#${number_hex#0x}))
-          state_root=$(jq -er '.result.stateRoot' <<< "$header")
-          if [[ ! "$state_root" =~ ^0x[0-9a-f]{64}$ ]]; then
-            echo "::error::${{ matrix.network.name }} header at $finalized_hash returned invalid stateRoot: $state_root"
-            exit 1
-          fi
-          runtime_version=$(rpc \
-            "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"state_getRuntimeVersion\",\"params\":[\"$finalized_hash\"]}")
-          spec_name=$(jq -er '.result.specName' <<< "$runtime_version")
-          spec_version=$(jq -er '.result.specVersion' <<< "$runtime_version")
-
-          echo "finalized block: $finalized_number ($finalized_hash, stateRoot=$state_root)"
-          echo "runtime: $spec_name/$spec_version"
-          {
-            echo "block-hash=$finalized_hash"
-            echo "block-number=$finalized_number"
-            echo "state-root=$state_root"
-            echo "spec-name=$spec_name"
-            echo "spec-version=$spec_version"
-          } >> "$GITHUB_OUTPUT"
+        run: >-
+          .github/scripts/try-runtime-verified-snapshot.sh resolve
+          "${{ matrix.network.name }}"
+          "${{ matrix.network.uri }}"
+          "${{ matrix.network.genesis }}"
+          "$GITHUB_OUTPUT"
 
       - name: Download try-runtime-cli v${{ env.TRY_RUNTIME_VERSION }}
         run: |
@@ -283,58 +258,38 @@ jobs:
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
 
       - name: Create state snapshot
+        env:
+          NETWORK_NAME: ${{ matrix.network.name }}
+          NETWORK_URI: ${{ matrix.network.uri }}
+          NETWORK_GENESIS: ${{ matrix.network.genesis }}
+          BLOCK_HASH: ${{ steps.source.outputs.block-hash }}
+          BLOCK_NUMBER: ${{ steps.source.outputs.block-number }}
+          STATE_ROOT: ${{ steps.source.outputs.state-root }}
+          SPEC_NAME: ${{ steps.source.outputs.spec-name }}
+          SPEC_VERSION: ${{ steps.source.outputs.spec-version }}
         run: |
           set -euo pipefail
-          export RUST_LOG=remote-ext=debug
-          snapshot="${{ matrix.network.name }}.snap"
-          manifest="${{ matrix.network.name }}.manifest.json"
-          create_log="$RUNNER_TEMP/${{ matrix.network.name }}-create-snapshot.log"
-          # The positional path must precede --uri because --uri is variadic.
-          # Each client creates four remote-externalities value-fetch workers;
-          # the archive endpoint is dedicated to this workload.
-          rpc_uri="${{ matrix.network.uri }}"
-          [[ "$SNAPSHOT_RPC_CLIENTS" =~ ^[1-9][0-9]*$ ]] || {
-            echo "invalid SNAPSHOT_RPC_CLIENTS: $SNAPSHOT_RPC_CLIENTS" >&2
-            exit 2
-          }
-          rpc_uris=()
-          for ((client = 0; client < SNAPSHOT_RPC_CLIENTS; client++)); do
-            rpc_uris+=("$rpc_uri")
-          done
-          "$TRY_RUNTIME_BIN" create-snapshot \
-            "$snapshot" \
-            --uri "${rpc_uris[@]}" \
-            --at "${{ steps.source.outputs.block-hash }}" \
-            2>&1 | tee "$create_log"
-
-          # Verify the snapshot's state trie root matches the finalized block
-          # header so a partial or truncated RPC scrape can never be published.
-          expected_state_root="${{ steps.source.outputs.state-root }}"
-          actual_state_root=$(
-            sed -nE 's/.*initialized state externalities with storage root (0x[0-9a-f]{64}) .*/\1/p' "$create_log" \
-              | tail -n 1
-          )
-          if [[ -z "$actual_state_root" ]]; then
-            echo "::error::${{ matrix.network.name }} snapshot log did not report a storage root; refusing to publish unverified snapshot"
-            exit 1
-          fi
-          if [[ "$actual_state_root" != "$expected_state_root" ]]; then
-            echo "::error::${{ matrix.network.name }} snapshot storage root $actual_state_root does not match block header stateRoot $expected_state_root"
-            exit 1
-          fi
-          echo "Verified snapshot storage root matches block header stateRoot: $actual_state_root"
+          snapshot="${NETWORK_NAME}.snap"
+          manifest="${NETWORK_NAME}.manifest.json"
+          # Fails unless the scraped state root equals the pinned header's.
+          .github/scripts/try-runtime-verified-snapshot.sh create \
+            "$NETWORK_NAME" \
+            "$NETWORK_URI" \
+            "$BLOCK_HASH" \
+            "$STATE_ROOT" \
+            "$snapshot"
 
           snapshot_size=$(stat -c '%s' "$snapshot")
           snapshot_sha=$(sha256sum "$snapshot" | awk '{print $1}')
           created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           jq -n \
-            --arg network "${{ matrix.network.name }}" \
-            --arg genesis "${{ matrix.network.genesis }}" \
-            --arg block_hash "${{ steps.source.outputs.block-hash }}" \
-            --argjson block_number "${{ steps.source.outputs.block-number }}" \
-            --arg state_root "$expected_state_root" \
-            --arg spec_name "${{ steps.source.outputs.spec-name }}" \
-            --argjson spec_version "${{ steps.source.outputs.spec-version }}" \
+            --arg network "$NETWORK_NAME" \
+            --arg genesis "$NETWORK_GENESIS" \
+            --arg block_hash "$BLOCK_HASH" \
+            --argjson block_number "$BLOCK_NUMBER" \
+            --arg state_root "$STATE_ROOT" \
+            --arg spec_name "$SPEC_NAME" \
+            --argjson spec_version "$SPEC_VERSION" \
             --arg cli_version "$TRY_RUNTIME_VERSION" \
             --arg created_at "$created_at" \
             --arg producer_sha "$GITHUB_SHA" \

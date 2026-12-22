@@ -414,6 +414,9 @@ pub mod pallet {
         frame_system::Config
         + pallet_subtensor::pallet::Config
         + pallet_evm_chain_id::pallet::Config
+        + subtensor_transaction_fee::transaction_fee_parameters::Config
+        + pallet_subtensor_swap::Config
+        + pallet_transaction_payment::Config
     {
         /// Implementation of the AuraInterface
         type Aura: crate::AuraInterface<<Self as Config>::AuthorityId, Self::MaxAuthorities>;
@@ -661,6 +664,56 @@ pub mod pallet {
             mecid: MechId,
             /// Channel within that mechanism.
             channel: u8,
+        },
+        /// Credited-flow decay time constant changed.
+        FlowDecayRateSet {
+            /// Blocks per decay period.
+            blocks: u64,
+        },
+        /// Changed the liquid purchase maturity period in blocks.
+        FlowMaturityRateSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the scale of the surviving opening debit eligible for cover.
+        FlowCoverCapBpsSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the minimum interest duration in blocks on voluntary short close.
+        FlowShortMinHoldSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the weight of pending short covers against open interest.
+        FlowPendingCoverBpsSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the bonus for gamma, registration burns, alpha burns and recycling in basis points.
+        FlowBurnBonusBpsSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the temperature of the flow gate.
+        FlowGateTemperatureSet {
+            /// Temperature in ranks.
+            value: U64F64,
+        },
+        /// Changed the maturity discount strength on emission EMA prices.
+        FlowPriceMaturityLambdaSet {
+            /// Discount strength lambda.
+            value: U64F64,
+        },
+        /// Toggled the Stage-2 Hill price gate on or off.
+        PriceGateEnabledSet {
+            /// Whether the price gate is enabled.
+            enabled: bool,
+        },
+        /// Changed the atomic add-stake-and-lock flow bonus in basis points.
+        FlowLockBonusBpsSet {
+            /// New setting.
+            value: u64,
         },
     }
 
@@ -2650,13 +2703,25 @@ pub mod pallet {
         /// # Rate Limiting
         /// This function is rate-limited to one call per subnet per interval (e.g., one week).
         #[pallet::call_index(67)]
-        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_sn_owner_hotkey())]
+        #[pallet::weight(
+            <T as pallet::Config>::WeightInfo::sudo_set_sn_owner_hotkey()
+                .saturating_add(pallet_subtensor::Pallet::<T>::set_sn_owner_hotkey_locks_weight_bound())
+        )]
         pub fn sudo_set_sn_owner_hotkey(
             origin: OriginFor<T>,
             netuid: NetUid,
             hotkey: <T as frame_system::Config>::AccountId,
-        ) -> DispatchResult {
-            pallet_subtensor::Pallet::<T>::do_set_sn_owner_hotkey(origin, netuid, &hotkey)
+        ) -> DispatchResultWithPostInfo {
+            let base = <T as pallet::Config>::WeightInfo::sudo_set_sn_owner_hotkey();
+            match pallet_subtensor::Pallet::<T>::do_set_sn_owner_hotkey_weighing(
+                origin, netuid, &hotkey,
+            ) {
+                Ok(locks_weight) => Ok(Some(base.saturating_add(locks_weight)).into()),
+                Err(error) => Err(frame_support::dispatch::DispatchErrorWithPostInfo {
+                    post_info: Some(base).into(),
+                    error,
+                }),
+            }
         }
 
         /// Enables or disables subtoken trading for a given subnet.
@@ -2929,14 +2994,6 @@ pub mod pallet {
             exponent: U64F64,
         ) -> DispatchResult {
             ensure_root(origin)?;
-
-            let one = U64F64::saturating_from_num(1);
-            let two = U64F64::saturating_from_num(2);
-            ensure!(
-                (one <= exponent) && (exponent <= two),
-                Error::<T>::InvalidValue
-            );
-
             pallet_subtensor::Pallet::<T>::set_tao_flow_normalization_exponent(exponent);
             log::debug!("set_tao_flow_normalization_exponent( {exponent:?} ) ");
             Ok(())
@@ -2952,14 +3009,6 @@ pub mod pallet {
             quantile: U64F64,
         ) -> DispatchResult {
             ensure_root(origin)?;
-
-            let zero = U64F64::saturating_from_num(0);
-            let one = U64F64::saturating_from_num(1);
-            ensure!(
-                (zero < quantile) && (quantile < one),
-                Error::<T>::InvalidValue
-            );
-
             pallet_subtensor::Pallet::<T>::set_emission_bar_quantile(quantile);
             log::debug!("set_emission_bar_quantile( {quantile:?} ) ");
             Ok(())
@@ -2981,6 +3030,128 @@ pub mod pallet {
             Ok(())
         }
 
+        /// Cut over to credited flow, preserving the history collected since upgrade.
+        /// Clear the cached price bar. Flow ranking uses K directly.
+        #[pallet::call_index(143)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_enable_flow_gate())]
+        pub fn sudo_enable_flow_gate(origin: OriginFor<T>) -> DispatchResult {
+            ensure_root(origin)?;
+            if !pallet_subtensor::FlowGateEnabled::<T>::get() {
+                pallet_subtensor::FlowGateEnabled::<T>::put(true);
+                pallet_subtensor::EmissionGateBar::<T>::kill();
+            }
+            Ok(())
+        }
+
+        /// Set the time constant for credited flow forgetting.
+        #[pallet::call_index(144)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_decay_rate())]
+        pub fn sudo_set_flow_decay_rate(origin: OriginFor<T>, blocks: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(blocks != 0, Error::<T>::InvalidValue);
+            pallet_subtensor::Pallet::<T>::set_flow_decay_rate(blocks);
+            Self::deposit_event(Event::FlowDecayRateSet { blocks });
+            Ok(())
+        }
+
+        /// Set the liquid purchase maturity period in blocks.
+        #[pallet::call_index(145)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_maturity_rate())]
+        pub fn sudo_set_flow_maturity_rate(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(value != 0, Error::<T>::InvalidValue);
+            pallet_subtensor::Pallet::<T>::set_flow_maturity_rate(value);
+            Self::deposit_event(Event::FlowMaturityRateSet { value });
+            Ok(())
+        }
+
+        /// Set the scale of the surviving opening debit eligible for cover.
+        #[pallet::call_index(148)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_cover_cap_bps())]
+        pub fn sudo_set_flow_cover_cap_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowCoverCapBps::<T>::put(value);
+            Self::deposit_event(Event::FlowCoverCapBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the minimum interest duration in blocks on voluntary short close.
+        #[pallet::call_index(149)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_short_min_hold())]
+        pub fn sudo_set_flow_short_min_hold(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowShortMinHold::<T>::put(value);
+            Self::deposit_event(Event::FlowShortMinHoldSet { value });
+            Ok(())
+        }
+
+        /// Set the weight of pending short covers against open interest.
+        #[pallet::call_index(150)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_pending_cover_bps())]
+        pub fn sudo_set_flow_pending_cover_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowPendingCoverBps::<T>::put(value);
+            Self::deposit_event(Event::FlowPendingCoverBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the bonus for gamma, registration burns, alpha burns and recycling in basis points.
+        #[pallet::call_index(151)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_burn_bonus_bps())]
+        pub fn sudo_set_flow_burn_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowBurnBonusBps::<T>::put(value);
+            Self::deposit_event(Event::FlowBurnBonusBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the flow gate temperature in ranks.
+        #[pallet::call_index(153)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_gate_temperature())]
+        pub fn sudo_set_flow_gate_temperature(
+            origin: OriginFor<T>,
+            value: U64F64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(value > U64F64::default(), Error::<T>::InvalidValue);
+            pallet_subtensor::FlowGateTemperature::<T>::put(value);
+            Self::deposit_event(Event::FlowGateTemperatureSet { value });
+            Ok(())
+        }
+
+        /// Set the maturity discount strength on emission EMA prices (0 disables it).
+        #[pallet::call_index(154)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_price_maturity_lambda())]
+        pub fn sudo_set_flow_price_maturity_lambda(
+            origin: OriginFor<T>,
+            value: U64F64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowPriceMaturityLambda::<T>::put(value);
+            Self::deposit_event(Event::FlowPriceMaturityLambdaSet { value });
+            Ok(())
+        }
+
+        /// Enable or disable the Stage-2 Hill price gate independently of the flow gate.
+        #[pallet::call_index(155)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_price_gate_enabled())]
+        pub fn sudo_set_price_gate_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::PriceGateEnabled::<T>::put(enabled);
+            Self::deposit_event(Event::PriceGateEnabledSet { enabled });
+            Ok(())
+        }
+
+        /// Set the bonus in basis points for TAO atomically bought and locked via `add_stake_and_lock`.
+        #[pallet::call_index(156)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_lock_bonus_bps())]
+        pub fn sudo_set_flow_lock_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowLockBonusBps::<T>::put(value);
+            Self::deposit_event(Event::FlowLockBonusBpsSet { value });
+            Ok(())
+        }
+
         /// Sets the emission gate Hill exponent (h): cliff sharpness at the bar.
         #[pallet::call_index(101)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_emission_gate_exponent())]
@@ -2989,14 +3160,6 @@ pub mod pallet {
             exponent: U64F64,
         ) -> DispatchResult {
             ensure_root(origin)?;
-
-            let one = U64F64::saturating_from_num(1);
-            let eight = U64F64::saturating_from_num(8);
-            ensure!(
-                (one <= exponent) && (exponent <= eight),
-                Error::<T>::InvalidValue
-            );
-
             pallet_subtensor::Pallet::<T>::set_emission_gate_exponent(exponent);
             log::debug!("set_emission_gate_exponent( {exponent:?} ) ");
             Ok(())
@@ -4184,6 +4347,81 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_root(origin)?;
             pallet_subtensor::Pallet::<T>::set_tao_removal_mode(mode)
+        }
+
+        /// Set native weight fee in Perbill parts. Zero disables this component.
+        #[pallet::call_index(157)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_weight_fee(origin: OriginFor<T>, parts: u32) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::WeightFeePerRefTime::<T>::put(
+                sp_runtime::Perbill::from_parts(parts),
+            );
+            Ok(())
+        }
+
+        /// Set native length fee in Perbill parts. Zero disables this component.
+        #[pallet::call_index(158)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_length_fee(origin: OriginFor<T>, parts: u32) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::LengthFeePerByte::<T>::put(
+                sp_runtime::Perbill::from_parts(parts),
+            );
+            Ok(())
+        }
+
+        /// Set the native fee multiplier and update the active multiplier immediately.
+        #[pallet::call_index(160)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 2))]
+        pub fn sudo_set_minimum_fee_multiplier(
+            origin: OriginFor<T>,
+            multiplier: sp_runtime::FixedU128,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                multiplier <= sp_runtime::FixedU128::from_u32(1),
+                Error::<T>::InvalidValue
+            );
+            subtensor_transaction_fee::transaction_fee_parameters::MinimumFeeMultiplier::<T>::put(
+                multiplier,
+            );
+            pallet_transaction_payment::NextFeeMultiplier::<T>::put(multiplier);
+            Ok(())
+        }
+
+        /// Set the global fallback swap fee. Explicit per-subnet rates are unchanged.
+        #[pallet::call_index(161)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_default_swap_fee_rate(origin: OriginFor<T>, rate: u16) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                rate <= <T as pallet_subtensor_swap::Config>::MaxFeeRate::get(),
+                Error::<T>::InvalidValue
+            );
+            pallet_subtensor_swap::DefaultFeeRateStore::<T>::put(rate);
+            Ok(())
+        }
+
+        /// Set the coldkey-swap cost. Zero makes future swaps free.
+        #[pallet::call_index(162)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_coldkey_swap_cost(
+            origin: OriginFor<T>,
+            cost: TaoBalance,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::ColdkeySwapCost::<T>::put(cost);
+            Ok(())
+        }
+
+        /// Set the per-subnet hotkey-swap cost. Zero makes future swaps free.
+        #[pallet::call_index(163)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(0, 1))]
+        pub fn sudo_set_hotkey_swap_cost(origin: OriginFor<T>, cost: TaoBalance) -> DispatchResult {
+            ensure_root(origin)?;
+            subtensor_transaction_fee::transaction_fee_parameters::HotkeySwapCost::<T>::put(cost);
+            Ok(())
         }
     }
 

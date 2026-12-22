@@ -13,7 +13,7 @@ import {
     fundShieldAccounts,
     shieldAccount,
     submitEncrypted,
-    waitForFinalizedBlocks,
+    waitForShieldKeysReady,
 } from "../../utils";
 
 describeSuite({
@@ -38,8 +38,7 @@ describeSuite({
 
             await checkRuntime(api);
             await fundShieldAccounts(api, "edge", [alice, bob, charlie, dave]);
-
-            await waitForFinalizedBlocks(api, 2);
+            await waitForShieldKeysReady(api);
         }, 120000);
 
         // T01 and T02 run concurrently in this shard. Each case has a distinct

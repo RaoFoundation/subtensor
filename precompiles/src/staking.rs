@@ -42,6 +42,7 @@ use pallet_evm::{
     AddressMapping, BalanceConverter, EvmBalance, ExitError, PrecompileFailure, PrecompileHandle,
     SubstrateBalance,
 };
+use pallet_subtensor::LendingInterface;
 use pallet_subtensor_proxy as pallet_proxy;
 use precompile_utils::EvmResult;
 use precompile_utils::prelude::{Address, BoundedVec, RuntimeHelper, revert};
@@ -64,8 +65,9 @@ const STAKE_INFO_INPUT_GAS_PER_HOTKEY: u64 = 64;
 const MAX_STAKE_INFO_HOTKEYS: usize = 64;
 const MAX_CONVICTION_HOTKEYS: usize = 64;
 const MAX_STAKING_HOTKEYS_PAGE_SIZE: u16 = 64;
-// Individual state reads the lock row, mode, owner hotkey, global rates, and current block.
-const COLDKEY_LOCK_READS: u64 = 6;
+// Individual state reads the lock row, mode, owner hotkey, global rates, current block,
+// and the bounded lending side-collateral lookup and its policy reads.
+const COLDKEY_LOCK_READS: u64 = 11;
 // Aggregate state reads the owner hotkey, global rates, current block, and up to four buckets.
 const HOTKEY_LOCK_READS: u64 = 8;
 // Each hotkey-wide total visits every possible subnet. Besides the
@@ -551,7 +553,7 @@ where
         };
 
         let caller = handle.caller_account_id::<R>()?;
-        handle.try_dispatch_runtime_call::<R, _>(call, RawOrigin::Signed(caller))
+        handle.try_dispatch_stake_exit::<R>(call, caller)
     }
 
     /// Re-point the caller's lock on a subnet to another hotkey.
@@ -641,22 +643,43 @@ where
         let netuid = NetUid::from(try_u16_from_u256(netuid)?);
         let perpetual = pallet_subtensor::DecayingLock::<R>::get(&coldkey, netuid) == Some(false);
 
-        let Some((hotkey, lock)) =
-            pallet_subtensor::Lock::<R>::iter_prefix((&coldkey, netuid)).next()
+        let now = pallet_subtensor::Pallet::<R>::get_current_block_as_u64();
+        let unlock_rate = pallet_subtensor::UnlockRate::<R>::get();
+        let maturity_rate = pallet_subtensor::MaturityRate::<R>::get();
+        let main = pallet_subtensor::Lock::<R>::iter_prefix((&coldkey, netuid)).next();
+        let side_hotkey =
+            <R as pallet_subtensor::Config>::Lending::buy_long_lock_hotkey(&coldkey, netuid);
+        let Some(hotkey) = main
+            .as_ref()
+            .map(|(hotkey, _)| hotkey.clone())
+            .or_else(|| side_hotkey.clone())
         else {
             return Ok((false, H256::zero(), U256::zero(), 0, perpetual));
         };
-
-        let now = pallet_subtensor::Pallet::<R>::get_current_block_as_u64();
         let owner_lock = hotkey == pallet_subtensor::SubnetOwnerHotkey::<R>::get(netuid);
-        let (lock, _) = pallet_subtensor::staking::lock::ConvictionModel::roll_forward_lock(
+        let lock = main.map_or_else(
+            || pallet_subtensor::staking::lock::LockState {
+                locked_mass: AlphaBalance::ZERO,
+                conviction: U64F64::from_bits(0),
+                last_update: now,
+            },
+            |(_, lock)| lock,
+        );
+        let (mut lock, _) = pallet_subtensor::staking::lock::ConvictionModel::roll_forward_lock(
             lock,
             now,
-            pallet_subtensor::UnlockRate::<R>::get(),
-            pallet_subtensor::MaturityRate::<R>::get(),
+            unlock_rate,
+            maturity_rate,
             owner_lock,
             perpetual,
         );
+        if let Some(source) = side_hotkey {
+            let side = <R as pallet_subtensor::Config>::Lending::rolled_buy_long_lock(
+                &coldkey, netuid, &source,
+            );
+            lock.locked_mass = lock.locked_mass.saturating_add(side.locked_mass);
+            lock.conviction = lock.conviction.saturating_add(side.conviction);
+        }
         let exists = !lock.is_zero();
         let hotkey: [u8; 32] = hotkey.into();
 
@@ -5160,6 +5183,42 @@ mod tests {
                 .with_target_gas(Some(gas))
                 .expect_cost(gas)
                 .execute_returns(vec![H256::from_slice(a.as_ref())]);
+        });
+    }
+
+    #[test]
+    fn lock_stake_v2_fits_within_bounded_gas_limit() {
+        new_test_ext().execute_with(|| {
+            let netuid = setup_staking_subnet();
+            let caller = addr_from_index(0x3080);
+            let coldkey = mapped_account(caller);
+            let hotkey = AccountId::from([0x63; 32]);
+            let locked = 8_000_000_000_u64;
+            let precompiles = precompiles::<StakingPrecompileV2<Runtime>>();
+            let precompile_addr = addr_from_index(StakingPrecompileV2::<Runtime>::INDEX);
+
+            fund_account(&coldkey, COLDKEY_BALANCE);
+            add_stake_v2(caller, &hotkey, TEST_NETUID_U16, INITIAL_STAKE_RAO);
+
+            precompiles
+                .prepare_test(
+                    caller,
+                    precompile_addr,
+                    encode_with_selector(
+                        selector_u32("lockStake(bytes32,uint256,uint256)"),
+                        (
+                            H256::from_slice(hotkey.as_ref()),
+                            U256::from(locked),
+                            U256::from(TEST_NETUID_U16),
+                        ),
+                    ),
+                )
+                .with_target_gas(Some(200_000))
+                .execute_returns(());
+
+            let lock = pallet_subtensor::Pallet::<Runtime>::get_coldkey_lock(&coldkey, netuid)
+                .expect("lock exists");
+            assert_eq!(lock.locked_mass.to_u64(), locked);
         });
     }
 }

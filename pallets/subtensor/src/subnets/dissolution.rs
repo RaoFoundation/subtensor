@@ -187,6 +187,11 @@ impl<T: Config> Pallet<T> {
 
         // Just remove the network from the added networks, it is used to check if the network is existed.
         NetworksAdded::<T>::remove(netuid);
+        FlowNet::<T>::remove(netuid);
+        FlowNetLast::<T>::remove(netuid);
+        FlowUnmatured::<T>::remove(netuid);
+        SubnetInitialFunding::<T>::remove(netuid);
+        Self::flush_pending_pool_liquidity_tax(netuid, Self::get_current_block_as_u64());
         // No split may name it while its cleanup removes it from every split, and only live
         // subnets have splits.
         SubnetGammaEmissionWhitelisted::<T>::remove(netuid);

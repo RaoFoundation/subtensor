@@ -11,7 +11,7 @@ use sp_core::Get;
 use sp_std::{collections::btree_map::BTreeMap, ops::Neg};
 use substrate_fixed::types::{I64F64, I96F32, U64F64, U96F32};
 use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, NetUid, TaoBalance, Token};
-use subtensor_swap_interface::{Order, SwapHandler, SwapResult};
+use subtensor_swap_interface::{Order, PreparedSwap, SwapHandler, SwapResult};
 
 #[derive(Clone, Copy)]
 enum StakeTransferPurpose {
@@ -986,20 +986,49 @@ impl<T: Config> Pallet<T> {
         price_limit: TaoBalance,
         drop_fees: bool,
     ) -> Result<SwapResult<TaoBalance, AlphaBalance>, DispatchError> {
+        Self::swap_tao_for_alpha_with_prepared(netuid, tao, price_limit, drop_fees, None)
+    }
+
+    pub(crate) fn swap_tao_for_alpha_with_prepared(
+        netuid: NetUid,
+        tao: TaoBalance,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+        prepared_swap: Option<PreparedSwap<TaoBalance, AlphaBalance>>,
+    ) -> Result<SwapResult<TaoBalance, AlphaBalance>, DispatchError> {
         #[cfg(test)]
         crate::tests::mock::inc_basket_swap_ops();
-        // Step 1: Get the mechanism type for the subnet (0 for Stable, 1 for Dynamic)
-        let mechanism_id: u16 = SubnetMechanism::<T>::get(netuid);
-        let swap_result = if mechanism_id == 1 {
-            let order = GetAlphaForTao::<T>::with_amount(tao);
-            T::SwapInterface::swap(netuid.into(), order, price_limit.into(), drop_fees, false)?
+        let swap_result = if let Some(prepared) = prepared_swap
+            && {
+                let order = GetAlphaForTao::<T>::with_amount(tao);
+                T::SwapInterface::can_reuse_prepared_swap(
+                    &prepared,
+                    netuid.into(),
+                    &order,
+                    price_limit.into(),
+                    drop_fees,
+                )
+            } {
+            #[cfg(test)]
+            crate::tests::mock::inc_amm_swap_reused();
+            T::SwapInterface::commit_prepared_swap(&prepared);
+            prepared.result
         } else {
-            // Step 3.b.1: Stable mechanism, just return the value 1:1
-            SwapResult {
-                amount_paid_in: tao,
-                amount_paid_out: tao.to_u64().into(),
-                fee_paid: TaoBalance::ZERO,
-                fee_to_block_author: TaoBalance::ZERO,
+            // Step 1: Get the mechanism type for the subnet (0 for Stable, 1 for Dynamic)
+            let mechanism_id: u16 = SubnetMechanism::<T>::get(netuid);
+            if mechanism_id == 1 {
+                let order = GetAlphaForTao::<T>::with_amount(tao);
+                #[cfg(test)]
+                crate::tests::mock::inc_amm_swap_executed();
+                T::SwapInterface::swap(netuid.into(), order, price_limit.into(), drop_fees, false)?
+            } else {
+                // Step 3.b.1: Stable mechanism, just return the value 1:1
+                SwapResult {
+                    amount_paid_in: tao,
+                    amount_paid_out: tao.to_u64().into(),
+                    fee_paid: TaoBalance::ZERO,
+                    fee_to_block_author: TaoBalance::ZERO,
+                }
             }
         };
 
@@ -1042,21 +1071,50 @@ impl<T: Config> Pallet<T> {
         price_limit: TaoBalance,
         drop_fees: bool,
     ) -> Result<SwapResult<AlphaBalance, TaoBalance>, DispatchError> {
+        Self::swap_alpha_for_tao_with_prepared(netuid, alpha, price_limit, drop_fees, None)
+    }
+
+    pub(crate) fn swap_alpha_for_tao_with_prepared(
+        netuid: NetUid,
+        alpha: AlphaBalance,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+        prepared_swap: Option<PreparedSwap<AlphaBalance, TaoBalance>>,
+    ) -> Result<SwapResult<AlphaBalance, TaoBalance>, DispatchError> {
         #[cfg(test)]
         crate::tests::mock::inc_basket_swap_ops();
-        // Step 1: Get the mechanism type for the subnet (0 for Stable, 1 for Dynamic)
-        let mechanism_id: u16 = SubnetMechanism::<T>::get(netuid);
-        // Step 2: Swap alpha and attain tao
-        let swap_result = if mechanism_id == 1 {
-            let order = GetTaoForAlpha::<T>::with_amount(alpha);
-            T::SwapInterface::swap(netuid.into(), order, price_limit.into(), drop_fees, false)?
+        let swap_result = if let Some(prepared) = prepared_swap
+            && {
+                let order = GetTaoForAlpha::<T>::with_amount(alpha);
+                T::SwapInterface::can_reuse_prepared_swap(
+                    &prepared,
+                    netuid.into(),
+                    &order,
+                    price_limit.into(),
+                    drop_fees,
+                )
+            } {
+            #[cfg(test)]
+            crate::tests::mock::inc_amm_swap_reused();
+            T::SwapInterface::commit_prepared_swap(&prepared);
+            prepared.result
         } else {
-            // Step 3.b.1: Stable mechanism, just return the value 1:1
-            SwapResult {
-                amount_paid_in: alpha,
-                amount_paid_out: alpha.to_u64().into(),
-                fee_paid: AlphaBalance::ZERO,
-                fee_to_block_author: AlphaBalance::ZERO,
+            // Step 1: Get the mechanism type for the subnet (0 for Stable, 1 for Dynamic)
+            let mechanism_id: u16 = SubnetMechanism::<T>::get(netuid);
+            // Step 2: Swap alpha and attain tao
+            if mechanism_id == 1 {
+                let order = GetTaoForAlpha::<T>::with_amount(alpha);
+                #[cfg(test)]
+                crate::tests::mock::inc_amm_swap_executed();
+                T::SwapInterface::swap(netuid.into(), order, price_limit.into(), drop_fees, false)?
+            } else {
+                // Step 3.b.1: Stable mechanism, just return the value 1:1
+                SwapResult {
+                    amount_paid_in: alpha,
+                    amount_paid_out: alpha.to_u64().into(),
+                    fee_paid: AlphaBalance::ZERO,
+                    fee_to_block_author: AlphaBalance::ZERO,
+                }
             }
         };
 
@@ -1152,6 +1210,9 @@ impl<T: Config> Pallet<T> {
                         &block_author,
                         fee_swap.amount_paid_out.into(),
                     )?;
+                    if !netuid.is_root() {
+                        Self::flow_out(netuid, fee_swap.amount_paid_out);
+                    }
                 }
                 Ok(fee_swap.amount_paid_out)
             }
@@ -1195,7 +1256,7 @@ impl<T: Config> Pallet<T> {
         drop_fees: bool,
         enforce_root_hold: bool,
     ) -> Result<TaoBalance, DispatchError> {
-        Self::unstake_from_subnet_with_flush_work(
+        Self::unstake_from_subnet_with_prepared(
             hotkey,
             coldkey,
             beneficiary,
@@ -1204,6 +1265,31 @@ impl<T: Config> Pallet<T> {
             price_limit,
             drop_fees,
             enforce_root_hold,
+            None,
+        )
+    }
+
+    pub(crate) fn unstake_from_subnet_with_prepared(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        beneficiary: &T::AccountId,
+        netuid: NetUid,
+        alpha: AlphaBalance,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+        enforce_root_hold: bool,
+        prepared_swap: Option<PreparedSwap<AlphaBalance, TaoBalance>>,
+    ) -> Result<TaoBalance, DispatchError> {
+        Self::unstake_from_subnet_with_flush_work_and_prepared(
+            hotkey,
+            coldkey,
+            beneficiary,
+            netuid,
+            alpha,
+            price_limit,
+            drop_fees,
+            enforce_root_hold,
+            prepared_swap,
         )
         .map(|(tao, _)| tao)
     }
@@ -1219,6 +1305,30 @@ impl<T: Config> Pallet<T> {
         price_limit: TaoBalance,
         drop_fees: bool,
         enforce_root_hold: bool,
+    ) -> Result<(TaoBalance, crate::staking::basket_flush::BasketFlushWork), DispatchError> {
+        Self::unstake_from_subnet_with_flush_work_and_prepared(
+            hotkey,
+            coldkey,
+            beneficiary,
+            netuid,
+            alpha,
+            price_limit,
+            drop_fees,
+            enforce_root_hold,
+            None,
+        )
+    }
+
+    pub(crate) fn unstake_from_subnet_with_flush_work_and_prepared(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        beneficiary: &T::AccountId,
+        netuid: NetUid,
+        alpha: AlphaBalance,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+        enforce_root_hold: bool,
+        prepared_swap: Option<PreparedSwap<AlphaBalance, TaoBalance>>,
     ) -> Result<(TaoBalance, crate::staking::basket_flush::BasketFlushWork), DispatchError> {
         let mut flush_work = crate::staking::basket_flush::BasketFlushWork::default();
         // Root stake is the claimant base for queued basket deposits: flush the hotkey's
@@ -1236,7 +1346,9 @@ impl<T: Config> Pallet<T> {
 
         // Refuse to strip conviction-locked or collateral-bonded alpha even when
         // callers (e.g. alpha fee withdrawal) skip the remove-stake validators.
-        Self::ensure_available_to_unstake(coldkey, netuid, alpha)?;
+        // Reuse the validated pre-debit total for flow attribution.
+        let (_, _, available) = Self::stake_availability(coldkey, netuid);
+        ensure!(available >= alpha, Error::<T>::StakeUnavailable);
         Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
 
         //  Decrease alpha on subnet. Only alpha that really left the position may be sold:
@@ -1245,8 +1357,15 @@ impl<T: Config> Pallet<T> {
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
         ensure!(alpha_removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
 
-        // Swap the alpha for TAO.
-        let swap_result = Self::swap_alpha_for_tao(netuid, alpha, price_limit, drop_fees)?;
+        // Swap the alpha for TAO. Never reuse across root's basket flush.
+        let prepared_swap = prepared_swap.filter(|_| !netuid.is_root());
+        let swap_result = Self::swap_alpha_for_tao_with_prepared(
+            netuid,
+            alpha,
+            price_limit,
+            drop_fees,
+            prepared_swap,
+        )?;
 
         // Refund the unused alpha (in case if limit price is hit)
         let refund = alpha.saturating_sub(
@@ -1281,6 +1400,9 @@ impl<T: Config> Pallet<T> {
         Self::maybe_remove_staking_hotkey(hotkey, coldkey);
 
         // Record TAO outflow
+        if !netuid.is_root() {
+            Self::flow_sell(netuid, swap_result.amount_paid_out);
+        }
         Self::record_tao_outflow(
             netuid,
             swap_result
@@ -1329,6 +1451,49 @@ impl<T: Config> Pallet<T> {
         price_limit: TaoBalance,
         drop_fees: bool,
     ) -> Result<AlphaBalance, DispatchError> {
+        Self::stake_into_subnet_with_prepared(
+            hotkey,
+            coldkey,
+            netuid,
+            tao,
+            price_limit,
+            drop_fees,
+            None,
+        )
+    }
+
+    pub(crate) fn stake_into_subnet_with_prepared(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        tao: TaoBalance,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+        prepared_swap: Option<PreparedSwap<TaoBalance, AlphaBalance>>,
+    ) -> Result<AlphaBalance, DispatchError> {
+        Self::stake_into_subnet_with_paid_and_prepared(
+            hotkey,
+            coldkey,
+            netuid,
+            tao,
+            price_limit,
+            drop_fees,
+            prepared_swap,
+        )
+        .map(|(_, alpha)| alpha)
+    }
+
+    /// Inner helper for `stake_into_subnet` returning `(tao_paid_in, alpha_out)`, where
+    /// `tao_paid_in` is the exact actual TAO swapped into the pool (matching `flow_buy`).
+    pub(crate) fn stake_into_subnet_with_paid_and_prepared(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        tao: TaoBalance,
+        price_limit: TaoBalance,
+        drop_fees: bool,
+        prepared_swap: Option<PreparedSwap<TaoBalance, AlphaBalance>>,
+    ) -> Result<(TaoBalance, AlphaBalance), DispatchError> {
         // Root stake is the claimant base for queued basket deposits: flush the hotkey's
         // pending dividend credits before the new stake lands, so it can't capture
         // flushable dividends earned before it arrived.
@@ -1341,8 +1506,19 @@ impl<T: Config> Pallet<T> {
         // Actual transfered may be different within ED amount.
         let tao_staked = Self::transfer_tao_to_subnet(netuid, coldkey, tao)?;
 
+        // Gate reuse strictly on `tao_staked == prepared.amount_in` (after ED clamping)
+        // and never reuse across root's basket flush.
+        let prepared_swap =
+            prepared_swap.filter(|p| !netuid.is_root() && p.amount_in == tao_staked);
+
         // Swap the tao to alpha.
-        let swap_result = Self::swap_tao_for_alpha(netuid, tao_staked, price_limit, drop_fees)?;
+        let swap_result = Self::swap_tao_for_alpha_with_prepared(
+            netuid,
+            tao_staked,
+            price_limit,
+            drop_fees,
+            prepared_swap,
+        )?;
 
         ensure!(
             !swap_result.amount_paid_out.is_zero(),
@@ -1390,6 +1566,7 @@ impl<T: Config> Pallet<T> {
         }
 
         // Record TAO inflow
+        Self::flow_buy(netuid, swap_result.amount_paid_in);
         Self::record_tao_inflow(netuid, swap_result.amount_paid_in.into());
 
         // Cleanup locks if needed
@@ -1429,7 +1606,10 @@ impl<T: Config> Pallet<T> {
             swap_result.fee_paid,
         );
 
-        Ok(swap_result.amount_paid_out.into())
+        Ok((
+            swap_result.amount_paid_in.into(),
+            swap_result.amount_paid_out.into(),
+        ))
     }
 
     /// Transfers stake between coldkeys and/or hotkey within one subnet without running it
@@ -1522,23 +1702,15 @@ impl<T: Config> Pallet<T> {
         // The lock must follow the stake to the destination hotkey, otherwise a
         // hotkey-changing transfer would leave the recipient's lock and conviction
         // stranded on the origin hotkey.
-        if matches!(purpose, StakeTransferPurpose::LeaseHandover) {
-            Self::transfer_former_owner_lock_with_consent(
-                origin_coldkey,
-                destination_coldkey,
-                destination_hotkey,
-                netuid,
-                alpha,
-            )?;
-        } else {
-            Self::transfer_lock(
-                origin_coldkey,
-                destination_coldkey,
-                destination_hotkey,
-                netuid,
-                alpha,
-            )?;
-        }
+        let _ = Self::transfer_lock_with_policy(
+            origin_coldkey,
+            destination_coldkey,
+            destination_hotkey,
+            netuid,
+            alpha,
+            None,
+            matches!(purpose, StakeTransferPurpose::LeaseHandover),
+        )?;
 
         // Decrease alpha on origin keys. The destination is credited only with what was
         // really debited; a transfer that cannot debit the full amount is refused so that
@@ -1644,6 +1816,44 @@ impl<T: Config> Pallet<T> {
         AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH != 0
     }
 
+    /// An all-subnets swap needs a second `StakingHotkeys` entry when `coldkey` has any
+    /// non-moving lending use or any stake / auto-stake destination on a dissolving or
+    /// unlisted subnet (which `get_all_subnet_netuids()` does not migrate).
+    pub(crate) fn hotkey_swap_all_subnets_needs_split(
+        coldkey: &T::AccountId,
+        old_hotkey: &T::AccountId,
+    ) -> bool {
+        T::Lending::has_non_moving_hotkey_use(coldkey, old_hotkey, None)
+            || Self::alpha_iter_prefix((old_hotkey, coldkey)).any(|(other, shares)| {
+                !shares.is_zero()
+                    && (Self::lending_is_dissolving(other) || !NetworksAdded::<T>::get(other))
+            })
+            || AutoStakeDestination::<T>::iter_prefix(coldkey).any(|(other, target)| {
+                target == *old_hotkey
+                    && (Self::lending_is_dissolving(other) || !NetworksAdded::<T>::get(other))
+            })
+    }
+
+    pub(crate) fn hotkey_swap_all_subnets_stake_can_follow(
+        coldkey: &T::AccountId,
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        swapping_coldkey: &T::AccountId,
+    ) -> bool {
+        let hotkeys = StakingHotkeys::<T>::get(coldkey);
+        if hotkeys.contains(new_hotkey)
+            || (hotkeys.contains(old_hotkey)
+                && !Self::hotkey_swap_all_subnets_needs_split(coldkey, old_hotkey))
+        {
+            return true;
+        }
+        if coldkey == swapping_coldkey {
+            return hotkeys.len() < crate::MAX_STAKING_HOTKEYS as usize;
+        }
+        !Self::account_rejects_staking_hotkey_growth(coldkey)
+            && hotkeys.len() < crate::MAX_THIRD_PARTY_STAKING_HOTKEYS as usize
+    }
+
     /// A subnet rename needs a second list entry only if another position survives.
     pub(crate) fn hotkey_swap_needs_split(
         coldkey: &T::AccountId,
@@ -1655,6 +1865,7 @@ impl<T: Config> Pallet<T> {
             || (!netuid.is_root() && BasketClaimed::<T>::get(old_hotkey, coldkey) != 0)
             || AutoStakeDestination::<T>::iter_prefix(coldkey)
                 .any(|(other, target)| other != netuid && target == *old_hotkey)
+            || T::Lending::has_non_moving_hotkey_use(coldkey, old_hotkey, Some(netuid))
     }
 
     pub(crate) fn hotkey_swap_stake_can_follow(
@@ -1697,6 +1908,14 @@ impl<T: Config> Pallet<T> {
             Error::<T>::TooManyStakingHotkeys
         );
         Ok(())
+    }
+
+    pub(crate) fn unused_root_flow_weight(net: NetUid) -> Weight {
+        if net.is_root() {
+            crate::weights::flow_exit(T::DbWeight::get())
+        } else {
+            Weight::zero()
+        }
     }
 
     /// Weight of walking a `StakingHotkeys` list of `entries` on an unstake-side call.
@@ -1756,7 +1975,9 @@ impl<T: Config> Pallet<T> {
             | Call::transfer_stake_and_hotkey { .. }
             | Call::swap_stake { .. }
             | Call::swap_stake_limit { .. }
-            | Call::add_collateral { .. } => 1,
+            | Call::add_collateral { .. }
+            | Call::lock_stake { .. }
+            | Call::add_stake_and_lock { .. } => 1,
             Call::unstake_all { .. } | Call::unstake_all_alpha { .. } => {
                 Self::unstake_all_declared_walks()
             }
@@ -1825,10 +2046,29 @@ impl<T: Config> Pallet<T> {
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
         netuid: NetUid,
-        mut stake_to_be_added: TaoBalance,
+        stake_to_be_added: TaoBalance,
         max_amount: TaoBalance,
         allow_partial: bool,
     ) -> Result<(), Error<T>> {
+        Self::validate_add_stake_with_prepared(
+            coldkey,
+            hotkey,
+            netuid,
+            stake_to_be_added,
+            max_amount,
+            allow_partial,
+        )
+        .map(|_| ())
+    }
+
+    pub(crate) fn validate_add_stake_with_prepared(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        netuid: NetUid,
+        mut stake_to_be_added: TaoBalance,
+        max_amount: TaoBalance,
+        allow_partial: bool,
+    ) -> Result<Option<PreparedSwap<TaoBalance, AlphaBalance>>, Error<T>> {
         // Root stake changes during the multi-block basket seed break snapshotted
         // conversion (`Σ owed == BasketShares`); pause until the seed finishes.
         if netuid.is_root() {
@@ -1882,8 +2122,23 @@ impl<T: Config> Pallet<T> {
         Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
 
         let order = GetAlphaForTao::<T>::with_amount(stake_to_be_added);
-        let swap_result = T::SwapInterface::sim_swap(netuid.into(), order)
+        let (swap_result, prepared_swap) = if SubnetMechanism::<T>::get(netuid) == 1 {
+            #[cfg(test)]
+            crate::tests::mock::inc_amm_swap_executed();
+            let prepared = T::SwapInterface::prepare_swap(
+                netuid.into(),
+                order,
+                T::SwapInterface::max_price(),
+                false,
+            )
             .map_err(|_| Error::<T>::InsufficientLiquidity)?;
+            let result = prepared.result.clone();
+            (result, Some(prepared))
+        } else {
+            let result = T::SwapInterface::sim_swap(netuid.into(), order)
+                .map_err(|_| Error::<T>::InsufficientLiquidity)?;
+            (result, None)
+        };
 
         // Check that actual withdrawn TAO amount is not lower than the minimum stake
         ensure!(
@@ -1904,7 +2159,7 @@ impl<T: Config> Pallet<T> {
         );
         ensure!(try_stake_result, Error::<T>::InsufficientLiquidity);
 
-        Ok(())
+        Ok(prepared_swap)
     }
 
     /// Validate remove_stake user input
@@ -1917,6 +2172,25 @@ impl<T: Config> Pallet<T> {
         max_amount: AlphaBalance,
         allow_partial: bool,
     ) -> Result<(), Error<T>> {
+        Self::validate_remove_stake_with_prepared(
+            coldkey,
+            hotkey,
+            netuid,
+            alpha_unstaked,
+            max_amount,
+            allow_partial,
+        )
+        .map(|_| ())
+    }
+
+    pub(crate) fn validate_remove_stake_with_prepared(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        netuid: NetUid,
+        alpha_unstaked: AlphaBalance,
+        max_amount: AlphaBalance,
+        allow_partial: bool,
+    ) -> Result<Option<PreparedSwap<AlphaBalance, TaoBalance>>, Error<T>> {
         if netuid.is_root() {
             Self::ensure_beta_basket_seed_idle()?;
         }
@@ -1935,16 +2209,28 @@ impl<T: Config> Pallet<T> {
         let remaining_alpha_stake =
             Self::calculate_reduced_stake_on_subnet(hotkey, coldkey, netuid, alpha_unstaked)?;
         let order = GetTaoForAlpha::<T>::with_amount(alpha_unstaked);
-        match T::SwapInterface::sim_swap(netuid.into(), order) {
-            Ok(res) => {
-                if !remaining_alpha_stake.is_zero() {
-                    ensure!(
-                        res.amount_paid_out >= DefaultMinStake::<T>::get(),
-                        Error::<T>::AmountTooLow
-                    );
-                }
-            }
-            Err(_) => return Err(Error::<T>::InsufficientLiquidity),
+        let (res, prepared_swap) = if SubnetMechanism::<T>::get(netuid) == 1 {
+            #[cfg(test)]
+            crate::tests::mock::inc_amm_swap_executed();
+            let prepared = T::SwapInterface::prepare_swap(
+                netuid.into(),
+                order,
+                T::SwapInterface::min_price(),
+                false,
+            )
+            .map_err(|_| Error::<T>::InsufficientLiquidity)?;
+            let result = prepared.result.clone();
+            (result, Some(prepared))
+        } else {
+            let result = T::SwapInterface::sim_swap(netuid.into(), order)
+                .map_err(|_| Error::<T>::InsufficientLiquidity)?;
+            (result, None)
+        };
+        if !remaining_alpha_stake.is_zero() {
+            ensure!(
+                res.amount_paid_out >= DefaultMinStake::<T>::get(),
+                Error::<T>::AmountTooLow
+            );
         }
 
         // Ensure that if partial execution is not allowed, the amount will not cause
@@ -1976,7 +2262,7 @@ impl<T: Config> Pallet<T> {
             Self::ensure_root_stake_unlocked(coldkey, hotkey)?;
         }
 
-        Ok(())
+        Ok(prepared_swap)
     }
 
     /// Validate if unstake_all can be executed
@@ -2039,6 +2325,33 @@ impl<T: Config> Pallet<T> {
         maybe_allow_partial: Option<bool>,
         check_transfer_toggle: bool,
     ) -> Result<(), Error<T>> {
+        Self::validate_stake_transition_with_prepared(
+            origin_coldkey,
+            destination_coldkey,
+            origin_hotkey,
+            destination_hotkey,
+            origin_netuid,
+            destination_netuid,
+            alpha_amount,
+            max_amount,
+            maybe_allow_partial,
+            check_transfer_toggle,
+        )
+        .map(|_| ())
+    }
+
+    pub(crate) fn validate_stake_transition_with_prepared(
+        origin_coldkey: &T::AccountId,
+        destination_coldkey: &T::AccountId,
+        origin_hotkey: &T::AccountId,
+        destination_hotkey: &T::AccountId,
+        origin_netuid: NetUid,
+        destination_netuid: NetUid,
+        alpha_amount: AlphaBalance,
+        max_amount: AlphaBalance,
+        maybe_allow_partial: Option<bool>,
+        check_transfer_toggle: bool,
+    ) -> Result<Option<PreparedSwap<AlphaBalance, TaoBalance>>, Error<T>> {
         if origin_netuid.is_root() || destination_netuid.is_root() {
             Self::ensure_beta_basket_seed_idle()?;
         }
@@ -2102,6 +2415,7 @@ impl<T: Config> Pallet<T> {
         );
 
         // If origin and destination netuid are different, do the swap-related checks
+        let mut prepared_swap = None;
         if origin_netuid != destination_netuid {
             // Ensure that the stake amount to be removed is above the minimum in tao equivalent.
             // Transfers (check_transfer_toggle == true) have their own minimum, detached from
@@ -2112,9 +2426,24 @@ impl<T: Config> Pallet<T> {
                 DefaultMinStake::<T>::get()
             };
             let order = GetTaoForAlpha::<T>::with_amount(alpha_amount);
-            let tao_equivalent = T::SwapInterface::sim_swap(origin_netuid.into(), order)
-                .map(|res| res.amount_paid_out)
+            let tao_equivalent = if SubnetMechanism::<T>::get(origin_netuid) == 1 {
+                #[cfg(test)]
+                crate::tests::mock::inc_amm_swap_executed();
+                let prepared = T::SwapInterface::prepare_swap(
+                    origin_netuid.into(),
+                    order,
+                    T::SwapInterface::min_price(),
+                    false,
+                )
                 .map_err(|_| Error::<T>::InsufficientLiquidity)?;
+                let out = prepared.result.amount_paid_out;
+                prepared_swap = Some(prepared);
+                out
+            } else {
+                T::SwapInterface::sim_swap(origin_netuid.into(), order)
+                    .map(|res| res.amount_paid_out)
+                    .map_err(|_| Error::<T>::InsufficientLiquidity)?
+            };
             ensure!(tao_equivalent > min_amount, Error::<T>::AmountTooLow);
 
             // Ensure that if partial execution is not allowed, the amount will not cause
@@ -2184,7 +2513,7 @@ impl<T: Config> Pallet<T> {
             Self::ensure_root_stake_unlocked(origin_coldkey, origin_hotkey)?;
         }
 
-        Ok(())
+        Ok(prepared_swap)
     }
 
     pub fn increase_provided_tao_reserve(netuid: NetUid, tao: TaoBalance) {

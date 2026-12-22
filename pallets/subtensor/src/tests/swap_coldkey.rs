@@ -244,6 +244,7 @@ fn test_swap_coldkey_bounded_and_priced_per_position() {
                 crate::swap::swap_coldkey::ColdkeySwapWork {
                     hotkeys: 1,
                     positions: 1,
+                    lending_positions: 0,
                     pending_registrations: 0,
                     dest_locks: 0,
                     registration_queue_scan: 0,

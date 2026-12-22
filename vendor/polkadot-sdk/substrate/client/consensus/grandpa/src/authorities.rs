@@ -55,8 +55,9 @@ impl PqGrandpaActivation {
 	/// may replace an active PQ boundary.
 	pub(crate) fn merge_monotonic(current: Self, next: Self) -> Self {
 		match (current, next) {
-			(Self::Legacy(Some(existing)), Self::Legacy(Some(candidate))) =>
-				Self::Legacy(Some(existing.min(candidate))),
+			(Self::Legacy(Some(existing)), Self::Legacy(Some(candidate))) => {
+				Self::Legacy(Some(existing.min(candidate)))
+			},
 			(Self::Legacy(Some(existing)), _) => Self::Legacy(Some(existing)),
 			(_, other) => other,
 		}
@@ -351,7 +352,7 @@ where
 	/// Get a genesis set with given authorities.
 	pub(crate) fn genesis(initial: AuthorityList) -> Option<Self> {
 		if Self::invalid_authority_list(&initial) {
-			return None
+			return None;
 		}
 
 		Some(AuthoritySet {
@@ -372,7 +373,7 @@ where
 		authority_set_changes: AuthoritySetChanges<N>,
 	) -> Option<Self> {
 		if Self::invalid_authority_list(&authorities) {
-			return None
+			return None;
 		}
 
 		Some(AuthoritySet {
@@ -463,13 +464,13 @@ where
 			authority_set_changes: AuthoritySetChanges<N>,
 		}
 
-		let all_legacy = self.current_authorities.iter().all(|(id, _)| id.legacy_bytes().is_some()) &&
-			self.pending_standard_changes.iter().all(|(_, _, c)| {
+		let all_legacy = self.current_authorities.iter().all(|(id, _)| id.legacy_bytes().is_some())
+			&& self.pending_standard_changes.iter().all(|(_, _, c)| {
 				c.next_authorities.iter().all(|(id, _)| id.legacy_bytes().is_some())
-			}) &&
-			self.pending_forced_changes
-				.iter()
-				.all(|c| c.next_authorities.iter().all(|(id, _)| id.legacy_bytes().is_some()));
+			}) && self
+			.pending_forced_changes
+			.iter()
+			.all(|c| c.next_authorities.iter().all(|(id, _)| id.legacy_bytes().is_some()));
 
 		if !all_legacy {
 			return self.encode();
@@ -518,8 +519,8 @@ where
 		F: Fn(&H, &H) -> Result<bool, E>,
 	{
 		let filter = |node_hash: &H, node_num: &N, _: &PendingChange<H, N>| {
-			if number >= *node_num &&
-				(is_descendent_of(node_hash, &hash).unwrap_or_default() || *node_hash == hash)
+			if number >= *node_num
+				&& (is_descendent_of(node_hash, &hash).unwrap_or_default() || *node_hash == hash)
 			{
 				// Continue the search in this subtree.
 				FilterAction::KeepNode
@@ -566,7 +567,7 @@ where
 		for change in &self.pending_forced_changes {
 			if is_descendent_of(&change.canon_hash, best_hash)? {
 				forced = Some((change.canon_hash.clone(), change.canon_height.clone()));
-				break
+				break;
 			}
 		}
 
@@ -574,13 +575,14 @@ where
 		for (_, _, change) in self.pending_standard_changes.roots() {
 			if is_descendent_of(&change.canon_hash, best_hash)? {
 				standard = Some((change.canon_hash.clone(), change.canon_height.clone()));
-				break
+				break;
 			}
 		}
 
 		let earliest = match (forced, standard) {
-			(Some(forced), Some(standard)) =>
-				Some(if forced.1 < standard.1 { forced } else { standard }),
+			(Some(forced), Some(standard)) => {
+				Some(if forced.1 < standard.1 { forced } else { standard })
+			},
 			(Some(forced), None) => Some(forced),
 			(None, Some(standard)) => Some(standard),
 			(None, None) => None,
@@ -632,11 +634,11 @@ where
 	{
 		for change in &self.pending_forced_changes {
 			if change.canon_hash == pending.canon_hash {
-				return Err(Error::DuplicateAuthoritySetChange)
+				return Err(Error::DuplicateAuthoritySetChange);
 			}
 
 			if is_descendent_of(&change.canon_hash, &pending.canon_hash)? {
-				return Err(Error::MultiplePendingForcedAuthoritySetChanges)
+				return Err(Error::MultiplePendingForcedAuthoritySetChanges);
 			}
 		}
 
@@ -683,11 +685,11 @@ where
 		E: std::error::Error,
 	{
 		if Self::invalid_authority_list(&pending.next_authorities) {
-			return Err(Error::InvalidAuthoritySet)
+			return Err(Error::InvalidAuthoritySet);
 		}
 		// Post-quantum authority sets must never downgrade back to legacy Ed25519.
 		if downgrades_authorities(&self.current_authorities, &pending.next_authorities) {
-			return Err(Error::InvalidAuthoritySet)
+			return Err(Error::InvalidAuthoritySet);
 		}
 
 		match pending.delay_kind {
@@ -768,8 +770,8 @@ where
 
 				// check if there's any pending standard change that we depend on
 				for (_, _, standard_change) in self.pending_standard_changes.roots() {
-					if standard_change.effective_number() <= median_last_finalized &&
-						is_descendent_of(&standard_change.canon_hash, &change.canon_hash)?
+					if standard_change.effective_number() <= median_last_finalized
+						&& is_descendent_of(&standard_change.canon_hash, &change.canon_hash)?
 					{
 						log::info!(target: LOG_TARGET,
 							"Not applying authority set change forced at block #{:?}, due to pending standard change at block #{:?}",
@@ -779,7 +781,7 @@ where
 
 						return Err(Error::ForcedAuthoritySetChangeDependencyUnsatisfied(
 							standard_change.effective_number(),
-						))
+						));
 					}
 				}
 
@@ -811,7 +813,7 @@ where
 					},
 				));
 
-				break
+				break;
 			}
 		}
 
@@ -858,9 +860,9 @@ where
 				// we will keep all forced changes for any later blocks and that are a
 				// descendent of the finalized block (i.e. they are part of this branch).
 				for change in pending_forced_changes {
-					if change.effective_number() > finalized_number &&
-						(change.canon_hash == finalized_hash ||
-							is_descendent_of(&finalized_hash, &change.canon_hash)?)
+					if change.effective_number() > finalized_number
+						&& (change.canon_hash == finalized_hash
+							|| is_descendent_of(&finalized_hash, &change.canon_hash)?)
 					{
 						self.pending_forced_changes.push(change)
 					}
@@ -1024,7 +1026,7 @@ impl<N: Ord + Clone> AuthoritySetChanges<N> {
 			.map(|last_auth_change| last_auth_change.1 < block_number)
 			.unwrap_or(false)
 		{
-			return AuthoritySetChangeId::Latest
+			return AuthoritySetChangeId::Latest;
 		}
 
 		let idx = self
@@ -1037,7 +1039,7 @@ impl<N: Ord + Clone> AuthoritySetChanges<N> {
 
 			// if this is the first index but not the first set id then we are missing data.
 			if idx == 0 && set_id != 0 {
-				return AuthoritySetChangeId::Unknown
+				return AuthoritySetChangeId::Unknown;
 			}
 
 			AuthoritySetChangeId::Set(set_id, block_number)
@@ -1074,7 +1076,7 @@ impl<N: Ord + Clone> AuthoritySetChanges<N> {
 
 			// if this is the first index but not the first set id then we are missing data.
 			if idx == 0 && set_id != 0 {
-				return None
+				return None;
 			}
 		}
 
@@ -1101,7 +1103,7 @@ impl<N: Ord + Clone> AuthoritySetChanges<N> {
 			.filter(|(id, block)| *id >= minimum_set_id && *block > block_number)
 		{
 			if expected_set_id != Some(change.0) {
-				return None
+				return None;
 			}
 
 			expected_set_id = change.0.checked_add(1);
@@ -1871,10 +1873,8 @@ mod tests {
 			None,
 		);
 
-		let invalid_authorities_weight = vec![
-			(AuthorityId::from([1; 32]), 5),
-			(AuthorityId::from([2; 32]), 0),
-		];
+		let invalid_authorities_weight =
+			vec![(AuthorityId::from([1; 32]), 5), (AuthorityId::from([2; 32]), 0)];
 
 		// authority weight of zero is invalid
 		assert_eq!(AuthoritySet::<(), ()>::genesis(invalid_authorities_weight.clone()), None);

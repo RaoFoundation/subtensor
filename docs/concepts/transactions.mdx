@@ -148,15 +148,15 @@ free balance: a **weight fee**, linear in the call's dispatch weight, and a
 withdrawn before the call runs — insufficient balance rejects the transaction
 outright. After execution, TAO fees are corrected for actual dispatch weight
 where the call reports it; a failed call still pays its resulting fee. The
-final fee and any tip are **recycled** by reducing total issuance instead of
-being paid to the block author. `plan.fee` (and the `--dry-run` output) is the
-chain's estimate before anything is signed.
+final fee and any tip are paid to the block author. If no author can receive
+the payment, the fee falls back to the global TAO removal mode. `plan.fee`
+(and the `--dry-run` output) is the chain's estimate before anything is signed.
 
-EVM base and priority fees follow the same recycling path. For a small set of
-unstake-side calls (`remove_stake` and friends), a signer with no TAO can have
-the fee taken in alpha instead. The alpha is sold for TAO and the resulting TAO
-is recycled atomically; alpha-paid transaction fees are final rather than
-post-dispatch adjusted.
+EVM base and priority fees are paid to the block author the same way. For a
+small set of unstake-side calls (`remove_stake` and friends), a signer with no
+TAO can have the fee taken in alpha instead. The alpha is sold for TAO before
+the call runs; afterwards the TAO the call did not use is returned to the
+signer and the rest is paid to the block author.
 
 The validator hot path is free: [`set-weights`](/docs/tx/set-weights),
 [`commit-weights`](/docs/tx/commit-weights),

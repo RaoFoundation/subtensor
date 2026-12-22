@@ -154,6 +154,10 @@ pub(crate) fn create_and_compile(
 	let raw_blob_path = match enable_metadata_hash {
 		Some(extra_info) => {
 			// When the metadata hash is enabled we need to build the runtime twice.
+			// Pass 1 only computes the metadata hash and is discarded; for production
+			// (fat LTO) builds, link Pass 1's temporary cdylib with parallel thin LTO
+			// while keeping all dependency `.rlib`s compiled under the exact production
+			// profile so Pass 2 reuses them and emits a byte-identical fat-LTO WASM.
 			let raw_blob_path = build_bloaty_blob(
 				target,
 				&build_config.blob_build_profile,
@@ -161,6 +165,7 @@ pub(crate) fn create_and_compile(
 				default_rustflags,
 				cargo_cmd.clone(),
 				None,
+				matches!(build_config.blob_build_profile, Profile::Production),
 			);
 
 			let hash = crate::metadata_hash::generate_metadata_hash(&raw_blob_path, extra_info);
@@ -172,6 +177,7 @@ pub(crate) fn create_and_compile(
 				default_rustflags,
 				cargo_cmd,
 				Some(hash),
+				false,
 			)
 		},
 		None => build_bloaty_blob(
@@ -181,6 +187,7 @@ pub(crate) fn create_and_compile(
 			default_rustflags,
 			cargo_cmd,
 			None,
+			false,
 		),
 	};
 
@@ -290,8 +297,8 @@ fn validate_runtime_blob(blob_path: &Path, check_for_runtime_version_section: bo
 		},
 	};
 
-	if check_for_runtime_version_section &&
-		runtime_blob.custom_section_contents("runtime_version").is_none()
+	if check_for_runtime_version_section
+		&& runtime_blob.custom_section_contents("runtime_version").is_none()
 	{
 		println!(
 			"Couldn't find the `runtime_version` section. \
@@ -336,11 +343,11 @@ fn find_cargo_lock(cargo_manifest: &Path) -> Option<PathBuf> {
 	fn find_impl(mut path: PathBuf) -> Option<PathBuf> {
 		loop {
 			if path.join("Cargo.lock").exists() {
-				return Some(path.join("Cargo.lock"))
+				return Some(path.join("Cargo.lock"));
 			}
 
 			if !path.pop() {
-				return None
+				return None;
 			}
 		}
 	}
@@ -349,7 +356,7 @@ fn find_cargo_lock(cargo_manifest: &Path) -> Option<PathBuf> {
 		let path = PathBuf::from(workspace);
 
 		if path.join("Cargo.lock").exists() {
-			return Some(path.join("Cargo.lock"))
+			return Some(path.join("Cargo.lock"));
 		} else {
 			build_helper::warning!(
 				"`{}` env variable doesn't point to a directory that contains a `Cargo.lock`.",
@@ -359,7 +366,7 @@ fn find_cargo_lock(cargo_manifest: &Path) -> Option<PathBuf> {
 	}
 
 	if let Some(path) = find_impl(build_helper::out_dir()) {
-		return Some(path)
+		return Some(path);
 	}
 
 	build_helper::warning!(
@@ -421,10 +428,11 @@ fn get_wasm_workspace_root() -> PathBuf {
 	loop {
 		match out_dir.parent() {
 			Some(parent) if out_dir.ends_with("build") => return parent.to_path_buf(),
-			_ =>
+			_ => {
 				if !out_dir.pop() {
-					break
-				},
+					break;
+				}
+			},
 		}
 	}
 
@@ -564,7 +572,7 @@ fn find_package_by_manifest_path<'a>(
 	crate_metadata: &'a cargo_metadata::Metadata,
 ) -> &'a cargo_metadata::Package {
 	if let Some(pkg) = crate_metadata.packages.iter().find(|p| p.manifest_path == manifest_path) {
-		return pkg
+		return pkg;
 	}
 
 	let pkgs_by_name = crate_metadata
@@ -580,7 +588,7 @@ fn find_package_by_manifest_path<'a>(
 				pkgs_by_name
 			);
 		} else {
-			return pkg
+			return pkg;
 		}
 	} else {
 		panic!("Failed to find entry for package {pkg_name} ({manifest_path:?}).");
@@ -613,18 +621,18 @@ fn project_enabled_features(
 			// this heuristic anymore. However, for the transition phase between now and namespaced
 			// features already being present in nightly, we need this code to make
 			// runtimes compile with all the possible rustc versions.
-			if v.len() == 1 &&
-				v.get(0).map_or(false, |v| *v == format!("dep:{}", f)) &&
-				std_enabled.as_ref().map(|e| e.iter().any(|ef| ef == *f)).unwrap_or(false)
+			if v.len() == 1
+				&& v.get(0).map_or(false, |v| *v == format!("dep:{}", f))
+				&& std_enabled.as_ref().map(|e| e.iter().any(|ef| ef == *f)).unwrap_or(false)
 			{
-				return false
+				return false;
 			}
 
 			// We don't want to enable the `std`/`default` feature for the wasm build and
 			// we need to check if the feature is enabled by checking the env variable.
-			*f != "std" &&
-				*f != "default" &&
-				env::var(format!("CARGO_FEATURE_{feature_env}"))
+			*f != "std"
+				&& *f != "default"
+				&& env::var(format!("CARGO_FEATURE_{feature_env}"))
 					.map(|v| v == "1")
 					.unwrap_or_default()
 		})
@@ -852,6 +860,7 @@ fn build_bloaty_blob(
 	default_rustflags: &str,
 	cargo_cmd: CargoCommandVersioned,
 	#[cfg(feature = "metadata-hash")] metadata_hash: Option<[u8; 32]>,
+	#[cfg(feature = "metadata-hash")] fast_metadata_pass: bool,
 ) -> PathBuf {
 	let manifest_path = project.join("Cargo.toml");
 	let mut build_cmd = cargo_cmd.command();
@@ -904,6 +913,7 @@ fn build_bloaty_blob(
 		.env(crate::SKIP_BUILD_ENV, "");
 
 	let cargo_args = env::var(crate::WASM_BUILD_CARGO_ARGS).unwrap_or_default();
+	let mut has_rustc_separator = false;
 	if !cargo_args.is_empty() {
 		let Some(args) = shlex::split(&cargo_args) else {
 			build_helper::warning(format!(
@@ -912,6 +922,7 @@ fn build_bloaty_blob(
 			));
 			std::process::exit(1);
 		};
+		has_rustc_separator = args.iter().any(|arg| arg == "--");
 		build_cmd.args(args);
 	}
 
@@ -969,6 +980,16 @@ fn build_bloaty_blob(
 		c.configure(&mut build_cmd);
 	}
 
+	#[cfg(feature = "metadata-hash")]
+	if fast_metadata_pass && target == RuntimeTarget::Wasm && !has_rustc_separator {
+		// Override LTO only for the temporary Pass-1 cdylib; arguments after `--`
+		// apply only to the top-level crate, so dependency `.rlib` fingerprints
+		// remain identical for Pass 2's full fat-LTO link.
+		build_cmd.args(["--", "-C", "lto=thin"]);
+	}
+	#[cfg(not(feature = "metadata-hash"))]
+	let _ = has_rustc_separator;
+
 	println!("{}", colorize_info_message("Information that should be included in a bug report."));
 	println!("{} {:?}", colorize_info_message("Executing build command:"), build_cmd);
 	println!("{} {}", colorize_info_message("Using rustc version:"), cargo_cmd.rustc_version());
@@ -988,8 +1009,9 @@ fn build_bloaty_blob(
 			let elf_path = target_directory.join(&blob_name);
 			let elf_metadata = match elf_path.metadata() {
 				Ok(path) => path,
-				Err(error) =>
-					panic!("internal error: couldn't read the metadata of {elf_path:?}: {error}"),
+				Err(error) => {
+					panic!("internal error: couldn't read the metadata of {elf_path:?}: {error}")
+				},
 			};
 
 			let polkavm_path = target_directory.join(format!("{}.polkavm", blob_name));
@@ -1161,7 +1183,7 @@ fn generate_rerun_if_changed_instructions(
 	while let Some(dependency) = dependencies.pop() {
 		// Ignore all dev dependencies
 		if dependency.kind == DependencyKind::Development {
-			continue
+			continue;
 		}
 
 		let path_or_git_dep =

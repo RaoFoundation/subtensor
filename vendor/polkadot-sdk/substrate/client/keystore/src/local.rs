@@ -591,7 +591,7 @@ impl KeystoreInner {
 	fn read_from_file(file: PathBuf, public: &[u8]) -> Result<String> {
 		let (secret, stored_public) = Self::read_secret(&file)?;
 		if stored_public.as_deref().is_some_and(|stored| stored != public) {
-			return Err(Error::PublicKeyMismatch)
+			return Err(Error::PublicKeyMismatch);
 		}
 		Ok(secret)
 	}
@@ -612,13 +612,13 @@ impl KeystoreInner {
 	/// Get the key phrase for a given public key and key type.
 	fn key_phrase_by_type(&self, public: &[u8], key_type: KeyTypeId) -> Result<Option<String>> {
 		if let Some(phrase) = self.get_additional_pair(public, key_type) {
-			return Ok(Some(phrase.clone()))
+			return Ok(Some(phrase.clone()));
 		}
 
 		let path = if let Some(path) = self.key_file_path(public, key_type) {
 			path
 		} else {
-			return Ok(None)
+			return Ok(None);
 		};
 
 		if path.exists() {
@@ -637,7 +637,7 @@ impl KeystoreInner {
 		let phrase = if let Some(p) = self.key_phrase_by_type(public.as_slice(), key_type)? {
 			p
 		} else {
-			return Ok(None)
+			return Ok(None);
 		};
 
 		let pair = Pair::from_string(&phrase, self.password()).map_err(|_| Error::InvalidPhrase)?;
@@ -691,7 +691,7 @@ impl KeystoreInner {
 				if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
 					let Some(stored_type) = Self::stored_key_type(name) else { continue };
 					if stored_type != key_type {
-						continue
+						continue;
 					}
 					match array_bytes::hex2bytes(name) {
 						Ok(ref hex) if hex.len() == 36 => match Self::read_secret(&path) {

@@ -9,13 +9,18 @@ import {
     encryptTransaction,
     getAccountNonce,
     getBalance,
+    getCurrentKey,
     getNextKey,
     getSignerFromKeypair,
     fundShieldAccounts,
     shieldAccount,
     submitEncrypted,
-    waitForFinalizedBlocks,
+    waitForShieldKeysReady,
+    waitUntilBlockFinalized,
 } from "../../utils";
+
+const bytesEqual = (a: Uint8Array | undefined, b: Uint8Array): boolean =>
+    a !== undefined && a.length === b.length && a.every((byte, idx) => byte === b[idx]);
 
 describeSuite({
     id: "00.01_basic",
@@ -33,6 +38,7 @@ describeSuite({
         let one: KeyringPair;
         let two: KeyringPair;
         let t04Recipient: KeyringPair;
+        let earlyNextKey: { key: Uint8Array; block: number } | undefined;
 
         beforeAll(async () => {
             client = context.papi("Node");
@@ -49,9 +55,29 @@ describeSuite({
             t04Recipient = shieldAccount("basic", "ShieldT04Recipient");
 
             await checkRuntime(api);
-            await fundShieldAccounts(api, "basic", [alice, bob, charlie, dave, eve, ferdie, one, two, t04Recipient]);
 
-            await waitForFinalizedBlocks(api, 3);
+            // Capture an early NextKey in parallel with account funding so T06
+            // already has a real historical key that has aged during funding's
+            // finalization blocks, without weakening its rotation assertion.
+            const captureEarlyKey = async (): Promise<{ key: Uint8Array; block: number } | undefined> => {
+                const deadline = Date.now() + 60_000;
+                while (Date.now() < deadline) {
+                    const key = await getNextKey(api);
+                    if (key !== undefined) {
+                        const block = await api.query.System.Number.getValue({ at: "best" });
+                        return { key, block };
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 500));
+                }
+                return undefined;
+            };
+
+            const [captured] = await Promise.all([
+                captureEarlyKey(),
+                fundShieldAccounts(api, "basic", [alice, bob, charlie, dave, eve, ferdie, one, two, t04Recipient]),
+            ]);
+            earlyNextKey = captured;
+            await waitForShieldKeysReady(api);
         }, 120000);
 
         // The environment runs these cases concurrently. Each case has a
@@ -187,11 +213,12 @@ describeSuite({
                     nonce,
                     mortality: { mortal: true, period: 8 },
                 });
+                const submitBlock = await api.query.System.Number.getValue({ at: "best" });
                 // Send without waiting — the tx enters the pool but the block
                 // proposer will skip it because the key_hash doesn't match.
                 client.submit(signedHex).catch(() => {});
 
-                await waitForFinalizedBlocks(api, 3);
+                await waitUntilBlockFinalized(api, submitBlock + 2);
 
                 // The inner transfer should NOT have executed.
                 const balanceAfter = await getBalance(api, dave.address);
@@ -203,12 +230,29 @@ describeSuite({
             id: "T06",
             title: "Stale key is not included after rotation",
             test: async () => {
-                const staleKey = await getNextKey(api);
+                const staleKey = earlyNextKey?.key ?? (await getNextKey(api));
                 if (staleKey == null) throw new Error("Shield encryption key is unavailable");
+                const capturedBlock = earlyNextKey?.block ?? (await api.query.System.Number.getValue({ at: "best" }));
 
-                // Wait for enough blocks that the key has rotated past both
-                // currentKey and nextKey positions.
-                await waitForFinalizedBlocks(api, 3);
+                // Wait until the chain advances past the three-block lifetime
+                // of staleKey (NextKey -> PendingKey -> CurrentKey -> expired)
+                // and neither active slot matches it.
+                const rotationDeadline = Date.now() + 120_000;
+                while (Date.now() < rotationDeadline) {
+                    const [bestBlock, currentKey, nextKey] = await Promise.all([
+                        api.query.System.Number.getValue({ at: "best" }),
+                        getCurrentKey(api),
+                        getNextKey(api),
+                    ]);
+                    if (
+                        bestBlock >= capturedBlock + 3 &&
+                        !bytesEqual(currentKey, staleKey) &&
+                        !bytesEqual(nextKey, staleKey)
+                    ) {
+                        break;
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 500));
+                }
 
                 const balanceBefore = await getBalance(api, dave.address);
 
@@ -227,11 +271,12 @@ describeSuite({
                     nonce,
                     mortality: { mortal: true, period: 8 },
                 });
+                const submitBlock = await api.query.System.Number.getValue({ at: "best" });
                 // Send without waiting — the block proposer will reject because
                 // key_hash no longer matches currentKey or nextKey.
                 client.submit(signedHex).catch(() => {});
 
-                await waitForFinalizedBlocks(api, 3);
+                await waitUntilBlockFinalized(api, submitBlock + 2);
 
                 // The inner transfer should NOT have executed.
                 const balanceAfter = await getBalance(api, dave.address);

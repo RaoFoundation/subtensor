@@ -247,10 +247,11 @@ impl<T: Config> Pallet<T> {
         <T as Config>::WeightInfo::expire_longs(count)
     }
 
-    /// Runs every charge that fires at `now`, shorts and longs as the walk finds them, with
-    /// no per-block budget. A default is part of its charge.
+    /// Runs up to [`crate::MAX_DUE_CHARGES_PER_BLOCK`] charges that fire at `now`, shorts
+    /// and longs as the walk finds them. Any remaining due charges stay in `Schedule` and
+    /// drain on the next block. A default is part of its charge.
     pub(crate) fn collect_due(now: BlockNumberFor<T>) -> Collected {
-        let fired = Self::fired(Lane::Charge, now);
+        let fired = Self::fired(Lane::Charge, now, crate::MAX_DUE_CHARGES_PER_BLOCK);
         let mut collected = Collected {
             reads: fired.reads,
             ..Default::default()
@@ -313,20 +314,26 @@ impl<T: Config> Pallet<T> {
         // Past the end window: borrower gets the normal close when it can fill (Jacob
         // 2026-12-16 / Greg). Same order as expire_short — before any charge settle.
         if Self::ends_by(Side::Short, pos.opened_at) < now {
-            if Self::retry_close(netuid, who) {
-                return (false, Weight::zero());
+            if let Some(flush_weight) = Self::retry_close(netuid, who) {
+                return (false, flush_weight);
             }
             let flush_weight = Self::force_settle_short(netuid, who, pos, now, lending);
             return (true, flush_weight);
         }
         let mut pos = pos;
+        let proceeds_before = pos.proceeds;
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
         let (_, mut flush_weight) =
             Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         if pos.collateral == 0 && pos.accrual.due > 0 {
-            flush_weight =
-                flush_weight.saturating_add(Self::default_short(netuid, who, &pos, &custody));
+            flush_weight = flush_weight.saturating_add(Self::default_short(
+                netuid,
+                who,
+                &pos,
+                &custody,
+                proceeds_before,
+            ));
             return (true, flush_weight);
         }
         pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
@@ -352,6 +359,7 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
+        proceeds_before: u64,
     ) -> Weight {
         // A root-backed short moves all of its locked stake into custody first: a default
         // spends all of its collateral. Stake that is no longer there is not collateral.
@@ -370,6 +378,8 @@ impl<T: Config> Pallet<T> {
         // removed. Buy-back already moves unspent custody TAO into the pool (`tao_to_pool`).
         let pool_tao_before = SubnetTAO::<T>::get(netuid).to_u64();
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);
+        // The default swap is fee-free and tao_spent excludes unspent custody.
+        Self::record_cover(netuid, who, proceeds_before, bought.tao_spent);
         let restored = SubnetTAO::<T>::get(netuid)
             .to_u64()
             .saturating_sub(pool_tao_before);

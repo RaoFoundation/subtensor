@@ -475,6 +475,7 @@ impl<T: Config> Pallet<T> {
 
         // Core pool + ownership
         SubnetTAO::<T>::insert(netuid_to_register, total_pool_tao);
+        Self::record_initial_pool_funding(netuid_to_register, total_pool_tao);
         SubnetAlphaIn::<T>::insert(netuid_to_register, total_pool_alpha);
         SubnetGammaPrice::<T>::insert(netuid_to_register, median_subnet_alpha_price);
         SubnetOwner::<T>::insert(netuid_to_register, coldkey.clone());
@@ -545,6 +546,7 @@ impl<T: Config> Pallet<T> {
 
         // --- 2. Set this network uid to alive.
         NetworksAdded::<T>::insert(netuid, true);
+        Self::init_flow(netuid);
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::Registered);
 
         // --- 3. Fill tempo memory item.
@@ -693,6 +695,16 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         hotkey: &T::AccountId,
     ) -> DispatchResult {
+        Self::do_set_sn_owner_hotkey_weighing(origin, netuid, hotkey).map(|_| ())
+    }
+
+    /// Bounded, weight-reporting variant of [`Self::do_set_sn_owner_hotkey`] returning
+    /// the extra `LockingColdkeys` / lending weight consumed.
+    pub fn do_set_sn_owner_hotkey_weighing(
+        origin: OriginFor<T>,
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+    ) -> Result<frame_support::weights::Weight, sp_runtime::DispatchError> {
         // Ensure the caller is either root or subnet owner.
         Self::ensure_subnet_owner_or_root(origin, netuid)?;
 
@@ -708,6 +720,10 @@ impl<T: Config> Pallet<T> {
             Error::<T>::TxRateLimitExceeded
         );
 
+        // Insert/update the hotkey before recording the rate-limit block so a
+        // rejected swap (e.g. TooManyLockingColdkeys) does not burn the rate limit.
+        let locks_weight = Self::set_subnet_owner_hotkey_weighing(netuid, hotkey)?;
+
         // Set last transaction block
         let current_block = Self::get_current_block_as_u64();
         TransactionType::SetSNOwnerHotkey.set_last_block_on_subnet::<T>(
@@ -716,11 +732,8 @@ impl<T: Config> Pallet<T> {
             current_block,
         );
 
-        // Insert/update the hotkey
-        Self::set_subnet_owner_hotkey(netuid, hotkey)?;
-
-        // Return success.
-        Ok(())
+        // Return success with consumed lock-roll weight.
+        Ok(locks_weight)
     }
 
     pub fn is_valid_subnet_for_emission(netuid: NetUid) -> bool {

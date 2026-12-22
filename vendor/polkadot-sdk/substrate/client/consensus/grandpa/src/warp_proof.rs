@@ -143,7 +143,7 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 		// Leave room for the encoded `Vec` length and `is_finished` flag, which are not part of
 		// the fragment sizes accumulated here.
 		if *proofs_encoded_len + proof_size >= MAX_WARP_SYNC_PROOF_SIZE - 50 {
-			return Ok(false)
+			return Ok(false);
 		}
 
 		*proofs_encoded_len += proof_size;
@@ -172,7 +172,7 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 
 		let finalized_number = blockchain.info().finalized_number;
 		if begin_number > finalized_number {
-			return Err(Error::InvalidRequest("Start block is not finalized".to_string()))
+			return Err(Error::InvalidRequest("Start block is not finalized".to_string()));
 		}
 
 		let canon_hash = blockchain.hash(begin_number)?.expect(
@@ -184,20 +184,20 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 		if canon_hash != begin {
 			return Err(Error::InvalidRequest(
 				"Start block is not in the finalized chain".to_string(),
-			))
+			));
 		}
 
 		let mut latest_checkpoint = None;
 		if let Some(checkpoints) = hard_forks.authority_set_checkpoints() {
 			for ((hash, number), (set_id, _)) in checkpoints {
 				if *number <= begin_number || *number > finalized_number {
-					continue
+					continue;
 				}
 				if latest_checkpoint
 					.as_ref()
 					.is_some_and(|(_, latest_number, _)| number <= *latest_number)
 				{
-					continue
+					continue;
 				}
 				if blockchain.hash(*number)?.as_ref() == Some(hash) {
 					latest_checkpoint = Some((hash, number, *set_id));
@@ -227,7 +227,7 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 					// A corrected genesis set can have complete history starting at a nonzero ID.
 					let initial = hard_forks.get_new_initial_set_id().ok_or(Error::MissingData)?;
 					if set_changes.first_set_id() != Some(initial) {
-						return Err(Error::MissingData)
+						return Err(Error::MissingData);
 					}
 					set_changes
 						.contiguous_changes_after(initial, begin_number)
@@ -248,13 +248,13 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 
 		for (_, last_block) in set_change_blocks {
 			if proof_limit_reached {
-				break
+				break;
 			}
 			let hash = match blockchain.block_hash_from_id(&BlockId::Number(*last_block))? {
 				Some(hash) => hash,
 				None => {
 					log::debug!(target: LOG_TARGET, "Ignorning warp proof with invalid block number.");
-					return Err(Error::InvalidRequest("header number comes from previously applied set changes; corresponding hash must exist in db.".to_string()))
+					return Err(Error::InvalidRequest("header number comes from previously applied set changes; corresponding hash must exist in db.".to_string()));
 				},
 			};
 
@@ -262,7 +262,7 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 				Some(header) => header,
 				None => {
 					log::debug!(target: LOG_TARGET, "Ignorning warp proof with invalid block hash.");
-					return Err(Error::InvalidRequest("header hash obtained from header number exists in db; corresponding header must exist in db too.".to_string()))
+					return Err(Error::InvalidRequest("header hash obtained from header number exists in db; corresponding header must exist in db too.".to_string()));
 				},
 			};
 
@@ -275,12 +275,12 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 				// if it doesn't contain a signal for standard change then the set must have changed
 				// through a forced changed, in which case we stop collecting proofs as the chain of
 				// trust in authority handoffs was broken.
-				break
+				break;
 			}
 
 			if !Self::push_fragment(blockchain, header, &mut proofs, &mut proofs_encoded_len)? {
 				proof_limit_reached = true;
-				break
+				break;
 			}
 		}
 
@@ -377,7 +377,7 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 				if proof.justification.target().1 != hash {
 					return Err(Error::InvalidProof(
 						"Mismatch between header and justification".to_owned(),
-					))
+					));
 				}
 
 				if let Some(scheduled_change) =
@@ -400,14 +400,14 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 					pq_activated = next_is_pq;
 					current_authorities = scheduled_change.next_authorities;
 					current_set_id += 1;
-				} else if !is_checkpoint &&
-					(fragment_num != self.proofs.len() - 1 || !self.is_finished)
+				} else if !is_checkpoint
+					&& (fragment_num != self.proofs.len() - 1 || !self.is_finished)
 				{
 					// Only the last fragment of the last proof message is allowed to be missing the
 					// authority set change.
 					return Err(Error::InvalidProof(
 						"Header is missing authority set change digest".to_string(),
-					))
+					));
 				}
 			}
 		}
@@ -572,14 +572,12 @@ where
 				.proofs
 				.iter()
 				.any(|p| p.header.hash() == req_hash && *p.header.number() == req_number);
-			let continues_verified = self
-				.checkpoint_continuation
-				.lock()
-				.as_ref()
-				.is_some_and(|(expected_set_id, expected_authorities)| {
-					*expected_set_id == set_id && expected_authorities == &authorities
-				}) &&
-				proof.proofs.first().is_some_and(|p| *p.header.number() > req_number);
+			let continues_verified =
+				self.checkpoint_continuation.lock().as_ref().is_some_and(
+					|(expected_set_id, expected_authorities)| {
+						*expected_set_id == set_id && expected_authorities == &authorities
+					},
+				) && proof.proofs.first().is_some_and(|p| *p.header.number() > req_number);
 			if !contains_required && !continues_verified {
 				return Err(Box::new(Error::InvalidProof(
 					"Warp sync proof omitted required configured checkpoint".to_owned(),
@@ -1063,8 +1061,7 @@ mod tests {
 				.last()
 				.expect("proof contains the checkpoint")
 				.header
-				.number() >
-				&55,
+				.number() > &55,
 		);
 		assert!(!warp_sync_proof.proofs.iter().any(|proof| *proof.header.number() == 50));
 
@@ -1263,8 +1260,10 @@ mod tests {
 			Header::new(number, Default::default(), Default::default(), Default::default(), digest)
 		};
 		let sign_legacy = |header: &Header, set_id: SetId| -> GrandpaJustification<Block> {
-			let precommit =
-				finality_grandpa::Precommit { target_hash: header.hash(), target_number: *header.number() };
+			let precommit = finality_grandpa::Precommit {
+				target_hash: header.hash(),
+				target_number: *header.number(),
+			};
 			let msg = finality_grandpa::Message::Precommit(precommit.clone());
 			let encoded = sp_consensus_grandpa::localized_payload(1, set_id, &msg);
 			sp_consensus_grandpa::GrandpaJustification {
@@ -1288,8 +1287,10 @@ mod tests {
 		               seed: &[u8],
 		               id: &AuthorityId|
 		 -> GrandpaJustification<Block> {
-			let precommit =
-				finality_grandpa::Precommit { target_hash: header.hash(), target_number: *header.number() };
+			let precommit = finality_grandpa::Precommit {
+				target_hash: header.hash(),
+				target_number: *header.number(),
+			};
 			let msg = finality_grandpa::Message::Precommit(precommit.clone());
 			let encoded = sp_consensus_grandpa::localized_payload(1, set_id, &msg);
 			let sig = scheme.sign(seed, &encoded, GRANDPA_CONTEXT, None).unwrap();
@@ -1374,8 +1375,9 @@ mod tests {
 			}
 			.encode_with_legacy(),
 		);
-		let VerificationResult::Partial(mid_set, mid_auths, _) =
-			provider.verify(&msg1, 0, legacy_auths.clone()).expect("checkpoint partial succeeds")
+		let VerificationResult::Partial(mid_set, mid_auths, _) = provider
+			.verify(&msg1, 0, legacy_auths.clone())
+			.expect("checkpoint partial succeeds")
 		else {
 			panic!("expected Partial result");
 		};
@@ -1386,13 +1388,17 @@ mod tests {
 		let j_tip = sign_pq(&h_tip, 6, ConsensusSchemeId::MlDsa65, &pq_seed2, &pq_id2);
 		let msg2 = EncodedProof(
 			WarpSyncProof::<Block> {
-				proofs: vec![super::WarpSyncFragment { header: h_tip.clone(), justification: j_tip }],
+				proofs: vec![super::WarpSyncFragment {
+					header: h_tip.clone(),
+					justification: j_tip,
+				}],
 				is_finished: true,
 			}
 			.encode_with_legacy(),
 		);
-		let VerificationResult::Complete(final_set, final_auths, final_header) =
-			provider.verify(&msg2, mid_set, mid_auths).expect("post-checkpoint completion succeeds")
+		let VerificationResult::Complete(final_set, final_auths, final_header) = provider
+			.verify(&msg2, mid_set, mid_auths)
+			.expect("post-checkpoint completion succeeds")
 		else {
 			panic!("expected Complete result");
 		};

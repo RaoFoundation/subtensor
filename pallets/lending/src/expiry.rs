@@ -92,12 +92,14 @@ impl<T: Config> Pallet<T> {
         Self::ends_from(Side::Long, opened_at)
     }
 
-    /// Ends the positions whose end fires at `now`, shorts and longs as one queue, oldest
-    /// set of opening blocks first and of one set the shorts first, and returns what it
-    /// took: every end that fires, with no budget. Nothing here can fail.
+    /// Ends up to [`crate::MAX_DUE_EXPIRIES_PER_BLOCK`] positions whose end fires at `now`,
+    /// shorts and longs as one queue, oldest set of opening blocks first and of one set the
+    /// shorts first. Any remaining due positions stay in `Schedule` and drain on the next
+    /// block. Nothing here can fail.
     pub(crate) fn expire_due(now: BlockNumberFor<T>) -> Expired {
-        let shorts = Self::fired(Lane::ShortEnd, now);
-        let longs = Self::fired(Lane::LongEnd, now);
+        let limit = crate::MAX_DUE_EXPIRIES_PER_BLOCK;
+        let shorts = Self::fired(Lane::ShortEnd, now, limit);
+        let longs = Self::fired(Lane::LongEnd, now, limit);
         let mut expired = Expired {
             reads: shorts.reads.saturating_add(longs.reads),
             ..Default::default()
@@ -116,6 +118,7 @@ impl<T: Config> Pallet<T> {
             )
             .collect();
         queue.sort_by_key(|(_, entry)| entry.window);
+        queue.truncate(limit);
         if queue.is_empty() {
             return expired;
         }
@@ -185,17 +188,19 @@ impl<T: Config> Pallet<T> {
         now: BlockNumberFor<T>,
         lending: &LendingParams,
     ) -> Weight {
-        if Self::retry_close(netuid, who) {
-            return Weight::zero();
+        if let Some(flush_weight) = Self::retry_close(netuid, who) {
+            return flush_weight;
         }
         Self::force_settle_short(netuid, who, pos, now, lending)
     }
 
     /// The chain's full close of a short that has reached its maximum duration: all of `q`
     /// or nothing, with no slippage bound. A close that fails leaves nothing behind.
-    /// Returns whether the short was closed.
-    pub(crate) fn retry_close(netuid: NetUid, who: &T::AccountId) -> bool {
-        Self::do_close_short(who, netuid, u64::MAX, CloseBy::Chain).is_ok()
+    /// Returns `Some(flush_weight)` when the short was closed.
+    pub(crate) fn retry_close(netuid: NetUid, who: &T::AccountId) -> Option<Weight> {
+        Self::do_close_short(who, netuid, u64::MAX, CloseBy::Chain)
+            .ok()
+            .map(|closed| closed.flush_weight)
     }
 
     /// Force-settles a short the chain could not close in full at its end: charges interest
@@ -209,10 +214,17 @@ impl<T: Config> Pallet<T> {
         now: BlockNumberFor<T>,
         lending: &LendingParams,
     ) -> Weight {
+        let proceeds_before = pos.proceeds;
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
         let (_, settle_flush) =
             Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
-        settle_flush.saturating_add(Self::default_short(netuid, who, &pos, &custody))
+        settle_flush.saturating_add(Self::default_short(
+            netuid,
+            who,
+            &pos,
+            &custody,
+            proceeds_before,
+        ))
     }
 }

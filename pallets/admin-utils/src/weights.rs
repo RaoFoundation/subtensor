@@ -169,6 +169,41 @@ pub trait WeightInfo {
 	fn sudo_set_tao_flow_normalization_exponent() -> Weight;
 	fn sudo_set_emission_bar_quantile() -> Weight;
 	fn sudo_set_emission_bar_rank() -> Weight;
+    // Reuse the measured two-write burn time setter until CI benchmarks this call.
+    fn sudo_set_flow_decay_rate() -> Weight {
+        Self::sudo_set_burn_half_life()
+    }
+    fn sudo_set_flow_maturity_rate() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_flow_cover_cap_bps() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_flow_short_min_hold() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_flow_pending_cover_bps() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_flow_burn_bonus_bps() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_flow_gate_temperature() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_flow_price_maturity_lambda() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_price_gate_enabled() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    fn sudo_set_flow_lock_bonus_bps() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
+    // Same two writes as the rank setter plus the idempotence read.
+    fn sudo_enable_flow_gate() -> Weight {
+        Self::sudo_set_emission_bar_rank().saturating_add(RocksDbWeight::get().reads(1))
+    }
 	fn sudo_set_emission_gate_exponent() -> Weight;
 	fn sudo_set_tao_flow_smoothing_factor() -> Weight;
 	fn sudo_set_net_tao_flow_enabled() -> Weight;

@@ -23,7 +23,7 @@ larger than 1000x the pool's TAO reserve (`InsufficientLiquidity`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L560-L571), [`SubtensorModule.add_stake_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L1506-L1527) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L560-L569), [`SubtensorModule.add_stake_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L1534-L1556) |
 
 ## Parameters
 
@@ -80,13 +80,11 @@ result = sub.execute_tool("add_stake", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.add_stake` — [`pallets/subtensor/src/macros/dispatches.rs#L564`](/code/pallets/subtensor/src/macros/dispatches.rs#L560-L571):
+`SubtensorModule.add_stake` — [`pallets/subtensor/src/macros/dispatches.rs#L562`](/code/pallets/subtensor/src/macros/dispatches.rs#L560-L569):
 
 ```rust
 #[pallet::call_index(2)]
-#[pallet::weight(
-    <T as crate::pallet::Config>::WeightInfo::add_stake()
-)]
+#[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_stake())]
 pub fn add_stake(
     origin: OriginFor<T>,
     hotkey: T::AccountId,
@@ -99,12 +97,13 @@ pub fn add_stake(
 
 Delegates to [`do_add_stake`](/code/pallets/subtensor/src/staking/add_stake.rs#L30).
 
-`SubtensorModule.add_stake_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L1510`](/code/pallets/subtensor/src/macros/dispatches.rs#L1506-L1527):
+`SubtensorModule.add_stake_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L1539`](/code/pallets/subtensor/src/macros/dispatches.rs#L1534-L1556):
 
 ```rust
 #[pallet::call_index(88)]
 #[pallet::weight(
     <T as crate::pallet::Config>::WeightInfo::add_stake_limit()
+        .saturating_add(Pallet::<T>::lending_lock_change_weight())
 )]
 pub fn add_stake_limit(
     origin: OriginFor<T>,
@@ -126,6 +125,6 @@ pub fn add_stake_limit(
 }
 ```
 
-Delegates to [`do_add_stake_limit`](/code/pallets/subtensor/src/staking/add_stake.rs#L95).
+Delegates to [`do_add_stake_limit`](/code/pallets/subtensor/src/staking/add_stake.rs#L96).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

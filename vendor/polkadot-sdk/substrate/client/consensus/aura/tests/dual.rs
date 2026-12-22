@@ -100,9 +100,9 @@ impl Keystore for TestMlKeystore {
 		msg: &[u8],
 	) -> Result<Option<Vec<u8>>, sp_keystore::Error> {
 		self.crypto_ids.lock().expect("test mutex").push(crypto_id);
-		if crypto_id != PQ_CRYPTO_ID ||
-			public != self.public.to_raw_vec() ||
-			id != sp_application_crypto::key_types::AURA
+		if crypto_id != PQ_CRYPTO_ID
+			|| public != self.public.to_raw_vec()
+			|| id != sp_application_crypto::key_types::AURA
 		{
 			return Ok(None);
 		}
@@ -199,8 +199,8 @@ impl Keystore for TestMlKeystore {
 	}
 	fn has_keys(&self, public_keys: &[(Vec<u8>, sp_core::crypto::KeyTypeId)]) -> bool {
 		public_keys.iter().all(|(public, id)| {
-			public.as_slice() == self.public.to_raw_vec() &&
-				*id == sp_application_crypto::key_types::AURA
+			public.as_slice() == self.public.to_raw_vec()
+				&& *id == sp_application_crypto::key_types::AURA
 		})
 	}
 }
@@ -297,9 +297,9 @@ fn slh_aura_seal_uses_unified_pq_crypto_id() {
 			msg: &[u8],
 		) -> Result<Option<Vec<u8>>, sp_keystore::Error> {
 			self.crypto_ids.lock().expect("test mutex").push(crypto_id);
-			if crypto_id != PQ_CRYPTO_ID ||
-				public != self.public.to_raw_vec() ||
-				id != sp_application_crypto::key_types::AURA
+			if crypto_id != PQ_CRYPTO_ID
+				|| public != self.public.to_raw_vec()
+				|| id != sp_application_crypto::key_types::AURA
 			{
 				return Ok(None);
 			}
@@ -402,8 +402,8 @@ fn slh_aura_seal_uses_unified_pq_crypto_id() {
 		}
 		fn has_keys(&self, public_keys: &[(Vec<u8>, sp_core::crypto::KeyTypeId)]) -> bool {
 			public_keys.iter().all(|(p, id)| {
-				p.as_slice() == self.public.to_raw_vec() &&
-					*id == sp_application_crypto::key_types::AURA
+				p.as_slice() == self.public.to_raw_vec()
+					&& *id == sp_application_crypto::key_types::AURA
 			})
 		}
 	}

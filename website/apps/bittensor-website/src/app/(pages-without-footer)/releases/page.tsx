@@ -23,6 +23,30 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v601',
+    date: 'Proposed',
+    title: 'Locked collateral and configurable fees',
+    summary:
+      'Buy-longs accept conviction-locked alpha, wallet positions are capped at 256, native and swap fees become storage-backed and root-tunable, and transaction fees go to the block author.',
+    href: '/releases/v601-upgrade',
+  },
+  {
+    tag: 'v600',
+    date: 'Proposed',
+    title: 'Flow rank and pool size',
+    summary:
+      'The flow gate ranks subnets by signed credited TAO divided by the square root of their TAO reserve. Credited balances and gate settings stay the same.',
+    href: '/releases/v600-upgrade',
+  },
+  {
+    tag: 'v509',
+    date: 'Proposed',
+    title: 'The Flow Gate',
+    summary:
+      'Credited flow ranks subnets at the emission gate. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call.',
+    href: '/releases/v509-upgrade',
+  },
+  {
     tag: 'v508',
     date: 'Proposed',
     title: 'Runtime and Python SDK',

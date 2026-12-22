@@ -23,7 +23,8 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use crate::{
-    Config, Error, Event, HolderPositions, Pallet, RootStakeLockedTotal, ShortRootCollateral,
+    ColdkeyRootStakeLockedTotal, Config, Error, Event, HolderPositions, Pallet,
+    RootStakeLockedTotal, ShortRootCollateral,
     types::{Position, ShortRootLock, Side},
 };
 
@@ -61,6 +62,9 @@ impl<T: Config> Pallet<T> {
             Error::<T>::PositionExists
         );
         RootStakeLockedTotal::<T>::insert(who, hotkey, total);
+        ColdkeyRootStakeLockedTotal::<T>::mutate(who, |sum| {
+            *sum = sum.saturating_add(amount);
+        });
         ShortRootCollateral::<T>::insert(
             netuid,
             who,
@@ -69,6 +73,7 @@ impl<T: Config> Pallet<T> {
                 locked: amount,
             },
         );
+        Self::inc_holder_hotkey_use(who, hotkey);
         Self::deposit_event(Event::ShortRootCollateralLocked {
             who: who.clone(),
             netuid,
@@ -78,12 +83,17 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Takes `by` out of `(who, hotkey)` in [`RootStakeLockedTotal`].
+    /// Takes `by` out of `(who, hotkey)` in [`RootStakeLockedTotal`] and
+    /// [`ColdkeyRootStakeLockedTotal`].
     fn lower_root_total(who: &T::AccountId, hotkey: &T::AccountId, by: u64) {
         if by == 0 {
             return;
         }
         RootStakeLockedTotal::<T>::mutate_exists(who, hotkey, |total| {
+            let left = total.unwrap_or(0).saturating_sub(by);
+            *total = (left > 0).then_some(left);
+        });
+        ColdkeyRootStakeLockedTotal::<T>::mutate_exists(who, |total| {
             let left = total.unwrap_or(0).saturating_sub(by);
             *total = (left > 0).then_some(left);
         });
@@ -103,6 +113,7 @@ impl<T: Config> Pallet<T> {
         Self::lower_root_total(who, &lock.hotkey, by);
         if lock.locked == 0 {
             ShortRootCollateral::<T>::remove(netuid, who);
+            Self::dec_holder_hotkey_use(who, &lock.hotkey);
             Subtensor::<T>::lending_release_staking_hotkey(who, &lock.hotkey);
         } else {
             ShortRootCollateral::<T>::insert(netuid, who, lock.clone());
@@ -199,6 +210,7 @@ impl<T: Config> Pallet<T> {
             return;
         };
         Self::lower_root_total(who, &lock.hotkey, lock.locked);
+        Self::dec_holder_hotkey_use(who, &lock.hotkey);
         Subtensor::<T>::lending_release_staking_hotkey(who, &lock.hotkey);
         if lock.locked > 0 {
             Self::deposit_event(Event::ShortRootCollateralReleased {
@@ -217,9 +229,14 @@ impl<T: Config> Pallet<T> {
             return;
         };
         Self::lower_root_total(old, &lock.hotkey, lock.locked);
+        Self::dec_holder_hotkey_use(old, &lock.hotkey);
         RootStakeLockedTotal::<T>::mutate(new, &lock.hotkey, |total| {
             *total = total.saturating_add(lock.locked);
         });
+        ColdkeyRootStakeLockedTotal::<T>::mutate(new, |total| {
+            *total = total.saturating_add(lock.locked);
+        });
+        Self::inc_holder_hotkey_use(new, &lock.hotkey);
         ShortRootCollateral::<T>::insert(netuid, new, lock);
     }
 
@@ -244,13 +261,18 @@ impl<T: Config> Pallet<T> {
             if side != Side::Short {
                 continue;
             }
+            let mut moved_hotkey = false;
             ShortRootCollateral::<T>::mutate(netuid, coldkey, |lock| {
                 if let Some(lock) = lock
                     && lock.hotkey == *old_hotkey
                 {
                     lock.hotkey = new_hotkey.clone();
+                    moved_hotkey = true;
                 }
             });
+            if moved_hotkey {
+                Self::move_holder_hotkey_use(coldkey, old_hotkey, new_hotkey);
+            }
         }
     }
 

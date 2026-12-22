@@ -42,7 +42,7 @@ impl<T: Config> Pallet<T> {
         Self::ensure_add_stake_input_within_swap_limit(netuid, stake_to_be_added)?;
 
         // 2. Validate user input
-        Self::validate_add_stake(
+        let prepared_swap = Self::validate_add_stake_with_prepared(
             &coldkey,
             &hotkey,
             netuid,
@@ -53,13 +53,14 @@ impl<T: Config> Pallet<T> {
 
         // 3. Swap the stake into alpha on the subnet and increase counters.
         // Emit the staking event.
-        Self::stake_into_subnet(
+        Self::stake_into_subnet_with_prepared(
             &hotkey,
             &coldkey,
             netuid,
             stake_to_be_added,
             T::SwapInterface::max_price(),
             false,
+            prepared_swap,
         )
     }
 
@@ -116,7 +117,7 @@ impl<T: Config> Pallet<T> {
         }
 
         // 3. Validate user input
-        Self::validate_add_stake(
+        let prepared_swap = Self::validate_add_stake_with_prepared(
             &coldkey,
             &hotkey,
             netuid,
@@ -132,14 +133,87 @@ impl<T: Config> Pallet<T> {
 
         // 5. Swap the stake into alpha on the subnet and increase counters.
         // Emit the staking event.
-        Self::stake_into_subnet(
+        Self::stake_into_subnet_with_prepared(
             &hotkey,
             &coldkey,
             netuid,
             possible_stake,
             limit_price,
             false,
+            prepared_swap,
         )
+    }
+
+    /// Atomically stakes TAO onto `hotkey` on non-root `netuid` (with optional `limit_price`
+    /// and `allow_partial`) and immediately locks 100% of the newly acquired alpha under the
+    /// existing conviction lock system, crediting `FlowLockBonusBps` on the actual TAO spent.
+    /// Fully transactional: if locking fails (e.g. `LockHotkeyMismatch` or dust below
+    /// `LOCK_STATE_ZERO_THRESHOLD`), the entire buy reverts.
+    pub fn do_add_stake_and_lock(
+        origin: OriginFor<T>,
+        hotkey: T::AccountId,
+        netuid: NetUid,
+        amount_staked: TaoBalance,
+        limit_price: Option<TaoBalance>,
+        allow_partial: bool,
+    ) -> DispatchResult {
+        let coldkey = ensure_signed(origin)?;
+        ensure!(!netuid.is_root(), Error::<T>::InvalidValue);
+        frame_support::storage::with_transaction(|| {
+            let result: DispatchResult = (|| {
+                Self::ensure_add_stake_input_within_swap_limit(netuid, amount_staked)?;
+                let (tao_spent, alpha_out) = if let Some(limit) = limit_price {
+                    let max_amount: TaoBalance = Self::get_max_amount_add(netuid, limit)?.into();
+                    let possible_stake = amount_staked.min(max_amount);
+                    let prepared_swap = Self::validate_add_stake_with_prepared(
+                        &coldkey,
+                        &hotkey,
+                        netuid,
+                        amount_staked,
+                        max_amount,
+                        allow_partial,
+                    )?;
+                    if Self::get_owning_coldkey_for_hotkey(&hotkey) != coldkey {
+                        Self::maybe_become_delegate(&hotkey);
+                    }
+                    Self::stake_into_subnet_with_paid_and_prepared(
+                        &hotkey,
+                        &coldkey,
+                        netuid,
+                        possible_stake,
+                        limit,
+                        false,
+                        prepared_swap,
+                    )?
+                } else {
+                    let prepared_swap = Self::validate_add_stake_with_prepared(
+                        &coldkey,
+                        &hotkey,
+                        netuid,
+                        amount_staked,
+                        amount_staked,
+                        false,
+                    )?;
+                    Self::stake_into_subnet_with_paid_and_prepared(
+                        &hotkey,
+                        &coldkey,
+                        netuid,
+                        amount_staked,
+                        T::SwapInterface::max_price(),
+                        false,
+                        prepared_swap,
+                    )?
+                };
+                ensure!(!alpha_out.is_zero(), Error::<T>::AmountTooLow);
+                Self::do_lock_stake(&coldkey, netuid, &hotkey, alpha_out)?;
+                Self::flow_lock_bonus(netuid, tao_spent);
+                Ok(())
+            })();
+            match result {
+                Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+            }
+        })
     }
 
     // Returns the maximum amount of RAO that can be executed with price limit

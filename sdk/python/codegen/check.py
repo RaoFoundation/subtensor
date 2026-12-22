@@ -90,6 +90,8 @@ RAW_ONLY: dict[str, set[str]] = {
     "SubtensorModule": {
         # Both the mapped H160 wallet and its hotkey approve this call via Multisig.
         "associate_pq_evm_key",
+        # Bounded, per-subnet rate-limited owner remark for ownership challenges.
+        "subnet_owner_remark",
         # sudo/admin/root-origin operations — deliberately not agent-executable
         "sudo_set_max_childkey_take",
         "sudo_set_min_childkey_take",
@@ -115,6 +117,7 @@ RAW_ONLY: dict[str, set[str]] = {
         # set_reject_locked_alpha are wrapped by lock intents)
         # alpha burn/recycle + buyback variants (add_stake_burn is wrapped)
         "burn_alpha",
+        "add_stake_and_lock",
         "recycle_alpha",
         "remove_stake_full_limit",
         # identity / metadata / misc (set_identity / set_subnet_identity /
@@ -166,6 +169,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "modify_position",
         "remove_liquidity",
         "disable_lp",
+        "clear_fee_rate",
+        "set_default_fee_rate",
         "set_fee_rate",
         "toggle_user_liquidity",
     },
@@ -237,18 +242,33 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_adjustment_interval",
         "sudo_set_admin_freeze_window",
         "sudo_set_ck_burn",
+        "sudo_set_coldkey_swap_cost",
         "sudo_set_commit_reveal_version",
         "sudo_set_default_take",
+        "sudo_set_default_swap_fee_rate",
         "sudo_set_difficulty",
         "sudo_set_dissolve_network_schedule_duration",
         "sudo_set_ema_price_halving_period",
         # emission gate tuning (v440/v441) — root-only, no semantic wrapper
         "sudo_set_emission_bar_quantile",
         "sudo_set_emission_bar_rank",
+        "sudo_enable_flow_gate",
+        "sudo_set_flow_maturity_rate",
+        "sudo_set_flow_cover_cap_bps",
+        "sudo_set_flow_short_min_hold",
+        "sudo_set_flow_pending_cover_bps",
+        "sudo_set_flow_burn_bonus_bps",
+        "sudo_set_flow_gate_temperature",
+        "sudo_set_flow_price_maturity_lambda",
+        "sudo_set_price_gate_enabled",
+        "sudo_set_flow_lock_bonus_bps",
+        "sudo_set_flow_decay_rate",
         "sudo_set_emission_gate_exponent",
         "sudo_set_evm_chain_id",
         "sudo_set_gamma_enabled",
+        "sudo_set_hotkey_swap_cost",
         "sudo_set_kappa",
+        "sudo_set_length_fee",
         "sudo_set_liquid_alpha_consensus_mode",
         "sudo_set_lock_reduction_interval",
         "sudo_set_max_allowed_validators",
@@ -264,6 +284,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_min_delegate_take",
         "sudo_set_min_difficulty",
         "sudo_set_min_non_immune_uids",
+        "sudo_set_minimum_fee_multiplier",
         "sudo_set_net_tao_flow_enabled",
         "sudo_set_network_immunity_period",
         "sudo_set_network_min_lock_cost",
@@ -315,9 +336,16 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_tx_delegate_take_rate_limit",
         "sudo_set_tx_rate_limit",
         "sudo_set_weights_set_rate_limit",
+        "sudo_set_weight_fee",
         "sudo_toggle_evm_precompile",
         "swap_authorities",
         "swap_legacy_authorities",
+    },
+    "Lending": {
+        # root-only position-limit administration remains a raw call.
+        "set_max_positions_per_holder",
+        # opt-in bounded free-TAO top-up close for insolvent/locked buy-longs.
+        "close_buy_long_v2",
     },
     "Contracts": {
         # ink/WASM contract execution — use Ethereum tooling or the raw-call

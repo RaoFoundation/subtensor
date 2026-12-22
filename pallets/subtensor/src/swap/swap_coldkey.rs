@@ -29,6 +29,8 @@ type ColdkeySwapFeeRefundTarget<T: Config> = StorageMap<
 pub struct ColdkeySwapWork {
     pub hotkeys: u32,
     pub positions: u32,
+    /// Lending positions re-keyed from the source. Independent of stake positions.
+    pub lending_positions: u32,
     pub pending_registrations: u32,
     /// Destination `Lock` rows scanned at admission (and purged when exhausted
     /// during execute). Independent of source stake positions.
@@ -50,7 +52,10 @@ impl<T: Config> Pallet<T> {
     /// per position moved plus the per-hotkey bookkeeping reads (watermark, unlock age,
     /// root stake) for every admitted hotkey in the combined source∪destination set.
     fn coldkey_swap_weight(base: Weight, work: ColdkeySwapWork, subnets: u16) -> Weight {
+        let tracking = subnets != 0 && FlowStartBlock::<T>::exists();
         base.saturating_add(Self::hotkey_owner_policy_weight())
+            // Flow collection checks on admission, execution and weight projection.
+            .saturating_add(T::DbWeight::get().reads(4))
             // Successor checks, reversal preferences, and lock consent.
             .saturating_add(T::DbWeight::get().reads(18))
             .saturating_add(
@@ -88,8 +93,19 @@ impl<T: Config> Pallet<T> {
             // deposit index.
             .saturating_add(
                 T::DbWeight::get()
-                    .reads_writes(8, 2)
+                    // Flow presence at admission and execution.
+                    .reads_writes(if tracking { 10 } else { 8 }, 2)
                     .saturating_mul(u64::from(subnets)),
+            )
+            // Only populated subnets require a full position transfer.
+            .saturating_add(
+                crate::weights::flow_exit(T::DbWeight::get()).saturating_mul(u64::from(
+                    if tracking {
+                        work.positions.min(u32::from(subnets))
+                    } else {
+                        0
+                    },
+                )),
             )
     }
 
@@ -99,6 +115,7 @@ impl<T: Config> Pallet<T> {
         ColdkeySwapWork {
             hotkeys: crate::MAX_COLDKEY_SWAP_HOTKEYS,
             positions: crate::MAX_COLDKEY_SWAP_POSITIONS,
+            lending_positions: 0,
             pending_registrations: crate::MAX_COLDKEY_SWAP_PENDING_REGISTRATIONS,
             dest_locks: crate::MAX_COLDKEY_SWAP_DEST_LOCKS,
             registration_queue_scan: crate::MAX_COLDKEY_SWAP_REGISTRATION_QUEUE_SCAN,
@@ -127,6 +144,20 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Weight budget left for lending after all non-lending work in a coldkey-swap call.
+    fn coldkey_swap_lending_budget(base: Weight, extra: Weight, announced: bool) -> Weight {
+        let fixed = Self::coldkey_swap_weight(base, Self::coldkey_swap_max_work(), 0)
+            .saturating_add(extra)
+            .saturating_add(T::Lending::coldkey_swap_transaction_extension_weight(
+                announced,
+            ));
+        T::BlockWeights::get()
+            .get(frame_support::dispatch::DispatchClass::Normal)
+            .max_extrinsic
+            .unwrap_or_else(Weight::zero)
+            .saturating_sub(fixed)
+    }
+
     /// Pre-dispatch weight of `swap_coldkey`, refunded to the actual work post-dispatch.
     pub fn swap_coldkey_declared_weight() -> Weight {
         Self::coldkey_swap_weight(
@@ -134,8 +165,14 @@ impl<T: Config> Pallet<T> {
             Self::coldkey_swap_max_work(),
             0,
         )
-        // The lending re-key, at its bound.
-        .saturating_add(T::Lending::coldkey_swap_weight())
+        .saturating_add(T::Lending::coldkey_swap_weight(
+            Self::coldkey_swap_lending_budget(
+                <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
+                T::DbWeight::get().writes(2),
+                false,
+            ),
+        ))
+        .saturating_add(T::DbWeight::get().writes(2))
     }
 
     /// Post-dispatch weight of `swap_coldkey`.
@@ -145,8 +182,10 @@ impl<T: Config> Pallet<T> {
             work,
             TotalNetworks::<T>::get(),
         )
-        // The lending re-key, at its bound.
-        .saturating_add(T::Lending::coldkey_swap_weight())
+        .saturating_add(T::Lending::coldkey_swap_actual_weight(
+            work.lending_positions,
+        ))
+        .saturating_add(T::DbWeight::get().writes(2))
     }
 
     /// Stake positions the swap has to move, plus the combined hotkey set of source and
@@ -451,14 +490,22 @@ impl<T: Config> Pallet<T> {
         // admission envelope (even when the destination already contains every
         // source association and would not early-return).
         let mut work = Self::coldkey_swap_work(old_coldkey, new_coldkey);
+        work.lending_positions = T::Lending::coldkey_swap_positions(old_coldkey, new_coldkey);
         work.dest_locks = dest_locks;
-        let (gamma_deposits, destination_gamma_deposits, gamma_deposits_fit) =
-            Self::coldkey_swap_gamma_deposits(old_coldkey, new_coldkey);
+        let tracking = FlowStartBlock::<T>::exists();
+        let (gamma_deposits, destination_gamma_deposits, gamma_deposits_fit, flows) =
+            Self::coldkey_swap_gamma_and_flow(old_coldkey, new_coldkey, tracking);
+        // Bound both kinds of work even if collateral left no live share row.
+        work.positions = work.positions.max(flows);
         // Per subnet: the subnet list and both coldkeys' index lengths, then the subnet list
         // and the destination's gamma balance.
         let gamma_reads = |per_subnet: u64| {
-            T::DbWeight::get()
-                .reads(u64::from(TotalNetworks::<T>::get()).saturating_mul(per_subnet))
+            T::DbWeight::get().reads(
+                1u64.saturating_add(
+                    u64::from(TotalNetworks::<T>::get())
+                        .saturating_mul(per_subnet.saturating_add(u64::from(tracking))),
+                ),
+            )
         };
         work.gamma_deposits = gamma_deposits;
         work.destination_gamma_deposits = destination_gamma_deposits;
@@ -499,6 +546,15 @@ impl<T: Config> Pallet<T> {
         work.registration_queue_scan = queue_scan;
         if work.pending_registrations > crate::MAX_COLDKEY_SWAP_PENDING_REGISTRATIONS
             || work.registration_queue_scan > crate::MAX_COLDKEY_SWAP_REGISTRATION_QUEUE_SCAN
+            // Keep lending inside its own fitted, measured envelope: unused weight from a
+            // light non-lending swap must not make an oversized atomic re-key admissible.
+            || T::Lending::coldkey_swap_actual_weight(work.lending_positions).ref_time()
+                > T::Lending::coldkey_swap_weight(Self::coldkey_swap_lending_budget(
+                    <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
+                    T::DbWeight::get().writes(2),
+                    false,
+                ))
+                .ref_time()
             || !Self::swap_coldkey_actual_weight(work).all_lte(Self::swap_coldkey_declared_weight())
         {
             return Err((
@@ -556,15 +612,17 @@ impl<T: Config> Pallet<T> {
             // charge those axes so repeated swap attempts cannot
             // refund the recorded work (Skeptic fid:0ea40e68). Dest admission
             // reads Lock + SubnetOwnerHotkey + DecayingLock per row.
-            Some(work) if !admitted => precheck.saturating_add(
-                T::DbWeight::get().reads(
-                    u64::from(work.hotkeys)
-                        .saturating_add(u64::from(work.positions))
-                        .saturating_add(u64::from(work.dest_locks).saturating_mul(3))
-                        .saturating_add(u64::from(work.registration_queue_scan))
-                        .saturating_add(2),
-                ),
-            ),
+            Some(work) if !admitted => precheck
+                .saturating_add(
+                    T::DbWeight::get().reads(
+                        u64::from(work.hotkeys)
+                            .saturating_add(u64::from(work.positions))
+                            .saturating_add(u64::from(work.dest_locks).saturating_mul(3))
+                            .saturating_add(u64::from(work.registration_queue_scan))
+                            .saturating_add(2),
+                    ),
+                )
+                .saturating_add(T::Lending::coldkey_swap_source_weight()),
             Some(work) => precheck.saturating_add(Self::coldkey_swap_weight(
                 Weight::zero(),
                 work,
@@ -604,14 +662,6 @@ impl<T: Config> Pallet<T> {
         }
         with_transaction(|| {
             let result = (|| -> DispatchResult {
-                // Lending: every position of `old_coldkey`, with its interest schedule, its
-                // expiry entry and its custody, follows it to `new_coldkey`. If `new_coldkey`
-                // holds any open lending position, the hook moves nothing and fails, and this
-                // transaction rolls the whole swap back: nothing moves. Its weight is the
-                // bound the dispatch declares (`T::Lending::coldkey_swap_weight`).
-                T::Lending::on_coldkey_swap(old_coldkey, new_coldkey)
-                    .map_err(|_| Error::<T>::ColdkeySwapDestinationHasLendingPositions)?;
-
                 // Decide which destination policies to preserve before moving any state.
                 let saved_dest_flags = AccountFlags::<T>::get(new_coldkey);
                 let saved_source_flags = AccountFlags::<T>::get(old_coldkey);
@@ -670,13 +720,24 @@ impl<T: Config> Pallet<T> {
                 Self::transfer_staking_hotkeys(old_coldkey, new_coldkey);
                 Self::transfer_hotkeys_ownership(old_coldkey, new_coldkey)?;
 
-                Self::migrate_coldkey_locks(
+                // Migrate locks BEFORE lending re-keys its side-table locks so
+                // `buy_long_lock_netuids` and `buy_long_uses_hotkey` still find `old_coldkey`.
+                // Reconciliation below then sees every position under its destination key.
+                let policies = Self::migrate_coldkey_locks(
                     old_coldkey,
                     new_coldkey,
                     import_source_preferences,
                     retain_active_lock_terms,
                     true,
                 )?;
+                // Lending: every position of `old_coldkey`, with its interest schedule, its
+                // expiry entry and its custody, follows it to `new_coldkey`. If `new_coldkey`
+                // holds any open lending position, the hook moves nothing and fails, and this
+                // transaction rolls the whole swap back: nothing moves. Its weight is the
+                // bound the dispatch declares (`T::Lending::coldkey_swap_weight`).
+                T::Lending::on_coldkey_swap(old_coldkey, new_coldkey)
+                    .map_err(|_| Error::<T>::ColdkeySwapDestinationHasLendingPositions)?;
+                T::Lending::on_coldkey_locks_migrated(old_coldkey, new_coldkey, &policies);
 
                 // Clear source; restore the winning flags (dest when preserved).
                 AccountFlags::<T>::remove(old_coldkey);

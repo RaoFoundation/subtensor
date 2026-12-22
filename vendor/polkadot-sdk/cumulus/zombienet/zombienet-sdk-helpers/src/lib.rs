@@ -88,7 +88,7 @@ pub async fn assert_finalized_para_throughput(
 
 		// Do not count blocks with session changes, no backed blocks there.
 		if is_session_change {
-			continue
+			continue;
 		}
 
 		current_block_count += 1;
@@ -271,7 +271,7 @@ pub async fn wait_for_nth_session_change(
 		if is_session_change {
 			sessions_to_wait -= 1;
 			if sessions_to_wait == 0 {
-				return Ok(())
+				return Ok(());
 			}
 
 			waited_block_num = 0;

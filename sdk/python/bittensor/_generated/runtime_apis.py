@@ -201,6 +201,11 @@ class SubnetInfoRuntimeApi:
     get_subnet_hyperparams_v3 = Method('SubnetInfoRuntimeApi', 'get_subnet_hyperparams_v3')
     get_subnet_emission_weights = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights')
     get_subnet_emission_weights_v2 = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights_v2')
+    get_credited_flow = Method('SubnetInfoRuntimeApi', 'get_credited_flow')
+    get_all_credited_flow = Method('SubnetInfoRuntimeApi', 'get_all_credited_flow')
+    get_emission_gate_info = Method('SubnetInfoRuntimeApi', 'get_emission_gate_info')
+    get_all_emission_gate_info = Method('SubnetInfoRuntimeApi', 'get_all_emission_gate_info')
+    get_flow_params = Method('SubnetInfoRuntimeApi', 'get_flow_params')
 
 class SubnetRegistrationRuntimeApi:
     get_network_registration_cost = Method('SubnetRegistrationRuntimeApi', 'get_network_registration_cost')

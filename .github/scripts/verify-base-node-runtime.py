@@ -32,6 +32,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 OVERRIDE_ENV = "SUBTENSOR_LOCALNET_RUNTIME_WASM"
@@ -317,7 +318,7 @@ def query_runtime(node: Path, spec: Path, workdir: Path, label: str) -> dict:
             except (urllib.error.URLError, ConnectionError, OSError, KeyError):
                 if time.monotonic() > deadline:
                     raise RuntimeError(f"{label} node RPC never became ready")
-                time.sleep(1)
+                time.sleep(0.15)
         version = rpc(rpc_port, "state_getRuntimeVersion", [genesis])["result"]
         metadata = rpc(
             rpc_port,
@@ -381,20 +382,30 @@ def main() -> int:
         base_env = {k: v for k, v in os.environ.items() if k != OVERRIDE_ENV}
         base_spec = workdir / "base.json"
         candidate_spec = workdir / "candidate.json"
-        build_spec(args.node, base_env, base_spec)
-        spec = build_spec(
-            args.node, {**base_env, OVERRIDE_ENV: str(wasm)}, candidate_spec
-        )
-        code = spec["genesis"]["raw"]["top"].get(CODE_KEY, "")
-        if code != "0x" + wasm.read_bytes().hex():
-            print(
-                f"base node ignores {OVERRIDE_ENV}; it predates runtime overrides",
-                file=sys.stderr,
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            base_spec_fut = pool.submit(build_spec, args.node, base_env, base_spec)
+            cand_spec_fut = pool.submit(
+                build_spec,
+                args.node,
+                {**base_env, OVERRIDE_ENV: str(wasm)},
+                candidate_spec,
             )
-            return 1
+            base_spec_fut.result()
+            spec = cand_spec_fut.result()
+            code = spec["genesis"]["raw"]["top"].get(CODE_KEY, "")
+            if code != "0x" + wasm.read_bytes().hex():
+                print(
+                    f"base node ignores {OVERRIDE_ENV}; it predates runtime overrides",
+                    file=sys.stderr,
+                )
+                return 1
 
-        base = query_runtime(args.node, base_spec, workdir, "base")
-        candidate = query_runtime(args.node, candidate_spec, workdir, "candidate")
+            base_fut = pool.submit(query_runtime, args.node, base_spec, workdir, "base")
+            cand_fut = pool.submit(
+                query_runtime, args.node, candidate_spec, workdir, "candidate"
+            )
+            base = base_fut.result()
+            candidate = cand_fut.result()
         problems = compare(base, candidate)
         base_version = base["version"]["specVersion"]
         candidate_version = candidate["version"]["specVersion"]

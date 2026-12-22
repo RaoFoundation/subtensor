@@ -120,11 +120,11 @@ fi
 
 # Always (re)build the builder image from the commit-pinned srtool source
 # under a dedicated tag, so a stale or hostile pre-existing `srtool` image
-# cannot stand in as the verifier. With a warm docker layer cache this is
-# fast; the first run takes ~10 min.
+# cannot stand in as the verifier, and never pull the prebuilt registry image.
+# With a warm docker layer cache this is fast; the first run takes ~10 min.
 verify_image="srtool-verify"
 note "building the pinned srtool builder image as ${verify_image} (cached after first run)"
-DOCKER_DEFAULT_PLATFORM=linux/amd64 "$image_script" "$verify_image"
+SRTOOL_USE_PREBUILT=0 DOCKER_DEFAULT_PLATFORM=linux/amd64 "$image_script" "$verify_image"
 
 note "running the deterministic srtool build (30+ min on Apple Silicon under emulation)"
 ( cd "$src/runtime" && { [ -L node-subtensor ] || ln -s . node-subtensor; } )

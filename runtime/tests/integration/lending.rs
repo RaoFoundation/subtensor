@@ -355,6 +355,8 @@ fn each_switch_gates_its_own_side_only() {
                 LONG_COLLATERAL,
                 hotkey(),
             )
+            .map(|_| ())
+            .map_err(|e| e.error)
         };
         let open_short =
             || Lending::open_short(RuntimeOrigin::signed(alice()), netuid, Q, COLLATERAL, 0);
@@ -411,7 +413,8 @@ fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
                 LIFT,
                 LONG_COLLATERAL,
                 hotkey()
-            ),
+            )
+            .map_err(|e| e.error),
             pallet_lending::Error::<Runtime>::LongingDisabled
         );
         assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));

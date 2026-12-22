@@ -345,10 +345,12 @@ pub(crate) mod pallet {
 				// store the valid pages
 				for (support, page) in supports.into_iter().zip(pages.iter()) {
 					match Self::valid() {
-						ValidSolution::X =>
-							QueuedSolutionX::<T>::insert(Self::round(), page, support),
-						ValidSolution::Y =>
-							QueuedSolutionY::<T>::insert(Self::round(), page, support),
+						ValidSolution::X => {
+							QueuedSolutionX::<T>::insert(Self::round(), page, support)
+						},
+						ValidSolution::Y => {
+							QueuedSolutionY::<T>::insert(Self::round(), page, support)
+						},
 					}
 				}
 				QueuedSolutionScore::<T>::insert(Self::round(), score);
@@ -381,10 +383,10 @@ pub(crate) mod pallet {
 		/// should never become `valid`.
 		pub(crate) fn compute_invalid_score() -> Result<(ElectionScore, u32), FeasibilityError> {
 			// ensure that this is only called when all pages are verified individually.
-			if QueuedSolutionBackings::<T>::iter_key_prefix(Self::round()).count() !=
-				T::Pages::get() as usize
+			if QueuedSolutionBackings::<T>::iter_key_prefix(Self::round()).count()
+				!= T::Pages::get() as usize
 			{
-				return Err(FeasibilityError::Incomplete)
+				return Err(FeasibilityError::Incomplete);
 			}
 
 			let mut total_supports: BTreeMap<T::AccountId, PartialBackings> = Default::default();
@@ -396,7 +398,7 @@ pub(crate) mod pallet {
 				entry.backers = entry.backers.saturating_add(backers);
 
 				if entry.backers > T::MaxBackersPerWinnerFinal::get() {
-					return Err(FeasibilityError::FailedToBoundSupport)
+					return Err(FeasibilityError::FailedToBoundSupport);
 				}
 			}
 
@@ -497,8 +499,8 @@ pub(crate) mod pallet {
 			// The number of existing keys in `QueuedSolutionBackings` must always match that of
 			// the INVALID variant.
 			ensure!(
-				QueuedSolutionBackings::<T>::iter_prefix(Self::round()).count() ==
-					Self::invalid_iter().count(),
+				QueuedSolutionBackings::<T>::iter_prefix(Self::round()).count()
+					== Self::invalid_iter().count(),
 				"incorrect number of backings pages",
 			);
 
@@ -747,7 +749,7 @@ impl<T: Config> Pallet<T> {
 				// here.
 				entry.backers = entry.backers.saturating_add(support.voters.len() as u32);
 				if entry.backers > T::MaxBackersPerWinnerFinal::get() {
-					return Err((*page, FeasibilityError::FailedToBoundSupport))
+					return Err((*page, FeasibilityError::FailedToBoundSupport));
 				}
 			}
 
@@ -925,7 +927,7 @@ pub fn feasibility_check_page_inner_with_snapshot<T: MinerConfig>(
 
 			// Check that all of the targets are valid based on the snapshot.
 			if assignment.distribution.iter().any(|(t, _)| !targets.contains(t)) {
-				return Err(FeasibilityError::InvalidVote)
+				return Err(FeasibilityError::InvalidVote);
 			}
 			Ok(())
 		})
@@ -1049,9 +1051,9 @@ impl<T: Config> AsynchronousVerifier for Pallet<T> {
 		// exist if we were doing something.
 		#[cfg(debug_assertions)]
 		assert!(
-			!matches!(StatusStorage::<T>::get(), Status::Ongoing(_)) ||
-				(matches!(StatusStorage::<T>::get(), Status::Ongoing(_)) &&
-					QueuedSolution::<T>::invalid_iter().count() > 0)
+			!matches!(StatusStorage::<T>::get(), Status::Ongoing(_))
+				|| (matches!(StatusStorage::<T>::get(), Status::Ongoing(_))
+					&& QueuedSolution::<T>::invalid_iter().count() > 0)
 		);
 		QueuedSolution::<T>::clear_invalid_and_backings_unchecked();
 

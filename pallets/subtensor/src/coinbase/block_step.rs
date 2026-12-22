@@ -62,7 +62,29 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         // Return the weight that the fixed block-step envelope does not include.
         Ok(basket_flush_weight
             .saturating_add(null_epoch_weight)
-            .saturating_add(liquidity_tax_weight))
+            .saturating_add(liquidity_tax_weight)
+            .saturating_add(Self::flow_gate_weight()))
+    }
+
+    pub(crate) fn flow_gate_weight() -> Weight {
+        // Gate flags (`FlowGateEnabled`, `PriceGateEnabled`), count, K, temperature
+        // and both clocks, then eligibility and three flow reads for each live subnet.
+        // Also charge the maturity price-discount flag and, when active, its clock +
+        // per-subnet reads.
+        let maturity = FlowPriceMaturityLambda::<T>::get() > U64F64::default();
+        let gate_reads = if FlowGateEnabled::<T>::get() {
+            // Ranking reuses SubnetTAO when maturity already reads it.
+            let reads_per_net = if maturity { 4 } else { 5 };
+            12u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(reads_per_net))
+        } else {
+            4
+        };
+        let discount_reads = if maturity {
+            5u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(5))
+        } else {
+            1
+        };
+        T::DbWeight::get().reads(gate_reads.saturating_add(discount_reads))
     }
 
     fn try_set_pending_children(all_netuids: &[NetUid], block_number: u64) {

@@ -115,7 +115,7 @@ describeSuite({
                 const balanceOldAfter = await getBalance(api, oldColdkey.address);
                 expect(balanceOldAfter, "old coldkey balance should be 0").toBe(0n);
                 const balanceNewAfter = await getBalance(api, newColdkey.address);
-                const swapCost = await api.constants.SubtensorModule.KeySwapCost();
+                const swapCost = await api.query.TransactionFeeParameters.ColdkeySwapCost.getValue();
                 expect(balanceNewAfter, "new coldkey should have balance").toBeGreaterThan(0n);
                 expect(balanceNewAfter, "swap should charge the key swap cost").toBeLessThanOrEqual(
                     balanceBefore - swapCost
@@ -134,7 +134,7 @@ describeSuite({
                     destination_coldkey: generateKeyringPair("sr25519").address,
                 });
                 const fee = (await swapTx.getPaymentInfo(poorKey.address)).partial_fee;
-                const swapCost = await api.constants.SubtensorModule.KeySwapCost();
+                const swapCost = await api.query.TransactionFeeParameters.ColdkeySwapCost.getValue();
                 await forceSetBalance(api, poorKey.address, fee + swapCost / 2n);
                 const result = await sendTransaction(swapTx, poorKey);
                 expect(result.success, "swap should fail").toBe(false);

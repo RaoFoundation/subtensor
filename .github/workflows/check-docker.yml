@@ -11,8 +11,8 @@ on:
       # node binary's native code and build configuration, and the image
       # packaging. Runtime logic (pallets, runtime, precompiles, chain
       # extensions, primitives) ships as the on-chain wasm, which Runtime
-      # Checks builds with the production profile; Check Rust and the release
-      # node builds compile the node against every such change. The node
+      # Checks builds for try-runtime; Check Rust and the release node builds
+      # compile the node against every such change. The node
       # runs only the pallet RPC and runtime-API crates natively.
       - "node/**"
       - "common/**"
@@ -66,13 +66,13 @@ permissions:
   contents: read
 
 jobs:
-  image:
-    name: production binary + docker image (amd64, no push)
+  build-binary:
+    name: build release binary (amd64)
     # Job-level gating is evaluated before a self-hosted runner is assigned.
     # Keep untrusted fork code off persistent organization infrastructure
-    # without serializing the production build behind a hosted guard job.
+    # without serializing the build behind a hosted guard job.
     if: github.event.pull_request.head.repo.fork == false
-    runs-on: [self-hosted, fireactions-turbo-16]
+    runs-on: ci-heavy
     # PR HEAD executes here, including the local build action; never attach
     # sccache-writer or pass R2 write keys. Pull requests are always readers.
     environment:
@@ -80,18 +80,48 @@ jobs:
       deployment: false
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
+      # Pull requests package a release-profile binary: the production
+      # profile's fat LTO link is serial and dominates this job, and it
+      # verifies nothing about the image packaging. Docker publishing on main
+      # and release builds keeps the production profile.
       - uses: ./.github/actions/build-production-binary
         with:
           arch: amd64
           target: x86_64-unknown-linux-gnu
+          profile: release
           sccache-credential-mode: reader
 
+      - name: Upload staged release binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docker-check-node-amd64
+          path: build/ci_target/amd64/node-subtensor
+          if-no-files-found: error
+          retention-days: 1
+
+  image:
+    name: release binary + docker image (amd64, no push)
+    needs: build-binary
+    if: github.event.pull_request.head.repo.fork == false
+    runs-on: ci-docker-standard
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download staged release binary
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: docker-check-node-amd64
+          path: build/ci_target/amd64
+
+      - name: Mark binary executable
+        run: chmod +x build/ci_target/amd64/node-subtensor
+
       - name: Build Docker image without publishing
-        # Buildx is part of the pinned Fireactions image contract. Using its
-        # default local Docker builder avoids a second runner plus artifact
-        # handoff and does not need a per-job builder installation.
         run: |
           docker buildx version
           docker buildx build \

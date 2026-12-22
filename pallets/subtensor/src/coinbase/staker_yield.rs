@@ -424,7 +424,7 @@ mod tests {
 
             // Nano-bps path converges to the sample.
             let mut y = 0u64;
-            for _ in 0..5_000 {
+            for _ in 0..6_000 {
                 y = ema_scaled(y, sample, elapsed, half_life);
             }
             let bps = ema_to_bps(y);

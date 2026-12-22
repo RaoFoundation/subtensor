@@ -1186,6 +1186,89 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_flow_decay_rate() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, 72_000);
+        assert_eq!(pallet_subtensor::FlowDecayRate::<T>::get(), 72_000);
+    }
+
+    #[benchmark]
+    fn sudo_set_flow_maturity_rate() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, 72_000);
+        assert_eq!(pallet_subtensor::FlowMaturityRate::<T>::get(), 72_000);
+    }
+
+    #[benchmark]
+    fn sudo_set_flow_cover_cap_bps() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, u64::MAX);
+        assert_eq!(pallet_subtensor::FlowCoverCapBps::<T>::get(), u64::MAX);
+    }
+
+    #[benchmark]
+    fn sudo_set_flow_short_min_hold() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, u64::MAX);
+        assert_eq!(pallet_subtensor::FlowShortMinHold::<T>::get(), u64::MAX);
+    }
+
+    #[benchmark]
+    fn sudo_set_flow_pending_cover_bps() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, u64::MAX);
+        assert_eq!(pallet_subtensor::FlowPendingCoverBps::<T>::get(), u64::MAX);
+    }
+
+    #[benchmark]
+    fn sudo_set_flow_burn_bonus_bps() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, u64::MAX);
+        assert_eq!(pallet_subtensor::FlowBurnBonusBps::<T>::get(), u64::MAX);
+    }
+
+    #[benchmark]
+    fn sudo_set_flow_gate_temperature() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, U64F64::from_num(2));
+        assert_eq!(
+            pallet_subtensor::FlowGateTemperature::<T>::get(),
+            U64F64::from_num(2)
+        );
+    }
+
+    #[benchmark]
+    fn sudo_set_flow_price_maturity_lambda() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, U64F64::from_num(1));
+        assert_eq!(
+            pallet_subtensor::FlowPriceMaturityLambda::<T>::get(),
+            U64F64::from_num(1)
+        );
+    }
+
+    #[benchmark]
+    fn sudo_set_price_gate_enabled() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, false);
+        assert!(!pallet_subtensor::PriceGateEnabled::<T>::get());
+    }
+
+    #[benchmark]
+    fn sudo_set_flow_lock_bonus_bps() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, u64::MAX);
+        assert_eq!(pallet_subtensor::FlowLockBonusBps::<T>::get(), u64::MAX);
+    }
+
+    #[benchmark]
+    fn sudo_enable_flow_gate() {
+        #[extrinsic_call]
+        _(RawOrigin::Root);
+        assert!(pallet_subtensor::FlowGateEnabled::<T>::get());
+    }
+
+    #[benchmark]
     fn sudo_set_emission_bar_rank() {
         #[extrinsic_call]
         _(RawOrigin::Root, 64u16);

@@ -8,6 +8,7 @@
 !evm-tests/yarn.lock
 !website/yarn.lock
 !sdk/python/uv.lock
+!.github/scripts/try-runtime-keys-proxy.py.lock
 !sudo/package-lock.json
 
 *.ipynb

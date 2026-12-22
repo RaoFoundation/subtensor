@@ -1146,14 +1146,18 @@ mod events {
             /// New annual rate in bps (10_000 = 100%/yr).
             bps: u16,
         },
-        /// The per-block pool liquidity tax destroyed matched TAO and alpha from a subnet.
+        /// Aggregated pool liquidity tax summary emitted at subnet epoch or dissolution.
         PoolLiquidityTaxed {
             /// Subnet whose reserves were taxed.
             netuid: NetUid,
-            /// TAO removed from the pool via recycle_or_burn (and from total stake).
+            /// First block in the covered range where tax was applied.
+            start_block: u64,
+            /// Last block in the covered range (epoch or dissolution block).
+            end_block: u64,
+            /// Total TAO removed from the pool via recycle_or_burn (and from total stake).
             /// Field name kept for compat; numbers follow [`TaoRemovalMode`].
             tao_burned: TaoBalance,
-            /// Alpha burned from the pool reserve (left alpha issuance).
+            /// Total alpha recycled from the pool reserve (left alpha issuance).
             alpha_burned: AlphaBalance,
         },
         /// Root changed the EMA half-life of the measured alpha-staker yield.
@@ -1179,6 +1183,26 @@ mod events {
             instant_bps: u32,
             /// EMA'd yearly yield in bps after this sample.
             ema_bps: u32,
+        },
+        /// A buying long's collateral sale reduced its conviction lock.
+        LendingBuyLongLockReduced {
+            /// Owner of the buying long.
+            coldkey: T::AccountId,
+            /// Hotkey whose individual and aggregate lock were reduced.
+            hotkey: T::AccountId,
+            /// Subnet of the position.
+            netuid: NetUid,
+            /// Conviction-locked collateral consumed by the sale.
+            amount: AlphaBalance,
+        },
+        /// A subnet owner published a bounded, per-subnet rate-limited remark.
+        SubnetOwnerRemark {
+            /// The subnet identifier.
+            netuid: NetUid,
+            /// The subnet owner coldkey that emitted the remark.
+            owner: T::AccountId,
+            /// The remark payload (at most 256 bytes).
+            remark: Vec<u8>,
         },
     }
 }

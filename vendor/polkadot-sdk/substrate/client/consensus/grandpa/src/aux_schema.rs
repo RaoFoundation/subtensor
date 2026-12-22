@@ -288,7 +288,9 @@ fn encode_voter_set_state_for_aux<Block: BlockT, B: AuxStore>(
 	let preserved = match state {
 		VoterSetState::Live { completed_rounds, current_rounds }
 			if current_rounds.values().any(|v| matches!(v, HasVoted::LegacyYes(_))) =>
-			load_preserved_legacy_signed_rounds::<Block, _>(backend, completed_rounds.set_info().0)?,
+		{
+			load_preserved_legacy_signed_rounds::<Block, _>(backend, completed_rounds.set_info().0)?
+		},
 		_ => std::collections::BTreeMap::new(),
 	};
 	let (encoded_state, updated_preserved) = state.encode_for_aux_with_legacy_signed(&preserved);
@@ -331,7 +333,7 @@ fn load_authority_set<Block: BlockT, B: AuxStore>(
 ) -> ClientResult<Option<AuthoritySet<Block::Hash, NumberFor<Block>>>> {
 	let Some(raw) = backend.get_aux(AUTHORITY_SET_KEY)? else { return Ok(None) };
 	if let Ok(set) = AuthoritySet::decode_all(&mut &raw[..]) {
-		return Ok(Some(set))
+		return Ok(Some(set));
 	}
 	// Keep pre-PQ authority set records intact on load for rollback compatibility (#63).
 	let set = AuthoritySet::decode_legacy(&raw)
@@ -576,24 +578,24 @@ where
 			if let Some((new_set, set_state)) =
 				migrate_from_version0::<Block, _, _>(backend, &make_genesis_round)?
 			{
-				return prepare_persistent_data(backend, new_set, set_state)
+				return prepare_persistent_data(backend, new_set, set_state);
 			}
 		},
 		Some(1) => {
 			if let Some((new_set, set_state)) =
 				migrate_from_version1::<Block, _, _>(backend, &make_genesis_round)?
 			{
-				return prepare_persistent_data(backend, new_set, set_state)
+				return prepare_persistent_data(backend, new_set, set_state);
 			}
 		},
 		Some(2) => {
 			if let Some((new_set, set_state)) =
 				migrate_from_version2::<Block, _, _>(backend, &make_genesis_round)?
 			{
-				return prepare_persistent_data(backend, new_set, set_state)
+				return prepare_persistent_data(backend, new_set, set_state);
 			}
 		},
-		Some(3) =>
+		Some(3) => {
 			if let Some(set) = load_authority_set::<Block, _>(backend)? {
 				let set_state = match load_voter_set_state::<Block, _>(backend)? {
 					Some(state) => state,
@@ -606,10 +608,15 @@ where
 					},
 				};
 
-				return prepare_persistent_data(backend, set, set_state)
-			},
-		Some(other) =>
-			return Err(ClientError::Backend(format!("Unsupported GRANDPA DB version: {:?}", other))),
+				return prepare_persistent_data(backend, set, set_state);
+			}
+		},
+		Some(other) => {
+			return Err(ClientError::Backend(format!(
+				"Unsupported GRANDPA DB version: {:?}",
+				other
+			)))
+		},
 	}
 
 	// genesis.
@@ -724,10 +731,8 @@ pub(crate) fn write_voter_set_state<Block: BlockT, B: AuxStore>(
 			&[],
 		)
 	} else {
-		backend.insert_aux(
-			&[(SET_STATE_KEY, encoded_state.as_slice())],
-			&[LEGACY_SIGNED_ROUNDS_KEY],
-		)
+		backend
+			.insert_aux(&[(SET_STATE_KEY, encoded_state.as_slice())], &[LEGACY_SIGNED_ROUNDS_KEY])
 	}
 }
 
@@ -753,7 +758,10 @@ pub(crate) fn write_concluded_round_and_voter_set_state<Block: BlockT, B: AuxSto
 		)
 	} else {
 		backend.insert_aux(
-			&[(&round_key[..], encoded_round.as_slice()), (SET_STATE_KEY, encoded_state.as_slice())],
+			&[
+				(&round_key[..], encoded_round.as_slice()),
+				(SET_STATE_KEY, encoded_state.as_slice()),
+			],
 			&[LEGACY_SIGNED_ROUNDS_KEY],
 		)
 	}

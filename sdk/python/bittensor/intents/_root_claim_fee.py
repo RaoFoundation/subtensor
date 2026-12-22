@@ -44,6 +44,7 @@ _ROCKSDB_WRITE_PS = 100_000_000
 # ``LinearWeightToFee``: 0.00025 rao per ref_time unit, rounded to nearest.
 _WEIGHT_FEE_PARTS = 250_000
 _PERBILL = 1_000_000_000
+_FIXED_U128_DIV = 10**18
 _MAX_ROOT_CLAIM_WORK = 256
 # Runtime ``MAX_ROOT_CLAIM_HOTKEY_WORK``: the largest fund one single-hotkey claim admits,
 # in claim units (the validator, its basket rows, and the rows its queue can open).
@@ -374,6 +375,7 @@ class RootClaimReserve:
     reserved: Balance
     free: Balance
     exact: bool
+    fee_multiplier: Optional[int] = _FIXED_U128_DIV
 
     def blocks(self) -> list[str]:
         if self.free.rao >= self.reserved.rao:
@@ -761,6 +763,8 @@ async def _quote(
     redeemable_rao = sum(
         payout for payout, can_redeem in zip(payouts, eligible) if payout is not None and can_redeem
     )
+    if reserve.fee_multiplier is None:
+        return None
     holdings = sum(holding_counts)
     spent = _spent_fee(
         reserve.reserved,
@@ -771,6 +775,7 @@ async def _quote(
             selection_scans=admission.selection_scans,
         ),
         admission.limit,
+        fee_multiplier=reserve.fee_multiplier,
     )
 
     return RootClaimFeeQuote(
@@ -891,6 +896,21 @@ async def _reserved_fee(
     )[0]
 
 
+async def _fee_multiplier(substrate: Any) -> Optional[int]:
+    try:
+        raw = await substrate.query(*st.TransactionPayment.NextFeeMultiplier)
+    except Exception:
+        return None
+    if raw is None:
+        return _FIXED_U128_DIV
+    value = int(raw.get("bits", raw) if isinstance(raw, dict) else raw)
+    return value if value >= 0 else _FIXED_U128_DIV
+
+
+def _scale_fee_rao(rao: int, fee_multiplier: int = _FIXED_U128_DIV) -> int:
+    return (rao * fee_multiplier) // _FIXED_U128_DIV
+
+
 async def _reserved_fee_with_status(
     substrate: Any,
     signer_address: str,
@@ -898,13 +918,20 @@ async def _reserved_fee_with_status(
     *,
     call: Any = None,
     declared_work: int = _MAX_ROOT_CLAIM_WORK,
+    fee_multiplier: Optional[int] = None,
 ) -> tuple[Balance, bool]:
     try:
         if call is None:
             call = await compose()
         return await substrate.estimate_fee(call, _FeeView(signer_address)), True
     except Exception:
-        return Balance.from_rao(_approx_declared_fee_rao(max(declared_work, 1))), False
+        # When estimation fails, fall back to 1.0x if the multiplier read also failed
+        # so the reserve affordability check never under-estimates.
+        mult = fee_multiplier if fee_multiplier is not None else _FIXED_U128_DIV
+        return (
+            Balance.from_rao(_scale_fee_rao(_approx_declared_fee_rao(max(declared_work, 1)), mult)),
+            False,
+        )
 
 
 async def root_claim_reserve(
@@ -917,17 +944,20 @@ async def root_claim_reserve(
 ) -> RootClaimReserve:
     """Read mandatory reserve/free state even when yield preview is unavailable."""
     free_rao = await _free_rao(substrate, fee_payer_address)
+    fee_multiplier = await _fee_multiplier(substrate)
     reserved, exact = await _reserved_fee_with_status(
         substrate,
         fee_payer_address,
         compose,
         call=call,
         declared_work=declared_work,
+        fee_multiplier=fee_multiplier,
     )
     return RootClaimReserve(
         reserved=reserved,
         free=Balance.from_rao(free_rao),
         exact=exact,
+        fee_multiplier=fee_multiplier,
     )
 
 
@@ -935,6 +965,8 @@ def _spent_fee(
     reserved: Balance,
     work: RootClaimWork,
     declared_work: int = _MAX_ROOT_CLAIM_WORK,
+    *,
+    fee_multiplier: int = _FIXED_U128_DIV,
 ) -> Balance:
     """Refund unused charged weight; keep non-weight base/length fees intact.
 
@@ -949,11 +981,14 @@ def _spent_fee(
     """
     if reserved.rao <= 0:
         return reserved
-    charged = _approx_declared_fee_rao(declared_work)
+    charged = _scale_fee_rao(_approx_declared_fee_rao(declared_work), fee_multiplier)
     weight_part = min(reserved.rao, charged)
     base_part = reserved.rao - weight_part
     active = max(work.redeem_holdings, work.hotkeys, work.selection_scans, 1)
-    actual = _weight_fee_rao(
-        _claim_root_ref_time(active) + _claim_root_scan_ref_time(max(work.scan_holdings, 0))
+    actual = _scale_fee_rao(
+        _weight_fee_rao(
+            _claim_root_ref_time(active) + _claim_root_scan_ref_time(max(work.scan_holdings, 0))
+        ),
+        fee_multiplier,
     )
     return Balance.from_rao(min(reserved.rao, base_part + actual))

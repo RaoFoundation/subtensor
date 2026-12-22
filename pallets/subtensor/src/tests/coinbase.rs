@@ -3775,6 +3775,7 @@ fn test_coinbase_inject_and_maybe_swap_reverts_excess_tao_deposit_on_swap_failur
             .is_err()
         );
 
+        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
         let chain_before = Balances::free_balance(subnet_account);
         let subnet_tao_before = SubnetTAO::<Test>::get(netuid);

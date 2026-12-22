@@ -304,7 +304,7 @@ const page = () => {
             alpha.
           </p>
           <p>
-            A new <code>RootWeightsCap</code> of 1/16 is added which limits concentration of the validator's dividend stream. Validators must spread across
+            A new <code>RootWeightsCap</code> of 1/16 is added which limits concentration of the validator&apos;s dividend stream. Validators must spread across
             at least 16 destinations. <code>btcli root</code> is the working surface: list,
             allocate, claim, and weights.
           </p>
@@ -321,13 +321,13 @@ const page = () => {
           <h2 className={styles.subtitle}>Allocate, accrue, claim</h2>
           <p className={styles.graph_caption}>
             As with the Root Reborn update, root principal stays as root stake in TAO, yield accrues as beta (a share in a basket of alpha tokens).
-            These can be 'claimed' into TAO which folds the yield back into stake.
+            These can be &apos;claimed&apos; into TAO which folds the yield back into stake.
           </p>
 
           <div className={styles.step}>
             <p className={styles.step_title}>1 · List</p>
             <p>
-              <code>btcli root list</code> shows each root validator's basket, sorted
+              <code>btcli root list</code> shows each root validator&apos;s basket, sorted
               by NAV.
             </p>
             <pre className={styles.step_code}>
