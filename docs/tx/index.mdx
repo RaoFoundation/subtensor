@@ -85,6 +85,14 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`execute-batched-orders`](/docs/tx/execute-batched-orders) | coldkey | signed account (pallet role may apply) | Relay a bounded order batch through the atomic subnet netting engine. |
 | [`execute-orders`](/docs/tx/execute-orders) | coldkey | signed account (pallet role may apply) | Relay classical orders and up to eight account-approved orders. |
 
+## LiquidityBook
+
+| Operation | Signer | Origin | Summary |
+| --- | --- | --- | --- |
+| [`add-pool-liquidity`](/docs/tx/add-pool-liquidity) | coldkey | signed account (pallet role may apply) | Add TAO and tUSD to the canonical pool, spread over bins around the price. |
+| [`remove-pool-liquidity`](/docs/tx/remove-pool-liquidity) | coldkey | signed account (pallet role may apply) | Redeem liquidity of the canonical pool for TAO and tUSD. |
+| [`swap-pool`](/docs/tx/swap-pool) | coldkey | signed account (pallet role may apply) | Swap between tUSD and TAO in the canonical pool. |
+
 ## Multisig
 
 | Operation | Signer | Origin | Summary |
@@ -107,6 +115,12 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`remove-proxies`](/docs/tx/remove-proxies) | coldkey | signed account (pallet role may apply) | Revoke every proxy delegation for the signing account at once. |
 | [`remove-proxy`](/docs/tx/remove-proxy) | coldkey | signed account (pallet role may apply) | Revoke one proxy delegation. |
 | [`remove-proxy-announcement`](/docs/tx/remove-proxy-announcement) | coldkey | signed account (pallet role may apply) | Cancel one of your own pending proxy announcements (delegate path). |
+
+## Rails
+
+| Operation | Signer | Origin | Summary |
+| --- | --- | --- | --- |
+| [`bridge-out`](/docs/tx/bridge-out) | coldkey | signed account (pallet role may apply) | Pay TAO or tUSD on Bittensor for an asset delivered on another chain. |
 
 ## SubtensorModule
 
@@ -186,6 +200,12 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | Operation | Signer | Origin | Summary |
 | --- | --- | --- | --- |
 | [`remark`](/docs/tx/remark) | coldkey | signed account (pallet role may apply) | Record a text remark on chain from the coldkey. |
+
+## Tusd
+
+| Operation | Signer | Origin | Summary |
+| --- | --- | --- | --- |
+| [`transfer-tusd`](/docs/tx/transfer-tusd) | coldkey | signed account (pallet role may apply) | Transfer tUSD from the coldkey to a destination address. |
 
 ## Utility
 

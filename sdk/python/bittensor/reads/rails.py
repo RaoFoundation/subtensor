@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .._generated import constants
 from .._generated import runtime_apis as api
 from .._generated import storage as st
 from ..balance import Balance
@@ -29,18 +30,6 @@ def _price(value) -> Optional[float]:
     return None if value is None else int(value) / _PRICE_SCALE
 
 
-def _carried_limit(message) -> Optional[int]:
-    """The order limit that a message of the hub takes to its portal, if it takes one."""
-    if not isinstance(message, dict):
-        return None
-    (kind, fields), *_ = message.items()
-    if kind == "Credit":
-        return int(fields["order_limit"])
-    if kind == "OrderLimit":
-        return int(fields["limit"])
-    return None
-
-
 def _asset(asset) -> tuple[str, Optional[int]]:
     """A registry asset as its kind and, for an alpha token or a basket token, the
     netuid or the basket's id."""
@@ -53,20 +42,6 @@ def _asset(asset) -> tuple[str, Optional[int]]:
 def _permill(value) -> float:
     """Parts per million as a fraction."""
     return int(value) / 1_000_000
-
-
-def _constituents(validators, stakes: dict[str, int]) -> list[dict]:
-    """The validators of a basket's list, with what the basket has staked at each."""
-    return [
-        {
-            "validator": str(v["validator"]),
-            "weight": _permill(v["weight"]),
-            "max_share": _permill(v["max_share"]),
-            "max_stake": tusd_from_units(v["max_stake"]),
-            "staked": tusd_from_units(stakes.get(str(v["validator"]), 0)),
-        }
-        for v in validators
-    ]
 
 
 @read(
@@ -86,36 +61,61 @@ async def tusd_balance(view, coldkey_ss58: str) -> str:
 
 @read("canonical_pool", {}, category="Canonical rails")
 async def canonical_pool(view) -> dict:
-    """The canonical tUSD/TAO pool: its reserves, prices, fee, caps and whether it is on.
+    """The canonical tUSD/TAO pool: a Liquidity Book of price bins.
 
-    `price_usd` is the pool's spot price of a TAO and `twap_usd` its price
-    averaged over the last period, which values credits; `twap_usd` is None
-    until the pool has a full period of history. `fee` is the swap fee as a
-    fraction. One swap may pay in at most `max_swap_fraction` of the paying
-    reserve, and each direction at most `window_fraction` of it over
-    `window_blocks` blocks.
+    `price_usd` is the price of the active bin, tUSD per TAO, and `twap_usd`
+    the price averaged over the last period, which values credits; `twap_usd`
+    is None until the pool has a full period of history. `bin_step` is the
+    step between two bins' prices, as a fraction. `base_fee` is the swap fee
+    when the price is calm; a variable part grows with volatility. One swap
+    may pay in at most `max_swap_fraction` of the paying reserve, and each
+    direction at most `window_fraction` of it over `window_blocks` blocks.
     """
     view = await view.at()
-    enabled = await view.query(st.CanonicalPool.Enabled)
-    tao = int(await view.query(st.CanonicalPool.ReserveTao) or 0)
-    tusd = int(await view.query(st.CanonicalPool.ReserveTusd) or 0)
-    shares = int(await view.query(st.CanonicalPool.TotalShares) or 0)
-    fee = int(await view.query(st.CanonicalPool.Fee) or 0)
-    caps = await view.query(st.CanonicalPool.Caps)
-    spot = await view.runtime(api.CanonicalPoolApi.spot_price, [])
-    twap = await view.runtime(api.CanonicalPoolApi.twap_price, [])
+    enabled = await view.query(st.LiquidityBook.Enabled)
+    tao = int(await view.query(st.LiquidityBook.ReserveTao) or 0)
+    tusd = int(await view.query(st.LiquidityBook.ReserveTusd) or 0)
+    active = int(await view.query(st.LiquidityBook.ActiveId) or 0)
+    fees = await view.query(st.LiquidityBook.Fees)
+    caps = await view.query(st.LiquidityBook.Caps)
+    step = int(await view.constant(constants.LiquidityBook.BinStep))
+    spot = await view.runtime(api.LiquidityBookApi.spot_price, [])
+    twap = await view.runtime(api.LiquidityBookApi.twap_price, [])
     return {
         "enabled": bool(enabled),
         "reserve_tao": view.balance(tao, 0),
         "reserve_tusd": tusd_from_units(tusd),
-        "total_shares": shares,
+        "active_bin": active,
+        "bin_step": step / 10_000,
         "price_usd": _price(spot),
         "twap_usd": _price(twap),
-        "fee": fee / _PPM,
+        "base_fee": int(fees["base_factor"]) * step / 100_000_000,
         "max_swap_fraction": int(caps["per_swap"]) / _PPM,
         "window_fraction": int(caps["per_window"]) / _PPM,
         "window_blocks": int(caps["window"]),
     }
+
+
+async def pool_positions(view, coldkey_ss58: str) -> list[dict]:
+    """The bins where ``coldkey_ss58`` has shares, with what each part redeems now."""
+    rows = await view.query_map(st.LiquidityBook.Positions, [coldkey_ss58])
+    positions = []
+    for key, shares in rows:
+        shares = int(shares or 0)
+        if not shares:
+            continue
+        bin_id = int(key[-1] if isinstance(key, (list, tuple)) else key)
+        record = await view.query(st.LiquidityBook.Bins, [bin_id])
+        total = int(record["shares"]) if record else 0
+        positions.append(
+            {
+                "bin": bin_id,
+                "shares": shares,
+                "tao": int(record["tao"]) * shares // total if total else 0,
+                "tusd": int(record["tusd"]) * shares // total if total else 0,
+            }
+        )
+    return sorted(positions, key=lambda p: p["bin"])
 
 
 @read(
@@ -125,21 +125,18 @@ async def canonical_pool(view) -> dict:
     param_docs={"coldkey_ss58": "Account holding the shares."},
 )
 async def pool_shares(view, coldkey_ss58: str) -> dict:
-    """An account's shares of the canonical pool and what they redeem now.
+    """An account's liquidity in the canonical pool and what it redeems now.
 
-    `tao` and `tusd` are the parts of the reserves that `shares` redeem,
-    which grow with the swap fees the pool earns.
+    The pool keeps liquidity in bins of one price each. `bins` lists the bins
+    where the account has shares; `tao` and `tusd` are what all of them
+    redeem now, which grows with the swap fees the pool earns.
     """
     view = await view.at()
-    shares = int(await view.query(st.CanonicalPool.Shares, [coldkey_ss58]) or 0)
-    total = int(await view.query(st.CanonicalPool.TotalShares) or 0)
-    tao = int(await view.query(st.CanonicalPool.ReserveTao) or 0)
-    tusd = int(await view.query(st.CanonicalPool.ReserveTusd) or 0)
+    positions = await pool_positions(view, coldkey_ss58)
     return {
-        "shares": shares,
-        "total_shares": total,
-        "tao": view.balance(tao * shares // total if total else 0, 0),
-        "tusd": tusd_from_units(tusd * shares // total if total else 0),
+        "bins": [p["bin"] for p in positions],
+        "tao": view.balance(sum(p["tao"] for p in positions), 0),
+        "tusd": tusd_from_units(sum(p["tusd"] for p in positions)),
     }
 
 
@@ -162,11 +159,11 @@ async def quote_pool_swap(view, sell: str, amount: float) -> dict:
     asset = str(sell).strip().lower()
     if asset == "tao":
         units = Balance.from_tao(amount).rao
-        quote = await view.runtime(api.CanonicalPoolApi.quote_tao_for_tusd, [units])
+        quote = await view.runtime(api.LiquidityBookApi.quote_tao_for_tusd, [units])
         receive = None if quote is None else tusd_from_units(quote)
     elif asset == "tusd":
         units = tusd_units(tusd_amount(amount))
-        quote = await view.runtime(api.CanonicalPoolApi.quote_tusd_for_tao, [units])
+        quote = await view.runtime(api.LiquidityBookApi.quote_tusd_for_tao, [units])
         receive = None if quote is None else view.balance(int(quote), 0)
     else:
         raise BittensorError(f"sell is tusd or tao; got {sell!r}.")
@@ -183,38 +180,19 @@ async def bridges(view) -> list[dict]:
     stablecoin its vault must hold. `mint_cap_tusd` bounds it. `tao_supply`
     and `tao_cap` are the canonical TAO on the bridge's chain and its cap.
 
-    The last eight fields say who pays for the hub's messages to the bridge's
-    chain. `message_account` holds the TAO for them, and `message_budget` is
-    what it can pay: its balance less the existential deposit. `message_reserve`
-    is what the hub sets aside for each message, or None while it is not set,
-    and `message_ceiling` is the most the hub pays for one: above the reserve
-    it pays from what the account can spare. `messages_waiting` is how many
-    have not left the hub. `messages_deferred` lists the numbers of those
-    among them that are deferred: they left the line because the transport
-    charged more for them than was paid, or the gateway could not hand them
-    over, and the gateway sends each one when somebody asks it to (`btcli
-    bridge flush --message`).
-
     `order_limit`, `order_slots` and `max_order_slots` say how many orders the
     bridge's chain may send. The portal on the other chain sends the orders
     whose number is below `order_limit`, and no other. `next_order` is the
     number of the next order that the hub takes, so `order_slots`, the
     difference, counts the order slots that are out. A slot is the hub's
-    promise to answer one order: the hub keeps a place in the bridge's queue
-    and a reserve in the account for that answer. The portal holds the slots,
-    or the limit that gives them is on its way to it, or an order that used
-    one is on its way to the hub.
+    promise to answer one order: it keeps a place in the bridge's queue for
+    the answer. The hub raises the limit so that up to `max_order_slots` are
+    out, as far as the queue has room, and never lowers it. Anyone can have
+    the hub send the limit alone (`Rails.grant_slots`).
 
-    The hub raises the limit so that up to `max_order_slots` are out, as far
-    as the queue and the account have room, and never lowers it. Each payment
-    to the portal takes the limit along. The limit is a total, so a message
-    that is late or lost costs the portal no slot: the next one says the same
-    or more. `order_limit_waiting` is the highest limit that a message still
-    in the hub carries, or None if none carries one: while it is
-    `order_limit`, the portal gets the limit when that message leaves. Anyone
-    can have the hub send the limit alone (`Rails.grant_slots`, which costs
-    the caller `message_ceiling`, paid into the account) and anyone can pay
-    into the account (`Rails.fund_messages`).
+    `messages_waiting` counts the hub's messages to the bridge's chain that
+    are not delivered yet; a relayer delivers each once the bridge validators
+    signed it.
     """
     view = await view.at()
     rows = await view.query_map(st.Tusd.Bridges)
@@ -226,20 +204,9 @@ async def bridges(view) -> list[dict]:
         tao_supply = await view.query(st.Rails.TaoSupply, [bridge_id])
         tao_cap = await view.query(st.Rails.TaoCap, [bridge_id])
         next_order = await view.query(st.Rails.NextOrder, [bridge_id])
-        reserve = await view.query(st.Rails.MessageReserve, [bridge_id])
-        ceiling = await view.query(st.Rails.MessageCeiling, [bridge_id])
-        account = await view.runtime(api.RailsApi.message_account, [bridge_id])
-        budget = await view.runtime(api.RailsApi.message_budget, [bridge_id])
         order_limit = int(await view.query(st.Rails.OrderLimit, [bridge_id]) or 0)
         max_order_slots = await view.query(st.Rails.MaxOrderSlots, [bridge_id])
-        tail = int(await view.query(st.Rails.NextMessage, [bridge_id]) or 0)
-        head = int(await view.query(st.Rails.NextOutbound, [bridge_id]) or 0)
-        # The hub keeps every message that has not left. Those below the head of the
-        # line are deferred.
         waiting = list(await view.query_map(st.Rails.Outbox, [bridge_id]))
-        nonces = (int(k[-1] if isinstance(k, (list, tuple)) else k) for k, _ in waiting)
-        deferred = sorted(nonce for nonce in nonces if nonce < head)
-        carried = [_carried_limit(message) for _, message in waiting]
         records.append(
             {
                 "bridge": bridge_id,
@@ -254,17 +221,9 @@ async def bridges(view) -> list[dict]:
                 "tao_cap": view.balance(int(tao_cap or 0), 0),
                 "next_order": int(next_order or 0),
                 "order_limit": order_limit,
-                "message_reserve": None if reserve is None else view.balance(int(reserve), 0),
-                "message_ceiling": view.balance(int(ceiling or 0), 0),
-                "message_account": str(account),
-                "message_budget": view.balance(int(budget or 0), 0),
                 "order_slots": max(order_limit - int(next_order or 0), 0),
-                "order_limit_waiting": max(
-                    (limit for limit in carried if limit is not None), default=None
-                ),
                 "max_order_slots": int(max_order_slots or 0),
-                "messages_waiting": tail - head + len(deferred),
-                "messages_deferred": deferred,
+                "messages_waiting": len(waiting),
             }
         )
     return sorted(records, key=lambda record: record["bridge"])
@@ -317,59 +276,121 @@ async def rails_tokens(view) -> list[dict]:
     )
 
 
-@read("rails_baskets", {}, category="Canonical rails")
-async def rails_baskets(view) -> list[dict]:
-    """The validator baskets: TAO staked on root at a weighted set of validators.
+async def _bridge_or_first(view, bridge: Optional[int]) -> int:
+    """``bridge``, or the first enabled bridge."""
+    if bridge is not None:
+        return bridge
+    rows = await view.query_map(st.Tusd.Bridges)
+    ids = sorted(
+        int(key[0] if isinstance(key, (list, tuple)) else key)
+        for key, record in rows
+        if record["enabled"]
+    )
+    if not ids:
+        raise BittensorError("no bridge is enabled")
+    return ids[0]
 
-    One row per basket. A basket's token on another chain is one share of it.
-    `rate` is the TAO that one share is worth now: it grows as the stake earns,
-    and the number of shares stands still. `staked` is the TAO at the
-    validators, `idle` the TAO in the basket's account that is not staked (a
-    sale is paid from it first, and a rebalance stakes it), and `locked` the
-    part of the last harvests that the shares do not divide yet: it enters
-    over one basket period. `cap` is the most TAO that the basket may hold
-    after a purchase.
 
-    `validators` lists each validator with its `weight` (the part of the
-    basket's stake that should be there), its two caps (`max_share`, the
-    largest part, and `max_stake`, the most TAO) and what is `staked` there
-    now. `pending` is the list that root has set and that is not in force yet,
-    with the block from which a rebalance puts it in force. `impaired` is true
-    if the validators hold less than the hub left there: the basket takes no
-    order until root lists the validators that hold the stake.
+def _status(value) -> str:
+    """A status enum of the hub as snake case: `SalesOnly` -> `sales_only`."""
+    name = next(iter(value)) if isinstance(value, dict) else str(value)
+    return "".join("_" + c.lower() if c.isupper() else c for c in name).lstrip("_")
 
-    Amounts are exact decimal strings in TAO. Weights and shares are fractions
-    of one.
+
+@read(
+    "rails_baskets",
+    {"bridge": "integer"},
+    category="Canonical rails",
+    param_docs={
+        "bridge": "Id of the bridge whose tokens to show. Optional: the first enabled bridge."
+    },
+)
+async def rails_baskets(view, bridge: Optional[int] = None) -> list[dict]:
+    """The validator baskets: TAO staked on root at a root validator, as a bridge lists them.
+
+    The hub opens a basket for each validator on root, with all its stake at
+    that validator, named "beta" and the validator's identity. A basket's
+    token on another chain is one share of it. `rate` is the TAO that one
+    share is worth now: it grows as the stake earns, and the number of shares
+    stands still. `held` is what the basket holds, staked and idle, and `cap`
+    the most it may hold after a purchase. `token` is its token on the
+    bridge's chain, if it is listed there.
+
+    `status` says what the basket takes on the bridge: `open` (purchases and
+    sales), `sales_only` (its validator left root or is held back), `full`
+    (it holds its cap), `impaired` (its stake moved; it takes nothing until the
+    hub follows its validator) or `not_listed`.
+
+    `validators` lists each validator with its identity's `name`, its `weight`
+    and what is `staked` there. Amounts are exact decimal strings in TAO.
     """
     view = await view.at()
-    rows = await view.query_map(st.Rails.Baskets)
+    bridge_id = await _bridge_or_first(view, bridge)
+    views = await view.runtime(api.RailsApi.baskets, [bridge_id])
+    records = [
+        {
+            "bridge": bridge_id,
+            "basket": int(b["basket"]),
+            "name": utf8_text(b["name"]),
+            "symbol": utf8_text(b["symbol"]),
+            "token": None if b["token"] is None else str(b["token"]),
+            "rate": int(b["rate"]) / _RATE_SCALE,
+            "held": tusd_from_units(b["held"]),
+            "cap": tusd_from_units(b["cap"]),
+            "status": _status(b["status"]),
+            "validators": [
+                {
+                    "validator": str(v["validator"]),
+                    "name": utf8_text(v["name"]),
+                    "weight": _permill(v["weight"]),
+                    "staked": tusd_from_units(v["staked"]),
+                }
+                for v in b["validators"]
+            ],
+        }
+        for b in views
+    ]
+    return sorted(records, key=lambda record: record["basket"])
+
+
+@read(
+    "rails_markets",
+    {"bridge": "integer"},
+    category="Canonical rails",
+    param_docs={
+        "bridge": "Id of the bridge whose tokens to show. Optional: the first enabled bridge."
+    },
+)
+async def rails_markets(view, bridge: Optional[int] = None) -> list[dict]:
+    """The subnets' alpha tokens that a bridge lists, and what their markets take.
+
+    The hub opens a market by itself for each subnet that qualifies, and lists
+    its token on every bridge. `status` is `open` (purchases and sales),
+    `sales_only` (the subnet's pool is too thin, or it is held back) or
+    `winding_down` (the subnet was dissolved: holders sell what is left).
+    `rate` is the alpha that one token is worth now, or None while the market
+    winds down.
+    """
+    view = await view.at()
+    bridge_id = await _bridge_or_first(view, bridge)
+    views = await view.runtime(api.RailsApi.markets, [bridge_id])
     records = []
-    for key, basket in rows:
-        basket_id = int(key[0] if isinstance(key, (list, tuple)) else key)
-        stakes = dict(
-            (str(validator), int(stake))
-            for validator, stake in await view.runtime(api.RailsApi.basket_stakes, [basket_id])
-        )
-        rate = await view.runtime(api.RailsApi.basket_rate, [basket_id])
-        idle = await view.runtime(api.RailsApi.basket_idle, [basket_id])
-        staked = sum(stakes.values())
+    for m in views:
+        netuid = int(m["netuid"])
+        rate = await view.runtime(api.RailsApi.alpha_rate, [netuid])
+        token = m["token"]
         records.append(
             {
-                "basket": basket_id,
-                "name": utf8_text(basket["name"]),
-                "symbol": utf8_text(basket["symbol"]),
+                "bridge": bridge_id,
+                "netuid": netuid,
+                "symbol": utf8_text(token["symbol"]),
+                "name": utf8_text(token["name"]),
+                "token": str(token["address"]),
                 "rate": None if rate is None else int(rate) / _RATE_SCALE,
-                "shares": tusd_from_units(basket["shares"]),
-                "staked": tusd_from_units(staked),
-                "idle": tusd_from_units(idle or 0),
-                "locked": tusd_from_units(basket["locked"]),
-                "cap": tusd_from_units(basket["cap"]),
-                "rebalanced_at": int(basket["rebalanced_at"]),
-                "impaired": staked < int(basket["booked"]),
-                "validators": _constituents(basket["validators"], stakes),
+                "status": _status(m["status"]),
             }
         )
-    return sorted(records, key=lambda record: record["basket"])
+    return sorted(records, key=lambda record: record["netuid"])
 
 
 @read(

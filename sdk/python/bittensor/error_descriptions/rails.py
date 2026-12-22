@@ -54,10 +54,6 @@ DESCRIPTIONS: dict[str, str] = {
         "Swaps in this direction have used up the pool's window "
         "(`CanonicalPool.Caps.per_window`). It refills evenly over the window; retry later."
     ),
-    "ReserveTooLow": (
-        "The operation would leave one of the pool's reserves below the minimum reserve "
-        "(`CanonicalPool.MinReserve`). Swap or withdraw less."
-    ),
     "InsufficientShares": (
         "The account does not hold that many shares of the pool. Check `btcli pool show` for "
         "its shares."
@@ -66,25 +62,11 @@ DESCRIPTIONS: dict[str, str] = {
         "The first deposit into the pool is checked against the TAO/USD price, and there is no "
         "fresh price. Check `tao_usd_price` and retry once the oracle has fed."
     ),
-    "InitialPriceOutOfRange": (
-        "The first deposit sets a price too far from the TAO/USD oracle price "
-        "(`CanonicalPool.MaxInitialPriceDeviation`). Deposit TAO and tUSD in the ratio of the "
-        "oracle price."
-    ),
-    "FeeOutOfRange": (
-        "The swap fee is outside the allowed range, 0.05% to 1%. Set a fee within it."
-    ),
     "InvalidCaps": (
         "The swap caps name a fraction of zero or a window of zero blocks. Every cap must be "
         "positive."
     ),
     # ── Rails ───────────────────────────────────────────────────────────
-    "NotGateway": (
-        "Only the gateway contract's account (`Rails.Gateway`) delivers orders and takes "
-        "messages from the outbox. This call is not for accounts. An exit, and a payment into "
-        "a bridge's budget, also fail with this while no gateway account is set: there is "
-        "nobody to pay."
-    ),
     "Paused": (
         "The hub of the rails is paused: it takes no order and no exit until the admin origin "
         "resumes it. Check `Rails.Paused`."
@@ -158,34 +140,6 @@ DESCRIPTIONS: dict[str, str] = {
         "`flush` for the bridge: each message then leaves, or is deferred if nobody pays "
         "what the transport charges for it. Deferred messages take no place in the queue."
     ),
-    "NotOutboxHead": (
-        "The message is not the head of its bridge's queue (`Rails.NextOutbound`). The "
-        "gateway takes a bridge's messages from the head, and can also take a deferred "
-        "message: one below the head that is still in `Rails.Outbox`."
-    ),
-    "MessagesNotFunded": (
-        "The hub's messages to this bridge are not paid for. Either the admin has not set "
-        "what the hub sets aside for one (`Rails.MessageReserve`), or the bridge's account "
-        "does not hold that reserve for every message that has not left, for every order "
-        "slot that is out, and for one more message. Anyone can pay into the account with "
-        "`Rails.fund_messages`."
-    ),
-    "FeeAboveLimit": (
-        "The gateway asked the hub for more than the hub pays for the message: more than the "
-        "bridge's ceiling (`Rails.MessageCeiling`), or more than its reserve "
-        "(`Rails.MessageReserve`) while the bridge's account has nothing to spare. Anyone can "
-        "pay into the account (`Rails.fund_messages`), who calls the gateway's `flush` or "
-        "`send` can pay the difference, or the admin raises the ceiling. This call is not "
-        "for accounts."
-    ),
-    "CeilingBelowReserve": (
-        "The most the hub pays for one message of a bridge (the ceiling) cannot be less than "
-        "what it sets aside for one (the reserve). Give a ceiling at or above the reserve."
-    ),
-    "GatewayNotFunded": (
-        "The account named as the gateway does not hold the existential deposit. Send it "
-        "that much first: the hub hands the gateway only what it pays on to the transport."
-    ),
     "NoSlotsToGrant": (
         "The bridge has no order slot that a message could tell its portal of. None is "
         "out (`Rails.OrderLimit` is not above `Rails.NextOrder`), and the hub can give "
@@ -193,21 +147,11 @@ DESCRIPTIONS: dict[str, str] = {
         "account has no room for one. Pay into the account (`Rails.fund_messages`), or "
         "have the gateway send what waits. Nothing was paid."
     ),
-    "NotStale": (
-        "The message has not been at the head of its bridge's queue for `Rails.StaleAfter` "
-        "blocks. Until then only the gateway and the admin defer it. Retry when it has "
-        "waited that long."
-    ),
     "TooManyOrderSlots": (
         "A bridge can have fewer order slots than its queue has places (`Rails.MaxOutbox`). "
         "The slots that are out keep their places, and one place at least must stay free, "
         "so that the hub can always send the bridge's portal its order limit. Set a "
         "smaller number."
-    ),
-    "ZeroReserve": (
-        "The reserve of a bridge for one message cannot be zero. The reserve is the TAO that "
-        "stands behind each message that has not left, and it is what bounds those messages. "
-        "Set a reserve above what the transport charges for one message."
     ),
     "AboveMessageLimit": (
         "The message carries more dollars than the chain's limit for one message "
@@ -316,5 +260,43 @@ DESCRIPTIONS: dict[str, str] = {
         "Harvest again when the basket has earned more there. "
         "`BetaBasketRuntimeApi.get_basket_claim_preview` with the basket's account shows "
         "what a claim would bring now."
+    ),
+    "AlreadyStarted": ("The bridge was started already: its portal takes orders. Nothing changed."),
+    "AuthorityExists": ("That bridge key is a bridge validator already. Nothing changed."),
+    "AuthorityUnknown": (
+        "That bridge key is not a bridge validator. `RailsApi.bridge_authorities` lists them."
+    ),
+    "InvalidAttestation": (
+        "The attestation is not signed by a bridge validator of its epoch, or does not match what the hub waits for. Bridge validators' nodes send these; nothing to do by hand."
+    ),
+    "InvalidThreshold": ("The threshold of bridge validators must be from one to their number."),
+    "TooManyAuthorities": ("The bridge has as many validators as it can hold. Remove one first."),
+    "TreeFull": (
+        "The hub's merkle tree of messages for this bridge is full. Root starts a new bridge."
+    ),
+    "TaoReserveAdopted": ("The TAO reserve was moved into the TAO vault already. Nothing changed."),
+    "MarketSalesOnly": (
+        "The subnet's market takes sales only: its pool is too thin, or root held it back. The order was refunded; `btcli bridge markets` shows what each market takes."
+    ),
+    "NotAllowlisted": (
+        "The payer is not on the beta allowlist, so the hub refunded the order in full. Only allowlisted wallets can send orders during the beta."
+    ),
+    "BinOutOfRange": (
+        "A bin of the deposit is beyond the prices that the pool has. Choose bins closer to the price."
+    ),
+    "InvalidFees": (
+        "The fee parameters are out of range: the fee would exceed 10%, or a period is zero."
+    ),
+    "PriceMoved": (
+        "The pool's price moved further than the deposit allows before it landed. Nothing changed: try again, or allow more bins of drift."
+    ),
+    "PriceOffOracle": (
+        "The pool's price is too far from the oracle's, so swaps are held until it comes back. Try again later."
+    ),
+    "TooManyBins": (
+        "The call names more bins than one call takes (64), or the pool holds as many bins as it can. Use fewer bins."
+    ),
+    "WrongSide": (
+        "A deposit puts tUSD above the price or TAO below it. tUSD goes into bins below the active bin, TAO into bins above it."
     ),
 }

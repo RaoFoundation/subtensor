@@ -260,7 +260,7 @@ INTENT_SAMPLES: dict[str, dict] = {
     "transfer_tusd": {"dest_ss58": BOB, "amount_tusd": 25},
     "swap_pool": {"sell": "tusd", "amount": 400},
     "add_pool_liquidity": {"amount_tao": 1.0, "amount_tusd": 400},
-    "remove_pool_liquidity": {"shares": "all"},
+    "remove_pool_liquidity": {"part": "all"},
     "bridge_out": {
         "bridge": 8453,
         "pay_with": "tusd",
@@ -355,7 +355,8 @@ READ_SAMPLES: dict[str, dict] = {
     "quote_pool_swap": {"sell": "tao", "amount": 1.0},
     "bridges": {},
     "rails_tokens": {},
-    "rails_baskets": {},
+    "rails_baskets": {"bridge": 8453},
+    "rails_markets": {"bridge": 8453},
     "bridge_order": {"bridge": 8453, "nonce": 0},
     "bridge_limits": {"bridge": 8453, "netuid": 1, "basket": 1},
     "credits_spent": {

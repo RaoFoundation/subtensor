@@ -55,12 +55,6 @@ class BlockBuilder:
     inherent_extrinsics = Method('BlockBuilder', 'inherent_extrinsics')
     check_inherents = Method('BlockBuilder', 'check_inherents')
 
-class CanonicalPoolApi:
-    quote_tusd_for_tao = Method('CanonicalPoolApi', 'quote_tusd_for_tao')
-    quote_tao_for_tusd = Method('CanonicalPoolApi', 'quote_tao_for_tusd')
-    spot_price = Method('CanonicalPoolApi', 'spot_price')
-    twap_price = Method('CanonicalPoolApi', 'twap_price')
-
 class ContractsApi:
     call = Method('ContractsApi', 'call')
     instantiate = Method('ContractsApi', 'instantiate')
@@ -135,6 +129,12 @@ class LendingRuntimeApi:
     quote_open_buy_long = Method('LendingRuntimeApi', 'quote_open_buy_long')
     quote_close_buy_long = Method('LendingRuntimeApi', 'quote_close_buy_long')
 
+class LiquidityBookApi:
+    quote_tusd_for_tao = Method('LiquidityBookApi', 'quote_tusd_for_tao')
+    quote_tao_for_tusd = Method('LiquidityBookApi', 'quote_tao_for_tusd')
+    spot_price = Method('LiquidityBookApi', 'spot_price')
+    twap_price = Method('LiquidityBookApi', 'twap_price')
+
 class Metadata:
     metadata = Method('Metadata', 'metadata')
     metadata_at_version = Method('Metadata', 'metadata_at_version')
@@ -167,8 +167,9 @@ class RailsApi:
     quote_order = Method('RailsApi', 'quote_order')
     quote_bridge_out = Method('RailsApi', 'quote_bridge_out')
     alpha_rate = Method('RailsApi', 'alpha_rate')
-    message_account = Method('RailsApi', 'message_account')
-    message_budget = Method('RailsApi', 'message_budget')
+    relayable = Method('RailsApi', 'relayable')
+    hub_identity = Method('RailsApi', 'hub_identity')
+    bridge_authorities = Method('RailsApi', 'bridge_authorities')
     bridge_limits = Method('RailsApi', 'bridge_limits')
     bridge_limit_available = Method('RailsApi', 'bridge_limit_available')
     chain_escrow = Method('RailsApi', 'chain_escrow')
@@ -176,6 +177,9 @@ class RailsApi:
     basket_rate = Method('RailsApi', 'basket_rate')
     basket_stakes = Method('RailsApi', 'basket_stakes')
     basket_idle = Method('RailsApi', 'basket_idle')
+    markets = Method('RailsApi', 'markets')
+    baskets = Method('RailsApi', 'baskets')
+    tao_vault = Method('RailsApi', 'tao_vault')
     basket_limit_available = Method('RailsApi', 'basket_limit_available')
 
 class SessionKeys:

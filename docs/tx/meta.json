@@ -52,6 +52,10 @@
     "cancel-order",
     "execute-batched-orders",
     "execute-orders",
+    "---LiquidityBook---",
+    "add-pool-liquidity",
+    "remove-pool-liquidity",
+    "swap-pool",
     "---Multisig---",
     "multisig-approve",
     "multisig-cancel",
@@ -67,6 +71,8 @@
     "remove-proxies",
     "remove-proxy",
     "remove-proxy-announcement",
+    "---Rails---",
+    "bridge-out",
     "---SubtensorModule---",
     "add-collateral",
     "add-stake",
@@ -138,6 +144,8 @@
     "withdraw-gamma",
     "---System---",
     "remark",
+    "---Tusd---",
+    "transfer-tusd",
     "---Utility---",
     "batch"
   ]

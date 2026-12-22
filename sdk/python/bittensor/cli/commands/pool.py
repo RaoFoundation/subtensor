@@ -32,7 +32,7 @@ def _usd(price: Optional[float]) -> str:
 
 @app.command(
     "show",
-    help="Show the pool: reserves, prices, fee and caps, and an account's shares.\n\n"
+    help="Show the pool: reserves, prices, fee and caps, and an account's liquidity.\n\n"
     f"Docs: {query_docs_url('canonical_pool')}",
 )
 @with_globals
@@ -61,15 +61,17 @@ def show(
             "reserves": f"{pool['reserve_tao']} and {pool['reserve_tusd']} tUSD",
             "price": _usd(pool["price_usd"]),
             "price over time": _usd(pool["twap_usd"]),
-            "fee": _percent(pool["fee"]),
+            "active bin": f"{pool['active_bin']} (bins {_percent(pool['bin_step'])} apart)",
+            "fee": f"{_percent(pool['base_fee'])}, more while the price is volatile",
             "largest swap": f"{_percent(pool['max_swap_fraction'])} of the paying reserve",
             "flow limit": (
                 f"{_percent(pool['window_fraction'])} of the reserve per "
                 f"{pool['window_blocks']} blocks, each way"
             ),
-            "your shares": (
-                f"{shares['shares']} of {shares['total_shares']}"
-                f" (redeem {shares['tao']} and {shares['tusd']} tUSD)"
+            "your liquidity": (
+                f"{len(shares['bins'])} bins, redeem {shares['tao']} and {shares['tusd']} tUSD"
+                if shares["bins"]
+                else "none"
             ),
         },
         {"pool": pool, "shares": shares},

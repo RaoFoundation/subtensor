@@ -71,20 +71,36 @@ COVERED_PALLETS = (
     "Contracts",
     "HashedAccounts",
     "Tusd",
-    "CanonicalPool",
+    "LiquidityBook",
     "Rails",
     "Lending",
 )
 
 RAW_ONLY: dict[str, set[str]] = {
-    # The rails' admin, guardian and gateway calls: root sets bridges, caps and
-    # markets, and only the gateway contract delivers orders and takes messages.
+    # The rails' admin and guardian calls: root sets bridges, caps and markets, and
+    # the bridge validators' nodes attest what they see.
     "Tusd": {"set_bridge", "set_bridge_enabled"},
-    "CanonicalPool": {"set_enabled", "set_fee", "set_swap_caps"},
+    "LiquidityBook": {"set_enabled", "set_fee_parameters", "set_swap_caps", "set_oracle_guard"},
     "Rails": {
-        "execute",
-        "ack_outbound",
-        "set_gateway",
+        # The bridge validators' nodes attest orders, signatures and deliveries.
+        "attest",
+        # Root registers the bridge validators, starts a bridge and sets its terms.
+        "add_bridge_authority",
+        "remove_bridge_authority",
+        "set_bridge_threshold",
+        "set_bridge_mailbox",
+        "set_chain_confirmations",
+        "start",
+        "set_alpha_token_code",
+        "set_market_rules",
+        "set_market_blocked",
+        "set_totals_policy",
+        "set_beta_allowlist",
+        "set_beta_payers",
+        "set_tao_harvest_period",
+        "adopt_tao_reserve",
+        # A keeper claims what the TAO vault's stake earned.
+        "harvest_tao",
         "set_guardian",
         "set_paused",
         "register_token",
@@ -93,13 +109,9 @@ RAW_ONLY: dict[str, set[str]] = {
         "list_market",
         "set_market_cap",
         "skip_order",
-        "set_message_reserve",
-        "defer_outbound",
         "set_max_order_slots",
         # A keeper has the hub send a portal its order limit.
         "grant_slots",
-        # The protocol's operator pays in the TAO that carries the answers of a bridge.
-        "fund_messages",
         # Root sets the limits of a chain and the rate of one subnet on it. A keeper has
         # the hub send a portal the limits again.
         "set_bridge_limits",

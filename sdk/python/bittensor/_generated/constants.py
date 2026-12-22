@@ -207,3 +207,24 @@ class PqKeys:
 class Lending:
     PalletId = Item('Lending', 'PalletId')
     MaxPositionsPerHolder = Item('Lending', 'MaxPositionsPerHolder')
+
+class Tusd:
+    MinBalance = Item('Tusd', 'MinBalance')
+
+class LiquidityBook:
+    PalletId = Item('LiquidityBook', 'PalletId')
+    BinStep = Item('LiquidityBook', 'BinStep')
+    MaxBinsPerSwap = Item('LiquidityBook', 'MaxBinsPerSwap')
+    MaxBins = Item('LiquidityBook', 'MaxBins')
+    MaxBinsPerCall = Item('LiquidityBook', 'MaxBinsPerCall')
+    TwapPeriod = Item('LiquidityBook', 'TwapPeriod')
+
+class Rails:
+    PalletId = Item('Rails', 'PalletId')
+    MaxOutbox = Item('Rails', 'MaxOutbox')
+    HubDomain = Item('Rails', 'HubDomain')
+    MaxAttestationsPerBlock = Item('Rails', 'MaxAttestationsPerBlock')
+    ReceiptsKept = Item('Rails', 'ReceiptsKept')
+    LimitPeriod = Item('Rails', 'LimitPeriod')
+    BasketPeriod = Item('Rails', 'BasketPeriod')
+    MinHarvest = Item('Rails', 'MinHarvest')

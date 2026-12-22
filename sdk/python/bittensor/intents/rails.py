@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Optional
 
 from .._generated import calls
 from .._generated import storage as st
-from .._generated.runtime_apis import CanonicalPoolApi, RailsApi
+from .._generated.runtime_apis import LiquidityBookApi, RailsApi
 from ..balance import Balance
 from ..result import BittensorError, chain_error_from_dispatch
 from ._money import (
@@ -67,16 +66,6 @@ def _tusd_text(units: int) -> str:
     return f"{tusd_from_units(units)} tUSD"
 
 
-async def _pool(substrate) -> tuple[int, int, int]:
-    """The pool's TAO reserve, tUSD reserve and total shares."""
-    tao, tusd, shares = await asyncio.gather(
-        substrate.query(*st.CanonicalPool.ReserveTao),
-        substrate.query(*st.CanonicalPool.ReserveTusd),
-        substrate.query(*st.CanonicalPool.TotalShares),
-    )
-    return int(tao or 0), int(tusd or 0), int(shares or 0)
-
-
 @register
 @dataclass
 class TransferTusd(Intent):
@@ -132,7 +121,7 @@ class SwapPool(Intent):
 
     op = "swap_pool"
     signer = "coldkey"
-    wraps = (("CanonicalPool", "swap_tusd_for_tao"), ("CanonicalPool", "swap_tao_for_tusd"))
+    wraps = (("LiquidityBook", "swap_tusd_for_tao"), ("LiquidityBook", "swap_tao_for_tusd"))
     mev_shield_default = True
 
     sell: str = field(metadata={"help": "The asset sold: tusd or tao."})
@@ -154,9 +143,9 @@ class SwapPool(Intent):
 
     async def _quote(self, substrate) -> int:
         method = (
-            CanonicalPoolApi.quote_tao_for_tusd
+            LiquidityBookApi.quote_tao_for_tusd
             if self.sell == TAO
-            else CanonicalPoolApi.quote_tusd_for_tao
+            else LiquidityBookApi.quote_tusd_for_tao
         )
         quote = await substrate.runtime_call(*method, [self._amount_in()])
         if quote is None:
@@ -169,9 +158,9 @@ class SwapPool(Intent):
     async def build(self, substrate, wallet: Any):
         min_out = _less(await self._quote(substrate), self.rate_tolerance)
         call = (
-            calls.CanonicalPool.swap_tao_for_tusd(amount_in=self._amount_in(), min_out=min_out)
+            calls.LiquidityBook.swap_tao_for_tusd(amount_in=self._amount_in(), min_out=min_out)
             if self.sell == TAO
-            else calls.CanonicalPool.swap_tusd_for_tao(amount_in=self._amount_in(), min_out=min_out)
+            else calls.LiquidityBook.swap_tusd_for_tao(amount_in=self._amount_in(), min_out=min_out)
         )
         return await substrate.compose(call)
 
@@ -212,55 +201,58 @@ class SwapPool(Intent):
 @register
 @dataclass
 class AddPoolLiquidity(Intent):
-    """Add TAO and tUSD to the canonical pool and receive its shares.
+    """Add TAO and tUSD to the canonical pool, spread over bins around the price.
 
-    Takes at most ``amount_tao`` and ``amount_tusd`` in the pool's current
-    ratio, so one of the two is usually not used in full. Shares earn the
-    pool's swap fees: they redeem a growing part of both reserves. The first
-    deposit sets the price and must be within 2% of the TAO/USD oracle price.
-    Fails rather than receiving fewer shares than the reserves now give, less
-    ``rate_tolerance``.
+    The pool is a Liquidity Book: each bin holds liquidity at one price. The
+    tUSD goes evenly into the ``bins`` bins below the price, and the TAO
+    evenly into the ``bins`` bins above it, so both sides earn the swap fees
+    as the price moves through them. Fails if the price moved more than
+    ``bins`` bins before the deposit lands. The first deposit of the pool
+    opens it at the oracle's price; root makes it.
     """
 
     op = "add_pool_liquidity"
     signer = "coldkey"
-    wraps = (("CanonicalPool", "add_liquidity"),)
+    wraps = (("LiquidityBook", "add_liquidity"),)
 
-    amount_tao: Money = field(metadata={"help": "The most TAO to add."})
-    amount_tusd: Money = field(metadata={"help": "The most tUSD to add."})
-    rate_tolerance: float = field(
-        default=DEFAULT_RATE_TOLERANCE, metadata={"help": RATE_TOLERANCE_HELP}
+    amount_tao: Money = field(metadata={"help": "TAO to add, above the price."})
+    amount_tusd: Money = field(metadata={"help": "tUSD to add, below the price."})
+    bins: int = field(
+        default=10, metadata={"help": "Bins on each side of the price to spread over (1-32)."}
     )
 
     def __post_init__(self):
         self.amount_tao = _positive_tao(self.amount_tao, self.op)
         self.amount_tusd = _positive_tusd(self.amount_tusd, self.op)
-        _check_rate_tolerance(self.rate_tolerance, can_disable=False)
+        if not 1 <= int(self.bins) <= 32:
+            raise BittensorError(f"bins is from 1 to 32; got {self.bins!r}.")
+        self.bins = int(self.bins)
 
-    async def _expected_shares(self, substrate) -> int:
-        """The shares the deposit buys at the pool's reserves now. The first deposit sets
-        them itself, so nothing is expected of it."""
-        tao, tusd, shares = await _pool(substrate)
-        if not shares or not tao or not tusd:
-            return 0
-        return min(
-            self.amount_tao.rao * shares // tao,
-            tusd_units(self.amount_tusd) * shares // tusd,
-        )
+    def _deposits(self, active: int) -> list[dict]:
+        tao, tusd, n = self.amount_tao.rao, tusd_units(self.amount_tusd), self.bins
+        below = [
+            {"id": active - n + i, "tao": 0, "tusd": tusd // n + (1 if i < tusd % n else 0)}
+            for i in range(n)
+        ]
+        above = [
+            {"id": active + 1 + i, "tao": tao // n + (1 if i < tao % n else 0), "tusd": 0}
+            for i in range(n)
+        ]
+        return [d for d in below + above if d["tao"] or d["tusd"]]
 
     async def build(self, substrate, wallet: Any):
-        expected = await self._expected_shares(substrate)
+        active = int(await substrate.query(*st.LiquidityBook.ActiveId) or 0)
+        if not active:
+            raise BittensorError("the pool is empty: its first deposit opens it, and root makes it")
         return await substrate.compose(
-            calls.CanonicalPool.add_liquidity(
-                max_tao=self.amount_tao.rao,
-                max_tusd=tusd_units(self.amount_tusd),
-                min_shares=_less(expected, self.rate_tolerance),
+            calls.LiquidityBook.add_liquidity(
+                bins=self._deposits(active), expected_active=active, max_drift=self.bins
             )
         )
 
     async def blocks(self, substrate, signer_address: str) -> list[str]:
         held = int(await substrate.query(*st.Tusd.Balances, [signer_address]) or 0)
-        if not await substrate.query(*st.CanonicalPool.Enabled):
+        if not await substrate.query(*st.LiquidityBook.Enabled):
             return ["the pool is disabled"]
         if tusd_units(self.amount_tusd) > held:
             return [f"the account holds {_tusd_text(held)}"]
@@ -268,8 +260,8 @@ class AddPoolLiquidity(Intent):
 
     def summary(self) -> str:
         return (
-            f"add up to {self.amount_tao} and {self.amount_tusd} tUSD to the canonical pool"
-            f" (fails if the shares fall >{self.rate_tolerance:.2%})"
+            f"add {self.amount_tao} and {self.amount_tusd} tUSD to the canonical pool, "
+            f"over {self.bins} bins on each side of the price"
         )
 
     def spend(self) -> Spend:
@@ -279,59 +271,85 @@ class AddPoolLiquidity(Intent):
 @register
 @dataclass
 class RemovePoolLiquidity(Intent):
-    """Redeem shares of the canonical pool for TAO and tUSD.
+    """Redeem liquidity of the canonical pool for TAO and tUSD.
 
-    Burns ``shares`` (``all`` for every share you hold) and pays their part of
-    both reserves, which includes the swap fees the pool earned since you
-    added. Open even while the pool is disabled. Fails rather than receiving
-    less of either asset than the reserves now give, less ``rate_tolerance``.
+    Redeems ``part`` of the shares in every bin where the account has them
+    (``all``, or a fraction such as 0.5), and pays their part of what each
+    bin holds, which includes the swap fees earned there. Open even while the
+    pool is disabled. Fails rather than receiving less of either asset than
+    the bins now give, less ``rate_tolerance``.
     """
 
     op = "remove_pool_liquidity"
     signer = "coldkey"
-    wraps = (("CanonicalPool", "remove_liquidity"),)
+    wraps = (("LiquidityBook", "remove_liquidity"),)
 
-    shares: str = field(metadata={"help": "Shares to redeem, a whole number, or all."})
+    part: str = field(
+        default=ALL, metadata={"help": "What part of the liquidity to redeem: all, or 0 to 1."}
+    )
     rate_tolerance: float = field(
         default=DEFAULT_RATE_TOLERANCE, metadata={"help": RATE_TOLERANCE_HELP}
     )
 
     def __post_init__(self):
-        text = str(self.shares).strip().lower()
-        if text != ALL and (not text.isdigit() or int(text) == 0):
-            raise BittensorError(f"shares is a whole number above 0, or 'all'; got {text!r}.")
-        self.shares = text
+        text = str(self.part).strip().lower()
+        if text != ALL:
+            try:
+                value = float(text)
+            except ValueError:
+                value = -1.0
+            if not 0 < value <= 1:
+                raise BittensorError(f"part is 'all' or a fraction above 0 up to 1; got {text!r}.")
+        self.part = text
         _check_rate_tolerance(self.rate_tolerance, can_disable=False)
 
-    async def _shares(self, substrate, holder: str) -> int:
-        held = int(await substrate.query(*st.CanonicalPool.Shares, [holder]) or 0)
-        return held if self.shares == ALL else int(self.shares)
+    def _fraction(self) -> float:
+        return 1.0 if self.part == ALL else float(self.part)
+
+    async def _positions(self, substrate, holder: str) -> list[tuple[int, int, int, int]]:
+        """(bin, shares to redeem, tao they redeem, tusd they redeem)."""
+        out = []
+        for key, shares in await substrate.query_map(*st.LiquidityBook.Positions, [holder]):
+            shares = int(shares or 0)
+            if not shares:
+                continue
+            bin_id = int(key[-1] if isinstance(key, (list, tuple)) else key)
+            take = shares if self.part == ALL else int(shares * self._fraction())
+            record = await substrate.query(*st.LiquidityBook.Bins, [bin_id])
+            total = int(record["shares"]) if record else 0
+            if not take or not total:
+                continue
+            out.append(
+                (
+                    bin_id,
+                    take,
+                    int(record["tao"]) * take // total,
+                    int(record["tusd"]) * take // total,
+                )
+            )
+        return out
 
     async def build(self, substrate, wallet: Any):
-        shares = await self._shares(substrate, self.coldkey_address(wallet))
-        tao, tusd, total = await _pool(substrate)
-        if not shares or not total:
-            raise BittensorError("there are no shares to redeem")
+        positions = await self._positions(substrate, self.coldkey_address(wallet))
+        if not positions:
+            raise BittensorError("there is no liquidity to redeem")
         return await substrate.compose(
-            calls.CanonicalPool.remove_liquidity(
-                shares=shares,
-                min_tao=_less(tao * shares // total, self.rate_tolerance),
-                min_tusd=_less(tusd * shares // total, self.rate_tolerance),
+            calls.LiquidityBook.remove_liquidity(
+                bins=[(bin_id, shares) for bin_id, shares, _, _ in positions][:64],
+                min_tao=_less(sum(p[2] for p in positions[:64]), self.rate_tolerance),
+                min_tusd=_less(sum(p[3] for p in positions[:64]), self.rate_tolerance),
             )
         )
 
     async def blocks(self, substrate, signer_address: str) -> list[str]:
-        held = int(await substrate.query(*st.CanonicalPool.Shares, [signer_address]) or 0)
-        if not held:
-            return ["the account holds no shares of the pool"]
-        if self.shares != ALL and int(self.shares) > held:
-            return [f"the account holds {held} shares"]
+        if not await self._positions(substrate, signer_address):
+            return ["the account has no liquidity in the pool"]
         return []
 
     def summary(self) -> str:
-        shares = "all shares" if self.shares == ALL else f"{self.shares} shares"
+        part = "all" if self.part == ALL else f"{self._fraction():.0%}"
         return (
-            f"redeem {shares} of the canonical pool"
+            f"redeem {part} of the liquidity in the canonical pool"
             f" (fails if the payout falls >{self.rate_tolerance:.2%})"
         )
 
@@ -353,12 +371,11 @@ class BridgeOut(Intent):
     fails as a whole; the asset arrives on the other chain once the bridge has
     relayed the hub's message, usually within a minute. A bridge releases only
     the stablecoin it brought in. Fails rather than delivering less than the
-    current quote less ``rate_tolerance``. The coldkey also pays, in TAO and on
-    top of the amount, the bridge's reserve for one message: the most the hub
-    pays the transport for it. It goes into the bridge's account, and what the
-    transport does not charge stays there. A plan's ``preview`` holds the quote
-    as ``receive`` and ``minimum``, in units of the delivered asset, and the
-    reserve as ``message_reserve_tao``.
+    current quote less ``rate_tolerance``. With ``stable``, ``coin`` names the
+    stablecoin by its place in the vault's list (1 is the first); 0 pays in the
+    coin that the recipient chose at the vault. The bridge takes no fee: the
+    protocol pays to deliver the hub's message. A plan's ``preview`` holds the
+    quote as ``receive`` and ``minimum``, in units of the delivered asset.
     """
 
     op = "bridge_out"
@@ -376,6 +393,13 @@ class BridgeOut(Intent):
     )
     basket: Optional[int] = field(
         default=None, metadata={"help": "Id of the validator basket, with --receive basket."}
+    )
+    coin: int = field(
+        default=0,
+        metadata={
+            "help": "With --receive stable: the vault's coin to pay in, from 1; 0 for the "
+            "recipient's choice."
+        },
     )
     rate_tolerance: float = field(
         default=DEFAULT_RATE_TOLERANCE, metadata={"help": RATE_TOLERANCE_HELP}
@@ -414,7 +438,7 @@ class BridgeOut(Intent):
 
     def _destination(self) -> dict:
         if self.receive == STABLE:
-            return {"Stable": {"to": self.to_address}}
+            return {"Stable": {"to": self.to_address, "coin": int(self.coin)}}
         if self.receive == TAO:
             return {"Tao": {"to": self.to_address}}
         if self.receive == BASKET:
@@ -461,25 +485,17 @@ class BridgeOut(Intent):
             preview.blocks.append(f"the hub would refuse this payment: {error}")
             return preview
         minimum = _less(quote, self.rate_tolerance)
-        reserve = Balance.from_rao(
-            int(await substrate.query(*st.Rails.MessageReserve, [self.bridge]) or 0)
-        )
         preview.facts = [
             ("receive", f"~{self._out_text(quote)}"),
             ("minimum", self._out_text(minimum)),
             ("to", self.to_address),
-            ("message reserve", f"{reserve}, into the bridge's account for the message"),
             *preview.facts,
         ]
         preview.facts_title = "Quote"
         preview.preview = {
             "receive": tusd_from_units(quote),
             "minimum": tusd_from_units(minimum),
-            "message_reserve_tao": reserve.tao,
         }
-        if reserve.rao:
-            # The reserve is TAO on top of what is paid: the account must hold both.
-            preview.required_free = reserve + self.amount if self.pay_with == TAO else reserve
         return preview
 
     def summary(self) -> str:

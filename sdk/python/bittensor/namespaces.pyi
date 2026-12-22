@@ -747,49 +747,31 @@ class Rails(_ReadNamespace):
         stablecoin its vault must hold. `mint_cap_tusd` bounds it. `tao_supply`
         and `tao_cap` are the canonical TAO on the bridge's chain and its cap.
 
-        The last eight fields say who pays for the hub's messages to the bridge's
-        chain. `message_account` holds the TAO for them, and `message_budget` is
-        what it can pay: its balance less the existential deposit. `message_reserve`
-        is what the hub sets aside for each message, or None while it is not set,
-        and `message_ceiling` is the most the hub pays for one: above the reserve
-        it pays from what the account can spare. `messages_waiting` is how many
-        have not left the hub. `messages_deferred` lists the numbers of those
-        among them that are deferred: they left the line because the transport
-        charged more for them than was paid, or the gateway could not hand them
-        over, and the gateway sends each one when somebody asks it to (`btcli
-        bridge flush --message`).
-
         `order_limit`, `order_slots` and `max_order_slots` say how many orders the
         bridge's chain may send. The portal on the other chain sends the orders
         whose number is below `order_limit`, and no other. `next_order` is the
         number of the next order that the hub takes, so `order_slots`, the
         difference, counts the order slots that are out. A slot is the hub's
-        promise to answer one order: the hub keeps a place in the bridge's queue
-        and a reserve in the account for that answer. The portal holds the slots,
-        or the limit that gives them is on its way to it, or an order that used
-        one is on its way to the hub.
+        promise to answer one order: it keeps a place in the bridge's queue for
+        the answer. The hub raises the limit so that up to `max_order_slots` are
+        out, as far as the queue has room, and never lowers it. Anyone can have
+        the hub send the limit alone (`Rails.grant_slots`).
 
-        The hub raises the limit so that up to `max_order_slots` are out, as far
-        as the queue and the account have room, and never lowers it. Each payment
-        to the portal takes the limit along. The limit is a total, so a message
-        that is late or lost costs the portal no slot: the next one says the same
-        or more. `order_limit_waiting` is the highest limit that a message still
-        in the hub carries, or None if none carries one: while it is
-        `order_limit`, the portal gets the limit when that message leaves. Anyone
-        can have the hub send the limit alone (`Rails.grant_slots`, which costs
-        the caller `message_ceiling`, paid into the account) and anyone can pay
-        into the account (`Rails.fund_messages`).
+        `messages_waiting` counts the hub's messages to the bridge's chain that
+        are not delivered yet; a relayer delivers each once the bridge validators
+        signed it.
         """
 
     async def canonical_pool(self, *, block: Optional[int] = None) -> dict:
-        """The canonical tUSD/TAO pool: its reserves, prices, fee, caps and whether it is on.
+        """The canonical tUSD/TAO pool: a Liquidity Book of price bins.
 
-        `price_usd` is the pool's spot price of a TAO and `twap_usd` its price
-        averaged over the last period, which values credits; `twap_usd` is None
-        until the pool has a full period of history. `fee` is the swap fee as a
-        fraction. One swap may pay in at most `max_swap_fraction` of the paying
-        reserve, and each direction at most `window_fraction` of it over
-        `window_blocks` blocks.
+        `price_usd` is the price of the active bin, tUSD per TAO, and `twap_usd`
+        the price averaged over the last period, which values credits; `twap_usd`
+        is None until the pool has a full period of history. `bin_step` is the
+        step between two bins' prices, as a fraction. `base_fee` is the swap fee
+        when the price is calm; a variable part grows with volatility. One swap
+        may pay in at most `max_swap_fraction` of the paying reserve, and each
+        direction at most `window_fraction` of it over `window_blocks` blocks.
         """
 
     async def credits_spent(self, netuid: int, service_hotkey_ss58: str, chain_id: int, payer_address: str, *, block: Optional[int] = None) -> str:
@@ -806,10 +788,11 @@ class Rails(_ReadNamespace):
         """
 
     async def pool_shares(self, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
-        """An account's shares of the canonical pool and what they redeem now.
+        """An account's liquidity in the canonical pool and what it redeems now.
 
-        `tao` and `tusd` are the parts of the reserves that `shares` redeem,
-        which grow with the swap fees the pool earns.
+        The pool keeps liquidity in bins of one price each. `bins` lists the bins
+        where the account has shares; `tao` and `tusd` are what all of them
+        redeem now, which grows with the swap fees the pool earns.
         """
 
     async def quote_pool_swap(self, sell: str, amount: float, *, block: Optional[int] = None) -> dict:
@@ -820,28 +803,35 @@ class Rails(_ReadNamespace):
         this size; `swap_pool` reports that when it plans the call.
         """
 
-    async def rails_baskets(self, *, block: Optional[int] = None) -> list[dict]:
-        """The validator baskets: TAO staked on root at a weighted set of validators.
+    async def rails_baskets(self, bridge: Optional[int] = None, *, block: Optional[int] = None) -> list[dict]:
+        """The validator baskets: TAO staked on root at a root validator, as a bridge lists them.
 
-        One row per basket. A basket's token on another chain is one share of it.
-        `rate` is the TAO that one share is worth now: it grows as the stake earns,
-        and the number of shares stands still. `staked` is the TAO at the
-        validators, `idle` the TAO in the basket's account that is not staked (a
-        sale is paid from it first, and a rebalance stakes it), and `locked` the
-        part of the last harvests that the shares do not divide yet: it enters
-        over one basket period. `cap` is the most TAO that the basket may hold
-        after a purchase.
+        The hub opens a basket for each validator on root, with all its stake at
+        that validator, named "beta" and the validator's identity. A basket's
+        token on another chain is one share of it. `rate` is the TAO that one
+        share is worth now: it grows as the stake earns, and the number of shares
+        stands still. `held` is what the basket holds, staked and idle, and `cap`
+        the most it may hold after a purchase. `token` is its token on the
+        bridge's chain, if it is listed there.
 
-        `validators` lists each validator with its `weight` (the part of the
-        basket's stake that should be there), its two caps (`max_share`, the
-        largest part, and `max_stake`, the most TAO) and what is `staked` there
-        now. `pending` is the list that root has set and that is not in force yet,
-        with the block from which a rebalance puts it in force. `impaired` is true
-        if the validators hold less than the hub left there: the basket takes no
-        order until root lists the validators that hold the stake.
+        `status` says what the basket takes on the bridge: `open` (purchases and
+        sales), `sales_only` (its validator left root or is held back), `full`
+        (it holds its cap), `impaired` (its stake moved; it takes nothing until the
+        hub follows its validator) or `not_listed`.
 
-        Amounts are exact decimal strings in TAO. Weights and shares are fractions
-        of one.
+        `validators` lists each validator with its identity's `name`, its `weight`
+        and what is `staked` there. Amounts are exact decimal strings in TAO.
+        """
+
+    async def rails_markets(self, bridge: Optional[int] = None, *, block: Optional[int] = None) -> list[dict]:
+        """The subnets' alpha tokens that a bridge lists, and what their markets take.
+
+        The hub opens a market by itself for each subnet that qualifies, and lists
+        its token on every bridge. `status` is `open` (purchases and sales),
+        `sales_only` (the subnet's pool is too thin, or it is held back) or
+        `winding_down` (the subnet was dissolved: holders sell what is left).
+        `rate` is the alpha that one token is worth now, or None while the market
+        winds down.
         """
 
     async def rails_tokens(self, *, block: Optional[int] = None) -> list[dict]:

@@ -19,11 +19,9 @@ from ..globals import evm_key_signed, with_globals, with_tx_globals
 from ..tx import intent_command
 from .evm._shared import (
     EVM_KEY_HELP,
-    RPC_URL_OPTION,
     _key_info,
     _run_evm,
     _submit_evm_tx,
-    _tao_to_wei,
 )
 
 app = typer.Typer(
@@ -52,6 +50,11 @@ RECEIVE_HELP = (
     "account on Bittensor), or stable (the stablecoin, when selling a token)."
 )
 BASKET_HELP = "Id of the validator basket, with --receive basket."
+COIN_HELP = "The stablecoin to pay with, by symbol: USDC or USDS. Defaults to the vault's first."
+PAYOUT_COIN_HELP = (
+    "With --receive stable: the stablecoin to be paid in, by symbol. Defaults to the coin "
+    "that the recipient chose at the vault (`btcli bridge payout`)."
+)
 TOLERANCE_HELP = (
     "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
 )
@@ -83,10 +86,10 @@ def _require_deposit_fits(
     app_ctx: AppContext,
     rpc: evm_rpc.EvmRpc,
     spoke: rails.Spoke,
-    units: int,
+    dollars: int,
     destination: rails.Destination,
 ) -> None:
-    """Stops if the portal would refuse a deposit of ``units`` of the stablecoin.
+    """Stops if the portal would refuse a deposit of ``dollars`` (9 decimals).
 
     The portal keeps a copy of the limits of its chain and refuses a deposit that does
     not fit them, before the vault takes the funds.
@@ -97,12 +100,18 @@ def _require_deposit_fits(
             rpc.eth_call({"to": spoke.portal, "data": rails.encode_deposit_bounds(destination)})
         ),
     )
-    if least <= units <= most:
+    if least <= dollars <= most:
         return
-    scale = Decimal(10) ** spoke.stable_decimals
+    scale = Decimal(10) ** rails.HUB_DECIMALS
+    if most == 0:
+        app_ctx.output.error(
+            f"{spoke.name} takes no deposit now: its portal is paused, not started, or holds "
+            "no order slot. Nothing was taken. Try again in a moment."
+        )
+        raise typer.Exit(1)
     app_ctx.output.error(
-        f"{spoke.name} takes a deposit of {least / scale} to {most / scale} "
-        f"{spoke.stable_symbol} for this now: the limits of the chain allow no other. "
+        f"{spoke.name} takes a deposit of ${least / scale} to ${most / scale} "
+        "for this now: the limits of the chain allow no other. "
         "Nothing was taken. The hourly rates refill over one hour; "
         f"`btcli bridge limits --bridge {spoke.bridge}` shows them."
     )
@@ -115,6 +124,14 @@ def _spoke(app_ctx: AppContext, name: Optional[str], manifest: Optional[str]) ->
     except (ValueError, OSError, KeyError) as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
+
+
+def _coin(app_ctx: AppContext, spoke: rails.Spoke, symbol: Optional[str]) -> rails.Coin:
+    try:
+        return spoke.coin(symbol)
+    except ValueError as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(2)
 
 
 def _units(app_ctx: AppContext, text: str, decimals: int, flag: str) -> int:
@@ -143,11 +160,12 @@ def _destination(
     beneficiary: Optional[str],
     account: Optional[str],
     basket: Optional[int] = None,
+    payout_coin: int = 0,
 ) -> rails.Destination:
     kind = receive.strip().lower()
     try:
         if kind == "stable":
-            return rails.to_stable(to or own_address)
+            return rails.to_stable(to or own_address, payout_coin)
         if kind == "tao":
             return rails.to_tao(to or own_address)
         if kind == "alpha":
@@ -235,6 +253,7 @@ def deposit(
         "--account",
         help="Account on Bittensor that receives tUSD or TAO. Defaults to the wallet's coldkey.",
     ),
+    coin_symbol: Optional[str] = typer.Option(None, "--coin", help=COIN_HELP),
     rate_tolerance: float = typer.Option(0.05, "--rate-tolerance", help=TOLERANCE_HELP),
     deadline_minutes: int = typer.Option(
         30, "--deadline-minutes", help="Minutes after which the hub refunds the order unsettled."
@@ -256,8 +275,8 @@ def deposit(
     transaction: the protocol pays to carry the order and its answer. A deposit
     must fit the limits of the chain (`btcli bridge limits`).
 
-    With `--receive basket`, the TAO is staked on root at the validators of the
-    basket, and the token of the basket is minted (`btcli bridge baskets`).
+    With `--receive basket`, the TAO is staked on root at the basket's validator,
+    and the token of the basket is minted (`btcli bridge baskets`).
 
     Credits are for an address on the spoke's chain: `--beneficiary`, or the
     EVM key's own. The service credits that address on that chain.
@@ -266,7 +285,9 @@ def deposit(
     spoke = _spoke(app_ctx, spoke_name, manifest)
     rpc = evm_rpc.EvmRpc(spoke.rpc_url)
     owner = _key_info(app_ctx, key).address
-    units = _units(app_ctx, amount, spoke.stable_decimals, "--amount")
+    coin = _coin(app_ctx, spoke, coin_symbol)
+    units = _units(app_ctx, amount, coin.decimals, "--amount")
+    dollars = coin.to_hub(units)
     destination = _destination(
         app_ctx,
         receive,
@@ -279,23 +300,48 @@ def deposit(
         basket=basket,
     )
     _require_order_slot(app_ctx, rpc, spoke)
-    _require_deposit_fits(app_ctx, rpc, spoke, units, destination)
-    quote = _quote(app_ctx, spoke.bridge, "Stable", units * spoke.stable_scale, destination)
+    _require_deposit_fits(app_ctx, rpc, spoke, dollars, destination)
+    quote = _quote(app_ctx, spoke.bridge, "Stable", dollars, destination)
     min_out = int(quote * (1 - rate_tolerance))
 
+    held = _run_evm(
+        app_ctx,
+        lambda: rails.decode_uint(
+            rpc.eth_call({"to": coin.address, "data": rails.encode_balance_of(owner)})
+        ),
+    )
+    if held < units:
+        app_ctx.output.error(
+            f"{owner} holds {Decimal(held) / 10**coin.decimals} {coin.symbol}, less than "
+            f"{amount}. Nothing was sent."
+        )
+        raise typer.Exit(1)
     allowance = _run_evm(
         app_ctx,
         lambda: rails.decode_uint(
-            rpc.eth_call({"to": spoke.stable, "data": rails.encode_allowance(owner, spoke.vault)})
+            rpc.eth_call({"to": coin.address, "data": rails.encode_allowance(owner, spoke.vault)})
         ),
     )
-    if allowance < units and not app_ctx.dry_run:
+    if allowance < units and app_ctx.dry_run:
+        # The deposit cannot be estimated before the vault may take the coin.
+        app_ctx.output.detail(
+            "deposit preview",
+            {
+                "pay": f"{amount} {coin.symbol}",
+                "receive": f"~{tusd_from_units(quote)}",
+                "minimum": tusd_from_units(min_out),
+                "first": f"approve the vault to take {amount} {coin.symbol}, then deposit",
+            },
+            {"quote": quote, "min_out": min_out, "needs_approval": True},
+        )
+        return
+    if allowance < units:
         _submit_evm_tx(
             app_ctx,
             key,
-            spoke.stable,
+            coin.address,
             data=rails.encode_approve(spoke.vault, units),
-            summary=f"approve the vault to take {amount} {spoke.stable_symbol}",
+            summary=f"approve the vault to take {amount} {coin.symbol}",
             rpc_url=spoke.rpc_url,
         )
     result = _submit_evm_tx(
@@ -303,9 +349,9 @@ def deposit(
         key,
         spoke.vault,
         data=rails.encode_deposit(
-            units, destination, min_out, int(time.time()) + deadline_minutes * 60
+            coin.address, units, destination, min_out, int(time.time()) + deadline_minutes * 60
         ),
-        summary=f"deposit {amount} {spoke.stable_symbol} for {receive}",
+        summary=f"deposit {amount} {coin.symbol} for {receive}",
         rpc_url=spoke.rpc_url,
         preview_fields={
             "receive": f"~{tusd_from_units(quote)}",
@@ -337,6 +383,7 @@ def sell(
     receive_basket: Optional[int] = typer.Option(
         None, "--receive-basket", help="Id of the validator basket bought."
     ),
+    payout_symbol: Optional[str] = typer.Option(None, "--coin", help=PAYOUT_COIN_HELP),
     to: Optional[str] = typer.Option(
         None, "--to", help="0x address that receives. Defaults to the EVM key's own."
     ),
@@ -392,6 +439,7 @@ def sell(
         app_ctx.output.error(f"{what} on {spoke.name}")
         raise typer.Exit(1)
     units = _units(app_ctx, amount, rails.HUB_DECIMALS, "--amount")
+    payout_coin = 0 if payout_symbol is None else _coin(app_ctx, spoke, payout_symbol).number
     destination = _destination(
         app_ctx,
         receive,
@@ -402,6 +450,7 @@ def sell(
         beneficiary=beneficiary,
         account=account,
         basket=receive_basket,
+        payout_coin=payout_coin,
     )
     _require_order_slot(app_ctx, rpc, spoke)
     quote = _quote(app_ctx, spoke.bridge, source, units, destination)
@@ -449,13 +498,7 @@ def status(
         spoke = None
     if spoke is not None and spoke.bridge == bridge:
         rpc = evm_rpc.EvmRpc(spoke.rpc_url)
-        # Public endpoints answer for a bounded range of blocks.
-        start = max(_run_evm(app_ctx, rpc.block_number) - 9_000, 0)
-        logs = _run_evm(
-            app_ctx,
-            lambda: rpc.call("eth_getLogs", [rails.credited_filter(spoke.portal, order, start)]),
-        )
-        answers = [answer for answer in map(rails.decode_credited, logs) if answer["answers_order"]]
+        answers = _find_answers(app_ctx, rpc, spoke, order)
         for answer in answers:
             if answer["asset"] != "stable":
                 continue
@@ -465,6 +508,15 @@ def status(
                 app_ctx, lambda read=read: rails.decode_uint(rpc.eth_call(read))
             )
     record["delivered"] = answers
+    on_hub = (
+        _paid_on_hub(app_ctx, rpc, spoke, order)
+        if spoke is not None
+        and spoke.bridge == bridge
+        and not answers
+        and record["status"] == "settled"
+        else None
+    )
+    record["paid_on_hub"] = on_hub
     paid = "; ".join(
         f"{tusd_from_units(a['amount'])} of {a['asset']}"
         + (f" {a['netuid']}" if a["netuid"] is not None else "")
@@ -472,7 +524,7 @@ def status(
         + f" to {a['to']}"
         + (" (refund)" if a["refund"] else "")
         + (
-            f" (the vault still owes this address {a['recipient_owed']} units: "
+            f" (the vault still owes this address ${tusd_from_units(a['recipient_owed'])}: "
             "`btcli bridge claim`)"
             if a.get("recipient_owed")
             else ""
@@ -486,10 +538,60 @@ def status(
             "delivered by the hub": record["amount_out"] or "nothing",
             "reason": record["error"] or "none",
             "hub block": record["block"] or "none",
-            "paid on the spoke": paid or ("not yet" if spoke is not None else "unknown"),
+            "paid on the spoke": paid
+            or (f"nothing: {on_hub} on Bittensor" if on_hub else None)
+            or ("not yet" if spoke is not None else "unknown"),
         },
         record,
     )
+
+
+# Public endpoints serve logs for a few hundred blocks at a time.
+_LOG_SPAN = 200
+# How far back to look for the answer to an order: about five hours of Base.
+_LOG_DEPTH = 9_000
+
+
+def _scan_back(app_ctx: AppContext, rpc: evm_rpc.EvmRpc, make_filter, keep) -> list:
+    """Walks the spoke's logs from the newest blocks back, in spans that public endpoints
+    serve, and returns the first span's logs that ``keep`` leaves."""
+    head = _run_evm(app_ctx, rpc.block_number)
+    end = head
+    while end > max(head - _LOG_DEPTH, 0):
+        start = max(end - _LOG_SPAN + 1, 0)
+        query = make_filter(start, end)
+        logs = keep(_run_evm(app_ctx, lambda query=query: rpc.call("eth_getLogs", [query])))
+        if logs:
+            return logs
+        end = start - 1
+    return []
+
+
+def _find_answers(
+    app_ctx: AppContext, rpc: evm_rpc.EvmRpc, spoke: rails.Spoke, order: int
+) -> list[dict]:
+    """The portal's answers to ``order``, from the newest blocks back."""
+    return _scan_back(
+        app_ctx,
+        rpc,
+        lambda start, end: rails.credited_filter(spoke.portal, order, start, end),
+        lambda logs: [a for a in map(rails.decode_credited, logs) if a["answers_order"]],
+    )
+
+
+def _paid_on_hub(
+    app_ctx: AppContext, rpc: evm_rpc.EvmRpc, spoke: rails.Spoke, order: int
+) -> Optional[str]:
+    """What ``order`` delivered on Bittensor, if it asked for no answer on the spoke."""
+    sent = _scan_back(
+        app_ctx,
+        rpc,
+        lambda start, end: rails.order_sent_filter(spoke.portal, order, start, end),
+        lambda logs: logs,
+    )
+    if not sent:
+        return None
+    return rails.PAID_ON_HUB.get(rails.order_destination_kind(sent[0]))
 
 
 def _asset_label(record: dict) -> str:
@@ -501,17 +603,22 @@ def _asset_label(record: dict) -> str:
     return record["asset"]
 
 
+BRIDGE_VIEW_OPTION = typer.Option(
+    None, "--bridge", help="Id of the bridge to show. Defaults to the first enabled."
+)
+
+
 @app.command(
     "baskets",
-    help="List the validator baskets: their validators, weights and stake, and what one "
-    f"token is worth.\n\nDocs: {query_docs_url('rails_baskets')}",
+    help="List the validator baskets: each root validator's basket, what it takes on the "
+    f"bridge, and what one token is worth.\n\nDocs: {query_docs_url('rails_baskets')}",
 )
 @with_globals
-def baskets(ctx: typer.Context):
+def baskets(ctx: typer.Context, bridge: Optional[int] = BRIDGE_VIEW_OPTION):
     app_ctx: AppContext = ctx_of(ctx)
 
     async def _op(client):
-        return await client.read("rails_baskets")
+        return await client.read("rails_baskets", bridge=bridge)
 
     records = app_ctx.run(_op)
     rows = [
@@ -519,38 +626,56 @@ def baskets(ctx: typer.Context):
             r["basket"],
             r["symbol"],
             r["name"],
-            "" if r["rate"] is None else f"{r['rate']:.6f}",
-            r["staked"],
-            r["idle"],
+            f"{r['rate']:.6f}",
+            r["held"],
             r["cap"],
+            r["status"].replace("_", " "),
             ", ".join(
-                f"{v['validator'][:8]}… {v['weight']:.0%} ({v['staked']})" for v in r["validators"]
-            ),
-            ("stopped: its stake moved" if r["impaired"] else "")
-            + (
-                f" new weights from block {r['pending']['effective_at']}"
-                if r["pending"] is not None
-                else ""
+                (v["name"] or v["validator"][:8] + "…") + f" ({v['staked']})"
+                for v in r["validators"]
             ),
         ]
         for r in records
     ]
     app_ctx.output.columns(
         "validator baskets",
-        [
-            "basket",
-            "symbol",
-            "name",
-            "TAO per token",
-            "staked",
-            "idle",
-            "cap",
-            "validators: weight (staked)",
-            "state",
-        ],
+        ["basket", "symbol", "name", "TAO per token", "held", "cap", "takes", "validator (staked)"],
         rows,
         records,
-        right_align={0, 3, 4, 5, 6},
+        right_align={0, 3, 4, 5},
+    )
+
+
+@app.command(
+    "markets",
+    help="List the subnets' alpha tokens on a bridge, what their markets take, and what one "
+    f"token is worth.\n\nDocs: {query_docs_url('rails_markets')}",
+)
+@with_globals
+def markets(ctx: typer.Context, bridge: Optional[int] = BRIDGE_VIEW_OPTION):
+    app_ctx: AppContext = ctx_of(ctx)
+
+    async def _op(client):
+        return await client.read("rails_markets", bridge=bridge)
+
+    records = app_ctx.run(_op)
+    rows = [
+        [
+            r["netuid"],
+            r["symbol"],
+            r["name"],
+            "" if r["rate"] is None else f"{r['rate']:.6f}",
+            r["status"].replace("_", " "),
+            r["token"],
+        ]
+        for r in records
+    ]
+    app_ctx.output.columns(
+        "subnet markets",
+        ["netuid", "symbol", "name", "alpha per token", "takes", "token"],
+        rows,
+        records,
+        right_align={0, 3},
     )
 
 
@@ -610,13 +735,8 @@ def list_bridges(ctx: typer.Context):
             r["mint_cap_tusd"],
             str(r["tao_supply"]),
             r["next_order"],
-            "not set"
-            if r["message_reserve"] is None
-            else f"{r['message_reserve']} / {r['message_ceiling']}",
-            str(r["message_budget"]),
             f"{r['order_slots']} / {r['max_order_slots']}",
             r["messages_waiting"],
-            ", ".join(str(nonce) for nonce in r["messages_deferred"]) or "-",
             r["portal"],
         ]
         for r in records
@@ -631,16 +751,13 @@ def list_bridges(ctx: typer.Context):
             "cap",
             "canonical TAO",
             "orders",
-            "message reserve / ceiling",
-            "message budget",
             "order slots",
             "waiting",
-            "deferred",
             "portal",
         ],
         rows,
         records,
-        right_align={0, 3, 4, 5, 6, 7, 8, 9, 10},
+        right_align={0, 3, 4, 5, 6, 7, 8},
     )
 
 
@@ -716,70 +833,6 @@ def balance(
     )
 
 
-@app.command("flush")
-@with_tx_globals
-@evm_key_signed
-def flush(
-    ctx: typer.Context,
-    bridge: int = typer.Option(..., "--bridge", help="Id of the bridge: 8453 is Base."),
-    limit: int = typer.Option(8, "--limit", min=1, help="The most messages to take."),
-    message: Optional[int] = typer.Option(
-        None,
-        "--message",
-        min=0,
-        help="Send this one deferred message, by its number, instead of the messages in line.",
-    ),
-    pay_up_to: Optional[str] = typer.Option(
-        None,
-        "--pay-up-to",
-        help="The most TAO to pay towards what the transport charges above what the hub "
-        "pays. What is not needed comes back.",
-    ),
-    key: Optional[str] = typer.Option(None, "--evm-key", help=EVM_KEY_HELP),
-    rpc_url: Optional[str] = RPC_URL_OPTION,
-    manifest: Optional[str] = MANIFEST_OPTION,
-):
-    """Hand the hub's waiting messages for one bridge to the transport.
-
-    The hub queues what it tells another chain to pay out, one queue for each
-    bridge. The messages leave when somebody asks the gateway contract on
-    Bittensor's EVM to send them. A keeper does that, and this command does it
-    now. Anyone may call it, and it can only send what the hub already decided.
-    The EVM key pays the gas in TAO.
-
-    The hub pays the transport for each message, up to a limit: the bridge's
-    reserve, and above it what the bridge's account can spare, up to the
-    bridge's ceiling (`btcli bridge list`). If the transport charges more,
-    `--pay-up-to` pays the difference from the EVM key.
-
-    A message that is not paid for is deferred: it leaves the line, so that the
-    messages behind it can go, and it stays in the hub. `--message` sends one
-    deferred message (`btcli bridge list` shows their numbers). It fails if the
-    message is still not paid for.
-    """
-    app_ctx = ctx_of(ctx)
-    try:
-        gateway = rails.load_gateway(manifest)
-    except (ValueError, OSError, KeyError) as error:
-        app_ctx.output.error(str(error))
-        raise typer.Exit(1)
-    if message is None:
-        data = rails.encode_flush(bridge, limit)
-        summary = f"hand up to {limit} of the hub's messages for bridge {bridge} to the transport"
-    else:
-        data = rails.encode_send(bridge, message)
-        summary = f"hand message {message} of the hub for bridge {bridge} to the transport"
-    _submit_evm_tx(
-        app_ctx,
-        key,
-        gateway,
-        value_wei=_tao_to_wei(app_ctx, pay_up_to) if pay_up_to else 0,
-        data=data,
-        summary=summary,
-        rpc_url=rpc_url,
-    )
-
-
 @app.command("claim")
 @with_tx_globals
 @evm_key_signed
@@ -797,42 +850,90 @@ def claim(
     A vault releases a limited amount of the stablecoin in a period of time. A
     payment larger than what is left of that amount arrives in parts: the
     first part with the hub's answer, and the rest when somebody asks again
-    after the allowance refilled. This asks. The stablecoin goes to the address
-    that is owed, whoever calls. The EVM key pays the gas on the spoke.
+    after the allowance refilled. This asks, for each coin that something is
+    owed in. The stablecoin goes to the address that is owed, whoever calls.
+    The EVM key pays the gas on the spoke.
     """
     app_ctx = ctx_of(ctx)
     spoke = _spoke(app_ctx, spoke_name, manifest)
     rpc = evm_rpc.EvmRpc(spoke.rpc_url)
     owner = to or _key_info(app_ctx, key).address
-    read = {"to": spoke.portal, "data": rails.encode_owed(owner)}
-    owed = _run_evm(app_ctx, lambda: rails.decode_uint(rpc.eth_call(read)))
-    if owed == 0:
-        app_ctx.output.detail(
-            None,
-            {"address": owner, "owed": f"0 {spoke.stable_symbol}"},
-            {"address": owner, "owed": 0, "tx_hash": None},
+    scale = Decimal(10) ** rails.HUB_DECIMALS
+
+    def owed_in(coin: int) -> int:
+        read = {"to": spoke.portal, "data": rails.encode_owed_in(owner, coin)}
+        return _run_evm(app_ctx, lambda: rails.decode_uint(rpc.eth_call(read)))
+
+    # 0 is the coin that the address chose at the vault; 1.. the vault's coins.
+    numbers = [0, *(coin.number for coin in spoke.coins)]
+    before = {number: owed_in(number) for number in numbers}
+    hashes = []
+    for number, owed in before.items():
+        if owed == 0:
+            continue
+        name = "its chosen coin" if number == 0 else spoke.coins[number - 1].symbol
+        result = _submit_evm_tx(
+            app_ctx,
+            key,
+            spoke.portal,
+            data=rails.encode_claim(owner, number),
+            summary=f"collect ${owed / scale} that the vault owes {owner} in {name}",
+            rpc_url=spoke.rpc_url,
         )
-        return
-    result = _submit_evm_tx(
-        app_ctx,
-        key,
-        spoke.portal,
-        data=rails.encode_claim(owner),
-        summary=f"collect what the vault owes {owner} on {spoke.name}",
-        rpc_url=spoke.rpc_url,
-    )
-    if result is None:
-        return
-    left = _run_evm(app_ctx, lambda: rails.decode_uint(rpc.eth_call(read)))
-    scale = Decimal(10) ** spoke.stable_decimals
+        if result is not None:
+            hashes.append(result["tx_hash"])
+    total = sum(before.values())
+    left = sum(owed_in(number) for number in numbers) if hashes else total
     app_ctx.output.detail(
         None,
         {
             "address": owner,
-            "paid": f"{(owed - left) / scale} {spoke.stable_symbol}",
-            "still owed": f"{left / scale} {spoke.stable_symbol}",
+            "paid": f"${(total - left) / scale}",
+            "still owed": f"${left / scale}",
         },
-        {"address": owner, "paid": owed - left, "owed": left, "tx_hash": result["tx_hash"]},
+        {"address": owner, "paid": total - left, "owed": left, "tx_hashes": hashes},
+    )
+
+
+@app.command("payout")
+@with_tx_globals
+@evm_key_signed
+def payout(
+    ctx: typer.Context,
+    coin_symbol: Optional[str] = typer.Option(
+        None, "--coin", help="Set the stablecoin to be paid in, by symbol. Omit to show it."
+    ),
+    key: Optional[str] = typer.Option(None, "--evm-key", help=EVM_KEY_HELP),
+    spoke_name: Optional[str] = SPOKE_OPTION,
+    manifest: Optional[str] = MANIFEST_OPTION,
+):
+    """Show or set the stablecoin that the vault pays the EVM key's address in.
+
+    A sale or a refund that names no coin is paid in this one. Until the
+    address sets one, it is the vault's first coin.
+    """
+    app_ctx = ctx_of(ctx)
+    spoke = _spoke(app_ctx, spoke_name, manifest)
+    rpc = evm_rpc.EvmRpc(spoke.rpc_url)
+    owner = _key_info(app_ctx, key).address
+    if coin_symbol is not None:
+        coin = _coin(app_ctx, spoke, coin_symbol)
+        result = _submit_evm_tx(
+            app_ctx,
+            key,
+            spoke.vault,
+            data=rails.encode_set_payout_token(coin.address),
+            summary=f"be paid in {coin.symbol} on {spoke.name}",
+            rpc_url=spoke.rpc_url,
+        )
+        if result is None:
+            return
+    read = {"to": spoke.vault, "data": rails.encode_payout_of(owner)}
+    address = _run_evm(app_ctx, lambda: rails.decode_address(rpc.eth_call(read)))
+    chosen = spoke.coin_at(address)
+    symbol = chosen.symbol if chosen else address
+    app_ctx.output.detail(
+        None, {"address": owner, "paid in": symbol}, {"address": owner, "coin": symbol}
     )
 
 

@@ -74,17 +74,23 @@ DEFAULT_STORAGE: dict[tuple[str, str], Any] = {
         "mint_cap": 1_000_000 * 10**9,
         "enabled": True,
     },
-    ("CanonicalPool", "Enabled"): True,
-    ("CanonicalPool", "ReserveTao"): 1_000 * 10**9,
-    ("CanonicalPool", "ReserveTusd"): 400_000 * 10**9,
-    ("CanonicalPool", "TotalShares"): 20_000 * 10**9,
-    ("CanonicalPool", "Shares"): 10_000 * 10**9,
-    ("CanonicalPool", "Fee"): 3_000,
-    ("CanonicalPool", "Caps"): {"per_swap": 20_000, "per_window": 200_000, "window": 300},
+    ("LiquidityBook", "Enabled"): True,
+    ("LiquidityBook", "ReserveTao"): 1_000 * 10**9,
+    ("LiquidityBook", "ReserveTusd"): 400_000 * 10**9,
+    ("LiquidityBook", "ActiveId"): 8_391_465,
+    ("LiquidityBook", "Bins"): {"tao": 10 * 10**9, "tusd": 4_000 * 10**9, "shares": 10**12},
+    ("LiquidityBook", "Fees"): {
+        "base_factor": 15_000,
+        "variable_fee_control": 0,
+        "filter_period": 30,
+        "decay_period": 600,
+        "reduction_factor": 5_000,
+        "max_volatility": 0,
+    },
+    ("LiquidityBook", "Caps"): {"per_swap": 20_000, "per_window": 200_000, "window": 300},
     ("Rails", "NextOrder"): 1,
     ("Rails", "TaoSupply"): 0,
     ("Rails", "TaoCap"): 0,
-    ("Rails", "MessageReserve"): 0,
     ("Rails", "AlphaSupply"): 0,
     ("Rails", "BasketSupply"): 0,
     ("System", "Account"): {"data": {"free": 0, "reserved": 0, "frozen": 0}},
@@ -98,6 +104,7 @@ DEFAULT_CONSTANTS: dict[tuple[str, str], Any] = {
     ("Multisig", "DepositBase"): 132_000_000,
     ("Multisig", "DepositFactor"): 32_000_000,
     ("SubtensorModule", "InitialStartCallDelay"): 100,
+    ("LiquidityBook", "BinStep"): 20,
 }
 
 # Runtime-API results answered when the test seeds nothing. Chosen so intent
@@ -111,10 +118,12 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
     ("GammaRuntimeApi", "sim_mint_gamma"): {"Ok": (10**9, 10**9, 400 * 10**9)},
     ("GammaRuntimeApi", "sim_mint_gamma_with_stake"): {"Ok": (10**9, 10**9, 400 * 10**9)},
     # The canonical pool at 400 dollars a TAO, and a hub that settles at the same price.
-    ("CanonicalPoolApi", "quote_tusd_for_tao"): 10**9,
-    ("CanonicalPoolApi", "quote_tao_for_tusd"): 400 * 10**9,
-    ("CanonicalPoolApi", "spot_price"): 400 * 10**9,
-    ("CanonicalPoolApi", "twap_price"): 400 * 10**9,
+    ("LiquidityBookApi", "quote_tusd_for_tao"): 10**9,
+    ("LiquidityBookApi", "quote_tao_for_tusd"): 400 * 10**9,
+    ("LiquidityBookApi", "spot_price"): 400 * 10**9,
+    ("LiquidityBookApi", "twap_price"): 400 * 10**9,
+    ("RailsApi", "baskets"): [],
+    ("RailsApi", "markets"): [],
     ("RailsApi", "quote_order"): {"Ok": 10**9},
     ("RailsApi", "quote_bridge_out"): {"Ok": 100 * 10**9},
     ("RailsApi", "alpha_rate"): 10**18,
@@ -333,7 +342,10 @@ class FakeSubstrate:
             ("SubtensorModule", "DecayingOwnerLock"),
         }
         # (module, item) -> [(key, value)] for query_map
-        self._maps: dict[tuple[str, str], list[tuple[Any, Any]]] = {}
+        self._maps: dict[tuple[str, str], list[tuple[Any, Any]]] = {
+            # Every account holds a tenth of the bin just above the pool's price.
+            ("LiquidityBook", "Positions"): [(8_391_466, 10**11)],
+        }
         self._constants: dict[tuple[str, str], Any] = dict(DEFAULT_CONSTANTS)
         # (api, method) -> value, or callable(params) -> value
         self._runtime: dict[tuple[str, str], Any] = dict(DEFAULT_RUNTIME)

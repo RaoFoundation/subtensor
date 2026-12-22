@@ -33,9 +33,33 @@ _DESTINATION = "(uint8,uint16,bytes32,address)"
 _ZERO_ADDRESS = "0x" + "00" * 20
 
 _ORDER_SENT = keccak(
-    text=f"OrderSent(uint64,address,uint8,uint16,uint64,{_DESTINATION},uint64,uint64,bytes32)"
+    text=f"OrderSent(uint64,address,uint8,uint16,uint64,{_DESTINATION},uint64,uint64)"
 )
 _CREDITED = keccak(text="Credited(uint64,address,uint8,uint16,uint64,bool,uint64,bool)")
+
+
+@dataclass(frozen=True)
+class Coin:
+    """A stablecoin that a spoke's vault takes and pays. ``number`` is its place in the
+    vault's list, from one: what an order names it by."""
+
+    symbol: str
+    address: str
+    decimals: int
+    number: int
+
+    def to_hub(self, units: int) -> int:
+        """``units`` of the coin as dollars with the hub's 9 decimals, rounded down: the
+        vault keeps what is below a billionth of a dollar."""
+        if self.decimals <= HUB_DECIMALS:
+            return units * 10 ** (HUB_DECIMALS - self.decimals)
+        return units // 10 ** (self.decimals - HUB_DECIMALS)
+
+    def from_hub(self, amount: int) -> int:
+        """Dollars with 9 decimals as units of the coin, rounded down."""
+        if self.decimals <= HUB_DECIMALS:
+            return amount // 10 ** (HUB_DECIMALS - self.decimals)
+        return amount * 10 ** (self.decimals - HUB_DECIMALS)
 
 
 @dataclass(frozen=True)
@@ -49,45 +73,72 @@ class Spoke:
     rpc_url: str
     vault: str
     portal: str
-    stable: str
-    stable_symbol: str = "USDC"
-    stable_decimals: int = 6
+    # The stablecoins that the vault takes, in the vault's order. The first is its default.
+    coins: tuple[Coin, ...]
 
     @property
-    def stable_scale(self) -> int:
-        """What one unit of the stablecoin is in the hub's units."""
-        return 10 ** (HUB_DECIMALS - self.stable_decimals)
+    def stable(self) -> str:
+        return self.coins[0].address
+
+    @property
+    def stable_symbol(self) -> str:
+        return self.coins[0].symbol
+
+    @property
+    def stable_decimals(self) -> int:
+        return self.coins[0].decimals
+
+    def coin(self, symbol: Optional[str]) -> Coin:
+        """The coin called ``symbol``, or the vault's default."""
+        if symbol is None:
+            return self.coins[0]
+        for coin in self.coins:
+            if coin.symbol.lower() == symbol.strip().lower():
+                return coin
+        raise ValueError(
+            f"{self.name} takes no coin {symbol!r}; one of "
+            + ", ".join(coin.symbol for coin in self.coins)
+        )
+
+    def coin_at(self, address: str) -> Optional[Coin]:
+        """The coin at ``address``, if the vault takes it."""
+        for coin in self.coins:
+            if coin.address.lower() == address.lower():
+                return coin
+        return None
 
 
 # The spokes that are live, by name. A spoke enters this table when its vault and portal
 # are deployed and the hub has enabled its bridge.
 SPOKES: dict[str, Spoke] = {}
 
-# The gateway contract on Bittensor's EVM, once it is deployed on mainnet.
-GATEWAY: Optional[str] = None
 
-
-def load_gateway(manifest: Optional[str] = None) -> str:
-    """The gateway contract on Bittensor's EVM, which passes messages for the hub.
-
-    From a manifest (see :func:`load_spoke`) if one is given or named by
-    ``BT_RAILS_MANIFEST``, else :data:`GATEWAY`.
-    """
-    path = manifest or os.getenv("BT_RAILS_MANIFEST")
-    gateway = json.loads(Path(path).expanduser().read_text())["hub"]["gateway"] if path else GATEWAY
-    if not gateway or not is_h160(gateway):
-        raise ValueError(
-            "the rails are not live on a public chain yet; point --manifest (or "
-            "BT_RAILS_MANIFEST) at a rig's manifest.json"
+def _coins(entry: dict) -> tuple[Coin, ...]:
+    """The coins of a manifest's spoke: a list under ``coins``, or the one ``stable``."""
+    listed = entry.get("coins") or [
+        {
+            "symbol": entry.get("stableSymbol", "USDC"),
+            "address": entry["stable"],
+            "decimals": entry.get("stableDecimals", 6),
+        }
+    ]
+    return tuple(
+        Coin(
+            symbol=coin["symbol"],
+            address=to_checksum_address(coin["address"]),
+            decimals=int(coin["decimals"]),
+            number=index + 1,
         )
-    return to_checksum_address(gateway)
+        for index, coin in enumerate(listed)
+    )
 
 
 def load_spoke(name: Optional[str] = None, manifest: Optional[str] = None) -> Spoke:
     """The spoke called ``name``.
 
-    A manifest is a JSON file that lists spokes, as the local rig writes one
-    (``.rails/manifest.json``); ``BT_RAILS_MANIFEST`` names one too. Without a
+    A manifest is a JSON file that lists spokes: for each, its bridge, chain id, RPC,
+    vault, portal and the coins that the vault takes (``coins``: symbol, address and
+    decimals, in the vault's order). ``BT_RAILS_MANIFEST`` names one too. Without a
     manifest the spoke comes from :data:`SPOKES`.
     """
     path = manifest or os.getenv("BT_RAILS_MANIFEST")
@@ -101,9 +152,7 @@ def load_spoke(name: Optional[str] = None, manifest: Optional[str] = None) -> Sp
                 rpc_url=entry["rpcUrl"],
                 vault=entry["vault"],
                 portal=entry["portal"],
-                stable=entry["stable"],
-                stable_symbol=entry.get("stableSymbol", "USDC"),
-                stable_decimals=int(entry.get("stableDecimals", 6)),
+                coins=_coins(entry),
             )
             for key, entry in entries.items()
         }
@@ -161,8 +210,12 @@ class Destination:
         return (self.kind, self.netuid, self.recipient, to_checksum_address(self.beneficiary))
 
 
-def to_stable(to: str) -> Destination:
-    return Destination(TO_STABLE, 0, _padded(to), _ZERO_ADDRESS, {"Stable": {"to": to}})
+def to_stable(to: str, coin: int = 0) -> Destination:
+    """The stablecoin, paid to ``to`` in the vault's coin number ``coin`` (from one), or for
+    0 in the coin that ``to`` chose at the vault (``Vault.setPayoutToken``)."""
+    return Destination(
+        TO_STABLE, coin, _padded(to), _ZERO_ADDRESS, {"Stable": {"to": to, "coin": coin}}
+    )
 
 
 def to_tao(to: str) -> Destination:
@@ -236,15 +289,29 @@ def encode_balance_of(holder: str) -> str:
     return _call("balanceOf(address)", ["address"], [to_checksum_address(holder)])
 
 
-def encode_deposit(amount: int, destination: Destination, min_out: int, deadline: int) -> str:
-    """``vault.deposit(amount, destination, minOut, deadline)``: ``amount`` in the
-    stablecoin's units, ``min_out`` in the hub's 9 decimals, ``deadline`` in Unix seconds.
-    The call takes no coin: the protocol pays the transport."""
+def encode_deposit(
+    token: str, amount: int, destination: Destination, min_out: int, deadline: int
+) -> str:
+    """``vault.deposit(token, amount, destination, minOut, deadline)``: ``amount`` in the
+    units of the stablecoin ``token``, ``min_out`` in the hub's 9 decimals, ``deadline`` in
+    Unix seconds. The call takes no coin: the protocol pays the transport."""
     return _call(
-        f"deposit(uint256,{_DESTINATION},uint64,uint64)",
-        ["uint256", _DESTINATION, "uint64", "uint64"],
-        [amount, destination.evm, min_out, deadline],
+        f"deposit(address,uint256,{_DESTINATION},uint64,uint64)",
+        ["address", "uint256", _DESTINATION, "uint64", "uint64"],
+        [to_checksum_address(token), amount, destination.evm, min_out, deadline],
     )
+
+
+def encode_set_payout_token(token: str) -> str:
+    """``vault.setPayoutToken(token)``: the coin that the vault pays the caller in when an
+    order names none."""
+    return _call("setPayoutToken(address)", ["address"], [to_checksum_address(token)])
+
+
+def encode_payout_of(to: str) -> str:
+    """``vault.payoutOf(to)``: the coin that the vault pays ``to`` in when an order names
+    none."""
+    return _call("payoutOf(address)", ["address"], [to_checksum_address(to)])
 
 
 def encode_sell(amount: int, destination: Destination, min_out: int, deadline: int) -> str:
@@ -256,33 +323,27 @@ def encode_sell(amount: int, destination: Destination, min_out: int, deadline: i
     )
 
 
-def encode_flush(bridge: int, limit: int) -> str:
-    """``Gateway.flush``: take up to ``limit`` messages from the head of the queue of
-    ``bridge`` and hand them to the transport. A message that is not paid for is deferred."""
-    return _call("flush(uint32,uint256)", ["uint32", "uint256"], [bridge, limit])
-
-
-def encode_send(bridge: int, nonce: int) -> str:
-    """``Gateway.send``: hand message ``nonce`` of ``bridge`` to the transport: a deferred
-    message, or the head of the queue."""
-    return _call("send(uint32,uint64)", ["uint32", "uint64"], [bridge, nonce])
-
-
 def encode_owed(to: str) -> str:
     """``Portal.owed``: the stablecoin the hub told the portal to pay ``to`` that the
-    vault has not released yet, in the stablecoin's units."""
+    vault has not released yet, in dollars with 9 decimals, all coins together."""
     return _call("owed(address)", ["address"], [to_checksum_address(to)])
 
 
-def encode_claim(to: str) -> str:
+def encode_owed_in(to: str, coin: int) -> str:
+    """``Portal.owedIn``: what of it is owed in coin number ``coin``: 0 for the coin that
+    ``to`` chose at the vault, 1.. for the vault's coins."""
+    return _call("owedIn(address,uint16)", ["address", "uint16"], [to_checksum_address(to), coin])
+
+
+def encode_claim(to: str, coin: int) -> str:
     """``Portal.claim``: have the vault release what its allowance covers of what ``to``
-    is owed. The stablecoin goes to ``to``, whoever calls."""
-    return _call("claim(address)", ["address"], [to_checksum_address(to)])
+    is owed in ``coin``. The stablecoin goes to ``to``, whoever calls."""
+    return _call("claim(address,uint16)", ["address", "uint16"], [to_checksum_address(to), coin])
 
 
 def encode_deposit_bounds(destination: Destination) -> str:
-    """``Portal.depositBounds``: the least and the most of the stablecoin, in its own
-    units, that a deposit for ``destination`` can lock now under the portal's copy of the
+    """``Portal.depositBounds``: the least and the most dollars, with the hub's 9
+    decimals, that a deposit for ``destination`` can lock now under the portal's copy of the
     chain's limits. The most is zero while the portal takes no order."""
     return _call(f"depositBounds({_DESTINATION})", [_DESTINATION], [destination.evm])
 
@@ -337,14 +398,39 @@ def order_nonce(receipt: dict, portal: str) -> Optional[int]:
     return None
 
 
-def credited_filter(portal: str, order: int, from_block: int) -> dict:
+def credited_filter(
+    portal: str, order: int, from_block: int, to_block: Optional[int] = None
+) -> dict:
     """The ``eth_getLogs`` filter for the portal's answers to ``order``."""
     return {
         "address": portal,
         "fromBlock": hex(from_block),
-        "toBlock": "latest",
+        "toBlock": "latest" if to_block is None else hex(to_block),
         "topics": ["0x" + _CREDITED.hex(), None, None, "0x" + order.to_bytes(32, "big").hex()],
     }
+
+
+def order_sent_filter(portal: str, order: int, from_block: int, to_block: int) -> dict:
+    """The ``eth_getLogs`` filter for the portal's event that sent ``order``."""
+    return {
+        "address": portal,
+        "fromBlock": hex(from_block),
+        "toBlock": hex(to_block),
+        "topics": ["0x" + _ORDER_SENT.hex(), "0x" + order.to_bytes(32, "big").hex()],
+    }
+
+
+# What an order delivers on Bittensor, with no answer on the spoke, by destination kind.
+PAID_ON_HUB = {TO_CREDITS: "credits", TO_NATIVE_TUSD: "tUSD", TO_NATIVE_TAO: "TAO"}
+
+
+def order_destination_kind(log: dict) -> int:
+    """The destination kind of an ``OrderSent`` log."""
+    (_source, _netuid, _amount, destination, _min_out, _deadline) = abi_decode(
+        ["uint8", "uint16", "uint64", _DESTINATION, "uint64", "uint64"],
+        bytes.fromhex(log["data"][2:]),
+    )
+    return int(destination[0])
 
 
 def decode_credited(log: dict) -> dict:
