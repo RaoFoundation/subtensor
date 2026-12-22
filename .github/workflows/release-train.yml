@@ -229,7 +229,7 @@ jobs:
     outputs:
       spec_version: ${{ steps.spec.outputs.spec_version }}
       wasm_sha256: ${{ steps.result.outputs.wasm_sha256 }}
-      digest: ${{ steps.result.outputs.digest }}
+      digest_sha256: ${{ steps.result.outputs.digest_sha256 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -274,8 +274,8 @@ jobs:
           wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
           : "${wasm_path:?srtool wasm not found}"
           echo "wasm_sha256=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          digest=$(jq -cS 'walk(if type == "object" then del(.tmsp) else . end)' runtime/subtensor-digest.json)
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          jq -S 'walk(if type == "object" then del(.tmsp) else . end)' runtime/subtensor-digest.json | tee digest.json
+          echo "digest_sha256=$(sha256sum digest.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
   # Compares the rebuild with the artifact devnet and testnet received, which it
   # downloads by the same name from the same output of `build` as they do.
@@ -299,10 +299,10 @@ jobs:
           TRAIN_SPEC: ${{ needs.build.outputs.spec_version }}
           SPEC: ${{ needs.srtool-rebuild.outputs.spec_version }}
           verified: ${{ needs.srtool-rebuild.outputs.wasm_sha256 }}
-          DIGEST: ${{ needs.srtool-rebuild.outputs.digest }}
+          verified_digest: ${{ needs.srtool-rebuild.outputs.digest_sha256 }}
         run: |
           set -euo pipefail
-          : "${verified:?the rebuild reported no hash}" "${DIGEST:?the rebuild reported no digest}"
+          : "${verified:?the rebuild reported no hash}" "${verified_digest:?the rebuild reported no digest}"
           train=$(sha256sum train-wasm/subtensor.wasm | cut -d ' ' -f 1)
           {
             echo "srtool verification (spec_version $SPEC): \`subtensor.wasm\` sha256"
@@ -319,9 +319,10 @@ jobs:
             echo "::error::subtensor.wasm differs: train build sha256 $train, GitHub-hosted build sha256 $verified"
             status=1
           fi
-          normalize() { jq -S 'walk(if type == "object" then del(.tmsp) else . end)' "$1"; }
-          if ! diff <(normalize train-wasm/subtensor-digest.json) <(jq -S . <<<"$DIGEST"); then
-            echo "::error::subtensor-digest.json differs beyond its build timestamps (train build vs GitHub-hosted build)"
+          jq -S 'walk(if type == "object" then del(.tmsp) else . end)' train-wasm/subtensor-digest.json > digest.json
+          if [ "$(sha256sum digest.json | cut -d ' ' -f 1)" != "$verified_digest" ]; then
+            cat digest.json
+            echo "::error::subtensor-digest.json differs beyond its build timestamps: the train build's is above, the GitHub-hosted build's in the log of its job"
             status=1
           fi
           [ "$status" -eq 0 ] && echo "train build and GitHub-hosted build are identical: $verified"
