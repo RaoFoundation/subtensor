@@ -13,9 +13,8 @@ pub use deferred_dividends::{DeferredBasketConversion, DeferredBasketDebt, Defer
 mod basket_views;
 pub mod beta_pricing;
 mod claim_root;
-pub use claim_root::RootClaimHotkeyWork;
-#[cfg(test)]
 pub(crate) use claim_root::RootClaimOutcome;
+pub use claim_root::{MAX_REDEEM_CLEANUP_AUTO_STAKE_SCAN, RootClaimHotkeyWork};
 pub mod decrease_take;
 #[cfg(test)]
 mod deferred_dividends_reference;

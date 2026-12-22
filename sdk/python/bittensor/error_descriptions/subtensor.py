@@ -140,12 +140,13 @@ DESCRIPTIONS: dict[str, str] = {
         "for the current holding and `subnet` for the pool's alpha reserve."
     ),
     "BasketMinOutNotMet": (
-        "The `swap_basket` buy leg credited less than the `min_amount_out` floor you set "
-        "(destination alpha, or TAO when the destination is netuid 0), so the whole trade "
-        "rolled back; nothing moved. The pool moved between your quote and execution, or "
-        "the floor was set above what the trade could ever yield. Re-quote and retry, or "
-        "widen `--max-slippage` (btcli) / lower `min_amount_out` (SDK). A floor of 0 "
-        "disables this check; the configured protocol band still applies."
+        "A basket operation credited less than the minimum output floor you set "
+        "(`min_amount_out` on `swap_basket`, or `min_tao_out` on `redeem_basket`), so "
+        "the call rolled back; nothing moved. The pool moved between your quote and "
+        "execution, or the floor was set above what the operation could yield. Re-quote "
+        "and retry, or widen `--max-slippage` (btcli) / lower the floor (SDK). A floor "
+        "of 0 disables this check; the configured protocol band still applies on "
+        "`swap_basket`."
     ),
     "BasketSwapBatchEmpty": (
         "`swap_basket_many` was submitted without any trade legs. Include at least one "

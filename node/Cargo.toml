@@ -181,6 +181,8 @@ fast-runtime = [
 	"subtensor-runtime-common/fast-runtime",
 	"pallet-subtensor/fast-runtime",
 ]
+# E2E only, see subtensor-runtime-common.
+two-second-blocks = ["node-subtensor-runtime/two-second-blocks"]
 sql = ["fc-db/sql", "fc-mapping-sync/sql"]
 txpool = ["fc-rpc/txpool", "fc-rpc-core/txpool"]
 

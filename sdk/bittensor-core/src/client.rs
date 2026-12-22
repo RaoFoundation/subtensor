@@ -9,7 +9,7 @@
 
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::thread;
@@ -2613,7 +2613,14 @@ impl Client {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        let key_hex: Vec<String> = keys.iter().map(|key| hex_prefixed(key)).collect();
+        let mut seen = HashSet::with_capacity(keys.len());
+        let mut key_hex = Vec::with_capacity(keys.len());
+        for key in keys {
+            let hex = hex_prefixed(key).to_ascii_lowercase();
+            if seen.insert(hex.clone()) {
+                key_hex.push(hex);
+            }
+        }
         let mut params = vec![json!(key_hex)];
         if let Some(hash) = block_hash {
             params.push(JsonValue::String(hash.to_string()));
@@ -2647,8 +2654,8 @@ impl Client {
             .iter()
             .map(|key| {
                 by_key
-                    .remove(&hex_prefixed(key).to_ascii_lowercase())
-                    .flatten()
+                    .get(&hex_prefixed(key).to_ascii_lowercase())
+                    .and_then(Clone::clone)
             })
             .collect())
     }

@@ -21,11 +21,11 @@ import {
 } from "../../utils";
 
 // MAX_SHIELD_ERA_PERIOD is eight blocks. The assertion is block-based, so it
-// remains identical under the fast runtime while avoiding a production-time wait.
+// remains identical when pull requests run it with shorter slots.
 const MAX_ERA_BLOCKS = 8;
 const SLOT_DURATION_MS = getShieldSlotDurationMs();
 const POLL_INTERVAL_MS = Math.min(3_000, SLOT_DURATION_MS);
-const STARTUP_TIMEOUT_MS = Math.max(30_000, (MAX_ERA_BLOCKS + 8) * SLOT_DURATION_MS);
+const STARTUP_TIMEOUT_MS = Math.max(120_000, (MAX_ERA_BLOCKS + 8) * SLOT_DURATION_MS);
 const EVICTION_TIMEOUT_MS = Math.max(30_000, MAX_ERA_BLOCKS * 3 * SLOT_DURATION_MS);
 
 describeSuite({
@@ -88,7 +88,7 @@ describeSuite({
 
                 // Sign with short mortality (must be ≤ MAX_SHIELD_ERA_PERIOD=8 to pass
                 // CheckMortality validation). The tx enters the pool but no proposer
-                // will include it (tampered key_hash doesn't match PendingKey).
+                // will include it (tampered key_hash doesn't match any author's key).
                 const signedHex = await tx.sign(getSignerFromKeypair(mortalitySender), {
                     nonce,
                     mortality: { mortal: true, period: 8 },

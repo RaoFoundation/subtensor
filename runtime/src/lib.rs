@@ -460,6 +460,10 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         )
     }
 
+    fn uses_staking_hotkey_weight() -> Weight {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::uses_staking_hotkey_weight()
+    }
+
     fn has_non_moving_hotkey_use(
         coldkey: &AccountId,
         hotkey: &AccountId,
@@ -3639,7 +3643,7 @@ impl_runtime_apis! {
         }
     }
 
-    #[api_version(5)]
+    #[api_version(6)]
     impl subtensor_custom_rpc_runtime_api::BetaBasketRuntimeApi<Block> for Runtime {
         fn get_root_basket_owed(coldkey: AccountId32) -> TaoBalance {
             SubtensorModule::get_root_basket_owed_tao(&coldkey)
@@ -3694,6 +3698,9 @@ impl_runtime_apis! {
         }
         fn get_root_basket_claim_previews(coldkey: AccountId32) -> Vec<pallet_subtensor::rpc_info::basket_info::BasketClaimPreview<AccountId32>> {
             SubtensorModule::get_root_basket_claim_previews(&coldkey)
+        }
+        fn get_basket_redeem_preview(hotkey: AccountId32, coldkey: AccountId32, shares: Option<u64>) -> Option<pallet_subtensor::rpc_info::basket_info::BasketRedeemPreview<AccountId32>> {
+            SubtensorModule::get_basket_redeem_preview(&hotkey, &coldkey, shares)
         }
     }
 

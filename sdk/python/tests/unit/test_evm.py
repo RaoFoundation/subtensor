@@ -206,6 +206,79 @@ class TestPrecompileEncoding:
         assert precompiles._nine_decimals(-1) == "-0.000000001"
         assert precompiles._nine_decimals(-1_000_000_001) == "-1.000000001"
 
+    def test_coerce_argument_rejects_bare_and_wrong_length_bytes(self):
+        bare_h160 = "11" * 20
+        for bad in (bare_h160, "0x" + bare_h160, "0x" + "11" * 31, "0x" + "11" * 33, "0xzz"):
+            with pytest.raises(ValueError):
+                precompiles.coerce_argument("bytes32", bad)
+        with pytest.raises(ValueError, match="bytes20"):
+            precompiles.coerce_argument("bytes20", "0x1234")
+        with pytest.raises(ValueError, match="bytes"):
+            precompiles.coerce_argument("bytes", bare_h160)
+
+        assert precompiles.coerce_argument("bytes32", "0x" + "ab" * 32) == bytes.fromhex("ab" * 32)
+        assert precompiles.coerce_argument("bytes20", "0x" + bare_h160) == bytes.fromhex(bare_h160)
+        assert precompiles.coerce_argument("bytes", "0xdeadbeef") == bytes.fromhex("deadbeef")
+
+    def test_pq_evm_transfer_routes_bare_40_hex_as_h160(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import typer
+
+        from bittensor.cli.commands.evm import pq as pq_cmd
+
+        captured: dict = {}
+        errors: list[str] = []
+        monkeypatch.setattr(
+            pq_cmd,
+            "_review_and_confirm_pq_evm_call",
+            lambda _ctx, **kw: captured.update(kw) or {"ok": True},
+        )
+        monkeypatch.setattr(
+            pq_cmd,
+            "ctx_of",
+            lambda _ctx: SimpleNamespace(
+                output=SimpleNamespace(
+                    detail=lambda *a, **k: None,
+                    error=errors.append,
+                )
+            ),
+        )
+        ctx = SimpleNamespace(obj=None)
+
+        def run(dest: str) -> None:
+            captured.clear()
+            pq_cmd.transfer(
+                ctx,
+                pq_wallet_name="pq_evm",
+                dest=dest,
+                amount="1",
+                gas_limit=100_000,
+                max_fee=10_000_000_000,
+                password_stdin=False,
+            )
+
+        bare_h160 = "ab" * 20
+        run(bare_h160)
+        assert (captured["target"], captured["data"]) == (bytes.fromhex(bare_h160), b"")
+
+        for prefixed in ("0x" + "Ab" * 20, "0X" + "Ab" * 20):
+            assert addresses.is_h160(prefixed)
+            assert addresses.normalize_h160(prefixed) == "0x" + bare_h160
+            run(prefixed)
+            assert (captured["target"], captured["data"]) == (bytes.fromhex(bare_h160), b"")
+
+        run(ALICE)
+        balance_precompile = precompiles.get_precompile("balance-transfer")
+        assert captured["target"] == bytes.fromhex(balance_precompile.address[2:])
+        assert captured["data"].endswith(bytes.fromhex(addresses.ss58_to_pubkey(ALICE)[2:]))
+
+        for bad_hex in ("0x" + "ab" * 32, "0X" + "ab" * 32):
+            with pytest.raises(typer.Exit):
+                run(bad_hex)
+            assert not captured
+        assert len(errors) == 2
+
 
 # The vendored ABIs in bittensor/evm/abi must stay in sync with the canonical
 # .abi artifacts in precompiles/src/solidity (see the bittensor.evm.precompiles

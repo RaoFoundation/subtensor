@@ -1155,7 +1155,44 @@ impl<T: Config> Pallet<T> {
         if half_life == 0 {
             return 1u64 << 32; // 1.0
         }
+        if half_life == 1 {
+            return 1u64 << 31; // 0.5
+        }
 
+        // Approximate 2^32 * 2^(-1 / half_life) = 2^32 * exp(-ln(2) / half_life) in Q60,
+        // then verify the tight 1-ULP bracket against `pow_q32` so the returned value is
+        // bit-identical to the monotonic binary search over [0, 2^32].
+        const LN2_Q60: u64 = 799_144_290_325_165_979;
+        const STEPS: [u64; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let x60: u128 = u128::from(LN2_Q60.checked_div(u64::from(half_life)).unwrap_or(0));
+        let mut sum: u64 = 1u64 << 60;
+        let mut term: u64 = 1u64 << 60;
+        for (idx, &k) in STEPS.iter().enumerate() {
+            let prod: u64 = (u128::from(term).saturating_mul(x60) >> 60) as u64;
+            term = prod.checked_div(k).unwrap_or(0);
+            if (idx & 1) == 0 {
+                sum = sum.saturating_sub(term);
+            } else {
+                sum = sum.saturating_add(term);
+            }
+        }
+
+        let approx: u64 = sum >> 28;
+        let half_q32: u64 = 1u64 << 31;
+        let next: u64 = approx.saturating_add(1);
+
+        if Self::pow_q32(next, half_life) <= half_q32 {
+            if Self::pow_q32(next.saturating_add(1), half_life) > half_q32 {
+                return next;
+            }
+        } else if Self::pow_q32(approx, half_life) <= half_q32 {
+            return approx;
+        }
+
+        Self::decay_factor_q32_binary_search(half_life)
+    }
+
+    fn decay_factor_q32_binary_search(half_life: u16) -> u64 {
         let one_q32: u64 = 1u64 << 32;
         let half_q32: u64 = 1u64 << 31; // 0.5
 

@@ -99,6 +99,7 @@
     "move-stake",
     "move-swap-stake",
     "pow-register",
+    "redeem-basket",
     "register-leased-network",
     "register-subnet",
     "release-own-coldkey-swap-destination-reservation",

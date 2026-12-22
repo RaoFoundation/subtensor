@@ -14,9 +14,10 @@
                 "suites/dev"
             ],
             "runScripts": [
-                "generate-types.sh"
+                "generate-types.sh",
+                "build-dev-spec.sh"
             ],
-            "multiThreads": true,
+            "multiThreads": 6,
             "reporters": [
                 "basic"
             ],
@@ -29,6 +30,7 @@
                         "options": [
                             "--one",
                             "--dev",
+                            "--chain=specs/dev-chain-spec.json",
                             "--force-authoring",
                             "--rpc-cors=all",
                             "--no-prometheus",
@@ -79,7 +81,7 @@
         {
             "name": "zombienet_shield",
             "timeout": 600000,
-            "multiThreads": 6,
+            "multiThreads": 7,
             "envVars": [
                 "SHIELD_RUNTIME=release"
             ],

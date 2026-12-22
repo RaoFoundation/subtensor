@@ -105,13 +105,13 @@ Then run it with the same flags the compose services use. Mainnet lite:
   --trie-cache-size 2048 \
   --rpc-cors all \
   --no-mdns \
-  --bootnodes /dns/bootnode.finney.chain.opentensor.ai/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC
+  --bootnodes /dns/bootnode.finney.bittensor.com/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC
 ```
 
 For an **archive node**, replace `--sync warp --database paritydb --db-cache 4096 --trie-cache-size 2048`
 with `--pruning archive`. For **testnet**, use
 `--chain ./chainspecs/raw_spec_testfinney.json` and the testnet bootnode
-`/dns/bootnode.test.finney.opentensor.ai/tcp/30333/p2p/12D3KooWPM4mLcKJGtyVtkggqdG84zWrd7Rij6PGQDoijh1X86Vr`.
+`/dns/bootnode.test.bittensor.com/tcp/30333/p2p/12D3KooWARkNu5N7NN89GkmCgRm6f8TR1HPge9cxjTFaxvApieoj`.
 
 Two flags the compose file passes that you should add deliberately, not by
 default:
@@ -164,7 +164,7 @@ ExecStart=/usr/local/bin/node-subtensor \
   --frontier-backend-type key-value \
   --db-cache 4096 --trie-cache-size 2048 \
   --rpc-cors all --no-mdns \
-  --bootnodes /dns/bootnode.finney.chain.opentensor.ai/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC
+  --bootnodes /dns/bootnode.finney.bittensor.com/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC
 Restart=on-failure
 LimitNOFILE=65536
 

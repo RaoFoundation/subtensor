@@ -204,7 +204,7 @@ impl fmt::Display for HistoryBackfill {
 }
 
 /// Available Sealing methods.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Sealing {
     /// Seal using rpc method.
     #[default]
@@ -219,15 +219,25 @@ impl std::str::FromStr for Sealing {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
+        let lower = s.to_lowercase();
+        match lower.as_str() {
             "manual" => Ok(Sealing::Manual),
             "instant" => Ok(Sealing::Instant),
-            s => s
-                .parse::<u64>()
-                .map(Sealing::Interval)
-                .map_err(|_| format!(
-                    "unknown sealing mode '{s}': expected 'manual', 'instant', or a number of milliseconds"
-                )),
+            other => {
+                let millis = other
+                    .strip_prefix("interval=")
+                    .unwrap_or(other)
+                    .parse::<u64>()
+                    .map_err(|_| {
+                        format!(
+                            "unknown sealing mode '{s}': expected 'manual', 'instant', 'interval=<ms>', or a number of milliseconds"
+                        )
+                    })?;
+                if millis == 0 {
+                    return Err("sealing interval must be greater than 0 milliseconds".to_string());
+                }
+                Ok(Sealing::Interval(millis))
+            }
         }
     }
 }
@@ -267,6 +277,30 @@ impl SupportedConsensusMechanism {
             SupportedConsensusMechanism::Babe => {
                 new_chain_ops::<BabeConsensus>(config, eth_config, skip_history_backfill)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Sealing;
+    use std::str::FromStr;
+
+    #[test]
+    fn sealing_from_str_accepts_documented_and_numeric_forms() {
+        assert_eq!(Sealing::from_str("manual"), Ok(Sealing::Manual));
+        assert_eq!(Sealing::from_str("instant"), Ok(Sealing::Instant));
+        assert_eq!(
+            Sealing::from_str("interval=500"),
+            Ok(Sealing::Interval(500))
+        );
+        assert_eq!(
+            Sealing::from_str("INTERVAL=250"),
+            Ok(Sealing::Interval(250))
+        );
+        assert_eq!(Sealing::from_str("500"), Ok(Sealing::Interval(500)));
+        for bad in ["0", "interval=0", "interval=", "invalid"] {
+            assert!(Sealing::from_str(bad).is_err(), "{bad}");
         }
     }
 }

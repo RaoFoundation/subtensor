@@ -201,6 +201,7 @@ export const CHAIN_ERROR_CODES = {
   "BasketSellAllowanceExceeded": "policy_violation",
   "InvalidPoolLiquidityTaxBps": "invalid_argument",
   "InvalidStakerYieldHalfLife": "invalid_argument",
+  "SubnetOwnerRemarkTooLong": "invalid_argument",
   "BasketLiquidityCapExceeded": "limit_exceeded",
   "BasketSwapBatchEmpty": "invalid_argument",
   "BasketMinOutNotMet": "insufficient_liquidity",
@@ -2093,7 +2094,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 171,
     "pallet": "SubtensorModule",
     "name": "BasketMinOutNotMet",
-    "docs": "The `swap_basket` buy leg credited less than the caller's `min_amount_out` (destination alpha, or TAO when the destination is root). The trade rolled back. Re-quote and retry, or lower the floor."
+    "docs": "A basket operation credited less than the caller's minimum output floor (`min_amount_out` on `swap_basket` or `min_tao_out` on `redeem_basket`). The call rolled back. Re-quote and retry, or lower the floor."
   },
   {
     "palletIndex": 7,
@@ -2409,6 +2410,13 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "SubtensorModule",
     "name": "InvalidStakerYieldHalfLife",
     "docs": "Staker-yield EMA half-life must be at least one block."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 217,
+    "pallet": "SubtensorModule",
+    "name": "SubnetOwnerRemarkTooLong",
+    "docs": "The subnet owner remark exceeds the maximum allowed byte length (256 bytes)."
   },
   {
     "palletIndex": 11,

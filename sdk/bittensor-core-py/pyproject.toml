@@ -1,5 +1,6 @@
 [build-system]
-requires = ["maturin>=1.7,<1.17"]  # 1.17.0 relocks the sdist before the vendored patches are in it
+# 1.17 lists vendored crates with --locked and rejects their own outdated lock files.
+requires = ["maturin>=1.7,<1.17"]
 build-backend = "maturin"
 
 [project]

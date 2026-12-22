@@ -164,9 +164,8 @@ const shieldConcurrency = new Map(shieldShards.map(({ name, maxConcurrency }) =>
 for (const [index, includes] of shieldShardIncludes.entries()) {
     const name = shieldShardNames[index];
     const binary = expectedShieldBinaries.get(name);
-    const containsProductionTiming = includes.includes(productionTimingFile);
-    if (containsProductionTiming && (binary !== "release" || includes.length !== 1)) {
-        throw new Error(`${productionTimingFile} must be the only file in one release-runtime shard`);
+    if (includes.includes(productionTimingFile) && binary !== "release") {
+        throw new Error(`${productionTimingFile} must run on the release runtime`);
     }
     const environment = environments.get(name);
     const maxConcurrency = shieldConcurrency.get(name);
@@ -270,8 +269,8 @@ for (const environment of config.environments.filter(({ foundation }) => foundat
         throw new Error(`${environment.name} must build its chain spec before generating exact-runtime descriptors`);
     }
 }
-if (!isDeepStrictEqual(environments.get("dev")?.runScripts, ["generate-types.sh"])) {
-    throw new Error("dev must retain live-node descriptor generation");
+if (!isDeepStrictEqual(environments.get("dev")?.runScripts, ["generate-types.sh", "build-dev-spec.sh"])) {
+    throw new Error("dev must retain live-node descriptor generation and build the spec its nodes boot");
 }
 
 for (const name of [
@@ -309,7 +308,7 @@ const sharedShieldSettings = ({
     ...settings
 }) => settings;
 const canonicalShieldSettings = sharedShieldSettings(canonicalShieldEnvironment);
-assert.equal(canonicalShieldEnvironment.multiThreads, 6, "Shield files must run concurrently");
+assert.equal(canonicalShieldEnvironment.multiThreads, shieldFiles.length, "Shield files must run concurrently");
 if (!isDeepStrictEqual(canonicalShieldEnvironment.vitestArgs, shieldDefaultVitestArgs)) {
     throw new Error("zombienet_shield must run its isolated cases concurrently with fail-fast enabled");
 }

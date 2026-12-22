@@ -38,6 +38,9 @@ workspace = true
 default = ["std"]
 approx = ["dep:approx"]
 fast-runtime = []
+# For the MEV Shield E2E suite only: 2 s blocks, everything else as in production.
+# Never part of a published runtime; `fast-runtime` takes precedence over it.
+two-second-blocks = []
 runtime-benchmarks = [
 	"frame-support/runtime-benchmarks",
 	"sp-runtime/runtime-benchmarks",

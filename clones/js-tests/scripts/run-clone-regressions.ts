@@ -22,7 +22,9 @@ const testsDir = path.join(__dirname, "..", "tests");
 // beats burning half an hour of runner time per stuck test.
 const TEST_TIMEOUT_MS = Number(process.env.CLONE_REGRESSION_TIMEOUT_MS ?? 15 * 60 * 1000);
 
-const CLONE_REGRESSION_PHASES = ["pristine", "remaining"] as const;
+// CI runs each phase on its own fresh clone. Keep `emission` and `staking` about
+// equally long; within a phase, tests run in the order below.
+const CLONE_REGRESSION_PHASES = ["pristine", "emission", "staking"] as const;
 type CloneRegressionPhase = (typeof CLONE_REGRESSION_PHASES)[number];
 
 const CLONE_REGRESSIONS = [
@@ -30,14 +32,14 @@ const CLONE_REGRESSIONS = [
   // scenario, so it owns the pristine phase before forceSetBalance-based tests
   // mutate the clone.
   { name: "test-total-issuance-trackers.ts", phase: "pristine" },
-  { name: "test-issuance-snapshot.ts", phase: "remaining" },
-  { name: "test-balancer-operation.ts", phase: "remaining" },
-  { name: "test-balancer-edge-emission-issuance.ts", phase: "remaining" },
-  { name: "test-locks-conviction.ts", phase: "remaining" },
-  { name: "test-lock-dust-cleanup.ts", phase: "remaining" },
-  { name: "test-proxy-filter-security-regressions.ts", phase: "remaining" },
-  { name: "test-hotkey-swap-and-proxy-stake.ts", phase: "remaining" },
-  { name: "test-net-tao-flow-emission-allocation.ts", phase: "remaining" },
+  { name: "test-issuance-snapshot.ts", phase: "emission" },
+  { name: "test-balancer-operation.ts", phase: "emission" },
+  { name: "test-balancer-edge-emission-issuance.ts", phase: "emission" },
+  { name: "test-locks-conviction.ts", phase: "staking" },
+  { name: "test-lock-dust-cleanup.ts", phase: "staking" },
+  { name: "test-proxy-filter-security-regressions.ts", phase: "staking" },
+  { name: "test-hotkey-swap-and-proxy-stake.ts", phase: "staking" },
+  { name: "test-net-tao-flow-emission-allocation.ts", phase: "emission" },
 ] as const satisfies ReadonlyArray<{ name: string; phase: CloneRegressionPhase }>;
 
 const regressionNames = new Set<string>(CLONE_REGRESSIONS.map(({ name }) => name));
