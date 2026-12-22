@@ -146,7 +146,7 @@ where
 		if !self.0.is_signed() {
 			if let Some(crate::Call::eth_transact { payload }) = self.0.function.is_sub_type() {
 				let checked = E::try_into_checked_extrinsic(payload.to_vec(), self.encoded_size())?;
-				return Ok(checked);
+				return Ok(checked)
 			};
 		}
 		self.0.check(lookup)
@@ -342,9 +342,8 @@ pub trait EthExtra {
 			}
 		} else {
 			let blob = match polkavm::ProgramBlob::blob_length(&data) {
-				Some(blob_len) => {
-					blob_len.try_into().ok().and_then(|blob_len| (data.split_at_checked(blob_len)))
-				},
+				Some(blob_len) =>
+					blob_len.try_into().ok().and_then(|blob_len| (data.split_at_checked(blob_len))),
 				_ => None,
 			};
 
@@ -386,7 +385,7 @@ pub trait EthExtra {
 		// by the account.
 		if eth_fee < actual_fee {
 			log::debug!(target: LOG_TARGET, "eth fees {eth_fee:?} too low, actual fees: {actual_fee:?}");
-			return Err(InvalidTransaction::Payment.into());
+			return Err(InvalidTransaction::Payment.into())
 		}
 
 		let tip =

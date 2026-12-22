@@ -77,11 +77,11 @@ pub trait AuraConsensusPair: Send + Sync + Sized + 'static {
 		from_slot: Option<Slot>,
 		slot: Slot,
 	) -> Option<AuraScheme> {
-		if Self::legacy_equivocation_id(public).is_some()
-			&& authorities.iter().any(|id| {
+		if Self::legacy_equivocation_id(public).is_some() &&
+			authorities.iter().any(|id| {
 				Self::scheme(id, from_slot, slot).is_some_and(|s| matches!(s, AuraScheme::Pq(_)))
 			}) {
-			return Some(AuraScheme::Legacy);
+			return Some(AuraScheme::Legacy)
 		}
 		Self::scheme(public, from_slot, slot)
 	}
@@ -133,7 +133,7 @@ where
 		keystore: &KeystorePtr,
 	) -> Result<Self::Signature, String> {
 		if scheme != AuraScheme::Legacy {
-			return Err("the legacy Aura pair only supports classical seals".into());
+			return Err("the legacy Aura pair only supports classical seals".into())
 		}
 		let bytes = Keystore::sign_with(
 			keystore.as_ref(),
@@ -188,8 +188,8 @@ impl AuraScheme {
 pub struct AuraSeal(Vec<u8>);
 
 fn is_valid_seal_slice(bytes: &[u8]) -> bool {
-	bytes.len() == LEGACY_SEAL_LEN
-		|| bytes
+	bytes.len() == LEGACY_SEAL_LEN ||
+		bytes
 			.first()
 			.copied()
 			.and_then(pq_scheme)
@@ -209,10 +209,9 @@ impl AuraSeal {
 	pub fn new(scheme: AuraScheme, bytes: Vec<u8>) -> Option<Self> {
 		let valid = match scheme {
 			AuraScheme::Legacy => bytes.len() == LEGACY_SEAL_LEN,
-			AuraScheme::Pq(scheme) => {
-				bytes.len() == 1 + scheme.signature_len()
-					&& bytes.first().copied().and_then(pq_scheme) == Some(scheme)
-			},
+			AuraScheme::Pq(scheme) =>
+				bytes.len() == 1 + scheme.signature_len() &&
+					bytes.first().copied().and_then(pq_scheme) == Some(scheme),
 		};
 		valid.then_some(Self(bytes))
 	}
@@ -224,12 +223,11 @@ impl AuraSeal {
 					.ok()
 					.is_some_and(|signature| SrPair::verify(&signature, message, &(*public).into()))
 			}),
-			AuraScheme::Pq(scheme) => {
-				public.scheme() == Some(scheme)
-					&& self.0.first().copied().and_then(pq_scheme) == Some(scheme)
-					&& self.0.len() == 1 + scheme.signature_len()
-					&& scheme.verify(public.as_ref(), message, AURA_CONTEXT, &self.0[1..])
-			},
+			AuraScheme::Pq(scheme) =>
+				public.scheme() == Some(scheme) &&
+					self.0.first().copied().and_then(pq_scheme) == Some(scheme) &&
+					self.0.len() == 1 + scheme.signature_len() &&
+					scheme.verify(public.as_ref(), message, AURA_CONTEXT, &self.0[1..]),
 		}
 	}
 }
@@ -248,8 +246,8 @@ impl Decode for AuraSeal {
 				return Err(ERR.into());
 			}
 			let first = input.read_byte()?;
-			let expected_valid = remaining == LEGACY_SEAL_LEN
-				|| pq_scheme(first).is_some_and(|scheme| remaining == 1 + scheme.signature_len());
+			let expected_valid = remaining == LEGACY_SEAL_LEN ||
+				pq_scheme(first).is_some_and(|scheme| remaining == 1 + scheme.signature_len());
 			if !expected_valid {
 				return Err(ERR.into());
 			}
@@ -380,11 +378,12 @@ impl AuraConsensusPair for PqAuraPair {
 					.into_iter()
 					.any(|key| AsRef::<[u8]>::as_ref(&key) == public)
 			}),
-			AuraScheme::Pq(scheme) => {
-				public.scheme() == Some(scheme)
-					&& keystore
-						.has_keys(&[(public.to_raw_vec(), sp_application_crypto::key_types::AURA)])
-			},
+			AuraScheme::Pq(scheme) =>
+				public.scheme() == Some(scheme) &&
+					keystore.has_keys(&[(
+						public.to_raw_vec(),
+						sp_application_crypto::key_types::AURA,
+					)]),
 		};
 		has_key.then(|| public.clone())
 	}
@@ -401,9 +400,8 @@ impl AuraConsensusPair for PqAuraPair {
 		};
 		let public_key = match scheme {
 			AuraScheme::Legacy => public.legacy_bytes().map(|public| public.to_vec()),
-			AuraScheme::Pq(expected) if public.scheme() == Some(expected) => {
-				Some(public.to_raw_vec())
-			},
+			AuraScheme::Pq(expected) if public.scheme() == Some(expected) =>
+				Some(public.to_raw_vec()),
 			AuraScheme::Pq(_) => None,
 		}
 		.ok_or_else(|| "Aura authority and seal scheme do not match".to_owned())?;

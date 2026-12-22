@@ -142,8 +142,8 @@ fn warp_proof_encode_with_legacy_matches_v498_wire_format_for_classical_sets() {
 	let ml_pk = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44
 		.public_from_seed(&[7u8; 32])
 		.unwrap();
-	let ml_id =
-		crate::AuthorityId::new(subtensor_pq_consensus::ConsensusSchemeId::MlDsa44, ml_pk).unwrap();
+	let ml_id = crate::AuthorityId::new(subtensor_pq_consensus::ConsensusSchemeId::MlDsa44, ml_pk)
+		.unwrap();
 	let pq_proof = WarpSyncProof::<Block> {
 		proofs: vec![WarpSyncFragment {
 			header,

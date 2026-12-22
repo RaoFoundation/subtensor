@@ -280,7 +280,7 @@ where
 		loop {
 			let block_number = frame_system::Pallet::<Runtime>::block_number();
 			if block_number >= n.into() {
-				break;
+				break
 			}
 			// Set the new block number and author
 
@@ -309,7 +309,7 @@ where
 		loop {
 			let block_number = frame_system::Pallet::<Runtime>::block_number();
 			if block_number >= n.into() {
-				break;
+				break
 			}
 			// Set the new block number and author
 			let header = frame_system::Pallet::<Runtime>::finalize();
@@ -504,17 +504,14 @@ impl<
 		};
 
 		match governance_origin {
-			GovernanceOrigin::Location(location) => {
-				execute_xcm(call, location, None).ensure_complete().map_err(Either::Right)
-			},
-			GovernanceOrigin::LocationAndDescendOrigin(location, descend_origin) => {
+			GovernanceOrigin::Location(location) =>
+				execute_xcm(call, location, None).ensure_complete().map_err(Either::Right),
+			GovernanceOrigin::LocationAndDescendOrigin(location, descend_origin) =>
 				execute_xcm(call, location, Some(descend_origin))
 					.ensure_complete()
-					.map_err(Either::Right)
-			},
-			GovernanceOrigin::Origin(origin) => {
-				call.dispatch(origin).map(|_| ()).map_err(|e| Either::Left(e.error))
-			},
+					.map_err(Either::Right),
+			GovernanceOrigin::Origin(origin) =>
+				call.dispatch(origin).map(|_| ()).map_err(|e| Either::Left(e.error)),
 		}
 	}
 
@@ -622,9 +619,8 @@ impl<
 			.into_iter()
 			.filter_map(|e| unwrap_xcmp_queue_event(e.event.encode()))
 			.find_map(|e| match e {
-				cumulus_pallet_xcmp_queue::Event::XcmpMessageSent { message_hash } => {
-					Some(message_hash)
-				},
+				cumulus_pallet_xcmp_queue::Event::XcmpMessageSent { message_hash } =>
+					Some(message_hash),
 				_ => None,
 			})
 	}

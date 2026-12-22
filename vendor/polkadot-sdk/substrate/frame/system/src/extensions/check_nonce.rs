@@ -87,10 +87,10 @@ impl<T: Config> CheckNonce<T> {
 		let account = crate::Account::<T>::get(who);
 		if pays_fee == Pays::Yes && account.providers.is_zero() && account.sufficients.is_zero() {
 			// Nonce storage not paid for
-			return Err(InvalidTransaction::Payment.into());
+			return Err(InvalidTransaction::Payment.into())
 		}
 		if nonce < account.nonce {
-			return Err(InvalidTransaction::Stale.into());
+			return Err(InvalidTransaction::Stale.into())
 		}
 
 		let provides = vec![Encode::encode(&(who.clone(), nonce))];
@@ -110,7 +110,7 @@ impl<T: Config> CheckNonce<T> {
 	) -> Result<(), TransactionValidityError> {
 		let account = crate::Account::<T>::get(who);
 		if nonce > account.nonce {
-			return Err(InvalidTransaction::Future.into());
+			return Err(InvalidTransaction::Future.into())
 		}
 		nonce = nonce.checked_add(&T::Nonce::one()).unwrap_or(T::Nonce::zero());
 		crate::Account::<T>::mutate(who, |account| account.nonce = nonce);
@@ -174,7 +174,7 @@ where
 		_source: TransactionSource,
 	) -> ValidateResult<Self::Val, T::RuntimeCall> {
 		let Some(who) = origin.as_system_origin_signer() else {
-			return Ok((Default::default(), Val::Refund(self.weight(call)), origin));
+			return Ok((Default::default(), Val::Refund(self.weight(call)), origin))
 		};
 		let (ValidNonceInfo { provides, requires }, account_nonce) =
 			Self::validate_nonce_for_account_with_fee(who, self.0, info.pays_fee)?;
@@ -203,7 +203,7 @@ where
 			Val::Refund(weight) => return Ok(Pre::Refund(weight)),
 		};
 		if self.0 > nonce {
-			return Err(InvalidTransaction::Future.into());
+			return Err(InvalidTransaction::Future.into())
 		}
 		crate::Account::<T>::mutate(who, |account| {
 			account.nonce = nonce.saturating_add(One::one())

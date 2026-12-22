@@ -210,13 +210,11 @@ impl<'a> serde::Deserialize<'a> for BlockNumberOrTagOrHash {
 				BlockNumberOrTagOrHash::BlockNumber(val.into())
 			},
 
-			BlockNumberOrTagOrHashWithAlias::NestedBlockNumber { block_number: val } => {
-				BlockNumberOrTagOrHash::BlockNumber(val)
-			},
-			BlockNumberOrTagOrHashWithAlias::BlockHash(val)
-			| BlockNumberOrTagOrHashWithAlias::NestedBlockHash { block_hash: val } => {
-				BlockNumberOrTagOrHash::BlockHash(val)
-			},
+			BlockNumberOrTagOrHashWithAlias::NestedBlockNumber { block_number: val } =>
+				BlockNumberOrTagOrHash::BlockNumber(val),
+			BlockNumberOrTagOrHashWithAlias::BlockHash(val) |
+			BlockNumberOrTagOrHashWithAlias::NestedBlockHash { block_hash: val } =>
+				BlockNumberOrTagOrHash::BlockHash(val),
 		})
 	}
 }

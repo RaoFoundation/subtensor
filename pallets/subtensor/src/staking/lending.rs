@@ -1140,18 +1140,6 @@ impl<T: Config> Pallet<T> {
     }
 }
 
-/// Runtime-specific signed-transaction overhead used to size the coldkey-swap declaration.
-/// Mocks implement this with `()`; runtime swap execution uses the lending callback below.
-pub trait ColdkeySwapWeightBudget<AccountId> {
-    fn transaction_extension_weight(announced: bool) -> Weight;
-}
-
-impl<AccountId> ColdkeySwapWeightBudget<AccountId> for () {
-    fn transaction_extension_weight(_announced: bool) -> Weight {
-        Weight::zero()
-    }
-}
-
 /// Why lending stops a coldkey swap that is being carried out: the new coldkey holds an
 /// open lending position.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1314,7 +1302,7 @@ pub trait LendingInterface<AccountId> {
         new_perpetual: bool,
     ) -> Option<(AccountId, crate::staking::lock::LockState)>;
     /// Signed-transaction overhead reserved by the coldkey-swap lending declaration.
-    fn coldkey_swap_transaction_extension_weight(_announced: bool) -> Weight {
+    fn coldkey_swap_transaction_extension_weight() -> Weight {
         Weight::zero()
     }
     /// Root-tunable coldkey swap cost override, if provided by the runtime.

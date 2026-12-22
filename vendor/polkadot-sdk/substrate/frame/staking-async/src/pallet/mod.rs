@@ -910,9 +910,9 @@ pub mod pallet {
 					_ => Ok(()),
 				});
 				assert!(
-					ValidatorCount::<T>::get()
-						<= <T::ElectionProvider as ElectionProvider>::MaxWinnersPerPage::get()
-							* <T::ElectionProvider as ElectionProvider>::Pages::get()
+					ValidatorCount::<T>::get() <=
+						<T::ElectionProvider as ElectionProvider>::MaxWinnersPerPage::get() *
+							<T::ElectionProvider as ElectionProvider>::Pages::get()
 				);
 			}
 
@@ -1946,10 +1946,10 @@ pub mod pallet {
 			let origin_balance = asset::total_balance::<T>(&stash);
 			let ledger_total =
 				Self::ledger(Stash(stash.clone())).map(|l| l.total).unwrap_or_default();
-			let reapable = origin_balance < min_chilled_bond
-				|| origin_balance.is_zero()
-				|| ledger_total < min_chilled_bond
-				|| ledger_total.is_zero();
+			let reapable = origin_balance < min_chilled_bond ||
+				origin_balance.is_zero() ||
+				ledger_total < min_chilled_bond ||
+				ledger_total.is_zero();
 			ensure!(reapable, Error::<T>::FundedTarget);
 
 			// Remove all staking-related information and lock.

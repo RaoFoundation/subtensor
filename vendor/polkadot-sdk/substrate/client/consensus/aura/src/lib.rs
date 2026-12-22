@@ -413,7 +413,7 @@ where
 			Ok(from_slot) => from_slot,
 			Err(error) => {
 				log::warn!(target: LOG_TARGET, "Could not read PQ Aura activation for slot {slot:?}: {error}");
-				return None;
+				return None
 			},
 		};
 		let Some(scheme) = P::roster_scheme(public, authorities, from_slot, slot) else {
@@ -493,7 +493,7 @@ where
 					self.client.info().finalized_number,
 					slot,
 					self.logging_target(),
-				);
+				)
 			}
 		}
 		false
@@ -597,7 +597,7 @@ where
 				"could not inspect PQ Aura activation API: {error}"
 			))
 		})? {
-		return Ok(None);
+		return Ok(None)
 	}
 	let from_slot = runtime_api.pq_aura_from_slot(parent_hash).map_err(|error| {
 		ConsensusError::ClientImport(format!("could not read PQ Aura activation: {error}"))
@@ -629,7 +629,7 @@ where
 	if !has_pq_api {
 		match compatibility_mode {
 			CompatibilityMode::None => {},
-			CompatibilityMode::UseInitializeBlock { until } => {
+			CompatibilityMode::UseInitializeBlock { until } =>
 				if *until > context_block_number {
 					runtime_api
 						.initialize_block(
@@ -643,8 +643,7 @@ where
 							),
 						)
 						.map_err(|_| ConsensusError::InvalidAuthoritiesSet)?;
-				}
-			},
+				},
 		}
 		return runtime_api
 			.authorities(parent_hash)
@@ -681,7 +680,7 @@ where
 	match compatibility_mode {
 		CompatibilityMode::None => {},
 		// Use `initialize_block` until we hit the block that should disable the mode.
-		CompatibilityMode::UseInitializeBlock { until } => {
+		CompatibilityMode::UseInitializeBlock { until } =>
 			if *until > context_block_number {
 				runtime_api
 					.initialize_block(
@@ -695,8 +694,7 @@ where
 						),
 					)
 					.map_err(|_| ConsensusError::InvalidAuthoritiesSet)?;
-			}
-		},
+			},
 	}
 
 	if runtime_api

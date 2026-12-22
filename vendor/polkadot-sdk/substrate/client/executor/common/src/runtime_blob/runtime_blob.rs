@@ -43,18 +43,16 @@ fn validate_wasm(raw_blob: &[u8]) -> Result<(), WasmError> {
 	for payload in parser.parse_all(raw_blob) {
 		let payload = payload.map_err(map_err)?;
 		match payload {
-			Payload::ExportSection(ref r) if r.count() > MAX_EXPORTS => {
+			Payload::ExportSection(ref r) if r.count() > MAX_EXPORTS =>
 				return Err(WasmError::Other(format!(
 					"export count {} exceeds limit {MAX_EXPORTS}",
 					r.count()
-				)))
-			},
-			Payload::DataCountSection { .. } => {
+				))),
+			Payload::DataCountSection { .. } =>
 				return Err(WasmError::Other(
 					"invalid wasm module: data count section requires the bulk-memory proposal"
 						.into(),
-				))
-			},
+				)),
 			_ => {},
 		}
 		if let ValidPayload::Func(func, body) = validator.payload(&payload).map_err(map_err)? {
@@ -209,7 +207,7 @@ impl RuntimeBlob {
 				.entries_mut()
 				.push(ExportEntry::new(memory_name, Internal::Memory(0)));
 
-			break;
+			break
 		}
 
 		Ok(())
@@ -231,7 +229,7 @@ impl RuntimeBlob {
 			.ok_or_else(|| WasmError::Other("no memory section found".into()))?;
 
 		if memory_section.entries().is_empty() {
-			return Err(WasmError::Other("memory section is empty".into()));
+			return Err(WasmError::Other("memory section is empty".into()))
 		}
 		for memory_ty in memory_section.entries_mut() {
 			let initial = memory_ty.limits().initial();
@@ -265,9 +263,8 @@ impl RuntimeBlob {
 	/// Consumes this runtime blob and serializes it.
 	pub fn serialize(self) -> Vec<u8> {
 		match self.0 {
-			BlobKind::WebAssembly(raw_module) => {
-				serialize(raw_module).expect("serializing into a vec should succeed; qed")
-			},
+			BlobKind::WebAssembly(raw_module) =>
+				serialize(raw_module).expect("serializing into a vec should succeed; qed"),
 			BlobKind::PolkaVM(ref blob) => blob.1.to_vec(),
 		}
 	}

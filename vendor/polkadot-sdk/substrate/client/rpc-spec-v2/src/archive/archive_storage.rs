@@ -46,7 +46,7 @@ use tokio::sync::mpsc;
 pub fn parse_hex_param(param: String) -> Result<Vec<u8>, ArchiveError> {
 	// Methods can accept empty parameters.
 	if param.is_empty() {
-		return Ok(Default::default());
+		return Ok(Default::default())
 	}
 
 	array_bytes::hex2bytes(&param).map_err(|_| ArchiveError::InvalidParam(param))
@@ -146,7 +146,7 @@ where
 	fn belongs_to_query(key: &StorageKey, items: &[DiffDetails]) -> Option<FetchStorageType> {
 		// User has requested all keys, by default this fallbacks to fetching the value.
 		if items.is_empty() {
-			return Some(FetchStorageType::Value);
+			return Some(FetchStorageType::Value)
 		}
 
 		let mut value = false;
@@ -179,9 +179,8 @@ where
 		child_trie_key: Option<String>,
 	) -> bool {
 		let items = match result {
-			FetchedStorage::Value(storage_result) | FetchedStorage::Hash(storage_result) => {
-				vec![storage_result]
-			},
+			FetchedStorage::Value(storage_result) | FetchedStorage::Hash(storage_result) =>
+				vec![storage_result],
 			FetchedStorage::Both { value, hash } => vec![value, hash],
 		};
 
@@ -193,7 +192,7 @@ where
 				child_trie_key: child_trie_key.clone(),
 			});
 			if tx.blocking_send(res).is_err() {
-				return false;
+				return false
 			}
 		}
 
@@ -234,9 +233,8 @@ where
 			};
 
 			let maybe_result = match operation_type {
-				ArchiveStorageDiffOperationType::Added => {
-					self.fetch_storage(hash, key.clone(), maybe_child_trie.clone(), fetch_type)?
-				},
+				ArchiveStorageDiffOperationType::Added =>
+					self.fetch_storage(hash, key.clone(), maybe_child_trie.clone(), fetch_type)?,
 				ArchiveStorageDiffOperationType::Deleted => self.fetch_storage(
 					previous_hash,
 					key.clone(),
@@ -251,7 +249,7 @@ where
 						fetch_type,
 					)?
 					else {
-						continue;
+						continue
 					};
 
 					let Some(previous_storage_result) = self.fetch_storage(
@@ -261,12 +259,12 @@ where
 						fetch_type,
 					)?
 					else {
-						continue;
+						continue
 					};
 
 					// For modified records we need to check the actual storage values.
 					if storage_result == previous_storage_result {
-						continue;
+						continue
 					}
 
 					Some(storage_result)
@@ -280,7 +278,7 @@ where
 					operation_type,
 					maybe_child_trie_str.clone(),
 				) {
-					return Ok(());
+					return Ok(())
 				}
 			}
 		}
@@ -306,7 +304,7 @@ where
 				Ok(items) => items,
 				Err(error) => {
 					let _ = tx.blocking_send(ArchiveStorageDiffEvent::err(error.to_string()));
-					return;
+					return
 				},
 			};
 			// Default to using the main storage trie if no items are provided.
@@ -335,7 +333,7 @@ where
 
 					let _ = tx.blocking_send(ArchiveStorageDiffEvent::err(error));
 
-					return;
+					return
 				} else {
 					log::trace!(
 						target: LOG_TARGET,
@@ -374,7 +372,7 @@ where
 	let mut b = right.next();
 
 	core::iter::from_fn(move || match (a.take(), b.take()) {
-		(Some(a_value), Some(b_value)) => {
+		(Some(a_value), Some(b_value)) =>
 			if a_value < b_value {
 				b = Some(b_value);
 				a = left.next();
@@ -390,8 +388,7 @@ where
 				b = right.next();
 
 				Some(Diff::Equal(a_value))
-			}
-		},
+			},
 		(Some(a_value), None) => {
 			a = left.next();
 			Some(Diff::Added(a_value))
@@ -436,12 +433,12 @@ fn deduplicate_storage_diff_items(
 				for existing in entry.get() {
 					// This points to a different return type.
 					if existing.return_type != diff_item.return_type {
-						continue;
+						continue
 					}
 					// Keys and return types are identical.
 					if existing.key == diff_item.key {
 						should_insert = false;
-						break;
+						break
 					}
 
 					// The following two conditions ensure that we keep the shortest key.
@@ -449,7 +446,7 @@ fn deduplicate_storage_diff_items(
 					// The current key is a longer prefix of the existing key.
 					if diff_item.key.as_ref().starts_with(&existing.key.as_ref()) {
 						should_insert = false;
-						break;
+						break
 					}
 
 					// The existing key is a longer prefix of the current key.

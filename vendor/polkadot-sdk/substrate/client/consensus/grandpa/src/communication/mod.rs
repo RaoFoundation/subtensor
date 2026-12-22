@@ -388,7 +388,7 @@ impl<B: BlockT, N: Network<B>, S: Syncing<B>> NetworkBridge<B, N, S> {
 								target: LOG_TARGET,
 								"Skipping message from unknown voter {}", msg.message.id
 							);
-							return future::ready(None);
+							return future::ready(None)
 						}
 
 						if voters.len().get() <= TELEMETRY_VOTERS_LIMIT {
@@ -532,11 +532,10 @@ impl<B: BlockT, N: Network<B>, S: Syncing<B>> Future for NetworkBridge<B, N, S> 
 				Poll::Ready(Some((to, packet))) => {
 					self.gossip_engine.lock().send_message(to, packet.encode());
 				},
-				Poll::Ready(None) => {
+				Poll::Ready(None) =>
 					return Poll::Ready(Err(Error::Network(
 						"Neighbor packet worker stream closed.".into(),
-					)))
-				},
+					))),
 				Poll::Pending => break,
 			}
 		}
@@ -546,19 +545,17 @@ impl<B: BlockT, N: Network<B>, S: Syncing<B>> Future for NetworkBridge<B, N, S> 
 				Poll::Ready(Some(PeerReport { who, cost_benefit })) => {
 					self.gossip_engine.lock().report(who, cost_benefit);
 				},
-				Poll::Ready(None) => {
+				Poll::Ready(None) =>
 					return Poll::Ready(Err(Error::Network(
 						"Gossip validator report stream closed.".into(),
-					)))
-				},
+					))),
 				Poll::Pending => break,
 			}
 		}
 
 		match self.gossip_engine.lock().poll_unpin(cx) {
-			Poll::Ready(()) => {
-				return Poll::Ready(Err(Error::Network("Gossip engine future finished.".into())))
-			},
+			Poll::Ready(()) =>
+				return Poll::Ready(Err(Error::Network("Gossip engine future finished.".into()))),
 			Poll::Pending => {},
 		}
 
@@ -598,7 +595,7 @@ fn incoming_global<B: BlockT>(
 			}
 
 			if !pq_grandpa_from_set_id.is_available() {
-				return None;
+				return None
 			}
 
 			if let Err(cost) = check_compact_commit::<B>(
@@ -613,7 +610,7 @@ fn incoming_global<B: BlockT>(
 					gossip_engine.lock().report(who, cost);
 				}
 
-				return None;
+				return None
 			}
 
 			let round = msg.round;
@@ -660,7 +657,7 @@ fn incoming_global<B: BlockT>(
 		let gossip_engine = gossip_engine.clone();
 
 		if !pq_grandpa_from_set_id.is_available() {
-			return None;
+			return None
 		}
 
 		if let Err(cost) = check_catch_up::<B>(
@@ -674,7 +671,7 @@ fn incoming_global<B: BlockT>(
 				gossip_engine.lock().report(who, cost);
 			}
 
-			return None;
+			return None
 		}
 
 		let cb = move |outcome| {
@@ -715,12 +712,10 @@ fn incoming_global<B: BlockT>(
 		})
 		.filter_map(move |(notification, msg)| {
 			future::ready(match msg {
-				GossipMessage::Commit(msg) => {
-					process_commit(msg, notification, &gossip_engine, &gossip_validator, &voters)
-				},
-				GossipMessage::CatchUp(msg) => {
-					process_catch_up(msg, notification, &gossip_engine, &gossip_validator, &voters)
-				},
+				GossipMessage::Commit(msg) =>
+					process_commit(msg, notification, &gossip_engine, &gossip_validator, &voters),
+				GossipMessage::CatchUp(msg) =>
+					process_catch_up(msg, notification, &gossip_engine, &gossip_validator, &voters),
 				_ => {
 					debug!(target: LOG_TARGET, "Skipping unknown message type");
 					None
@@ -895,7 +890,7 @@ impl<Block: BlockT> Sink<Message<Block::Header>> for OutgoingMessages<Block> {
 							Ok(signed) => signed,
 							Err(err) => {
 								log::error!(target: LOG_TARGET, "Skipping GRANDPA vote in set {}, round {} for {:?}: {err}", self.set_id, self.round, target_hash);
-								continue;
+								continue
 							},
 						};
 						self.announce_signed(signed.clone(), target_hash);
@@ -916,12 +911,11 @@ impl<Block: BlockT> Sink<Message<Block::Header>> for OutgoingMessages<Block> {
 
 			match Sink::poll_ready(Pin::new(&mut self.sender), cx) {
 				Poll::Ready(Ok(())) => return Poll::Ready(Ok(())),
-				Poll::Ready(Err(e)) => {
+				Poll::Ready(Err(e)) =>
 					return Poll::Ready(Err(Error::Network(format!(
 						"Failed to poll_ready channel sender: {:?}",
 						e
-					))))
-				},
+					)))),
 				Poll::Pending => return Poll::Pending,
 			}
 		}
@@ -953,15 +947,15 @@ impl<Block: BlockT> Sink<Message<Block::Header>> for OutgoingMessages<Block> {
 		// The exact signed pre-501 vote cannot be recovered. Do not sign a new
 		// vote for this round: even a seemingly identical choice can differ.
 		if matches!(self.has_voted, HasVoted::LegacyYes(_)) {
-			return Ok(());
+			return Ok(())
 		}
 		if !self.pq_grandpa_from_set_id.is_available() {
 			log::error!(target: LOG_TARGET, "Skipping GRANDPA vote in set {} because the signing scheme is unavailable", self.set_id);
-			return Ok(());
+			return Ok(())
 		}
 
-		if keystore.local_id().scheme().is_some()
-			&& sp_consensus_grandpa::slh_grandpa_enabled(
+		if keystore.local_id().scheme().is_some() &&
+			sp_consensus_grandpa::slh_grandpa_enabled(
 				self.set_id,
 				self.pq_grandpa_from_set_id.value(),
 			) {
@@ -982,7 +976,7 @@ impl<Block: BlockT> Sink<Message<Block::Header>> for OutgoingMessages<Block> {
 				Ok(worker) => worker,
 				Err(err) => {
 					log::error!(target: LOG_TARGET, "Cannot start GRANDPA signing worker; skipping vote in round {}: {err}", self.round);
-					return Ok(());
+					return Ok(())
 				},
 			};
 			let job = PqSigningJob { request, response_tx: self.signing_response_tx.clone() };
@@ -992,7 +986,7 @@ impl<Block: BlockT> Sink<Message<Block::Header>> for OutgoingMessages<Block> {
 			} else {
 				self.pending_slh_signature = true;
 			}
-			return Ok(());
+			return Ok(())
 		}
 
 		let target_hash = *(msg.target().0);
@@ -1004,7 +998,7 @@ impl<Block: BlockT> Sink<Message<Block::Header>> for OutgoingMessages<Block> {
 			self.set_id,
 		) else {
 			log::error!(target: LOG_TARGET, "Cannot sign GRANDPA vote in set {}, round {} for {:?}; skipping vote", self.set_id, self.round, target_hash);
-			return Ok(());
+			return Ok(())
 		};
 		self.announce_signed(signed.clone(), target_hash);
 		self.sender
@@ -1052,16 +1046,16 @@ fn check_compact_commit<Block: BlockT>(
 		if let Some(weight) = voters.get(id).map(|info| info.weight()) {
 			total_weight += weight.get();
 			if total_weight > full_threshold {
-				return Err(cost::MALFORMED_COMMIT);
+				return Err(cost::MALFORMED_COMMIT)
 			}
 		} else {
 			debug!(target: LOG_TARGET, "Skipping commit containing unknown voter {}", id);
-			return Err(cost::MALFORMED_COMMIT);
+			return Err(cost::MALFORMED_COMMIT)
 		}
 	}
 
 	if total_weight < voters.threshold().get() {
-		return Err(cost::MALFORMED_COMMIT);
+		return Err(cost::MALFORMED_COMMIT)
 	}
 
 	// check signatures on all contained precommits.
@@ -1093,7 +1087,7 @@ fn check_compact_commit<Block: BlockT>(
 			}
 			.cost();
 
-			return Err(cost);
+			return Err(cost)
 		}
 	}
 
@@ -1125,19 +1119,19 @@ fn check_catch_up<Block: BlockT>(
 			if let Some(weight) = voters.get(id).map(|info| info.weight()) {
 				total_weight += weight.get();
 				if total_weight > full_threshold {
-					return Err(cost::MALFORMED_CATCH_UP);
+					return Err(cost::MALFORMED_CATCH_UP)
 				}
 			} else {
 				debug!(
 					target: LOG_TARGET,
 					"Skipping catch up message containing unknown voter {}", id
 				);
-				return Err(cost::MALFORMED_CATCH_UP);
+				return Err(cost::MALFORMED_CATCH_UP)
 			}
 		}
 
 		if total_weight < voters.threshold().get() {
-			return Err(cost::MALFORMED_CATCH_UP);
+			return Err(cost::MALFORMED_CATCH_UP)
 		}
 
 		Ok(())
@@ -1187,7 +1181,7 @@ fn check_catch_up<Block: BlockT>(
 				}
 				.cost();
 
-				return Err(cost);
+				return Err(cost)
 			}
 		}
 
@@ -1275,7 +1269,7 @@ impl<Block: BlockT> Sink<(RoundNumber, Commit<Block::Header>)> for CommitsOut<Bl
 		input: (RoundNumber, Commit<Block::Header>),
 	) -> Result<(), Self::Error> {
 		if !self.is_voter {
-			return Ok(());
+			return Ok(())
 		}
 
 		let (round, commit) = input;

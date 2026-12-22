@@ -66,7 +66,7 @@ impl ControlledValidatorIndices {
 		let mut controlled = HashSet::new();
 		for (index, validator) in validators.iter().enumerate() {
 			if !Keystore::has_keys(keystore, &[(validator.to_raw_vec(), ValidatorPair::ID)]) {
-				continue;
+				continue
 			}
 
 			controlled.insert(ValidatorIndex(index as _));

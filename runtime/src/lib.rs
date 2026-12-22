@@ -601,7 +601,7 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         )
     }
 
-    fn coldkey_swap_transaction_extension_weight(_announced: bool) -> Weight {
+    fn coldkey_swap_transaction_extension_weight() -> Weight {
         use pallet_evm::{AddressMapping as _, GasWeightMapping as _};
         // Keep this flat: SubtensorTransactionExtension::weight consults dispatch info for
         // fee-free wrappers, which would recursively evaluate this coldkey declaration.
@@ -696,12 +696,6 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
 
     fn hotkey_swap_cost() -> Option<TaoBalance> {
         Some(subtensor_transaction_fee::RuntimeHotkeySwapCost::<Runtime>::get())
-    }
-}
-
-impl pallet_subtensor::ColdkeySwapWeightBudget<AccountId> for RuntimeLending {
-    fn transaction_extension_weight(announced: bool) -> Weight {
-        <Self as pallet_subtensor::LendingInterface<AccountId>>::coldkey_swap_transaction_extension_weight(announced)
     }
 }
 

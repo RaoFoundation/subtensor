@@ -144,13 +144,15 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Weight budget left for lending after all non-lending work in a coldkey-swap call.
-    fn coldkey_swap_lending_budget(base: Weight, extra: Weight, announced: bool) -> Weight {
-        let fixed = Self::coldkey_swap_weight(base, Self::coldkey_swap_max_work(), 0)
-            .saturating_add(extra)
-            .saturating_add(T::Lending::coldkey_swap_transaction_extension_weight(
-                announced,
-            ));
+    /// Weight budget left for lending after all non-lending work in `swap_coldkey`.
+    fn coldkey_swap_lending_budget() -> Weight {
+        let fixed = Self::coldkey_swap_weight(
+            <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
+            Self::coldkey_swap_max_work(),
+            0,
+        )
+        .saturating_add(T::DbWeight::get().writes(2))
+        .saturating_add(T::Lending::coldkey_swap_transaction_extension_weight());
         T::BlockWeights::get()
             .get(frame_support::dispatch::DispatchClass::Normal)
             .max_extrinsic
@@ -166,11 +168,7 @@ impl<T: Config> Pallet<T> {
             0,
         )
         .saturating_add(T::Lending::coldkey_swap_weight(
-            Self::coldkey_swap_lending_budget(
-                <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
-                T::DbWeight::get().writes(2),
-                false,
-            ),
+            Self::coldkey_swap_lending_budget(),
         ))
         .saturating_add(T::DbWeight::get().writes(2))
     }
@@ -549,12 +547,7 @@ impl<T: Config> Pallet<T> {
             // Keep lending inside its own fitted, measured envelope: unused weight from a
             // light non-lending swap must not make an oversized atomic re-key admissible.
             || T::Lending::coldkey_swap_actual_weight(work.lending_positions).ref_time()
-                > T::Lending::coldkey_swap_weight(Self::coldkey_swap_lending_budget(
-                    <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
-                    T::DbWeight::get().writes(2),
-                    false,
-                ))
-                .ref_time()
+                > T::Lending::coldkey_swap_weight(Self::coldkey_swap_lending_budget()).ref_time()
             || !Self::swap_coldkey_actual_weight(work).all_lte(Self::swap_coldkey_declared_weight())
         {
             return Err((

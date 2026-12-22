@@ -383,8 +383,6 @@ fn pq_to_pq_rotation_preserves_activation_boundary_for_in_flight_messages() {
 		crate::communication::gossip::Action::Discard(cost) => {
 			assert_eq!(cost, crate::communication::cost::PAST_REJECTION);
 		},
-		other => {
-			panic!("expected clean PAST_REJECTION Discard for warp-synced node, got {other:?}")
-		},
+		other => panic!("expected clean PAST_REJECTION Discard for warp-synced node, got {other:?}"),
 	}
 }

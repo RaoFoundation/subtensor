@@ -69,9 +69,8 @@ impl FakeCandidateValidation {
 		use FakeCandidateValidation::*;
 
 		match *self {
-			BackingInvalid | BackingAndApprovalInvalid | BackingValid | BackingAndApprovalValid => {
-				true
-			},
+			BackingInvalid | BackingAndApprovalInvalid | BackingValid | BackingAndApprovalValid =>
+				true,
 			_ => false,
 		}
 	}
@@ -80,10 +79,10 @@ impl FakeCandidateValidation {
 		use FakeCandidateValidation::*;
 
 		match *self {
-			ApprovalInvalid
-			| BackingAndApprovalInvalid
-			| ApprovalValid
-			| BackingAndApprovalValid => true,
+			ApprovalInvalid |
+			BackingAndApprovalInvalid |
+			ApprovalValid |
+			BackingAndApprovalValid => true,
 			_ => false,
 		}
 	}
@@ -129,23 +128,20 @@ pub enum FakeCandidateValidationError {
 impl Into<InvalidCandidate> for FakeCandidateValidationError {
 	fn into(self) -> InvalidCandidate {
 		match self {
-			FakeCandidateValidationError::ExecutionError => {
-				InvalidCandidate::ExecutionError("Malus".into())
-			},
+			FakeCandidateValidationError::ExecutionError =>
+				InvalidCandidate::ExecutionError("Malus".into()),
 			FakeCandidateValidationError::InvalidOutputs => InvalidCandidate::InvalidOutputs,
 			FakeCandidateValidationError::Timeout => InvalidCandidate::Timeout,
 			FakeCandidateValidationError::ParamsTooLarge => InvalidCandidate::ParamsTooLarge(666),
 			FakeCandidateValidationError::CodeTooLarge => InvalidCandidate::CodeTooLarge(666),
-			FakeCandidateValidationError::POVDecompressionFailure => {
-				InvalidCandidate::PoVDecompressionFailure
-			},
+			FakeCandidateValidationError::POVDecompressionFailure =>
+				InvalidCandidate::PoVDecompressionFailure,
 			FakeCandidateValidationError::BadReturn => InvalidCandidate::BadReturn,
 			FakeCandidateValidationError::BadParent => InvalidCandidate::BadParent,
 			FakeCandidateValidationError::POVHashMismatch => InvalidCandidate::PoVHashMismatch,
 			FakeCandidateValidationError::BadSignature => InvalidCandidate::BadSignature,
-			FakeCandidateValidationError::ParaHeadHashMismatch => {
-				InvalidCandidate::ParaHeadHashMismatch
-			},
+			FakeCandidateValidationError::ParaHeadHashMismatch =>
+				InvalidCandidate::ParaHeadHashMismatch,
 			FakeCandidateValidationError::CodeHashMismatch => InvalidCandidate::CodeHashMismatch,
 		}
 	}
@@ -260,7 +256,7 @@ where
 									exec_kind,
 									response_sender,
 								},
-							});
+							})
 						}
 						// Create the fake response with probability `p` if the `PoV` is malicious,
 						// where 'p' defaults to 100% for suggest-garbage-candidate variant.

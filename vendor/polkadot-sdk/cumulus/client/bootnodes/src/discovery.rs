@@ -175,9 +175,9 @@ impl BootnodeDiscovery {
 	/// terminated.
 	async fn maybe_start_discovery(&mut self) -> RelayChainResult<bool> {
 		// Start discovery if it is not currently in progress.
-		if self.key_being_discovered.is_none()
-			&& self.pending_responses.is_empty()
-			&& self.find_node_queries.is_empty()
+		if self.key_being_discovered.is_none() &&
+			self.pending_responses.is_empty() &&
+			self.find_node_queries.is_empty()
 		{
 			// No need to start discovey again if the previous attempt succeeded.
 			if self.succeeded {
@@ -307,8 +307,8 @@ impl BootnodeDiscovery {
 
 		match (response.genesis_hash, response.fork_id) {
 			(genesis_hash, fork_id)
-				if genesis_hash == self.parachain_genesis_hash.as_ref()
-					&& fork_id == self.parachain_fork_id => {},
+				if genesis_hash == self.parachain_genesis_hash.as_ref() &&
+					fork_id == self.parachain_fork_id => {},
 			(genesis_hash, fork_id) => {
 				warn!(
 					target: LOG_TARGET,
