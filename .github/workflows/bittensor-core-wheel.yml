@@ -21,8 +21,7 @@ jobs:
       contents: read
     # Deliberately unprivileged on every event, main pushes included: the build
     # runs a PyPI build backend and crate build scripts, so it never receives
-    # the R2 writer credentials. Compiler output reaches later runs through the
-    # ref-scoped fork tier (main's scope is readable by every pull request).
+    # the R2 writer credentials. Later runs reuse the cached wheel itself.
     timeout-minutes: 60
     env:
       # Not a dot-directory: upload-artifact skips hidden paths.
