@@ -26,6 +26,7 @@ assert_reuse true primitives/safe-math/src/lib.rs
 assert_reuse true docs/guides/local-development.mdx README.md ts-tests/suites/dev/a.test.ts
 assert_reuse true sdk/python/bittensor/__init__.py clones/scripts/clone-mainnet.sh
 assert_reuse true runtime/src/lib.rs website/apps/bittensor-website/package.json
+assert_reuse true runtime/src/lib.rs .github/release-notes/runtime/600.json .cargo/audit.toml .gitignore
 
 # Crates the node compiles and calls natively.
 assert_reuse false pallets/subtensor/runtime-api/src/lib.rs
