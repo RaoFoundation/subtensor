@@ -190,6 +190,8 @@ fast-runtime = [
 	"pallet-subtensor/fast-runtime",
 	"subtensor-runtime-common/fast-runtime",
 ]
+# E2E only, see subtensor-runtime-common.
+two-second-blocks = ["subtensor-runtime-common/two-second-blocks"]
 std = [
 	"bip32/std",
 	"pallet-hashed-accounts/std",

@@ -2422,6 +2422,7 @@ class AppContext:
                             signatories=signatories,
                             threshold=threshold,
                             call_hash=call_hash,
+                            account_mode=ms_helpers.saved_account_mode(preset),
                         )
                     )
                     # Same call, different member: the round-1 confirmation

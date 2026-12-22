@@ -1,5 +1,6 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+# 1.17 lists vendored crates with --locked and rejects their own outdated lock files.
+requires = ["maturin>=1.7,<1.17"]
 build-backend = "maturin"
 
 [project]

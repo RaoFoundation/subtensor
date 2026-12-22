@@ -11,11 +11,15 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# A new push supersedes a pull request's older run. On main every run finishes:
+# each commit that could be released needs its own result.
 concurrency:
-  group: check-rust-${{ github.ref }}
+  group: check-rust-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
+  CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
   RUST_BACKTRACE: full
 
 jobs:

@@ -3,7 +3,8 @@ title: Mainnet clone testing
 description: How CI sudo-upgrades a clone of live mainnet with your runtime, and how to reproduce it locally when it fails.
 ---
 
-Every PR runs the **Clone Upgrade Check** (`runtime-checks.yml`): it
+Every PR, and every push to `main` that could be released, runs the
+**Clone Upgrade Check** (`runtime-checks.yml`): it
 builds your proposed runtime, applies it to a local copy of *real mainnet
 state* via a sudo upgrade, then runs regression tests and the Python SDK
 metadata drift gate against the upgraded chain. This catches problems unit

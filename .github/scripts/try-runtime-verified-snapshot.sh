@@ -30,7 +30,8 @@ resolve() {
   http_uri="${http_uri/#ws:/http:}"
 
   rpc() {
-    curl -fsS -m 30 -H 'Content-Type: application/json' \
+    curl -fsS -m 30 --retry 4 --retry-delay 5 --retry-all-errors \
+      -H 'Content-Type: application/json' \
       -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" \
       "$http_uri"
   }

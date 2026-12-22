@@ -25,6 +25,9 @@ const SUITES = {
     },
 };
 
+// The production runtime, and the same runtime with 2 s blocks for pull requests.
+const SHIELD_RUNTIMES = ["release", "release-2s"];
+
 const BOOLEAN_NAMES = ["evm", "staking", "coldkey_swap", "dev", "subnets", "shield"];
 
 function exactKeys(value, expected, label) {
@@ -140,7 +143,8 @@ export function stripGeneratedShardEnvironments(config) {
     return copy;
 }
 
-export function materializeShardEnvironments(config, manifest) {
+export function materializeShardEnvironments(config, manifest, shieldRuntime = "release") {
+    if (!SHIELD_RUNTIMES.includes(shieldRuntime)) throw new Error(`Unknown Shield runtime: ${shieldRuntime}`);
     const baseConfig = stripGeneratedShardEnvironments(config);
     const shardsByBase = new Map(
         Object.entries(SUITES).map(([suiteName, contract]) => [contract.baseEnvironment, { suiteName, contract }])
@@ -156,6 +160,9 @@ export function materializeShardEnvironments(config, manifest) {
             generated.name = shard.name;
             generated.include = [...shard.files];
             if (selected.suiteName === "shield") {
+                // Only generated shards can leave the production runtime; the
+                // canonical environment keeps what its config declares.
+                generated.envVars = [`SHIELD_RUNTIME=${shieldRuntime}`];
                 generated.vitestArgs = {
                     ...generated.vitestArgs,
                     sequence: { concurrent: true },
@@ -230,7 +237,7 @@ function writeConfig(path, config) {
 
 function usage() {
     throw new Error(
-        "usage: e2e-shard-plan.mjs plan MANIFEST OUTPUT EVM STAKING COLDKEY_SWAP DEV SUBNETS SHIELD | materialize CONFIG MANIFEST | strip CONFIG"
+        "usage: e2e-shard-plan.mjs plan MANIFEST OUTPUT EVM STAKING COLDKEY_SWAP DEV SUBNETS SHIELD | materialize CONFIG MANIFEST [SHIELD_RUNTIME] | strip CONFIG"
     );
 }
 
@@ -244,10 +251,10 @@ function main(argv) {
         appendPlan(outputPath, buildE2EPlan(loadShardManifest(manifestPath), selected));
         return;
     }
-    if (command === "materialize" && args.length === 2) {
-        const [configPath, manifestPath] = args;
+    if (command === "materialize" && (args.length === 2 || args.length === 3)) {
+        const [configPath, manifestPath, shieldRuntime] = args;
         const config = JSON.parse(readFileSync(configPath, "utf8"));
-        writeConfig(configPath, materializeShardEnvironments(config, loadShardManifest(manifestPath)));
+        writeConfig(configPath, materializeShardEnvironments(config, loadShardManifest(manifestPath), shieldRuntime));
         return;
     }
     if (command === "strip" && args.length === 1) {
