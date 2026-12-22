@@ -432,3 +432,30 @@ def test_btcli_msg_commands(tmp_path, monkeypatch):
     assert res.exit_code == 0, res.output
     assert submitted[-1].op == "set_messaging_space"
     assert submitted[-1].moderators == [bob.ss58_address]
+
+    # Human output is borderless and escapes untrusted markup + control bytes safely.
+    tricky = VerifiedMessage(
+        id="0x" + "ef" * 32,
+        author=alice.ss58_address,
+        author_hex="0x" + bytes(alice.public_key).hex(),
+        signer="0x" + bytes(alice.public_key).hex(),
+        time_ms=1_700_000_000_000,
+        data=b"[/nope] [red]lit[/red]\n\x1b[31mraw\x1b[0m",
+        space_id="0x" + "cc" * 32,
+        channel_id=2,
+    )
+
+    async def read_tricky(self, space, **kw):
+        return MessagePage(messages=[tricky], next_cursor=None, truncated=False)
+
+    monkeypatch.setattr(FakeMessaging, "read_public", read_tricky)
+    res = runner.invoke(app, ["msg", "read", "--netuid", "1", "--all-channels"])
+    assert res.exit_code == 0, res.output
+    assert "┏" not in res.output and "┃" not in res.output
+    assert "[/nope] [red]lit[/red]" in res.output
+    assert "\x1b" not in res.output
+    assert "#2" in res.output
+
+    res = runner.invoke(app, ["msg", "spaces"])
+    assert res.exit_code == 0, res.output
+    assert "┏" not in res.output and "general" in res.output

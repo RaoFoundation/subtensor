@@ -69,7 +69,7 @@ def _resolve_optional_account(
 
 def _format_time(time_ms: int) -> str:
     dt = datetime.fromtimestamp(time_ms / 1000.0, tz=timezone.utc)
-    return dt.strftime("%Y-%m-%d %H:%M:%S")
+    return dt.strftime("%Y-%m-%d %H:%M")
 
 
 def _format_bytes(n: int) -> str:
@@ -80,12 +80,6 @@ def _format_bytes(n: int) -> str:
     if n >= 1024:
         return f"{n / 1024:.1f} KiB"
     return f"{n} B"
-
-
-def _short_addr(app_ctx: AppContext, ss58: str) -> str:
-    name = app_ctx.output.address_names.get(ss58)
-    short = f"{ss58[:6]}…{ss58[-4:]}" if len(ss58) > 14 else ss58
-    return f"{name} ({short})" if name else short
 
 
 def _message_text(msg: VerifiedMessage) -> str:
@@ -110,23 +104,37 @@ def _message_record(msg: VerifiedMessage) -> dict[str, Any]:
     return rec
 
 
-def _print_messages(app_ctx: AppContext, title: str, messages: Sequence[VerifiedMessage]) -> None:
+def _print_messages(
+    app_ctx: AppContext,
+    title: str,
+    messages: Sequence[VerifiedMessage],
+    *,
+    show_channel: bool = False,
+) -> None:
     ordered = list(reversed(messages))
-    records = [_message_record(m) for m in ordered]
-    rows = [
-        [_format_time(m.time_ms), _short_addr(app_ctx, m.author), _message_text(m), m.id[:12]]
+    items = [
+        (
+            m.author,
+            _format_time(m.time_ms),
+            _message_text(m),
+            m.channel_id if show_channel else None,
+            _message_record(m),
+        )
         for m in ordered
     ]
-    app_ctx.output.table(title, ["time (utc)", "author", "message", "id"], rows, records=records)
+    app_ctx.output.message_feed(title, items)
 
 
-def _emit_live_message(app_ctx: AppContext, msg: VerifiedMessage) -> None:
-    if app_ctx.output.json_mode:
-        typer.echo(json.dumps(_message_record(msg)))
-        return
-    ts = _format_time(msg.time_ms)
-    who = _short_addr(app_ctx, msg.author)
-    app_ctx.output.message(f"[dim]{ts}[/dim] [bold]{who}[/bold]  {_message_text(msg)}")
+def _emit_live_message(
+    app_ctx: AppContext, msg: VerifiedMessage, *, show_channel: bool = False
+) -> None:
+    app_ctx.output.message_item(
+        msg.author,
+        _format_time(msg.time_ms),
+        _message_text(msg),
+        channel=msg.channel_id if show_channel else None,
+        record=_message_record(msg),
+    )
 
 
 def _space_label(netuid: Optional[int], channel: Optional[int] = None) -> str:
@@ -340,6 +348,8 @@ def public_read(
     )
     channel_id = None if all_channels else (0 if channel is None else channel)
 
+    show_channel = all_channels or by_author_global
+
     if follow:
 
         async def _stream(client):
@@ -357,9 +367,9 @@ def public_read(
             async for event in stream:
                 if event.kind == "page" and event.page is not None:
                     for msg in reversed(event.page.messages):
-                        _emit_live_message(app_ctx, msg)
+                        _emit_live_message(app_ctx, msg, show_channel=show_channel)
                 elif event.kind == "message" and event.message is not None:
-                    _emit_live_message(app_ctx, event.message)
+                    _emit_live_message(app_ctx, event.message, show_channel=show_channel)
 
         with contextlib.suppress(KeyboardInterrupt):
             app_ctx.run(_stream)
@@ -379,7 +389,7 @@ def public_read(
         )
     )
     title = f"posts by {author_filter}" if by_author_global else _space_label(netuid, channel_id)
-    _print_messages(app_ctx, title, page.messages)
+    _print_messages(app_ctx, title, page.messages, show_channel=show_channel)
 
 
 @app.command("spaces")
@@ -393,14 +403,11 @@ def list_spaces(ctx: typer.Context):
     records = []
     for sp in spaces:
         ch_summary = ", ".join(f"#{ch.id} {ch.name} ({ch.post})" for ch in sp.channels)
-        rows.append(
-            [
-                "general" if sp.netuid is None else str(sp.netuid),
-                _short_addr(app_ctx, sp.owner) if sp.owner else "-",
-                ch_summary,
-                str(len(sp.moderators)),
-            ]
+        space_cell: Any = (
+            "general" if sp.netuid is None else app_ctx.output.subnet_text(sp.netuid, symbol=False)
         )
+        owner_cell: Any = app_ctx.output.account_text(sp.owner, kind="coldkey") if sp.owner else "—"
+        rows.append([space_cell, owner_cell, str(len(sp.moderators)), ch_summary])
         records.append(
             {
                 "netuid": sp.netuid,
@@ -410,8 +417,12 @@ def list_spaces(ctx: typer.Context):
                 "moderators": list(sp.moderators),
             }
         )
-    app_ctx.output.table(
-        "messaging spaces", ["space", "owner", "channels", "mods"], rows, records=records
+    app_ctx.output.columns(
+        "messaging spaces",
+        ["space", "owner", "mods", "channels"],
+        rows,
+        records=records,
+        right_align={2},
     )
 
 
@@ -556,10 +567,10 @@ def mod_bans(
     app_ctx: AppContext = ctx_of(ctx)
     _register_book_names(app_ctx)
     bans = app_ctx.run(lambda client: client.messaging.active_bans(netuid))
-    app_ctx.output.table(
+    app_ctx.output.columns(
         f"active bans ({_space_label(netuid)})",
         ["account"],
-        [[addr] for addr in bans],
+        [[app_ctx.output.account_text(addr, kind="coldkey")] for addr in bans],
         records=[{"account": addr} for addr in bans],
     )
 

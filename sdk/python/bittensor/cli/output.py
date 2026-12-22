@@ -2904,6 +2904,51 @@ class Output:
         suffix = "error" if len(records) == 1 else "errors"
         self._out.print(f"[dim]{len(records)} {suffix}[/dim]")
 
+    def message_item(
+        self,
+        author: str,
+        timestamp: str,
+        body: str,
+        *,
+        channel: Optional[int] = None,
+        record: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Render a single message entry (stdout), shared by paged and --follow views."""
+        if self.json_mode:
+            payload = (
+                record
+                if record is not None
+                else {"author": author, "timestamp": timestamp, "text": body}
+            )
+            self._out.print(_json.dumps(payload), markup=False, highlight=False, soft_wrap=True)
+            return
+        header = Text("  ")
+        header.append_text(self.account_text(author, kind="coldkey"))
+        if channel is not None:
+            header.append(f"  #{channel}", style="dim")
+        header.append(f"  {timestamp}", style="dim")
+        self._out.print(header)
+        for line in body.splitlines() or [""]:
+            rendered = _linkify_urls(Text(_single_line_text(line)))
+            self._out.print(Padding(rendered, (0, 0, 0, 4)))
+
+    def message_feed(
+        self,
+        title: str,
+        items: list[tuple[str, str, str, Optional[int], dict[str, Any]]],
+    ) -> None:
+        """Render a message feed as a borderless two-line stream, or a JSON array."""
+        if self.json_mode:
+            self._json([record for _, _, _, _, record in items])
+            return
+        self._print_title(title)
+        if not items:
+            self._out.print("  [dim]none[/dim]")
+            return
+        self._out.print()
+        for author, timestamp, body, channel, record in items:
+            self.message_item(author, timestamp, body, channel=channel, record=record)
+
     def explain_chain(self, matches: list[dict[str, str]]) -> None:
         """Explain exact chain error names: the researched description (trigger
         plus where to check) with the on-chain docs as fallback, and the
