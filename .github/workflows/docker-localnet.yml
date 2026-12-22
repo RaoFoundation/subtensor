@@ -175,6 +175,9 @@ jobs:
           ./scripts/localnet_patch.sh
 
       - name: Build binaries
+        env:
+          # Published images keep the default host tool build.
+          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           export CARGO_BUILD_TARGET="${{ matrix.platform.triple }}"
