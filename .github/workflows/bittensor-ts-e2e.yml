@@ -643,8 +643,8 @@ jobs:
     # same pallets and runtime paths (CheckMetadataHash Mode::Disabled is a
     # no-op in both builds). Pushes and SDK/harness PRs run both lanes.
     if: needs.changes.outputs.release_state_count != '0' && needs.changes.outputs.plain_release != 'false'
-    # The dev suite runs up to three test files in parallel, and each starts its
-    # own node with a 30 s startup limit; one CPU is not enough under load.
+    # The dev suite runs up to six test files in parallel, and each starts its own
+    # node: about 11 s of CPU time, due within 30 s. One CPU is not enough.
     runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
     timeout-minutes: 90
     strategy:
