@@ -464,15 +464,21 @@ fn create_project_cargo_toml(
 
 	let mut wasm_workspace_toml = Table::new();
 
+	let build_override =
+		|opt_level: i64| Table::from_iter([("opt-level".to_string(), opt_level.into())]).into();
+
 	// Add different profiles which are selected by setting `WASM_BUILD_TYPE`.
 	let mut release_profile = Table::new();
 	release_profile.insert("panic".into(), "abort".into());
 	release_profile.insert("lto".into(), "thin".into());
+	// Unoptimized proc macros take seconds to expand a large pallet.
+	release_profile.insert("build-override".into(), build_override(3));
 
 	let mut production_profile = Table::new();
 	production_profile.insert("inherits".into(), "release".into());
 	production_profile.insert("lto".into(), "fat".into());
 	production_profile.insert("codegen-units".into(), 1.into());
+	production_profile.insert("build-override".into(), build_override(0));
 
 	let mut dev_profile = Table::new();
 	dev_profile.insert("panic".into(), "abort".into());

@@ -160,6 +160,8 @@ jobs:
           # archive target/ cleanly.
           RUNNER_ALLOW_RUNASROOT: ${{ matrix.target == 'x86_64' && '1' || '' }}
           CARGO_INCREMENTAL: "0"
+          # Published wheels keep the default host tool build.
+          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         with:
           working-directory: sdk/bittensor-core-py
           command: build
@@ -373,6 +375,8 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         env:
           CARGO_INCREMENTAL: "0"
+          # Published wheels keep the default host tool build.
+          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         with:
           working-directory: sdk/bittensor-core-py
           command: build
