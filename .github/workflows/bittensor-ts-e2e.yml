@@ -5,8 +5,10 @@ on:
   push:
     branches: [staging, main]
 
+# A new push supersedes a pull request's older run. On main every run finishes:
+# each commit that could be released needs its own result.
 concurrency:
-  group: bittensor-ts-checks-${{ github.ref }}
+  group: bittensor-ts-checks-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:
