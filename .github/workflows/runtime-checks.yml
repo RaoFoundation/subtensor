@@ -595,18 +595,19 @@ jobs:
 
   sdk-protected-e2e:
     name: SDK protected-account E2E
-    needs: [changes, build-node-release, bittensor-core-wheel]
+    # Starts with the wheel and waits for the node after its own set-up.
+    needs: [changes, bittensor-core-wheel]
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: ci-standard
-    timeout-minutes: 45
+    timeout-minutes: 105
+    permissions:
+      contents: read
+      # Waiting for the node reads this run's jobs and artifacts.
+      actions: read
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: node-subtensor-release-${{ github.sha }}
-          path: target/release
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: bittensor-core-wheel
@@ -620,6 +621,18 @@ jobs:
           fi
           PATH="$HOME/.local/bin:$PATH" .github/scripts/sync-sdk-with-core-wheel.sh \
             "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
+      - name: Wait for release node + runtime wasm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/wait-for-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
+            "build release node" /dev/null
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: node-subtensor-release-${{ github.sha }}
+          path: target/release
+
       - name: Test protected-account CLI on a disposable chain
         env:
           E2E_EVIDENCE_DIR: ${{ runner.temp }}/protected-cli-evidence
@@ -729,12 +742,14 @@ jobs:
   # run in parallel. A live scrape retains the combined sequential path.
   clone-upgrade:
     name: clone-upgrade (${{ matrix.phase }})
-    needs: [changes, clone-plan, build-node-release, bittensor-core-wheel]
+    # Not queued behind the node build: the snapshot restore and installs overlap
+    # the compile, and the job waits for the node before it starts the clone.
+    needs: [changes, clone-plan, bittensor-core-wheel]
     runs-on: ci-standard
     if: >-
       (github.event_name != 'pull_request' || needs.changes.outputs.runtime == 'true') &&
       !contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade')
-    timeout-minutes: 90
+    timeout-minutes: 150
     permissions:
       contents: read
       # Cross-run artifact download (the nightly mainnet snapshot).
@@ -746,15 +761,6 @@ jobs:
       matrix: ${{ fromJSON(needs.clone-plan.outputs.matrix || '{"phase":["combined"]}') }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Download release node + runtime wasm
-        uses: actions/download-artifact@v4
-        with:
-          name: node-subtensor-release-${{ github.sha }}
-          path: target/release
-
-      - name: Make node binary executable
-        run: chmod +x target/release/node-subtensor
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -818,6 +824,36 @@ jobs:
           echo "KEEP_CLONE_DATA=1" >> "$GITHUB_ENV"
           echo "CLONE_CHECKPOINT=$checkpoint" >> "$GITHUB_ENV"
 
+      - name: Install clone test dependencies
+        working-directory: clones/js-tests
+        run: npm ci
+
+      # Only the remaining/combined phases run the SDK drift check.
+      - name: Download bittensor-core wheel
+        if: >-
+          matrix.phase != 'pristine' &&
+          (github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true')
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bittensor-core-wheel
+          path: ${{ runner.temp }}/bittensor-core-wheel
+
+      - name: Wait for release node + runtime wasm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/wait-for-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
+            "build release node" /dev/null
+
+      - name: Download release node + runtime wasm
+        uses: actions/download-artifact@v4
+        with:
+          name: node-subtensor-release-${{ github.sha }}
+          path: target/release
+
+      - name: Make node binary executable
+        run: chmod +x target/release/node-subtensor
+
       - name: Create mainnet clone
         if: needs.clone-plan.outputs.use_snapshot != 'true'
         # No-op when the snapshot restored the chainspec; otherwise scrapes
@@ -839,20 +875,6 @@ jobs:
           ./clones/scripts/local-clone-checkpoint.sh create "$checkpoint"
           echo "KEEP_CLONE_DATA=1" >> "$GITHUB_ENV"
           echo "CLONE_CHECKPOINT=$checkpoint" >> "$GITHUB_ENV"
-
-      - name: Install clone test dependencies
-        working-directory: clones/js-tests
-        run: npm ci
-
-      # Only the remaining/combined phases run the SDK drift check.
-      - name: Download bittensor-core wheel
-        if: >-
-          matrix.phase != 'pristine' &&
-          (github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true')
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: bittensor-core-wheel
-          path: ${{ runner.temp }}/bittensor-core-wheel
 
       - name: Run clone regression phase
         env:
