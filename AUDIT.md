@@ -613,31 +613,22 @@ reported, and tells the vault to release only what it burned. Checked end to end
   position can read a few rao lower after other accounts staked or unstaked there,
   and an unstake can free a rao less than it was asked for. A sale is then paid that
   much less, and a shortfall above the tolerance fails the sale. Tests
-  `a_basket_whose_stake_moved_takes_no_order_until_its_weights_follow`,
-  `a_full_basket_follows_a_validator_to_its_new_hotkey` and
+  `a_basket_follows_its_validator_to_a_new_hotkey`,
+  `a_new_validator_at_the_uid_of_one_that_left_gets_its_own_basket` and
   `the_rounding_of_the_staking_pallet_does_not_stop_a_basket`.
 - **I64.** A basket's list has one to eight validators, each once, with weights that
   add up to one and are each within the validator's largest share
-  (`ensure_well_formed_weights`, `do_try_state`). Root's new list keeps every
-  validator of the list in force at which the basket has stake
-  (`ensure_valid_weights`). A validator leaves the list when it has weight zero and
-  holds nothing, or when root's list leaves it out. When a list comes into force, the
-  validators of the new list and those that it leaves out must hold together what the
-  hub left staked (`ensure_stake_holds`), and what the basket has at a validator that
-  the list leaves out is unstaked to the basket's account in that rebalance
-  (`do_rebalance_basket`). So no stake of the basket is left out of its count by a
-  change of the list. What the
+  (`ensure_well_formed_weights`, `do_try_state`). Since runtime 605 no call sets a new
+  list: the hub opens each basket with one validator. A validator leaves the list when
+  it has weight zero and holds nothing. What the
   basket earned at a validator that left, and did not claim, is still claimed: a
   harvest takes any validator, and at one that is not in the list the hub unstakes
   what the basket has there to the basket's account, where it counts
-  (`do_harvest_basket`). Tests `only_the_admin_opens_a_basket_and_sets_its_terms`,
-  `new_weights_wait_out_their_delay_and_come_into_force_at_a_rebalance`,
+  (`do_harvest_basket`). Tests `only_the_admin_sets_the_terms_of_the_baskets`,
   `a_validator_that_leaves_takes_no_stake_with_it`,
-  `what_is_at_a_validator_that_a_new_list_leaves_out_comes_to_the_basket`,
   `what_a_basket_earned_at_a_validator_that_left_is_harvested` and
   `a_harvest_whose_claim_fails_changes_nothing`.
-- **I65.** New weights come into force no sooner than `BasketWeightDelay` blocks after
-  root set them, and only at a rebalance. A basket is rebalanced at most once in
+- **I65.** A basket's weights are those it opened with; no call changes them. A basket is rebalanced at most once in
   `BasketPeriod` blocks. A rebalance that would lose more than 0.5% of what it moves
   changes nothing. Tests `anyone_rebalances_a_basket_once_in_a_basket_period` and
   `a_rebalance_that_loses_more_than_the_limit_changes_nothing`.
@@ -718,7 +709,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
 
   Tests `the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys`,
   `the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys`,
-  `a_list_that_the_basket_account_has_no_room_for_does_not_come_into_force`, and on
+  and on
   the production runtime `the_heaviest_calls_of_a_basket_fit_in_a_block` and
   `a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit`.
 - **I72.** A basket opens only at an account that stakes nowhere and owns no hotkey
@@ -1314,6 +1305,6 @@ first five lines by itself and reports the second and the fifth. No line needs r
 | A relayer's account is low on one chain | The relayer's metric `hyperlane_wallet_balance`. Messages wait longer | The operator sends ETH on the spoke or TAO on Bittensor's EVM. See [operate the bridge](docs/guides/bridge-operations.mdx) |
 | The portal has no coin for the transport's charge | Deposits and sales revert with `TransportNotFunded`. `Portal.transportFee()` is above the portal's balance | Anyone sends the portal coin |
 | A window of a chain is used up | Orders are refunded with `RateLimited`, and the portal refuses deposits. `btcli bridge limits` shows what each window admits now | It refills over one hour. Root raises the rate (`Rails.set_bridge_limits`), and the timelock raises the portal's ceiling first if the rate is above it |
-| A basket takes no order | Orders are refunded with `BasketImpaired`. `RailsApi.basket_stakes` shows a validator that holds nothing | Root lists the hotkey that holds the stake (`Rails.set_basket_weights`). After 48 hours anyone rebalances (`Rails.rebalance_basket`) |
-| A new list of a basket does not come into force | `Rails.rebalance_basket` fails with `TooManyStakingHotkeys`. `SubtensorModule.StakingHotkeys` of the basket's account has 64 hotkeys | Root sets a list among the validators that the account stakes at (`Rails.set_basket_weights`), or opens a new basket (risk 57) |
+| A basket takes no order | Orders are refunded with `BasketImpaired`. `RailsApi.basket_stakes` shows a validator that holds nothing | Within a few blocks the walk of the baskets finds the new hotkey at the validator's uid and the basket follows it (`BasketFollowedHotkey`). A basket of several validators stays impaired: root can only leave it to sales |
+| A new list of a basket does not come into force | `Rails.rebalance_basket` fails with `TooManyStakingHotkeys`. `SubtensorModule.StakingHotkeys` of the basket's account has 64 hotkeys | Cannot happen to a basket of the hub: it stakes at one validator |
 | A basket's stake has earned and nobody claimed | `RailsApi.basket_rate` does not rise | The keeper: `Rails.harvest_basket(basket, validator)`, for each validator, and once for a validator that left the list. It asks first what a claim would bring (`BetaBasketRuntimeApi.get_basket_claim_preview` with the basket's account), and harvests when that is `MinHarvest` or more and worth the fee. A harvest that would bring less fails with `HarvestTooSmall`. See [operate the bridge](docs/guides/bridge-operations.mdx) |

@@ -825,17 +825,26 @@ basket. So the check allows a shortfall of one part in 10,000 of what the hub le
 staked. Rounding moves single rao, and a hotkey swap moves all that the basket has at
 the validator.
 
-**Weights and caps.** Each validator has a weight, and two caps: the largest part of
-the basket's stake that may be there, and the most TAO. The caps bound what a purchase
-or a rebalance puts at a validator. They never force stake out. A purchase that the
-caps leave no room for is refunded. Root sets the validators, weights and caps
-(`Rails.set_basket_weights`). They come into force no sooner than 48 hours later, at a
-rebalance. A validator that leaves gets the weight zero: its stake moves out, and it
-leaves the list when it holds nothing. A new list names every validator at which the
-basket has stake. It can leave out a validator at which the basket has nothing. The
-basket can have stake there again when the list comes into force, by a purchase or a
-gift in the 48 hours: the rebalance then unstakes it to the basket's account and
-stakes it by the new weights. So no change of the list leaves stake out of the count.
+**Which baskets.** The baskets of the rails are Bittensor's own root-validator
+baskets. The hub walks root's uids on idle, a few a block, and opens a basket for each
+root validator that has none: all of its stake at that validator, named "beta" and the
+validator's on-chain identity, with a symbol of "beta" and up to six capitals of that
+name. Root can keep a validator out (`Rails.set_basket_blocked`) and sets the cap of new
+baskets and how many the hub lists in a block (`Rails.set_basket_rules`). The hub lists
+each basket on every started bridge at the address where the portal creates its token,
+from the portal's basket token code (`Rails.set_basket_token_code`). A basket takes
+purchases while its validator is on root and not kept out; otherwise it takes sales
+only. A validator that swaps its hotkey keeps its uid: the walk finds the new hotkey
+there with the basket's stake at it, and the basket follows. A token's name is fixed
+when the basket opens, as the portal renames only alpha tokens.
+
+**Weights and caps.** Each validator of a basket has a weight, and two caps: the
+largest part of the basket's stake that may be there, and the most TAO. A basket that
+the hub opens has one validator, with all the weight and no cap below the basket's own.
+The code takes up to eight: a basket that root opened at several validators before
+runtime 605 keeps its list and takes sales only. A validator of weight zero is on its
+way out: a rebalance moves its stake to the others, and it leaves the list when it
+holds nothing.
 
 **The rebalance.** At most once in a basket period, by anyone. It fails as a whole if
 it would lose more than 0.5% of what it moves. On root a move loses nothing. The limit
