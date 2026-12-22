@@ -5,6 +5,7 @@ import {useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from 
 import {LiveConnectBar, MockConnectBar} from './components/ConnectBar';
 import {ErrorBanner} from './components/ErrorBanner';
 import {OrderHistoryList, OrderStepper} from './components/OrderStepper';
+import {WatchToken} from './components/WatchToken';
 import {ReviewScreen, buildReview} from './components/ReviewScreen';
 import {ScenarioPanel} from './components/ScenarioPanel';
 import {CapsMeter, TrustPanel} from './components/TrustPanel';
@@ -1054,6 +1055,9 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               config={config}
               account={account}
             />
+            {kind === 'live' && token && (mode === 'tao' || mode === 'token' || mode === 'basket') && (
+              <WatchToken token={token} label='Add token to wallet' />
+            )}
           </Panel>
 
           {ready && (
