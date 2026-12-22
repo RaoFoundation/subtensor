@@ -3,9 +3,10 @@
 # write its `id` and `digest` to OUTPUT_FILE. Lets a job do its own set-up while
 # the artifact is still being built, instead of being queued after the build.
 #
-# Fails as soon as the producing job ends without uploading it. Repeated
-# requests are conditional: GitHub does not count unchanged (304) replies
-# against the API rate limit.
+# Fails within a minute after the producing job ends without uploading it.
+# Repeated requests are conditional: GitHub does not count unchanged (304)
+# replies against the API rate limit, which all jobs of the repository share.
+# The list of jobs changes all the time, so it is read less often.
 
 set -euo pipefail
 
@@ -21,7 +22,7 @@ output_file=$3
 
 run_url="${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 poll_seconds=${ARTIFACT_POLL_SECONDS:-2}
-producer_poll_seconds=${PRODUCER_POLL_SECONDS:-20}
+producer_poll_seconds=${PRODUCER_POLL_SECONDS:-60}
 timeout_seconds=${ARTIFACT_WAIT_TIMEOUT_SECONDS:-3600}
 
 tmp=$(mktemp -d)

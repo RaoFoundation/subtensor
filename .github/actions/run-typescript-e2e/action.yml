@@ -49,39 +49,22 @@ runs:
     - name: Set up test dependencies
       uses: ./.github/actions/typescript-e2e-dependencies
 
-    - name: Wait for bittensor-ts build
-      id: sdk
+    # These arrive in an order that depends on the change, so both are fetched
+    # while the steps below do what they can.
+    - name: Start fetching the node and bittensor-ts
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-      run: .github/scripts/wait-for-run-artifact.sh bittensor-ts "Build bittensor-ts package" "$GITHUB_OUTPUT"
-
-    - name: Try host cache for bittensor-ts build
-      id: sdk-cache
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
+        NODE: ${{ steps.artifacts.outputs.node }}
+        NODE_JOB: ${{ steps.artifacts.outputs.node_job }}
+        # Up to three waits of one job poll GitHub at the same time.
+        ARTIFACT_POLL_SECONDS: 3
       run: |
-        .github/scripts/download-run-artifact.sh \
-          "${{ steps.sdk.outputs.id }}" \
-          bittensor-ts \
-          "${{ steps.sdk.outputs.digest }}" \
-          "${{ runner.temp }}/bittensor-ts" \
-          "$GITHUB_OUTPUT"
-
-    - name: Download bittensor-ts build
-      if: steps.sdk-cache.outputs.local != 'true'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-      with:
-        name: bittensor-ts
-        path: ${{ runner.temp }}/bittensor-ts
-
-    - name: Extract bittensor-ts build
-      shell: bash
-      run: |
-        tar -xzf "$RUNNER_TEMP/bittensor-ts/bittensor-ts-build.tar.gz" -C sdk/bittensor-ts
-        test -s sdk/bittensor-ts/dist/index.js
-        test -s sdk/bittensor-ts/native.cjs
+        action=.github/actions/run-typescript-e2e
+        "$action/background.sh" start node \
+          "$action/fetch-artifact.sh" "node-subtensor-$NODE" "$NODE_JOB" target/release
+        "$action/background.sh" start sdk \
+          "$action/fetch-artifact.sh" bittensor-ts "Build bittensor-ts package" "$RUNNER_TEMP/bittensor-ts"
 
     - name: Wait for metadata-hash runtime
       id: runtime
@@ -114,15 +97,11 @@ runs:
         path: ${{ runner.temp }}/metadata-hash-runtime
 
     # Without an early runtime, the descriptors need the wasm that comes with
-    # the node, so the node is fetched first; see the matching step below.
-    - name: Fetch node before descriptors
+    # the node, so they wait for it; see the matching step below.
+    - name: Wait for node before descriptors
       if: steps.artifacts.outputs.early_runtime == ''
       shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-        NODE: ${{ steps.artifacts.outputs.node }}
-        NODE_JOB: ${{ steps.artifacts.outputs.node_job }}
-      run: .github/actions/run-typescript-e2e/fetch-node.sh "$NODE" "$NODE_JOB"
+      run: .github/actions/run-typescript-e2e/background.sh wait node
 
     - name: Compute PAPI descriptor cache key
       id: papi-key
@@ -178,14 +157,10 @@ runs:
         test -s .papi/descriptors/dist/index.mjs
         test -e node_modules/@polkadot-api/descriptors
 
-    - name: Fetch node
+    - name: Wait for node
       if: steps.artifacts.outputs.early_runtime != ''
       shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-        NODE: ${{ steps.artifacts.outputs.node }}
-        NODE_JOB: ${{ steps.artifacts.outputs.node_job }}
-      run: .github/actions/run-typescript-e2e/fetch-node.sh "$NODE" "$NODE_JOB"
+      run: .github/actions/run-typescript-e2e/background.sh wait node
 
     # The node may come from the base commit (build-node-reusing-base.py), so
     # `dev` and `local` chains take this revision's runtime from the artifact.
@@ -216,6 +191,14 @@ runs:
         fi
         test -s "$wasm"
         echo "SUBTENSOR_LOCALNET_RUNTIME_WASM=$wasm" >> "$GITHUB_ENV"
+
+    - name: Unpack bittensor-ts build
+      shell: bash
+      run: |
+        .github/actions/run-typescript-e2e/background.sh wait sdk
+        tar -xzf "$RUNNER_TEMP/bittensor-ts/bittensor-ts-build.tar.gz" -C sdk/bittensor-ts
+        test -s sdk/bittensor-ts/dist/index.js
+        test -s sdk/bittensor-ts/native.cjs
 
     - name: Install lsof (dev foundation RPC port discovery)
       if: inputs.test == 'dev'
