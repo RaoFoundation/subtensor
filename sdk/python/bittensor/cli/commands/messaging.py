@@ -73,11 +73,19 @@ def _format_time(time_ms: int) -> str:
 
 
 def _format_bytes(n: int) -> str:
+    if n >= 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024 * 1024):.2f} GiB"
     if n >= 1024 * 1024:
         return f"{n / (1024 * 1024):.2f} MiB"
     if n >= 1024:
         return f"{n / 1024:.1f} KiB"
     return f"{n} B"
+
+
+def _short_addr(app_ctx: AppContext, ss58: str) -> str:
+    name = app_ctx.output.address_names.get(ss58)
+    short = f"{ss58[:6]}…{ss58[-4:]}" if len(ss58) > 14 else ss58
+    return f"{name} ({short})" if name else short
 
 
 def _message_text(msg: VerifiedMessage) -> str:
@@ -105,7 +113,10 @@ def _message_record(msg: VerifiedMessage) -> dict[str, Any]:
 def _print_messages(app_ctx: AppContext, title: str, messages: Sequence[VerifiedMessage]) -> None:
     ordered = list(reversed(messages))
     records = [_message_record(m) for m in ordered]
-    rows = [[_format_time(m.time_ms), m.author, _message_text(m), m.id[:14]] for m in ordered]
+    rows = [
+        [_format_time(m.time_ms), _short_addr(app_ctx, m.author), _message_text(m), m.id[:12]]
+        for m in ordered
+    ]
     app_ctx.output.table(title, ["time (utc)", "author", "message", "id"], rows, records=records)
 
 
@@ -114,7 +125,8 @@ def _emit_live_message(app_ctx: AppContext, msg: VerifiedMessage) -> None:
         typer.echo(json.dumps(_message_record(msg)))
         return
     ts = _format_time(msg.time_ms)
-    app_ctx.output.message(f"[dim]{ts}[/dim] [bold]{msg.author}[/bold]  {_message_text(msg)}")
+    who = _short_addr(app_ctx, msg.author)
+    app_ctx.output.message(f"[dim]{ts}[/dim] [bold]{who}[/bold]  {_message_text(msg)}")
 
 
 def _space_label(netuid: Optional[int], channel: Optional[int] = None) -> str:
@@ -384,7 +396,7 @@ def list_spaces(ctx: typer.Context):
         rows.append(
             [
                 "general" if sp.netuid is None else str(sp.netuid),
-                sp.owner or "-",
+                _short_addr(app_ctx, sp.owner) if sp.owner else "-",
                 ch_summary,
                 str(len(sp.moderators)),
             ]
