@@ -21,6 +21,13 @@ base node can run the new wasm. On success the base node is installed at
 --node next to the freshly built wasm; on any failure the full cargo build
 runs instead, so the job never produces a weaker artifact than before.
 
+The runtime build script writes the wasm of every feature set to the same
+directory, target/<profile>/wbuild, so a hydrated target directory holds only the
+last one built and Cargo reruns the script (and rebuilds the native runtime and
+the node on top) for all others, even when no runtime source changed. The
+seed therefore also keeps each feature set's files in
+wbuild-variants/<features>; the matching set is put in place before cargo runs.
+
 Writes `node_source=base|built` to $GITHUB_OUTPUT when it is set.
 """
 
@@ -62,6 +69,28 @@ def append(env_name: str, text: str) -> None:
 def finish(source: str, summary: str) -> None:
     append("GITHUB_OUTPUT", f"node_source={source}\n")
     append("GITHUB_STEP_SUMMARY", f"### Node binary\n- {summary}\n")
+
+
+def option(cargo: list[str], name: str, default: str = "") -> str:
+    """The value of a cargo option given as `--name value` or `--name=value`."""
+    for index, argument in enumerate(cargo):
+        if argument == name:
+            return cargo[index + 1]
+        if argument.startswith(f"{name}="):
+            return argument.partition("=")[2]
+    return default
+
+
+def restore_runtime_variant(cargo: list[str]) -> None:
+    """Put the seed's wasm files for this feature set where cargo expects them."""
+    profile = "release" if "--release" in cargo else option(cargo, "--profile")
+    features = sorted(option(cargo, "--features").replace(",", " ").split())
+    output = Path("target", profile)
+    variant = output / "wbuild-variants" / ("+".join(features) or "default")
+    if not profile or not variant.is_dir():
+        return
+    # Cargo compares modification times, so they must survive the copy.
+    shutil.copytree(variant, output / "wbuild", dirs_exist_ok=True)
 
 
 def full_build(cargo: list[str]) -> int:
@@ -147,6 +176,7 @@ def main() -> int:
     cargo = args.cargo[1:] if args.cargo[:1] == ["--"] else args.cargo
     if not cargo or cargo[0] != "cargo":
         parser.error("expected `-- cargo ...`")
+    restore_runtime_variant(cargo)
 
     if args.wasm_out is not None and not args.wasm_only:
         parser.error("--wasm-out needs --wasm-only")
