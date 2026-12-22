@@ -1,0 +1,32 @@
+# Copied from sc-network-statement 0.38.1 on crates.io and adapted for Subtensor's
+# statement store. Dependencies point at vendor/polkadot-sdk and are explicit because
+# this crate is excluded from the workspace.
+[package]
+description = "Substrate statement protocol"
+name = "sc-network-statement"
+version = "0.38.1"
+license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
+authors = ["Parity Technologies <admin@parity.io>"]
+edition = "2021"
+homepage = "https://paritytech.github.io/polkadot-sdk/"
+repository = "https://github.com/paritytech/polkadot-sdk.git"
+documentation = "https://docs.rs/sc-network-statement"
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[dependencies]
+array-bytes = "6.2.2"
+async-channel = "1.8.0"
+codec = { package = "parity-scale-codec", version = "3.7.5", features = ["derive"] }
+futures = "0.3.31"
+governor = "0.6.0"
+log = "0.4.22"
+prometheus-endpoint = { package = "substrate-prometheus-endpoint", path = "../polkadot-sdk/substrate/utils/prometheus" }
+sc-network = { path = "../polkadot-sdk/substrate/client/network" }
+sc-network-sync = { path = "../polkadot-sdk/substrate/client/network/sync" }
+sc-network-types = { path = "../polkadot-sdk/substrate/client/network/types" }
+sp-consensus = { path = "../polkadot-sdk/substrate/primitives/consensus/common" }
+sp-runtime = { path = "../polkadot-sdk/substrate/primitives/runtime" }
+subtensor-statement = { path = "../../primitives/statement" }
+tokio = { version = "1.45.0", default-features = false, features = ["rt", "sync", "time"] }

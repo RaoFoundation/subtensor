@@ -381,6 +381,7 @@ pub mod pallet {
     use crate::subnets::emission_weights::{EmissionWeightsVec, GammaEmission};
     use crate::subnets::leasing::{LeaseId, SubnetLeaseOf};
     use crate::subnets::subnet::NetworkRegistrationInfo;
+    use crate::utils::messaging::MessagingSpaceConfig;
     use crate::weights::WeightInfo;
     use crate::{
         DEFAULT_MAX_TIMELOCKED_COMMITS_PER_HOTKEY, MAX_ASSOCIATED_UIDS_PER_EVM_ADDRESS,
@@ -428,6 +429,24 @@ pub mod pallet {
 
     /// Minimum balance required to perform a coldkey swap
     pub const MIN_BALANCE_TO_PERFORM_COLDKEY_SWAP: TaoBalance = TaoBalance::new(100_000_000); // 0.1 TAO in RAO
+
+    /// Stake value at which an account satisfies `PostRule::Staked` and earns stake budget (0.1 TAO in RAO).
+    pub const MESSAGING_MIN_STAKE: TaoBalance = TaoBalance::new(100_000_000);
+
+    /// Messaging storage budget per TAO staked (256 KiB / TAO).
+    pub const MESSAGING_BUDGET_PER_TAO: u64 = 256 * 1024;
+    /// Maximum per-account storage budget (64 MiB, reached at 256 TAO).
+    pub const MESSAGING_BUDGET_CAP: u64 = 64 * 1024 * 1024;
+    /// Minimum storage budget for an account meeting `MESSAGING_MIN_STAKE` (256 KiB).
+    pub const MESSAGING_BUDGET_FLOOR: u64 = 256 * 1024;
+    /// Storage budget floor for a registered neuron on any active subnet (1 MiB).
+    pub const MESSAGING_BUDGET_NEURON: u64 = 1024 * 1024;
+    /// Maximum number of channels per public messaging space.
+    pub const MESSAGING_MAX_CHANNELS: u32 = 32;
+    /// Maximum UTF-8 byte length of a public channel name.
+    pub const MESSAGING_MAX_CHANNEL_NAME: u32 = 32;
+    /// Maximum number of extra moderators listed on a public space.
+    pub const MESSAGING_MAX_MODERATORS: u32 = 16;
 
     /// Minimum commit reveal periods
     pub const MIN_COMMIT_REVEAL_PEROIDS: u64 = 1;
@@ -3684,6 +3703,16 @@ pub mod pallet {
     #[pallet::storage]
     pub type IdentitiesV2<T: Config> =
         StorageMap<_, Blake2_128Concat, T::AccountId, ChainIdentityOfV2, OptionQuery>;
+
+    /// MAP ( Option<netuid> ) --> messaging space configuration (`None` = general space)
+    #[pallet::storage]
+    pub type MessagingSpaces<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        Option<NetUid>,
+        MessagingSpaceConfig<T::AccountId>,
+        OptionQuery,
+    >;
 
     /// MAP ( netuid ) --> SubnetIdentityOfV3
     #[pallet::storage]

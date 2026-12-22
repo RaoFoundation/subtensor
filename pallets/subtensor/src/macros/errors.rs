@@ -531,5 +531,7 @@ mod errors {
         InvalidPoolLiquidityTaxBps,
         /// Staker-yield EMA half-life must be at least one block.
         InvalidStakerYieldHalfLife,
+        /// A messaging space configuration is invalid (empty/unsorted channels, bad name, duplicate moderators).
+        InvalidMessagingSpace,
     }
 }

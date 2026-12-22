@@ -64,6 +64,9 @@ pub enum ProxyType {
     /// principal's root stake as short collateral and put that stake at risk.
     /// Never root lending admin calls.
     Lending,
+    /// Sign off-chain account messaging statements on behalf of the principal.
+    /// Permits no on-chain extrinsics.
+    Messaging,
 }
 
 impl TryFrom<u8> for ProxyType {
@@ -95,6 +98,7 @@ impl TryFrom<u8> for ProxyType {
             21 => Ok(Self::Lock),
             22 => Ok(Self::GammaSpend),
             23 => Ok(Self::Lending),
+            24 => Ok(Self::Messaging),
             _ => Err(()),
         }
     }
@@ -127,6 +131,7 @@ impl From<ProxyType> for u8 {
             ProxyType::Lock => 21,
             ProxyType::GammaSpend => 22,
             ProxyType::Lending => 23,
+            ProxyType::Messaging => 24,
         }
     }
 }
@@ -279,7 +284,7 @@ mod tests {
                 "{proxy_type:?} SCALE index"
             );
         }
-        assert_eq!(seen, 24, "ProxyType variant count");
+        assert_eq!(seen, 25, "ProxyType variant count");
     }
 
     #[test]
@@ -295,10 +300,13 @@ mod tests {
         assert_eq!(ProxyType::try_from(22), Ok(ProxyType::GammaSpend));
         assert_eq!(u8::from(ProxyType::Lending), 23);
         assert_eq!(ProxyType::try_from(23), Ok(ProxyType::Lending));
-        assert_eq!(ProxyType::try_from(24), Err(()));
+        assert_eq!(u8::from(ProxyType::Messaging), 24);
+        assert_eq!(ProxyType::try_from(24), Ok(ProxyType::Messaging));
+        assert_eq!(ProxyType::try_from(25), Err(()));
         assert!(!ProxyType::Validate.is_deprecated());
         assert!(!ProxyType::Weights.is_deprecated());
         assert!(!ProxyType::Lock.is_deprecated());
         assert!(!ProxyType::Lending.is_deprecated());
+        assert!(!ProxyType::Messaging.is_deprecated());
     }
 }

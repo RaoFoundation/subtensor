@@ -1,0 +1,26 @@
+[package]
+name = "subtensor-statement-store"
+version = "0.1.0"
+description = "Disk-backed chain-gated statement store, Negentropy sync, and RPC"
+edition.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+codec = { workspace = true, features = ["std"] }
+jsonrpsee = { workspace = true, features = ["server", "macros"] }
+log = { workspace = true, features = ["std"] }
+negentropy = "0.5.3"
+parity-db.workspace = true
+parking_lot.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+sp-core = { workspace = true, features = ["std", "serde"] }
+subtensor-statement = { workspace = true, features = ["serde", "std"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

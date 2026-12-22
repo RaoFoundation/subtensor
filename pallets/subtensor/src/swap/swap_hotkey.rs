@@ -718,6 +718,8 @@ impl<T: Config> Pallet<T> {
         // 5. Retire the old key only when its stake moves too.
         if !keep_stake {
             hotkeys.retain(|hk| *hk != *old_hotkey);
+            let (mod_reads, mod_writes) = Self::rewrite_messaging_moderator(old_hotkey, new_hotkey);
+            weight.saturating_accrue(T::DbWeight::get().reads_writes(mod_reads, mod_writes));
         }
         OwnedHotkeys::<T>::insert(coldkey, hotkeys);
 

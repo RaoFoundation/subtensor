@@ -1187,5 +1187,10 @@ mod events {
             /// Conviction-locked collateral consumed by the sale.
             amount: AlphaBalance,
         },
+        /// A public messaging space's channels or moderators were updated.
+        MessagingSpaceSet {
+            /// The subnet, or `None` for the general space.
+            netuid: Option<NetUid>,
+        },
     }
 }

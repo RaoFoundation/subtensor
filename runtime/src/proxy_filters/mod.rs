@@ -85,7 +85,7 @@ type ValidateAllowed = (WeightCalls, NeuronServingCalls, CommitmentCalls);
 /// `terminate_lease`, which `FrozenEcAllowedCalls` rejects before this check.
 /// Fund-neutral calls remain available: weight setting, subnet owner and
 /// root hyperparameters, serving, child keys, takes, identity, deposit-free
-/// commitments and POW registration. Utility batches and `Proxy::proxy` are
+/// commitments, messaging space config and POW registration. Utility batches and `Proxy::proxy` are
 /// allowed only when every inner call is; every other wrapper (Multisig, Sudo,
 /// Scheduler, `dispatch_as`, MEV Shield) stays frozen.
 type FrozenEcInnerAllowed = (
@@ -98,6 +98,7 @@ type FrozenEcInnerAllowed = (
     SubtensorCommonCalls,
     PowRegistrationCalls,
     CommitmentCalls,
+    MessagingSpaceCalls,
 );
 
 /// Bound on wrapper nesting the freeze filter will look through.
@@ -208,8 +209,12 @@ type NonCriticalAllowed = (
 );
 
 fn supports_recipient_guards(proxy_type: &ProxyType) -> bool {
-    // Hotkey-operation grants cannot move funds and deliberately exclude wrappers.
-    !proxy_type.is_deprecated() && !matches!(proxy_type, ProxyType::Validate | ProxyType::Weights)
+    // Hotkey-operation and off-chain messaging grants cannot move funds and exclude wrappers.
+    !proxy_type.is_deprecated()
+        && !matches!(
+            proxy_type,
+            ProxyType::Validate | ProxyType::Weights | ProxyType::Messaging
+        )
 }
 
 /// Calls added to every proxy type that `supports_recipient_guards`: the recipient
@@ -244,6 +249,7 @@ pub(crate) fn proxy_type_filter(proxy_type: &ProxyType, call: &RuntimeCall) -> b
         ProxyType::Weights => WeightsAllowed::contains(call),
         ProxyType::Lock => LockAllowed::contains(call),
         ProxyType::Lending => LendingCalls::contains(call),
+        ProxyType::Messaging => false,
         ProxyType::SudoUncheckedSetCode => SudoSetCodeCalls::contains(call),
         ProxyType::Triumvirate
         | ProxyType::Senate
@@ -321,6 +327,7 @@ fn proxy_filter_mode(proxy_type: ProxyType) -> FilterMode {
         ProxyType::Weights => FilterMode::Allow(WeightsAllowed::call_infos()),
         ProxyType::Lock => FilterMode::Allow(LockAllowed::call_infos()),
         ProxyType::Lending => FilterMode::Allow(LendingCalls::call_infos()),
+        ProxyType::Messaging => FilterMode::Allow(Vec::new()),
         ProxyType::SudoUncheckedSetCode => FilterMode::Allow(SudoSetCodeCalls::call_infos()),
         ProxyType::Triumvirate
         | ProxyType::Senate
@@ -736,6 +743,7 @@ mod tests {
                 GammaTransferCalls,
                 GammaDepositAuthorityCalls,
                 ServiceCalls,
+                MessagingSpaceCalls,
             )>();
         let denied = &denied | &group_calls::<ProxyAnnouncementCalls>();
         let denied = &denied
@@ -774,6 +782,7 @@ mod tests {
                 GammaTransferCalls,
                 GammaDepositAuthorityCalls,
                 ServiceCalls,
+                MessagingSpaceCalls,
             )>();
         let denied = &denied | &group_calls::<ProxyAnnouncementCalls>();
         let denied = &denied
@@ -1079,7 +1088,8 @@ mod tests {
             | &(&group_calls::<RootRegistrationCalls>() | &group_calls::<CriticalNetworkCalls>()))
             | &group_calls::<ColdkeySwapCalls>();
         let denied = &denied | &group_calls::<(EvmCalls, CrowdloanCalls, MultisigCalls)>();
-        let denied = &denied | &group_calls::<(BasketTradingCalls, GammaSpendCalls)>();
+        let denied =
+            &denied | &group_calls::<(BasketTradingCalls, GammaSpendCalls, MessagingSpaceCalls)>();
         let denied = &denied | &group_calls::<ProxyAnnouncementCalls>();
         let denied = &denied
             | &group_calls::<(
@@ -1537,8 +1547,12 @@ mod tests {
             )>();
         // `SubtensorCommonCalls` still holds take changes, identity, and the
         // coldkey-side association calls; none of them belong to a hotkey grant.
-        let forbidden =
-            &forbidden | &group_calls::<(SubtensorCommonCalls, MechWeightDelegateCalls)>();
+        let forbidden = &forbidden
+            | &group_calls::<(
+                SubtensorCommonCalls,
+                MechWeightDelegateCalls,
+                MessagingSpaceCalls,
+            )>();
 
         for proxy_type in [ProxyType::Validate, ProxyType::Weights] {
             let leaked = allowed_calls(proxy_type)

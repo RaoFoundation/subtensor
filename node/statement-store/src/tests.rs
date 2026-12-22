@@ -1,0 +1,1085 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use crate::{
+    Chain, ChainError, Config, SUBSCRIBER_QUEUE_CAP, Store,
+    sync::{RangeSession, SyncRequest, SyncResponse, handle_request},
+};
+use codec::{DecodeAll, Encode};
+use parking_lot::Mutex;
+use sp_core::{Pair, ed25519, sr25519};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+use subtensor_statement::{
+    AccountId, Channel, Filter, Hash, HexBytes32, ModAction, RETENTION_MS, RefusalReason, Scope,
+    SpaceId, Statement, StatementBody, StatementSignature, StatementSource, SubmitResult,
+    blake2_256,
+};
+
+struct MockChain {
+    genesis: [u8; 32],
+    spaces: Mutex<HashMap<SpaceId, HashSet<u16>>>,
+    moderators: Mutex<HashMap<SpaceId, HashSet<AccountId>>>,
+    proxies: Mutex<HashMap<AccountId, HashSet<[u8; 32]>>>,
+    budgets: Mutex<HashMap<AccountId, u64>>,
+    can_post: Mutex<HashSet<(AccountId, SpaceId, u16)>>,
+}
+
+impl MockChain {
+    fn new() -> Self {
+        Self {
+            genesis: [0x11; 32],
+            spaces: Mutex::new(HashMap::new()),
+            moderators: Mutex::new(HashMap::new()),
+            proxies: Mutex::new(HashMap::new()),
+            budgets: Mutex::new(HashMap::new()),
+            can_post: Mutex::new(HashSet::new()),
+        }
+    }
+
+    fn register_account(&self, author: AccountId, proxy: [u8; 32], budget: u64) {
+        let mut set = HashSet::new();
+        if proxy != author {
+            set.insert(proxy);
+        }
+        self.proxies.lock().insert(author, set);
+        self.budgets.lock().insert(author, budget);
+    }
+
+    fn add_space(&self, space: SpaceId, channels: &[u16], mods: &[AccountId]) {
+        self.spaces
+            .lock()
+            .insert(space, channels.iter().copied().collect());
+        self.moderators
+            .lock()
+            .insert(space, mods.iter().copied().collect());
+    }
+
+    fn allow_post(&self, author: AccountId, space: SpaceId, channel_id: u16) {
+        self.can_post.lock().insert((author, space, channel_id));
+    }
+
+    fn revoke_post(&self, author: AccountId, space: SpaceId, channel_id: u16) {
+        self.can_post.lock().remove(&(author, space, channel_id));
+    }
+}
+
+impl Chain for MockChain {
+    fn genesis(&self) -> [u8; 32] {
+        self.genesis
+    }
+    fn space_channel_exists(&self, space: &SpaceId, channel_id: u16) -> Result<bool, ChainError> {
+        Ok(self
+            .spaces
+            .lock()
+            .get(space)
+            .is_some_and(|chs| chs.contains(&channel_id)))
+    }
+    fn space_exists(&self, space: &SpaceId) -> Result<bool, ChainError> {
+        Ok(self.spaces.lock().contains_key(space))
+    }
+    fn is_moderator(&self, space: &SpaceId, author: &AccountId) -> Result<bool, ChainError> {
+        Ok(self
+            .moderators
+            .lock()
+            .get(space)
+            .is_some_and(|m| m.contains(author)))
+    }
+    fn messaging_can_sign(
+        &self,
+        author: &AccountId,
+        signer: &AccountId,
+    ) -> Result<bool, ChainError> {
+        if author == signer {
+            return Ok(true);
+        }
+        Ok(self
+            .proxies
+            .lock()
+            .get(author)
+            .is_some_and(|set| set.contains(signer)))
+    }
+    fn messaging_budget(&self, author: &AccountId) -> Result<u64, ChainError> {
+        Ok(self.budgets.lock().get(author).copied().unwrap_or(0))
+    }
+    fn messaging_can_post(
+        &self,
+        author: &AccountId,
+        space: &SpaceId,
+        channel_id: u16,
+    ) -> Result<bool, ChainError> {
+        Ok(self
+            .can_post
+            .lock()
+            .contains(&(*author, *space, channel_id))
+            || self.is_moderator(space, author).unwrap_or(false))
+    }
+}
+
+fn make_stmt(
+    genesis: &[u8; 32],
+    pair: &sr25519::Pair,
+    author: AccountId,
+    scope: Scope,
+    channel: Option<Channel>,
+    time: u64,
+    data: Vec<u8>,
+) -> Vec<u8> {
+    let body = StatementBody {
+        author,
+        scope,
+        channel,
+        time,
+        data,
+    };
+    let msg = Statement::signing_message(genesis, &body);
+    let sig = pair.sign(&msg);
+    Statement {
+        body,
+        signer: pair.public().0,
+        signature: StatementSignature::Sr25519(sig.0),
+    }
+    .encode()
+}
+
+#[test]
+fn per_author_budget_retention_converges_across_random_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let author = [0xA1; 32];
+    let pair = sr25519::Pair::from_seed(&[1; 32]);
+    let budget: u64 = 1_800;
+    chain.register_account(author, pair.public().0, budget);
+
+    let now = 1_800_000_000_000u64;
+    let topic = blake2_256(&[b"prop-topic"]);
+    let scope = Scope::Private { topic };
+
+    let mut rng_state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next_u64 = || {
+        rng_state = rng_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        rng_state
+    };
+
+    let mut all_raw: Vec<(bool, u64, Hash, Vec<u8>)> = Vec::new();
+    for i in 0..12u64 {
+        let slotted = i < 2;
+        let ch = slotted.then(|| blake2_256(&[b"slot", &i.to_le_bytes()]));
+        let payload_len = 50 + (next_u64() % 400) as usize;
+        let raw = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            scope,
+            ch,
+            now - 10_000 + i * 500,
+            vec![i as u8; payload_len],
+        );
+        let id = Statement::hash_encoded(&raw);
+        all_raw.push((slotted, now - 10_000 + i * 500, id, raw));
+    }
+
+    // Exact reference set under `bytes_before < budget`.
+    let mut ref_order = all_raw.clone();
+    ref_order.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+    let mut expected_ids: HashSet<Hash> = HashSet::new();
+    let mut bytes_before = 0u64;
+    for (_, _, id, raw) in &ref_order {
+        if bytes_before < budget {
+            expected_ids.insert(*id);
+            bytes_before += Statement::effective_size(raw.len()) as u64;
+        }
+    }
+    assert!(!expected_ids.is_empty() && expected_ids.len() < all_raw.len());
+
+    // 100 full parity-db store trials across random arrival permutations.
+    for trial in 0..100 {
+        let sub = dir.path().join(format!("t{trial}"));
+        let store = Store::open(&sub, Config::default(), chain.clone()).unwrap();
+        let mut perm = all_raw.clone();
+        for i in (1..perm.len()).rev() {
+            let j = (next_u64() as usize) % (i + 1);
+            perm.swap(i, j);
+        }
+        for (_, _, _, raw) in &perm {
+            let _ = store.submit_bytes_at(raw.clone(), StatementSource::Sync, now);
+        }
+        let page = store
+            .read_at(
+                &Filter::Scopes {
+                    scopes: vec![scope],
+                    authors: None,
+                    since: None,
+                    before: None,
+                    limit: Some(100),
+                },
+                now,
+            )
+            .unwrap();
+        let got: HashSet<Hash> = page
+            .statements
+            .iter()
+            .map(|b| Statement::hash_encoded(&b.0))
+            .collect();
+        assert_eq!(got, expected_ids, "divergence on DB trial {trial}");
+    }
+
+    // 10,000 pure-model permutations of incremental tail-trim.
+    let items: Vec<(bool, u64, Hash, u64)> = all_raw
+        .iter()
+        .map(|(s, t, id, raw)| (*s, *t, *id, Statement::effective_size(raw.len()) as u64))
+        .collect();
+    for trial in 0..10_000 {
+        let mut perm = items.clone();
+        for i in (1..perm.len()).rev() {
+            let j = (next_u64() as usize) % (i + 1);
+            perm.swap(i, j);
+        }
+        let mut held: Vec<(bool, u64, Hash, u64)> = Vec::new();
+        for item in perm {
+            held.push(item);
+            held.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+            let mut acc = 0u64;
+            held.retain(|&(_, _, _, sz)| {
+                let keep = acc < budget;
+                if keep {
+                    acc += sz;
+                }
+                keep
+            });
+        }
+        let got: HashSet<Hash> = held.into_iter().map(|(_, _, id, _)| id).collect();
+        assert_eq!(got, expected_ids, "divergence on model trial {trial}");
+    }
+}
+
+#[test]
+fn moderation_remove_ban_shared_unban_and_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let (space_a, space_b) = ([0xAA; 32], [0xBB; 32]);
+    let (mod1, mod2, user) = ([0x01; 32], [0x02; 32], [0x03; 32]);
+    let p_mod1 = sr25519::Pair::from_seed(&[1; 32]);
+    let p_mod2 = sr25519::Pair::from_seed(&[2; 32]);
+    let p_user = sr25519::Pair::from_seed(&[3; 32]);
+
+    chain.add_space(space_a, &[0], &[mod1, mod2]);
+    chain.add_space(space_b, &[0], &[mod2]);
+    chain.register_account(mod1, p_mod1.public().0, 1024 * 1024);
+    chain.register_account(mod2, p_mod2.public().0, 1024 * 1024);
+    chain.register_account(user, p_user.public().0, 1024 * 1024);
+    chain.allow_post(user, space_a, 0);
+    chain.allow_post(user, space_b, 0);
+
+    let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+    let now = 1_800_000_000_000u64;
+
+    let msg_a = make_stmt(
+        &chain.genesis,
+        &p_user,
+        user,
+        Scope::Public {
+            space: space_a,
+            channel_id: 0,
+        },
+        None,
+        now,
+        b"\x01hello a".to_vec(),
+    );
+    let msg_b = make_stmt(
+        &chain.genesis,
+        &p_user,
+        user,
+        Scope::Public {
+            space: space_b,
+            channel_id: 0,
+        },
+        None,
+        now,
+        b"\x01hello b".to_vec(),
+    );
+    let id_a = Statement::hash_encoded(&msg_a);
+    let id_b = Statement::hash_encoded(&msg_b);
+
+    assert_eq!(
+        store.submit_bytes_at(msg_a.clone(), StatementSource::Local, now),
+        SubmitResult::New
+    );
+    assert_eq!(
+        store.submit_bytes_at(msg_b.clone(), StatementSource::Local, now),
+        SubmitResult::New
+    );
+
+    // Cross-space removal does not affect space_b.
+    let cross_rm = ModAction::Remove { target: id_b };
+    let cross_stmt = make_stmt(
+        &chain.genesis,
+        &p_mod1,
+        mod1,
+        Scope::Moderation { space: space_a },
+        Some(cross_rm.expected_channel()),
+        now + 1,
+        cross_rm.encode_payload(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(cross_stmt, StatementSource::Local, now + 1),
+        SubmitResult::New
+    );
+    assert!(store.has_statement_id(&id_b));
+
+    // Same-space removal deletes msg_a and blocks re-admission.
+    let rm_a = ModAction::Remove { target: id_a };
+    let rm_stmt = make_stmt(
+        &chain.genesis,
+        &p_mod1,
+        mod1,
+        Scope::Moderation { space: space_a },
+        Some(rm_a.expected_channel()),
+        now + 2,
+        rm_a.encode_payload(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(rm_stmt, StatementSource::Local, now + 2),
+        SubmitResult::New
+    );
+    assert!(!store.has_statement_id(&id_a));
+    assert_eq!(
+        store.submit_bytes_at(msg_a, StatementSource::Network, now + 3),
+        SubmitResult::Refused(RefusalReason::Removed)
+    );
+
+    // Ban blocks posting; shared slot allows mod2 to unban.
+    let ban = ModAction::Ban {
+        account: user,
+        active: true,
+    };
+    let ban_stmt = make_stmt(
+        &chain.genesis,
+        &p_mod1,
+        mod1,
+        Scope::Moderation { space: space_a },
+        Some(ban.expected_channel()),
+        now + 4,
+        ban.encode_payload(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(ban_stmt, StatementSource::Local, now + 4),
+        SubmitResult::New
+    );
+
+    let msg_a2 = make_stmt(
+        &chain.genesis,
+        &p_user,
+        user,
+        Scope::Public {
+            space: space_a,
+            channel_id: 0,
+        },
+        None,
+        now + 5,
+        b"\x01blocked".to_vec(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(msg_a2.clone(), StatementSource::Local, now + 5),
+        SubmitResult::Refused(RefusalReason::Banned)
+    );
+
+    let unban = ModAction::Ban {
+        account: user,
+        active: false,
+    };
+    let unban_stmt = make_stmt(
+        &chain.genesis,
+        &p_mod2,
+        mod2,
+        Scope::Moderation { space: space_a },
+        Some(unban.expected_channel()),
+        now + 6,
+        unban.encode_payload(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(unban_stmt, StatementSource::Local, now + 6),
+        SubmitResult::New
+    );
+    assert_eq!(
+        store.submit_bytes_at(msg_a2, StatementSource::Local, now + 7),
+        SubmitResult::New
+    );
+
+    // Re-ban and let the ban expire past RETENTION_MS: ban must NOT outlive its statement.
+    let ban2 = make_stmt(
+        &chain.genesis,
+        &p_mod1,
+        mod1,
+        Scope::Moderation { space: space_a },
+        Some(ban.expected_channel()),
+        now + 10,
+        ban.encode_payload(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(ban2, StatementSource::Local, now + 10),
+        SubmitResult::New
+    );
+    let after_expiry = now + RETENTION_MS + 1_000;
+    store.maintain_at(after_expiry).unwrap();
+    let msg_after = make_stmt(
+        &chain.genesis,
+        &p_user,
+        user,
+        Scope::Public {
+            space: space_a,
+            channel_id: 0,
+        },
+        None,
+        after_expiry,
+        b"\x01after ban expiry".to_vec(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(msg_after, StatementSource::Local, after_expiry),
+        SubmitResult::New
+    );
+}
+
+#[test]
+fn multi_scope_heap_paging_and_empty_author_page_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let (a1, a2) = ([0x11; 32], [0x22; 32]);
+    let p1 = sr25519::Pair::from_seed(&[11; 32]);
+    let p2 = sr25519::Pair::from_seed(&[22; 32]);
+    chain.register_account(a1, p1.public().0, 64 * 1024 * 1024);
+    chain.register_account(a2, p2.public().0, 64 * 1024 * 1024);
+
+    let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+    let now = 1_800_000_000_000u64;
+    let scopes: Vec<Scope> = (0u8..10)
+        .map(|i| Scope::Private {
+            topic: blake2_256(&[b"ms", &[i]]),
+        })
+        .collect();
+
+    let mut expected = HashSet::new();
+    for i in 0..120u64 {
+        let scope = scopes[(i as usize) % scopes.len()];
+        let (author, pair) = if i == 5 { (a2, &p2) } else { (a1, &p1) };
+        let raw = make_stmt(
+            &chain.genesis,
+            pair,
+            author,
+            scope,
+            None,
+            now - 1_000 + i / 3,
+            i.to_le_bytes().to_vec(),
+        );
+        expected.insert(Statement::hash_encoded(&raw));
+        assert_eq!(
+            store.submit_bytes_at(raw, StatementSource::Sync, now),
+            SubmitResult::New
+        );
+    }
+
+    // Page across all 10 scopes with limit = 17: must recover all 120 in strict descending order.
+    let mut collected = HashSet::new();
+    let mut prev_order: Option<(u64, Hash)> = None;
+    let mut cursor: Option<(u64, HexBytes32)> = None;
+    loop {
+        let page = store
+            .read_at(
+                &Filter::Scopes {
+                    scopes: scopes.clone(),
+                    authors: None,
+                    since: None,
+                    before: cursor,
+                    limit: Some(17),
+                },
+                now,
+            )
+            .unwrap();
+        for b in &page.statements {
+            let st = Statement::decode_canonical(&b.0).unwrap();
+            let id = Statement::hash_encoded(&b.0);
+            let ord = (st.body.time, id);
+            if let Some(p) = prev_order {
+                assert!(ord < p, "page order violated");
+            }
+            prev_order = Some(ord);
+            assert!(collected.insert(id));
+        }
+        if !page.truncated {
+            break;
+        }
+        cursor = page.next_cursor;
+        assert!(cursor.is_some());
+    }
+    assert_eq!(collected, expected);
+
+    // Filter by rare author a2 across all 10 scopes -> finds exactly the 1 statement.
+    let page = store
+        .read_at(
+            &Filter::Scopes {
+                scopes,
+                authors: Some(vec![HexBytes32(a2)]),
+                since: None,
+                before: None,
+                limit: Some(10),
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(page.statements.len(), 1);
+    assert!(!page.truncated);
+}
+
+#[test]
+fn caught_up_watch_and_multi_scope_subscriber_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let author = [0x44; 32];
+    let pair = sr25519::Pair::from_seed(&[44; 32]);
+    chain.register_account(author, pair.public().0, 64 * 1024 * 1024);
+
+    let cfg = Config {
+        initially_caught_up: false,
+        ..Default::default()
+    };
+    let store = Store::open(dir.path(), cfg, chain.clone()).unwrap();
+    // No receivers exist yet: `set_caught_up` must still store the updated value via `send_replace`.
+    assert!(!*store.caught_up_receiver().borrow());
+    store.set_caught_up(true);
+    assert!(*store.caught_up_receiver().borrow());
+    store.set_caught_up(false);
+    assert!(!*store.caught_up_receiver().borrow());
+
+    let s1 = Scope::Private {
+        topic: blake2_256(&[b"sub1"]),
+    };
+    let s2 = Scope::Private {
+        topic: blake2_256(&[b"sub2"]),
+    };
+    let (_, _sub_id, mut rx) = store
+        .subscribe(&Filter::Scopes {
+            scopes: vec![s1, s2],
+            authors: None,
+            since: None,
+            before: None,
+            limit: Some(10),
+        })
+        .unwrap();
+
+    let now = 1_800_000_000_000u64;
+    // Overflow the subscriber on s1 without draining rx.
+    for i in 0..=(SUBSCRIBER_QUEUE_CAP as u64) {
+        let raw = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            s1,
+            None,
+            now - 10_000 + i,
+            i.to_le_bytes().to_vec(),
+        );
+        assert_eq!(
+            store.submit_bytes_at(raw, StatementSource::Sync, now),
+            SubmitResult::New
+        );
+    }
+
+    // Drain the 1,024 buffered items; the channel MUST now be closed (disconnected on ALL scopes).
+    for _ in 0..SUBSCRIBER_QUEUE_CAP {
+        assert!(rx.try_recv().is_ok());
+    }
+    let raw_s2 = make_stmt(
+        &chain.genesis,
+        &pair,
+        author,
+        s2,
+        None,
+        now,
+        b"after-overflow".to_vec(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(raw_s2, StatementSource::Sync, now),
+        SubmitResult::New
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+    ));
+}
+
+#[test]
+fn replayed_superseded_records_do_not_drain_author_token_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let author = [0x55; 32];
+    let pair = sr25519::Pair::from_seed(&[55; 32]);
+    let budget = 256 * 1024;
+    chain.register_account(author, pair.public().0, budget);
+
+    let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+    let now = 1_800_000_000_000u64;
+    let scope = Scope::Private {
+        topic: blake2_256(&[b"replay-test"]),
+    };
+    let slot = blake2_256(&[b"slot"]);
+
+    let old_rec = make_stmt(
+        &chain.genesis,
+        &pair,
+        author,
+        scope,
+        Some(slot),
+        now - 5_000,
+        vec![0xAA; 30 * 1024],
+    );
+    let new_rec = make_stmt(
+        &chain.genesis,
+        &pair,
+        author,
+        scope,
+        Some(slot),
+        now,
+        vec![0xBB; 30 * 1024],
+    );
+    assert_eq!(
+        store.submit_bytes_at(new_rec, StatementSource::Local, now),
+        SubmitResult::New
+    );
+
+    // Replay the 30 KiB superseded record 50 times (1.5 MiB >> 256 KiB budget).
+    for _ in 0..50 {
+        assert_eq!(
+            store.submit_bytes_at(old_rec.clone(), StatementSource::Network, now),
+            SubmitResult::Refused(RefusalReason::Superseded)
+        );
+    }
+
+    // Author's own fresh posts must still succeed without being rate-limited.
+    for i in 0..20u64 {
+        let post = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            scope,
+            None,
+            now + i,
+            vec![i as u8; 1024],
+        );
+        assert_eq!(
+            store.submit_bytes_at(post, StatementSource::Local, now + i),
+            SubmitResult::New
+        );
+    }
+}
+
+#[test]
+fn expiry_archive_cursor_disk_horizon_and_chain_sweep() {
+    let chain = Arc::new(MockChain::new());
+    let space = [0xCC; 32];
+    let author = [0x66; 32];
+    let pair = sr25519::Pair::from_seed(&[66; 32]);
+    let pair2 = sr25519::Pair::from_seed(&[67; 32]);
+    chain.add_space(space, &[0], &[]);
+    chain.register_account(author, pair.public().0, 1024 * 1024);
+    chain.allow_post(author, space, 0);
+
+    let now = 1_800_000_000_000u64;
+
+    // 1. Archive node retains expired statements past 30 days while aging them out of quota.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            archive: true,
+            ..Default::default()
+        };
+        let store = Store::open(dir.path(), cfg, chain.clone()).unwrap();
+        let raw = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            Scope::Public {
+                space,
+                channel_id: 0,
+            },
+            None,
+            now,
+            b"\x01archived".to_vec(),
+        );
+        let id = Statement::hash_encoded(&raw);
+        assert_eq!(
+            store.submit_bytes_at(raw, StatementSource::Local, now),
+            SubmitResult::New
+        );
+        store.maintain_at(now + RETENTION_MS + 10_000).unwrap();
+        assert!(store.has_statement_id(&id));
+    }
+
+    // 2. Non-archive global disk cap advances `disk_horizon_ms` and rejects older re-submissions.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            max_store_bytes: 700,
+            ..Default::default()
+        };
+        let store = Store::open(dir.path(), cfg, chain.clone()).unwrap();
+        let scope = Scope::Private {
+            topic: blake2_256(&[b"cap"]),
+        };
+        let s1 = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            scope,
+            None,
+            now,
+            vec![1; 200],
+        );
+        let s2 = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            scope,
+            None,
+            now + 100,
+            vec![2; 200],
+        );
+        let s3 = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            scope,
+            None,
+            now + 200,
+            vec![3; 200],
+        );
+        assert_eq!(
+            store.submit_bytes_at(s1.clone(), StatementSource::Local, now),
+            SubmitResult::New
+        );
+        assert_eq!(
+            store.submit_bytes_at(s2, StatementSource::Local, now + 100),
+            SubmitResult::New
+        );
+        assert_eq!(
+            store.submit_bytes_at(s3, StatementSource::Local, now + 200),
+            SubmitResult::New
+        );
+        assert!(store.disk_horizon_ms() >= now);
+        assert_eq!(
+            store.submit_bytes_at(s1, StatementSource::Sync, now + 200),
+            SubmitResult::Refused(RefusalReason::OutOfWindow)
+        );
+    }
+
+    // 3. PostRule revocation and key rotation sweep remove affected statements.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+        let pub_stmt = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            Scope::Public {
+                space,
+                channel_id: 0,
+            },
+            None,
+            now,
+            b"\x01pub".to_vec(),
+        );
+        let priv_stmt = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            Scope::Private {
+                topic: blake2_256(&[b"priv"]),
+            },
+            None,
+            now,
+            b"\x01priv".to_vec(),
+        );
+        let pub_id = Statement::hash_encoded(&pub_stmt);
+        let priv_id = Statement::hash_encoded(&priv_stmt);
+        assert_eq!(
+            store.submit_bytes_at(pub_stmt, StatementSource::Local, now),
+            SubmitResult::New
+        );
+        assert_eq!(
+            store.submit_bytes_at(priv_stmt, StatementSource::Local, now),
+            SubmitResult::New
+        );
+
+        // Revoking PostRule drops only the public statement.
+        chain.revoke_post(author, space, 0);
+        store.maintain_at(now + 1000).unwrap();
+        assert!(!store.has_statement_id(&pub_id));
+        assert!(store.has_statement_id(&priv_id));
+
+        // Rotating key drops the remaining private statement signed by the old key.
+        chain.register_account(author, pair2.public().0, 1024 * 1024);
+        store.maintain_at(now + 2000).unwrap();
+        assert!(!store.has_statement_id(&priv_id));
+    }
+}
+
+#[test]
+fn negentropy_per_round_sync_transfers_same_millisecond_statements() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let author = [0x09; 32];
+    let pair = sr25519::Pair::from_seed(&[9; 32]);
+    chain.register_account(author, pair.public().0, 64 * 1024 * 1024);
+
+    let store1 = Store::open(dir1.path(), Config::default(), chain.clone()).unwrap();
+    let store2 = Store::open(dir2.path(), Config::default(), chain.clone()).unwrap();
+    let scope = Scope::Private {
+        topic: blake2_256(&[b"same-ms"]),
+    };
+    let now = 1_800_000_000_000u64;
+
+    let mut expected = HashSet::new();
+    for i in 0..100u32 {
+        let raw = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            scope,
+            None,
+            now,
+            i.to_le_bytes().to_vec(),
+        );
+        expected.insert(Statement::hash_encoded(&raw));
+        assert_eq!(
+            store1.submit_bytes_at(raw, StatementSource::Sync, now),
+            SubmitResult::New
+        );
+    }
+
+    let (mut sess, mut msg) = RangeSession::start(&store2, now, now).unwrap();
+    let mut learned = Vec::new();
+    loop {
+        let req = SyncRequest::Reconcile {
+            min_time_ms: now,
+            max_time_ms: now,
+            msg,
+        }
+        .encode();
+        let raw_resp = handle_request(&store1, &req).unwrap();
+        let SyncResponse::Reconcile { msg: reply } =
+            SyncResponse::decode_all(&mut raw_resp.as_slice()).unwrap()
+        else {
+            panic!("expected reconcile reply");
+        };
+        let (next, round_need) = sess.step(&reply).unwrap();
+        learned.extend(round_need);
+        match next {
+            Some(m) => msg = m,
+            None => break,
+        }
+    }
+    assert_eq!(learned.len(), expected.len());
+    let fetch_req = SyncRequest::Fetch { hashes: learned }.encode();
+    let raw_fetch = handle_request(&store1, &fetch_req).unwrap();
+    let SyncResponse::Fetch { items } =
+        SyncResponse::decode_all(&mut raw_fetch.as_slice()).unwrap()
+    else {
+        panic!("expected fetch reply");
+    };
+    for raw in items.into_iter().flatten() {
+        assert_eq!(
+            store2.submit_bytes_at(raw, StatementSource::Sync, now),
+            SubmitResult::New
+        );
+    }
+    for id in expected {
+        assert!(store2.has_statement_id(&id));
+    }
+}
+
+#[test]
+fn filter_authors_public_only_live_follow_and_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let (a1, a2) = ([0x31; 32], [0x32; 32]);
+    let p1 = sr25519::Pair::from_seed(&[31; 32]);
+    let p2 = sr25519::Pair::from_seed(&[32; 32]);
+    chain.register_account(a1, p1.public().0, 1024 * 1024);
+    chain.register_account(a2, p2.public().0, 1024 * 1024);
+    let space1 = blake2_256(&[b"space1"]);
+    let space2 = blake2_256(&[b"space2"]);
+    chain.add_space(space1, &[0, 1], &[]);
+    chain.add_space(space2, &[0], &[]);
+    chain.allow_post(a1, space1, 0);
+    chain.allow_post(a1, space2, 0);
+    chain.allow_post(a2, space1, 0);
+
+    let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+    let now = 1_800_000_000_000u64;
+
+    // Public posts from a1 across two spaces + a private statement that must NEVER leak.
+    let pub1 = make_stmt(
+        &chain.genesis,
+        &p1,
+        a1,
+        Scope::Public {
+            space: space1,
+            channel_id: 0,
+        },
+        None,
+        now,
+        b"\x01pub-space1".to_vec(),
+    );
+    let priv1 = make_stmt(
+        &chain.genesis,
+        &p1,
+        a1,
+        Scope::Private {
+            topic: blake2_256(&[b"dm"]),
+        },
+        None,
+        now + 1,
+        b"\x01secret-dm".to_vec(),
+    );
+    let pub2 = make_stmt(
+        &chain.genesis,
+        &p1,
+        a1,
+        Scope::Public {
+            space: space2,
+            channel_id: 0,
+        },
+        None,
+        now + 2,
+        b"\x01pub-space2".to_vec(),
+    );
+    let pub_other = make_stmt(
+        &chain.genesis,
+        &p2,
+        a2,
+        Scope::Public {
+            space: space1,
+            channel_id: 0,
+        },
+        None,
+        now + 3,
+        b"\x01other".to_vec(),
+    );
+    for s in [&pub1, &priv1, &pub2, &pub_other] {
+        assert_eq!(
+            store.submit_bytes_at(s.clone(), StatementSource::Local, now + 5),
+            SubmitResult::New
+        );
+    }
+
+    // Filter::Authors returns only a1's public statements newest-first, never private.
+    let flt = Filter::Authors {
+        authors: vec![HexBytes32(a1)],
+        since: None,
+        before: None,
+        limit: Some(10),
+    };
+    let page = store.read(&flt).unwrap();
+    assert_eq!(page.statements.len(), 2);
+    assert_eq!(page.statements[0].0, pub2);
+    assert_eq!(page.statements[1].0, pub1);
+    assert!(!page.truncated);
+
+    // Accelerated Filter::Scopes + small authors matches only space1 for a1.
+    let scoped = store
+        .read(&Filter::Scopes {
+            scopes: vec![Scope::Public {
+                space: space1,
+                channel_id: 0,
+            }],
+            authors: Some(vec![HexBytes32(a1)]),
+            since: None,
+            before: None,
+            limit: Some(10),
+        })
+        .unwrap();
+    assert_eq!(scoped.statements.len(), 1);
+    assert_eq!(scoped.statements[0].0, pub1);
+
+    // Live subscription via Filter::Authors delivers public posts only (ignores private).
+    let (init_page, sub_id, mut rx) = store.subscribe(&flt).unwrap();
+    assert_eq!(init_page.statements.len(), 2);
+    let priv_live = make_stmt(
+        &chain.genesis,
+        &p1,
+        a1,
+        Scope::Private {
+            topic: blake2_256(&[b"dm"]),
+        },
+        None,
+        now + 10,
+        b"\x01secret-live".to_vec(),
+    );
+    let pub_live = make_stmt(
+        &chain.genesis,
+        &p1,
+        a1,
+        Scope::Public {
+            space: space2,
+            channel_id: 0,
+        },
+        None,
+        now + 11,
+        b"\x01pub-live".to_vec(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(priv_live, StatementSource::Local, now + 11),
+        SubmitResult::New
+    );
+    assert_eq!(
+        store.submit_bytes_at(pub_live.clone(), StatementSource::Local, now + 11),
+        SubmitResult::New
+    );
+    assert_eq!(rx.try_recv().unwrap(), pub_live);
+    assert!(rx.try_recv().is_err());
+    store.unsubscribe(sub_id);
+
+    // Status reports archive flag, global bytes, and per-account quota/token bucket.
+    let st = store.status(Some(a1)).unwrap();
+    assert!(!st.archive);
+    assert!(st.global_bytes > 0);
+    let acc = st.account.unwrap();
+    assert_eq!(acc.budget_bytes, 1024 * 1024);
+    assert!(acc.used_bytes > 0);
+    assert_eq!(acc.remaining_bytes, acc.budget_bytes - acc.used_bytes);
+    assert!(acc.token_bucket_bytes > 0);
+
+    // Direct ed25519 wallet signing (`author == signer`) works with zero proxy setup.
+    let ed_pair = ed25519::Pair::from_seed(&[91; 32]);
+    let ed_author = ed_pair.public().0;
+    chain.budgets.lock().insert(ed_author, 512 * 1024);
+    chain.allow_post(ed_author, space1, 0);
+    let ed_body = StatementBody {
+        author: ed_author,
+        scope: Scope::Public {
+            space: space1,
+            channel_id: 0,
+        },
+        channel: None,
+        time: now + 12,
+        data: b"\x01ed25519-direct".to_vec(),
+    };
+    let ed_msg = Statement::signing_message(&chain.genesis, &ed_body);
+    let ed_stmt = Statement {
+        body: ed_body,
+        signer: ed_author,
+        signature: StatementSignature::Ed25519(ed_pair.sign(&ed_msg).0),
+    };
+    assert_eq!(
+        store.submit_bytes_at(ed_stmt.encode(), StatementSource::Local, now + 12),
+        SubmitResult::New
+    );
+}

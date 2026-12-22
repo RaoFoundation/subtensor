@@ -3531,6 +3531,35 @@ impl_runtime_apis! {
         }
     }
 
+    impl subtensor_custom_rpc_runtime_api::MessagingRuntimeApi<Block> for Runtime {
+        fn messaging_spaces() -> Vec<pallet_subtensor::utils::messaging::MessagingSpaceInfo<AccountId32>> {
+            SubtensorModule::messaging_spaces()
+        }
+        fn messaging_can_sign(author: AccountId32, signer: AccountId32) -> bool {
+            if author == signer {
+                return true;
+            }
+            pallet_subtensor_proxy::Proxies::<Runtime>::get(&author)
+                .0
+                .iter()
+                .any(|p| {
+                    p.delegate == signer
+                        && p.delay == 0
+                        && p.proxy_type == ProxyType::Messaging
+                })
+        }
+        fn messaging_budget(account: AccountId32) -> u64 {
+            SubtensorModule::messaging_budget(&account)
+        }
+        fn messaging_can_post(
+            account: AccountId32,
+            netuid: Option<NetUid>,
+            channel_id: u16,
+        ) -> bool {
+            SubtensorModule::messaging_can_post(&account, netuid, channel_id)
+        }
+    }
+
     impl subtensor_custom_rpc_runtime_api::ProxyFilterRuntimeApi<Block> for Runtime {
         fn get_proxy_types() -> Vec<ProxyTypeInfo> {
             proxy_filters::get_all_proxy_type_infos()

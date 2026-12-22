@@ -1769,6 +1769,7 @@ dependencies = [
  "borsh",
  "bs58",
  "chacha20poly1305",
+ "curve25519-dalek",
  "ed25519-zebra",
  "fernet",
  "fips204",
@@ -1814,6 +1815,7 @@ dependencies = [
  "subtensor-hashed",
  "subtensor-macros",
  "subtensor-runtime-common",
+ "subtensor-statement",
  "tle",
  "tokio",
  "twox-hash 2.1.2",
@@ -9271,6 +9273,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "negentropy"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd6f12461d14b5768028d39fab3cdfbcefb0bc7f09e95f413a00b6fdedcc9c2d"
+
+[[package]]
 name = "netlink-packet-core"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9403,6 +9411,7 @@ checksum = "a5b0c77c1b780822bc749a33e39aeb2c07584ab93332303babeabb645298a76e"
 name = "node-subtensor"
 version = "4.0.0-dev"
 dependencies = [
+ "async-channel 1.9.0",
  "async-trait",
  "clap",
  "fc-api",
@@ -9460,6 +9469,7 @@ dependencies = [
  "sc-executor",
  "sc-keystore",
  "sc-network",
+ "sc-network-statement 0.38.1",
  "sc-network-sync",
  "sc-offchain",
  "sc-rpc",
@@ -9500,6 +9510,8 @@ dependencies = [
  "subtensor-macros",
  "subtensor-pq-consensus",
  "subtensor-runtime-common",
+ "subtensor-statement",
+ "subtensor-statement-store",
  "tempfile",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
@@ -13601,7 +13613,7 @@ dependencies = [
  "sc-executor",
  "sc-keystore",
  "sc-network",
- "sc-network-statement",
+ "sc-network-statement 0.33.0",
  "sc-network-sync",
  "sc-offchain",
  "sc-rpc",
@@ -17098,6 +17110,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-network-statement"
+version = "0.38.1"
+dependencies = [
+ "array-bytes 6.2.3",
+ "async-channel 1.9.0",
+ "futures",
+ "governor",
+ "log",
+ "parity-scale-codec",
+ "sc-network",
+ "sc-network-sync",
+ "sc-network-types",
+ "sp-consensus",
+ "sp-runtime",
+ "substrate-prometheus-endpoint",
+ "subtensor-statement",
+ "tokio",
+]
+
+[[package]]
 name = "sc-network-sync"
 version = "0.50.0"
 dependencies = [
@@ -20227,6 +20259,34 @@ dependencies = [
  "sp-runtime",
  "substrate-fixed",
  "subtensor-macros",
+]
+
+[[package]]
+name = "subtensor-statement"
+version = "0.1.0"
+dependencies = [
+ "blake2 0.10.6",
+ "hex",
+ "parity-scale-codec",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "subtensor-statement-store"
+version = "0.1.0"
+dependencies = [
+ "jsonrpsee",
+ "log",
+ "negentropy",
+ "parity-db",
+ "parity-scale-codec",
+ "parking_lot 0.12.5",
+ "serde",
+ "sp-core",
+ "subtensor-statement",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

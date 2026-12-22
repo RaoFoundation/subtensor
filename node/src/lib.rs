@@ -14,3 +14,5 @@ pub mod pq_author_rpc;
 pub mod pq_keystore;
 pub mod rpc;
 pub mod service;
+pub mod statement_chain;
+pub mod statement_sync;

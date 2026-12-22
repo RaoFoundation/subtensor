@@ -50,6 +50,34 @@ pub struct Cli {
     /// retained justification from the current voters. Public endpoints should rate-limit both.
     #[arg(long, default_value_t = false)]
     pub enable_warp_sync_checkpoint_rpc: bool,
+
+    /// Run the statement store with its gossip, Negentropy sync, and `statement_*` RPC methods.
+    #[arg(long, default_value_t = false)]
+    pub enable_statement_store: bool,
+
+    /// Keep statements past expiry in the statement store and serve them to `statement_read`.
+    #[arg(long, requires = "enable_statement_store")]
+    pub statement_archive: bool,
+
+    /// Maximum statement store disk budget in GiB for non-archive nodes (default 16).
+    #[arg(long, requires = "enable_statement_store")]
+    pub statement_max_gib: Option<u64>,
+}
+
+impl Cli {
+    /// Builds the statement store configuration when `--enable-statement-store` is set.
+    pub fn statement_store_config(&self) -> Option<subtensor_statement_store::Config> {
+        self.enable_statement_store
+            .then(|| subtensor_statement_store::Config {
+                archive: self.statement_archive,
+                max_store_bytes: self
+                    .statement_max_gib
+                    .unwrap_or(16)
+                    .saturating_mul(1024 * 1024 * 1024),
+                initially_caught_up: false,
+                ..Default::default()
+            })
+    }
 }
 
 #[allow(clippy::large_enum_variant)]

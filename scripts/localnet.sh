@@ -224,6 +224,7 @@ if [ $BUILD_ONLY -eq 0 ]; then
     --validator
     --rpc-cors=all
     --allow-private-ipv4
+    --enable-statement-store
     --discover-local
     --unsafe-force-node-key-generation
   )
@@ -238,6 +239,7 @@ if [ $BUILD_ONLY -eq 0 ]; then
     --validator
     --rpc-cors=all
     --allow-private-ipv4
+    --enable-statement-store
     --discover-local
     --unsafe-force-node-key-generation
   )
@@ -266,6 +268,7 @@ if [ $BUILD_ONLY -eq 0 ]; then
     --validator
     --rpc-cors=all
     --allow-private-ipv4
+    --enable-statement-store
     --discover-local
     --unsafe-force-node-key-generation
   )

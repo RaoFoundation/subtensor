@@ -23,6 +23,7 @@ use pallet_subtensor::rpc_info::{
     },
 };
 use pallet_subtensor::staking::lock::LockState;
+use pallet_subtensor::utils::messaging::MessagingSpaceInfo;
 use sp_runtime::{AccountId32, DispatchError};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{
@@ -217,5 +218,21 @@ sp_api::decl_runtime_apis! {
         /// The gamma a coldkey holds on no hotkey, on every subnet where it holds some.
         #[api_version(3)]
         fn get_gamma_balances(coldkey: AccountId32) -> Vec<(NetUid, GammaBalance)>;
+    }
+
+    pub trait MessagingRuntimeApi {
+        /// The general space, with no netuid, then every active non-root subnet's space.
+        fn messaging_spaces() -> Vec<MessagingSpaceInfo<AccountId32>>;
+        /// Whether `signer` may sign off-chain statements on behalf of `author`
+        /// (`author == signer` or a zero-delay `ProxyType::Messaging` proxy).
+        fn messaging_can_sign(author: AccountId32, signer: AccountId32) -> bool;
+        /// In-window byte storage quota for `account` at the queried block.
+        fn messaging_budget(account: AccountId32) -> u64;
+        /// Whether `account` satisfies `PostRule` for `channel_id` in space `netuid`.
+        fn messaging_can_post(
+            account: AccountId32,
+            netuid: Option<NetUid>,
+            channel_id: u16,
+        ) -> bool;
     }
 }

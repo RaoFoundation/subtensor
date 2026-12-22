@@ -32,6 +32,7 @@ mod lending_adapter;
 mod locks;
 mod math;
 mod mechanism;
+mod messaging;
 mod migration;
 pub(crate) mod mock;
 pub(crate) mod mock_high_ed;

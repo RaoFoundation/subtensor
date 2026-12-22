@@ -52,6 +52,9 @@ sc-transaction-pool.workspace = true
 sc-transaction-pool-api.workspace = true
 sc-offchain.workspace = true
 sc-network.workspace = true
+sc-network-statement.workspace = true
+subtensor-statement = { workspace = true, features = ["std"] }
+async-channel = "1.8.0"
 sc-consensus-aura.workspace = true
 sp-consensus-aura.workspace = true
 sp-consensus-babe.workspace = true
@@ -99,6 +102,7 @@ substrate-frame-rpc-system.workspace = true
 pallet-transaction-payment-rpc.workspace = true
 frame-system-rpc-runtime-api.workspace = true
 pallet-transaction-payment-rpc-runtime-api.workspace = true
+subtensor-statement-store.workspace = true
 
 # These dependencies are used for runtime benchmarking
 frame-benchmarking.workspace = true
