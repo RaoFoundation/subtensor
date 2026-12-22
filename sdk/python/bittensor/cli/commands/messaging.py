@@ -203,7 +203,8 @@ def dm_send(
     )
     app_ctx.output.detail(
         "dm sent",
-        {"id": sent.id, "recipient": recipient_addr, "status": sent.result.status},
+        {"recipient": app_ctx.output.account_text(recipient_addr, kind="coldkey"), "id": sent.id},
+        json_fields={"id": sent.id, "recipient": recipient_addr, "status": sent.result.status},
     )
 
 
@@ -297,7 +298,8 @@ def public_send(
     )
     app_ctx.output.detail(
         "message sent",
-        {
+        {"space": _space_label(netuid, channel), "id": sent.id},
+        json_fields={
             "id": sent.id,
             "space": _space_label(netuid, channel),
             "status": sent.result.status,
@@ -450,11 +452,25 @@ def show_status(
             addr = None
 
     st = app_ctx.run(lambda client: client.messaging.status(addr))
-    fields: dict[str, Any] = {
-        "mode": "archive" if st.archive else f"rolling ({st.retention_ms // 86_400_000}d)",
-        "caught_up": st.caught_up,
-        "global_bytes": f"{_format_bytes(st.global_bytes)} / {_format_bytes(st.max_store_bytes)}",
-    }
+    fields: dict[str, Any] = {}
+    if st.account is not None and addr is not None:
+        fields["account"] = app_ctx.output.account_text(addr, kind="coldkey")
+        if st.account.budget_bytes == 0:
+            fields["quota"] = "0 B (stake >= 0.1 TAO or register as a neuron to post)"
+        else:
+            used = _format_bytes(st.account.used_bytes)
+            budget = _format_bytes(st.account.budget_bytes)
+            rem = _format_bytes(st.account.remaining_bytes)
+            fields["quota"] = f"{used} / {budget} ({rem} remaining)"
+    fields["retention"] = (
+        "permanent (archive)" if st.archive else f"{st.retention_ms // 86_400_000} days"
+    )
+    if not st.caught_up:
+        fields["sync"] = "catching up"
+    if app_ctx.output.verbosity > 0 or st.account is None:
+        fields["node_storage"] = (
+            f"{_format_bytes(st.global_bytes)} / {_format_bytes(st.max_store_bytes)}"
+        )
     json_fields: dict[str, Any] = {
         "archive": st.archive,
         "retention_ms": st.retention_ms,
@@ -464,11 +480,6 @@ def show_status(
         "caught_up": st.caught_up,
     }
     if st.account is not None and addr is not None:
-        fields["account"] = addr
-        fields["quota"] = (
-            f"{_format_bytes(st.account.used_bytes)} / {_format_bytes(st.account.budget_bytes)} "
-            f"({_format_bytes(st.account.remaining_bytes)} remaining)"
-        )
         json_fields["account"] = {
             "address": addr,
             "used_bytes": st.account.used_bytes,
@@ -504,7 +515,8 @@ def mod_remove(
     )
     app_ctx.output.detail(
         "message removed",
-        {
+        {"space": _space_label(netuid), "target": message_id},
+        json_fields={
             "id": sent.id,
             "target": message_id,
             "space": _space_label(netuid),
@@ -546,6 +558,10 @@ def mod_ban(
     app_ctx.output.detail(
         "account unbanned" if unban else "account banned",
         {
+            "account": app_ctx.output.account_text(target_addr, kind="coldkey"),
+            "space": _space_label(netuid),
+        },
+        json_fields={
             "id": sent.id,
             "account": target_addr,
             "space": _space_label(netuid),
