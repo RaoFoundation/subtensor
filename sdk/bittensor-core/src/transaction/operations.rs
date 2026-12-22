@@ -318,6 +318,13 @@ impl IntentCall {
             "Crowdloan.update_end" => &["crowdloan_id", "new_end"],
             "Crowdloan.update_min_contribution" => &["crowdloan_id", "new_min_contribution"],
             "Crowdloan.set_max_contribution" => &["crowdloan_id", "new_max_contribution"],
+            "Tusd.transfer" => &["dest", "amount"],
+            "LiquidityBook.swap_tao_for_tusd" | "LiquidityBook.swap_tusd_for_tao" => {
+                &["amount_in", "min_out"]
+            }
+            "LiquidityBook.add_liquidity" => &["bins", "expected_active", "max_drift"],
+            "LiquidityBook.remove_liquidity" => &["bins", "min_tao", "min_tusd"],
+            "Rails.bridge_out" => &["bridge", "source", "amount", "destination", "min_out"],
             _ => return owner_hyperparameter(operation, params),
         };
         validate_fields(&params, allowed)?;
@@ -379,7 +386,31 @@ impl IntentCall {
                 number(&values[3])?;
             }
         }
+        if operation == "Rails.bridge_out" {
+            // A payment for an alpha token touches the subnet whose stake backs it.
+            if let Some(alpha) = optional_field(field(&params, "destination")?, "Alpha")? {
+                scope.push(as_netuid(field(alpha, "netuid")?)?);
+            }
+        }
         let spend = match operation {
+            "LiquidityBook.swap_tao_for_tusd" => {
+                Spend::Bounded(number(field(&params, "amount_in")?)?)
+            }
+            "Rails.bridge_out" => match string(field(&params, "source")?)? {
+                "Tao" => Spend::Bounded(number(field(&params, "amount")?)?),
+                _ => Spend::Unbounded,
+            },
+            "LiquidityBook.add_liquidity" => {
+                let mut total: u128 = 0;
+                for bin in as_list(field(&params, "bins")?)? {
+                    total = total
+                        .checked_add(number(field(bin, "tao")?)?)
+                        .ok_or_else(|| invalid("liquidity TAO overflows"))?;
+                }
+                Spend::Bounded(total)
+            }
+            // tUSD leaves the signer: a TAO spend cap cannot bound it.
+            "Tusd.transfer" | "LiquidityBook.swap_tusd_for_tao" => Spend::Unbounded,
             "Commitments.set_commitment_to" => Spend::Bounded(number(field(&params, "max_burn")?)?),
             "SubtensorModule.register_limit" => {
                 Spend::Bounded(number(field(&params, "limit_price")?)?)

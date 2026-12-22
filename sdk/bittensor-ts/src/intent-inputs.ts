@@ -15,6 +15,15 @@ export interface AddCollateralInput {
   /** Maximum price move slippage protection accepts, as a fraction (0.05 = 5%). Ignored when slippage protection is disabled. */
   rate_tolerance?: number
 }
+/** Add TAO and tUSD to the canonical pool, spread over bins around the price. */
+export interface AddPoolLiquidityInput {
+  /** TAO to add, above the price. */
+  amount_tao: IntentAmountInput
+  /** tUSD to add, below the price. */
+  amount_tusd: IntentAmountInput
+  /** Bins on each side of the price to spread over (1-32). */
+  bins?: number | bigint | `${bigint}`
+}
 /** Authorize a delegate key to sign calls on this account's behalf. */
 export interface AddProxyInput {
   /** Key that will be allowed to sign for this account. */
@@ -88,6 +97,27 @@ export interface AuthorizeOrderInput {
 export interface BatchInput {
   /** The calls to execute, in order, as a JSON list of objects {"op": <intent name>, ...args}. At least one; all must share a signer; batches cannot nest. */
   intents: readonly (IntentJSON | Intent)[]
+}
+/** Pay TAO or tUSD on Bittensor for an asset delivered on another chain. */
+export interface BridgeOutInput {
+  /** Id of the bridge: 8453 is Base. */
+  bridge: number | bigint | `${bigint}`
+  /** The asset paid: tusd or tao. */
+  pay_with: string
+  /** How much of it. */
+  amount: IntentAmountInput
+  /** What is delivered: stable, tao, alpha or basket. */
+  receive: string
+  /** 0x address on the bridge's chain that receives it. */
+  to_address: string
+  /** Subnet of the alpha token, with --receive alpha. */
+  netuid?: number | bigint | `${bigint}` | null
+  /** Id of the validator basket, with --receive basket. */
+  basket?: number | bigint | `${bigint}` | null
+  /** With --receive stable: the vault's coin to pay in, from 1; 0 for the recipient's choice. */
+  coin?: number | bigint | `${bigint}`
+  /** Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%). */
+  rate_tolerance?: number
 }
 /** Register a hotkey on a subnet by paying the registration cost. */
 export interface BurnedRegisterInput {
@@ -597,6 +627,13 @@ export interface RemarkInput {
   /** Text to record on chain. */
   remark: string
 }
+/** Redeem liquidity of the canonical pool for TAO and tUSD. */
+export interface RemovePoolLiquidityInput {
+  /** What part of the liquidity to redeem: all, or 0 to 1. */
+  part?: string
+  /** Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%). */
+  rate_tolerance?: number
+}
 /** Revoke every proxy delegation for the signing account at once. */
 export interface RemoveProxiesInput {
   /** Sign with the hotkey to revoke its Validate/Weights grants. */
@@ -1083,6 +1120,15 @@ export interface SwapHotkeyInput {
   /** Limit the swap to this subnet; omit to swap across all subnets. */
   netuid?: number | bigint | `${bigint}` | null
 }
+/** Swap between tUSD and TAO in the canonical pool. */
+export interface SwapPoolInput {
+  /** The asset sold: tusd or tao. */
+  sell: string
+  /** How much of the sold asset. */
+  amount: IntentAmountInput
+  /** Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%). */
+  rate_tolerance?: number
+}
 /** Swap stake on one hotkey between two subnets. */
 export interface SwapStakeInput {
   /** Hotkey the stake is held on (the validator backing the position). */
@@ -1152,6 +1198,13 @@ export interface TransferStakeInput {
   amount_alpha: IntentAmountInput
   /** Hotkey the stake lands on. Defaults to the origin hotkey. Required when the transfer moves locked alpha and the receiver already locks to a different hotkey — pass their lock hotkey (see `btcli stake list` / `btcli conviction show`). */
   dest_hotkey_ss58?: string | null
+}
+/** Transfer tUSD from the coldkey to a destination address. */
+export interface TransferTusdInput {
+  /** Destination account that receives the tUSD. */
+  dest_ss58: string
+  /** tUSD sent. */
+  amount_tusd: IntentAmountInput
 }
 /** Execute one bounded Null subnet pruning batch toward `target`. */
 export interface TrimNullSubnetBatchInput {
@@ -1223,6 +1276,7 @@ export interface WithdrawGammaInput {
 }
 export interface IntentInputMap {
   add_collateral: AddCollateralInput
+  add_pool_liquidity: AddPoolLiquidityInput
   add_proxy: AddProxyInput
   add_stake: AddStakeInput
   add_stake_limit: AddStakeLimitInput
@@ -1231,6 +1285,7 @@ export interface IntentInputMap {
   associate_hotkey: AssociateHotkeyInput
   authorize_order: AuthorizeOrderInput
   batch: BatchInput
+  bridge_out: BridgeOutInput
   burned_register: BurnedRegisterInput
   cancel_order: CancelOrderInput
   claim_root: ClaimRootInput
@@ -1281,6 +1336,7 @@ export interface IntentInputMap {
   reject_proxy_announcement: RejectProxyAnnouncementInput
   release_own_coldkey_swap_destination_reservation: ReleaseOwnColdkeySwapDestinationReservationInput
   remark: RemarkInput
+  remove_pool_liquidity: RemovePoolLiquidityInput
   remove_proxies: RemoveProxiesInput
   remove_proxy: RemoveProxyInput
   remove_proxy_announcement: RemoveProxyAnnouncementInput
@@ -1333,12 +1389,14 @@ export interface IntentInputMap {
   swap_coldkey: SwapColdkeyInput
   swap_coldkey_announced: SwapColdkeyAnnouncedInput
   swap_hotkey: SwapHotkeyInput
+  swap_pool: SwapPoolInput
   swap_stake: SwapStakeInput
   terminate_lease: TerminateLeaseInput
   transfer: TransferInput
   transfer_all: TransferAllInput
   transfer_gamma: TransferGammaInput
   transfer_stake: TransferStakeInput
+  transfer_tusd: TransferTusdInput
   trim_null_subnet_batch: TrimNullSubnetBatchInput
   trim_subnet: TrimSubnetInput
   unstake_all: UnstakeAllInput
@@ -1351,6 +1409,7 @@ export interface IntentInputMap {
   withdraw_gamma: WithdrawGammaInput
 }
 export interface AddCollateralJSON extends AddCollateralInput { op: 'add_collateral' }
+export interface AddPoolLiquidityJSON extends AddPoolLiquidityInput { op: 'add_pool_liquidity' }
 export interface AddProxyJSON extends AddProxyInput { op: 'add_proxy' }
 export interface AddStakeJSON extends AddStakeInput { op: 'add_stake' }
 export interface AddStakeLimitJSON extends AddStakeLimitInput { op: 'add_stake_limit' }
@@ -1359,6 +1418,7 @@ export interface AssociateEvmKeyJSON extends AssociateEvmKeyInput { op: 'associa
 export interface AssociateHotkeyJSON extends AssociateHotkeyInput { op: 'associate_hotkey' }
 export interface AuthorizeOrderJSON extends AuthorizeOrderInput { op: 'authorize_order' }
 export interface BatchJSON extends BatchInput { op: 'batch' }
+export interface BridgeOutJSON extends BridgeOutInput { op: 'bridge_out' }
 export interface BurnedRegisterJSON extends BurnedRegisterInput { op: 'burned_register' }
 export interface CancelOrderJSON extends CancelOrderInput { op: 'cancel_order' }
 export interface ClaimRootJSON extends ClaimRootInput { op: 'claim_root' }
@@ -1409,6 +1469,7 @@ export interface RegisterSubnetJSON extends RegisterSubnetInput { op: 'register_
 export interface RejectProxyAnnouncementJSON extends RejectProxyAnnouncementInput { op: 'reject_proxy_announcement' }
 export interface ReleaseOwnColdkeySwapDestinationReservationJSON extends ReleaseOwnColdkeySwapDestinationReservationInput { op: 'release_own_coldkey_swap_destination_reservation' }
 export interface RemarkJSON extends RemarkInput { op: 'remark' }
+export interface RemovePoolLiquidityJSON extends RemovePoolLiquidityInput { op: 'remove_pool_liquidity' }
 export interface RemoveProxiesJSON extends RemoveProxiesInput { op: 'remove_proxies' }
 export interface RemoveProxyJSON extends RemoveProxyInput { op: 'remove_proxy' }
 export interface RemoveProxyAnnouncementJSON extends RemoveProxyAnnouncementInput { op: 'remove_proxy_announcement' }
@@ -1461,12 +1522,14 @@ export interface SwapBasketManyJSON extends SwapBasketManyInput { op: 'swap_bask
 export interface SwapColdkeyJSON extends SwapColdkeyInput { op: 'swap_coldkey' }
 export interface SwapColdkeyAnnouncedJSON extends SwapColdkeyAnnouncedInput { op: 'swap_coldkey_announced' }
 export interface SwapHotkeyJSON extends SwapHotkeyInput { op: 'swap_hotkey' }
+export interface SwapPoolJSON extends SwapPoolInput { op: 'swap_pool' }
 export interface SwapStakeJSON extends SwapStakeInput { op: 'swap_stake' }
 export interface TerminateLeaseJSON extends TerminateLeaseInput { op: 'terminate_lease' }
 export interface TransferJSON extends TransferInput { op: 'transfer' }
 export interface TransferAllJSON extends TransferAllInput { op: 'transfer_all' }
 export interface TransferGammaJSON extends TransferGammaInput { op: 'transfer_gamma' }
 export interface TransferStakeJSON extends TransferStakeInput { op: 'transfer_stake' }
+export interface TransferTusdJSON extends TransferTusdInput { op: 'transfer_tusd' }
 export interface TrimNullSubnetBatchJSON extends TrimNullSubnetBatchInput { op: 'trim_null_subnet_batch' }
 export interface TrimSubnetJSON extends TrimSubnetInput { op: 'trim_subnet' }
 export interface UnstakeAllJSON extends UnstakeAllInput { op: 'unstake_all' }
@@ -1477,6 +1540,6 @@ export interface UpdateCrowdloanMinContributionJSON extends UpdateCrowdloanMinCo
 export interface UpdateSymbolJSON extends UpdateSymbolInput { op: 'update_symbol' }
 export interface WithdrawCrowdloanJSON extends WithdrawCrowdloanInput { op: 'withdraw_crowdloan' }
 export interface WithdrawGammaJSON extends WithdrawGammaInput { op: 'withdraw_gamma' }
-export type IntentJSON = AddCollateralJSON | AddProxyJSON | AddStakeJSON | AddStakeLimitJSON | AnnounceProxyCallJSON | AssociateEvmKeyJSON | AssociateHotkeyJSON | AuthorizeOrderJSON | BatchJSON | BurnedRegisterJSON | CancelOrderJSON | ClaimRootJSON | ClaimRootWithHotkeyJSON | ClearColdkeySwapAnnouncementJSON | CloseBuyLongJSON | CloseGammaDepositJSON | CloseLongJSON | CloseShortJSON | CommitWeightHashJSON | CommitWeightsJSON | ContributeCrowdloanJSON | CreateCrowdloanJSON | CreatePureProxyJSON | DecreaseTakeJSON | DepositGammaJSON | DisassociateHotkeyJSON | DisputeColdkeySwapJSON | DissolveCrowdloanJSON | EvmWithdrawJSON | ExecuteBatchedOrdersJSON | ExecuteOrdersJSON | ExecuteProxyAnnouncedJSON | FinalizeCrowdloanJSON | FundEvmKeyJSON | IncreaseTakeJSON | KillPureProxyJSON | LockStakeJSON | MintGammaJSON | MintGammaWithStakeJSON | MoveGammaJSON | MoveLockJSON | MoveStakeJSON | MoveSwapStakeJSON | MultisigApproveJSON | MultisigCancelJSON | MultisigExecuteJSON | MultisigThreshold1JSON | OpenBuyLongJSON | OpenLongJSON | OpenShortJSON | OpenShortWithRootStakeJSON | PowRegisterJSON | RedeemBasketJSON | RefundCrowdloanJSON | RegisterLeasedNetworkJSON | RegisterSubnetJSON | RejectProxyAnnouncementJSON | ReleaseOwnColdkeySwapDestinationReservationJSON | RemarkJSON | RemoveProxiesJSON | RemoveProxyJSON | RemoveProxyAnnouncementJSON | RemoveStakeJSON | RemoveStakeLimitJSON | ResetAxonJSON | RevealWeightsJSON | RootRegisterJSON | ServeAxonJSON | ServeAxonTlsJSON | ServePrometheusJSON | SetAutoStakeJSON | SetBuyLongingEnabledJSON | SetChannelCommitmentJSON | SetChildkeyTakeJSON | SetChildrenJSON | SetCommitBurnJSON | SetCrowdloanMaxContributionJSON | SetGammaDepositDailySpendCapJSON | SetHyperparameterJSON | SetIdentityJSON | SetLendingParamsJSON | SetLongParamsJSON | SetLongYieldPerRootProportionJSON | SetLongingEnabledJSON | SetMechWeightDelegateJSON | SetMechanismCountJSON | SetMinCollateralJSON | SetPerpetualLockJSON | SetRejectLockedAlphaJSON | SetRejectStakingHotkeyGrowthJSON | SetRootClaimThresholdJSON | SetServiceJSON | SetShortFundingJSON | SetShortParamsJSON | SetShortYieldPerRootProportionJSON | SetShortingEnabledJSON | SetSubnetEmissionEnabledJSON | SetSubnetEmissionWeightsJSON | SetSubnetGammaEmissionWhitelistedJSON | SetSubnetIdentityJSON | SetTakeJSON | SetWeightsJSON | SpendGammaJSON | StakeBurnJSON | StakeIntoBasketJSON | StartCallJSON | SwapBasketJSON | SwapBasketManyJSON | SwapColdkeyJSON | SwapColdkeyAnnouncedJSON | SwapHotkeyJSON | SwapStakeJSON | TerminateLeaseJSON | TransferJSON | TransferAllJSON | TransferGammaJSON | TransferStakeJSON | TrimNullSubnetBatchJSON | TrimSubnetJSON | UnstakeAllJSON | UnstakeAllAlphaJSON | UpdateCrowdloanCapJSON | UpdateCrowdloanEndJSON | UpdateCrowdloanMinContributionJSON | UpdateSymbolJSON | WithdrawCrowdloanJSON | WithdrawGammaJSON
+export type IntentJSON = AddCollateralJSON | AddPoolLiquidityJSON | AddProxyJSON | AddStakeJSON | AddStakeLimitJSON | AnnounceProxyCallJSON | AssociateEvmKeyJSON | AssociateHotkeyJSON | AuthorizeOrderJSON | BatchJSON | BridgeOutJSON | BurnedRegisterJSON | CancelOrderJSON | ClaimRootJSON | ClaimRootWithHotkeyJSON | ClearColdkeySwapAnnouncementJSON | CloseBuyLongJSON | CloseGammaDepositJSON | CloseLongJSON | CloseShortJSON | CommitWeightHashJSON | CommitWeightsJSON | ContributeCrowdloanJSON | CreateCrowdloanJSON | CreatePureProxyJSON | DecreaseTakeJSON | DepositGammaJSON | DisassociateHotkeyJSON | DisputeColdkeySwapJSON | DissolveCrowdloanJSON | EvmWithdrawJSON | ExecuteBatchedOrdersJSON | ExecuteOrdersJSON | ExecuteProxyAnnouncedJSON | FinalizeCrowdloanJSON | FundEvmKeyJSON | IncreaseTakeJSON | KillPureProxyJSON | LockStakeJSON | MintGammaJSON | MintGammaWithStakeJSON | MoveGammaJSON | MoveLockJSON | MoveStakeJSON | MoveSwapStakeJSON | MultisigApproveJSON | MultisigCancelJSON | MultisigExecuteJSON | MultisigThreshold1JSON | OpenBuyLongJSON | OpenLongJSON | OpenShortJSON | OpenShortWithRootStakeJSON | PowRegisterJSON | RedeemBasketJSON | RefundCrowdloanJSON | RegisterLeasedNetworkJSON | RegisterSubnetJSON | RejectProxyAnnouncementJSON | ReleaseOwnColdkeySwapDestinationReservationJSON | RemarkJSON | RemovePoolLiquidityJSON | RemoveProxiesJSON | RemoveProxyJSON | RemoveProxyAnnouncementJSON | RemoveStakeJSON | RemoveStakeLimitJSON | ResetAxonJSON | RevealWeightsJSON | RootRegisterJSON | ServeAxonJSON | ServeAxonTlsJSON | ServePrometheusJSON | SetAutoStakeJSON | SetBuyLongingEnabledJSON | SetChannelCommitmentJSON | SetChildkeyTakeJSON | SetChildrenJSON | SetCommitBurnJSON | SetCrowdloanMaxContributionJSON | SetGammaDepositDailySpendCapJSON | SetHyperparameterJSON | SetIdentityJSON | SetLendingParamsJSON | SetLongParamsJSON | SetLongYieldPerRootProportionJSON | SetLongingEnabledJSON | SetMechWeightDelegateJSON | SetMechanismCountJSON | SetMinCollateralJSON | SetPerpetualLockJSON | SetRejectLockedAlphaJSON | SetRejectStakingHotkeyGrowthJSON | SetRootClaimThresholdJSON | SetServiceJSON | SetShortFundingJSON | SetShortParamsJSON | SetShortYieldPerRootProportionJSON | SetShortingEnabledJSON | SetSubnetEmissionEnabledJSON | SetSubnetEmissionWeightsJSON | SetSubnetGammaEmissionWhitelistedJSON | SetSubnetIdentityJSON | SetTakeJSON | SetWeightsJSON | SpendGammaJSON | StakeBurnJSON | StakeIntoBasketJSON | StartCallJSON | SwapBasketJSON | SwapBasketManyJSON | SwapColdkeyJSON | SwapColdkeyAnnouncedJSON | SwapHotkeyJSON | SwapPoolJSON | SwapStakeJSON | TerminateLeaseJSON | TransferJSON | TransferAllJSON | TransferGammaJSON | TransferStakeJSON | TransferTusdJSON | TrimNullSubnetBatchJSON | TrimSubnetJSON | UnstakeAllJSON | UnstakeAllAlphaJSON | UpdateCrowdloanCapJSON | UpdateCrowdloanEndJSON | UpdateCrowdloanMinContributionJSON | UpdateSymbolJSON | WithdrawCrowdloanJSON | WithdrawGammaJSON
 export type IntentArguments<N extends keyof IntentInputMap> = keyof IntentInputMap[N] extends never ? [args?: Record<string, never>] : {} extends IntentInputMap[N] ? [args?: IntentInputMap[N]] : [args: IntentInputMap[N]]
 export type IntentBuilders = { readonly [N in keyof IntentInputMap]: (...args: IntentArguments<N>) => Intent }

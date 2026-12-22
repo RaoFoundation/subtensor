@@ -1,0 +1,160 @@
+import { Balance } from './balance'
+import { chainErrorFromDispatch } from './chain-errors'
+import { gammaFromUnits, gammaUnits } from './gamma'
+import type { IntentContext, IntentDescriptor, IntentReader, IntentSpend } from './intents'
+
+/** tUSD is the chain's dollar: like gamma, 9 decimals, and not a Balance unit. */
+export function tusdUnits(value: number | string | Balance): bigint { return value instanceof Balance ? value.rao : gammaUnits(value) }
+/** The chain's tUSD units as an exact decimal string, the inverse of {@link tusdUnits}. */
+export function tusdFromUnits(value: bigint | number | string): string { return gammaFromUnits(value) }
+
+const TAO = 'tao', TUSD = 'tusd'
+const STABLE = 'stable', ALPHA = 'alpha', BASKET = 'basket'
+const MAX_REMOVED_BINS = 64
+
+function choice(value: unknown, label: string, allowed: readonly string[]): string {
+  const asset = String(value).trim().toLowerCase()
+  if (!allowed.includes(asset)) throw new RangeError(`${label} is one of ${allowed.join(', ')}; got ${JSON.stringify(value)}.`)
+  return asset
+}
+function positive(value: unknown, label: string): bigint {
+  const units = value instanceof Balance ? value.rao : tusdUnits(value as number | string)
+  if (units <= 0n) throw new RangeError(`${label}: the amount must be above 0`)
+  return units
+}
+function less(amount: bigint, tolerance: number): bigint {
+  const keep = BigInt(Math.floor((1 - Number(tolerance)) * 1e12))
+  return amount * keep / 1_000_000_000_000n
+}
+const tusdText = (units: bigint) => `${tusdFromUnits(units)} tUSD`
+const integerOf = (value: unknown): bigint => value == null ? 0n : BigInt(value as bigint | number | string)
+
+/** Validate the arguments of the rails intents before any RPC calls. */
+export function normalizeRailsArguments(op: string, args: Record<string, any>): void {
+  if (op === 'transfer_tusd') positive(args.amount_tusd, op)
+  if (op === 'swap_pool') { args.sell = choice(args.sell, 'sell', [TUSD, TAO]); positive(args.amount, op) }
+  if (op === 'add_pool_liquidity') {
+    positive(args.amount_tao, op); positive(args.amount_tusd, op)
+    const bins = Number(args.bins)
+    if (!Number.isInteger(bins) || bins < 1 || bins > 32) throw new RangeError(`bins is from 1 to 32; got ${JSON.stringify(args.bins)}.`)
+  }
+  if (op === 'remove_pool_liquidity') {
+    const part = String(args.part ?? 'all').trim().toLowerCase()
+    if (part !== 'all') {
+      const value = Number(part)
+      if (!(value > 0 && value <= 1)) throw new RangeError(`part is 'all' or a fraction above 0 up to 1; got ${JSON.stringify(part)}.`)
+    }
+    args.part = part
+  }
+  if (op === 'bridge_out') {
+    args.pay_with = choice(args.pay_with, 'pay_with', [TUSD, TAO])
+    args.receive = choice(args.receive, 'receive', [STABLE, TAO, ALPHA, BASKET])
+    positive(args.amount, op)
+    if ((args.receive === ALPHA) !== (args.netuid != null)) throw new TypeError('bridge_out: give netuid with receive=alpha, and only then')
+    if ((args.receive === BASKET) !== (args.basket != null)) throw new TypeError('bridge_out: give basket with receive=basket, and only then')
+    const address = String(args.to_address).trim()
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new TypeError(`to_address is a 0x address of 20 bytes; got ${JSON.stringify(address)}.`)
+    if (/^0x0{40}$/.test(address)) throw new TypeError('to_address is the zero address: nothing can be paid to it.')
+    args.to_address = address.toLowerCase()
+  }
+}
+
+interface RailsPlan {
+  call: IntentDescriptor
+  spendRao: IntentSpend
+  warnings: string[]
+  violations: string[]
+  preview: Record<string, unknown>
+}
+
+/** Prepare the canonical rails intents against one selected block; the runtime rechecks the terms. */
+export async function prepareRailsIntent(op: string, args: Record<string, any>, reader: IntentReader, context: IntentContext): Promise<RailsPlan> {
+  const block = await reader.blockHash?.() ?? await reader.finalizedHead?.() ?? null
+  const query = (pallet: string, item: string, params: unknown[] = []) => reader.query(pallet, item, params, block)
+  const runtime = (api: string, method: string, params: unknown[]) => reader.runtimeCall(api, method, params, block)
+  const plan: RailsPlan = { call: { pallet: '', call: '', params: {} }, spendRao: null, warnings: [], violations: [], preview: {} }
+  const holds = async (account: string, amount: bigint) => {
+    const held = integerOf(await query('Tusd', 'Balances', [account]))
+    if (amount > held) plan.violations.push(`the account holds ${tusdText(held)}`)
+  }
+  const positions = async (holder: string) => {
+    if (!reader.queryMap) throw new Error(`${op} needs a reader that can list storage maps`)
+    const fraction = args.part === 'all' ? null : Number(args.part)
+    const out: Array<[number, bigint, bigint, bigint]> = []
+    for (const [key, value] of await reader.queryMap('LiquidityBook', 'Positions', [holder])) {
+      const shares = integerOf(value)
+      if (!shares) continue
+      const bin = Number(Array.isArray(key) ? key[key.length - 1] : key)
+      const take = fraction == null ? shares : BigInt(Math.floor(Number(shares) * fraction))
+      const record = await query('LiquidityBook', 'Bins', [bin]) as Record<string, unknown> | null
+      const total = record ? integerOf(record.shares) : 0n
+      if (!take || !total) continue
+      out.push([bin, take, integerOf(record!.tao) * take / total, integerOf(record!.tusd) * take / total])
+    }
+    return out
+  }
+  switch (op) {
+    case 'transfer_tusd': {
+      const amount = positive(args.amount_tusd, op)
+      plan.call = { pallet: 'Tusd', call: 'transfer', params: { dest: args.dest_ss58, amount } }
+      plan.spendRao = 'unbounded'
+      await holds(context.coldkey, amount)
+      break
+    }
+    case 'swap_pool': {
+      const amount = positive(args.amount, op), sellsTao = args.sell === TAO
+      const quote = await runtime('LiquidityBookApi', sellsTao ? 'quote_tao_for_tusd' : 'quote_tusd_for_tao', [amount])
+      if (quote == null) throw new Error('the pool cannot make this swap: it is empty, or pays nothing')
+      const received = integerOf(quote), minimum = less(received, args.rate_tolerance)
+      plan.call = { pallet: 'LiquidityBook', call: sellsTao ? 'swap_tao_for_tusd' : 'swap_tusd_for_tao', params: { amount_in: amount, min_out: minimum } }
+      plan.spendRao = sellsTao ? amount : 'unbounded'
+      const show = (units: bigint) => sellsTao ? tusdFromUnits(units) : Balance.fromRao(units).taoString
+      plan.preview = { receive: show(received), minimum: show(minimum) }
+      break
+    }
+    case 'add_pool_liquidity': {
+      const tao = positive(args.amount_tao, op), tusd = positive(args.amount_tusd, op), n = Number(args.bins)
+      const active = Number(integerOf(await query('LiquidityBook', 'ActiveId')))
+      if (!active) throw new Error('the pool is empty: its first deposit opens it, and root makes it')
+      const share = (total: bigint, i: number) => total / BigInt(n) + (BigInt(i) < total % BigInt(n) ? 1n : 0n)
+      const bins = [
+        ...Array.from({ length: n }, (_, i) => ({ id: active - n + i, tao: 0n, tusd: share(tusd, i) })),
+        ...Array.from({ length: n }, (_, i) => ({ id: active + 1 + i, tao: share(tao, i), tusd: 0n })),
+      ].filter(bin => bin.tao || bin.tusd)
+      plan.call = { pallet: 'LiquidityBook', call: 'add_liquidity', params: { bins, expected_active: active, max_drift: n } }
+      plan.spendRao = tao
+      if (!await query('LiquidityBook', 'Enabled')) plan.violations.push('the pool is disabled')
+      else await holds(context.coldkey, tusd)
+      break
+    }
+    case 'remove_pool_liquidity': {
+      const held = (await positions(context.coldkey)).slice(0, MAX_REMOVED_BINS)
+      if (!held.length) throw new Error('there is no liquidity to redeem')
+      const sum = (i: 2 | 3) => held.reduce((total, row) => total + row[i], 0n)
+      plan.call = { pallet: 'LiquidityBook', call: 'remove_liquidity', params: { bins: held.map(([bin, shares]) => [bin, shares]), min_tao: less(sum(2), args.rate_tolerance), min_tusd: less(sum(3), args.rate_tolerance) } }
+      plan.spendRao = null
+      break
+    }
+    case 'bridge_out': {
+      const amount = positive(args.amount, op), paysTao = args.pay_with === TAO
+      const to = args.to_address
+      const destination = args.receive === STABLE ? { Stable: { to, coin: Number(args.coin ?? 0) } }
+        : args.receive === TAO ? { Tao: { to } }
+        : args.receive === BASKET ? { Basket: { basket: args.basket, to } }
+        : { Alpha: { netuid: args.netuid, to } }
+      const source = paysTao ? 'Tao' : 'Tusd'
+      const quote = await runtime('RailsApi', 'quote_bridge_out', [context.coldkey, args.bridge, source, amount, destination]) as Record<string, unknown> | null
+      if (quote == null || 'Err' in quote) {
+        const error = chainErrorFromDispatch(quote?.Err ?? 'Unknown dispatch error')
+        throw new Error(`the hub would refuse this payment: ${error.name ?? error.message}`)
+      }
+      const received = integerOf(quote.Ok), minimum = less(received, args.rate_tolerance)
+      plan.call = { pallet: 'Rails', call: 'bridge_out', params: { bridge: args.bridge, source, amount, destination, min_out: minimum } }
+      plan.spendRao = paysTao ? amount : 'unbounded'
+      plan.preview = { receive: tusdFromUnits(received), minimum: tusdFromUnits(minimum), to }
+      break
+    }
+    default: throw new RangeError(`not a rails intent: ${op}`)
+  }
+  return plan
+}
