@@ -281,7 +281,7 @@ mod errors {
         VotingPowerTrackingNotEnabled,
         /// Invalid voting power EMA alpha value (must be <= 10^18).
         InvalidVotingPowerEmaAlpha,
-        /// Deprecated: no call returns it. Kept so SCALE error indices stay stable.
+        /// Deprecated call.
         Deprecated,
         /// Subnet buyback exceeded the operation rate limit
         SubnetBuybackRateLimitExceeded,

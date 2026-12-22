@@ -259,9 +259,46 @@ export class ProtectedAccountSession {
     if (pending.some(row => row.status === 'awaiting_approval' || row.status === 'submitting')) return { status: pending.some(row => row.status === 'awaiting_approval') ? 'awaiting_approval' : 'uncertain', record }
     return this.announceMigration(record)
   }
+  private hasColdkeySwappedEvent(events: readonly { module_id: string; event_id: string; attributes: any; extrinsic_idx?: number | null }[], source: string, destination: string): boolean {
+    const failed = new Set<number>()
+    for (const event of events) {
+      if (event.module_id === 'System' && event.event_id === 'ExtrinsicFailed' && event.extrinsic_idx != null) failed.add(event.extrinsic_idx)
+    }
+    return events.some(event => {
+      if (event.module_id !== 'SubtensorModule' || event.event_id !== 'ColdkeySwapped') return false
+      if (event.extrinsic_idx != null && failed.has(event.extrinsic_idx)) return false
+      const attrs = event.attributes
+      const oldKey = Array.isArray(attrs) ? attrs[0] : object(attrs).old_coldkey
+      const newKey = Array.isArray(attrs) ? attrs[1] : object(attrs).new_coldkey
+      return typeof oldKey === 'string' && typeof newKey === 'string' && this.same(oldKey, source) && this.same(newKey, destination)
+    })
+  }
+  private async legacyAnnouncedExecuted(record: ProtectedAccountRecord): Promise<boolean | null> {
+    if (!this.backend.events) return null
+    try {
+      const snapshot = await this.backend.snapshot()
+      const start = Math.max(0, integer(this.proof(record).height, 'pure creation height'))
+      if (snapshot.block < start) return null
+      const stop = Math.max(start, snapshot.block - 999)
+      for (let height = snapshot.block; height >= stop; height--) {
+        const ref = height === snapshot.block ? snapshot.hash : this.backend.blockHash ? await this.backend.blockHash(height) : height
+        const events = await this.backend.events(ref)
+        if (this.hasColdkeySwappedEvent(events, record.controller_ss58, record.protected_ss58)) return true
+      }
+      return false
+    } catch { return null }
+  }
   private async announceMigration(record: ProtectedAccountRecord): Promise<ProtectedSetupResult> {
     let swap = object(record.coldkey_swap)
     if (swap.status === 'executed') return { status: 'ready', record }
+    if (swap.status === 'announced') {
+      const executed = await this.legacyAnnouncedExecuted(record)
+      if (executed === null) return { status: 'uncertain', record }
+      if (executed) {
+        record = await this.records.patch(this.controllerWallet, String(record.genesis_hash), { coldkey_swap: { ...swap, status: 'executed', new_coldkey_ss58: record.protected_ss58 }, setup: { ...object(record.setup), status: 'ready' } })
+        return { status: 'ready', record }
+      }
+    }
     if (swap.receipt?.extrinsicHash && this.backend.receipt && ['submitting', 'uncertain', 'awaiting_approval'].includes(swap.status)) {
       let recovered: ProtectedProxyReceipt | null = null
       try { recovered = await this.backend.receipt(swap.receipt.extrinsicHash, swap.receipt.blockHash ?? undefined) } catch { /* Unknown inclusion must not cause another migration submission. */ }
@@ -274,7 +311,7 @@ export class ProtectedAccountSession {
         if (nextStatus === 'executed') return { status: 'ready', record, receipt: recovered }
       }
     }
-    if (['submitting', 'uncertain', 'awaiting_approval', 'announced'].includes(swap.status)) return { status: swap.status === 'awaiting_approval' ? 'awaiting_approval' : 'uncertain', record }
+    if (['submitting', 'uncertain', 'awaiting_approval'].includes(swap.status)) return { status: swap.status === 'awaiting_approval' ? 'awaiting_approval' : 'uncertain', record }
     const reserved = await this.records.reserveMigration(this.controllerWallet, String(record.genesis_hash), record.protected_ss58)
     record = reserved.record
     if (!reserved.created) return { status: record.coldkey_swap?.status === 'awaiting_approval' ? 'awaiting_approval' : record.coldkey_swap?.status === 'executed' ? 'ready' : 'uncertain', record }

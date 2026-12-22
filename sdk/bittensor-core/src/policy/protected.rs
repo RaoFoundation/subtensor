@@ -1804,7 +1804,6 @@ fn config_transition(input: &Value) -> Result<Value> {
                 "submitted",
                 "uncertain",
                 "awaiting_approval",
-                "announced",
                 "executed",
                 "swapped",
             ]
@@ -2144,8 +2143,12 @@ pub(crate) fn evaluate(operation: &str, input: Value) -> Result<Value> {
         }
         "protected.setup_pending" => Ok(json!(if !input["setup"].is_null() {
             input["setup"]["status"] != "ready"
+                || text(&input["coldkey_swap"]["status"]) == "announced"
         } else {
-            input["coldkey_swap"]["status"] == "pending"
+            matches!(
+                text(&input["coldkey_swap"]["status"]),
+                "pending" | "announced"
+            )
         })),
         "protected.rotation_complete" => {
             let new = &input["new_controller"];

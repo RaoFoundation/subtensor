@@ -616,11 +616,15 @@ impl<T: Config> Pallet<T> {
                     ),
                 )
                 .saturating_add(T::Lending::coldkey_swap_source_weight()),
-            Some(work) => precheck.saturating_add(Self::coldkey_swap_weight(
-                Weight::zero(),
-                work,
-                TotalNetworks::<T>::get(),
-            )),
+            Some(work) => precheck
+                .saturating_add(Self::coldkey_swap_weight(
+                    Weight::zero(),
+                    work,
+                    TotalNetworks::<T>::get(),
+                ))
+                .saturating_add(T::Lending::coldkey_swap_actual_weight(
+                    work.lending_positions,
+                )),
         }
     }
 

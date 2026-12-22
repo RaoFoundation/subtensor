@@ -91,6 +91,47 @@ fn coldkey_swap_moves_active_lock_without_payment_consent() {
     }
 }
 
+// Immediate coldkey swaps onto existing accounts must not force perpetual lock mode.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn swap_coldkey_onto_existing_account_does_not_force_perpetual_lock() {
+    new_test_ext(1).execute_with(|| {
+        let source = U256::from(4_211);
+        let destination = U256::from(4_212);
+        let hotkey = U256::from(4_213);
+        let netuid = add_dynamic_network(&hotkey, &source);
+        let locked = AlphaBalance::from(2_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &source, netuid, locked,
+        );
+        assert_ok!(SubtensorModule::set_perpetual_lock(
+            RuntimeOrigin::signed(source),
+            netuid,
+            true,
+        ));
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &source, netuid, &hotkey, locked
+        ));
+        IdentitiesV2::<Test>::insert(destination, ChainIdentityV2::default());
+        add_balance_to_coldkey_account(
+            &source,
+            ExistentialDeposit::get() + SubtensorModule::get_key_swap_cost(),
+        );
+
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(source),
+            destination,
+        ));
+        assert_eq!(
+            SubtensorModule::get_current_locked(&destination, netuid),
+            locked
+        );
+        assert!(!SubtensorModule::is_perpetual_lock(&destination, netuid));
+        assert!(DecayingLock::<Test>::get(destination, netuid).is_none());
+        assert!(SubtensorModule::account_rejects_locked_alpha(&destination));
+    });
+}
+
 // PROTECTED_REGRESSION: a full hotkey swap must not block the destination hotkey from registering on unrelated subnets; changes require explicit human approval.
 #[test]
 fn full_hotkey_swap_preserves_registration_on_unrelated_subnets() {

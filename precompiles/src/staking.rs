@@ -1732,6 +1732,23 @@ where
         )))
     }
 
+    /// Deprecated: coldkey swaps are immediate; announcements and disputes are removed.
+    #[precompile::public("getColdkeySwapStatus(bytes32)")]
+    #[precompile::view]
+    fn get_coldkey_swap_status(
+        _: &mut impl PrecompileHandle,
+        _coldkey: H256,
+    ) -> EvmResult<(bool, u64, H256, bool, u64)> {
+        Ok((false, 0, H256::zero(), false, 0))
+    }
+
+    /// Deprecated: coldkey swaps are immediate; announcement delays are retired.
+    #[precompile::public("getColdkeySwapDelays()")]
+    #[precompile::view]
+    fn get_coldkey_swap_delays(_: &mut impl PrecompileHandle) -> EvmResult<(u64, u64)> {
+        Ok((0, 0))
+    }
+
     #[precompile::public("getLastHotkeySwapOnSubnet(bytes32,uint16)")]
     #[precompile::view]
     fn get_last_hotkey_swap_on_subnet(
@@ -4941,6 +4958,12 @@ mod tests {
                 (coldkey_word,),
                 (false, H256::zero())
             );
+            assert_view!(
+                "getColdkeySwapStatus(bytes32)",
+                (coldkey_word,),
+                (false, 0_u64, H256::zero(), false, 0_u64)
+            );
+            assert_view!("getColdkeySwapDelays()", (), (0_u64, 0_u64));
             assert_view!(
                 "getLastHotkeySwapOnSubnet(bytes32,uint16)",
                 (coldkey_word, TEST_NETUID_U16),

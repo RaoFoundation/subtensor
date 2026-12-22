@@ -3298,6 +3298,7 @@ fn test_merge_swap_rolls_source_locks_under_source_policy() {
             "merge must not decay mass by rolling history under dest decaying policy"
         );
         assert_eq!(moved.locked_mass, initial);
+        assert!(!SubtensorModule::is_perpetual_lock(&dest, netuid));
     });
 }
 
@@ -3751,5 +3752,43 @@ fn test_swap_coldkey_rejects_beta_escrow_destination() {
             SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &escrow, netuid),
             AlphaBalance::ZERO
         );
+    });
+}
+
+#[test]
+fn retired_coldkey_swap_announcement_calls_decode_at_original_indices_and_return_deprecated() {
+    use codec::{Decode, Encode};
+    use frame_support::dispatch::{GetDispatchInfo, Pays};
+    use sp_runtime::traits::Dispatchable;
+
+    new_test_ext(1).execute_with(|| {
+        let who = U256::from(1);
+        let dest = U256::from(2);
+        let hash = sp_core::H256::repeat_byte(7);
+        let cases: Vec<(u8, Vec<u8>)> = vec![
+            (73, dest.encode()),
+            (125, hash.encode()),
+            (126, dest.encode()),
+            (127, Vec::new()),
+            (128, dest.encode()),
+            (133, Vec::new()),
+            (154, Vec::new()),
+            (155, dest.encode()),
+            (156, dest.encode()),
+        ];
+        for (index, payload) in cases {
+            let mut bytes = vec![index];
+            bytes.extend(payload);
+            let call = crate::Call::<Test>::decode(&mut &bytes[..])
+                .expect("retired call index must decode");
+            assert_eq!(call.encode(), bytes, "index {index} round-trip");
+            assert_eq!(call.get_dispatch_info().pays_fee, Pays::Yes);
+            let before = sp_io::storage::root(sp_runtime::StateVersion::V1);
+            let err = RuntimeCall::SubtensorModule(call)
+                .dispatch(RuntimeOrigin::signed(who))
+                .expect_err("retired call must return Deprecated");
+            assert_eq!(err.error, Error::<Test>::Deprecated.into());
+            assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), before);
+        }
     });
 }

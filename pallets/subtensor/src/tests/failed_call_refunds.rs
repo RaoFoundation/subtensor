@@ -437,6 +437,47 @@ fn swap_hotkey_failing_inside_the_transaction_keeps_the_declaration() {
 // --------------------------------------------------------- swap_coldkey* ---
 
 #[test]
+fn refused_swap_coldkey_pays_its_prechecks() {
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(1);
+        let new = U256::from(2);
+        let base = <Test as Config>::WeightInfo::swap_coldkey();
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        let declared = SubtensorModule::swap_coldkey_declared_weight();
+
+        let self_swap = failed_weight(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), old),
+            Error::<Test>::NewColdKeyIsSameWithOld,
+        );
+        assert_eq!(self_swap, base);
+        assert!(self_swap.all_lt(declared));
+
+        let unpaid = failed_weight(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), new),
+            Error::<Test>::NotEnoughBalanceToPaySwapColdKey,
+        );
+        assert_eq!(unpaid, base.saturating_add(db.reads(2)));
+        assert!(unpaid.all_lt(declared));
+
+        let owner = U256::from(3);
+        let _ = SubtensorModule::create_account_if_non_existent(&owner, &new);
+        add_balance_to_coldkey_account(
+            &old,
+            ExistentialDeposit::get() + SubtensorModule::get_key_swap_cost(),
+        );
+        let precheck = db
+            .reads(4)
+            .saturating_add(SubtensorModule::hotkey_owner_policy_weight());
+        let refused_dest = failed_weight(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), new),
+            Error::<Test>::NewColdKeyIsHotkey,
+        );
+        assert_eq!(refused_dest, base.saturating_add(precheck));
+        assert!(refused_dest.all_lt(declared));
+    });
+}
+
+#[test]
 fn too_heavy_swap_coldkey_pays_the_scan_it_did() {
     new_test_ext(1).execute_with(|| {
         let old = U256::from(1);

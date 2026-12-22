@@ -6,7 +6,7 @@ const { Balance } = require('../dist/balance')
 const { fundingBudget, controllerFunding, planControllerRefill, includeControllerRefill, pendingControllerRefillRao, fundController } = require('../dist/protected-funding')
 const genesis = '0x' + 'ab'.repeat(32), block = '0x' + '45'.repeat(32)
 const identity = { accountId(address) { const match = /^(?:id|alias):(\d+)$/.exec(address); if (!match) throw new Error('invalid account'); return new Uint8Array(32).fill(Number(match[1])) } }
-const record = { controller_wallet: 'main', controller_ss58: 'id:1', protected_ss58: 'id:2', genesis_hash: genesis, delay_blocks: 10, setup: { status: 'ready' }, coldkey_swap: { status: 'announced' } }
+const record = { controller_wallet: 'main', controller_ss58: 'id:1', protected_ss58: 'id:2', genesis_hash: genesis, delay_blocks: 10, setup: { status: 'ready' }, coldkey_swap: { status: 'executed' } }
 function budget(changes = {}) {
   return fundingBudget({ controller: 'id:1', account: { data: { free: 0n, reserved: 93_000_000n } }, announcement_count: 0, announcement_deposit: 0n, deposit_base: 36_000_000n, deposit_factor: 68_000_000n, existential_deposit: 500n, announce_fee: 1000n, transfer_execution_fee: 2000n, staking_execution_fee: 5000n, fee_payer: 'id:1', ...changes })
 }

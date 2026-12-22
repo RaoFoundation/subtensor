@@ -891,6 +891,11 @@ mod address_and_selector_tests {
             "tryAssociateHotkey(bytes32)",
             "associateEvmKey(uint16,address,uint64,bytes)",
             "swapColdkey(bytes32)",
+            "announceColdkeySwap(bytes32)",
+            "announceColdkeySwapV2(bytes32)",
+            "executeAnnouncedColdkeySwap(bytes32)",
+            "disputeColdkeySwap()",
+            "clearColdkeySwapAnnouncement()",
         ] {
             assert!(
                 neuron::NeuronPrecompileCall::<Runtime>::supports_selector(selector_u32(signature)),
@@ -919,6 +924,8 @@ mod address_and_selector_tests {
             "getHotkeyRoot(bytes32,uint16)",
             "getColdkeySuccessor(bytes32)",
             "getColdkeyRoot(bytes32)",
+            "getColdkeySwapStatus(bytes32)",
+            "getColdkeySwapDelays()",
             "getLastHotkeySwapOnSubnet(bytes32,uint16)",
             "getStakeAccounting()",
             "getMinerCollateral(uint16,bytes32,bytes32)",

@@ -6533,3 +6533,27 @@ fn gate_and_flow_setters_accept_extreme_values_only_from_root() {
         );
     });
 }
+
+#[test]
+fn retired_coldkey_swap_delay_calls_decode_at_original_indices_and_return_deprecated() {
+    use codec::{Decode, Encode};
+    use frame_support::dispatch::{GetDispatchInfo, Pays};
+    use sp_runtime::traits::Dispatchable;
+
+    new_test_ext().execute_with(|| {
+        for index in [86_u8, 87_u8] {
+            let mut bytes = vec![index];
+            bytes.extend(100_u64.encode());
+            let decoded = crate::Call::<Test>::decode(&mut &bytes[..]);
+            assert!(decoded.is_ok(), "index {index} must decode");
+            if let Ok(call) = decoded {
+                assert_eq!(call.encode(), bytes, "index {index} round-trip");
+                assert_eq!(call.get_dispatch_info().pays_fee, Pays::Yes);
+                assert_noop!(
+                    RuntimeCall::AdminUtils(call).dispatch(RuntimeOrigin::root()),
+                    Error::<Test>::Deprecated
+                );
+            }
+        }
+    });
+}

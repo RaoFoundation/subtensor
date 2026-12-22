@@ -436,3 +436,35 @@ test('external funding is explicit and checks exact amount before transfer', asy
   f.state.free = 1n
   await assert.rejects(f.session.submit(transfer(), { refill: { maxRefillRao: 1000n } }), /fund it from a separate account/)
 })
+
+test('pre-upgrade announced records resume into immediate swap or settle from finalized ColdkeySwapped', async () => {
+  for (const setupStatus of ['pending', 'ready']) {
+    const f = await fixture({ ready: true })
+    await f.records.patch('alice', chain, { setup: { status: setupStatus, allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: f.pure } })
+    await assert.rejects(f.session.route(transfer()), /setup is incomplete/)
+    const result = await f.session.resumeSetup({ controllerAddress: controller })
+    assert.equal(result.status, 'ready')
+    assert.deepEqual(f.state.actions, ['swap_coldkey'])
+    assert.equal(result.record.coldkey_swap.status, 'executed')
+    assert.equal(result.record.setup.status, 'ready')
+  }
+
+  const settled = await fixture({ ready: true })
+  await settled.records.patch('alice', chain, { setup: { status: 'ready', allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: settled.pure } })
+  settled.state.events.push({ module_id: 'SubtensorModule', event_id: 'ColdkeySwapped', extrinsic_idx: 3, attributes: { old_coldkey: controller, new_coldkey: settled.pure } })
+  const res = await settled.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(res.status, 'ready')
+  assert.deepEqual(settled.state.actions, [])
+  assert.equal(res.record.coldkey_swap.status, 'executed')
+  assert.equal(res.record.setup.status, 'ready')
+
+  const failedEvent = await fixture({ ready: true })
+  await failedEvent.records.patch('alice', chain, { setup: { status: 'ready', allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: failedEvent.pure } })
+  failedEvent.state.events.push(
+    { module_id: 'SubtensorModule', event_id: 'ColdkeySwapped', extrinsic_idx: 4, attributes: { old_coldkey: controller, new_coldkey: failedEvent.pure } },
+    { module_id: 'System', event_id: 'ExtrinsicFailed', extrinsic_idx: 4, attributes: {} },
+  )
+  const retry = await failedEvent.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(retry.status, 'ready')
+  assert.deepEqual(failedEvent.state.actions, ['swap_coldkey'])
+})

@@ -1147,6 +1147,23 @@ mod dispatches {
             Ok(().into())
         }
 
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(73)]
+        #[pallet::weight((
+            // Aliases `set_tempo`, the measured zero-DB-access deprecated stub weight.
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn schedule_swap_coldkey(
+            _origin: OriginFor<T>,
+            _new_coldkey: T::AccountId,
+        ) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
+
         /// Set prometheus information for the neuron.
         /// # Arguments
         /// * `origin`: The signature of the calling hotkey.
@@ -2483,12 +2500,123 @@ mod dispatches {
             Ok(())
         }
 
-        // Call indices 73 (`schedule_swap_coldkey`), 125 (`announce_coldkey_swap`), 126
-        // (`swap_coldkey_announced`), 127 (`dispute_coldkey_swap`), 128 (`reset_coldkey_swap`),
-        // 133 (`clear_coldkey_swap_announcement`), 154
-        // (`release_own_coldkey_swap_destination_reservation`), 155 (`announce_coldkey_swap_v2`)
-        // and 156 (`reset_coldkey_swap_keep_locked`) are retired: `swap_coldkey` swaps
-        // immediately. Do not reuse these indices.
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(125)]
+        #[pallet::weight((
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn announce_coldkey_swap(
+            _origin: OriginFor<T>,
+            _new_coldkey_hash: T::Hash,
+        ) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
+
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(155)]
+        #[pallet::weight((
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn announce_coldkey_swap_v2(
+            _origin: OriginFor<T>,
+            _new_coldkey: T::AccountId,
+        ) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
+
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(126)]
+        #[pallet::weight((
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn swap_coldkey_announced(
+            _origin: OriginFor<T>,
+            _new_coldkey: T::AccountId,
+        ) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
+
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(127)]
+        #[pallet::weight((
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn dispute_coldkey_swap(_origin: OriginFor<T>) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
+
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(128)]
+        #[pallet::weight((
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn reset_coldkey_swap(_origin: OriginFor<T>, _coldkey: T::AccountId) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
+
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(156)]
+        #[pallet::weight((
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn reset_coldkey_swap_keep_locked(
+            _origin: OriginFor<T>,
+            _coldkey: T::AccountId,
+        ) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
+
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(133)]
+        #[pallet::weight((
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn clear_coldkey_swap_announcement(_origin: OriginFor<T>) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
+
+        /// Deprecated compatibility entry point retained for call-index stability.
+        /// Coldkey swaps are immediate; use `swap_coldkey`.
+        #[pallet::call_index(154)]
+        #[pallet::weight((
+            <T as crate::pallet::Config>::WeightInfo::set_tempo(),
+            DispatchClass::Normal,
+            Pays::Yes
+        ))]
+        #[deprecated(note = "Coldkey swaps are immediate; use `swap_coldkey`")]
+        pub fn release_own_coldkey_swap_destination_reservation(
+            _origin: OriginFor<T>,
+        ) -> DispatchResult {
+            Err(Error::<T>::Deprecated.into())
+        }
 
         /// Enables voting power tracking for a subnet.
         ///

@@ -280,7 +280,7 @@ test('generated catalogs expose every metadata category and exact call parameter
   }
   assert.equal(count(descriptors.constants), 148)
   assert.equal(count(descriptors.runtimeApi), 167)
-  assert.equal(count(descriptors.calls), 425)
+  assert.equal(count(descriptors.calls), 436)
   assert.deepEqual(descriptors.calls.AdminUtils.sudo_set_subnet_emission_weights_v2(1, []), ['AdminUtils', 'sudo_set_subnet_emission_weights_v2', { netuid: 1, split: [] }])
   assert.deepEqual(descriptors.calls.AdminUtils.sudo_set_subnet_gamma_emission_whitelisted(2, true), ['AdminUtils', 'sudo_set_subnet_gamma_emission_whitelisted', { netuid: 2, whitelisted: true }])
   assert.deepEqual(descriptors.calls.SubtensorModule.swap_coldkey('0x1234'), ['SubtensorModule', 'swap_coldkey', { destination_coldkey: '0x1234' }])

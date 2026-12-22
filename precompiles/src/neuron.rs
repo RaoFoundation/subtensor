@@ -884,6 +884,55 @@ where
         )
     }
 
+    /// Deprecated: coldkey swap announcements are removed; use `swapColdkey`.
+    #[precompile::public("announceColdkeySwap(bytes32)")]
+    fn announce_coldkey_swap(
+        _: &mut impl PrecompileHandle,
+        _new_coldkey_hash: H256,
+    ) -> EvmResult<()> {
+        Err(revert(
+            "coldkey swap announcements are removed; use swapColdkey",
+        ))
+    }
+
+    /// Deprecated: coldkey swap announcements are removed; use `swapColdkey`.
+    #[precompile::public("announceColdkeySwapV2(bytes32)")]
+    fn announce_coldkey_swap_v2(
+        _: &mut impl PrecompileHandle,
+        _new_coldkey: H256,
+    ) -> EvmResult<()> {
+        Err(revert(
+            "coldkey swap announcements are removed; use swapColdkey",
+        ))
+    }
+
+    /// Deprecated: coldkey swap announcements are removed; use `swapColdkey`.
+    #[precompile::public("executeAnnouncedColdkeySwap(bytes32)")]
+    fn execute_announced_coldkey_swap(
+        _: &mut impl PrecompileHandle,
+        _new_coldkey: H256,
+    ) -> EvmResult<()> {
+        Err(revert(
+            "coldkey swap announcements are removed; use swapColdkey",
+        ))
+    }
+
+    /// Deprecated: coldkey swap announcements are removed; use `swapColdkey`.
+    #[precompile::public("disputeColdkeySwap()")]
+    fn dispute_coldkey_swap(_: &mut impl PrecompileHandle) -> EvmResult<()> {
+        Err(revert(
+            "coldkey swap announcements are removed; use swapColdkey",
+        ))
+    }
+
+    /// Deprecated: coldkey swap announcements are removed; use `swapColdkey`.
+    #[precompile::public("clearColdkeySwapAnnouncement()")]
+    fn clear_coldkey_swap_announcement(_: &mut impl PrecompileHandle) -> EvmResult<()> {
+        Err(revert(
+            "coldkey swap announcements are removed; use swapColdkey",
+        ))
+    }
+
     #[precompile::public("getUid(uint16,bytes32)")]
     #[precompile::view]
     fn get_uid(
@@ -2251,6 +2300,37 @@ mod tests {
             ] {
                 set.prepare_test(caller, addr, input)
                     .execute_reverts(|_| true);
+            }
+        });
+    }
+
+    #[test]
+    fn retired_coldkey_swap_announcement_selectors_revert_with_deprecation_message() {
+        new_test_ext().execute_with(|| {
+            let set = precompiles::<NeuronPrecompile<Runtime>>();
+            let (caller, addr) = (
+                addr_from_index(0x6236),
+                addr_from_index(NeuronPrecompile::<Runtime>::INDEX),
+            );
+            let expected = b"coldkey swap announcements are removed; use swapColdkey";
+            for input in [
+                encode_with_selector(
+                    selector_u32("announceColdkeySwap(bytes32)"),
+                    (H256::zero(),),
+                ),
+                encode_with_selector(
+                    selector_u32("announceColdkeySwapV2(bytes32)"),
+                    (H256::zero(),),
+                ),
+                encode_with_selector(
+                    selector_u32("executeAnnouncedColdkeySwap(bytes32)"),
+                    (H256::zero(),),
+                ),
+                encode_with_selector(selector_u32("disputeColdkeySwap()"), ()),
+                encode_with_selector(selector_u32("clearColdkeySwapAnnouncement()"), ()),
+            ] {
+                set.prepare_test(caller, addr, input)
+                    .execute_reverts(|output| output == expected);
             }
         });
     }

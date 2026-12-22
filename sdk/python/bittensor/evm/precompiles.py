@@ -206,6 +206,17 @@ DEPRECATED_FUNCTIONS: dict[str, dict[str, str]] = {
         "getRank": "always returns 0 on chain; derive standing from getIncentive",
         "getTrust": "always returns 0 on chain; trust is no longer computed",
     },
+    "staking-v2": {
+        "getColdkeySwapStatus": "always returns empty status on chain; coldkey swaps are immediate",
+        "getColdkeySwapDelays": "always returns (0, 0) on chain; coldkey swaps are immediate",
+    },
+    "neuron": {
+        "announceColdkeySwap": "always reverts on chain; use swapColdkey",
+        "announceColdkeySwapV2": "always reverts on chain; use swapColdkey",
+        "executeAnnouncedColdkeySwap": "always reverts on chain; use swapColdkey",
+        "disputeColdkeySwap": "always reverts on chain; use swapColdkey",
+        "clearColdkeySwapAnnouncement": "always reverts on chain; use swapColdkey",
+    },
 }
 
 # For state-changing functions: the substrate role the caller's ss58 mirror
