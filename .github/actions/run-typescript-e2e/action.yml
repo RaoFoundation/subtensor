@@ -3,7 +3,7 @@ description: Wait for this run's node, runtime and SDK builds, then run one or t
 
 inputs:
   binary:
-    description: Node/runtime variant to download (release, fast, or their metadata-hash variants).
+    description: Node/runtime variant to download (release, release-2s, fast, or their metadata-hash variants).
     required: true
   test:
     description: Moonwall environment to run.
@@ -29,19 +29,21 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
       run: |
         case "$VARIANT" in
-          release|release-metadata-hash) node_job="build (release)" ;;
+          release|release-metadata-hash|release-2s|release-2s-metadata-hash) node_job="build (release)" ;;
           fast|fast-metadata-hash) node_job="build (fast, --features fast-runtime)" ;;
           *) echo "Unsupported E2E node/runtime variant: $VARIANT" >&2; exit 1 ;;
         esac
         # Metadata does not depend on the metadata-hash feature, and that wasm is
         # ready before the node, so the release lanes take descriptors from it.
-        # Pull requests build no fast metadata-hash wasm.
+        # Pull requests build no fast metadata-hash wasm. The 2 s runtimes run on
+        # the release node, so they are always separate.
         early_runtime=""
         case "$VARIANT" in
+          release-2s*) early_runtime="$VARIANT" ;;
           release*|fast-metadata-hash) early_runtime="${VARIANT%-metadata-hash}-metadata-hash" ;;
         esac
         {
-          echo "node=${VARIANT%-metadata-hash}"
+          echo "node=${VARIANT%%-*}"
           echo "node_job=$node_job"
           echo "early_runtime=$early_runtime"
         } >> "$GITHUB_OUTPUT"
@@ -66,7 +68,7 @@ runs:
         "$action/background.sh" start sdk \
           "$action/fetch-artifact.sh" bittensor-ts "Build bittensor-ts package" "$RUNNER_TEMP/bittensor-ts"
 
-    - name: Wait for metadata-hash runtime
+    - name: Wait for separately built runtime
       id: runtime
       if: steps.artifacts.outputs.early_runtime != ''
       shell: bash
@@ -75,7 +77,7 @@ runs:
         RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}
       run: .github/scripts/wait-for-run-artifact.sh "runtime-$RUNTIME" "Build runtime ($RUNTIME)" "$GITHUB_OUTPUT"
 
-    - name: Try host cache for metadata-hash runtime
+    - name: Try host cache for separately built runtime
       id: runtime-cache
       if: steps.artifacts.outputs.early_runtime != ''
       shell: bash
@@ -86,15 +88,15 @@ runs:
           "${{ steps.runtime.outputs.id }}" \
           "runtime-${{ steps.artifacts.outputs.early_runtime }}" \
           "${{ steps.runtime.outputs.digest }}" \
-          "${{ runner.temp }}/metadata-hash-runtime" \
+          "${{ runner.temp }}/early-runtime" \
           "$GITHUB_OUTPUT"
 
-    - name: Download metadata-hash runtime
+    - name: Download separately built runtime
       if: steps.artifacts.outputs.early_runtime != '' && steps.runtime-cache.outputs.local != 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         name: runtime-${{ steps.artifacts.outputs.early_runtime }}
-        path: ${{ runner.temp }}/metadata-hash-runtime
+        path: ${{ runner.temp }}/early-runtime
 
     # Without an early runtime, the descriptors need the wasm that comes with
     # the node, so they wait for it; see the matching step below.
@@ -117,7 +119,7 @@ runs:
           variant=ink
         fi
         wasm="$PWD/target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
-        [[ -z "$EARLY_RUNTIME" ]] || wasm="$RUNNER_TEMP/metadata-hash-runtime/node_subtensor_runtime.compact.compressed.wasm"
+        [[ -z "$EARLY_RUNTIME" ]] || wasm="$RUNNER_TEMP/early-runtime/node_subtensor_runtime.compact.compressed.wasm"
         key=$(.github/actions/run-typescript-e2e/papi-descriptor-key.sh "$variant" "$wasm")
         echo "variant=$variant" >> "$GITHUB_OUTPUT"
         echo "key=$key" >> "$GITHUB_OUTPUT"
@@ -176,8 +178,8 @@ runs:
         set -euo pipefail
         chmod +x target/release/node-subtensor
         wasm="$PWD/target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
-        if [[ "$VARIANT" == *-metadata-hash ]]; then
-          cp "$RUNNER_TEMP/metadata-hash-runtime/$(basename "$wasm")" "$wasm"
+        if [[ "$VARIANT" == "$EARLY_RUNTIME" ]]; then
+          cp "$RUNNER_TEMP/early-runtime/$(basename "$wasm")" "$wasm"
           python3 .github/scripts/verify-base-node-runtime.py --node "$PWD/target/release/node-subtensor" --wasm "$wasm"
         elif [[ -n "$EARLY_RUNTIME" ]]; then
           # The descriptors came from the metadata-hash build of this runtime.
@@ -215,12 +217,13 @@ runs:
       env:
         MOONWALL_TEST: ${{ inputs.test }}
         MOONWALL_ADDITIONAL_TEST: ${{ inputs.additional-test }}
+        SHIELD_RUNTIME: ${{ startsWith(inputs.binary, 'release-2s') && 'release-2s' || 'release' }}
         BT_TS_METADATA_HASH: ${{ endsWith(inputs.binary, '-metadata-hash') && '1' || '0' }}
       run: |
         # The checked-in Moonwall file contains only canonical environments.
         # Generate shard environments from the data manifest in this disposable
         # checkout so local and CI topology cannot drift.
-        node scripts/e2e-shard-plan.mjs materialize moonwall.config.json e2e-shards.json
+        node scripts/e2e-shard-plan.mjs materialize moonwall.config.json e2e-shards.json "$SHIELD_RUNTIME"
         pnpm moonwall test "$MOONWALL_TEST"
         if [[ -n "$MOONWALL_ADDITIONAL_TEST" ]]; then
           echo "Starting isolated follow-up environment: $MOONWALL_ADDITIONAL_TEST"

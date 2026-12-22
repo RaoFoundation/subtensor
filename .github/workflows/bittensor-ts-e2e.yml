@@ -1,7 +1,20 @@
 name: Bittensor TS Checks
 
+# The MEV Shield suite depends on block time. Pushes always run it on the
+# production runtime with 12 s blocks. A pull request does so too when it changes
+# Shield, block production, finality or block-time code (see shield_12s in
+# classify-typescript-e2e-changes.sh), or when it has the `shield-12s` label.
+#
+# On every other pull request the same tests run on the same runtime built with
+# 2 s blocks. These are then checked with 12 s blocks only after the merge:
+# - the timing boundaries of 03-timing at their production lengths (submission
+#   0, 6, 11 and 12 s after a block);
+# - key rotation, inclusion, finality and mortality at the production block rate;
+# - the exact runtime binary of the release build under the Shield suite.
 on:
   pull_request:
+    # Labels select the Shield block time, so changing them starts a new run.
+    types: [labeled, unlabeled, synchronize, opened, reopened]
   push:
     branches: [staging, main]
 
@@ -38,6 +51,9 @@ jobs:
       shield: ${{ steps.filter.outputs.shield }}
       topology_audit: ${{ steps.filter.outputs.topology_audit }}
       plain_release: ${{ steps.filter.outputs.plain_release }}
+      # Appended to the Shield jobs' runtime: `-2s` selects 2 s blocks, empty the
+      # production runtime. Anything unexpected selects production.
+      shield_suffix: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && steps.filter.outputs.shield_12s == 'false' && '-2s' || '' }}
       shield_count: ${{ steps.plan.outputs.shield_count }}
       shield_matrix: ${{ steps.plan.outputs.shield_matrix }}
       fast_state_count: ${{ steps.lanes.outputs.fast_state_count }}
@@ -105,6 +121,7 @@ jobs:
               echo 'shield=true'
               echo 'topology_audit=true'
               echo 'plain_release=true'
+              echo 'shield_12s=true'
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -134,7 +151,8 @@ jobs:
             exit 0
           fi
 
-          printf '%s\n' "$paths" | "$classifier" "$GITHUB_OUTPUT"
+          printf '%s\n' "$files" > "$RUNNER_TEMP/pull-files.json"
+          printf '%s\n' "$paths" | PULL_FILES="$RUNNER_TEMP/pull-files.json" "$classifier" "$GITHUB_OUTPUT"
 
           # The fast and release nodes may come from the base commit only when
           # the trusted node classifier finds no natively compiled change.
@@ -708,10 +726,12 @@ jobs:
           fi
 
   # Shield validates consensus, key rotation, timing, and transaction
-  # mortality, so it retains the six-node topology and production slot
-  # duration. Its length is a count of 12 s blocks, so all files share one
-  # network and run concurrently instead of being sharded. A 250 ms runtime outruns the asynchronous key-rotation
-  # pipeline and can finalize a wrapper without unshielding its inner call.
+  # mortality, so it retains the six-node topology. Its length is a count of
+  # blocks, so all files share one network and run concurrently instead of being
+  # sharded. The header of this file says when blocks take 12 s and when 2 s.
+  # Do not shorten them further: a 250 ms runtime outruns the asynchronous
+  # key-rotation pipeline and can finalize a wrapper without unshielding its
+  # inner call.
   run-shield-tests:
     needs: [changes]
     # On non-SDK/harness PRs, run-shield-metadata-hash-tests exercises every
@@ -734,7 +754,7 @@ jobs:
       - name: Run Shield shard
         uses: ./.github/actions/run-typescript-e2e
         with:
-          binary: ${{ matrix.binary }}
+          binary: ${{ matrix.binary }}${{ needs.changes.outputs.shield_suffix }}
           test: ${{ matrix.test }}
           github-token: ${{ github.token }}
 
@@ -796,7 +816,7 @@ jobs:
   shield-result:
     name: typescript-e2e-zombienet_shield
     if: always()
-    needs: [changes, build-release, build-release-metadata-hash, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]
+    needs: [changes, build-release, build-release-metadata-hash, build-release-2s, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]
     runs-on: ci-light
     steps:
       - name: Check Shield shard results
@@ -806,6 +826,8 @@ jobs:
           PLAIN_RELEASE: ${{ needs.changes.outputs.plain_release }}
           BUILD_RESULT: ${{ needs.build-release.result }}
           BUILD_METADATA_RESULT: ${{ needs.build-release-metadata-hash.result }}
+          SHIELD_SUFFIX: ${{ needs.changes.outputs.shield_suffix }}
+          BUILD_2S_RESULT: ${{ needs.build-release-2s.result }}
           SHIELD_RESULT: ${{ needs.run-shield-tests.result }}
           SHIELD_METADATA_RESULT: ${{ needs.run-shield-metadata-hash-tests.result }}
           TOPOLOGY_AUDIT: ${{ needs.changes.outputs.topology_audit }}
@@ -828,6 +850,10 @@ jobs:
           esac
           if [[ "$BUILD_RESULT" != "success" || "$BUILD_METADATA_RESULT" != "success" || "$SHIELD_METADATA_RESULT" != "success" ]]; then
             echo "Shield metadata-hash prerequisites failed: build=$BUILD_RESULT wasm=$BUILD_METADATA_RESULT shards=$SHIELD_METADATA_RESULT" >&2
+            exit 1
+          fi
+          if [[ -n "$SHIELD_SUFFIX" && "$BUILD_2S_RESULT" != "success" ]]; then
+            echo "Shield prerequisites failed: 2 s runtime build=$BUILD_2S_RESULT" >&2
             exit 1
           fi
           if [[ "$PLAIN_RELEASE" != "false" && "$SHIELD_RESULT" != "success" ]]; then
@@ -942,6 +968,54 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The production runtime with 2 s blocks, only for the Shield jobs of pull
+  # requests; it never leaves this workflow. The plain variant is needed only
+  # when the plain Shield job runs.
+  build-release-2s:
+    name: Build runtime (${{ matrix.variant }})
+    needs: [changes]
+    if: needs.changes.outputs.shield_count != '0' && needs.changes.outputs.shield_suffix == '-2s'
+    runs-on: ci-heavy
+    # PR HEAD executes here; never attach sccache-writer / pass R2 write keys.
+    environment:
+      name: sccache-reader
+      deployment: false
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.changes.outputs.plain_release == 'false' && '["release-2s-metadata-hash"]' || '["release-2s", "release-2s-metadata-hash"]') }}
+    env:
+      RUST_BACKTRACE: full
+    steps:
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Rust build environment
+        uses: ./.github/actions/rust-setup
+        with:
+          sccache-credential-mode: reader
+
+      # Only the wasm is consumed; see build-fast-metadata-hash.
+      - name: Build runtime (2 s blocks)
+        env:
+          FEATURES: ${{ endsWith(matrix.variant, '-metadata-hash') && 'two-second-blocks,metadata-hash' || 'two-second-blocks' }}
+        run: |
+          .github/scripts/build-node-reusing-base.py --wasm-only \
+            -- cargo build --profile release --features "$FEATURES" -p node-subtensor
+
+      - name: Report 2 s runtime compiler cache
+        if: always()
+        run: .github/scripts/sccache-report.sh "E2E 2 s runtime compiler cache"
+
+      - name: Upload 2 s runtime wasm
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: runtime-${{ matrix.variant }}
+          path: target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          if-no-files-found: error
+          retention-days: 3
+
   run-fast-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
     needs: [changes]
@@ -1007,6 +1081,6 @@ jobs:
       - name: Run E2E suite with metadata-hash
         uses: ./.github/actions/run-typescript-e2e
         with:
-          binary: ${{ matrix.binary }}-metadata-hash
+          binary: ${{ matrix.binary }}${{ needs.changes.outputs.shield_suffix }}-metadata-hash
           test: ${{ matrix.test }}
           github-token: ${{ github.token }}

@@ -116,4 +116,15 @@ assert.deepEqual(materialized.environments.find(({ name }) => name === "zombiene
 ]);
 assert.equal(materialized.environments.find(({ name }) => name === "zombienet_shield_a").vitestArgs.maxConcurrency, 6);
 
+// Pull requests may run the shards with 2 s blocks. The default, which pushes
+// use, and the canonical environment of the audits stay on the 12 s runtime.
+const shieldRuntimes = (config) =>
+    config.environments.filter(({ name }) => name.startsWith("zombienet_shield")).map(({ envVars }) => envVars);
+assert.deepEqual(shieldRuntimes(materialized), [["SHIELD_RUNTIME=release"], ["SHIELD_RUNTIME=release"]]);
+assert.deepEqual(shieldRuntimes(materializeShardEnvironments(baseConfig, manifest, "release-2s")), [
+    ["SHIELD_RUNTIME=release"],
+    ["SHIELD_RUNTIME=release-2s"],
+]);
+assert.throws(() => materializeShardEnvironments(baseConfig, manifest, "fast"), /Unknown Shield runtime/);
+
 console.log("TypeScript E2E shard plan tests passed");
