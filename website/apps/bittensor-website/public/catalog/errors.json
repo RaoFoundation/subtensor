@@ -2047,8 +2047,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 190,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L190",
+          "line": 187,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L187",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -2596,8 +2596,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 154,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L154",
+          "line": 151,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L151",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -3218,8 +3218,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 166,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L166",
+          "line": 163,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L163",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         },
         {
@@ -3261,8 +3261,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 157,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L157",
+          "line": 154,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L154",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -3287,8 +3287,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 160,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L160",
+          "line": 157,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L157",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -3683,9 +3683,27 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 172,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L172",
+          "line": 169,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L169",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
+        }
+      ]
+    },
+    "InvalidMessagingSpace": {
+      "code": "invalid_argument",
+      "description": "The messaging space configuration passed to `set_messaging_space` was invalid: channels must be non-empty (up to 32) with strictly ascending u16 IDs and printable UTF-8 names (1..=32 bytes), and moderators must contain at most 16 unique accounts.",
+      "docs_url": "/docs/errors/chain/InvalidMessagingSpace",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidMessagingSpace/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 535,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L535",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
     },
@@ -4035,8 +4053,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 169,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L169",
+          "line": 166,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L166",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -4662,8 +4680,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 178,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L178",
+          "line": 175,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L175",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -6111,8 +6129,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 163,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L163",
+          "line": 160,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L160",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -6336,8 +6354,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 184,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L184",
+          "line": 181,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L181",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -6354,8 +6372,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 175,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L175",
+          "line": 172,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L172",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -7046,8 +7064,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 181,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L181",
+          "line": 178,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L178",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]
@@ -7082,8 +7100,8 @@
         {
           "pallet": "Swap",
           "path": "pallets/swap/src/pallet/mod.rs",
-          "line": 187,
-          "url": "/code/pallets/swap/src/pallet/mod.rs#L187",
+          "line": 184,
+          "url": "/code/pallets/swap/src/pallet/mod.rs#L184",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
         }
       ]

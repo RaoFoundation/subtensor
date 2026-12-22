@@ -12,6 +12,7 @@
     "null-consensus-testnet",
     "mainnet-clone",
     "sdk-tests",
+    "messaging-engine",
     "eco-tests",
     "wasm-contracts",
     "rust-setup",

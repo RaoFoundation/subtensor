@@ -1,0 +1,127 @@
+---
+title: Account messaging protocol
+description: On-chain messaging authority, signed off-chain statements, public spaces, and zero-setup direct messages.
+---
+
+Account messaging combines on-chain authority in `pallet-subtensor` and `pallet-subtensor-proxy`, a signed off-chain statement store in `node-subtensor`, and zero-setup direct message encryption in `bittensor_core::messaging`.
+
+All hashes `H(a, b, ...)` are `BLAKE2b-256` over raw byte concatenation with little-endian fixed-width integers (`u16`, `u64`). `g` is the 32-byte genesis block hash.
+
+## On-chain authority
+
+### Signing and proxies
+
+Any account with a direct `sr25519` or `ed25519` Bittensor keypair signs statements directly with no on-chain registration or deposit (`signer == author`).
+
+Accounts that keep their coldkey offline (or use hashed/multisig/post-quantum accounts) can delegate off-chain signing through `pallet-subtensor-proxy` using `ProxyType::Messaging` (index `24`). `ProxyType::Messaging` permits no on-chain extrinsics; a zero-delay `ProxyType::Messaging` proxy authorizes `signer` to sign off-chain statements with `body.author == author`, and revoking the proxy revokes off-chain signing authority on the next finalized block.
+
+### Public spaces
+
+`MessagingSpaces` stores per-space channel lists and moderators, keyed by `Option<NetUid>`:
+
+- `None` is the general space, configured by `Root`. Its `owner` is `None` (unmoderated by default unless `Root` configures explicit moderators), and its space ID is `H("samp/space", g)`.
+- `Some(netuid)` (`netuid != 0`) is a subnet space, owned by the lease beneficiary when leased and otherwise by `SubnetOwner(netuid)`. Its space ID is `H("samp/space", g, netuid, RegisteredSubnetCounter(netuid))`.
+
+Before `set_messaging_space` is called, a live space has one default channel: `(0, "general", PostRule::Staked)`. `set_messaging_space(netuid, config)` configures up to 32 channels (strictly ascending `u16` IDs, 1..=32 bytes of printable UTF-8 names) and up to 16 unique extra moderators. Dissolving a subnet removes its space. Coldkey swaps and all-subnet hotkey swaps (`keep_stake == false`) rewrite the old account to the new account in space moderator lists.
+
+Each channel carries a `PostRule`:
+
+| Rule | Requirement |
+| --- | --- |
+| `Staked` | At least `0.1 TAO` staked or registered neuron |
+| `MinStake(amount)` | At least `amount` staked |
+| `Neurons` | Registered neuron |
+| `Validators` | Active validator permit |
+| `Moderators` | Space owner or listed moderator |
+
+Subnet spaces evaluate rules against that subnet; the general space evaluates across root and all active subnets. Space owners and listed moderators satisfy every rule in their space.
+
+### Runtime API
+
+`MessagingRuntimeApi` is queried at the finalized block:
+
+- `messaging_spaces()` returns all live spaces (`netuid`, `id`, `owner`, `channels`, `moderators`).
+- `messaging_can_sign(author, signer)` returns `true` if `author == signer` or `signer` is a zero-delay `ProxyType::Messaging` proxy of `author`.
+- `messaging_budget(account)` returns `0` when the account has neither at least `0.1 TAO` staked nor a registered neuron, and otherwise `max(stake_bytes, neuron_floor, floor).min(64 MiB)` with `256 KiB / TAO`, a `256 KiB` floor, and a `1 MiB` floor for registered neurons.
+- `messaging_can_post(account, netuid, channel_id)` evaluates the channel's `PostRule`.
+
+## Statements
+
+Statements use the shared `no_std` wire format in [`primitives/statement`](/code/primitives/statement/src/lib.rs):
+
+```rust
+enum Scope {
+    Public     { space: [u8; 32], channel_id: u16 },
+    Moderation { space: [u8; 32] },
+    Private    { topic: [u8; 32] },
+}
+
+enum StatementSignature {
+    Sr25519([u8; 64]),
+    Ed25519([u8; 64]),
+}
+
+struct StatementBody {
+    author:  [u8; 32],
+    scope:   Scope,
+    channel: Option<[u8; 32]>,
+    time:    u64,       // Unix milliseconds
+    data:    Vec<u8>,
+}
+
+struct Statement {
+    body:      StatementBody,
+    signer:    [u8; 32],
+    signature: StatementSignature,
+}
+```
+
+`signature` is an `sr25519` (`b"substrate"` context) or `ed25519` signature by `signer` over `b"samp/stmt" || g || SCALE(body)`. The statement hash is `BLAKE2b-256` of its canonical SCALE encoding.
+
+- `Scope::Public` requires `channel == None` and encoded size `<= 16 KiB`. `body.data` is arbitrary application payload bytes (UTF-8 text or binary).
+- `Scope::Moderation` requires `channel == Some(...)`, encoded size `<= 64 KiB`, and a canonical `ModAction` payload.
+- `Scope::Private` accepts `channel == None` (`<= 16 KiB`) or `channel == Some(...)` (`<= 64 KiB`).
+
+### Retention, quotas, and moderation
+
+Full nodes retain statements for 30 days (`RETENTION_SECS = 2_592_000`) with 60 seconds of allowed clock skew. Local `statement_submit` requires `|time / 1000 - now| <= 60 s`; network gossip and sync accept `[now - 30 d, now + 60 s]` strictly above any local disk horizon.
+
+Each stored statement is charged `encoded_len + 256` bytes. Within the 30-day window, statements under an account's quota are ordered with slotted (`channel.is_some()`) statements before unslotted statements, and newest-first by `(time, hash)` within each group. A statement is retained while the bytes strictly before it total less than `messaging_budget(author)`. Slotted private statements keep only the highest `(time, hash)` per `(author, scope, channel)`.
+
+Active moderators of a public space post canonical `SCALE(ModAction)` under `Scope::Moderation { space }`, sharing a `1 MiB` per-space moderation quota and shared `(space, channel)` slots:
+
+- `Remove { target }` at `H("samp/rm", target)` removes `target` if it belongs to `Scope::Public { space, .. }` and blocks re-admission while the `Remove` statement remains live (30 days on non-archive nodes; permanently on archive nodes unless the authoring moderator's proxy is revoked or they cease to be a moderator).
+- `Ban { account, active }` at `H("samp/ban", account)` blocks or unblocks non-moderators in `space` while the `Ban` statement remains live. Clients republish active bans every 15 days.
+
+## Direct messages
+
+Zero-setup end-to-end encrypted DMs work across every combination of `sr25519` and `ed25519` keys with no prior recipient registration or handshake.
+
+Each account's canonical encryption key `P_target` is its first zero-delay `ProxyType::Messaging` delegate in `Proxy::Proxies(account)` when present, falling back to `account` itself. Senders resolve `P_target` from chain state automatically, allowing offline coldkeys, multisigs, and hashed/post-quantum accounts to receive DMs through their active `Messaging` proxy.
+
+DMs to `P_target` are posted under `Scope::Private { topic: H("samp/inbox", g, P_target) }` with `channel == None` and `aad = "samp/dm" || g || author || signer || P_target || topic`:
+
+1. The sender generates a random 24-byte `salt` and 32-byte message key `mk`, and derives a deterministic per-message ephemeral seed `SHA-512("samp/dm-eph" || g || sender_secret || P_target || salt)` so the sender can re-open its own outgoing DMs without local state.
+2. `mk` is wrapped under `XChaCha20-Poly1305` (zero nonce, unique per-message key) for every curve encoding valid for `P_target`:
+   - Ristretto255 (`sr25519`): if `P_target` decompresses as a non-identity Ristretto point, wrap `mk` under `H("samp/dm-sr", g, r_sr * P_target, r_sr * G, P_target, salt)`.
+   - X25519 (`ed25519`): if `P_target` decompresses as a non-small-order Edwards25519 point `E`, convert `M = E.to_montgomery()` and wrap `mk` under `H("samp/dm-ed", g, mul_clamped(M, r_ed), mul_clamped(G_x25519, r_ed), P_target, salt)`.
+3. Plaintext bytes are encrypted with `XChaCha20-Poly1305(H("samp/dm-body", g, mk, salt), [0; 24], aad, plaintext)`.
+4. `body.data` carries canonical `SCALE(DmEnvelope { salt, sr_wrap, ed_wrap, ciphertext })`.
+
+Security properties: `P_target` is resolved from the connected RPC node; inbox topics are publicly computable from `P_target` (so nodes can observe DM sender/recipient timing metadata); DMs are static-key encrypted without forward secrecy; and if an account registers multiple zero-delay `Messaging` proxies, adding or removing one can change which delegate is first in `Proxy::Proxies`.
+
+Higher-level features (private groups, structured message schemas, multi-device sync) can be built directly on top of `Scope::Private` statements without changing the node or chain protocol.
+
+## Parameters
+
+| Parameter | Value |
+| --- | --- |
+| `RETENTION_SECS` / `REPUBLISH_INTERVAL_SECS` | 30 days / 15 days |
+| `CLOCK_SKEW_SECS` | 60 s |
+| `MAX_MESSAGE_SIZE` / `MAX_RECORD_SIZE` | 16 KiB / 64 KiB (+256 B overhead) |
+| `MESSAGING_MIN_STAKE` | 0.1 TAO |
+| `MESSAGING_BUDGET_PER_TAO` / `MESSAGING_BUDGET_CAP` | 256 KiB / 64 MiB |
+| `MESSAGING_BUDGET_FLOOR` / `MESSAGING_BUDGET_NEURON` | 256 KiB / 1 MiB |
+| `SPACE_MOD_BUDGET` | 1 MiB per space |
+| `DEFAULT_MAX_STORE_BYTES` | 16 GiB |
+| `MAX_CHANNELS` / `MAX_MODERATORS` | 32 / 16 |

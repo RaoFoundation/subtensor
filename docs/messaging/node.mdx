@@ -1,0 +1,56 @@
+---
+title: Statement store and node RPC
+description: Running the statement store, gossip, Negentropy sync, and JSON-RPC on node-subtensor.
+---
+
+The statement store is an opt-in subsystem in `node-subtensor`. See [Account messaging protocol](/docs/messaging/protocol) for the wire format, on-chain authority, and encryption rules.
+
+## CLI flags
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--enable-statement-store` | `false` | Enables the statement store, gossip, sync, and `statement_*` RPC methods. |
+| `--statement-archive` | `false` | Retains expired statements and removal tombstones past 30 days. |
+| `--statement-max-gib <GIB>` | `16` | Maximum disk cap on non-archive full nodes. |
+
+## Storage and admission
+
+[`node/statement-store`](/code/node/statement-store/src/lib.rs) persists statements in a dedicated `parity-db` database under `<data-path>/statements` with six columns: hash-indexed primary payloads and slots, plus BTree-indexed time, scope, quota, and totals tables. Active bans and removals are derived directly from live moderation slot statements.
+
+Admission evaluates each statement in order:
+
+1. Canonical SCALE decode, size limit (`16 KiB` unslotted / `64 KiB` slotted), scope/channel pairing, canonical `ModAction` for `Scope::Moderation`, and `sr25519` or `ed25519` signature verification against the chain genesis hash. Failures return `malformed`.
+2. Duplicate check (`known`) and time bounds (`|t - now| <= 60 s` on local submit; `[now - 30 d, now + 60 s]` on gossip and sync).
+3. Finalized `messaging_can_sign(author, signer)` check (`author == signer`, or zero-delay `ProxyType::Messaging` proxy).
+4. Space, channel, `PostRule`, moderator, ban, and removal checks at the finalized block.
+5. Under the store's writer lock: re-check duplicate, disk horizon (strictly above local horizon on non-archive nodes), ban/removal, replaceable slot (`(time, hash)` strictly greater), and per-author or `1 MiB` per-space moderation budget tail trim.
+6. Per-quota token bucket (`capacity = budget + 64 KiB + 256 B`, `refill = max(1 KiB/s, budget / 86_400)` bytes/s) charged on admitted statements across all ingress sources, followed by atomic commit.
+7. Global disk cap enforcement on non-archive nodes by evicting oldest `(time, hash)` entries and advancing the disk horizon.
+
+A background sweep runs every 30 seconds against the finalized block to expire aged statements (or age archive bytes out of active quotas), remove statements from revoked messaging proxies, dissolved spaces, removed channels, departed moderators, or accounts failing `PostRule`, and trim accounts whose stake budget decreased.
+
+## Gossip and sync
+
+- **Live gossip** runs over `/<genesis>/statement/1` using [`vendor/sc-network-statement`](/code/vendor/sc-network-statement/src/lib.rs), with a 65,536-hash per-peer known set, a `32 MiB` / `4,096`-statement pending queue cap, a 256 statements/s per-peer limiter (burst 1,024), and immediate propagation on local admission in chunks of at most 256 statements. `malformed` statements penalize peer reputation; `unauthorized` keeps the per-statement cost; `known` and other `refused` outcomes refund it.
+- **Set reconciliation** runs Negentropy over `/<genesis>/statements-sync/1` ([`node/src/statement_sync.rs`](/code/node/src/statement_sync.rs)) using millisecond `(time_ms, hash)` keys, clamped to any local disk horizon. Nodes run an initial catch-up pass in 6-hour slices across rotating peers, resuming from the last incomplete slice and fetching learned IDs per round, then a 60-second recent-hour pass plus one rolling 6-hour slice per minute across the active window. Both gossip and sync (inbound and outbound) pause during major block sync.
+
+## JSON-RPC
+
+Scopes serialize as tagged camelCase JSON with `0x`-prefixed 32-byte hex strings:
+
+- `{"kind":"public","space":"0x...","channelId":0}`
+- `{"kind":"moderation","space":"0x..."}`
+- `{"kind":"private","topic":"0x..."}`
+
+Queries take a `Filter`:
+
+- `{"type":"ids","ids":["0x..."]}` — 1 to 128 statement hashes.
+- `{"type":"scopes","scopes":[...],"authors":[...],"since":ms,"before":[ms,"0x..."],"limit":n}` — 1 to 512 scopes, optional 1 to 128 authors, default limit 100, maximum 1,024. When all scopes are public and at most 16 authors are specified, reads scan the per-author quota index directly.
+- `{"type":"authors","authors":["0x..."],"since":ms,"before":[ms,"0x..."],"limit":n}` — 1 to 128 authors across all public spaces, reading from the per-author quota index. Never returns `Scope::Private` or `Scope::Moderation` statements.
+
+Methods on the node WebSocket:
+
+- `statement_submit(statement)` returns `SubmitResult` (`new`, `known`, `malformed`, `internalError`, or `refused` with reason).
+- `statement_read(filter)` returns `ReadPage { statements, nextCursor, truncated }` merged newest-first, capped at 1,024 statements, `4 MiB`, and 16,384 scanned index entries. When truncated, `nextCursor` is the last scanned `(time, hash)` position even if the page is empty.
+- `statement_status(account?)` returns `StatementStatus { archive, retentionMs, maxStoreBytes, globalBytes, diskHorizonMs, caughtUp, account? }`, where `account` (when a 32-byte hex account is passed) reports `{ usedBytes, budgetBytes, remainingBytes, tokenBucketBytes }`.
+- `statement_subscribe(filter)` accepts a `scopes` or `authors` filter, registers the subscriber before scanning, sends the initial `{"page": ...}` event, emits `{"caughtUp": true}` once an initial catch-up pass completes against connected peers, and streams `{"statement": "0x..."}` events. Subscribers whose 1,024-item buffer fills are disconnected immediately. `statement_unsubscribe` closes the subscription.

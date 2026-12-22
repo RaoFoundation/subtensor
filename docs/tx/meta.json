@@ -110,6 +110,7 @@
     "set-gamma-deposit-daily-spend-cap",
     "set-identity",
     "set-mech-weight-delegate",
+    "set-messaging-space",
     "set-min-collateral",
     "set-perpetual-lock",
     "set-reject-locked-alpha",
