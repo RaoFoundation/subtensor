@@ -202,6 +202,7 @@ mod tests_markets;
 pub mod totals;
 pub mod transport;
 pub mod types;
+pub mod validator_baskets;
 pub mod weights;
 pub mod wire;
 
@@ -320,11 +321,6 @@ pub mod pallet {
         /// many, and what a harvest stakes enters the basket's index evenly over them.
         #[pallet::constant]
         type BasketPeriod: Get<u32>;
-
-        /// How many blocks the weights that the admin sets for a validator basket wait
-        /// before a rebalance can put them in force: 48 hours.
-        #[pallet::constant]
-        type BasketWeightDelay: Get<u32>;
 
         /// The least TAO that a harvest at a validator of a basket's list must bring.
         ///
@@ -668,13 +664,6 @@ pub mod pallet {
     pub type BasketSupply<T> =
         StorageDoubleMap<_, Twox64Concat, BasketId, Twox64Concat, BridgeId, u64, ValueQuery>;
 
-    /// MAP ( basket ) --> PendingWeights | The weights that the admin set for the basket
-    /// and that are not in force yet, with the first block at which a rebalance puts
-    /// them in force.
-    #[pallet::storage]
-    pub type PendingBasketWeights<T: Config> =
-        StorageMap<_, Twox64Concat, BasketId, PendingWeights<T::AccountId>, OptionQuery>;
-
     /// NMAP ( chain, basket, direction ) --> RateWindow | What the messages that name the
     /// basket have used of its hourly rate on the chain, for each direction.
     #[pallet::storage]
@@ -707,6 +696,50 @@ pub mod pallet {
     /// each token will be. The hub lists no market on a bridge by itself without it.
     #[pallet::storage]
     pub type AlphaTokenCode<T> = StorageMap<_, Twox64Concat, BridgeId, H256, OptionQuery>;
+
+    /// The rules by which the hub opens and lists the baskets of root validators by
+    /// itself.
+    #[pallet::storage]
+    pub type BasketRulesOf<T> = StorageValue<_, BasketRules, ValueQuery>;
+
+    /// MAP ( hotkey ) --> basket | The basket of each root validator that has one: TAO
+    /// staked at that validator alone. A validator that swaps its hotkey keeps its basket
+    /// under the new hotkey.
+    #[pallet::storage]
+    pub type ValidatorBaskets<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, BasketId, OptionQuery>;
+
+    /// MAP ( uid ) --> basket | The basket of the validator that the walk last saw at
+    /// each uid of root. A swapped hotkey takes the uid of the old one: so the hub knows
+    /// whose basket a new hotkey continues.
+    #[pallet::storage]
+    pub type RootUidBaskets<T> = StorageMap<_, Twox64Concat, u16, BasketId, OptionQuery>;
+
+    /// MAP ( hotkey ) --> () | The root validators that the hub opens no basket for and
+    /// whose basket takes no purchase: its holders can still sell.
+    #[pallet::storage]
+    pub type BasketBlocklist<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, (), OptionQuery>;
+
+    /// MAP ( symbol ) --> basket | The symbols that baskets have taken: each is one
+    /// basket's.
+    #[pallet::storage]
+    pub type BasketSymbols<T> = StorageMap<_, Blake2_128Concat, TokenSymbol, BasketId, OptionQuery>;
+
+    /// The number that the next basket the hub opens takes, if it is free.
+    #[pallet::storage]
+    pub type NextBasketId<T> = StorageValue<_, BasketId, ValueQuery>;
+
+    /// The place in the list of root uids that the walk of the baskets looks at next.
+    #[pallet::storage]
+    pub type BasketWalk<T> = StorageValue<_, u16, ValueQuery>;
+
+    /// MAP ( bridge ) --> address | The code of the basket token that the portal of the
+    /// bridge clones for each basket (EIP-1167): with the portal's address it gives where
+    /// each basket's token will be. The hub lists no basket on a bridge by itself without
+    /// it.
+    #[pallet::storage]
+    pub type BasketTokenCode<T> = StorageMap<_, Twox64Concat, BridgeId, H160, OptionQuery>;
 
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
@@ -830,15 +863,30 @@ pub mod pallet {
             bridge: BridgeId,
             error: DispatchError,
         },
-        /// A validator basket was opened.
-        BasketOpened { basket: BasketId, cap: TaoBalance },
+        /// The hub opened the basket of a root validator.
+        BasketOpened {
+            basket: BasketId,
+            validator: T::AccountId,
+            cap: TaoBalance,
+        },
+        /// A root validator swapped its hotkey, and its basket followed it: the basket's
+        /// stake is at the new hotkey.
+        BasketFollowedHotkey {
+            basket: BasketId,
+            from: T::AccountId,
+            to: T::AccountId,
+        },
+        /// The admin set the rules by which the hub opens baskets.
+        BasketRulesSet { rules: BasketRules },
+        /// The admin put a validator on the blocklist of the baskets or took it off.
+        BasketBlocklistSet {
+            validator: T::AccountId,
+            blocked: bool,
+        },
+        /// The admin set the code of the basket token of a bridge.
+        BasketTokenCodeSet { bridge: BridgeId, code: H160 },
         /// The cap on a basket's stake was set.
         BasketCapSet { basket: BasketId, cap: TaoBalance },
-        /// The admin set weights for a basket. A rebalance puts them in force from
-        /// block `effective_at`.
-        BasketWeightsScheduled { basket: BasketId, effective_at: u32 },
-        /// A rebalance put the weights in force that the admin had set for the basket.
-        BasketWeightsActivated { basket: BasketId },
         /// A basket was rebalanced: `moved` TAO of stake went from validators above
         /// their targets to validators below.
         BasketRebalanced { basket: BasketId, moved: TaoBalance },
@@ -1000,8 +1048,8 @@ pub mod pallet {
         RebalanceSlippage,
         /// The validators of the basket hold less for it than the hub left there:
         /// something outside moved the stake, as a validator that swaps its hotkey does.
-        /// The basket takes no order, harvest or rebalance until the admin's weights list
-        /// the validators that hold the stake and a rebalance puts them in force.
+        /// The basket takes no order, harvest or rebalance until the walk of the baskets
+        /// follows the validator to the hotkey that holds the stake.
         BasketImpaired,
         /// The account of a basket with this number stakes somewhere already: someone
         /// sent stake to it. The basket opens under another number.
@@ -1029,6 +1077,10 @@ pub mod pallet {
         InvalidAttestation,
         /// The payer is not on the beta allowlist.
         NotAllowlisted,
+        /// The basket takes sales only: its validator left root or is on the blocklist,
+        /// or the basket holds more than one validator, as the baskets the admin opened
+        /// before the hub opened them by itself.
+        BasketClosed,
     }
 
     #[pallet::hooks]
@@ -1075,6 +1127,7 @@ pub mod pallet {
             let settled = Self::settle_ready(remaining);
             let walked = Self::walk_markets(remaining.saturating_sub(settled));
             let used = settled.saturating_add(walked);
+            let used = used.saturating_add(Self::walk_baskets(remaining.saturating_sub(used)));
             let used =
                 used.saturating_add(Self::harvest_tao_on_idle(remaining.saturating_sub(used)));
             used.saturating_add(Self::report_totals_on_idle(remaining.saturating_sub(used)))
@@ -1444,84 +1497,6 @@ pub mod pallet {
             Err(Error::<T>::LockAndMintDisabled.into())
         }
 
-        /// Opens the validator basket `basket`: TAO staked on root at `validators`, by
-        /// their weights and within their caps, and a token of `name` and `symbol` whose
-        /// shares divide it. The basket may hold up to `cap` TAO. Only the admin.
-        #[pallet::call_index(21)]
-        #[pallet::weight(<T as Config>::WeightInfo::open_basket())]
-        pub fn open_basket(
-            origin: OriginFor<T>,
-            basket: BasketId,
-            name: TokenName,
-            symbol: TokenSymbol,
-            cap: TaoBalance,
-            validators: Constituents<T::AccountId>,
-        ) -> DispatchResult {
-            <T as Config>::AdminOrigin::ensure_origin(origin)?;
-            ensure!(
-                !Baskets::<T>::contains_key(basket),
-                Error::<T>::BasketExists
-            );
-            Self::ensure_valid_weights(&validators, &[], &Self::basket_account(basket))?;
-            // Someone can have sent stake to this account before the runtime protected
-            // the hub's accounts. Each sale would read it for ever: the admin takes
-            // another number.
-            ensure!(
-                T::Staking::is_unused(&Self::basket_account(basket)),
-                Error::<T>::BasketAccountInUse
-            );
-            let now = Self::now();
-            Baskets::<T>::insert(
-                basket,
-                Basket {
-                    name,
-                    symbol,
-                    shares: 0,
-                    cap,
-                    validators,
-                    rebalanced_at: now,
-                    locked: TaoBalance::ZERO,
-                    locked_at: now,
-                    booked: TaoBalance::ZERO,
-                },
-            );
-            Self::deposit_event(Event::BasketOpened { basket, cap });
-            Ok(())
-        }
-
-        /// Sets the validators of `basket`, with their weights and caps. They come into
-        /// force at the first rebalance that is at least [`Config::BasketWeightDelay`]
-        /// blocks from now, and replace what the admin set before and is not in force
-        /// yet. Every validator at which the basket has stake must be in the list: give
-        /// it a weight of zero to have a rebalance move its stake to the others. A
-        /// validator at which the basket has nothing can be left out: so the new hotkey
-        /// of a validator takes the place of its old one. Only the admin.
-        #[pallet::call_index(22)]
-        #[pallet::weight(<T as Config>::WeightInfo::set_basket_weights())]
-        pub fn set_basket_weights(
-            origin: OriginFor<T>,
-            basket: BasketId,
-            validators: Constituents<T::AccountId>,
-        ) -> DispatchResult {
-            <T as Config>::AdminOrigin::ensure_origin(origin)?;
-            let current = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
-            let vault = Self::basket_account(basket);
-            Self::ensure_valid_weights(&validators, &current.validators, &vault)?;
-            let effective_at = Self::now().saturating_add(T::BasketWeightDelay::get());
-            PendingBasketWeights::<T>::insert(
-                basket,
-                PendingWeights {
-                    validators,
-                    effective_at,
-                },
-            );
-            Self::deposit_event(Event::BasketWeightsScheduled {
-                basket,
-                effective_at,
-            });
-            Ok(())
-        }
-
         /// Sets the most TAO that `basket` may hold after a purchase. Only the admin.
         #[pallet::call_index(23)]
         #[pallet::weight(<T as Config>::WeightInfo::set_basket_cap())]
@@ -1554,40 +1529,11 @@ pub mod pallet {
             address: H160,
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
-            let record = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
-            Self::ensure_bridge_enabled(bridge)?;
-            let asset = SpokeAsset::Basket(basket);
-            ensure!(
-                !Tokens::<T>::contains_key(bridge, asset),
-                Error::<T>::BasketExists
-            );
-            let token = TokenInfo {
-                address,
-                name: record.name.clone(),
-                symbol: record.symbol.clone(),
-            };
-            Tokens::<T>::insert(bridge, asset, token.clone());
-            Self::enqueue(
-                bridge,
-                Message::RegisterBasket {
-                    basket,
-                    token: address,
-                    name: record.name,
-                    symbol: record.symbol,
-                },
-            )?;
-            Self::send_basket_composition(basket, &[bridge]);
-            Self::deposit_event(Event::TokenRegistered {
-                bridge,
-                asset,
-                token,
-            });
-            Ok(())
+            Self::do_list_basket(basket, bridge, address)
         }
 
-        /// Rebalances `basket`: puts the weights in force that have waited out their
-        /// delay, and moves stake from the validators above their targets to those
-        /// below. Anyone may call this, once in a basket period, while the hub is not
+        /// Rebalances `basket`: moves stake from the validators above their targets to
+        /// those below, and stakes what is idle. Anyone may call this, once in a basket period, while the hub is not
         /// paused. Fails as a whole if it would lose more of what it moves than the
         /// limit.
         #[pallet::call_index(25)]
@@ -1916,6 +1862,54 @@ pub mod pallet {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             TotalsPolicyOf::<T>::put(policy);
             Self::deposit_event(Event::TotalsPolicySet { policy });
+            Ok(())
+        }
+
+        /// Sets the rules by which the hub opens a basket for each root validator and
+        /// lists it on the bridges. Only the admin.
+        #[pallet::call_index(45)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_basket_rules(origin: OriginFor<T>, rules: BasketRules) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            BasketRulesOf::<T>::put(rules);
+            Self::deposit_event(Event::BasketRulesSet { rules });
+            Ok(())
+        }
+
+        /// Puts a root validator on the blocklist of the baskets, or takes it off. The hub
+        /// opens no basket for a validator on the list, and its basket takes sales only.
+        /// Only the admin.
+        #[pallet::call_index(46)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_basket_blocked(
+            origin: OriginFor<T>,
+            validator: T::AccountId,
+            blocked: bool,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            if blocked {
+                BasketBlocklist::<T>::insert(&validator, ());
+            } else {
+                BasketBlocklist::<T>::remove(&validator);
+            }
+            Self::deposit_event(Event::BasketBlocklistSet { validator, blocked });
+            Ok(())
+        }
+
+        /// Sets the address of the basket token code that the portal of `bridge` clones
+        /// for each basket (`Portal.basketCode`). With it the hub knows where each token
+        /// will be, and lists baskets on the bridge by itself. Only the admin.
+        #[pallet::call_index(47)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_market_cap())]
+        pub fn set_basket_token_code(
+            origin: OriginFor<T>,
+            bridge: BridgeId,
+            code: H160,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            Self::ensure_bridge_known(bridge)?;
+            BasketTokenCode::<T>::insert(bridge, code);
+            Self::deposit_event(Event::BasketTokenCodeSet { bridge, code });
             Ok(())
         }
     }

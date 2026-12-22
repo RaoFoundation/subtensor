@@ -352,7 +352,6 @@ async def rails_baskets(view) -> list[dict]:
         )
         rate = await view.runtime(api.RailsApi.basket_rate, [basket_id])
         idle = await view.runtime(api.RailsApi.basket_idle, [basket_id])
-        pending = await view.query(st.Rails.PendingBasketWeights, [basket_id])
         staked = sum(stakes.values())
         records.append(
             {
@@ -368,12 +367,6 @@ async def rails_baskets(view) -> list[dict]:
                 "rebalanced_at": int(basket["rebalanced_at"]),
                 "impaired": staked < int(basket["booked"]),
                 "validators": _constituents(basket["validators"], stakes),
-                "pending": None
-                if pending is None
-                else {
-                    "effective_at": int(pending["effective_at"]),
-                    "validators": _constituents(pending["validators"], stakes),
-                },
             }
         )
     return sorted(records, key=lambda record: record["basket"])

@@ -107,11 +107,13 @@ RAW_ONLY: dict[str, set[str]] = {
         "send_bridge_limits",
         # Reserved for lock-and-mint: the call keeps its index and always fails.
         "bridge_lock_gamma",
-        # Root opens a validator basket and sets its terms. A keeper claims what its
-        # stake earned and rebalances it.
-        "open_basket",
-        "set_basket_weights",
+        # The hub opens the basket of each root validator. Root sets their terms, keeps
+        # validators out and lists a basket by hand. A keeper claims what its stake
+        # earned and rebalances it.
         "set_basket_cap",
+        "set_basket_rules",
+        "set_basket_blocked",
+        "set_basket_token_code",
         "list_basket",
         "rebalance_basket",
         "harvest_basket",

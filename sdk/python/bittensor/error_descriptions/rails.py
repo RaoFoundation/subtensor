@@ -278,8 +278,7 @@ DESCRIPTIONS: dict[str, str] = {
     "BasketFull": (
         "The caps of the basket's validators leave no room for this purchase: each validator "
         "has a largest share of the basket and a most TAO. The order is refunded. Buy less, or "
-        "wait until root raises the caps (`Rails.set_basket_weights`). `btcli bridge baskets` "
-        "shows what each validator holds."
+        "buy later. `btcli bridge baskets` shows what each validator holds."
     ),
     "BasketCapExceeded": (
         "The purchase would take the basket above its cap in TAO (`Rails.set_basket_cap`), or "
@@ -299,14 +298,19 @@ DESCRIPTIONS: dict[str, str] = {
         "The validators of the basket hold less stake for it than the hub left there. "
         "Something outside the hub moved the stake: a validator that swaps its hotkey takes "
         "the stake to the new hotkey. The basket takes no order, harvest or rebalance until "
-        "root lists the hotkey that holds the stake (`Rails.set_basket_weights`) and a "
-        "rebalance puts that list in force. Orders are refunded in the meantime, and nothing "
-        "is lost."
+        "the hub follows the validator to the hotkey that holds the stake: it sees the new "
+        "hotkey at the validator's uid on root within a few blocks. Orders are refunded in "
+        "the meantime, and nothing is lost."
     ),
     "BasketAccountInUse": (
         "The account that would stake for a basket with this id stakes somewhere already: "
         "someone sent stake to it before the chain protected the hub's accounts. Every sale "
-        "of the basket would read that stake. Open the basket under another id."
+        "of the basket would read that stake. The hub opens the basket under another id."
+    ),
+    "BasketClosed": (
+        "The basket takes no purchase: its validator left root, root keeps the validator "
+        "out of the bridge (`Rails.BasketBlocklist`), or the basket holds stake at several "
+        "validators. Its shares still sell. The order is refunded."
     ),
     "HarvestTooSmall": (
         "The claim would bring the basket less than the least for a harvest "

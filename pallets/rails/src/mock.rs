@@ -132,9 +132,8 @@ pub const MIN_ROOT_STAKE: u64 = 2_000_000;
 /// The smallest nomination: an unstake that leaves less at a validator pays that rest
 /// out with it, as the subtensor pallet clears a small nomination.
 pub const MIN_ROOT_NOMINATION: u64 = 10 * MIN_ROOT_STAKE;
-/// The blocks of a basket period in the mock, and of the delay of new weights.
+/// The blocks of a basket period in the mock.
 pub const BASKET_PERIOD: u32 = 200;
-pub const BASKET_WEIGHT_DELAY: u32 = 400;
 /// The least that a harvest at a validator of a basket's list must bring.
 pub const MIN_HARVEST: u64 = UNIT / 10;
 
@@ -166,7 +165,6 @@ parameter_types! {
     pub const ReceiptsKept: u64 = RECEIPTS_KEPT;
     pub const LimitPeriod: u32 = LIMIT_PERIOD;
     pub const BasketPeriod: u32 = BASKET_PERIOD;
-    pub const BasketWeightDelay: u32 = BASKET_WEIGHT_DELAY;
     pub const MinHarvest: TaoBalance = TaoBalance::new(MIN_HARVEST);
 }
 
@@ -209,9 +207,13 @@ pub type Spent = StorageMap<
     u64,
     frame_support::pallet_prelude::ValueQuery,
 >;
-/// The validators that are registered on root.
+/// The validators that are registered on root, with their uids there.
 #[storage_alias]
-pub type RootValidators = StorageMap<MockStaking, Blake2_128Concat, AccountId, ()>;
+pub type RootValidators = StorageMap<MockStaking, Blake2_128Concat, AccountId, u16>;
+/// The names in the on-chain identities of validators. One without a name here is
+/// called "Validator".
+#[storage_alias]
+pub type IdentityNames = StorageMap<MockStaking, Blake2_128Concat, AccountId, Vec<u8>>;
 /// The TAO that each vault has staked on root at each validator.
 #[storage_alias]
 pub type RootStaked = StorageMap<
@@ -447,7 +449,8 @@ impl RailsStaking<AccountId> for MockStaking {
     }
 
     fn identity_name(hotkey: &AccountId) -> Option<Vec<u8>> {
-        RootValidators::contains_key(hotkey).then(|| b"Validator".to_vec())
+        IdentityNames::get(hotkey)
+            .or_else(|| RootValidators::contains_key(hotkey).then(|| b"Validator".to_vec()))
     }
 
     fn open_tao_index(vault: &AccountId) -> Result<(), DispatchError> {
@@ -517,6 +520,16 @@ impl RailsStaking<AccountId> for MockStaking {
 
     fn is_root_validator(validator: &AccountId) -> bool {
         RootValidators::contains_key(validator)
+    }
+
+    fn root_validators() -> Vec<(u16, AccountId)> {
+        RootValidators::iter()
+            .map(|(validator, uid)| (uid, validator))
+            .collect()
+    }
+
+    fn root_validators_weight() -> Weight {
+        Weight::from_parts(1_000, 0)
     }
 
     fn root_staked(vault: &AccountId, validator: &AccountId) -> TaoBalance {
@@ -697,7 +710,6 @@ impl crate::Config for Test {
     type ReceiptsKept = ReceiptsKept;
     type LimitPeriod = LimitPeriod;
     type BasketPeriod = BasketPeriod;
-    type BasketWeightDelay = BasketWeightDelay;
     type MinHarvest = MinHarvest;
     type WeightInfo = ();
 }
@@ -723,16 +735,41 @@ pub fn add_service(netuid: u16, service: AccountId) {
     Services::insert((NetUid::from(netuid), service), ());
 }
 
-/// Registers `validator` on root.
+/// Registers `validator` on root, at the next uid. Registering it again changes nothing.
 pub fn add_root_validator(validator: AccountId) {
-    RootValidators::insert(validator, ());
+    if RootValidators::contains_key(&validator) {
+        return;
+    }
+    let uid = RootValidators::iter_values().max().map_or(0, |uid| uid + 1);
+    RootValidators::insert(validator, uid);
 }
 
-/// A validator swaps its hotkey: all that `basket` has staked at `from` is at `to` now.
+/// Registers `validator` on root at `uid`, in the place of whoever held it.
+pub fn register_root_validator_at(uid: u16, validator: AccountId) {
+    let held: Vec<AccountId> = RootValidators::iter()
+        .filter(|(_, at)| *at == uid)
+        .map(|(holder, _)| holder)
+        .collect();
+    for holder in held {
+        RootValidators::remove(holder);
+    }
+    RootValidators::insert(validator, uid);
+}
+
+/// Takes `validator` off root. The stake at it stays where it is.
+pub fn deregister_root_validator(validator: AccountId) {
+    RootValidators::remove(validator);
+}
+
+/// A validator swaps its hotkey: all that `basket` has staked at `from` is at `to` now,
+/// and if `from` is registered on root, `to` takes its uid there.
 pub fn swap_root_hotkey(basket: u16, from: AccountId, to: AccountId) {
     let vault = Rails::basket_account(basket);
-    let stake = RootStaked::take((vault.clone(), from));
-    RootStaked::mutate((vault, to), |staked| *staked += stake);
+    let stake = RootStaked::take((vault.clone(), from.clone()));
+    RootStaked::mutate((vault, to.clone()), |staked| *staked += stake);
+    if let Some(uid) = RootValidators::take(from) {
+        RootValidators::insert(to, uid);
+    }
 }
 
 /// The staking pallet's rounding: the position of `basket` at `validator` reads `rao`

@@ -355,7 +355,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 604,
+    spec_version: 605,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -2345,9 +2345,6 @@ parameter_types! {
     /// A day: a validator basket is rebalanced at most once in it, and what a harvest
     /// stakes enters the basket's index over it.
     pub const RailsBasketPeriod: u32 = prod_or_fast!(7_200, 60);
-    /// New weights of a validator basket wait 48 hours before a rebalance can put them
-    /// in force.
-    pub const RailsBasketWeightDelay: u32 = prod_or_fast!(14_400, 120);
     /// A harvest at a validator of a basket's list brings at least 0.1 TAO. A claim of
     /// the staking pallet pays nothing for the parts of what the claimant earned that
     /// are too small to sell (`BasketClaimSliceDustTao`, 0.0001 TAO for each subnet
@@ -2402,7 +2399,6 @@ impl pallet_rails::Config for Runtime {
     type ReceiptsKept = RailsReceiptsKept;
     type LimitPeriod = RailsLimitPeriod;
     type BasketPeriod = RailsBasketPeriod;
-    type BasketWeightDelay = RailsBasketWeightDelay;
     type MinHarvest = RailsMinHarvest;
     type WeightInfo = pallet_rails::weights::SubstrateWeight<Runtime>;
 }

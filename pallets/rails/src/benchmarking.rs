@@ -48,13 +48,13 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    AlphaSupply, Attestation, Authorities, AuthorityEpoch, BasketSupply, Baskets,
+    AlphaSupply, Attestation, Authorities, AuthorityEpoch, BasketRulesOf, BasketSupply, Baskets,
     BridgeAuthorities, BridgeLimits, Call, ChainPortals, Config, Constituent, Constituents,
     CurrencyOf, Destination, Error, Guardian, LimitsVersion, MAX_AUTHORITIES,
     MAX_BASKET_VALIDATORS, MAX_CHAIN_PORTALS, Market, Markets, MaxOrderSlots, Message, NativeAsset,
     NetuidLimits, NextMessage, NextOrder, Order, OrderLimit, Outbox, Outcome, Pallet, Paused,
-    Pending, PendingBasketWeights, PendingWeights, RailsStaking, Receipt, Receipts, Signatures,
-    SpokeAsset, StartTarget, TaoCap, TaoSupply, TokenName, TokenSymbol, Tokens, transport,
+    Pending, RailsStaking, Receipt, Receipts, Signatures, SpokeAsset, StartTarget, TaoCap,
+    TaoSupply, TokenName, TokenSymbol, Tokens, ValidatorBaskets, transport,
 };
 
 const UNIT: u64 = 1_000_000_000;
@@ -316,18 +316,25 @@ fn validators_from<T: Config>(start: u16, first: Permill) -> Constituents<T::Acc
     BoundedVec::truncate_from(list)
 }
 
+/// Opens a basket of eight validators with equal weights, that takes purchases as the
+/// basket of the first. The hub opens a validator's basket with that validator alone;
+/// eight make the orders and the rebalance at their heaviest.
+fn open<T: Config>(cap: TaoBalance) -> Result<(), BenchmarkError> {
+    let (name, symbol) = basket_name();
+    let list = validators::<T>(Permill::from_parts(125_000));
+    let first = list
+        .first()
+        .map(|constituent| constituent.validator.clone())
+        .ok_or(BenchmarkError::Stop("no validator"))?;
+    Pallet::<T>::do_open_basket(BASKET, name, symbol, cap, list)?;
+    ValidatorBaskets::<T>::insert(first, BASKET);
+    Ok(())
+}
+
 /// A basket of eight validators with equal weights, with its token listed on the
 /// benchmarks' bridge.
 fn basket<T: Config>(gateway: &T::AccountId) -> Result<(), BenchmarkError> {
-    let (name, symbol) = basket_name();
-    Pallet::<T>::open_basket(
-        admin::<T>()?,
-        BASKET,
-        name,
-        symbol,
-        TaoBalance::from(u64::MAX / 2),
-        validators::<T>(Permill::from_parts(125_000)),
-    )?;
+    open::<T>(TaoBalance::from(u64::MAX / 2))?;
     Pallet::<T>::list_basket(admin::<T>()?, BASKET, BRIDGE, wallet())?;
     flush::<T>(gateway)
 }
@@ -1014,39 +1021,22 @@ mod benchmarks {
         Ok(())
     }
 
-    /// A basket of eight validators.
+    /// The walk opens the basket of a root validator: its identity, the symbols in use,
+    /// the account of the basket and the basket. The walk adds what it reads of root.
     #[benchmark]
     fn open_basket() -> Result<(), BenchmarkError> {
-        let (name, symbol) = basket_name();
-        let list = validators::<T>(Permill::from_parts(125_000));
+        let validator = T::Staking::benchmark_root_validator(0);
+        let rules = BasketRulesOf::<T>::get();
+        let opened;
 
-        #[extrinsic_call]
-        _(
-            admin::<T>()? as T::RuntimeOrigin,
-            BASKET,
-            name,
-            symbol,
-            TaoBalance::from(UNIT),
-            list,
-        );
+        #[block]
+        {
+            opened = Pallet::<T>::open_validator_basket(&validator, &rules);
+        }
 
-        assert!(Baskets::<T>::contains_key(BASKET));
-        Ok(())
-    }
-
-    /// New weights for a basket of eight validators, at their worst: eight other
-    /// validators. The basket has no stake, so the list may leave out every validator
-    /// that it has, and the hub reads the stake at each of them.
-    #[benchmark]
-    fn set_basket_weights() -> Result<(), BenchmarkError> {
-        let gateway = rails::<T>()?;
-        basket::<T>(&gateway)?;
-        let list = validators_from::<T>(MAX_BASKET_VALIDATORS as u16, Permill::from_parts(300_000));
-
-        #[extrinsic_call]
-        _(admin::<T>()? as T::RuntimeOrigin, BASKET, list);
-
-        assert!(PendingBasketWeights::<T>::contains_key(BASKET));
+        let basket = opened.ok_or(BenchmarkError::Stop("no basket opened"))?;
+        assert!(Baskets::<T>::contains_key(basket));
+        assert_eq!(ValidatorBaskets::<T>::get(&validator), Some(basket));
         Ok(())
     }
 
@@ -1071,15 +1061,7 @@ mod benchmarks {
     #[benchmark]
     fn list_basket() -> Result<(), BenchmarkError> {
         let gateway = rails::<T>()?;
-        let (name, symbol) = basket_name();
-        Pallet::<T>::open_basket(
-            admin::<T>()?,
-            BASKET,
-            name,
-            symbol,
-            TaoBalance::from(UNIT),
-            validators::<T>(Permill::from_parts(125_000)),
-        )?;
+        open::<T>(TaoBalance::from(UNIT))?;
         flush::<T>(&gateway)?;
 
         #[extrinsic_call]
@@ -1092,22 +1074,16 @@ mod benchmarks {
         Ok(())
     }
 
-    /// A rebalance at its worst: weights that waited come into force, the first of
-    /// eight validators leaves, and its stake moves to each of the seven others.
+    /// A rebalance at its worst: the first of eight validators has a weight of zero, so it
+    /// leaves, and its stake moves to each of the seven others.
     #[benchmark]
     fn rebalance_basket() -> Result<(), BenchmarkError> {
         let gateway = rails::<T>()?;
         basket_with_supply::<T>(&gateway)?;
-        PendingBasketWeights::<T>::insert(
-            BASKET,
-            PendingWeights {
-                validators: validators::<T>(Permill::zero()),
-                effective_at: 0,
-            },
-        );
         let period = T::BasketPeriod::get();
         Baskets::<T>::mutate(BASKET, |basket| {
             if let Some(basket) = basket {
+                basket.validators = validators::<T>(Permill::zero());
                 basket.rebalanced_at = 0;
             }
         });
@@ -1120,7 +1096,6 @@ mod benchmarks {
         // The first validator is gone, and its stake is at the others.
         let left = Baskets::<T>::get(BASKET).map(|basket| basket.validators.len());
         assert_eq!(left, Some(MAX_BASKET_VALIDATORS as usize - 1));
-        assert!(!PendingBasketWeights::<T>::contains_key(BASKET));
         Ok(())
     }
 

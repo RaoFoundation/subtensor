@@ -504,27 +504,8 @@ pub struct Basket<AccountId> {
     pub locked_at: u32,
     /// What the validators held for the basket when the hub last left it. Stake on root
     /// does not move by itself: if less is there, something outside moved it, and the
-    /// basket takes no order until its list names the validators that hold it.
+    /// basket takes no order until the walk of the baskets follows it.
     pub booked: TaoBalance,
-}
-
-/// Weights that the admin set for a basket and that are not in force yet.
-#[freeze_struct("c216256533ee6cba")]
-#[derive(
-    Clone,
-    Decode,
-    DecodeWithMemTracking,
-    Encode,
-    Eq,
-    MaxEncodedLen,
-    PartialEq,
-    RuntimeDebug,
-    TypeInfo,
-)]
-pub struct PendingWeights<AccountId> {
-    pub validators: Constituents<AccountId>,
-    /// The first block at which a rebalance puts them in force.
-    pub effective_at: u32,
 }
 
 /// The most bridge validators in one set.
@@ -762,7 +743,43 @@ impl Default for MarketRules {
     }
 }
 
-/// What a market of a subnet takes now.
+/// The rules by which the hub opens a basket for each validator registered on root and
+/// lists it on the bridges by itself ([`crate::validator_baskets`]).
+#[freeze_struct("ba26c04a09485c88")]
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct BasketRules {
+    /// Whether the hub opens and lists baskets by itself. Off: it opens none and lists
+    /// none; the baskets it opened keep their tokens and take orders.
+    pub automatic: bool,
+    /// The cap of a basket that the hub opens: the most TAO it may hold.
+    pub cap: TaoBalance,
+    /// The most messages that the hub queues for the baskets in one block, on all
+    /// bridges together.
+    pub per_block: u32,
+}
+
+impl Default for BasketRules {
+    /// On, a cap of 100,000 TAO, two messages a block.
+    fn default() -> Self {
+        Self {
+            automatic: true,
+            cap: TaoBalance::from(100_000_000_000_000u64),
+            per_block: 2,
+        }
+    }
+}
+
 #[derive(
     Clone, Copy, Decode, DecodeWithMemTracking, Encode, Eq, PartialEq, RuntimeDebug, TypeInfo,
 )]
@@ -796,10 +813,13 @@ pub enum BasketStatus {
     /// It holds as much as its cap: it takes only sales.
     Full,
     /// Its validators hold less than the hub left there: it takes no order until the
-    /// admin's weights name the hotkeys that hold the stake.
+    /// walk of the baskets follows its validator to the hotkey that holds the stake.
     Impaired,
     /// Its token is not on the bridge's spoke.
     NotListed,
+    /// It takes only sales: its validator left root or is on the blocklist, or it is a
+    /// basket of several validators that the admin opened before the hub opened them.
+    SalesOnly,
 }
 
 /// A validator basket, for clients ([`crate::runtime_api`]).

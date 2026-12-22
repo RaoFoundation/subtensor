@@ -145,6 +145,16 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
         Self::is_hotkey_registered_on_network(NetUid::ROOT, validator)
     }
 
+    fn root_validators() -> Vec<(u16, T::AccountId)> {
+        Keys::<T>::iter_prefix(NetUid::ROOT).collect()
+    }
+
+    fn root_validators_weight() -> Weight {
+        // Root has at most `SubnetworkN` uids, which the root's own limit bounds.
+        let uids = u64::from(Self::get_max_allowed_uids(NetUid::ROOT));
+        T::DbWeight::get().reads(uids.saturating_add(1))
+    }
+
     fn root_staked(vault: &T::AccountId, validator: &T::AccountId) -> TaoBalance {
         // Stake on root is TAO.
         Self::get_stake_for_hotkey_and_coldkey_on_subnet(validator, vault, NetUid::ROOT)

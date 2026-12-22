@@ -743,8 +743,9 @@ fn root_validator(seed: u8) -> AccountId {
     hotkey
 }
 
-/// Opens [`BASKET`] with `validators` at equal weights and lists its token on Base. Each
-/// validator may hold all of the basket.
+/// Opens [`BASKET`] with `validators` at equal weights, as the basket of the first, and
+/// lists its token on Base. Each validator may hold all of the basket. The hub opens a
+/// validator's basket with that validator alone; more make the orders heavier.
 fn open_basket(validators: &[AccountId]) {
     let weight = Permill::from_rational(1u32, validators.len() as u32);
     let mut constituents: Vec<_> = validators
@@ -759,14 +760,22 @@ fn open_basket(validators: &[AccountId]) {
     // Weights add up to one: the first takes what the division left.
     let rest = Permill::one().deconstruct() - weight.deconstruct() * validators.len() as u32;
     constituents[0].weight = Permill::from_parts(weight.deconstruct() + rest);
-    assert_ok!(Rails::open_basket(
+    // The walk of the baskets opens none: the tests open their own.
+    assert_ok!(Rails::set_basket_rules(
         RuntimeOrigin::root(),
+        pallet_rails::BasketRules {
+            automatic: false,
+            ..Default::default()
+        }
+    ));
+    assert_ok!(Rails::do_open_basket(
         BASKET,
         BoundedVec::truncate_from(b"Bittensor Validator Basket".to_vec()),
         BoundedVec::truncate_from(b"BETA".to_vec()),
         (1_000_000 * UNIT).into(),
         BoundedVec::truncate_from(constituents),
     ));
+    pallet_rails::ValidatorBaskets::<Runtime>::insert(validators[0].clone(), BASKET);
     assert_ok!(Rails::list_basket(
         RuntimeOrigin::root(),
         BASKET,

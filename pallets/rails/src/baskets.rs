@@ -1,5 +1,4 @@
-//! Validator baskets: TAO staked on root at a weighted set of validators, and the shares
-//! that divide it.
+//! Validator baskets: TAO staked on root at a validator, and the shares that divide it.
 //!
 //! Root is the network of the validators that are paid a part of every subnet's emission.
 //! An account that stakes TAO at a root validator keeps its TAO one for one: root has no
@@ -7,7 +6,12 @@
 //! the validator's basket, the fund of subnet alpha that the validator's root dividends
 //! build ("beta"). A claim sells that part for TAO and stakes it.
 //!
-//! A basket of the rails holds such stake at up to [`MAX_BASKET_VALIDATORS`] validators
+//! Each root validator's basket on Bittensor is one basket of the rails: the hub opens it
+//! by itself, with all of the basket's stake at that validator
+//! ([`crate::validator_baskets`]). The code below takes a list of up to
+//! [`MAX_BASKET_VALIDATORS`] validators: baskets that the admin opened before held several.
+//!
+//! A basket of the rails holds such stake at its validators
 //! for the holders of its token. Its account has no key, like an index hotkey, and takes
 //! nothing. Child keys do not exist on root, so the basket cannot lend its stake through
 //! an index hotkey as the vault of a subnet does: it stakes at each validator directly.
@@ -64,8 +68,8 @@
 //! than that, by more than [`BASKET_STAKE_TOLERANCE`], something outside moved the
 //! stake: a validator that swaps its hotkey takes it to the new hotkey. The shares would
 //! then be priced without that stake, so the basket takes no order, harvest or rebalance
-//! ([`Error::BasketImpaired`]) until the admin's weights list the hotkey that holds the
-//! stake and a rebalance puts them in force.
+//! ([`Error::BasketImpaired`]) until the walk of the baskets follows the validator to the
+//! hotkey that holds the stake.
 //!
 //! ## Weights, caps and the rebalance
 //!
@@ -73,9 +77,8 @@
 //! that may be there, and the most TAO. The caps bound what a purchase or a rebalance
 //! puts at a validator. They never force stake out.
 //!
-//! The admin sets weights ([`Pallet::set_basket_weights`]). They come into force no
-//! sooner than [`Config::BasketWeightDelay`] blocks later, at a rebalance. Anyone can
-//! rebalance a basket, once in a basket period. A rebalance that loses more than
+//! A basket's weights are those it opened with: all at its validator. Anyone can
+//! rebalance a basket, once in a basket period: that stakes what is idle. A rebalance that loses more than
 //! [`BASKET_MAX_SLIPPAGE`] of what it moves fails as a whole. On root a move loses
 //! nothing; the limit holds if that ever changes.
 //!
@@ -102,7 +105,7 @@ use subtensor_runtime_common::{
 use crate::{
     Basket, BasketStatus, BasketSupply, BasketValidatorView, BasketView, Baskets, BridgeLimits,
     ChainPortals, Config, Constituent, CurrencyOf, Error, Event, MAX_BASKET_VALIDATORS, Message,
-    Pallet, PendingBasketWeights, RailsStaking, SpokeAsset, Tokens, WeightInfo,
+    Pallet, RailsStaking, SpokeAsset, Tokens, WeightInfo,
     router::{alpha_for_shares, rate, shares_for_alpha},
 };
 
@@ -439,6 +442,8 @@ impl<T: Config> Pallet<T> {
                     BasketStatus::NotListed
                 } else if Self::sound_holdings(&vault, &record).is_err() {
                     BasketStatus::Impaired
+                } else if !Self::basket_takes_purchases(basket, &record) {
+                    BasketStatus::SalesOnly
                 } else if held >= record.cap.to_u64() {
                     BasketStatus::Full
                 } else {
@@ -562,58 +567,6 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Passes only if the admin may set `validators` for a basket whose list is `current`
-    /// and whose account is `vault`. The list is well formed. A validator with a weight
-    /// is registered on root. Every validator of `current` at which the basket has stake
-    /// is in the list, with a weight of zero if it leaves: no stake of the basket is left
-    /// out of its count.
-    ///
-    /// A validator at which the basket has nothing can be left out. That is how a basket
-    /// with the most validators follows one of them to a new hotkey: the stake is at the
-    /// new hotkey, which takes the place of the old one in the list.
-    pub(crate) fn ensure_valid_weights(
-        validators: &[Constituent<T::AccountId>],
-        current: &[Constituent<T::AccountId>],
-        vault: &T::AccountId,
-    ) -> DispatchResult {
-        Self::ensure_well_formed_weights(validators)?;
-        for constituent in validators {
-            ensure!(
-                constituent.weight.is_zero()
-                    || T::Staking::is_root_validator(&constituent.validator),
-                Error::<T>::NotARootValidator
-            );
-        }
-        ensure!(
-            Self::left_out(validators, current, vault).is_empty(),
-            Error::<T>::InvalidBasketWeights
-        );
-        Ok(())
-    }
-
-    /// The validators of `current` that `validators` leaves out and at which the basket
-    /// has stake now, with that stake.
-    fn left_out(
-        validators: &[Constituent<T::AccountId>],
-        current: &[Constituent<T::AccountId>],
-        vault: &T::AccountId,
-    ) -> Vec<(T::AccountId, u64)> {
-        let keeps = |validator: &T::AccountId| {
-            validators
-                .iter()
-                .any(|constituent| &constituent.validator == validator)
-        };
-        current
-            .iter()
-            .filter(|constituent| !keeps(&constituent.validator))
-            .map(|constituent| {
-                let stake = T::Staking::root_staked(vault, &constituent.validator).to_u64();
-                (constituent.validator.clone(), stake)
-            })
-            .filter(|(_, stake)| *stake != 0)
-            .collect()
-    }
-
     /// Stakes each part of `legs` at the validator of `basket` in its place.
     fn stake_legs(
         vault: &T::AccountId,
@@ -639,6 +592,10 @@ impl<T: Config> Pallet<T> {
         ensure!(
             Tokens::<T>::contains_key(bridge, SpokeAsset::Basket(basket)),
             Error::<T>::TokenNotRegistered
+        );
+        ensure!(
+            Self::basket_takes_purchases(basket, &record),
+            Error::<T>::BasketClosed
         );
         let vault = Self::basket_account(basket);
         let before = Self::sound_holdings(&vault, &record)?;
@@ -873,40 +830,8 @@ impl<T: Config> Pallet<T> {
         let min_leg = T::Staking::min_root_stake().to_u64();
         let mut moved = 0u64;
         let mut used = Weight::zero();
-        let mut composition_changed = false;
-        let due =
-            PendingBasketWeights::<T>::get(basket).filter(|pending| now >= pending.effective_at);
-        // What the basket holds before the rebalance, for the limit on what it may lose.
-        let held = if let Some(pending) = due {
-            // The admin's list can leave out a validator at which the basket had nothing
-            // when the list was set. What the basket has there now, by a purchase or a
-            // gift since, comes to its account: it counts there, and is staked below.
-            let left_out = Self::left_out(&pending.validators, &record.validators, &vault);
-            let outside = left_out
-                .iter()
-                .fold(0u64, |sum, (_, stake)| sum.saturating_add(*stake));
-            record.validators = pending.validators;
-            PendingBasketWeights::<T>::remove(basket);
-            Self::deposit_event(Event::BasketWeightsActivated { basket });
-            composition_changed = true;
-            // The validators of the new list and those that it leaves out hold together
-            // what the hub left staked. If they hold less, something outside moved stake
-            // to where the new list does not name it.
-            let listed = Self::basket_holdings(&vault, &record);
-            Self::ensure_stake_holds(
-                listed.staked.saturating_add(outside),
-                record.booked.to_u64(),
-            )?;
-            for (validator, stake) in left_out {
-                used = used.saturating_add(Self::unstake_weight_now(&vault));
-                T::Staking::unstake_root(&vault, &validator, stake.into())?;
-                moved = moved.saturating_add(stake);
-            }
-            listed.assets().saturating_add(outside)
-        } else {
-            // The stake is counted at the validators of the list that is in force.
-            Self::sound_holdings(&vault, &record)?.assets()
-        };
+        // The stake is counted at the validators of the list that is in force.
+        let held = Self::sound_holdings(&vault, &record)?.assets();
         let before = Self::basket_holdings(&vault, &record);
         for (from, to, amount) in plan_rebalance(&before.slots, min_leg) {
             let (Some(source), Some(target)) =
@@ -959,10 +884,6 @@ impl<T: Config> Pallet<T> {
         record.rebalanced_at = now;
         record.booked = after.staked.into();
         Baskets::<T>::insert(basket, record);
-        if composition_changed {
-            let bridges: Vec<BridgeId> = ChainPortals::<T>::iter_values().flatten().collect();
-            Self::send_basket_composition(basket, &bridges);
-        }
         Self::deposit_event(Event::BasketRebalanced {
             basket,
             moved: moved.into(),

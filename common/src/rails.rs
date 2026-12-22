@@ -472,6 +472,13 @@ pub trait RailsStaking<AccountId> {
     /// validator's root dividends build.
     fn is_root_validator(validator: &AccountId) -> bool;
 
+    /// The validators registered on root now, each with its uid there. A uid keeps its
+    /// validator when the validator swaps its hotkey: the new hotkey takes the uid.
+    fn root_validators() -> Vec<(u16, AccountId)>;
+
+    /// At least the weight of [`RailsStaking::root_validators`].
+    fn root_validators_weight() -> Weight;
+
     /// The TAO that `vault` has staked on root at `validator`.
     fn root_staked(vault: &AccountId, validator: &AccountId) -> TaoBalance;
 

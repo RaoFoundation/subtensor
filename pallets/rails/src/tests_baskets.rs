@@ -18,8 +18,8 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    BasketStatus, BasketSupply, Baskets, Constituent, Constituents, Destination, Error, Event,
-    Message, NativeAsset, Outcome, PendingBasketWeights, Receipts, SpokeAsset, TokenInfo,
+    BasketRules, BasketRulesOf, BasketStatus, BasketSupply, Baskets, Constituent, Constituents,
+    Destination, Error, Event, Message, NativeAsset, Outcome, Receipts, SpokeAsset, TokenInfo,
     TokenName, TokenSymbol, Tokens, WeightInfo,
     baskets::{
         BASKET_STAKE_TOLERANCE, MAX_REBALANCE_LEGS, MAX_REBALANCE_UNSTAKES, REBALANCE_LIST_GROWTH,
@@ -31,6 +31,7 @@ use crate::{
         ALICE, BOB, assert_invariants, execute, flush, netuid, open_market, order, outbox,
         outstanding, payer, refunded, settled, wallet,
     },
+    validator_baskets::{BASKET_SYMBOL_LENGTH, UIDS_PER_BLOCK},
 };
 
 /// The basket of these tests.
@@ -41,9 +42,6 @@ const V2: AccountId = account(112);
 const V3: AccountId = account(113);
 const V4: AccountId = account(114);
 const V5: AccountId = account(115);
-const V6: AccountId = account(116);
-const V7: AccountId = account(117);
-const V8: AccountId = account(118);
 const V9: AccountId = account(119);
 
 fn name() -> TokenName {
@@ -93,14 +91,7 @@ fn open_with(validators: Constituents<AccountId>) {
     for validator in [V1, V2, V3, V4, V5] {
         add_root_validator(validator);
     }
-    assert_ok!(Rails::open_basket(
-        RuntimeOrigin::root(),
-        BETA,
-        name(),
-        symbol(),
-        (10_000 * TAO).into(),
-        validators
-    ));
+    open_unlisted(validators);
     assert_ok!(Rails::list_basket(
         RuntimeOrigin::root(),
         BETA,
@@ -114,6 +105,53 @@ fn open_with(validators: Constituents<AccountId>) {
 
 fn open_beta() {
     open_with(weights());
+}
+
+/// The weights of a basket whose fourth validator is on its way out.
+fn on_the_way_out() -> Constituents<AccountId> {
+    list(vec![
+        constituent(V1, 50, 60, 1_000),
+        constituent(V2, 30, 50, 1_000),
+        constituent(V3, 20, 40, 1_000),
+        constituent(V4, 0, 30, 1_000),
+    ])
+}
+
+/// The code of the basket tokens of the portal on Base.
+const BASKET_CODE: H160 = H160::repeat_byte(0xC0);
+
+/// Tells the hub the code of the portal on Base from which it creates basket tokens.
+fn open_portal_code() {
+    assert_ok!(Rails::set_basket_token_code(
+        RuntimeOrigin::root(),
+        BASE,
+        BASKET_CODE
+    ));
+}
+
+/// The idle part of a block, with room for a whole walk.
+fn walk() {
+    Rails::walk_baskets(Weight::MAX);
+}
+
+/// The basket that the hub opened for `validator`.
+fn opened(validator: AccountId) -> u16 {
+    crate::ValidatorBaskets::<Test>::get(validator).expect("the validator has a basket")
+}
+
+/// Opens the basket with `validators`, as the hub opens a validator's basket: the basket
+/// of its first validator, which takes purchases. The hub opens each with its validator
+/// alone; these tests give it more, to test how the stake spreads.
+fn open_unlisted(validators: Constituents<AccountId>) {
+    let validator = validators[0].validator.clone();
+    assert_ok!(Rails::do_open_basket(
+        BETA,
+        name(),
+        symbol(),
+        (10_000 * TAO).into(),
+        validators
+    ));
+    crate::ValidatorBaskets::<Test>::insert(validator, BETA);
 }
 
 fn to_basket() -> Destination<AccountId> {
@@ -189,44 +227,53 @@ fn sell(amount: u64, destination: Destination<AccountId>) -> u64 {
     settled(SpokeAsset::Basket(BETA), amount, destination)
 }
 
-// ---------------------------------------------------------------- who opens a basket
-
 #[test]
-fn only_the_admin_opens_a_basket_and_sets_its_terms() {
+fn only_the_admin_sets_the_terms_of_the_baskets() {
     new_test_ext().execute_with(|| {
         for validator in [V1, V2, V3, V4] {
             add_root_validator(validator);
         }
         let cap = TaoBalance::from(10_000 * TAO);
+        let rules = BasketRules {
+            automatic: false,
+            cap,
+            per_block: 1,
+        };
         for who in [ALICE, GUARDIAN, BOB] {
             let origin = RuntimeOrigin::signed(who);
-            assert_noop!(
-                Rails::open_basket(origin.clone(), BETA, name(), symbol(), cap, weights()),
-                DispatchError::BadOrigin
-            );
-            assert_noop!(
-                Rails::set_basket_weights(origin.clone(), BETA, weights()),
-                DispatchError::BadOrigin
-            );
             assert_noop!(
                 Rails::set_basket_cap(origin.clone(), BETA, cap),
                 DispatchError::BadOrigin
             );
             assert_noop!(
-                Rails::list_basket(origin, BETA, BASE, token()),
+                Rails::list_basket(origin.clone(), BETA, BASE, token()),
+                DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Rails::set_basket_rules(origin.clone(), rules),
+                DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Rails::set_basket_blocked(origin.clone(), V1, true),
+                DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Rails::set_basket_token_code(origin, BASE, H160::repeat_byte(0xC0)),
                 DispatchError::BadOrigin
             );
         }
+        assert_ok!(Rails::set_basket_rules(
+            RuntimeOrigin::root(),
+            rules
+        ));
+        assert_eq!(BasketRulesOf::<Test>::get(), rules);
+        assert_noop!(
+            Rails::set_basket_token_code(RuntimeOrigin::root(), 77, H160::repeat_byte(0xC0)),
+            Error::<Test>::BridgeDisabled
+        );
 
         let open = |validators: Vec<Constituent<AccountId>>| {
-            Rails::open_basket(
-                RuntimeOrigin::root(),
-                BETA,
-                name(),
-                symbol(),
-                cap,
-                list(validators),
-            )
+            Rails::do_open_basket(BETA, name(), symbol(), cap, list(validators))
         };
         let invalid = || Error::<Test>::InvalidBasketWeights;
         // No validator.
@@ -264,17 +311,20 @@ fn only_the_admin_opens_a_basket_and_sets_its_terms() {
             Error::<Test>::NotARootValidator
         );
         assert_ok!(open(weights().into_inner()));
-        System::assert_last_event(Event::BasketOpened { basket: BETA, cap }.into());
+        System::assert_last_event(
+            Event::BasketOpened {
+                basket: BETA,
+                validator: V1,
+                cap,
+            }
+            .into(),
+        );
         assert_noop!(open(weights().into_inner()), Error::<Test>::BasketExists);
 
         // No such basket.
         let unknown = || Error::<Test>::BasketUnknown;
         assert_noop!(
             Rails::set_basket_cap(RuntimeOrigin::root(), 8, cap),
-            unknown()
-        );
-        assert_noop!(
-            Rails::set_basket_weights(RuntimeOrigin::root(), 8, weights()),
             unknown()
         );
         assert_noop!(
@@ -809,266 +859,104 @@ fn the_rounding_of_the_staking_pallet_does_not_stop_a_basket() {
 }
 
 /// Stake on root does not move by itself. A validator that swaps its hotkey takes the
-/// basket's stake to a hotkey that the basket does not list.
+/// basket's stake to the new hotkey, and the new hotkey takes the validator's uid on root.
+/// Until the walk sees it there, the shares would be priced without that stake: the
+/// basket takes no order. Then the basket follows its validator.
 #[test]
-fn a_basket_whose_stake_moved_takes_no_order_until_its_weights_follow() {
+fn a_basket_follows_its_validator_to_a_new_hotkey() {
     new_test_ext().execute_with(|| {
-        open_beta();
-        let minted = buy(100 * TAO);
+        add_root_validator(V1);
+        walk();
+        let basket = opened(V1);
+        open_portal_code();
+        walk();
         flush();
-        swap_root_hotkey(BETA, V4, V5);
+        fund_tao(Rails::basket_account(basket), EXISTENTIAL_DEPOSIT);
+        let to_this = || Destination::Basket {
+            basket,
+            to: wallet(),
+        };
+        let minted = settled(SpokeAsset::Stable, 400 * UNIT, to_this());
+        let staked_at =
+            |validator: AccountId| RootStaked::get((Rails::basket_account(basket), validator));
+        let held = staked_at(V1);
+        assert_eq!(held, minted);
 
-        // The shares must not be priced without the 10 TAO: nothing trades.
+        swap_root_hotkey(basket, V1, V9);
+        // The basket's validator is not on root under the old hotkey: no purchase.
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 400 * UNIT, to_this()),
+            Error::<Test>::BasketClosed.into()
+        );
         let impaired = || Error::<Test>::BasketImpaired;
         assert_eq!(
-            refunded(SpokeAsset::Stable, 400 * UNIT, to_basket()),
-            impaired().into()
-        );
-        assert_eq!(
             refunded(
-                SpokeAsset::Basket(BETA),
+                SpokeAsset::Basket(basket),
                 minted / 2,
                 Destination::NativeTao { to: BOB }
             ),
             impaired().into()
         );
-        assert_eq!(
-            Rails::harvest_basket(RuntimeOrigin::signed(BOB), BETA, V1)
-                .unwrap_err()
-                .error,
-            impaired().into()
-        );
-        pass_blocks(BASKET_PERIOD);
-        assert_noop!(
-            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
-            impaired()
-        );
-        assert_eq!((shares(), staked()), (minted, 100 * TAO));
-
-        // The admin lists the hotkey that holds the stake. The weights wait out their
-        // delay like any others, and a rebalance puts them in force.
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            list(vec![
-                constituent(V1, 40, 60, 1_000),
-                constituent(V2, 30, 50, 1_000),
-                constituent(V3, 20, 40, 1_000),
-                constituent(V4, 0, 30, 1_000),
-                constituent(V5, 10, 30, 1_000),
-            ])
-        ));
-        pass_blocks(BASKET_WEIGHT_DELAY);
-        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
-        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 0]);
-        assert_eq!(stake_at(V5), 10 * TAO);
-        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators.len(), 4);
-
-        // The basket trades again, and a share is worth what it was.
-        assert_eq!(rate_now(), RATE_SCALE);
-        assert_eq!(
-            sell(minted / 2, Destination::NativeTao { to: BOB }),
-            minted / 2
-        );
-        assert_eq!(buy(10 * TAO), 10 * TAO);
-        assert_invariants();
-    });
-}
-
-/// A basket with the most validators has no place for one more. When one of its
-/// validators takes a new hotkey, the stake is at that hotkey and the basket has nothing
-/// at the old one. So the admin's list names the new hotkey in the place of the old one.
-#[test]
-fn a_full_basket_follows_a_validator_to_its_new_hotkey() {
-    new_test_ext().execute_with(|| {
-        let eight = [V1, V2, V3, V4, V5, V6, V7, V8];
-        let full = |validators: [AccountId; 8]| {
-            list(
-                validators
-                    .into_iter()
-                    .enumerate()
-                    .map(|(place, validator)| {
-                        constituent(validator, if place < 4 { 13 } else { 12 }, 20, 1_000)
-                    })
-                    .collect(),
-            )
-        };
-        for validator in [V6, V7, V8, V9] {
-            add_root_validator(validator);
-        }
-        open_with(full(eight.clone()));
-        let minted = buy(100 * TAO);
-        assert_eq!(stake_at(V1), 13 * TAO);
-
-        // The first validator takes a new hotkey, and the basket's 13 TAO go with it.
-        swap_root_hotkey(BETA, V1, V9);
-        let impaired: DispatchError = Error::<Test>::BasketImpaired.into();
-        let to_bob = || Destination::NativeTao { to: BOB };
-        assert_eq!(
-            refunded(SpokeAsset::Basket(BETA), minted / 2, to_bob()),
-            impaired
-        );
         flush();
 
-        // A list of nine cannot be: the new hotkey takes the place of the old one, at
-        // which the basket has nothing.
-        let mut followed = eight.clone();
-        followed[0] = V9;
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            full(followed.clone())
-        ));
-        // A validator at which the basket has stake is still not left out.
-        let mut without_the_second = followed.clone();
-        without_the_second[1] = V1;
-        assert_noop!(
-            Rails::set_basket_weights(RuntimeOrigin::root(), BETA, full(without_the_second)),
-            Error::<Test>::InvalidBasketWeights
-        );
-
-        // Until the list is in force, the basket takes no order and no rebalance.
-        pass_blocks(BASKET_PERIOD);
-        assert_noop!(
-            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
-            Error::<Test>::BasketImpaired
-        );
-        pass_blocks(BASKET_WEIGHT_DELAY);
-        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
-        assert_eq!(
-            Baskets::<Test>::get(BETA).unwrap().validators,
-            full(followed)
-        );
-
-        // The basket trades again with all of its stake, and a share is worth what it
-        // was.
-        assert_eq!((stake_at(V1), stake_at(V9)), (0, 13 * TAO));
-        assert_eq!(rate_now(), RATE_SCALE);
-        assert_eq!(sell(minted / 2, to_bob()), minted / 2);
-        assert_eq!(buy(10 * TAO), 10 * TAO);
-        assert_invariants();
-    });
-}
-
-/// A list can leave out a validator at which the basket has nothing. The basket can have
-/// stake there again when the list comes into force: a purchase by the weights that were
-/// in force, or a gift. The rebalance takes that to the basket's account and stakes it by
-/// the new weights. No stake is left out of the count.
-#[test]
-fn what_is_at_a_validator_that_a_new_list_leaves_out_comes_to_the_basket() {
-    new_test_ext().execute_with(|| {
-        open_beta();
-        // The basket holds nothing yet, so the list may leave out the fourth validator.
-        let three = list(vec![
-            constituent(V1, 50, 60, 1_000),
-            constituent(V2, 30, 50, 1_000),
-            constituent(V3, 20, 40, 1_000),
-        ]);
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            three.clone()
-        ));
-
-        // A purchase before the list is in force stakes 10 TAO at the fourth validator,
-        // and someone gives the basket 1 TAO of stake there.
-        let minted = buy(100 * TAO);
-        give_root_stake(BETA, V4, TAO);
-        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 11 * TAO]);
-        let worth = rate_now();
-        assert_eq!(worth, rate(101 * TAO, 100 * TAO));
-
-        pass_blocks(BASKET_WEIGHT_DELAY);
-        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
-
-        // The 11 TAO left the fourth validator, and all 101 are staked by the new
-        // weights. A share is worth what it was.
-        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators, three);
-        assert_eq!(
-            stakes(),
-            [
-                50 * TAO + TAO / 2,
-                30 * TAO + 3 * TAO / 10,
-                20 * TAO + TAO / 5,
-                0
-            ]
-        );
-        assert_eq!((idle(), rate_now()), (0, worth));
-        System::assert_last_event(
-            Event::BasketRebalanced {
-                basket: BETA,
-                // 11 TAO from the validator that left, 5 between the three, and the 11
-                // staked again.
-                moved: (27 * TAO).into(),
+        // The walk finds the new hotkey at the uid of the old one, with the basket's stake
+        // at it: the basket follows. It opens no other basket, and tells the spokes.
+        walk();
+        System::assert_has_event(
+            Event::BasketFollowedHotkey {
+                basket,
+                from: V1,
+                to: V9,
             }
             .into(),
         );
-        assert!(sell(minted / 2, Destination::NativeTao { to: BOB }) > minted / 2);
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V9), Some(basket));
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V1), None);
+        assert_eq!(Baskets::<Test>::iter().count(), 1);
+        assert_eq!(
+            Baskets::<Test>::get(basket).unwrap().validators[0].validator,
+            V9
+        );
+        assert!(flush().iter().any(|sent| matches!(
+            &sent.message,
+            Message::BasketComposition { basket: of, .. } if *of == basket
+        )));
+
+        // The basket trades again, and a share is worth what it was.
+        assert_eq!(Rails::basket_rate(basket), Some(RATE_SCALE));
+        assert_eq!(
+            settled(
+                SpokeAsset::Basket(basket),
+                minted / 2,
+                Destination::NativeTao { to: BOB }
+            ),
+            minted / 2
+        );
+        assert_eq!(staked_at(V9), held - minted / 2);
+        assert!(settled(SpokeAsset::Stable, 400 * UNIT, to_this()) > 0);
         assert_invariants();
     });
 }
 
-/// The account of a basket stakes at 64 hotkeys at most, with those of validators that
-/// left and still owe it a rest. That bounds what its unstakes read. A list that names a
-/// validator more than the account has room for does not come into force: the rebalance
-/// fails as a whole, and the basket goes on with the list that it has.
+/// A new hotkey at a uid is the old validator's only if that validator left root and the
+/// basket's stake went with it. A validator that took the uid of one that left is another
+/// validator: it gets its own basket, and the old one is left to sales.
 #[test]
-fn a_list_that_the_basket_account_has_no_room_for_does_not_come_into_force() {
+fn a_new_validator_at_the_uid_of_one_that_left_gets_its_own_basket() {
     new_test_ext().execute_with(|| {
-        open_beta();
-        let minted = buy(100 * TAO);
-        // The account's list is full: the four validators, and sixty that left.
-        StakingHotkeys::insert(Rails::basket_account(BETA), MOST_STAKING_HOTKEYS as u32);
-
-        let with_a_fifth = list(vec![
-            constituent(V1, 40, 60, 1_000),
-            constituent(V2, 30, 50, 1_000),
-            constituent(V3, 20, 40, 1_000),
-            constituent(V4, 0, 30, 1_000),
-            constituent(V5, 10, 30, 1_000),
-        ]);
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            with_a_fifth.clone()
-        ));
-        pass_blocks(BASKET_WEIGHT_DELAY);
-        assert_noop!(
-            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
-            TOO_MANY
-        );
-        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators, weights());
+        add_root_validator(V1);
+        walk();
+        let first = opened(V1);
+        register_root_validator_at(0, V2);
+        walk();
+        let second = opened(V2);
+        assert_ne!(first, second);
         assert_eq!(
-            PendingBasketWeights::<Test>::get(BETA).unwrap().validators,
-            with_a_fifth
+            Baskets::<Test>::get(first).unwrap().validators[0].validator,
+            V1
         );
-        // The basket trades as before.
-        assert_eq!(
-            sell(minted / 4, Destination::NativeTao { to: BOB }),
-            minted / 4
-        );
-        assert_eq!(buy(10 * TAO), 10 * TAO);
-
-        // The admin sets weights among the validators that the account stakes at, and
-        // they come into force.
-        let among_the_four = list(vec![
-            constituent(V1, 30, 60, 1_000),
-            constituent(V2, 30, 50, 1_000),
-            constituent(V3, 30, 40, 1_000),
-            constituent(V4, 10, 30, 1_000),
-        ]);
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            among_the_four.clone()
-        ));
-        pass_blocks(BASKET_WEIGHT_DELAY);
-        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
-        assert_eq!(
-            Baskets::<Test>::get(BETA).unwrap().validators,
-            among_the_four
-        );
-        assert_invariants();
+        let record = Baskets::<Test>::get(first).unwrap();
+        assert!(!Rails::basket_takes_purchases(first, &record));
     });
 }
 
@@ -1373,99 +1261,18 @@ fn anyone_rebalances_a_basket_once_in_a_basket_period() {
 }
 
 #[test]
-fn new_weights_wait_out_their_delay_and_come_into_force_at_a_rebalance() {
-    new_test_ext().execute_with(|| {
-        open_beta();
-        buy(100 * TAO);
-
-        // The admin replaces the fourth validator with a fifth. A validator at which the
-        // basket has stake cannot be left out: its weight is zero.
-        let next = list(vec![
-            constituent(V1, 40, 60, 1_000),
-            constituent(V2, 30, 50, 1_000),
-            constituent(V3, 20, 40, 1_000),
-            constituent(V4, 0, 30, 1_000),
-            constituent(V5, 10, 30, 1_000),
-        ]);
-        let without_the_fourth = list(vec![
-            constituent(V1, 40, 60, 1_000),
-            constituent(V2, 30, 50, 1_000),
-            constituent(V3, 20, 40, 1_000),
-            constituent(V5, 10, 30, 1_000),
-        ]);
-        assert_noop!(
-            Rails::set_basket_weights(RuntimeOrigin::root(), BETA, without_the_fourth),
-            Error::<Test>::InvalidBasketWeights
-        );
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            next.clone()
-        ));
-        let effective_at = System::block_number() as u32 + BASKET_WEIGHT_DELAY;
-        System::assert_last_event(
-            Event::BasketWeightsScheduled {
-                basket: BETA,
-                effective_at,
-            }
-            .into(),
-        );
-
-        // A rebalance before the delay has passed keeps the weights that are in force,
-        // and so do purchases.
-        pass_blocks(BASKET_PERIOD);
-        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
-        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators, weights());
-        assert!(PendingBasketWeights::<Test>::contains_key(BETA));
-        buy(100 * TAO);
-        assert_eq!(stakes(), [80 * TAO, 60 * TAO, 40 * TAO, 20 * TAO]);
-        assert_eq!(stake_at(V5), 0);
-
-        // After the delay a rebalance puts them in force: the stake of the fourth moves
-        // to the fifth, and the fourth leaves the basket.
-        pass_blocks(BASKET_WEIGHT_DELAY);
-        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
-        System::assert_has_event(Event::BasketWeightsActivated { basket: BETA }.into());
-        assert_eq!(stakes(), [80 * TAO, 60 * TAO, 40 * TAO, 0]);
-        assert_eq!(stake_at(V5), 20 * TAO);
-        assert!(!PendingBasketWeights::<Test>::contains_key(BETA));
-        assert_eq!(
-            Baskets::<Test>::get(BETA).unwrap().validators,
-            list(vec![
-                constituent(V1, 40, 60, 1_000),
-                constituent(V2, 30, 50, 1_000),
-                constituent(V3, 20, 40, 1_000),
-                constituent(V5, 10, 30, 1_000),
-            ])
-        );
-        // The fourth is no validator of the basket any more.
-        assert_eq!(staked(), 200 * TAO);
-        assert_invariants();
-    });
-}
-
-#[test]
 fn a_validator_that_leaves_takes_no_stake_with_it() {
     new_test_ext().execute_with(|| {
-        open_beta();
+        // The fourth validator's weight is zero: it is on its way out.
+        open_with(on_the_way_out());
         buy(100 * TAO);
-        // All but a little of the fourth validator's stake is at the first.
+        // A little stake is at the fourth validator, taken from the first.
         let basket = Rails::basket_account(BETA);
         let dust = MIN_ROOT_STAKE / 2;
         RootStaked::insert((basket.clone(), V4), dust);
         RootStaked::insert((basket, V1), 50 * TAO - dust);
 
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            list(vec![
-                constituent(V1, 50, 60, 1_000),
-                constituent(V2, 30, 50, 1_000),
-                constituent(V3, 20, 40, 1_000),
-                constituent(V4, 0, 30, 1_000),
-            ])
-        ));
-        pass_blocks(BASKET_WEIGHT_DELAY);
+        pass_blocks(BASKET_PERIOD);
         assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
 
         // What was left at the fourth is too little to move to another validator. All
@@ -1523,20 +1330,10 @@ fn a_rebalance_that_loses_more_than_the_limit_changes_nothing() {
 #[test]
 fn what_a_basket_earned_at_a_validator_that_left_is_harvested() {
     new_test_ext().execute_with(|| {
-        open_beta();
+        open_with(on_the_way_out());
         buy(100 * TAO);
         accrue_root(BETA, V4, 3 * TAO);
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            list(vec![
-                constituent(V1, 50, 60, 1_000),
-                constituent(V2, 30, 50, 1_000),
-                constituent(V3, 20, 40, 1_000),
-                constituent(V4, 0, 30, 1_000),
-            ])
-        ));
-        pass_blocks(BASKET_WEIGHT_DELAY);
+        pass_blocks(BASKET_PERIOD);
         assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
 
         // The fourth validator left with no stake. Nobody claimed the 3 TAO.
@@ -1778,7 +1575,7 @@ fn a_paused_hub_harvests_and_rebalances_no_basket() {
 
 /// A sale of a basket unstakes at up to eight validators, and each unstake reads the
 /// stake at every hotkey that the basket's account stakes at. So a basket opens only at
-/// an account that stakes nowhere: the admin takes another number for it.
+/// an account that stakes nowhere: the hub takes another number for it.
 #[test]
 fn a_basket_opens_only_at_an_account_that_stakes_nowhere() {
     new_test_ext().execute_with(|| {
@@ -1786,14 +1583,7 @@ fn a_basket_opens_only_at_an_account_that_stakes_nowhere() {
             add_root_validator(validator);
         }
         let open = |basket: u16| {
-            Rails::open_basket(
-                RuntimeOrigin::root(),
-                basket,
-                name(),
-                symbol(),
-                (10_000 * TAO).into(),
-                weights(),
-            )
+            Rails::do_open_basket(basket, name(), symbol(), (10_000 * TAO).into(), weights())
         };
         // Someone sent stake to the account of basket 7 before the runtime protected the
         // hub's accounts.
@@ -1906,17 +1696,17 @@ fn the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys() {
         // a gift is staked at each of the four validators.
         buy(100 * TAO);
         fund_tao(Rails::basket_account(BETA), 10 * TAO);
-        assert_ok!(Rails::set_basket_weights(
-            RuntimeOrigin::root(),
-            BETA,
-            list(vec![
+        // The basket's list says other weights now, as a basket that the admin opened at
+        // several validators could have had.
+        Baskets::<Test>::mutate(BETA, |record| {
+            record.as_mut().unwrap().validators = list(vec![
                 constituent(V1, 50, 60, 1_000),
                 constituent(V2, 30, 50, 1_000),
                 constituent(V3, 10, 40, 1_000),
                 constituent(V4, 10, 30, 1_000),
             ])
-        ));
-        pass_blocks(BASKET_WEIGHT_DELAY);
+        });
+        pass_blocks(BASKET_PERIOD);
         let one_move = Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA).unwrap();
         assert_eq!(stakes(), [55 * TAO, 33 * TAO, 11 * TAO, 11 * TAO]);
         assert_eq!(
@@ -1941,6 +1731,309 @@ fn the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys() {
         let heavier = <Test as crate::Config>::WeightInfo::execute_stable_for_basket();
         assert!(exit(to_basket()).all_gte(heavier));
         assert!(exit(to_basket()).all_gte(exit(Destination::Tao { to: wallet() })));
+    });
+}
+
+// ---------------------------------------------------------------- the validators' baskets
+
+/// The basket of each root validator on Bittensor is a basket of the rails. The hub opens
+/// it by itself, under the validator's on-chain name, with all of its stake at that
+/// validator.
+#[test]
+fn the_hub_opens_a_basket_for_each_root_validator() {
+    new_test_ext().execute_with(|| {
+        IdentityNames::insert(V1, b"Taostats & Co".to_vec());
+        IdentityNames::insert(V2, b"Taostats".to_vec());
+        IdentityNames::insert(V3, b"\xF0\x9F\x9A\x80".to_vec());
+        // An identity with no name.
+        IdentityNames::insert(V4, Vec::<u8>::new());
+        for validator in [V1, V2, V3, V4, V5] {
+            add_root_validator(validator);
+        }
+        // The walk looks at a few uids in a block.
+        walk();
+        assert_eq!(Baskets::<Test>::iter().count(), UIDS_PER_BLOCK);
+        walk();
+        assert_eq!(Baskets::<Test>::iter().count(), 5);
+        assert_eq!(
+            [V1, V2, V3, V4, V5].map(opened),
+            [1, 2, 3, 4, 5],
+            "the baskets take numbers in the order of the uids"
+        );
+        assert_eq!(crate::NextBasketId::<Test>::get(), 6);
+
+        let record = Baskets::<Test>::get(1).unwrap();
+        assert_eq!(record.name.to_vec(), b"beta Taostats & Co".to_vec());
+        assert_eq!(record.symbol.to_vec(), b"betaTAOSTA".to_vec());
+        assert_eq!(record.cap, BasketRules::default().cap);
+        assert_eq!(
+            record.validators.into_inner(),
+            vec![Constituent {
+                validator: V1,
+                weight: Permill::one(),
+                max_share: Permill::one(),
+                max_stake: u64::MAX.into(),
+            }]
+        );
+        // A symbol that another basket has takes the basket's number.
+        assert_eq!(
+            Baskets::<Test>::get(2).unwrap().symbol.to_vec(),
+            b"beta2".to_vec()
+        );
+        // A name with no letter or digit, and no name: the number, and the hotkey.
+        assert_eq!(
+            Baskets::<Test>::get(3).unwrap().symbol.to_vec(),
+            b"beta3".to_vec()
+        );
+        let unnamed = Baskets::<Test>::get(4).unwrap();
+        assert!(unnamed.name.starts_with(b"beta 0x"));
+        assert!(unnamed.symbol.starts_with(b"beta"));
+        assert!(!unnamed.symbol.starts_with(b"beta0X"));
+        assert!(unnamed.symbol.len() <= BASKET_SYMBOL_LENGTH);
+        System::assert_has_event(
+            Event::BasketOpened {
+                basket: 1,
+                validator: V1,
+                cap: BasketRules::default().cap,
+            }
+            .into(),
+        );
+
+        // Each takes purchases, and sells for TAO what it holds.
+        for basket in 1..=5 {
+            let record = Baskets::<Test>::get(basket).unwrap();
+            assert!(Rails::basket_takes_purchases(basket, &record));
+        }
+        // The walk goes round and opens nothing twice.
+        for _ in 0..4 {
+            walk();
+        }
+        assert_eq!(Baskets::<Test>::iter().count(), 5);
+        assert_invariants();
+    });
+}
+
+/// The hub lists each basket on a started bridge, at the address where the portal creates
+/// the token: a minimal proxy of the portal's basket token code, created with the basket's
+/// number as salt. Until the admin sets that code, it lists none.
+#[test]
+fn the_hub_lists_each_basket_where_the_portal_creates_its_token() {
+    new_test_ext().execute_with(|| {
+        add_root_validator(V1);
+        add_root_validator(V2);
+        walk();
+        assert!(!Tokens::<Test>::contains_key(BASE, SpokeAsset::Basket(1)));
+        assert_eq!(Rails::basket_token_address(BASE, 1), None);
+
+        open_portal_code();
+        // Computed by `cast create2` for the portal 0x0505…05 of these tests.
+        let expected: H160 = "0xa5962513cE1b5dCAE8f78d46Da119079f4E839fC"
+            .parse()
+            .unwrap();
+        assert_eq!(Rails::basket_token_address(BASE, 1), Some(expected));
+        flush();
+        walk();
+        let token = Tokens::<Test>::get(BASE, SpokeAsset::Basket(1)).unwrap();
+        assert_eq!(token.address, expected);
+        let record = Baskets::<Test>::get(1).unwrap();
+        assert_eq!(
+            (token.name, token.symbol),
+            (record.name.clone(), record.symbol.clone())
+        );
+        let sent = flush();
+        assert!(sent.iter().any(|outbound| outbound.message
+            == Message::RegisterBasket {
+                basket: 1,
+                token: expected,
+                name: record.name.clone(),
+                symbol: record.symbol.clone(),
+            }));
+        assert!(Tokens::<Test>::contains_key(BASE, SpokeAsset::Basket(2)));
+        // No bridge to Ethereum knows the code.
+        assert!(!Tokens::<Test>::contains_key(
+            ETHEREUM,
+            SpokeAsset::Basket(1)
+        ));
+
+        // The basket takes an order from Base.
+        fund_tao(Rails::basket_account(1), EXISTENTIAL_DEPOSIT);
+        let to_basket_one = Destination::Basket {
+            basket: 1,
+            to: wallet(),
+        };
+        assert!(settled(SpokeAsset::Stable, 400 * UNIT, to_basket_one) > 0);
+        assert_invariants();
+    });
+}
+
+/// The rules bound how many messages the walk queues in a block, and can stop it.
+#[test]
+fn the_rules_bound_the_walk_and_can_stop_it() {
+    new_test_ext().execute_with(|| {
+        for validator in [V1, V2, V3] {
+            add_root_validator(validator);
+        }
+        open_portal_code();
+        assert_ok!(Rails::set_basket_rules(
+            RuntimeOrigin::root(),
+            BasketRules {
+                automatic: true,
+                cap: (500 * TAO).into(),
+                per_block: 1,
+            }
+        ));
+        // Each listing queues one registration: one in a block.
+        walk();
+        let listed = || {
+            (1..=3)
+                .filter(|basket| Tokens::<Test>::contains_key(BASE, SpokeAsset::Basket(*basket)))
+                .count()
+        };
+        assert_eq!(listed(), 1);
+        walk();
+        assert_eq!(listed(), 2);
+        assert_eq!(Baskets::<Test>::get(1).unwrap().cap, (500 * TAO).into());
+
+        // Stopped, the walk opens and lists nothing.
+        assert_ok!(Rails::set_basket_rules(
+            RuntimeOrigin::root(),
+            BasketRules {
+                automatic: false,
+                ..BasketRules::default()
+            }
+        ));
+        add_root_validator(V4);
+        for _ in 0..4 {
+            walk();
+        }
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V4), None);
+        assert_eq!(listed(), 2);
+    });
+}
+
+/// The admin can keep a validator out: it gets no basket, and a basket that it has takes
+/// sales only, until the admin lets it back.
+#[test]
+fn a_blocked_validator_gets_no_basket_and_its_basket_takes_sales_only() {
+    new_test_ext().execute_with(|| {
+        add_root_validator(V1);
+        add_root_validator(V2);
+        open_portal_code();
+        assert_ok!(Rails::set_basket_blocked(RuntimeOrigin::root(), V2, true));
+        System::assert_last_event(
+            Event::BasketBlocklistSet {
+                validator: V2,
+                blocked: true,
+            }
+            .into(),
+        );
+        walk();
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V2), None);
+        let basket = opened(V1);
+        fund_tao(Rails::basket_account(basket), EXISTENTIAL_DEPOSIT);
+        let to_this = || Destination::Basket {
+            basket,
+            to: wallet(),
+        };
+        let minted = settled(SpokeAsset::Stable, 400 * UNIT, to_this());
+
+        assert_ok!(Rails::set_basket_blocked(RuntimeOrigin::root(), V1, true));
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 400 * UNIT, to_this()),
+            Error::<Test>::BasketClosed.into()
+        );
+        let status = |basket: u16| {
+            Rails::baskets_of(BASE)
+                .into_iter()
+                .find(|view| view.basket == basket)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(basket), BasketStatus::SalesOnly);
+        // Its holders sell.
+        assert_eq!(
+            settled(
+                SpokeAsset::Basket(basket),
+                minted / 2,
+                Destination::NativeTao { to: BOB }
+            ),
+            minted / 2
+        );
+
+        assert_ok!(Rails::set_basket_blocked(RuntimeOrigin::root(), V1, false));
+        assert!(settled(SpokeAsset::Stable, 400 * UNIT, to_this()) > 0);
+        // The other validator gets its basket once it is let back.
+        assert_ok!(Rails::set_basket_blocked(RuntimeOrigin::root(), V2, false));
+        walk();
+        assert!(crate::ValidatorBaskets::<Test>::get(V2).is_some());
+        assert_invariants();
+    });
+}
+
+/// A validator that leaves root leaves its basket to sales: what it holds is still its
+/// holders'. If the validator comes back, so do purchases.
+#[test]
+fn a_validator_that_leaves_root_leaves_its_basket_to_sales() {
+    new_test_ext().execute_with(|| {
+        add_root_validator(V1);
+        open_portal_code();
+        walk();
+        let basket = opened(V1);
+        fund_tao(Rails::basket_account(basket), EXISTENTIAL_DEPOSIT);
+        let to_this = || Destination::Basket {
+            basket,
+            to: wallet(),
+        };
+        let minted = settled(SpokeAsset::Stable, 400 * UNIT, to_this());
+
+        deregister_root_validator(V1);
+        walk();
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 400 * UNIT, to_this()),
+            Error::<Test>::BasketClosed.into()
+        );
+        assert_eq!(
+            settled(
+                SpokeAsset::Basket(basket),
+                minted,
+                Destination::NativeTao { to: BOB }
+            ),
+            minted
+        );
+
+        add_root_validator(V1);
+        walk();
+        assert_eq!(opened(V1), basket);
+        assert_eq!(Baskets::<Test>::iter().count(), 1);
+        assert!(settled(SpokeAsset::Stable, 400 * UNIT, to_this()) > 0);
+        assert_invariants();
+    });
+}
+
+/// A basket that the admin opened at several validators, before the hub opened them by
+/// itself, is no validator's: it takes sales only.
+#[test]
+fn a_basket_of_several_validators_takes_sales_only() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let minted = buy(100 * TAO);
+        crate::ValidatorBaskets::<Test>::remove(V1);
+        fund_tao(ALICE, 100 * TAO);
+        assert_noop!(
+            Rails::bridge_out(
+                RuntimeOrigin::signed(ALICE),
+                BASE,
+                NativeAsset::Tao,
+                10 * TAO,
+                to_basket(),
+                0
+            ),
+            Error::<Test>::BasketClosed
+        );
+        assert_eq!(sell(minted, Destination::NativeTao { to: BOB }), minted);
+        // The walk opens a basket for its first validator, which is another basket.
+        walk();
+        assert_ne!(opened(V1), BETA);
     });
 }
 

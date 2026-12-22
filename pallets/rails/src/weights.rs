@@ -59,7 +59,6 @@ pub trait WeightInfo {
 	fn send_bridge_limits() -> Weight;
 	fn bridge_lock_gamma() -> Weight;
 	fn open_basket() -> Weight;
-	fn set_basket_weights() -> Weight;
 	fn set_basket_cap() -> Weight;
 	fn list_basket() -> Weight;
 	fn rebalance_basket() -> Weight;
@@ -1299,23 +1298,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Minimum execution time: 68_378_000 picoseconds.
 		Weight::from_parts(70_401_000, 22532)
 			.saturating_add(T::DbWeight::get().reads(11_u64))
-			.saturating_add(T::DbWeight::get().writes(1_u64))
-	}
-	/// Storage: `Rails::Baskets` (r:1 w:0)
-	/// Proof: `Rails::Baskets` (`max_values`: None, `max_size`: Some(513), added: 2988, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::Uids` (r:8 w:0)
-	/// Proof: `SubtensorModule::Uids` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::AlphaV2` (r:8 w:0)
-	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Rails::PendingBasketWeights` (r:0 w:1)
-	/// Proof: `Rails::PendingBasketWeights` (`max_values`: None, `max_size`: Some(399), added: 2874, mode: `MaxEncodedLen`)
-	fn set_basket_weights() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `2134`
-		//  Estimated: `22924`
-		// Minimum execution time: 105_808_000 picoseconds.
-		Weight::from_parts(107_500_000, 22924)
-			.saturating_add(T::DbWeight::get().reads(17_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	fn set_basket_cap() -> Weight {
@@ -3034,23 +3016,6 @@ impl WeightInfo for () {
 		// Minimum execution time: 68_378_000 picoseconds.
 		Weight::from_parts(70_401_000, 22532)
 			.saturating_add(RocksDbWeight::get().reads(11_u64))
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
-	}
-	/// Storage: `Rails::Baskets` (r:1 w:0)
-	/// Proof: `Rails::Baskets` (`max_values`: None, `max_size`: Some(513), added: 2988, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::Uids` (r:8 w:0)
-	/// Proof: `SubtensorModule::Uids` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::AlphaV2` (r:8 w:0)
-	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Rails::PendingBasketWeights` (r:0 w:1)
-	/// Proof: `Rails::PendingBasketWeights` (`max_values`: None, `max_size`: Some(399), added: 2874, mode: `MaxEncodedLen`)
-	fn set_basket_weights() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `2134`
-		//  Estimated: `22924`
-		// Minimum execution time: 105_808_000 picoseconds.
-		Weight::from_parts(107_500_000, 22924)
-			.saturating_add(RocksDbWeight::get().reads(17_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	fn set_basket_cap() -> Weight {
