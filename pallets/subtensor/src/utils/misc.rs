@@ -8,6 +8,7 @@ use sp_runtime::{PerU16, Saturating};
 use substrate_fixed::types::{I32F32, I64F64, U64F64};
 use subtensor_runtime_common::{AlphaBalance, NetUid, NetUidStorageIndex, TaoBalance};
 
+// Shared helpers of the pallet.
 impl<T: Config> Pallet<T> {
     pub fn ensure_subnet_owner_or_root(
         o: OriginFor<T>,
