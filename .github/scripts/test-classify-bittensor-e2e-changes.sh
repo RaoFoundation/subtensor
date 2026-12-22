@@ -160,7 +160,16 @@ if grep -Fq 'needs.plan.outputs.test_count == '\''112'\''' "$workflow"; then
   exit 1
 fi
 grep -Fq 'TESTS_JSON: ${{ toJSON(matrix.tests) }}' "$workflow"
-grep -Fq 'IMAGE_REF: ${{ needs.build-localnet-image.outputs.image_ref || needs.plan.outputs.base_image_ref }}' "$workflow"
+grep -Fq 'BASE_IMAGE_REF: ${{ needs.plan.outputs.base_image_ref }}' "$workflow"
+# The PR image travels as a run artifact, so no job here may write packages.
+grep -Fq -- '--name localnet-image' "$workflow"
+if grep -Fq 'packages: write' "$workflow" || grep -Fq 'docker push' "$workflow"; then
+  echo "Rust SDK E2E must not publish the PR localnet image" >&2
+  exit 1
+fi
+# The image job waits on its producers by job name.
+grep -Fxq '    name: Build localnet node' "$workflow"
+grep -Fxq '    name: Build localnet runtime wasm' "$workflow"
 grep -Fq 'base_image_tag="$LOCALNET_IMAGE_REPOSITORY:sha-$BASE_SHA"' "$workflow"
 grep -Fq -- '--tag "$IMAGE:sha-$SHA"' "$publisher"
 if sed -n '/^  pull_request:/,/^  workflow_dispatch:/p' "$workflow" \

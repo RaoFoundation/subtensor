@@ -30,9 +30,9 @@ env:
   LOCALNET_IMAGE: ghcr.io/raofoundation/subtensor-localnet:ci
   # SDK-only runs can reuse a public image published from the exact base SHA.
   LOCALNET_IMAGE_REPOSITORY: ghcr.io/raofoundation/subtensor-localnet
-  # Per-commit tag in the CI-only package: built once, pulled by every test
-  # job. Keep these transport artifacts out of the public release package.
-  LOCALNET_IMAGE_CI: ghcr.io/raofoundation/subtensor-localnet-ci:ci-${{ github.sha }}
+  # Per-commit tag, built once and handed to the test jobs as a run artifact.
+  # It is never pushed to a registry.
+  LOCALNET_IMAGE_CI: subtensor-localnet-ci:ci-${{ github.sha }}
 
 jobs:
   trusted-pr:
@@ -406,24 +406,16 @@ jobs:
           retention-days: 1
 
   build-localnet-image:
-    name: Build and publish PR localnet image
-    needs: [trusted-pr, plan, build-localnet-node, build-localnet-runtime]
-    if: >-
-      !cancelled() &&
-      needs.trusted-pr.result == 'success' &&
-      needs.plan.outputs.build_image == 'true' &&
-      needs.build-localnet-runtime.result == 'success' &&
-      (needs.build-localnet-node.result == 'success' ||
-       (needs.plan.outputs.node_reuse == 'true' && needs.build-localnet-node.result == 'skipped'))
-    # Packaging and GHCR push only: stays hosted so no self-hosted runner holds
-    # packages:write; fork PRs never reach this job (trusted-pr gate).
-    runs-on: ubuntu-latest
+    name: Build PR localnet image
+    # Not queued behind the builds: it prepares the image's userspace while they
+    # compile, then waits for their artifacts.
+    needs: [trusted-pr, plan]
+    if: needs.plan.outputs.build_image == 'true'
+    runs-on: ci-docker-standard
     permissions:
       contents: read
-      packages: write
-    timeout-minutes: 20
-    outputs:
-      image_ref: ${{ steps.pin.outputs.image_ref }}
+      actions: read
+    timeout-minutes: 75
     env:
       BUILD_TRIPLE: x86_64-unknown-linux-gnu
       RUNTIME: fast-runtime
@@ -433,11 +425,31 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           sparse-checkout: |
+            /.github/scripts/wait-for-run-artifact.sh
             /sdk/bittensor-core/tests/Dockerfile.localnet-fast
             /snapshot.json
             /scripts/localnet.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - name: Prepare image userspace
+        run: |
+          docker info >/dev/null
+          for i in 1 2 3; do
+            docker build --target userspace -f sdk/bittensor-core/tests/Dockerfile.localnet-fast . && exit 0
+            echo "userspace build failed (attempt $i), retrying in $((i * 10))s..."
+            sleep $((i * 10))
+          done
+          exit 1
+
+      - name: Wait for localnet node and runtime wasm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # With a reusable base node, the runtime job verifies and uploads it.
+          NODE_PRODUCER: ${{ needs.plan.outputs.node_reuse == 'true' && 'Build localnet runtime wasm' || 'Build localnet node' }}
+        run: |
+          .github/scripts/wait-for-run-artifact.sh localnet-node "$NODE_PRODUCER" /dev/null
+          .github/scripts/wait-for-run-artifact.sh localnet-runtime-wasm "Build localnet runtime wasm" /dev/null
 
       - name: Download localnet node
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
@@ -455,7 +467,6 @@ jobs:
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: |
-          docker info >/dev/null
           docker build \
             -f sdk/bittensor-core/tests/Dockerfile.localnet-fast \
             --label "org.opencontainers.image.revision=$SOURCE_SHA" \
@@ -463,59 +474,26 @@ jobs:
             -t "$LOCALNET_IMAGE_CI" \
             .
 
-      - name: Verify CI image isolation and metadata
+      - name: Verify CI image metadata
         run: |
-          [[ "$LOCALNET_IMAGE_CI" == ghcr.io/raofoundation/subtensor-localnet-ci:ci-* ]]
           test "$(docker image inspect "$LOCALNET_IMAGE_CI" --format '{{index .Config.Labels "org.opencontainers.image.title"}}')" = "Subtensor Localnet CI"
           test "$(docker image inspect "$LOCALNET_IMAGE_CI" --format '{{index .Config.Labels "org.opencontainers.image.description"}}')" = "PR-specific Subtensor localnet image for repository E2E tests"
           test "$(docker image inspect "$LOCALNET_IMAGE_CI" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')" = "https://github.com/RaoFoundation/subtensor"
           test "$(docker image inspect "$LOCALNET_IMAGE_CI" --format '{{index .Config.Labels "org.opencontainers.image.licenses"}}')" = "Apache-2.0"
 
-      - name: Login to GHCR
-        uses: docker/login-action@v3
+      - name: Export image
+        run: |
+          set -o pipefail
+          docker save "$LOCALNET_IMAGE_CI" | zstd -T0 -3 -q -o "$RUNNER_TEMP/localnet-image.tar.zst"
+
+      - name: Upload image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Push Docker Image to GHCR
-        # GHCR intermittently returns `unknown blob` mid-push (dropped upload
-        # session). Push is idempotent for a content-addressed tag, so retry.
-        run: |
-          for i in 1 2 3 4; do
-            if out=$(docker push "$LOCALNET_IMAGE_CI" 2>&1); then
-              printf '%s\n' "$out"
-              exit 0
-            fi
-            printf '%s\n' "$out"
-            if [ "$i" -eq 4 ]; then
-              echo "::error::docker push failed after 4 attempts"
-              exit 1
-            fi
-            if grep -qiE 'unknown blob|blob unknown|blob upload|timeout|EOF|connection reset|5[0-9]{2}' <<< "$out"; then
-              echo "::warning::transient GHCR push error (attempt $i/4); retrying in $((i * 20))s"
-              sleep $((i * 20))
-              continue
-            fi
-            echo "::error::non-transient docker push failure; not retrying"
-            exit 1
-          done
-
-      - name: Pin published image digest
-        id: pin
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            digest=$(docker buildx imagetools inspect "$LOCALNET_IMAGE_CI" \
-              --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"') || true
-            if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "image_ref=$LOCALNET_IMAGE_CI@$digest" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            sleep $((attempt * 2))
-          done
-          echo "::error::unable to resolve the published localnet image digest"
-          exit 1
+          name: localnet-image
+          path: ${{ runner.temp }}/localnet-image.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
   run-rust-e2e-tests:
     needs:
@@ -523,7 +501,7 @@ jobs:
       - plan
       - build-rust-e2e-test-binary
       - build-localnet-image
-    # Either this run published the PR image, or the plan pinned the base's.
+    # Either this run built the PR image, or the plan pinned the base's.
     if: >-
       !cancelled() &&
       needs.trusted-pr.result == 'success' &&
@@ -535,6 +513,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      actions: read
     strategy:
       fail-fast: false
       max-parallel: 48
@@ -543,7 +522,7 @@ jobs:
     timeout-minutes: 60
     name: "rust-e2e shard ${{ matrix.shard }}/${{ needs.plan.outputs.shard_count }}"
     env:
-      IMAGE_REF: ${{ needs.build-localnet-image.outputs.image_ref || needs.plan.outputs.base_image_ref }}
+      BASE_IMAGE_REF: ${{ needs.plan.outputs.base_image_ref }}
     steps:
       - name: Download compiled Rust e2e binary
         id: download-rust-e2e
@@ -579,7 +558,23 @@ jobs:
           name: bittensor-core-e2e
           path: rust-e2e
 
+      - name: Load PR localnet image
+        if: needs.plan.outputs.build_image == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name localnet-image --dir localnet-image && break
+            [[ "$i" -lt 3 ]] || { echo "::error::localnet image download failed"; exit 1; }
+            echo "image download failed (attempt $i), retrying in $((i * 10))s..."
+            sleep $((i * 10))
+          done
+          zstd -dcq localnet-image/localnet-image.tar.zst | docker load
+          docker tag "$LOCALNET_IMAGE_CI" "$LOCALNET_IMAGE"
+
       - name: Login to GHCR
+        if: needs.plan.outputs.build_image != 'true'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -594,20 +589,22 @@ jobs:
           printf '%s' "$GHCR_TOKEN" \
             | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
-      - name: Pull Docker Image
+      - name: Pull base localnet image
+        if: needs.plan.outputs.build_image != 'true'
         # GHCR intermittently returns permission_denied/timeouts under the
         # concurrent pull fan-out, so retry with backoff instead of failing the shard.
         run: |
-          test -n "$IMAGE_REF"
+          test -n "$BASE_IMAGE_REF"
           for i in 1 2 3; do
-            docker pull "$IMAGE_REF" && exit 0
+            docker pull "$BASE_IMAGE_REF" && exit 0
             echo "docker pull failed (attempt $i), retrying in $((i * 15))s..."
             sleep $((i * 15))
           done
-          docker pull "$IMAGE_REF"
+          docker pull "$BASE_IMAGE_REF"
 
-      - name: Retag Docker Image
-        run: docker tag "$IMAGE_REF" "$LOCALNET_IMAGE"
+      - name: Retag base localnet image
+        if: needs.plan.outputs.build_image != 'true'
+        run: docker tag "$BASE_IMAGE_REF" "$LOCALNET_IMAGE"
 
       - name: Run shard with per-test retry
         env:
