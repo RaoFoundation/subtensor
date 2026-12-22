@@ -18,8 +18,7 @@ wallet. That person can:
 
 - get **canonical TAO**;
 - get the **alpha token** of a subnet, for example `CHUTES` or `LIUM`;
-- get the token of a **validator basket**: TAO staked at a weighted set of root
-  validators;
+- get the token of a **validator basket**: TAO staked at one root validator;
 - buy **service credits** at a subnet's service, for example "USDC to LIUM credits";
 - sell a token and get USDC back.
 
@@ -82,9 +81,11 @@ wallet with a key or a contract wallet.
   is authentic: `RailsIsm`, a message-id multisig module of Hyperlane's kind whose set the
   hub's messages change.
 - **Portal**: the contract on a spoke that sends orders and carries out the hub's answers.
-- **Vault** (on a spoke): the contract that holds the USDC. It cannot be upgraded.
+- **Vault** (on a spoke): the contract that holds the stablecoins (USDC, USDS) as sUSDS.
+  It cannot be upgraded.
 - **Bridge**: one portal that the hub approved, with its own limits. A bridge has an id.
-  The id of Base is 8453.
+  Root chooses the id when it adds the bridge (`Tusd.set_bridge`); it is not the chain
+  id. The test deployments of December 2026 are bridges 1 to 4 on Base Sepolia.
 - **Order**: a message from a portal to the hub: "I took this, deliver that".
 - **Answer**: a message from the hub to a portal: "pay this to that address".
 - **Order slot**: the hub's promise to answer one order. The hub has set aside a place in
@@ -118,10 +119,15 @@ wallet with a key or a contract wallet.
   the stake and the number of shares. The hub sends them in batches.
 - **Root**: the network of the validators that are paid a part of every subnet's
   emission. TAO staked there stays TAO, one for one.
-- **Validator basket**: TAO staked on root at up to 8 validators by weight, for the
-  holders of the basket's token. One token is one share of it.
+- **Validator basket**: TAO staked on root at one validator, for the holders of the
+  basket's token. One token is one share of it. The hub opens one for each root
+  validator (section 3.11).
 
-All amounts on the hub and all canonical tokens have 9 decimals. USDC has 6. The portal
+Where this document says USDC, read any stablecoin of the vault's list: USDC or USDS.
+A payer pays in either, and a payment leaves in the coin that the order or the recipient
+chose (section 3.7).
+
+All amounts on the hub and all canonical tokens have 9 decimals. USDC has 6, USDS 18. The portal
 converts. A part of a deposit that is smaller than one millionth of a dollar cannot
 exist on the spoke, so no conversion loses value in that direction. In the other
 direction, the part of an amount below one millionth of a dollar stays in the vault.
@@ -228,7 +234,7 @@ message in a queue, which relayers deliver later.
 
 | Destination | What the hub does |
 | --- | --- |
-| Stablecoin | burns tUSD of the bridge, tells the vault to release USDC |
+| Stablecoin | burns tUSD of the bridge, tells the vault to release dollars in the chosen coin |
 | Canonical TAO | moves TAO to the reserve account, tells the portal to mint |
 | Alpha token | stakes TAO in the subnet's vault, tells the portal to mint shares |
 | Validator basket | stakes TAO on root at the basket's validators, tells the portal to mint shares |
@@ -237,8 +243,8 @@ message in a queue, which relayers deliver later.
 | tUSD on Bittensor | transfers tUSD to an account |
 | TAO on Bittensor | transfers TAO to an account |
 
-**Refunds.** A refund returns the asset that the payer paid. A deposit of USDC returns
-as USDC. Burned tokens are minted back. A refund is whole: the hub takes nothing from
+**Refunds.** A refund returns the asset that the payer paid. A deposit returns
+in the coin that was deposited. Burned tokens are minted back. A refund is whole: the hub takes nothing from
 it.
 
 **What cannot be paid is not settled.** An order for the zero address would settle on
@@ -500,10 +506,10 @@ A credit is recorded in three places for the service to read:
 - storage `SubtensorModule.GammaSpentByPayer(netuid, service, payer)`: a total that
   only grows;
 - the event `GammaSpentV2`, with the payer, the origin chain and the order's nonce;
-- the event `CreditsPurchased(beneficiary, netuid, service, origin, nonce, gamma)` of
-  the gateway contract, indexed by the buyer's address. `origin` is the transport
-  domain of the chain. A supplier that watches Bittensor's EVM filters on its own
-  service and credits the address on that chain.
+- the event `Rails.CreditsPurchased { bridge, nonce, payer, netuid, service, tao,
+  alpha_burned, gamma }` of the hub. `payer` is the chain of the bridge and the address
+  there that the order named. A supplier filters on its own service and credits that
+  address.
 
 A supplier must credit from finalized blocks, and can use the storage total to check
 that it missed no event.
@@ -547,11 +553,16 @@ swap page and `ops/hub.mjs` read them.
 
 Nothing of the rails runs in Bittensor's EVM. **On each spoke:**
 
-- `Vault` (not upgradeable). It holds the USDC. A payer deposits here, so an approval
-  of USDC is only given to code that cannot change. A deposit takes no coin with the
-  call. `depositWithPermit` takes an EIP-2612 permit in place of an approval. The
-  portal can do one thing at the vault: release USDC, inside a rate limit that only
-  the owner changes. The vault keeps its stablecoin as sUSDS. What the savings earn
+- `Vault` (not upgradeable). It takes the stablecoins of its list, in the order of its
+  constructor (USDC, then USDS: an order numbers them from 1), and holds them as sUSDS,
+  through Spark's PSM3. A payer deposits here (`deposit(token, amount, destination,
+  minOut, deadline)`), so an approval of a stablecoin is only given to code that cannot
+  change. `depositWithPermit` takes an EIP-2612 permit in place of an approval. The
+  portal can do one thing at the vault: release dollars, inside a rate limit that only
+  the owner changes. A payment leaves in the coin that the order named; an order that
+  named none (coin 0) pays in the coin that its recipient chose (`setPayoutToken`), else
+  in the first. If the PSM cannot pay that coin, the payment leaves in USDS. On a chain
+  without PSM3 (Ethereum mainnet) the vault needs an adapter. What the savings earn
   above what the portal owes is surplus: anyone sends it to the hub with
   `Vault.reportInterest()`, as an order of the portal itself to `TO_INTEREST`, less one
   dollar of margin and at most one message's limit. The portal then owes it to the hub,
@@ -584,7 +595,7 @@ Nothing of the rails runs in Bittensor's EVM. **On each spoke:**
 **A payment of USDC can arrive in parts.** The vault releases a limited amount in a
 period of time. This limit bounds what a fault can take. The portal records each
 payment of USDC that the hub orders (`owed`) and releases what the limit allows at
-that moment. The rest stays on record. Anyone can call `Portal.claim(address)` later:
+that moment. The rest stays on record. Anyone can call `Portal.claim(address, coin)` later:
 the vault then releases more to that address, as its allowance refills. The USDC goes
 only to the address that is owed. The same holds while the vault is stopped: the debt
 stays on record.
@@ -619,7 +630,8 @@ order when the threshold attested the same body.
 
 **Out of the hub.** Hyperlane's message format, Mailbox and multisig security module on
 the spoke; on the hub, the queue, the merkle tree and the signatures are the pallet's
-own storage (section 3.3). The relayer is `ops/relayer` of the operator: it reads
+own storage (section 3.3). The relayer is a part of the node (`node/src/rails_relayer.rs`,
+`--rails-relayer`), with its own `rrly` key: it reads
 `RailsApi.relayable` and calls `Mailbox.process` with the metadata of a message-id
 multisig module (the merkle tree hook's address, the root, the index and the
 signatures). Anyone can relay: a message is valid only with the signatures.
@@ -721,13 +733,14 @@ A basket is the product for a holder who wants what a root staker earns.
 **What it holds.** An account that stakes TAO at a root validator keeps its TAO one
 for one: root has no pool. What the stake earns is a part of the validator's fund of
 subnet alpha, which the validator's root dividends build. A claim sells that part for
-TAO and stakes it. A basket holds such stake at up to 8 validators. Its account has no
-key and takes nothing.
+TAO and stakes it. A basket holds such stake at one validator: the hub opens one basket
+for each root validator. The code still takes up to 8 validators, for the baskets that
+root opened before runtime 605. Its account has no key and takes nothing.
 
 Child keys do not exist on root. So a basket cannot lend its stake through an index
 hotkey, as the vault of a subnet does. Its keyless account stakes at each validator
-directly, and that account does the work of the index hotkey: at most 8 validators, by
-a rule that nobody signs for, with no take.
+directly, and that account does the work of the index hotkey, by a rule that nobody
+signs for, with no take.
 
 **Why the basket does not call `stake_into_basket`.** The chain has that call and
 `swap_basket`. `stake_into_basket` buys a copy of what a validator's fund holds: up to
@@ -739,10 +752,10 @@ claims with the chain's own claim (`claim_root_with_hotkey`), as its keyless acc
 
 | Step | What the hub does |
 | --- | --- |
-| A purchase | Stakes the TAO so that each validator comes to its weight, the one that is furthest below first, within each validator's caps. Mints shares |
+| A purchase | Stakes the TAO at the basket's validator, within the basket's cap. Mints shares. A basket of several validators (opened before runtime 605) takes no purchase |
 | A sale | Burns the shares. Pays from what is idle in the basket's account first. Unstakes the rest from every validator in proportion to the stake there. Pays TAO, tUSD or the stablecoin, with the order's minimum |
 | A harvest (`Rails.harvest_basket`, anyone) | Claims what the stake earned at one validator. The claim stakes it there. At a validator of the list it brings at least 0.1 TAO, or it changes nothing. At a validator that is not in the list, the hub unstakes it to the basket's account |
-| A rebalance (`Rails.rebalance_basket`, anyone, once in a basket period) | Puts due weights in force. Moves stake from validators above their weight to those below. Stakes what is idle |
+| A rebalance (`Rails.rebalance_basket`, anyone, once in a basket period) | Stakes what is idle. In a basket of several validators, also moves stake from those above their weight to those below |
 
 **What a basket trades for.** A basket is bought with the stablecoin or with TAO. It
 is sold for the stablecoin, TAO or tUSD. The hub takes no order that trades a basket
@@ -809,16 +822,13 @@ the next rebalance. A gift of stake or of TAO to the basket's account raises the
 index: it is a gift to the holders.
 
 **A basket whose stake moved takes no order.** Stake on root does not move by itself.
-But a validator that swaps its hotkey takes all stake to the new hotkey. The basket
-does not list that hotkey, so its shares would be priced without that stake: a buyer
-would get them too cheap. The hub keeps what it left staked (`booked`). If the
-validators hold less, the basket takes no order, harvest or rebalance
-(`BasketImpaired`), and orders are refunded. Root lists the hotkey that holds the
-stake, in the place of the old one: the basket has nothing at the old hotkey, so the
-list may leave it out, and a basket with 8 validators has room. The weights wait out
-their delay, and a rebalance puts them in force. That rebalance checks that the
-validators of the new list hold what the hub left staked. Then the basket trades
-again, and a share is worth what it was.
+But a validator that swaps its hotkey takes all stake to the new hotkey. Until the
+basket names that hotkey, its shares would be priced without that stake: a buyer would
+get them too cheap. The hub keeps what it left staked (`booked`). If the validators
+hold less, the basket takes no order, harvest or rebalance (`BasketImpaired`), and
+orders are refunded. The hub's walk of root's uids follows the swap: it finds the new
+hotkey at the validator's uid with the basket's stake at it, and the basket continues
+there. Then the basket trades again, and a share is worth what it was.
 
 The staking pallet keeps the stake at a validator in shares, so a position can read a
 few rao lower after other accounts staked or unstaked there. That must not stop a
@@ -941,12 +951,13 @@ The shape of that token and its unlock are not decided.
 
 ### Buy an alpha token
 
-1. The payer approves the vault for USDC, one time.
-2. The payer calls `Vault.deposit(amount, destination, minOut, deadline)`. The vault
-   takes the USDC and tells the portal.
+1. The payer approves the vault for a stablecoin of its list (USDC or USDS), one time.
+2. The payer calls `Vault.deposit(token, amount, destination, minOut, deadline)`. The
+   vault takes the coin, turns it into sUSDS and tells the portal the dollars.
 3. The portal uses an order slot and emits order `n`: `n` is below its order limit.
    Without a slot the whole call reverts, and the payer keeps the USDC.
-4. After 10 blocks of Base, the bridge validators attest the order to the hub. With the
+4. After the chain's confirmations (10 blocks of Base), the bridge validators attest the
+   order to the hub. With the
    threshold of attestations, the hub takes it.
 5. The hub mints tUSD, swaps it for TAO in the canonical pool, stakes the TAO from the
    alpha vault at the subnet's index hotkey, counts the new shares, and queues the
@@ -964,7 +975,8 @@ On the local rig this takes about 10 seconds.
    order.
 2. The hub unstakes the alpha of the shares, swaps TAO for tUSD, burns the tUSD, and
    answers.
-3. The vault releases USDC to the holder.
+3. The vault releases the stablecoin that the order named, or that the holder chose
+   (`setPayoutToken`), to the holder.
 
 ### Buy credits
 
@@ -980,16 +992,16 @@ undone, and the answer is a refund: the vault releases the USDC to the payer.
 1. The payer deposits with the basket as the destination. The portal checks the limits
    of its chain, the basket's hourly rate among them.
 2. The hub mints tUSD, buys TAO in the canonical pool, stakes it on root at the
-   basket's validators by their weights, and counts the new shares.
+   basket's validator, and counts the new shares.
 3. The portal mints the basket's token to the payer.
 4. To sell, the holder calls `sell` on the token. The hub unstakes the shares' part
-   from every validator and pays TAO, tUSD or the stablecoin. If it would pay less
+   and pays TAO, tUSD or the stablecoin. If it would pay less
    than the order's minimum, the portal mints the tokens back.
 
 ### A refund
 
 If the route fails at any step, the hub discards the changes and answers with a
-refund. The vault releases the same USDC to the payer. The receipt names the reason.
+refund. The vault releases the same coin to the payer. The receipt names the reason.
 
 ### The beta allowlist
 
@@ -1032,7 +1044,7 @@ payer paid about as much gas to send the order.
 
 1. The hub's answer arrives. The portal records the full amount as owed.
 2. The vault releases what its allowance covers. The payee has that part.
-3. Later, anyone calls `Portal.claim(payee)`. The vault releases more. This repeats
+3. Later, anyone calls `Portal.claim(payee, coin)`. The vault releases more. This repeats
    until nothing is owed.
 
 ## 5. Limits and switches
@@ -1048,7 +1060,8 @@ payer paid about as much gas to send the order.
 | Pool flow limit | 20% of the reserve per 300 blocks | root |
 | Limits of a chain (hub): escrow, one message, hourly rates, least deposit, basket cap | 50,000 / 2,000 / 5,000 / 2,000 / 5 / 25,000 dollars | root |
 | The portal's ceiling for the hub's limits (spoke) | set at deployment, no default | the timelock |
-| Cap of a basket, its validators, weights and caps (hub) | set when opened. New weights wait 48 hours | root |
+| Cap of a new basket, and how many baskets the hub lists in a block (hub) | `Rails.set_basket_rules` | root |
+| A validator kept out of baskets (hub): its basket takes sales only | `Rails.set_basket_blocked` | root |
 | The least that a harvest brings at a validator of a basket's list (hub) | 0.1 TAO | runtime constant |
 | Vault release limit (spoke) | set at deployment | the timelock |
 | Route of a bridge (hub) | set when the bridge is added | nobody, after that |
@@ -1094,7 +1107,7 @@ Jacob holds the multisig and the guardian keys at the start.
 | D3b. Fee 0.05% or more, 0.3% by default, paid to the liquidity providers | section 3.2 |
 | D3d. Credits have a minimum. Refunds return in USDC | sections 3.3 and 3.5 |
 | D3e. Upgradeable contracts: multisig, 48 hour timelock, guardian that only pauses. The USDC is in a vault that cannot be upgraded | sections 3.7 and 6 |
-| D3f. Base first | the bridge id is the chain id. A second spoke is a second bridge |
+| D3f. Base first | a second spoke is a second bridge. The bridge id was the chain id at first; root now chooses it (section 2) |
 | D3g. Canonical TAO. Legacy wTAO is not handled | section 3.3 |
 | D3h. Tokens do not rebase. The site shows "worth X alpha" | sections 3.3 and 3.7 |
 | D3i. `add_stake_for` later | section 9 |
@@ -1462,7 +1475,11 @@ The rig runs the rails on a new chain. `scripts/rails/testnet/hub_fork.py` runs 
 hub on a fork of a chain that has mainnet's state: see
 [operate the bridge](/docs/guides/bridge-operations). The test deployment of December
 2026 (a clone of mainnet as the hub, Base Sepolia as the spoke) is run with the
-operator's `ops/hub.mjs` and `ops/relayer`.
+operator's `ops/hub.mjs` and the node's relayer (`--rails-relayer`).
+
+The local rig (`just rails-*`, `scripts/rails`) and the pilot below predate the bridge
+validators: they still deploy a gateway and run a script relayer. Bring them up to date
+before relying on them.
 
 `scripts/rails/pilot` runs the rails as a pilot: a test with real USDC on Base mainnet
 and a copy of Bittensor as the hub, under caps of 100 dollars. It deploys a transport
@@ -1492,8 +1509,8 @@ in their order.
 - Run at least two relayers and fund their accounts on the spokes.
 - Set the limits of each chain and the portal's ceiling. Decide the least deposit from
   what one delivery costs.
-- For each basket: choose the validators, weights and caps, and the basket's cap.
-  Check `RootStakeUnlockInterval` (section 3.11). Run a program that harvests when a
+- Set the rules of the baskets (`Rails.set_basket_rules`: cap, listings a block) and
+  keep out the validators that should not have one (`Rails.set_basket_blocked`). Check `RootStakeUnlockInterval` (section 3.11). Run a program that harvests when a
   claim is worth its fee, and check the staking pallet's floors for a claim against
   the least harvest (decision 65).
 - Rehearse the launch on a copy of mainnet's state, with the runtime that will be
