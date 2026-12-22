@@ -29,6 +29,7 @@ jobs:
       evm: ${{ steps.filter.outputs.evm }}
       shield: ${{ steps.filter.outputs.shield }}
       topology_audit: ${{ steps.filter.outputs.topology_audit }}
+      plain_release: ${{ steps.filter.outputs.plain_release }}
       shield_count: ${{ steps.plan.outputs.shield_count }}
       shield_matrix: ${{ steps.plan.outputs.shield_matrix }}
       fast_state_count: ${{ steps.lanes.outputs.fast_state_count }}
@@ -95,6 +96,7 @@ jobs:
               echo 'subnets=true'
               echo 'shield=true'
               echo 'topology_audit=true'
+              echo 'plain_release=true'
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -328,10 +330,37 @@ jobs:
           echo "$RUNNER_TEMP/wasm-pack/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/wasm-pack/bin/wasm-pack" --version
 
+      - name: Compile bittensor-core-wasm and compute wasm-pack cache key
+        id: wasm-key
+        run: |
+          set -euo pipefail
+          (cd sdk/bittensor-core-wasm && cargo build --lib --release --target wasm32-unknown-unknown)
+          wasm_bin=target/wasm32-unknown-unknown/release/bittensor_core_wasm.wasm
+          test -s "$wasm_bin"
+          digest=$( (cat "$wasm_bin" sdk/bittensor-core-wasm/Cargo.toml; wasm-pack --version) | sha256sum | cut -c1-24 )
+          echo "key=bittensor-ts-wasm-v1-${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache optimized bittensor-ts wasm bundle
+        id: wasm-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: sdk/bittensor-ts/dist/wasm
+          key: ${{ steps.wasm-key.outputs.key }}
+
       - name: Build and test bittensor-ts (Node)
+        env:
+          WASM_CACHE_HIT: ${{ steps.wasm-cache.outputs.cache-hit }}
         run: |
           npm --prefix sdk/bittensor-ts ci
-          npm --prefix sdk/bittensor-ts run build
+          if [[ "$WASM_CACHE_HIT" == "true" && -s sdk/bittensor-ts/dist/wasm/bittensor_core_wasm_bg.wasm ]]; then
+            echo "Reusing cached wasm-pack output for unchanged bittensor_core_wasm.wasm."
+            npm --prefix sdk/bittensor-ts run build:native
+            npm --prefix sdk/bittensor-ts run check:policy-catalog
+            npm --prefix sdk/bittensor-ts run build:ts
+            npm --prefix sdk/bittensor-ts run check:binding-parity
+          else
+            npm --prefix sdk/bittensor-ts run build
+          fi
           node --test sdk/bittensor-ts/test/*.test.cjs
 
       - name: Report SDK compiler cache
@@ -471,7 +500,7 @@ jobs:
   # workflow to another workflow's queue.
   build-release:
     name: build (release)
-    runs-on: ci-standard
+    runs-on: ci-heavy
     # PR HEAD executes here; never attach sccache-writer / pass R2 write keys.
     environment:
       name: sccache-reader
@@ -535,9 +564,9 @@ jobs:
 
   build-fast:
     name: build (fast, --features fast-runtime)
-    # Cached compile on the standard class. This gates every fast-runtime
+    # Cached compile on the heavy class. This gates every fast-runtime
     # shard and both canonical state suites.
-    runs-on: ci-standard
+    runs-on: ci-heavy
     # Pull requests execute PR HEAD here and therefore stay in the reader
     # environment without R2 write keys. Trusted main pushes write the
     # fast-runtime objects through, so PRs hit them before the daily warm.
@@ -670,7 +699,10 @@ jobs:
 
   run-release-e2e-tests:
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
-    if: needs.changes.outputs.release_state_count != '0'
+    # On non-SDK/harness PRs, run-release-metadata-hash-tests covers the exact
+    # same pallets and runtime paths (CheckMetadataHash Mode::Disabled is a
+    # no-op in both builds). Pushes and SDK/harness PRs run both lanes.
+    if: needs.changes.outputs.release_state_count != '0' && needs.changes.outputs.plain_release != 'false'
     # The dev suite runs up to three test files in parallel, and each starts its
     # own node with a 30 s startup limit; one CPU is not enough under load.
     runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
@@ -778,8 +810,12 @@ jobs:
   # pipeline and can finalize a wrapper without unshielding its inner call.
   run-shield-tests:
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
-    if: needs.changes.outputs.shield_count != '0'
-    runs-on: ci-light
+    # On non-SDK/harness PRs, run-shield-metadata-hash-tests exercises every
+    # Shield path identically; pushes and SDK/harness PRs keep both lanes.
+    if: needs.changes.outputs.shield_count != '0' && needs.changes.outputs.plain_release != 'false'
+    # Shield runs a six-node network (3 validators + 3 full nodes); one CPU
+    # throttles startup and block production.
+    runs-on: ci-standard
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -906,7 +942,7 @@ jobs:
     name: Audit canonical unsharded ${{ matrix.test }}
     needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.topology_audit == 'true'
-    runs-on: ci-light
+    runs-on: ci-standard
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -967,15 +1003,18 @@ jobs:
   shield-result:
     name: typescript-e2e-zombienet_shield
     if: always()
-    needs: [changes, build-release, run-shield-tests, sharding-audit-release]
+    needs: [changes, build-release, build-release-metadata-hash, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]
     runs-on: ubuntu-latest
     steps:
       - name: Check Shield shard results
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}
+          PLAIN_RELEASE: ${{ needs.changes.outputs.plain_release }}
           BUILD_RESULT: ${{ needs.build-release.result }}
+          BUILD_METADATA_RESULT: ${{ needs.build-release-metadata-hash.result }}
           SHIELD_RESULT: ${{ needs.run-shield-tests.result }}
+          SHIELD_METADATA_RESULT: ${{ needs.run-shield-metadata-hash-tests.result }}
           TOPOLOGY_AUDIT: ${{ needs.changes.outputs.topology_audit }}
           AUDIT_RESULT: ${{ needs.sharding-audit-release.result }}
         run: |
@@ -994,8 +1033,12 @@ jobs:
               exit 1
               ;;
           esac
-          if [[ "$BUILD_RESULT" != "success" || "$SHIELD_RESULT" != "success" ]]; then
-            echo "Shield E2E prerequisites failed: build=$BUILD_RESULT shards=$SHIELD_RESULT" >&2
+          if [[ "$BUILD_RESULT" != "success" || "$BUILD_METADATA_RESULT" != "success" || "$SHIELD_METADATA_RESULT" != "success" ]]; then
+            echo "Shield metadata-hash prerequisites failed: build=$BUILD_RESULT wasm=$BUILD_METADATA_RESULT shards=$SHIELD_METADATA_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$PLAIN_RELEASE" != "false" && "$SHIELD_RESULT" != "success" ]]; then
+            echo "Shield plain prerequisites failed: shards=$SHIELD_RESULT" >&2
             exit 1
           fi
           if [[ "$TOPOLOGY_AUDIT" == true && "$AUDIT_RESULT" != success ]]; then
@@ -1017,11 +1060,11 @@ jobs:
     name: Build runtime (fast-metadata-hash)
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true' && github.event_name != 'pull_request'
-    # Cached runtime compile on the standard class; harness preparation and
-    # workers run on the light class. Pull requests stay in the reader
+    # Cached runtime compile on the heavy class; harness preparation and
+    # state workers run on the light class. Pull requests stay in the reader
     # environment; main pushes write this feature set's objects, which no
     # other job produces.
-    runs-on: ci-standard
+    runs-on: ci-heavy
     environment:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
@@ -1069,12 +1112,12 @@ jobs:
   build-release-metadata-hash:
     name: Build runtime (release-metadata-hash)
     needs: [changes]
-    if: needs.changes.outputs.e2e == 'true'
-    # Cached runtime compile on the standard class; harness preparation and
-    # workers run on the light class. Pull requests stay in the reader
+    if: needs.changes.outputs.release_build == 'true'
+    # Cached runtime compile on the heavy class; harness preparation and
+    # state workers run on the light class. Pull requests stay in the reader
     # environment; main pushes write this feature set's objects, which no
     # other job produces.
-    runs-on: ci-standard
+    runs-on: ci-heavy
     environment:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
@@ -1243,7 +1286,7 @@ jobs:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
     needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
     if: needs.changes.outputs.shield_count != '0'
-    runs-on: ci-light
+    runs-on: ci-standard
     timeout-minutes: 30
     strategy:
       fail-fast: false

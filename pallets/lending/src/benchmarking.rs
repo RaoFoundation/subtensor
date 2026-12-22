@@ -555,6 +555,20 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn close_buy_long_v2() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        IsBuyLongingEnabled::<T>::put(true);
+        let caller = open_buy_long_of::<T>(0, netuid);
+        advance::<T>(1_000);
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller.clone()), netuid, u64::MAX);
+
+        assert!(!BuyLongPositions::<T>::contains_key(netuid, &caller));
+    }
+
+    #[benchmark]
     fn set_is_buy_longing_enabled() {
         #[extrinsic_call]
         _(RawOrigin::Root, true);

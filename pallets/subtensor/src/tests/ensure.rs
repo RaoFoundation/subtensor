@@ -163,3 +163,109 @@ fn ensure_owner_or_root_with_limits_checks_rl_and_freeze() {
         );
     });
 }
+
+#[test]
+fn subnet_owner_remark_enforces_ownership_size_and_per_subnet_rate_limit() {
+    new_test_ext(1).execute_with(|| {
+        let netuid1 = NetUid::from(1);
+        let netuid2 = NetUid::from(2);
+        let nonexistent = NetUid::from(99);
+        add_network(netuid1, 10, 0);
+        add_network(netuid2, 10, 0);
+
+        let owner1 = U256::from(42);
+        let owner2 = U256::from(43);
+        let outsider = U256::from(44);
+        SubnetOwner::<Test>::insert(netuid1, owner1);
+        SubnetOwner::<Test>::insert(netuid2, owner2);
+
+        // Nonexistent subnet fails.
+        assert_noop!(
+            SubtensorModule::subnet_owner_remark(
+                RuntimeOrigin::signed(owner1),
+                nonexistent,
+                b"hello".to_vec(),
+            ),
+            crate::Error::<Test>::SubnetNotExists
+        );
+
+        // Non-owner and owner of a different netuid fail.
+        assert_noop!(
+            SubtensorModule::subnet_owner_remark(
+                RuntimeOrigin::signed(outsider),
+                netuid1,
+                b"hello".to_vec(),
+            ),
+            crate::Error::<Test>::NotSubnetOwner
+        );
+        assert_noop!(
+            SubtensorModule::subnet_owner_remark(
+                RuntimeOrigin::signed(owner2),
+                netuid1,
+                b"hello".to_vec(),
+            ),
+            crate::Error::<Test>::NotSubnetOwner
+        );
+
+        // Payload > 256 bytes fails.
+        assert_noop!(
+            SubtensorModule::subnet_owner_remark(
+                RuntimeOrigin::signed(owner1),
+                netuid1,
+                vec![b'a'; crate::MAX_SUBNET_OWNER_REMARK_BYTES + 1],
+            ),
+            crate::Error::<Test>::SubnetOwnerRemarkTooLong
+        );
+
+        // Owner coldkey with <= 256 bytes succeeds and emits SubnetOwnerRemark event.
+        System::set_block_number(10);
+        let payload = vec![b'x'; crate::MAX_SUBNET_OWNER_REMARK_BYTES];
+        assert_ok!(SubtensorModule::subnet_owner_remark(
+            RuntimeOrigin::signed(owner1),
+            netuid1,
+            payload.clone(),
+        ));
+        System::assert_last_event(
+            crate::Event::SubnetOwnerRemark {
+                netuid: netuid1,
+                owner: owner1,
+                remark: payload,
+            }
+            .into(),
+        );
+
+        // Immediate repeat on the same subnet is blocked by per-subnet rate limit.
+        System::set_block_number(10 + crate::SUBNET_OWNER_REMARK_RATE_LIMIT - 1);
+        assert_noop!(
+            SubtensorModule::subnet_owner_remark(
+                RuntimeOrigin::signed(owner1),
+                netuid1,
+                b"too-soon".to_vec(),
+            ),
+            crate::Error::<Test>::TxRateLimitExceeded
+        );
+
+        // Different subnet is not affected by netuid1's rate limit.
+        assert_ok!(SubtensorModule::subnet_owner_remark(
+            RuntimeOrigin::signed(owner2),
+            netuid2,
+            b"sn2-ok".to_vec(),
+        ));
+
+        // After cooldown elapses, netuid1 succeeds again.
+        System::set_block_number(10 + crate::SUBNET_OWNER_REMARK_RATE_LIMIT);
+        assert_ok!(SubtensorModule::subnet_owner_remark(
+            RuntimeOrigin::signed(owner1),
+            netuid1,
+            b"after-cooldown".to_vec(),
+        ));
+        System::assert_last_event(
+            crate::Event::SubnetOwnerRemark {
+                netuid: netuid1,
+                owner: owner1,
+                remark: b"after-cooldown".to_vec(),
+            }
+            .into(),
+        );
+    });
+}

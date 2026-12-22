@@ -1,7 +1,7 @@
 const { main } = require("./approve-upgrade-multisig");
 
-// New triumvirate (June 22, 2026). 2-of-3 derives sudo multisig
-// 5DcSqBNqCmfdJZRGFSwwcRb2dZdJHZuKK8Tb1Gx8gbmF5E8s. The signer set lives in
+// Triumvirate (December 2026). 2-of-3 derives sudo multisig
+// 5FrEFgmKrkJeLqpnDyhPHcMH7SiTbt1yJyyfKu1VNY59EGYy. The signer set lives in
 // sudo-signatories.json so the release-train manifest embeds the same list.
 const {
   signatories: SUDO_SIGNATORIES,

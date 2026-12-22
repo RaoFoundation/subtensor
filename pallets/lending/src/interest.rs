@@ -247,10 +247,11 @@ impl<T: Config> Pallet<T> {
         <T as Config>::WeightInfo::expire_longs(count)
     }
 
-    /// Runs every charge that fires at `now`, shorts and longs as the walk finds them, with
-    /// no per-block budget. A default is part of its charge.
+    /// Runs up to [`crate::MAX_DUE_CHARGES_PER_BLOCK`] charges that fire at `now`, shorts
+    /// and longs as the walk finds them. Any remaining due charges stay in `Schedule` and
+    /// drain on the next block. A default is part of its charge.
     pub(crate) fn collect_due(now: BlockNumberFor<T>) -> Collected {
-        let fired = Self::fired(Lane::Charge, now);
+        let fired = Self::fired(Lane::Charge, now, crate::MAX_DUE_CHARGES_PER_BLOCK);
         let mut collected = Collected {
             reads: fired.reads,
             ..Default::default()
@@ -313,8 +314,8 @@ impl<T: Config> Pallet<T> {
         // Past the end window: borrower gets the normal close when it can fill (Jacob
         // 2026-12-16 / Greg). Same order as expire_short — before any charge settle.
         if Self::ends_by(Side::Short, pos.opened_at) < now {
-            if Self::retry_close(netuid, who) {
-                return (false, Weight::zero());
+            if let Some(flush_weight) = Self::retry_close(netuid, who) {
+                return (false, flush_weight);
             }
             let flush_weight = Self::force_settle_short(netuid, who, pos, now, lending);
             return (true, flush_weight);

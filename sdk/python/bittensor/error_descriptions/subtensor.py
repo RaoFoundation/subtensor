@@ -544,6 +544,10 @@ DESCRIPTIONS: dict[str, str] = {
         "`AdminUtils.sudo_set_staker_yield_half_life_blocks` refuses `blocks < 1`; the "
         "live value is in `StakerYieldHalfLifeBlocks` (default 50_400 ≈ 7 days)."
     ),
+    "SubnetOwnerRemarkTooLong": (
+        "The remark payload passed to `SubtensorModule.subnet_owner_remark` exceeds the "
+        "256-byte limit. Shorten the remark to at most 256 bytes and retry."
+    ),
     "InvalidVotingPowerEmaAlpha": (
         "The alpha passed to set the voting power EMA exceeds 10^18, which represents 1.0. "
         "Check the `alpha` argument to sudo_set_voting_power_ema_alpha; it must be at most "

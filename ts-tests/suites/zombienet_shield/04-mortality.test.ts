@@ -16,7 +16,8 @@ import {
     getSignerFromKeypair,
     fundShieldAccounts,
     shieldAccount,
-    waitForFinalizedBlocks,
+    waitForShieldKeysReady,
+    waitUntilBlockFinalized,
 } from "../../utils";
 
 // MAX_SHIELD_ERA_PERIOD is eight blocks. The assertion is block-based, so it
@@ -50,11 +51,14 @@ describeSuite({
             apiFull = clientFull.getTypedApi(subtensor);
 
             await checkRuntime(apiAuthority);
-            await fundShieldAccounts(apiAuthority, "mortality", [mortalitySender, mortalityRecipient]);
-
-            // Wait for a fresh finalized block, then immediately read NextKey and submit.
-            // This tests the "just after block" boundary where keys just rotated.
-            await waitForFinalizedBlocks(apiAuthority, 1);
+            const fundedBlock = await fundShieldAccounts(apiAuthority, "mortality", [
+                mortalitySender,
+                mortalityRecipient,
+            ]);
+            await Promise.all([
+                waitForShieldKeysReady(apiAuthority),
+                waitUntilBlockFinalized(apiFull, Math.max(fundedBlock, 1)),
+            ]);
         }, STARTUP_TIMEOUT_MS);
 
         it({

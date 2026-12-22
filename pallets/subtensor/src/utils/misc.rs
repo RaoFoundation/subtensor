@@ -34,6 +34,41 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Emit a bounded (<= 256 bytes), per-subnet rate-limited remark scoped to `netuid`.
+    pub fn do_subnet_owner_remark(
+        who: &T::AccountId,
+        netuid: NetUid,
+        remark: alloc::vec::Vec<u8>,
+    ) -> DispatchResult {
+        ensure!(NetworksAdded::<T>::get(netuid), Error::<T>::SubnetNotExists);
+        ensure!(
+            SubnetOwner::<T>::get(netuid) == *who,
+            Error::<T>::NotSubnetOwner
+        );
+        ensure!(
+            remark.len() <= crate::MAX_SUBNET_OWNER_REMARK_BYTES,
+            Error::<T>::SubnetOwnerRemarkTooLong
+        );
+        let now = Self::get_current_block_as_u64();
+        let key = RateLimitKey::SubnetOwnerRemark(netuid);
+        let last_block = Self::get_rate_limited_last_block(&key);
+        ensure!(
+            crate::utils::rate_limiting::TransactionType::check_passes_rate_limit(
+                crate::SUBNET_OWNER_REMARK_RATE_LIMIT,
+                now,
+                last_block,
+            ),
+            Error::<T>::TxRateLimitExceeded
+        );
+        Self::set_rate_limited_last_block(&key, now);
+        Self::deposit_event(Event::SubnetOwnerRemark {
+            netuid,
+            owner: who.clone(),
+            remark,
+        });
+        Ok(())
+    }
+
     /// Ensure owner-or-root with a set of TransactionType rate checks (owner only).
     pub fn ensure_sn_owner_or_root_with_limits(
         o: OriginFor<T>,
@@ -968,9 +1003,20 @@ impl<T: Config> Pallet<T> {
             Error::<T>::CannotUseSystemAccount
         );
 
+        let now = Self::get_current_block_as_u64();
+        let had_owner = SubnetOwnerHotkey::<T>::contains_key(netuid);
         let old_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
+        if had_owner && *hotkey != old_hotkey {
+            ensure!(
+                LastOwnerHotkeyPromotedBlock::<T>::get(netuid, &old_hotkey) != Some(now),
+                Error::<T>::TxRateLimitExceeded
+            );
+        }
         let weight = Self::roll_forward_subnet_owner_aggregates(netuid, &old_hotkey, hotkey);
         SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
+        if had_owner && *hotkey != old_hotkey {
+            LastOwnerHotkeyPromotedBlock::<T>::insert(netuid, hotkey, now);
+        }
         Self::retarget_auto_parent_on_owner_change(netuid, &old_hotkey, hotkey);
         Self::deposit_event(Event::SubnetOwnerHotkeySet(netuid, hotkey.clone()));
         Ok(weight)

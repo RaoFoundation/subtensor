@@ -30,12 +30,18 @@ export async function waitForTransactionWithRetry(
     }
 }
 
+export type TxSubmitOptions = {
+    nonce?: number;
+    at?: "best" | "finalized";
+};
+
 export async function waitForTransactionCompletion(
     tx: Transaction<Record<string, unknown>, string, string, void>,
     keypair: KeyringPair,
-    timeout: number = 3 * 60 * 1000
+    timeout: number = 3 * 60 * 1000,
+    txOptions?: TxSubmitOptions
 ): Promise<{ txHash: string; blockHash: string }> {
-    const result = await sendTransaction(tx, keypair, timeout);
+    const result = await sendTransaction(tx, keypair, timeout, txOptions);
     if (!result.success) {
         throw new Error(result.errorMessage || "Transaction failed");
     }
@@ -46,6 +52,50 @@ export async function waitForTransactionCompletion(
         txHash: result.txHash,
         blockHash: result.blockHash,
     };
+}
+
+export async function waitForTransactionBestBlock(
+    tx: Transaction<Record<string, unknown>, string, string, void>,
+    signer: KeyringPair,
+    timeout: number = 3 * 60 * 1000,
+    txOptions?: TxSubmitOptions
+): Promise<{ txHash: string; blockHash: string; blockNumber: number; events: any[] }> {
+    const callerStack = new Error().stack;
+    const scheme = signer.type === "ed25519" ? "Ed25519" : "Sr25519";
+    const polkadotSigner = getPolkadotSigner(signer.publicKey, scheme, (payload) => signer.sign(payload));
+
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            subscription.unsubscribe();
+            console.error("callerStack", callerStack);
+            reject(new Error("Transaction timed out waiting for best-block inclusion"));
+        }, timeout);
+
+        const subscription = tx.signSubmitAndWatch(polkadotSigner, txOptions).subscribe({
+            next(event) {
+                if ((event.type === "txBestBlocksState" && event.found) || event.type === "finalized") {
+                    clearTimeout(timer);
+                    subscription.unsubscribe();
+                    if (event.dispatchError) {
+                        reject(new Error(JSON.stringify(event.dispatchError)));
+                    } else {
+                        resolve({
+                            txHash: event.txHash,
+                            blockHash: event.block.hash,
+                            blockNumber: event.block.number,
+                            events: event.events,
+                        });
+                    }
+                }
+            },
+            error(err) {
+                clearTimeout(timer);
+                subscription.unsubscribe();
+                console.error("callerStack", callerStack);
+                reject(err instanceof Error ? err : new Error(String(err)));
+            },
+        });
+    });
 }
 
 export type TransactionResult = {
@@ -63,7 +113,8 @@ export type TransactionResult = {
 export async function sendTransaction(
     tx: Transaction<Record<string, unknown>, string, string, void>,
     signer: KeyringPair,
-    timeout: number = 3 * 60 * 1000
+    timeout: number = 3 * 60 * 1000,
+    txOptions?: TxSubmitOptions
 ): Promise<TransactionResult> {
     const callerStack = new Error().stack;
     const scheme = signer.type === "ed25519" ? "Ed25519" : "Sr25519";
@@ -77,7 +128,7 @@ export async function sendTransaction(
             resolve({ success: false, events: [], errorMessage: "Transaction timed out" });
         }, timeout);
 
-        const subscription = tx.signSubmitAndWatch(polkadotSigner).subscribe({
+        const subscription = tx.signSubmitAndWatch(polkadotSigner, txOptions).subscribe({
             next(event) {
                 if (event.type === "finalized") {
                     clearTimeout(timer);

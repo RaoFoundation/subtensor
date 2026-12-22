@@ -665,9 +665,13 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
             .max(hashed_mldsa)
             .max(hashed_falcon);
 
-        // Wrapper + EVM overhead: covers Proxy, Multisig, and EVM::call dispatch so
-        // PQ/Hashed direct swaps, Proxy/Multisig wrappers, and EVM::call all fit under
+        // Wrapper + EVM overhead: covers `Utility::as_protected_derivative`, Proxy,
+        // Multisig, and EVM::call dispatch so PQ/Hashed direct swaps, single-layer
+        // protected derivatives, Proxy/Multisig wrappers, and EVM::call all fit under
         // `Normal::max_extrinsic` without collapsing the lending position cap.
+        let protected_derivative_overhead =
+            <<Runtime as pallet_utility::Config>::WeightInfo as pallet_utility::WeightInfo>::as_protected_derivative()
+                .saturating_add(RocksDbWeight::get().reads(1));
         let proxy_overhead =
             <<Runtime as pallet_subtensor_proxy::Config>::WeightInfo as pallet_subtensor_proxy::WeightInfo>::proxy(
                 <Runtime as pallet_subtensor_proxy::Config>::MaxProxies::get(),
@@ -688,7 +692,12 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
             .saturating_add(subtensor)
             .saturating_add(pq)
             .saturating_add(worst_auth)
-            .saturating_add(proxy_overhead.max(multisig_overhead).max(evm_overhead))
+            .saturating_add(
+                protected_derivative_overhead
+                    .max(proxy_overhead)
+                    .max(multisig_overhead)
+                    .max(evm_overhead),
+            )
     }
 
     fn coldkey_swap_cost() -> Option<TaoBalance> {

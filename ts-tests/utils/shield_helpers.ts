@@ -3,7 +3,6 @@ import type { KeyringPair } from "@moonwall/util";
 import type { subtensor } from "@polkadot-api/descriptors";
 import { type TypedApi, Binary } from "polkadot-api";
 import { getSignerFromKeypair } from "./account.ts";
-import { waitForFinalizedBlocks } from "./transactions.ts";
 
 export type ShieldRuntimeMode = "release" | "fast";
 
@@ -43,19 +42,17 @@ export const getNextKey = async (api: TypedApi<typeof subtensor>): Promise<Uint8
 };
 
 export const checkRuntime = async (api: TypedApi<typeof subtensor>) => {
-    const ts1 = await api.query.Timestamp.Now.getValue();
-
-    await waitForFinalizedBlocks(api, 1);
-
-    const ts2 = await api.query.Timestamp.Now.getValue();
-
-    const blockTimeMs = ts2 - ts1;
+    // Timestamp.MinimumPeriod is SLOT_DURATION / 2 (6000 ms for release, 125 ms
+    // for fast-runtime), so reading the runtime constant verifies the active
+    // runtime without spending a full finalized block waiting on Timestamp.Now.
+    const minimumPeriodMs = Number(await api.constants.Timestamp.MinimumPeriod());
+    const slotDurationMs = minimumPeriodMs * 2;
 
     const expectedMode = getShieldRuntimeMode();
-    const detectedMode: ShieldRuntimeMode = blockTimeMs < FAST_RUNTIME_THRESHOLD_MS ? "fast" : "release";
+    const detectedMode: ShieldRuntimeMode = slotDurationMs < FAST_RUNTIME_THRESHOLD_MS ? "fast" : "release";
     if (detectedMode !== expectedMode) {
         throw new Error(
-            `Expected the ${expectedMode} Shield runtime, but detected ${detectedMode} from a ~${blockTimeMs}ms block-time delta.`
+            `Expected the ${expectedMode} Shield runtime, but detected ${detectedMode} from a ${slotDurationMs}ms slot duration (MinimumPeriod=${minimumPeriodMs}ms).`
         );
     }
 };
@@ -64,6 +61,24 @@ export const getCurrentKey = async (api: TypedApi<typeof subtensor>): Promise<Ui
     const key = await api.query.MevShield.CurrentKey.getValue({ at: "best" });
     if (!key) return undefined;
     return keyToBytes(key);
+};
+
+export const waitForShieldKeysReady = async (
+    api: TypedApi<typeof subtensor>,
+    { requireCurrentKey = true, timeoutMs = 120_000 }: { requireCurrentKey?: boolean; timeoutMs?: number } = {}
+): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const [nextKey, currentKey] = await Promise.all([
+            getNextKey(api),
+            requireCurrentKey ? getCurrentKey(api) : Promise.resolve(undefined),
+        ]);
+        if (nextKey !== undefined && (!requireCurrentKey || currentKey !== undefined)) {
+            return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error("Timed out waiting for MEV Shield keys to populate");
 };
 
 export const encryptTransaction = async (plaintext: Uint8Array, publicKey: Uint8Array): Promise<Uint8Array> => {

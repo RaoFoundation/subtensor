@@ -115,7 +115,7 @@ assert_value build_image true
 assert_value e2e true
 assert_value build_image true
 
-# The real manifest must produce 48 non-empty shards containing every test
+# The real manifest must produce 28 non-empty shards containing every test
 # exactly once. Duration packing must give the slowest hinted test a shard of
 # its own instead of stacking ordinary tests behind it.
 : > "$output"
@@ -127,11 +127,11 @@ values = dict(line.rstrip("\n").split("=", 1) for line in open(sys.argv[1], enco
 matrix = json.loads(values["test_matrix"])["include"]
 tests = [test for shard in matrix for test in shard["tests"]]
 assert values["test_count"] == "112"
-assert values["shard_count"] == "48"
-assert len(matrix) == 48
+assert values["shard_count"] == "28"
+assert len(matrix) == 28
 assert len(tests) == len(set(tests)) == 112
 assert all(shard["tests"] for shard in matrix)
-assert [shard["shard"] for shard in matrix] == list(range(1, 49))
+assert [shard["shard"] for shard in matrix] == list(range(1, 29))
 slowest = max(json.load(open(sys.argv[2], encoding="utf-8")), key=lambda entry: entry.get("seconds", 0))
 assert [shard["tests"] for shard in matrix if slowest["test"] in shard["tests"]] == [[slowest["test"]]]
 PY

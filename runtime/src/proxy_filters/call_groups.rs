@@ -273,6 +273,7 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::close_long),
         RuntimeCall::Lending(LendingCall::open_buy_long),
         RuntimeCall::Lending(LendingCall::close_buy_long),
+        RuntimeCall::Lending(LendingCall::close_buy_long_v2),
     ]
 );
 
@@ -655,12 +656,13 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::set_service),]
 );
 
-// A subnet's public identity and token symbol.
+// A subnet's public identity, token symbol, and bounded owner remarks.
 call_filter_group!(
     SubnetIdentityCalls,
     [
         RuntimeCall::SubtensorModule(SubtensorCall::set_subnet_identity),
         RuntimeCall::SubtensorModule(SubtensorCall::update_symbol),
+        RuntimeCall::SubtensorModule(SubtensorCall::subnet_owner_remark),
     ]
 );
 
@@ -670,16 +672,26 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::start_call),]
 );
 
-// Stake conviction-lock lifecycle. Kept separate from general stake management
-// so it can be delegated through the least-privilege `Lock` proxy type.
+// Stake conviction-lock lifecycle on already-staked alpha. Kept separate from
+// general stake management so it can be delegated through the least-privilege
+// `Lock` proxy type without granting free-TAO spending authority.
 call_filter_group!(
     LockCalls,
     [
-        RuntimeCall::SubtensorModule(SubtensorCall::add_stake_and_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::lock_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::move_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::set_perpetual_lock),
     ]
+);
+
+// Combined stake-and-lock call: spends free TAO to acquire alpha and locks it.
+// Excluded from both `Lock` (must not spend free TAO) and `Staking` (must not
+// lock stake); admitted only by `NonTransfer`, `NonCritical`, and `Any`.
+call_filter_group!(
+    StakeAndLockCalls,
+    [RuntimeCall::SubtensorModule(
+        SubtensorCall::add_stake_and_lock
+    ),]
 );
 
 // pallet-subtensor calls that spend or destroy the signer's TAO or alpha
@@ -1153,6 +1165,7 @@ type SubtensorSplitCalls = (
     SubnetIdentityCalls,
     SubnetActivationCalls,
     LockCalls,
+    StakeAndLockCalls,
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,

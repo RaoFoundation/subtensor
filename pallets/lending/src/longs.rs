@@ -377,7 +377,7 @@ impl<T: Config> Pallet<T> {
     /// did not take as a trade (all of it if the pool refused the sale, the rest if the
     /// pool's price limit stopped it) goes into the pool's reserve with no TAO out. It
     /// cannot fail.
-    fn sell_and_burn(netuid: NetUid, alpha: u64) -> u64 {
+    pub(crate) fn sell_and_burn(netuid: NetUid, alpha: u64) -> u64 {
         if alpha == 0 {
             return 0;
         }
@@ -442,10 +442,12 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Settles accrued interest for a voluntary buy-long close strictly from the
-    /// unlocked/levered portion (`pos.collateral - min_collateral`), never burning from
-    /// conviction-locked principal or `who`'s free liquid TAO balance. Fails with
-    /// `CloseInsolvent` if the sellable alpha cannot raise the full accrued interest due.
+    /// Settles accrued interest for a voluntary buy-long close from the unlocked/levered
+    /// portion (`pos.collateral - min_collateral`), never burning from conviction-locked
+    /// principal. When `remaining_tao_in` is non-zero (opt-in `close_buy_long_v2`), any
+    /// interest shortfall above what `sellable` alpha raises may be covered from `who`'s
+    /// free TAO balance up to `*remaining_tao_in`. Fails with `CloseInsolvent` if the
+    /// combined alpha sale and allowed free-TAO top-up cannot cover `due`.
     pub(crate) fn settle_buy_long_close_interest(
         netuid: NetUid,
         who: &T::AccountId,
@@ -453,6 +455,7 @@ impl<T: Config> Pallet<T> {
         rates: &RateSums,
         long: &LongParams,
         min_collateral: u64,
+        remaining_tao_in: &mut u64,
     ) -> Result<LongInterest, DispatchError> {
         let worth = Self::sale_value(netuid, pos.collateral);
         let rate_bps = pos.rate_bps(worth, Self::long_base_rate_bps(netuid), long.rate_cap_bps);
@@ -462,12 +465,23 @@ impl<T: Config> Pallet<T> {
         }
         let sellable = pos.collateral.saturating_sub(min_collateral);
         let sellable_worth = Self::sale_value(netuid, sellable);
-        ensure!(
-            sellable > 0 && sellable_worth >= due,
-            Error::<T>::CloseInsolvent
-        );
-        let alpha_sold = Self::alpha_to_raise(netuid, sellable, sellable_worth, due);
-        let burned = Self::sell_and_burn(netuid, alpha_sold);
+        let (alpha_sold, burned) = if sellable > 0 && sellable_worth >= due {
+            let alpha_sold = Self::alpha_to_raise(netuid, sellable, sellable_worth, due);
+            let burned = Self::sell_and_burn(netuid, alpha_sold);
+            (alpha_sold, burned)
+        } else {
+            ensure!(*remaining_tao_in > 0, Error::<T>::CloseInsolvent);
+            let (alpha_sold, burned_from_alpha) = if sellable > 0 {
+                (sellable, Self::sell_and_burn(netuid, sellable))
+            } else {
+                (0, 0)
+            };
+            let deficit = due.saturating_sub(burned_from_alpha);
+            ensure!(deficit <= *remaining_tao_in, Error::<T>::CloseInsolvent);
+            Self::burn_exact(who, deficit)?;
+            *remaining_tao_in = remaining_tao_in.saturating_sub(deficit);
+            (alpha_sold, burned_from_alpha.saturating_add(deficit))
+        };
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
         Self::lower_collateral_total(netuid, alpha_sold);
         if alpha_sold > 0 || burned > 0 {

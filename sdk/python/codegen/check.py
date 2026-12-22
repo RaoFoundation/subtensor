@@ -134,6 +134,8 @@ RAW_ONLY: dict[str, set[str]] = {
     "SubtensorModule": {
         # Both the mapped H160 wallet and its hotkey approve this call via Multisig.
         "associate_pq_evm_key",
+        # Bounded, per-subnet rate-limited owner remark for ownership challenges.
+        "subnet_owner_remark",
         # sudo/admin/root-origin operations — deliberately not agent-executable
         "sudo_set_max_childkey_take",
         "sudo_set_min_childkey_take",
@@ -396,6 +398,8 @@ RAW_ONLY: dict[str, set[str]] = {
     "Lending": {
         # root-only position-limit administration remains a raw call.
         "set_max_positions_per_holder",
+        # opt-in bounded free-TAO top-up close for insolvent/locked buy-longs.
+        "close_buy_long_v2",
     },
     "Contracts": {
         # ink/WASM contract execution — use Ethereum tooling or the raw-call

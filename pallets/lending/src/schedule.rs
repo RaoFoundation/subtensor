@@ -448,20 +448,27 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Reads every entry of one window on the arc of `places` places from `from`, in the
-    /// order of the arc, into `fired`.
+    /// order of the arc, into `fired`, stopping once `fired.entries.len() >= limit`.
     fn read_arc(
         lane: Lane,
         window: u64,
         from: u64,
         places: Option<u64>,
+        limit: usize,
         fired: &mut Fired<T::AccountId>,
     ) {
+        if fired.entries.len() >= limit {
+            return;
+        }
         // The arc goes around the end of the circle: its second part starts at place zero
         // and stops before `from`.
         let wraps = from != 0 && places.is_none_or(|places| from.checked_add(places).is_none());
         for (start, second_part) in [(from, false), (0, true)] {
             if second_part && !wraps {
                 break;
+            }
+            if fired.entries.len() >= limit {
+                return;
             }
             fired.reads = fired.reads.saturating_add(1);
             for (found, found_window, place, (side, netuid, who)) in
@@ -484,41 +491,47 @@ impl<T: Config> Pallet<T> {
                     netuid,
                     who,
                 });
+                if fired.entries.len() >= limit {
+                    return;
+                }
             }
         }
     }
 
-    /// The positions of `lane` that fire at `now`, all of them, in the order the hook
-    /// takes them: the windows oldest first; in a window, the arc from its start.
+    /// Up to `limit` positions of `lane` that fire at `now`, in the order the hook takes
+    /// them: the windows oldest first; in a window, the arc from its start.
     ///
-    /// * A window that has ended is taken whole.
-    /// * A window in play gives the positions on this block's arc of it.
-    /// * The walk stops at the first window that has not started: no later one has.
+    /// * A window that has ended is taken up to the remaining `limit`.
+    /// * A window in play gives the positions on this block's arc of it, up to `limit`.
+    /// * The walk stops at the first window that has not started, or once `limit` entries
+    ///   have been collected; any remaining entries stay in `Schedule` for the next block.
     ///
-    /// The walk visits only windows that hold an entry, so the windows it visits are at
-    /// most the windows in play and one for each position taken from an ended window.
     /// It removes nothing: the caller takes the entries ([`Self::take_fired`]).
-    pub(crate) fn fired(lane: Lane, now: BlockNumberFor<T>) -> Fired<T::AccountId> {
+    pub(crate) fn fired(lane: Lane, now: BlockNumberFor<T>, limit: usize) -> Fired<T::AccountId> {
         let now: u64 = now.saturated_into();
         let mut fired = Fired {
             entries: Vec::new(),
             reads: 0,
         };
+        if limit == 0 {
+            return fired;
+        }
         let interval = LendingParamsStore::<T>::get().charge_interval_blocks;
         let mut from = 0u64;
-        loop {
+        while fired.entries.len() < limit {
             fired.reads = fired.reads.saturating_add(1);
             let Some(window) = Self::next_window(lane, from) else {
                 break;
             };
             match Self::stage(lane, window, now, interval) {
                 Stage::NotYet => break,
-                Stage::Ended => Self::read_arc(lane, window, 0, None, &mut fired),
+                Stage::Ended => Self::read_arc(lane, window, 0, None, limit, &mut fired),
                 Stage::Left(blocks_left) => Self::read_arc(
                     lane,
                     window,
                     Self::draw_of_block(),
                     arc(blocks_left),
+                    limit,
                     &mut fired,
                 ),
             }
