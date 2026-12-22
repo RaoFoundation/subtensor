@@ -76,11 +76,10 @@ def full_build(cargo: list[str]) -> int:
 
 def build_runtime_wasm(cargo: list[str]) -> Path | None:
     """Run cargo until the runtime build script finishes; return the wasm path."""
-    wrapper = os.environ.get("RUSTC_WRAPPER", "")
-    if Path(wrapper).name == "sccache":
+    if os.environ.get("RUSTC_WRAPPER"):
         # Start the server outside cargo's process group so stopping cargo
         # leaves it alive for the cache report.
-        subprocess.run([wrapper, "--start-server"], capture_output=True, check=False)
+        subprocess.run(["sccache", "--start-server"], capture_output=True, check=False)
 
     process = subprocess.Popen(
         [*cargo, "--message-format=json-render-diagnostics"],

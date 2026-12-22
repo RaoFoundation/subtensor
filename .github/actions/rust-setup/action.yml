@@ -125,6 +125,9 @@ runs:
         if [[ -n "${CI_PREWARMED_TARGET_SEED:-}" && -n "${CI_PREWARMED_TARGET_WORK:-}" ]]; then
           python3 .github/scripts/hydrate-target-seed.py
         fi
+        if [[ -L target ]]; then
+          echo "hydrated=true" >> "$GITHUB_OUTPUT"
+        fi
         cargo_home="${CARGO_HOME:-$HOME/.cargo}"
         if [[ -d "$cargo_home/registry/cache" ]] && [[ -n "$(find "$cargo_home/registry/cache" -maxdepth 2 -name '*.crate' -print -quit 2>/dev/null)" ]]; then
           echo "registry_seeded=true" >> "$GITHUB_OUTPUT"
@@ -151,3 +154,13 @@ runs:
         local-tier: ${{ inputs.sccache-local-tier }}
         writer-access-key-id: ${{ inputs.sccache-writer-access-key-id }}
         writer-secret-access-key: ${{ inputs.sccache-writer-secret-access-key }}
+
+    # Only cache readers have the host-local tier. Writers (pushes to main) keep
+    # sccache for every crate, because they publish the workspace crates too.
+    - name: Compile changed workspace crates without the cache
+      if: steps.target-seed.outputs.hydrated == 'true'
+      shell: bash
+      run: |
+        if [[ "${RUSTC_WRAPPER:-}" == sccache && "${SCCACHE_LOCAL_TIER:-}" == true ]]; then
+          echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/.github/scripts/rustc-cache-wrapper.py" >> "$GITHUB_ENV"
+        fi
