@@ -150,9 +150,9 @@ runs:
         echo "variant=$variant" >> "$GITHUB_OUTPUT"
         echo "key=$key" >> "$GITHUB_OUTPUT"
 
-    - name: Cache PAPI descriptors
+    - name: Restore PAPI descriptors
       id: papi-cache
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: |
           ts-tests/.papi
@@ -197,6 +197,7 @@ runs:
     # The node may come from the base commit (build-node-reusing-base.py), so
     # `dev` and `local` chains take this revision's runtime from the artifact.
     - name: Prepare node and runtime wasm
+      id: prepare
       shell: bash
       env:
         VARIANT: ${{ inputs.binary }}
@@ -217,6 +218,7 @@ runs:
           if [[ "$key" != "$PAPI_KEY" ]]; then
             echo "::warning::metadata-hash runtime metadata differs from the plain runtime; regenerating descriptors"
             rm -rf ts-tests/.papi/descriptors
+            echo "descriptors=regenerated" >> "$GITHUB_OUTPUT"
           fi
         fi
         test -s "$wasm"
@@ -248,3 +250,13 @@ runs:
           echo "Starting isolated follow-up environment: $MOONWALL_ADDITIONAL_TEST"
           pnpm moonwall test "$MOONWALL_ADDITIONAL_TEST"
         fi
+
+    # Regenerated descriptors belong to other metadata than the key names.
+    - name: Save PAPI descriptors
+      if: steps.papi-cache.outputs.cache-hit != 'true' && steps.prepare.outputs.descriptors != 'regenerated'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ts-tests/.papi
+          ts-tests/node_modules/@polkadot-api/descriptors
+        key: ${{ steps.papi-key.outputs.key }}

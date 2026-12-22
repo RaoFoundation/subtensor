@@ -47,26 +47,34 @@ fetch() {
   fi
 }
 
-found() {
-  fetch artifact "$run_url/artifacts" --data-urlencode "name=$artifact_name" --data per_page=100
-  [[ -s "$tmp/artifact.json" ]] || return 1
-  # A re-run can leave one artifact per attempt; the newest is current.
-  jq -er --arg name "$artifact_name" '
-    [.artifacts[] | select(.name == $name and .expired == false)]
-    | sort_by(.created_at) | last // empty
-    | "id=\(.id)\ndigest=\(.digest)"
-  ' "$tmp/artifact.json" > "$tmp/output"
-}
-
-# Conclusion of the producing job, empty while it is queued or running.
-producer_conclusion() {
+# Print one field of the producing job, empty while GitHub has none.
+producer_field() {
   local page
   for page in 1 2; do
     fetch "jobs$page" "$run_url/attempts/$GITHUB_RUN_ATTEMPT/jobs" --data per_page=100 --data "page=$page"
     [[ -s "$tmp/jobs$page.json" ]] || return 0
-    jq -r --arg name "$producer" '.jobs[] | select(.name == $name) | .conclusion // empty' "$tmp/jobs$page.json"
+    jq -r --arg name "$producer" --arg field "$1" \
+      '.jobs[] | select(.name == $name) | .[$field] // empty' "$tmp/jobs$page.json"
     [[ "$(jq '.total_count' "$tmp/jobs$page.json")" -gt $((page * 100)) ]] || return 0
   done
+}
+
+found() {
+  local since=""
+  fetch artifact "$run_url/artifacts" --data-urlencode "name=$artifact_name" --data per_page=100
+  [[ -s "$tmp/artifact.json" ]] || return 1
+  # The run still lists artifacts of earlier attempts. A job that runs again
+  # gets a new start time, one that is carried over keeps its own, so only an
+  # artifact uploaded after the producer started belongs to this attempt.
+  if ((GITHUB_RUN_ATTEMPT > 1)); then
+    since=$(producer_field started_at)
+    [[ -n "$since" ]] || return 1
+  fi
+  jq -er --arg name "$artifact_name" --arg since "$since" '
+    [.artifacts[] | select(.name == $name and .expired == false and .created_at >= $since)]
+    | sort_by(.created_at) | last // empty
+    | "id=\(.id)\ndigest=\(.digest)"
+  ' "$tmp/artifact.json" > "$tmp/output"
 }
 
 start=$SECONDS
@@ -78,7 +86,7 @@ until found; do
   fi
   if ((SECONDS >= next_producer_check)); then
     next_producer_check=$((SECONDS + producer_poll_seconds))
-    conclusion=$(producer_conclusion)
+    conclusion=$(producer_field conclusion)
     if [[ -n "$conclusion" ]]; then
       # A finished upload can take a moment to be listed.
       for _ in 1 2 3 4 5; do
