@@ -103,4 +103,7 @@ until found; do
 done
 
 cat "$tmp/output" >> "$output_file"
-echo "$artifact_name is available after waiting $((SECONDS - start))s."
+# Every waiting job shares the repository's API budget, so show what is left.
+budget=$(tr -d '\r' < "$tmp/artifact.headers" | awk -F': ' 'tolower($1) ~ /^x-ratelimit-(remaining|limit)$/ { v[tolower($1)] = $2 }
+  END { print v["x-ratelimit-remaining"] "/" v["x-ratelimit-limit"] }')
+echo "$artifact_name is available after waiting $((SECONDS - start))s (API requests left: $budget)."
