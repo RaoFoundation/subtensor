@@ -1360,12 +1360,12 @@ impl<T: Config> Pallet<T> {
                     continue;
                 }
                 AutoStakeDestination::<T>::insert(coldkey, netuid, new_hotkey);
-                if let Some(by_coldkey) = auto_stake_subnets.as_mut() {
-                    if let Some(subnets) = by_coldkey.get_mut(coldkey) {
-                        subnets.remove(&netuid);
-                        if subnets.is_empty() {
-                            by_coldkey.remove(coldkey);
-                        }
+                if let Some(by_coldkey) = auto_stake_subnets.as_mut()
+                    && let Some(subnets) = by_coldkey.get_mut(coldkey)
+                {
+                    subnets.remove(&netuid);
+                    if subnets.is_empty() {
+                        by_coldkey.remove(coldkey);
                     }
                 }
                 StakingHotkeys::<T>::mutate(coldkey, |hotkeys| {
