@@ -160,16 +160,15 @@ per_swap = 500_000
 per_window = 1_000_000
 window = 300
 
-# The validator basket: the validators of the root network with the most stake, with
-# these weights in parts of a million.
+# The validator baskets: the hub opens the basket of every root validator by itself,
+# and lists each on Base once it knows the portal's basket token code. On a new chain
+# basket 1 is the basket of root's uid 0: the smoke test buys it.
 [hub.basket]
 id = 1
-name = "Bittensor Validator Basket"
-symbol = "BETA"
-# The most TAO that the basket holds, and that it stakes with one validator. In rao.
+# The most TAO that each basket holds, in rao, and how many baskets the hub lists in a
+# block.
 cap = 10_000_000_000
-max_stake = 10_000_000_000
-weights = [500_000, 300_000, 200_000]
+per_block = 2
 
 # ---------------------------------------------------------------- the keeper
 

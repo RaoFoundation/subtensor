@@ -75,7 +75,9 @@ CHAIN = {"Evm": 31337}
 DOMAIN = 31337
 PORTAL = "0x" + bytes(12).hex() + "a0" * 20
 PAYER = "0x" + "b1" * 20
-BASKET = 1
+# The basket of the largest validator of root: the hub opens it by itself, and sets
+# this when it has.
+BASKET = 0
 
 # The limits that every chain starts with on the hub (`ChainLimits::PHASE_ONE`), in
 # dollars with 9 decimals. The first liquidity crosses in two deposits of 20,000 dollars,
@@ -92,8 +94,6 @@ FIRST_LIMITS = {
 SEED_LIMITS = {**FIRST_LIMITS, "per_message": 20_000 * UNIT, "chain_hourly": 50_000 * UNIT}
 POOL_TUSD = 40_000
 
-# The weights of the basket's eight validators, in parts of a million.
-WEIGHTS = [200_000, 150_000, 150_000, 100_000, 100_000, 100_000, 100_000, 100_000]
 
 # The names that the SDK asks a node under, and chopsticks answers under another.
 RPC_ALIASES = {"account_nextIndex": "system_accountNextIndex"}
@@ -566,18 +566,6 @@ async def root_validators(hub: Hub, count: int) -> list[str]:
     return [hotkey for _, hotkey in found[:count]]
 
 
-def constituents(validators: list[str], weights: list[int]) -> list[dict]:
-    return [
-        {
-            "validator": hotkey,
-            "weight": weight,
-            "max_share": min(1_000_000, weight + 300_000),
-            "max_stake": 10_000 * UNIT,
-        }
-        for hotkey, weight in zip(validators, weights)
-    ]
-
-
 async def basket_state(hub: Hub) -> str:
     api = bt.runtime_api.RailsApi
     stakes = await hub.chain.runtime(api.basket_stakes, [BASKET])
@@ -589,29 +577,28 @@ async def basket_state(hub: Hub) -> str:
 
 
 async def basket(hub: Hub) -> None:
-    api = bt.runtime_api.RailsApi
-    validators = await root_validators(hub, 9)
-    listed, ninth = validators[:8], validators[8]
-    await hub.batch(
-        [
-            bt.calls.Rails.open_basket(
-                basket=BASKET,
-                name="Bittensor Validator Basket",
-                symbol="BETA",
-                cap=10_000 * UNIT,
-                validators=constituents(listed, WEIGHTS),
-            ),
+    global BASKET
+    listed = await root_validators(hub, 1)
+    # The hub opens the basket of each root validator on idle, a few uids a block.
+    for _ in range(40):
+        opened = await hub.query(bt.storage.Rails.ValidatorBaskets, [listed[0]])
+        if opened is not None:
+            break
+        await pass_blocks(hub.fork_url, 1)
+    assert opened is not None, "the hub opened no basket for the largest validator"
+    BASKET = int(opened)
+    if not await hub.query(bt.storage.Rails.Tokens, [BRIDGE, {"Basket": BASKET}]):
+        await hub.submit(
             bt.calls.Rails.list_basket(basket=BASKET, bridge=BRIDGE, address="0x" + "be" * 20),
-        ],
-        root=True,
-    )
+            root=True,
+        )
     # The pool takes at most a part of its reserve in one swap: this stays under it.
     outcome, bought = await hub.order(
         "Stable", 700 * UNIT, {"Basket": {"basket": BASKET, "to": PAYER}}
     )
     shares = settled(outcome)
     say(
-        "bought a basket of the eight largest validators of root",
+        "bought the basket of the largest validator of root",
         f"700 USDC -> {units(shares)} shares (charged {hub.charged(bought):.2f} ms): "
         + await basket_state(hub),
     )
@@ -654,27 +641,9 @@ async def basket(hub: Hub) -> None:
     )
     await hub.drain()
 
-    # A validator leaves the basket: weight zero, 48 hours, a rebalance.
-    delay = int(await hub.chain.constant(bt.constants.Rails.BasketWeightDelay))
-    leaving = [300_000, *WEIGHTS[1:7], 0]
-    await hub.submit(
-        bt.calls.Rails.set_basket_weights(basket=BASKET, validators=constituents(listed, leaving)),
-        root=True,
-    )
-    await rebalance(hub, delay, "the eighth validator left")
-    stakes = dict(await hub.chain.runtime(api.basket_stakes, [BASKET]))
-    assert not int(stakes.get(listed[7], 0)), "the validator that left still holds stake"
-
-    # Another takes its place: a list that leaves out the validator that holds nothing.
-    await hub.submit(
-        bt.calls.Rails.set_basket_weights(
-            basket=BASKET, validators=constituents([*listed[:7], ninth], WEIGHTS)
-        ),
-        root=True,
-    )
-    await rebalance(hub, delay, "the ninth validator of root took its place")
-    stakes = dict(await hub.chain.runtime(api.basket_stakes, [BASKET]))
-    assert int(stakes.get(ninth, 0)), "the new validator holds no stake"
+    # Anyone rebalances once in a basket period: it stakes what is idle.
+    period = int(await hub.chain.constant(bt.constants.Rails.BasketPeriod))
+    await rebalance(hub, period, "a basket period passed")
 
 
 async def rebalance(hub: Hub, delay: int, what: str) -> None:

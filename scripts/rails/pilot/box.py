@@ -407,19 +407,6 @@ async def services(cfg: dict, base_file: Path) -> None:
 # ---------------------------------------------------------------- root's calls
 
 
-async def root_validators(hub: Hub, count: int) -> list[str]:
-    """The `count` validators of the root network with the most stake there."""
-    storage = bt.storage.SubtensorModule
-    found = []
-    for uid in range(int(await hub.query(storage.SubnetworkN, [0]))):
-        hotkey = await hub.query(storage.Keys, [0, uid])
-        found.append((int(await hub.query(storage.TotalHotkeyAlpha, [hotkey, 0]) or 0), hotkey))
-    found.sort(reverse=True)
-    if len(found) < count:
-        die(f"the root network has {len(found)} validators, and the basket needs {count}")
-    return [hotkey for _, hotkey in found[:count]]
-
-
 async def connect_bridge(hub: Hub, cfg: dict, box: dict, base: dict, spoke: Spoke) -> None:
     """Approves the bridge, names the gateway, and gives the portal its slots and limits."""
     bridge_cfg, chain_id = cfg["hub"]["bridge"], {"Evm": cfg["base"]["chain_id"]}
@@ -575,34 +562,21 @@ async def open_credits(hub: Hub, cfg: dict) -> None:
 
 
 async def open_basket(hub: Hub, cfg: dict, spoke: Spoke) -> None:
-    """Opens the validator basket and lists its token on Base."""
+    """Sets the terms of the validator baskets and gives the hub the portal's basket
+    token code. The hub opens and lists the baskets by itself: this waits for the one
+    that the smoke test buys."""
     bridge, basket = cfg["hub"]["bridge"]["id"], cfg["hub"]["basket"]
     number = basket["id"]
-    if await hub.query(bt.storage.Rails.Baskets, [number]) is None:
-        validators = await root_validators(hub, len(basket["weights"]))
-        constituents = [
-            {
-                "validator": hotkey,
-                "weight": weight,
-                "max_share": min(1_000_000, weight + 300_000),
-                "max_stake": basket["max_stake"],
-            }
-            for hotkey, weight in zip(validators, basket["weights"])
-        ]
+    await hub.submit(
+        bt.calls.Rails.set_basket_rules(
+            rules={"automatic": True, "cap": basket["cap"], "per_block": basket["per_block"]}
+        ),
+        root=True,
+    )
+    if await hub.query(bt.storage.Rails.BasketTokenCode, [bridge]) is None:
         await hub.submit(
-            bt.calls.Rails.open_basket(
-                basket=number,
-                name=basket["name"],
-                symbol=basket["symbol"],
-                cap=basket["cap"],
-                validators=constituents,
-            ),
+            bt.calls.Rails.set_basket_token_code(bridge=bridge, code=spoke.basket_code()),
             root=True,
-        )
-    if not await hub.query(bt.storage.Rails.Tokens, [bridge, {"Basket": number}]):
-        address = spoke.basket_token_address(number)
-        await hub.submit(
-            bt.calls.Rails.list_basket(basket=number, bridge=bridge, address=address), root=True
         )
 
     async def created():

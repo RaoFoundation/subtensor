@@ -723,7 +723,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const badMinimum = minimumText.trim() !== '' && typedMinimum === null;
   const ready = Boolean(mode === 'credits' ? service : mode === 'tusd' ? tusdAccount : token);
   // A market that takes sales only can still be sold, not bought.
-  const salesOnly = mode === 'token' && side === 'buy' && Boolean(token?.salesOnly);
+  const salesOnly =
+    (mode === 'token' || mode === 'basket') && side === 'buy' && Boolean(token?.salesOnly);
   const capBlocked = Boolean(caps?.blockReason && trade);
 
   const useMax = () => {
@@ -1193,9 +1194,11 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               )}
               {salesOnly && (
                 <p className={styles.problem}>
-                  {token?.closed
-                    ? `${token.name}: its subnet was dissolved on Bittensor. You can still sell what you hold.`
-                    : `${token?.name} takes sales only now: its pool on Bittensor is too thin. You can still sell what you hold.`}
+                  {token?.kind === 'basket'
+                    ? `${token.name} takes sales only now: its validator left the root network or is kept out of the bridge. You can still sell what you hold.`
+                    : token?.closed
+                      ? `${token.name}: its subnet was dissolved on Bittensor. You can still sell what you hold.`
+                      : `${token?.name} takes sales only now: its pool on Bittensor is too thin. You can still sell what you hold.`}
                 </p>
               )}
               {!connected && (

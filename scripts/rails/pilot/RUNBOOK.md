@@ -184,7 +184,7 @@ the services carry it. It takes about ten minutes.
 | `Rails.register_token`, `Rails.set_tao_cap` | root | Canonical TAO on Base, at most 2 TAO. |
 | `Rails.open_market`, `Rails.list_market` | root | A market for subnets 64 and 51. The portal creates their tokens. |
 | `SubtensorModule.set_service` through `Sudo.sudo_as` | root, as the subnet's owner | A service on each subnet that takes credits. |
-| `Rails.open_basket`, `Rails.list_basket` | root | Basket 1: the three validators of root with the most stake. The portal creates its token. |
+| `Rails.set_basket_rules`, `Rails.set_basket_token_code` | root | The hub opens the basket of every root validator by itself and lists it on Base. The portal creates the tokens. |
 
 The bridge signers are not named on the hub. They are in the security module of each
 Mailbox, which the two deployments created with the signers' addresses.

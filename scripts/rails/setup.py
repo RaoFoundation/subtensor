@@ -17,9 +17,6 @@ import json
 import sys
 
 from rig import (
-    BASKET,
-    BASKET_NAME,
-    BASKET_SYMBOL,
     DEPLOYER,
     DEPLOYER_KEY,
     DEPLOYMENTS,
@@ -93,7 +90,6 @@ SEED_LIMITS = {**FIRST_LIMITS, "per_message": 20_000 * UNIT, "chain_hourly": 50_
 # hotkeys of their own: a hotkey that registers on root lends its stake weight on every
 # subnet to the subnet's owner, so a validator of one of the rig's subnets would lose its
 # permit there.
-BASKET_WEIGHTS = (500_000, 300_000, 200_000)
 
 # What `just rails-page` gives the swap page: the rig's addresses.
 PAGE_ENV = STATE / "page.env"
@@ -364,10 +360,10 @@ async def open_markets(chain: bt.Client, spoke: Spoke, alice, subnets: list[dict
 
 
 async def open_basket(chain: bt.Client, spoke: Spoke, alice) -> dict:
-    """Opens the rig's validator basket and lists its token on the spoke.
+    """Has the hub open the basket of the rig's root validator and list it on the spoke.
 
-    A basket stakes TAO on the root network, so its validators are registered there
-    first. Root sets the validators, their weights and their caps.
+    A basket stakes TAO on the root network. The hub opens the basket of each root
+    validator by itself, and lists it once it knows the portal's basket token code.
     """
     # A localnet starts with staking on root switched off. Mainnet has it on.
     await submit(
@@ -376,60 +372,43 @@ async def open_basket(chain: bt.Client, spoke: Spoke, alice) -> dict:
         alice,
         root=True,
     )
-    validators = [
-        dev_wallet("//Alice", f"//Alice//rails//root//{number}").hotkey.ss58_address
-        for number in range(len(BASKET_WEIGHTS))
-    ]
-    for hotkey in validators:
-        if await chain.query(bt.storage.SubtensorModule.Uids, [0, hotkey]) is None:
-            await submit(chain, bt.calls.SubtensorModule.root_register(hotkey=hotkey), alice)
-    constituents = [
-        {
-            "validator": hotkey,
-            "weight": weight,
-            "max_share": weight + 300_000,
-            "max_stake": 10_000 * UNIT,
-        }
-        for hotkey, weight in zip(validators, BASKET_WEIGHTS)
-    ]
+    hotkey = dev_wallet("//Alice", "//Alice//rails//root//0").hotkey.ss58_address
+    if await chain.query(bt.storage.SubtensorModule.Uids, [0, hotkey]) is None:
+        await submit(chain, bt.calls.SubtensorModule.root_register(hotkey=hotkey), alice)
     await submit(
         chain,
-        bt.calls.Rails.open_basket(
-            basket=BASKET,
-            name=BASKET_NAME,
-            symbol=BASKET_SYMBOL,
-            cap=10_000 * UNIT,
-            validators=constituents,
-        ),
+        bt.calls.Rails.set_basket_token_code(bridge=SPOKE_BRIDGE, code=spoke.basket_code()),
         alice,
         root=True,
     )
-    await submit(
-        chain,
-        bt.calls.Rails.list_basket(
-            basket=BASKET, bridge=SPOKE_BRIDGE, address=spoke.basket_token_address(BASKET)
-        ),
-        alice,
-        root=True,
-    )
+
+    async def opened():
+        return await chain.query(bt.storage.Rails.ValidatorBaskets, [hotkey])
+
+    number = int(await wait_for("the hub to open the validator's basket", opened))
+    record = await chain.query(bt.storage.Rails.Baskets, [number])
 
     # Listing a basket tells the portal to create its token.
     async def created():
-        token = spoke.basket_token(BASKET)
+        token = spoke.basket_token(number)
         return token if int(token, 16) else None
 
     token = await wait_for("the token of the validator basket", created)
-    print(f"[rails] basket {BASKET}: token at {token}")
+    print(f"[rails] basket {number}: token at {token}")
     return {
-        "basket": BASKET,
-        "name": BASKET_NAME,
-        "symbol": BASKET_SYMBOL,
+        "basket": number,
+        "name": utf8(record["name"]),
+        "symbol": utf8(record["symbol"]),
         "token": token,
-        "validators": [
-            {"validator": hotkey, "weight": weight}
-            for hotkey, weight in zip(validators, BASKET_WEIGHTS)
-        ],
+        "validators": [{"validator": hotkey, "weight": 1_000_000}],
     }
+
+
+def utf8(value) -> str:
+    """A byte string of the hub as text: the SDK gives one as bytes, a list or hex."""
+    if isinstance(value, str):
+        return bytes.fromhex(value[2:]).decode() if value.startswith("0x") else value
+    return bytes(value).decode()
 
 
 def write_manifest(hub: dict, addresses: dict, subnets: list[dict], basket: dict) -> None:

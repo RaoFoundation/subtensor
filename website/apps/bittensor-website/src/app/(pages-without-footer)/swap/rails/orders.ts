@@ -167,7 +167,10 @@ export function explainRefusal(reason: string): string {
     BasketUnknown: 'This basket has no token.',
     BasketCapExceeded: 'This basket is at its cap for now.',
     BasketFull: 'The validators of this basket hold as much as they may for now.',
-    BasketImpaired: 'This basket takes no order now: its validators are being set again.',
+    BasketImpaired:
+      'This basket takes no order now: its validator moved to a new hotkey, and the bridge follows it within a few blocks.',
+    BasketClosed:
+      'This basket takes sales only: its validator left the root network or is kept out of the bridge.',
     TaoUsdPriceUnavailable: 'The TAO price feed is stale. Try again in a few minutes.',
     InsufficientLiquidity: 'The subnet pool cannot fill this amount.',
   };

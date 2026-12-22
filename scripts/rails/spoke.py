@@ -141,6 +141,10 @@ class Spoke:
             self.rpc.eth_call({"to": self.portal, "data": rails.encode_basket_token(basket)})
         )
 
+    def basket_code(self) -> str:
+        """The code from which the portal clones basket tokens."""
+        return rails.decode_address(self.call(self.portal, "basketCode()", [], []))
+
     def basket_token_address(self, basket: int) -> str:
         """Where the portal creates the token of the validator basket `basket`."""
         return rails.decode_address(

@@ -313,11 +313,17 @@ export type HubBasket = {
   held: bigint;
   /** The TAO one share is worth, times 1e18. */
   rate: bigint;
-  status: 'open' | 'full' | 'impaired' | 'notListed';
+  status: 'open' | 'full' | 'impaired' | 'notListed' | 'salesOnly';
   validators: HubBasketValidator[];
 };
 
-const BASKET_STATUSES: HubBasket['status'][] = ['open', 'full', 'impaired', 'notListed'];
+const BASKET_STATUSES: HubBasket['status'][] = [
+  'open',
+  'full',
+  'impaired',
+  'notListed',
+  'salesOnly',
+];
 
 const hex = (bytes: Uint8Array) =>
   '0x' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
