@@ -171,12 +171,28 @@ test('basket redeem preview round-trips u64 bigint shares_raw through public dis
   assert.equal(result.shares_raw, big)
   assert.equal(result.remaining_shares_raw, 5n)
   assert.equal(result.redeemable_tao.rao, 95n)
+  const encoded = JSON.parse(JSON.stringify(result))
+  assert.equal(encoded.owed_shares_raw, String(big + 5n))
+  assert.equal(encoded.shares_raw, String(big))
+  assert.equal(encoded.remaining_shares_raw, '5')
   await dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: 0n })
   assert.deepEqual(seen, ['hot', 'cold', 0n])
   await dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold' })
   assert.deepEqual(seen, ['hot', 'cold', null])
   await assert.rejects(dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: -1n }), /u64/)
   await assert.rejects(dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: 1n << 64n }), /u64/)
+})
+
+test('snapshotReadValue defines own __proto__ keys without mutating prototypes', () => {
+  const { snapshotReadValue } = require('../dist/reads')
+  const payload = JSON.parse('{"__proto__":{"polluted":true},"netuid":1}')
+  const snap = snapshotReadValue(payload)
+  assert.equal(Object.getPrototypeOf(snap), Object.prototype)
+  assert.equal(Object.hasOwn(snap, '__proto__'), true)
+  assert.deepEqual(Object.getOwnPropertyDescriptor(snap, '__proto__').value, { polluted: true })
+  assert.equal(snap.netuid, 1)
+  assert.equal(({}).polluted, undefined)
+  assert.equal(snap.polluted, undefined)
 })
 
 test('collateral reports exact headroom and needed work and survives deregistration', async () => {

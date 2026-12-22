@@ -52,7 +52,11 @@ function extrinsicDataBytes(data: ByteLike | string): Buffer {
     if (!data.startsWith('0x') && !data.startsWith('0X')) {
       throw new TypeError('data must be a Buffer, Uint8Array, or 0x-hex string')
     }
-    return hexToBytes(data.slice(2), 'data')
+    const raw = data.slice(2)
+    if (raw.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(raw)) {
+      throw new TypeError('data must be an even-length hexadecimal string')
+    }
+    return Buffer.from(raw, 'hex')
   }
   return toBuffer(data, 'data')
 }

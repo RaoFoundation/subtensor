@@ -868,7 +868,11 @@ export class Runtime
           if (!data.startsWith('0x') && !data.startsWith('0X')) {
             throw new TypeError('data must be a Uint8Array, ArrayBuffer, ArrayBufferView, or 0x-hex string')
           }
-          return hexToBytes(data.slice(2))
+          const raw = data.slice(2)
+          if (raw.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(raw)) {
+            throw new TypeError('hex string contains invalid bytes')
+          }
+          return hexToBytes(raw)
         })()
       : toBytes(data, 'data')
     return this.handle.decodeExtrinsic(bytes, strict) as T

@@ -561,7 +561,7 @@ export interface RedeemBasketInput {
   /** Validator whose basket shares to redeem. */
   hotkey_ss58: string
   /** Beta shares to redeem (1 beta = 10^9 raw units), or `all`. */
-  shares?: IntentAmountInput
+  shares?: number | string
   /** Minimum TAO credited to free balance (`BasketMinOutNotMet` below it; 0 disables). */
   min_tao_out?: IntentAmountInput
 }

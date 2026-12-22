@@ -18,6 +18,24 @@ export function gammaAmount(value: unknown, allowAll = false): string {
   if (typeof value !== 'number' && typeof value !== 'string') throw new TypeError('gamma amount must be a decimal string or number')
   return evaluatePolicy('financial.gamma.amount', { value, allow_all: allowAll })
 }
+/** Beta basket shares are positive exact decimal counts (1 beta = 10^9 raw units), never Balance or raw bigint. */
+export function betaAmount(value: unknown, allowAll = false): string {
+  if (value instanceof Balance) throw new UnitMismatchError('beta share amounts are plain numbers or decimal strings, not Balance')
+  if (typeof value !== 'number' && typeof value !== 'string') throw new TypeError('beta share amount must be a decimal string or number')
+  let normalized: string
+  try {
+    normalized = evaluatePolicy('financial.gamma.amount', { value, allow_all: allowAll })
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new RangeError(`invalid beta share amount: ${error.message.replace(/^gamma amount/, 'beta share amount')}`)
+    }
+    throw error
+  }
+  if (normalized !== 'all' && gammaUnits(normalized) <= 0n) {
+    throw new RangeError('beta share amount must be greater than zero.')
+  }
+  return normalized
+}
 export function gammaUnits(value: number | string): bigint { return BigInt(evaluatePolicy<string>('financial.gamma.units', { value })) }
 export function gammaFromUnits(value: bigint | number | string): string { return evaluatePolicy('financial.gamma.from_units', { value }) }
 export function minimumGammaOut(quoted: bigint, tolerance: number): bigint { return BigInt(evaluatePolicy<string>('financial.gamma.minimum', { quoted, tolerance })) }

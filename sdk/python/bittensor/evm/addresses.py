@@ -41,8 +41,8 @@ _MIRROR_PREFIX = b"evm:"
 
 
 def is_h160(value: str) -> bool:
-    """Whether ``value`` is a 0x-prefixed 20-byte hex address."""
-    if not value.startswith("0x") or len(value) != 42:
+    """Whether ``value`` is a 0x- or 0X-prefixed 20-byte hex address."""
+    if not value.startswith(("0x", "0X")) or len(value) != 42:
         return False
     try:
         bytes.fromhex(value[2:])
@@ -60,7 +60,7 @@ def normalize_h160(value: str) -> str:
             "the complete receiving address"
         )
     text = value.strip()
-    if not text.startswith("0x"):
+    if not text.startswith(("0x", "0X")):
         text = "0x" + text
     if not is_h160(text):
         raise ValueError(f"not a valid EVM (h160) address: {value!r}")

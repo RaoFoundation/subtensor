@@ -36,6 +36,10 @@ impl ShieldKeystore for DevShieldKeystore {
     fn current_dec_key(&self) -> TraitResult<Vec<u8>> {
         self.0.current_dec_key()
     }
+
+    fn current_key_pair(&self) -> TraitResult<(Vec<u8>, TraitResult<Vec<u8>>)> {
+        self.0.current_key_pair()
+    }
 }
 
 #[cfg(test)]

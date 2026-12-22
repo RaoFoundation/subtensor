@@ -43,6 +43,15 @@ pub trait ShieldKeystore: Send + Sync {
 
 	/// Get the current ML-KEM-768 decapsulation (private) key bytes.
 	fn current_dec_key(&self) -> Result<Vec<u8>>;
+
+	/// Snapshot the current ML-KEM-768 encapsulation key and its paired
+	/// decapsulation key result from one rotation state.
+	///
+	/// Implementations that support concurrent rotation must override this so
+	/// both keys are read under the same lock guard.
+	fn current_key_pair(&self) -> Result<(Vec<u8>, Result<Vec<u8>>)> {
+		Ok((self.current_enc_key()?, self.current_dec_key()))
+	}
 }
 
 impl<T: ShieldKeystore + 'static> ShieldKeystore for Arc<T> {
@@ -60,6 +69,10 @@ impl<T: ShieldKeystore + 'static> ShieldKeystore for Arc<T> {
 
 	fn current_dec_key(&self) -> Result<Vec<u8>> {
 		(**self).current_dec_key()
+	}
+
+	fn current_key_pair(&self) -> Result<(Vec<u8>, Result<Vec<u8>>)> {
+		(**self).current_key_pair()
 	}
 }
 

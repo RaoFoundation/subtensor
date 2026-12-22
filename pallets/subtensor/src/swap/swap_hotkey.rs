@@ -769,6 +769,8 @@ impl<T: Config> Pallet<T> {
         weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 
         // 6. execute the hotkey swap on all subnets
+        let mut auto_stake_subnets =
+            (!keep_stake).then(|| Self::auto_stake_subnets_for_hotkey(old_hotkey));
         let all_netuids = Self::get_all_subnet_netuids();
         let active_netuids: BTreeSet<NetUid> = all_netuids.iter().copied().collect();
         for netuid in all_netuids {
@@ -786,6 +788,7 @@ impl<T: Config> Pallet<T> {
                 stake_coldkeys,
                 retained,
                 true,
+                &mut auto_stake_subnets,
             )?;
         }
 
@@ -946,6 +949,8 @@ impl<T: Config> Pallet<T> {
         weight.saturating_accrue(lending);
 
         // 10. Perform the hotkey swap using the preflight snapshot.
+        let mut auto_stake_subnets =
+            (!keep_stake).then(|| Self::auto_stake_subnets_for_hotkey(old_hotkey));
         let stake_coldkeys = prepared_stake
             .and_then(|prepared| prepared.coldkeys_by_netuid.get(&netuid))
             .map(Vec::as_slice)
@@ -959,6 +964,7 @@ impl<T: Config> Pallet<T> {
             stake_coldkeys,
             &retained,
             false,
+            &mut auto_stake_subnets,
         )?;
 
         if prepared_stake.is_some_and(|prepared| prepared.moved_netuids.contains(&netuid)) {
@@ -1033,6 +1039,8 @@ impl<T: Config> Pallet<T> {
             prepared_stake.as_ref(),
         );
 
+        let mut auto_stake_subnets =
+            (!keep_stake).then(|| Self::auto_stake_subnets_for_hotkey(old_hotkey));
         Self::perform_hotkey_swap_on_one_subnet_prepared(
             old_hotkey,
             new_hotkey,
@@ -1042,6 +1050,7 @@ impl<T: Config> Pallet<T> {
             stake_coldkeys,
             &retained,
             false,
+            &mut auto_stake_subnets,
         )
     }
 
@@ -1125,6 +1134,19 @@ impl<T: Config> Pallet<T> {
             .collect()
     }
 
+    fn auto_stake_subnets_for_hotkey(
+        hotkey: &T::AccountId,
+    ) -> BTreeMap<T::AccountId, BTreeSet<NetUid>> {
+        let mut by_coldkey: BTreeMap<T::AccountId, BTreeSet<NetUid>> = BTreeMap::new();
+        for (netuid, coldkeys) in AutoStakeDestinationColdkeys::<T>::iter_prefix(hotkey) {
+            for coldkey in coldkeys {
+                by_coldkey.entry(coldkey).or_default().insert(netuid);
+            }
+        }
+        by_coldkey
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn perform_hotkey_swap_on_one_subnet_prepared(
         old_hotkey: &T::AccountId,
         new_hotkey: &T::AccountId,
@@ -1134,6 +1156,7 @@ impl<T: Config> Pallet<T> {
         stake_coldkeys: &[T::AccountId],
         retained: &BTreeSet<T::AccountId>,
         rename_all: bool,
+        auto_stake_subnets: &mut Option<BTreeMap<T::AccountId, BTreeSet<NetUid>>>,
     ) -> DispatchResult {
         // 3. Swap all subnet specific info.
 
@@ -1337,6 +1360,14 @@ impl<T: Config> Pallet<T> {
                     continue;
                 }
                 AutoStakeDestination::<T>::insert(coldkey, netuid, new_hotkey);
+                if let Some(by_coldkey) = auto_stake_subnets.as_mut() {
+                    if let Some(subnets) = by_coldkey.get_mut(coldkey) {
+                        subnets.remove(&netuid);
+                        if subnets.is_empty() {
+                            by_coldkey.remove(coldkey);
+                        }
+                    }
+                }
                 StakingHotkeys::<T>::mutate(coldkey, |hotkeys| {
                     let needs_split = if rename_all {
                         Self::hotkey_swap_all_subnets_needs_split(coldkey, old_hotkey)
@@ -1500,7 +1531,13 @@ impl<T: Config> Pallet<T> {
                 }
                 // Buy-long positions were updated from the conviction-lock index.
 
-                Self::maybe_remove_staking_hotkey(old_hotkey, coldkey);
+                if netuid != NetUid::ROOT {
+                    Self::maybe_remove_staking_hotkey_with(old_hotkey, coldkey, || {
+                        auto_stake_subnets
+                            .as_ref()
+                            .is_some_and(|by_coldkey| by_coldkey.contains_key(coldkey))
+                    });
+                }
             }
 
             if netuid == NetUid::ROOT {
@@ -1510,11 +1547,24 @@ impl<T: Config> Pallet<T> {
                 // above makes this a move, not a merge. Claimant and flow rows are
                 // unbounded (like stake coldkeys); charge weight for each row moved.
                 let num_holdings = Self::get_basket_holdings(old_hotkey).len() as u64;
-                let claimed_count =
-                    Self::transfer_basket_for_new_hotkey(old_hotkey, new_hotkey) as u64;
+                let (claimed_count, migrated_coldkeys) =
+                    Self::transfer_basket_for_new_hotkey_with_auto_stake(
+                        old_hotkey,
+                        new_hotkey,
+                        |coldkey| {
+                            auto_stake_subnets
+                                .as_ref()
+                                .is_some_and(|by_coldkey| by_coldkey.contains_key(coldkey))
+                        },
+                    );
+                let claimed_count = claimed_count as u64;
                 for coldkey in stake_coldkeys {
-                    if !retained.contains(coldkey) {
-                        Self::maybe_remove_staking_hotkey(old_hotkey, coldkey);
+                    if !retained.contains(coldkey) && !migrated_coldkeys.contains(coldkey) {
+                        Self::maybe_remove_staking_hotkey_with(old_hotkey, coldkey, || {
+                            auto_stake_subnets
+                                .as_ref()
+                                .is_some_and(|by_coldkey| by_coldkey.contains_key(coldkey))
+                        });
                     }
                 }
                 let ops = num_holdings

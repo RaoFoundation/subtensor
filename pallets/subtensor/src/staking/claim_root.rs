@@ -2164,6 +2164,18 @@ impl<T: Config> Pallet<T> {
         old_hotkey: &T::AccountId,
         new_hotkey: &T::AccountId,
     ) -> u32 {
+        let auto_stake_coldkeys = Self::auto_stake_coldkeys_for_hotkey(old_hotkey);
+        Self::transfer_basket_for_new_hotkey_with_auto_stake(old_hotkey, new_hotkey, |coldkey| {
+            auto_stake_coldkeys.contains(coldkey)
+        })
+        .0
+    }
+
+    pub(crate) fn transfer_basket_for_new_hotkey_with_auto_stake(
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+        has_auto_stake: impl Fn(&T::AccountId) -> bool,
+    ) -> (u32, BTreeSet<T::AccountId>) {
         let shares = BasketShares::<T>::take(old_hotkey);
         if shares != 0 {
             BasketShares::<T>::mutate(new_hotkey, |p| *p = p.saturating_add(shares));
@@ -2212,7 +2224,7 @@ impl<T: Config> Pallet<T> {
         // coldkey cleanup loop; drop `old_hotkey` from `StakingHotkeys` once all basket and
         // deferred watermarks have moved off it.
         for coldkey in &migrated_coldkeys {
-            Self::maybe_remove_staking_hotkey(old_hotkey, coldkey);
+            Self::maybe_remove_staking_hotkey_with(old_hotkey, coldkey, || has_auto_stake(coldkey));
         }
 
         // Banked sell allowance and live-alpha watermarks follow the fund so a hotkey
@@ -2355,7 +2367,7 @@ impl<T: Config> Pallet<T> {
             BasketLiquidityUsed::<T>::insert(new_hotkey, netuid, carried);
         }
 
-        moved_rows
+        (moved_rows, migrated_coldkeys)
     }
 
     /// Converts validators' basket holdings on a dissolving subnet into each fund's root

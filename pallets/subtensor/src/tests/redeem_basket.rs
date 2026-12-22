@@ -736,3 +736,39 @@ fn pure_buyer_full_redeem_after_validator_hotkey_swap_leaves_no_stale_staking_ho
         assert!(!BasketClaimed::<Test>::contains_key(new_hotkey, bob));
     });
 }
+
+#[test]
+fn root_hotkey_swap_preserves_other_subnet_auto_stake_and_cleans_basket_only_buyer() {
+    new_test_ext(1).execute_with(|| {
+        let (owner, hotkey, netuid) = setup_env();
+        seed_opening_alpha(&hotkey, netuid, 100);
+        add_balance_to_coldkey_account(&owner, 10_000_000_000u64.into());
+
+        let bob = U256::from(2020);
+        let carol = U256::from(2021);
+        assert!(buy_shares(bob, hotkey, 40_000_000, 20_000_000) > 0);
+        assert!(buy_shares(carol, hotkey, 40_000_000, 20_000_000) > 0);
+
+        // `setup_env` registered `hotkey` on `netuid`; set `carol`'s auto-stake to it there.
+        assert_ok!(SubtensorModule::set_coldkey_auto_stake_hotkey(
+            RuntimeOrigin::signed(carol),
+            netuid,
+            hotkey,
+        ));
+
+        let new_hotkey = U256::from(2023);
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(owner),
+            hotkey,
+            new_hotkey,
+            Some(NetUid::ROOT),
+            false,
+        ));
+        assert!(!StakingHotkeys::<Test>::get(bob).contains(&hotkey));
+        assert!(StakingHotkeys::<Test>::get(carol).contains(&hotkey));
+        assert_eq!(
+            crate::AutoStakeDestination::<Test>::get(carol, netuid),
+            Some(hotkey)
+        );
+    });
+}

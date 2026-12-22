@@ -1,4 +1,4 @@
-import { type ReadView, type ChainRecord, st, api, num, integer, fixed, fixedBits, bigintRatio, raoToNumber, bal, min, max, absentFeature } from './base'
+import { type ReadView, type ChainRecord, st, api, num, integer, fixed, fixedBits, bigintRatio, raoToNumber, bal, min, max, absentFeature, withBigIntJson } from './base'
 const basketApi = (name: string) => api('BetaBasketRuntimeApi', name)
 const pricingRecord = (row: ChainRecord) => ({ hotkey: String(row.hotkey), spot_price: fixed(row.spot_price), display_price: fixed(row.display_price), stake_price: fixed(row.stake_price), staker_yield: fixed(row.staker_yield), staker_twr: fixed(row.staker_twr), bag_index: fixed(row.bag_index), stake_index: fixed(row.stake_index), first_block: num(row.first_block), provisional: Boolean(row.provisional), display_shares: fixed(row.display_shares) })
 function summaryRecord(view: ReadView, s: ChainRecord) {
@@ -73,7 +73,7 @@ export const rootReads = {
     const row = await view.runtime(basketApi('get_basket_redeem_preview'), [p.hotkey_ss58, p.coldkey_ss58, sharesArg])
     if (row == null) return null
     const owed = integer(row.owed_shares), selected = integer(row.shares), remaining = max(owed - selected, 0n)
-    return { hotkey: String(row.hotkey), owed_shares_raw: owed, owed_beta: raoToNumber(owed), shares_raw: selected, beta: raoToNumber(selected), remaining_shares_raw: remaining, remaining_beta: raoToNumber(remaining), gross_tao: bal(view, row.gross_tao), redeemable_tao: bal(view, row.redeemable_tao), forfeited_tao_est: bal(view, row.forfeited_tao_est), rows: num(row.rows), rows_to_sell: num(row.rows_to_sell), dust_rows: num(row.dust_rows), swept: num(row.swept) }
+    return withBigIntJson({ hotkey: String(row.hotkey), owed_shares_raw: owed, owed_beta: raoToNumber(owed), shares_raw: selected, beta: raoToNumber(selected), remaining_shares_raw: remaining, remaining_beta: raoToNumber(remaining), gross_tao: bal(view, row.gross_tao), redeemable_tao: bal(view, row.redeemable_tao), forfeited_tao_est: bal(view, row.forfeited_tao_est), rows: num(row.rows), rows_to_sell: num(row.rows_to_sell), dust_rows: num(row.dust_rows), swept: num(row.swept) })
   },
   root_basket_total_nav: async (view: ReadView) => bal(view, await view.runtime(basketApi('get_root_basket_total_nav'), [])),
   root_claim_threshold: async (view: ReadView) => bal(view, fixedBits(await view.query(st('RootClaimableThreshold'), [0])) >> 32n),

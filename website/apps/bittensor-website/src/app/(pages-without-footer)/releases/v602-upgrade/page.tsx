@@ -6,7 +6,7 @@ import styles from '../v436-upgrade/page.module.css';
 export const metadata: Metadata = {
   title: 'The V602 Upgrade — Direct basket redemption and runtime fixes',
   description:
-    'Direct beta-basket redemption, epoch-aggregated pool tax events, free close_gamma_deposit, MEV Shield skipped-slot fix, basket read and registration-decay fixes, and Python/TypeScript SDK updates.',
+    'Direct beta-basket redemption, free close_gamma_deposit, MEV Shield skipped-slot fix, basket read and registration-decay fixes, and Python/TypeScript SDK updates.',
   alternates: {canonical: '/releases/v602-upgrade'},
 };
 
@@ -31,7 +31,7 @@ export default function Page() {
             (conviction-locked buy-long collateral, bounded wallet positions, storage-backed native
             and swap fees, dynamic congestion pricing, and block-author fee payment) and integrates
             direct beta-basket redemption together with the runtime, MEV Shield, node, and SDK fixes
-            from PRs #3507, #3506, #3504, #3499, #3498, #3496, and #3494.
+            from PRs #3507, #3506, #3499, #3498, #3496, and #3494.
           </p>
         </section>
         <section className={styles.section}>
@@ -57,13 +57,6 @@ export default function Page() {
         <section className={styles.section}>
           <h2 className={styles.subtitle}>Runtime, MEV Shield, and node fixes</h2>
           <p>
-            <strong>Epoch pool-tax events (PR #3504).</strong> <code>PendingPoolLiquidityTax</code>{' '}
-            accumulates per-block pool liquidity tax burns and emits one{' '}
-            <code>PoolLiquidityTaxed</code> summary per subnet epoch (keeping existing event fields
-            unchanged). Pending totals flush on subnet dissolution and pruning and clear defensively
-            on netuid reuse.
-          </p>
-          <p>
             <strong>Free direct deposit closure (PR #3498).</strong> Successful direct{' '}
             <code>close_gamma_deposit</code> calls refund their transaction fee (
             <code>Pays::No</code>). Failed calls and wrapped calls (such as batches or proxies)
@@ -88,8 +81,8 @@ export default function Page() {
         <section className={styles.section}>
           <h2 className={styles.subtitle}>Python and TypeScript SDKs</h2>
           <p>
-            Python SDK 11.3.16 and bittensor-core 0.1.23 remain the unpublished paired release for
-            spec 602, carrying forward the spec-601 fee/position bindings and preflight checks. They
+            Python SDK 11.3.17 and bittensor-core 0.1.24 are the paired release for spec 602,
+            building on the spec-601 11.3.16 / 0.1.23 release. They
             add the <code>redeem_basket</code> intent, <code>basket_redeem_preview</code> read,{' '}
             <code>btcli root redeem</code>, and <code>btcli query basket-redeem-preview</code>; route
             bare 40-hex EVM transfers accurately; validate <code>bytesN</code> precompile argument

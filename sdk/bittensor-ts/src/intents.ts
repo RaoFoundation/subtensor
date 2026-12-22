@@ -1,7 +1,7 @@
 import { POLICY_CATALOG } from './policy-catalog'
 import { Balance, RAO_PER_TAO, UnitMismatchError } from './balance'
 import { evaluatePolicy, evaluatePolicyPreservingValues } from './policy'
-import { gammaAmount, normalizeGammaArguments, prepareGammaIntent } from './gamma'
+import { betaAmount, gammaAmount, normalizeGammaArguments, prepareGammaIntent } from './gamma'
 import { normalizeLendingArguments, prepareLendingIntent } from './lending'
 import { missingMetadataFeature } from './reads/base'
 import { prepareOrderIntent } from './limit-orders'
@@ -190,9 +190,11 @@ export class Intent {
       if (value == null) continue
       if (tool.money_fields.includes(key)) {
         normalized[key] =
-          key.endsWith('_gamma') || (op === 'redeem_basket' && key === 'shares')
-            ? gammaAmount(value, tool.all_amount_fields.includes(key))
-            : amount(value, moneyNetuid(op, key, normalized), tool.all_amount_fields.includes(key))
+          op === 'redeem_basket' && key === 'shares'
+            ? betaAmount(value, tool.all_amount_fields.includes(key))
+            : key.endsWith('_gamma')
+              ? gammaAmount(value, tool.all_amount_fields.includes(key))
+              : amount(value, moneyNetuid(op, key, normalized), tool.all_amount_fields.includes(key))
         continue
       }
       const type = tool.input_schema.properties[key]?.type

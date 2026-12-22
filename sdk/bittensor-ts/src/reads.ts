@@ -40,9 +40,14 @@ export function snapshotReadValue(value: unknown, active = new Set<object>()): u
   if (Object.values(descriptors).some(d => d.get !== undefined || d.set !== undefined)) return value
   active.add(value)
   try {
-    const copy: Record<string, unknown> = {}
+    const copy: Record<string, unknown> = proto === null ? Object.create(null) : {}
     for (const key of Object.keys(value)) {
-      copy[key] = snapshotReadValue(descriptors[key].value, active)
+      Object.defineProperty(copy, key, {
+        value: snapshotReadValue(descriptors[key].value, active),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
     }
     return Object.freeze(copy)
   } finally {

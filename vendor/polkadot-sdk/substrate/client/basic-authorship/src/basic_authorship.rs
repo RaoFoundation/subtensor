@@ -432,11 +432,12 @@ where
 		let block_size_limit = block_size_limit.unwrap_or(self.default_block_size_limit);
 
 		// Not `PendingKey`: after a skipped slot it names another author's key.
-		let own_key_hash = self
-			.shield_keystore
-			.current_enc_key()
-			.ok()
-			.map(|key| sp_core::hashing::twox_128(&key));
+		// Snapshot `(enc_key, dec_key)` atomically so concurrent rotation cannot
+		// include a carrier under one key and attempt decryption under the next.
+		let (own_key_hash, own_dec_key) = match self.shield_keystore.current_key_pair() {
+			Ok((enc_key, dec_key)) => (Some(sp_core::hashing::twox_128(&enc_key)), dec_key),
+			Err(e) => (None, Err(e)),
+		};
 
 		debug!(target: LOG_TARGET, "Attempting to push transactions from the pool at {:?}.", self.parent_hash);
 		let mut transaction_pushed = false;
@@ -557,6 +558,7 @@ where
 						block_builder,
 						pending_tx_hash,
 						shielded_tx,
+						own_dec_key.as_deref(),
 						&mut skipped,
 						soft_deadline,
 					) {
@@ -651,19 +653,16 @@ where
 		block_builder: &mut sc_block_builder::BlockBuilder<'_, Block, C>,
 		shielded_tx_hash: TxHash<A>,
 		shielded_tx: ShieldedTransaction,
+		own_dec_key: Result<&[u8], &stp_shield::Error>,
 		skipped: &mut usize,
 		soft_deadline: time::Instant,
 	) -> Result<(), EndProposingReason> {
-		let dec_key_bytes = self
-			.shield_keystore
-			.current_dec_key()
-			.map_err(|e| {
+		let dec_key_bytes = match own_dec_key {
+			Ok(bytes) => bytes.to_vec(),
+			Err(e) => {
 				debug!(target: LOG_TARGET, "[{:?}] Failed to get decapsulation key: {}", shielded_tx_hash, e);
-			})
-			.ok();
-
-		let Some(dec_key_bytes) = dec_key_bytes else {
-			return Ok(());
+				return Ok(());
+			},
 		};
 
 		let Some(unshielded_tx_data) =
@@ -1839,6 +1838,70 @@ mod tests {
 		// Block should contain 1 extrinsic: the wrapper was pushed, but inner was skipped
 		// because current_dec_key() returned an error
 		assert_eq!(block.extrinsics().len(), 1);
+	}
+
+	#[test]
+	fn shielded_unshield_uses_atomic_key_pair_snapshot() {
+		struct SnapshotOnlyShieldKeystore;
+
+		impl ShieldKeystore for SnapshotOnlyShieldKeystore {
+			fn roll_for_next_slot(&self) -> TraitResult<()> {
+				Ok(())
+			}
+
+			fn next_enc_key(&self) -> TraitResult<Vec<u8>> {
+				Ok(Vec::new())
+			}
+
+			fn current_enc_key(&self) -> TraitResult<Vec<u8>> {
+				panic!("propose_with must snapshot enc/dec keys via current_key_pair")
+			}
+
+			fn current_dec_key(&self) -> TraitResult<Vec<u8>> {
+				panic!("propose_with must reuse the dec key from current_key_pair")
+			}
+
+			fn current_key_pair(&self) -> TraitResult<(Vec<u8>, TraitResult<Vec<u8>>)> {
+				Ok((TEST_ENC_KEY.to_vec(), Ok(Vec::new())))
+			}
+		}
+
+		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)));
+		let spawner = sp_core::testing::TaskExecutor::new();
+		let txpool = Arc::from(BasicPool::new_full(
+			Default::default(),
+			true.into(),
+			None,
+			spawner.clone(),
+			client.clone(),
+		));
+		let genesis_hash = client.info().genesis_hash;
+
+		block_on(txpool.submit_at(genesis_hash, SOURCE, vec![extrinsic(0)])).unwrap();
+		block_on(txpool.maintain(chain_event(
+			client.expect_header(genesis_hash).expect("there should be header"),
+		)));
+
+		let mut proposer_factory = ProposerFactory::new(
+			spawner.clone(),
+			client.clone(),
+			txpool.clone(),
+			None,
+			None,
+			Arc::new(SnapshotOnlyShieldKeystore),
+		);
+		let proposer =
+			block_on(proposer_factory.init(&client.expect_header(genesis_hash).unwrap())).unwrap();
+		let block = block_on(proposer.propose(
+			Default::default(),
+			Default::default(),
+			time::Duration::from_secs(9),
+			None,
+		))
+		.map(|r| r.block)
+		.unwrap();
+
+		assert_eq!(block.extrinsics().len(), 2);
 	}
 
 	struct TestShieldKeystore {

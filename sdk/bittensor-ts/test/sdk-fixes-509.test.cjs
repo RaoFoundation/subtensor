@@ -147,6 +147,9 @@ test('decodeExtrinsic accepts 0x-hex strings on Node and browser Runtime', async
   assert.deepEqual(decodedUpper, decodedBytes)
   assert.throws(() => runtime.decodeExtrinsic('not-hex'), TypeError)
   assert.throws(() => runtime.decodeExtrinsic('0x123'), TypeError)
+  assert.throws(() => runtime.decodeExtrinsic('0x0x' + signed.bytes.toString('hex')), TypeError)
+  assert.throws(() => runtime.decodeExtrinsic('0X0x' + signed.bytes.toString('hex')), TypeError)
+  assert.throws(() => runtime.decodeExtrinsic('0x0X' + signed.bytes.toString('hex')), TypeError)
   assert.throws(() => runtime.decodeExtrinsic(''), TypeError)
 
   if (await ensureBrowserWasm()) {
@@ -155,6 +158,9 @@ test('decodeExtrinsic accepts 0x-hex strings on Node and browser Runtime', async
     assert.equal(browserDecoded.nonce, 3)
     assert.equal(browserDecoded.call.call_module, 'System')
     assert.throws(() => wasmRuntime.decodeExtrinsic('not-hex'), TypeError)
+    assert.throws(() => wasmRuntime.decodeExtrinsic('0x0x' + signed.bytes.toString('hex')), TypeError)
+    assert.throws(() => wasmRuntime.decodeExtrinsic('0X0x' + signed.bytes.toString('hex')), TypeError)
+    assert.throws(() => wasmRuntime.decodeExtrinsic('0x0X' + signed.bytes.toString('hex')), TypeError)
   }
 })
 

@@ -262,6 +262,12 @@ class TestPrecompileEncoding:
         run(bare_h160)
         assert (captured["target"], captured["data"]) == (bytes.fromhex(bare_h160), b"")
 
+        for prefixed in ("0x" + "Ab" * 20, "0X" + "Ab" * 20):
+            assert addresses.is_h160(prefixed)
+            assert addresses.normalize_h160(prefixed) == "0x" + bare_h160
+            run(prefixed)
+            assert (captured["target"], captured["data"]) == (bytes.fromhex(bare_h160), b"")
+
         run(ALICE)
         balance_precompile = precompiles.get_precompile("balance-transfer")
         assert captured["target"] == bytes.fromhex(balance_precompile.address[2:])

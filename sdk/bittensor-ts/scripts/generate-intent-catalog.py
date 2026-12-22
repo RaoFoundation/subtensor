@@ -70,7 +70,9 @@ def input_source(catalog):
                 alpha_description = schema.get("description", "").replace("*/", "* /").replace("\n", " ")
                 continue
             kind = schema_type(schema)
-            if name.endswith("_gamma"):
+            if name.endswith("_gamma") or (
+                tool["name"] == "redeem_basket" and name == "shares"
+            ):
                 kind = "number | string"
             elif name in tool["money_fields"]:
                 kind = "IntentAmountInput"

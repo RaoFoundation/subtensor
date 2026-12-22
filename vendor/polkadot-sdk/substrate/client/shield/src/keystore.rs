@@ -31,6 +31,11 @@ impl ShieldKeystore for MemoryShieldKeystore {
 	fn current_dec_key(&self) -> TraitResult<Vec<u8>> {
 		self.0.read().map_err(|_| TraitError::Unavailable)?.current_dec_key()
 	}
+
+	fn current_key_pair(&self) -> TraitResult<(Vec<u8>, TraitResult<Vec<u8>>)> {
+		let inner = self.0.read().map_err(|_| TraitError::Unavailable)?;
+		Ok((inner.current_enc_key()?, inner.current_dec_key()))
+	}
 }
 
 /// Holds the current/next ML‑KEM keypairs in-memory for a single author.
@@ -143,6 +148,23 @@ mod tests {
 			DecapsulationKey::<MlKem768Params>::from_bytes(dk_bytes.as_slice().try_into().unwrap());
 
 		// Decapsulate with current dec key should yield the same shared secret.
+		let ct = ml_kem::Ciphertext::<MlKem768>::try_from(kem_ct.as_slice()).unwrap();
+		let shared_secret_dec = dec_key.decapsulate(&ct).unwrap();
+		assert_eq!(shared_secret_enc.as_slice(), shared_secret_dec.as_slice());
+	}
+
+	#[test]
+	fn current_key_pair_returns_matching_enc_and_dec_keys() {
+		let ks = MemoryShieldKeystore::new();
+		let (ek_bytes, dk_result) = ks.current_key_pair().unwrap();
+		let dk_bytes = dk_result.unwrap();
+		assert_eq!(ek_bytes, ks.current_enc_key().unwrap());
+		assert_eq!(dk_bytes, ks.current_dec_key().unwrap());
+		let enc_key =
+			EncapsulationKey::<MlKem768Params>::from_bytes(ek_bytes.as_slice().try_into().unwrap());
+		let dec_key =
+			DecapsulationKey::<MlKem768Params>::from_bytes(dk_bytes.as_slice().try_into().unwrap());
+		let (kem_ct, shared_secret_enc) = enc_key.encapsulate(&mut OsRng).unwrap();
 		let ct = ml_kem::Ciphertext::<MlKem768>::try_from(kem_ct.as_slice()).unwrap();
 		let shared_secret_dec = dec_key.decapsulate(&ct).unwrap();
 		assert_eq!(shared_secret_enc.as_slice(), shared_secret_dec.as_slice());
