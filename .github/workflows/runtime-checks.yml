@@ -683,7 +683,7 @@ jobs:
     name: plan clone regression execution
     needs: changes
     if: github.event_name != 'push' || needs.changes.outputs.runtime == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ci-light
     permissions:
       contents: read
       actions: read
@@ -769,12 +769,13 @@ jobs:
   # and run in parallel. A live scrape retains the combined sequential path.
   clone-upgrade:
     name: clone-upgrade (${{ matrix.phase }})
-    # Not queued behind the node build: the snapshot restore and installs overlap
-    # the compile, and the job waits for the node before it starts the clone.
-    needs: [changes, clone-plan, bittensor-core-wheel]
+    # Not queued behind the node and wheel builds: the snapshot restore and
+    # installs overlap them, and the job waits for what its phase needs.
+    needs: [changes, clone-plan]
     runs-on: ci-standard
     if: >-
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true') &&
+      !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only) &&
       !contains(github.event.pull_request.labels.*.name, 'skip-clone-upgrade')
     timeout-minutes: 150
     permissions:
@@ -856,10 +857,19 @@ jobs:
         run: npm ci
 
       # Only the emission/combined phases run the SDK drift check.
-      - name: Download bittensor-core wheel
+      - name: Wait for bittensor-core wheel
+        id: wheel
         if: >-
           (matrix.phase == 'emission' || matrix.phase == 'combined') &&
           (github.event_name != 'pull_request' || needs.changes.outputs.sdk_drift == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/wait-for-run-artifact.sh bittensor-core-wheel \
+            "bittensor-core wheel / build bittensor-core wheel" "$GITHUB_OUTPUT"
+
+      - name: Download bittensor-core wheel
+        if: steps.wheel.outputs.id != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: bittensor-core-wheel
