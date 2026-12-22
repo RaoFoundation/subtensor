@@ -1,58 +1,111 @@
 #!/usr/bin/env python3
-"""Print the cache key of the bittensor-core wheel built from sdk/bittensor-core-py.
+"""Print the cache key of an SDK build that several jobs or runs reuse.
+
+    sdk-build-key.py wheel|ts-package|ts-wasm [--list]
+
+* ``wheel``: the bittensor-core wheel built from sdk/bittensor-core-py;
+* ``ts-package``: the bittensor-ts package (native addon, JavaScript and wasm);
+* ``ts-wasm``: the optimized wasm bundle inside that package.
 
 The key hashes the git blob ids (``git ls-files -s``) of every tracked input
-that can change the wheel:
+that can change the build or the checks that are part of it:
 
-* each path package in the Cargo.lock dependency closure of
-  ``bittensor-core-py`` (cargo records path packages without a ``source``),
+* each path package in the Cargo.lock dependency closure of the build's Rust
+  packages (cargo records path packages without a ``source``),
 * every ancestor Cargo.toml declaring a ``[workspace]`` those packages can
   inherit from, and any lib/build target path outside a package directory,
-* Cargo.toml, Cargo.lock, rust-toolchain.toml, .cargo/config*, the reusable
-  wheel workflow, and this script.
+* Cargo.toml, Cargo.lock, rust-toolchain.toml, .cargo/config*, the files listed
+  for the build in ``BUILDS`` (its workflow among them), and this script.
 
 Each path package's ``tests/``, ``benches/`` and ``examples/`` directories are
 excluded: Cargo compiles them only as separate test, bench and example
-targets, never into the library the wheel links.
+targets, never into the libraries these builds link.
 
 Registry and git dependencies are pinned by Cargo.lock. The closure comes from
 the lockfile rather than ``cargo metadata``: a full metadata resolve downloads
 every registry crate (~1.8 GB, ~1 min on a cold runner), which would be paid
 even on a cache hit. The lock graph ignores features and includes
-dev-dependencies, so it is a superset of the default-feature build closure and
+dev-dependencies, so it is a superset of any feature set's build closure and
 can only over-invalidate. A path package that cannot be mapped to exactly one
 tracked manifest is an error, never a silent omission.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import subprocess
 import sys
 import tomllib
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import PurePosixPath
+from typing import NamedTuple
 
-SCHEMA = "bittensor-core-wheel-key/2"
-KEY_PREFIX = "bittensor-core-wheel-v1"
-ROOT_PACKAGE = "bittensor-core-py"
+SCHEMA = "sdk-build-key/1"
 NON_LIBRARY_DIRS = ("tests", "benches", "examples")
-REQUIRED_INPUTS = (
+COMMON_INPUTS = (
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
-    "sdk/bittensor-core-py/pyproject.toml",
-    ".github/workflows/bittensor-core-wheel.yml",
-    ".github/scripts/bittensor-core-wheel-key.py",
+    ".github/scripts/sdk-build-key.py",
 )
+
+
+class Build(NamedTuple):
+    key_prefix: str
+    # Directories of the Rust packages it compiles, by package name.
+    packages: dict[str, str]
+    # Tracked files and directories it reads besides the Rust closure.
+    inputs: tuple[str, ...]
+
+
+BUILDS = {
+    "wheel": Build(
+        "bittensor-core-wheel-v1",
+        {"bittensor-core-py": "sdk/bittensor-core-py"},
+        (
+            "sdk/bittensor-core-py/pyproject.toml",
+            ".github/workflows/bittensor-core-wheel.yml",
+        ),
+    ),
+    "ts-package": Build(
+        "bittensor-ts-package-v1",
+        {
+            "bittensor-ts-native": "sdk/bittensor-ts/native",
+            "bittensor-core-wasm": "sdk/bittensor-core-wasm",
+        },
+        (
+            "sdk/bittensor-ts",
+            "ts-tests/.nvmrc",
+            # The policy catalog and binding parity checks compare with these.
+            "sdk/python/bittensor/_policy_catalog.py",
+            "sdk/python/tests/fixtures/golden.json",
+            ".github/actions/rust-setup",
+            ".github/actions/sccache-setup",
+            ".github/workflows/bittensor-ts-e2e.yml",
+        ),
+    ),
+    "ts-wasm": Build(
+        "bittensor-ts-wasm-v2",
+        {"bittensor-core-wasm": "sdk/bittensor-core-wasm"},
+        (
+            # Holds the wasm-pack command.
+            "sdk/bittensor-ts/package.json",
+            ".github/actions/rust-setup",
+            ".github/actions/sccache-setup",
+            ".github/workflows/bittensor-ts-e2e.yml",
+        ),
+    ),
+}
 
 
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
-def lock_closure(lock: dict) -> list[dict]:
+def lock_closure(lock: dict, roots: Iterable[str]) -> list[dict]:
     by_name: dict[str, list[dict]] = defaultdict(list)
     for package in lock["package"]:
         by_name[package["name"]].append(package)
@@ -74,7 +127,7 @@ def lock_closure(lock: dict) -> list[dict]:
         return candidates[0]
 
     seen: dict[tuple, dict] = {}
-    stack = [lookup(ROOT_PACKAGE)]
+    stack = [lookup(root) for root in roots]
     while stack:
         package = stack.pop()
         ident = (package["name"], package["version"], package.get("source"))
@@ -140,12 +193,19 @@ def manifest_inputs(path: str, manifests: dict[str, dict]) -> set[str]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("build", choices=BUILDS)
+    parser.add_argument("--list", action="store_true", help="describe the inputs on stderr")
+    args = parser.parse_args()
+    build = BUILDS[args.build]
+
     os.chdir(git("rev-parse", "--show-toplevel").strip())
     with open("Cargo.lock", "rb") as handle:
-        closure = lock_closure(tomllib.load(handle))
+        closure = lock_closure(tomllib.load(handle), build.packages)
     manifests = tracked_manifests()
 
-    inputs = set(REQUIRED_INPUTS)
+    required = {*COMMON_INPUTS, *build.inputs}
+    inputs = set(required)
     excluded: set[str] = set()
     path_packages = [p for p in closure if "source" not in p]
     for package in path_packages:
@@ -155,20 +215,20 @@ def main() -> None:
         if directory:
             excluded |= {f":(exclude){directory}/{name}" for name in NON_LIBRARY_DIRS}
     # Cargo reads config from the build directory's ancestors.
-    core_dir = PurePosixPath("sdk/bittensor-core-py")
-    for directory in (core_dir, *core_dir.parents):
-        inputs.add(str(directory / ".cargo" / "config"))
-        inputs.add(str(directory / ".cargo" / "config.toml"))
+    for package_dir in map(PurePosixPath, build.packages.values()):
+        for directory in (package_dir, *package_dir.parents):
+            inputs.add(str(directory / ".cargo" / "config"))
+            inputs.add(str(directory / ".cargo" / "config.toml"))
 
     listing = git("ls-files", "-s", "-z", "--", *sorted(inputs), *sorted(excluded))
     tracked = {entry.split("\t", 1)[1] for entry in listing.split("\0") if entry}
-    missing = [path for path in REQUIRED_INPUTS if path not in tracked]
+    missing = sorted(p for p in required if not any(inside(path, p) for path in tracked))
     if missing:
         sys.exit(f"required key inputs are not tracked: {missing}")
 
     digest = hashlib.sha256(f"{SCHEMA}\n".encode())
     digest.update(listing.encode())
-    if "--list" in sys.argv[1:]:
+    if args.list:
         print(
             f"{len(closure)} locked packages, {len(path_packages)} path packages, "
             f"{len(tracked)} tracked files; inputs:",
@@ -176,7 +236,7 @@ def main() -> None:
         )
         for path in sorted(inputs):
             print(f"  {path}", file=sys.stderr)
-    print(f"{KEY_PREFIX}-{digest.hexdigest()}")
+    print(f"{build.key_prefix}-{digest.hexdigest()}")
 
 
 if __name__ == "__main__":
