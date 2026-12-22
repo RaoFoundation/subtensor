@@ -56,8 +56,8 @@ Checks (with Shield). It is red when one of them failed, was cancelled, did not
 run, or is not finished after 20 minutes, and its summary names and links each
 one.
 
-It blocks nothing. The testnet approval appears once the check has reported,
-whatever the result.
+It blocks nothing, and no deploy waits for it. If it is still running when the
+testnet approval appears, its result is not known yet.
 
 Check Rust and Bittensor TS Checks run on every push to `main`. Runtime Checks
 and Bittensor E2E Test run there, in full, only for commits that could be
