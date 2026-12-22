@@ -15,7 +15,7 @@
     "services",
     "rails",
     "bridge-operations",
-    "bridge-signers",
+    "bridge-validators",
     "subnet-discord-gateway",
     "subnets",
     "mechanisms",

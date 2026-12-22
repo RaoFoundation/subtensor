@@ -52,7 +52,7 @@ wallet with a key or a contract wallet.
 | The hub's runtime API for relayers and wallets | `pallets/rails/src/runtime_api.rs` (`RailsApi`) |
 | Portal, vault, security module, tokens | `contracts/evm` |
 | The local rig and the end-to-end tests | `scripts/rails`, `just rails-up` |
-| The bridge signer as a sidecar of a validator node | `scripts/rails/signer`, [guide](/docs/guides/bridge-signers) |
+| The relayer, a module of the node (`--rails-relayer`) | `node/src/rails_relayer.rs`, [guide](/docs/guides/bridge-validators) |
 | How the bridge is operated and funded | [guide](/docs/guides/bridge-operations) |
 | Requests that a payer on another chain signs (`btauth/1-evm`) | `sdk/python/bittensor/http_auth_evm.py`, [guide](/docs/guides/signed-requests) |
 | btcli `bridge` and `pool` | `sdk/python` |

@@ -78,15 +78,16 @@ export default function Page() {
               cannot be upgraded holds the USDC and releases a limited amount in a period of time.
               Canonical TAO and the token of each subnet are ERC-20 tokens. A subnet token does not
               rebase: one token is worth more alpha as its stake earns. A 48-hour timelock behind a
-              multisig owns the contracts, and a guardian can only pause. On Bittensor, a gateway
-              contract and the precompile at <code>0x815</code> pass the orders to the hub (pallet{' '}
+              multisig owns the contracts, and a guardian can only pause. Nothing of the bridge runs
+              in Bittensor&apos;s EVM: the bridge validators carry the orders to the hub (pallet{' '}
               <code>Rails</code>).
             </li>
             <li>
-              <strong>Validator baskets</strong>. A basket stakes TAO at up to eight root
-              validators, by weights that root sets. Its token on Base does not rebase: one token is
-              worth more TAO as the stake earns. A holder sells it for TAO, tUSD or USDC. New
-              weights wait 48 hours, and anyone rebalances a basket once a day.
+              <strong>Validator baskets</strong>. Each root validator has a basket, which the hub
+              opens and lists by itself: TAO staked at that validator, named &ldquo;beta&rdquo; and
+              the validator&apos;s identity. Its token on Base does not rebase: one token is worth
+              more TAO as the stake earns. A holder sells it for TAO, tUSD or the stablecoin. A
+              basket whose validator leaves root takes sales only.
             </li>
             <li>
               <strong>Credits in one step</strong>. A deposit for credits becomes credit at the
@@ -103,9 +104,10 @@ export default function Page() {
               them.
             </li>
             <li>
-              <strong>Bridge signers</strong>. Each validator node runs one signer next to the node:
-              a separate process with its own key. A message between the chains needs the signatures
-              of more than two thirds of the signers.
+              <strong>Bridge validators</strong>. The node&apos;s offchain worker attests the orders
+              from Base and signs the hub&apos;s answers, with a bridge key that root registers. An
+              order or an answer needs the threshold of them, more than two thirds. The node can also
+              relay the answers to Base: <code>--rails-relayer</code>, off by default.
             </li>
             <li>
               <strong>btcli</strong>, in Python SDK <strong>11.3.9</strong> (with{' '}
@@ -131,10 +133,12 @@ export default function Page() {
         <section className={styles.section}>
           <h2 className={styles.subtitle}>What is live after the upgrade</h2>
           <p>
-            Nothing, until root acts. The upgrade adds the three pallets and the precompile, and
-            everything starts switched off. Root adds the bridge to Base with a mint cap and enables
-            it, enables the pool, and opens the market of a subnet or a validator basket. Until then
-            no tUSD exists, the pool takes no swap, and no subnet has an index hotkey. One thing
+            Nothing, until root acts. The upgrade adds the three pallets, and everything starts
+            switched off. Root adds the bridge to Base with a mint cap, registers the bridge
+            validators, enables the bridge and the pool, and starts the bridge. From then on the hub
+            opens and lists the markets of the subnets that qualify and a basket for each root
+            validator by itself. Until then no tUSD exists, the pool takes no swap, and no subnet has
+            an index hotkey. One thing
             changes at once: a spend of gamma emits <code>GammaSpentV2</code> next to{' '}
             <code>GammaSpent</code>.
           </p>
@@ -161,10 +165,10 @@ export default function Page() {
               take, and if it has room for one more parent. No signature is needed.
             </li>
             <li>
-              <strong>Validator node operators.</strong> Run a bridge signer next to your node
-              before the bridge opens. See{' '}
-              <Link className={styles.inline_link} href='/docs/guides/bridge-signers'>
-                run a bridge signer
+              <strong>Validator node operators.</strong> Give your node a bridge key and the RPC
+              of Base before the bridge opens. See{' '}
+              <Link className={styles.inline_link} href='/docs/guides/bridge-validators'>
+                run a bridge validator
               </Link>
               .
             </li>
@@ -178,9 +182,9 @@ export default function Page() {
               for how such a payer signs, with a key or with a contract wallet.
             </li>
             <li>
-              <strong>Whoever operates the rails.</strong> Run the relayers and a keeper, and keep
-              their accounts funded. No message leaves Bittensor until someone asks the gateway to
-              send it, and anyone can. See{' '}
+              <strong>Whoever operates the rails.</strong> Run a relayer and keep its account on
+              Base funded: it pays the gas of every answer. A program that harvests what the
+              stake earns keeps the tokens&apos; worth current. See{' '}
               <Link className={styles.inline_link} href='/docs/guides/bridge-operations'>
                 operate the bridge
               </Link>

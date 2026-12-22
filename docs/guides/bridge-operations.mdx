@@ -1,290 +1,168 @@
 ---
 title: Operate the bridge
-description: For the team that runs the bridge between Bittensor and Base. Who pays for each message, which accounts need funds, how to top them up, and how to change the limits or pause.
+description: For the team that runs the bridge between Bittensor and Base. Who pays for each step, which accounts need funds, and how to list, limit, pause and maintain it.
 ---
 
-This page is for the operators of the bridge between Bittensor and Base. It says who
-pays for each step, which accounts must hold funds, and how to keep them funded.
-
-Read [canonical rails](/docs/guides/rails) first for what the bridge does, and
-[run a bridge signer](/docs/guides/bridge-signers) for the signers.
-
-## The payer pays nothing for the transport
-
-A payer on Base needs USDC and the gas of its own transaction. It pays nothing else.
-The deposit takes no ETH (`msg.value` is zero), and no payment to an interchain gas
-paymaster.
-
-The protocol pays to carry every message, in both directions. That includes the
-refund that returns USDC to a payer.
+This page is for the operators of the [bridge](/docs/guides/rails). It says who pays for
+each step, which accounts must hold funds, and which calls of root keep the bridge
+running. [Run a bridge validator](/docs/guides/bridge-validators) is for the validator
+nodes.
 
 ## Who pays for each step
 
-One deposit makes two messages: the order to Bittensor, and the answer to Base. The
-answer is a payment, a mint, or a refund.
+The payer needs the stablecoin and the gas of its own transaction on Base. It pays
+nothing else. The bridge takes no fee.
 
-| Step | Chain | Who sends it | What it costs, and who pays |
+| Step | Chain | Who sends it | What it costs |
 | --- | --- | --- | --- |
-| The payer deposits. The portal hands the order to the transport. | Base | The payer | The payer's gas. If the transport's hook charges a fee, the **portal** pays it from its own ETH. |
-| A relayer delivers the order to the hub. | Bittensor | A relayer | Gas in TAO, from the **relayer's account**. |
-| A keeper sends the hub's answer to the transport. | Bittensor | A keeper | Gas in TAO, from the **keeper's account**. If the transport charges a fee, the **bridge's message account** on the hub pays it. |
-| A relayer delivers the answer to the portal. | Base | A relayer | Gas in ETH, from the **relayer's account**. |
+| The payer deposits, or sells a token. The portal emits the order. | Base | The payer | The payer's gas. |
+| The bridge validators attest the order. The hub settles it. | Bittensor | Each validator's node | Nothing: attestations are free unsigned transactions. |
+| The validators sign the hub's answer, and attest its delivery. | Bittensor | Each validator's node | Nothing. |
+| A relayer delivers the answer to the Mailbox on Base. | Base | A relayer | Gas in ETH, from the **relayer's account**. |
 
-Words in this table:
+So the only account that the protocol must keep funded is the relayer's, on Base. A
+refund costs the same as any answer: an attacker who makes orders fail pays about as
+much gas on Base as the relayer pays to refund them.
 
-- The **transport** is Hyperlane: a Mailbox contract on each chain, the signers that
-  attest messages, and the relayers that deliver them.
-- A **relayer** is a program that delivers a signed message to the other chain. The
-  protocol runs the relayers. They run with `gasPaymentEnforcement` set to `none`: they
-  deliver a message without a payment on the chain that it left.
-- A **keeper** is a program that calls `Gateway.flush` on Bittensor. That call sends
-  the messages that wait in the hub's queue. `btcli bridge flush` does the same.
-- A **hook** is the contract that the transport calls when a message leaves. It can
-  charge a fee. The owner sets the hook of the portal and of the gateway.
+## The relayer
 
-## The accounts to keep funded
+The relayer is a part of the node, off by default: see
+[relay the hub's messages](/docs/guides/bridge-validators#relay-the-hubs-messages). Turn
+it on at one node, and at a second for reliability: the second backs off and spends no
+gas while the first works.
 
-There are four kinds of account. If one of them is empty, messages stop. Nothing is
-lost: an order that is not answered keeps its funds on Base or on Bittensor until the
-message arrives.
-
-### 1. The relayer accounts
-
-Each relayer has one key. The key is one address on Base and the same address on
-Bittensor's EVM. It needs ETH on Base and TAO on Bittensor.
-
-Check:
+Its key is the node's `rrly` key, and its address is in the node's log at start. Check
+and top it up:
 
 ```bash
-cast balance RELAYER_ADDRESS --rpc-url BASE_RPC    # ETH on Base
-btcli evm balance RELAYER_ADDRESS                  # TAO on Bittensor's EVM
+cast balance RELAYER_ADDRESS --rpc-url BASE_RPC
 ```
 
-Top up:
+Count the gas from what the relayer spent last week, not from a number on this page:
+gas prices change. Keep two weeks of that spend in the account, and alert below three
+days. A key that is lost can lose only the gas that it holds.
 
-```bash
-cast send RELAYER_ADDRESS --value 0.05ether --rpc-url BASE_RPC --account OPS_WALLET
-btcli evm fund --amount-tao 5 --evm-key RELAYER_ADDRESS -w OPS_COLDKEY
-```
+## Start a bridge
 
-The relayer needs no special right on either chain. A key that is lost can lose only
-the gas that it holds. Give each relayer its own key, and keep at most a week of gas
-in it.
+Root's calls, in order. The test deployments do them with `ops/hub.mjs`.
 
-### 2. The keeper account
+1. `Tusd.set_bridge` with the bridge's chain, transport domain, portal and stablecoin,
+   its mint cap and window. A route is fixed for ever; a new portal is a new bridge.
+2. `Rails.add_bridge_authority` for each validator's key, and
+   `Rails.set_bridge_threshold`.
+3. `Rails.set_chain_confirmations` (10 blocks on Base) and `Rails.set_bridge_mailbox`.
+4. `Rails.set_bridge_limits` for the chain: see [limits](/docs/guides/rails#limits).
+5. `Rails.set_alpha_token_code` and `Rails.set_basket_token_code`: the creation code of
+   the portal's tokens, so that the hub knows each token's address before it exists.
+6. `Rails.register_token` for canonical TAO, `Rails.set_tao_cap`.
+7. `Tusd.set_bridge_enabled`, `Rails.start`, `Rails.set_max_order_slots`, and
+   `Rails.grant_slots` to give the portal its first slots.
+8. `LiquidityBook.set_enabled`, and the pool's first liquidity. The first deposit opens
+   the pool at the oracle's price.
 
-The keeper needs TAO on Bittensor's EVM for the gas of `Gateway.flush`. The relayer's
-key can do the keeper's work. Check and top up as for a relayer.
+## Markets and baskets list themselves
 
-### 3. The portal's transport fund, on Base
+The hub opens and lists markets and baskets by itself, on idle, at most two listings a
+block for each kind (`per_block`), so that listings never fill a bridge's queue.
 
-The portal pays the transport's fee for each order from the ETH that it holds. The
-fee is what the hook quotes. With the protocol's own relayers the hook charges
-nothing or a small protocol fee.
+- **Subnet markets** (`Rails.set_market_rules`): a subnet that is at least `min_age` old
+  (seven days) and has at least `min_pool_tao` in its pool (1,000 TAO) gets a market,
+  with a cap of `cap_share` of its pool's alpha (a fifth). Below `min_pool_tao` a market
+  takes sales only. `Rails.set_market_blocked` holds a subnet back: its market takes
+  sales only. A subnet that publishes a new name has its token renamed.
+- **Validator baskets** (`Rails.set_basket_rules`): the hub walks root's uids and opens
+  a basket for each root validator, with all its stake at that validator, a cap of
+  `cap` (100,000 TAO) and the name "beta" and the validator's identity.
+  `Rails.set_basket_blocked` holds a validator back: its basket takes sales only. A
+  validator that leaves root has its basket take sales only. A hotkey swap is followed.
 
-Check:
+With `automatic` off, the hub opens nothing, and root opens and lists markets by hand
+(`open_market`, `list_market`, `list_basket`).
 
-```bash
-cast call PORTAL "transportFee()(uint256)" --rpc-url BASE_RPC   # the fee of one order now
-cast balance PORTAL --rpc-url BASE_RPC                          # what the portal holds
-```
+## Keep the yield flowing
 
-Top up with a plain transfer. Anyone can send it:
+Stake earns, but what root stake earns reaches the stake only with a claim. Two calls do
+it. Anyone can send them, and the sender pays the fee. Nobody is paid to send them, so
+run a program for them, with TAO for its fees.
 
-```bash
-cast send PORTAL --value 0.02ether --rpc-url BASE_RPC --account OPS_WALLET
-```
+| Call | What it does |
+| --- | --- |
+| `Rails.harvest_tao` | Claims what the TAO vault's stake earned, and sends each bridge the new totals. |
+| `Rails.harvest_basket(basket, validator)` | Claims what a basket's stake earned at its validator, and stakes it there. |
 
-If the portal cannot pay the fee, a deposit fails at once with `TransportNotFunded`.
-The payer keeps its USDC. Only the owner can take the fund back
-(`withdrawTransportFunds`), through the timelock.
+What a harvest brings enters the token's worth evenly over one day. A harvest of a
+basket fails with `HarvestTooSmall`, and changes nothing, if its claim would bring less
+than 0.1 TAO: a small claim leaves most of what it uses up behind, in the validator's
+fund. Ask first what a claim would bring:
+`BetaBasketRuntimeApi.get_basket_claim_preview(validator, basket's account)`.
 
-### 4. The bridge's message account, on Bittensor
+On a copy of mainnet's state, a harvest at one of the largest validators costs 0.04 to
+0.05 TAO in fees, also when it brings nothing. So harvest when the claim is worth it.
 
-The hub sets aside TAO for each message that it sends to Base: the **reserve**. The
-account of the bridge holds that TAO.
+## The beta allowlist
 
-Check:
+For the soft launch, root has the hub serve only the payers on an allowlist:
+`Rails.set_beta_allowlist(true)` and `Rails.set_beta_payers` with their EVM addresses.
+The hub refunds an order of any other payer (`NotAllowlisted`). The portals do not check
+the list, so nothing changes on Base when the list goes away. The swap page reads it and
+lets no other wallet send an order. The list does not bind payments from Bittensor.
 
-```bash
-btcli bridge list    # for each bridge: the reserve, the ceiling, and what its account can pay
-```
+## Limits and the portal's ceiling
 
-Top up. Any account can send it. The amount is in rao: one TAO is 1,000,000,000 rao.
+Root sets the limits of a chain with one call, and the hub tells the portal:
+`Rails.set_bridge_limits(chain, limits)`. `Rails.set_bridge_netuid_limit` gives one
+subnet its own hourly rate. Raise the least deposit when gas is dear: when one order
+costs the relayer more than about a tenth of it.
 
-```bash
-btcli call Rails.fund_messages --args '{"bridge": 8453, "amount": 1000000000}' -w OPS_COLDKEY
-```
+The portal applies the limits that the hub sends, but never above its own ceiling. Only
+the portal's owner moves the ceiling (`setCeiling`): a 48-hour timelock behind the admin
+multisig. A limit above the ceiling takes two steps: the multisig raises the ceiling on
+Base and waits 48 hours, then root raises the limit on Bittensor.
 
-Root sets the reserve of one message and the most that the hub pays for one
-(`Rails.set_message_reserve`). If the account runs low, the portal's order slots run
-out, and the portal takes no new deposit. See
-[order slots](/docs/guides/rails#order-slots).
+## Order slots
 
-## How much to keep
+The portal takes an order only while it holds a slot: the hub's promise that its queue
+has room for the answer. The hub's payments to Base carry the portal's new order limit.
+When no payment carries it (at the start, or after orders that pay out on Bittensor),
+the portal runs short. Anyone can then call `Rails.grant_slots(bridge)`, and the hub
+sends the limit in a message of its own.
 
-Count the gas of one deposit from your own relayer's metrics. Do not use a number
-from this page: gas prices change, and the weights of the hub's calls are measured on
-reference hardware.
-
-A rule that works:
-
-1. Read what each relayer spent on each chain in the last week.
-2. Keep two weeks of that spend in each relayer account.
-3. Alert when an account holds less than three days of spend.
-4. Keep the portal's fund above one thousand times `transportFee()`, and the bridge's
-   message account above one thousand times its reserve.
-
-The relayer exports Prometheus metrics. The balance of its account on each chain is
-`hyperlane_wallet_balance`.
-
-## The least deposit
-
-The protocol pays the gas of a deposit, so a deposit of a few cents would cost more
-than it carries. The limits of a chain have a least deposit for that reason. It
-starts at 5 dollars.
-
-Change it with the other limits. Root sends one call on Bittensor, and the hub tells
-the portal on Base:
-
-```text
-Rails.set_bridge_limits(chain, limits)
-```
-
-`limits` has the escrow cap, the most of one message, the hourly rate of the chain,
-of each subnet and of each validator basket, the least deposit, and the cap of a
-basket. See [limits](/docs/guides/rails#limits).
-
-Raise the least deposit when gas is dear. If one deposit costs the relayers more than
-about a tenth of the least deposit, raise it.
-
-## The portal's ceiling
-
-The portal applies the limits that the hub sends, but never above its own ceiling.
-Only the portal's owner moves the ceiling (`setCeiling`). The owner is a timelock of
-48 hours behind the admin multisig. So a limit above the ceiling needs two steps: the
-multisig raises the ceiling on Base and waits 48 hours, then root raises the limit on
-Bittensor.
+If the hub's messages are not delivered, the queue fills, the portal runs out of slots
+and takes no more orders. Payers keep their funds. Deliver the messages, and the bridge
+goes on.
 
 ## Pause
 
 | Who | Where | What it stops | Who resumes |
 | --- | --- | --- | --- |
 | The pause guardian | Base: `pause()` on the portal and the vault | New deposits, sales and payouts on Base | The owner, through the timelock |
-| The guardian that root named | Bittensor: `Rails.set_paused(true)` | Every order and every payment from Bittensor | Root |
+| The guardian that root named (`Rails.set_guardian`) | Bittensor: `Rails.set_paused(true)` | Every order, harvest and payment from Bittensor | Root |
 | The same guardian, or root | Bittensor: `Tusd.set_bridge_enabled(bridge, false)` | One bridge | Root |
+| The same guardian, or root | Bittensor: `LiquidityBook.set_enabled(false)` | The pool | Root |
 
-A pause stops new work. It moves no funds. The guardian can only pause: it cannot
-resume.
+A pause stops new work and moves no funds. A guardian can only pause.
 
-A paused hub takes no order and sends no refund. An order that arrives while the hub
-is paused waits with the transport, and a relayer delivers it again after root
-resumes. If its deadline has passed by then, the hub refunds it and Base releases the
-USDC.
+A paused hub takes no order and sends no refund. An order that arrives meanwhile keeps
+its attestations, and the hub settles it once root resumes. If its deadline has passed
+by then, the hub refunds it.
 
-## The signers
-
-The security module of the portal and of the gateway is a multisig of the bridge
-signers (`messageIdMultisigIsm`). A message is valid with the signatures of more than
-two thirds of them. The set of signers is fixed in the module. To change the set,
-deploy a new module and name it with `setInterchainSecurityModule`: on Base through
-the timelock, on Bittensor by the gateway's owner.
+An order that the validators cannot agree on, or that the hub cannot read, would stop
+the orders behind it. Root passes over it with `Rails.skip_order(bridge)`. What its payer
+locked stays on Base and is returned by governance.
 
 ## Deploy the Base side on Base Sepolia
 
-The repository has a script that deploys the Base side to Base Sepolia, the test
-network of Base (chain 84532). It needs Foundry and the SDK's Python environment.
-
-```bash
-cd sdk/python && source .venv/bin/activate && cd ../..
-python scripts/rails/testnet/base_sepolia.py --keys KEYS.json --fork   # a fork on your machine
-python scripts/rails/testnet/base_sepolia.py --keys KEYS.json          # Base Sepolia itself
-```
-
-`KEYS.json` names eleven test accounts: a deployer, three owners of the admin
-multisig, a pause guardian, two relayers and four bridge signers. Keep the file outside
-the repository. The script puts no key in a command line or in a log.
-
-The script:
-
-1. creates the admin multisig: a Safe that needs two of its three owners;
-2. creates the security module: three of the four bridge signers, more than two thirds;
-3. deploys the timelock, the vault and the portal, and gives the portal coin for the
-   transport's charge. The timelock waits 600 seconds here. Production waits 48 hours.
-
-With `--fork` it runs against a copy of Base Sepolia on your machine, where the
-accounts need no coin, and then checks the deployment: a message of the hub passes
-with three signatures and fails with two, a deposit takes no coin, a refund returns
-the USDC, the guardian pauses, and the multisig resumes through the timelock.
-
-Without `--fork`, the deployer needs 0.05 ETH on Base Sepolia.
-
-## A pilot with real USDC
-
-`scripts/rails/pilot` runs the bridge as a pilot: a test with real USDC on Base mainnet
-and a copy of Bittensor as the hub. It is not the canonical deployment, and it says so:
-
-- its portal puts `TEST unofficial` before the name of every token that it creates,
-  and `TEST-` before the symbol;
-- its transport is its own: a Mailbox on each chain that carries only the pilot's
-  messages;
-- its caps are 100 dollars in escrow, 20 dollars a message and 50 dollars an hour,
-  because test keys hold every role.
-
-`scripts/rails/pilot/RUNBOOK.md` has the commands in their order: the keys and the
-hub's side, the side of Base, the services, root's calls, the page, and a smoke test
-that moves a dollar or two down every path.
-
-## Validator baskets: who harvests and rebalances
-
-Two calls keep a validator basket going. Any account can send each of them. The
-account that sends it pays its fee. The basket pays nothing.
-
-| Call | What it does | When |
-| --- | --- | --- |
-| `Rails.harvest_basket(basket, validator)` | Claims what the basket's stake earned at one validator, and stakes it there | When the claim brings 0.1 TAO or more, and is worth its fee |
-| `Rails.rebalance_basket(basket)` | Puts a new list in force, and moves stake to the weights of the list | At most once a day. Needed after root set a new list |
-
-Nobody is paid to send them. Run a keeper for them, with TAO for its fees.
-
-**What a harvest costs.** A harvest is the staking pallet's claim at one validator
-(`claim_root_with_hotkey`). The fee follows the size of the validator's fund, not what
-the basket earned. On a copy of mainnet's state of 2 December 2026, a harvest at each
-of the eight validators with the most stake on root was charged 0.16 to 0.21 seconds
-of block time: 0.04 to 0.05 TAO. It was charged that also when it brought nothing. A
-rebalance that moved stake between two validators was charged 0.02 seconds: 0.006
-TAO.
-
-**When to harvest.** A claim uses up all that the basket earned at the validator. It
-pays nothing for the parts that are too small to sell, and those stay with the
-validator's other stakers. So Bittensor refuses a harvest that would bring less than
-0.1 TAO (`HarvestTooSmall`), and the caller still pays the fee. Ask first what a claim
-would bring:
-
-```text
-BetaBasketRuntimeApi.get_basket_claim_preview(validator, basket's account)
-```
-
-It answers with `redeemable_tao`, what the claim brings, and `forfeited_tao_est`, what
-it leaves behind. Harvest when `redeemable_tao` is 100,000,000 rao or more, and is
-worth the fee. The basket's account is the sub-account `bkt/` and the basket's number
-of the pallet id `bt/rails`: `basket_account` in `scripts/rails/testnet/hub_fork.py`
-derives it.
-
-One extrinsic can declare 2.6 seconds of block time. A harvest at a validator with a
-large fund declared up to 0.69 seconds, so three of them fit in one batch.
-
-What a harvest brings counts for the basket's token evenly over one day. What nobody
-harvested yet is not in the token's price.
+`scripts/rails/testnet/base_sepolia.py` deploys the contracts of Base to Base Sepolia
+(chain 84532): the admin multisig, the timelock, the vault, the portal and its security
+module. It needs Foundry and the SDK's Python environment. With `--fork` it runs against
+a copy of Base Sepolia on your machine first.
 
 ## Rehearse on a copy of mainnet
 
-`scripts/rails/testnet/hub_fork.py` runs the hub on a fork of a chain that has
-mainnet's state: real subnets, real validators, and the staking pallet's real funds.
-The fork reads the chain and writes nothing to it. The script does what root does at
-a launch, then buys and sells TAO, two subnets' alpha, credits and a validator basket,
-harvests, and changes the basket's list twice. A development account stands in for
-the gateway, so the transport takes no part.
+`scripts/rails/testnet/hub_fork.py` runs the hub on a copy of a chain with mainnet's
+state: real subnets, real validators and their real funds. It does what root does at a
+launch, then buys and sells TAO, alpha, credits and a validator basket, and harvests. A
+development account stands in for the bridge, so no other chain takes part.
 
 ```bash
 cd sdk/python && source .venv/bin/activate && cd ../..
@@ -293,13 +171,13 @@ python scripts/rails/testnet/hub_fork.py --endpoint ws://TEST_CHAIN:9944 \
 ```
 
 The chain must be a copy of mainnet whose root is the development account `//Alice`.
-A first run takes about two hours. The numbers above are from such a run.
 
 ## What to watch
 
-- The balance of each account above.
-- `btcli bridge list`: the order slots that are out, the messages that have not left,
-  and the numbers of the deferred ones.
-- `btcli bridge limits --bridge 8453`: what the hourly windows admit now.
-- The age of the oldest message that waits on each chain. Base to Bittensor waits for
-  10 blocks of Base. Bittensor to Base waits for a finalized block.
+- The relayer's balance on Base.
+- `RailsApi.relayable`: messages signed and not delivered. It should empty within a
+  minute.
+- `RailsApi.bridge_limit_available`: what the hourly windows admit now.
+- `Rails.Receipts`: refunds, and their reasons.
+- The age of the oldest order on Base that the hub has not settled. An order waits 10
+  blocks of Base; an answer waits for a finalized block of Bittensor.
