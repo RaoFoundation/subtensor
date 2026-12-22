@@ -50,6 +50,26 @@ pub struct Cli {
     /// retained justification from the current voters. Public endpoints should rate-limit both.
     #[arg(long, default_value_t = false)]
     pub enable_warp_sync_checkpoint_rpc: bool,
+
+    /// Relay the hub's messages of this bridge to the Mailbox of its spoke chain.
+    ///
+    /// Off unless given; run it on one node. The relayer signs with the node's ECDSA key
+    /// of type `rrly`, which it generates at its first start if the keystore has none,
+    /// and logs the key's address: that address pays the gas on the spoke chain.
+    #[arg(
+        long,
+        value_name = "BRIDGE",
+        requires_all = ["rails_relayer_rpc", "rails_relayer_mailbox"]
+    )]
+    pub rails_relayer: Option<u32>,
+
+    /// The JSON-RPC endpoint (http or https) of the spoke chain of `--rails-relayer`.
+    #[arg(long, value_name = "URL", requires = "rails_relayer")]
+    pub rails_relayer_rpc: Option<String>,
+
+    /// The address of the Hyperlane Mailbox on the spoke chain of `--rails-relayer`.
+    #[arg(long, value_name = "ADDRESS", requires = "rails_relayer")]
+    pub rails_relayer_mailbox: Option<String>,
 }
 
 #[allow(clippy::large_enum_variant)]

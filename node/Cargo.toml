@@ -133,6 +133,11 @@ stc-shield.workspace = true
 # Local Dependencies
 node-subtensor-runtime = { workspace = true, features = ["std"] }
 subtensor-runtime-common = { workspace = true, features = ["std"] }
+pallet-rails = { workspace = true, features = ["std"] }
+
+# The relayer of the rails: the spoke chain's JSON-RPC, and the address of its key.
+reqwest = { version = "0.12.15", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+libsecp256k1 = { workspace = true, features = ["std", "static-context"] }
 subtensor-custom-rpc = { workspace = true, features = ["std"] }
 subtensor-custom-rpc-runtime-api = { workspace = true, features = ["std"] }
 pallet-subtensor-swap-rpc = { workspace = true, features = ["std"] }

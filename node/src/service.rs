@@ -365,6 +365,7 @@ pub async fn new_full<NB, CM>(
     custom_service_signal: Option<Arc<AtomicBool>>,
     skip_history_backfill: bool,
     enable_warp_sync_checkpoint_rpc: bool,
+    rails_relayer: Option<crate::rails_relayer::RelayerConfig>,
 ) -> Result<TaskManager, ServiceError>
 where
     NumberFor<Block>: BlockNumberOps,
@@ -530,6 +531,16 @@ where
                     );
                 }
             });
+    }
+
+    // The relayer of the rails, where the operator asked for one. Not essential: the node
+    // runs on if it stops.
+    if let Some(relayer) = rails_relayer {
+        task_manager.spawn_handle().spawn(
+            "rails-relayer",
+            None,
+            crate::rails_relayer::run(client.clone(), keystore_ptr.clone(), relayer),
+        );
     }
 
     let role = config.role;
@@ -839,6 +850,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
     custom_service_signal: Option<Arc<AtomicBool>>,
     skip_history_backfill: bool,
     enable_warp_sync_checkpoint_rpc: bool,
+    rails_relayer: Option<crate::rails_relayer::RelayerConfig>,
 ) -> Result<TaskManager, ServiceError> {
     match config.network.network_backend {
         sc_network::config::NetworkBackendType::Libp2p => {
@@ -849,6 +861,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
                 custom_service_signal,
                 skip_history_backfill,
                 enable_warp_sync_checkpoint_rpc,
+                rails_relayer.clone(),
             )
             .await
         }
@@ -860,6 +873,7 @@ pub async fn build_full<CM: ConsensusMechanism>(
                 custom_service_signal,
                 skip_history_backfill,
                 enable_warp_sync_checkpoint_rpc,
+                rails_relayer.clone(),
             )
             .await
         }
