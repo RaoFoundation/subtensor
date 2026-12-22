@@ -296,8 +296,6 @@ fi
 grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}' "$workflow"
 grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}' "$workflow"
 grep -Fq 'matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}' "$workflow"
-grep -Fq 'needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
-grep -Fq 'needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
 grep -Fq 'needs: [changes, build-fast, run-fast-e2e-tests, sharding-audit-fast]' "$workflow"
 grep -Fq 'needs: [changes, build-release, build-release-metadata-hash, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]' "$workflow"
 grep -Fq 'plain_release: ${{ steps.filter.outputs.plain_release }}' "$workflow"
@@ -306,10 +304,7 @@ grep -Fq 'release_build: ${{ steps.lanes.outputs.release_build }}' "$workflow"
 grep -Fq 'name: Audit canonical unsharded ${{ matrix.test }}' "$workflow"
 grep -Fq 'EVM_SELECTED: ${{ needs.changes.outputs.evm }}' "$workflow"
 grep -Fq 'SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}' "$workflow"
-# Hash-enabled lanes must wait for both their WASM and matching ordinary node,
-# without waiting for the other runtime variant or rebuilding native nodes.
-grep -Fq 'needs: [changes, build-fast, build-fast-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
-grep -Fq 'needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]' "$workflow"
+# Hash-enabled lanes reuse the matching ordinary node instead of rebuilding it.
 for features in metadata-hash fast-runtime,metadata-hash; do
   if ! awk -v cmd="            -- cargo build --profile release --features $features -p node-subtensor" '
       $0 == cmd { found = 1; if (prev != "          .github/scripts/build-node-reusing-base.py --wasm-only \\") bad = 1 }
@@ -321,8 +316,7 @@ for features in metadata-hash fast-runtime,metadata-hash; do
   fi
 done
 e2e_action="$repo_root/.github/actions/run-typescript-e2e/action.yml"
-grep -Fq 'name: node-subtensor-${{ steps.artifacts.outputs.node }}' "$e2e_action"
-grep -Fq 'name: runtime-${{ inputs.binary }}' "$e2e_action"
+grep -Fq 'name: runtime-${{ steps.artifacts.outputs.early_runtime }}' "$e2e_action"
 grep -Fq 'python3 .github/scripts/verify-base-node-runtime.py' "$e2e_action"
 # E2E workers must consume the prepared harness, not repeat checkout/install.
 python3 - "$workflow" "$e2e_action" <<'PYTEST'
@@ -337,6 +331,17 @@ for name, job in workers:
     assert "prepare-typescript-e2e]" in job, name
     assert "name: typescript-e2e-harness" in job, name
     assert "actions/checkout@" not in job, name
+    # Set-up overlaps the builds; the action waits for their artifacts.
+    assert "needs: [changes, prepare-typescript-e2e]" in job, name
+# The action waits on producers by job name, so the names must stay in step.
+producers = set(re.findall(r'node_job="([^"]+)"', action))
+assert len(producers) == 2, producers
+producers |= {"Build runtime (release-metadata-hash)", "Build runtime (fast-metadata-hash)", "Build bittensor-ts package"}
+assert '"Build runtime ($RUNTIME)"' in action and '"Build bittensor-ts package"' in action
+for producer in producers:
+    assert f"    name: {producer}\n" in workflow, f"missing artifact producer {producer!r}"
+for artifact in ("node-subtensor-release", "node-subtensor-fast", "runtime-release-metadata-hash", "runtime-fast-metadata-hash", "bittensor-ts"):
+    assert f"          name: {artifact}\n" in workflow, f"missing artifact {artifact!r}"
 assert "npm ci" not in action
 assert "pnpm install" not in action
 assert "ts-tests/node_modules/.bin" in action

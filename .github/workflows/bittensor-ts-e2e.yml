@@ -203,7 +203,8 @@ jobs:
           node ts-tests/scripts/validate-e2e-config.mjs
 
       - name: Test E2E suite routing
-        run: .github/scripts/test-classify-typescript-e2e-changes.sh
+        run: |
+          .github/scripts/test-classify-typescript-e2e-changes.sh
 
       - name: Install bittensor-ts dependencies
         run: npm --prefix sdk/bittensor-ts ci
@@ -244,6 +245,7 @@ jobs:
           sparse-checkout: |
             .github/actions/run-typescript-e2e
             .github/scripts/download-run-artifact.sh
+            .github/scripts/wait-for-run-artifact.sh
             .github/scripts/verify-base-node-runtime.py
             ts-tests
             sdk/bittensor-ts/package.json
@@ -271,6 +273,7 @@ jobs:
           tar -I 'gzip -1' -cf "$RUNNER_TEMP/typescript-e2e-harness.tar.gz" \
             .github/actions/run-typescript-e2e \
             .github/scripts/download-run-artifact.sh \
+            .github/scripts/wait-for-run-artifact.sh \
             .github/scripts/verify-base-node-runtime.py \
             ts-tests \
             sdk/bittensor-ts/package.json \
@@ -287,7 +290,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Every E2E shard waits for this package, so the job only builds it. The
+  # Every E2E job waits for this package, so the job only builds it. The
   # package's own tests run against the same artifact in test-bittensor-ts-node.
   build-bittensor-ts:
     name: Build bittensor-ts package
@@ -300,9 +303,6 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 60
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -392,7 +392,6 @@ jobs:
           grep -qx 'native.cjs' "$RUNNER_TEMP/bittensor-ts-build.files"
 
       - name: Upload bittensor-ts build
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bittensor-ts
@@ -519,9 +518,6 @@ jobs:
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     permissions:
       contents: read
       actions: read
@@ -561,7 +557,6 @@ jobs:
       # to pull requests based on this commit, so keep it for as long as such
       # a pull request is likely to stay open.
       - name: Upload node and runtime wasm
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-subtensor-release
@@ -587,9 +582,6 @@ jobs:
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     permissions:
       contents: read
       actions: read
@@ -628,7 +620,6 @@ jobs:
       # Like the release node, main's fast node is the base node for pull
       # requests based on this commit.
       - name: Upload node and runtime wasm
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-subtensor-fast
@@ -638,16 +629,20 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 3 }}
 
+  # E2E jobs are deliberately not queued behind the builds: they start with the
+  # harness, do their set-up while the node compiles, and wait for its artifact
+  # inside run-typescript-e2e. A failed build fails them there.
+  #
   # State-focused suites do not exercise multi-validator consensus. They use a
   # single immediately-finalized node; EVM and staking are split by measured
   # file runtime without changing coverage. Shield retains the production-like
   # multi-node topology below. Workers are latency-bound (at most ~2 cores on
   # average), so they run on the light class.
   run-fast-e2e-tests:
-    needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes, prepare-typescript-e2e]
     if: needs.changes.outputs.fast_state_count != '0'
     runs-on: ci-light
-    timeout-minutes: 30
+    timeout-minutes: 90
 
     strategy:
       fail-fast: false
@@ -700,14 +695,10 @@ jobs:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
-          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   run-release-e2e-tests:
-    needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes, prepare-typescript-e2e]
     # On non-SDK/harness PRs, run-release-metadata-hash-tests covers the exact
     # same pallets and runtime paths (CheckMetadataHash Mode::Disabled is a
     # no-op in both builds). Pushes and SDK/harness PRs run both lanes.
@@ -715,7 +706,7 @@ jobs:
     # The dev suite runs up to three test files in parallel, and each starts its
     # own node with a 30 s startup limit; one CPU is not enough under load.
     runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
@@ -765,10 +756,6 @@ jobs:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   # Keep the historical EVM check context stable while the implementation is
@@ -814,18 +801,19 @@ jobs:
           fi
 
   # Shield validates consensus, key rotation, timing, and transaction
-  # mortality, so every shard retains the six-node topology and production
-  # slot duration. A 250 ms runtime outruns the asynchronous key-rotation
+  # mortality, so it retains the six-node topology and production slot
+  # duration. Its length is a count of 12 s blocks, so all files share one
+  # network and run concurrently instead of being sharded. A 250 ms runtime outruns the asynchronous key-rotation
   # pipeline and can finalize a wrapper without unshielding its inner call.
   run-shield-tests:
-    needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes, prepare-typescript-e2e]
     # On non-SDK/harness PRs, run-shield-metadata-hash-tests exercises every
     # Shield path identically; pushes and SDK/harness PRs keep both lanes.
     if: needs.changes.outputs.shield_count != '0' && needs.changes.outputs.plain_release != 'false'
     # Shield runs a six-node network (3 validators + 3 full nodes); one CPU
     # throttles startup and block production.
     runs-on: ci-standard
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
@@ -874,10 +862,6 @@ jobs:
         with:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   # Only topology/matrix changes pay for this audit. It proves that the fast
@@ -885,10 +869,10 @@ jobs:
   # catches hidden cross-file state or concurrency assumptions before merge.
   sharding-audit-fast:
     name: Audit canonical unsharded ${{ matrix.test }}
-    needs: [changes, build-fast, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes, prepare-typescript-e2e]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-light
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -941,18 +925,14 @@ jobs:
         with:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
-          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   sharding-audit-release:
     name: Audit canonical unsharded ${{ matrix.test }}
-    needs: [changes, build-release, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes, prepare-typescript-e2e]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-standard
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -1003,10 +983,6 @@ jobs:
         with:
           binary: ${{ matrix.binary }}
           test: ${{ matrix.test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   shield-result:
@@ -1078,9 +1054,6 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     timeout-minutes: 60
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     env:
       RUST_BACKTRACE: full
     steps:
@@ -1110,7 +1083,6 @@ jobs:
         run: .github/scripts/sccache-report.sh "E2E metadata-hash compiler cache"
 
       - name: Upload metadata-hash runtime wasm
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-fast-metadata-hash
@@ -1131,9 +1103,6 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     timeout-minutes: 60
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     env:
       RUST_BACKTRACE: full
     steps:
@@ -1158,7 +1127,6 @@ jobs:
         run: .github/scripts/sccache-report.sh "E2E metadata-hash compiler cache"
 
       - name: Upload metadata-hash runtime wasm
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-release-metadata-hash
@@ -1168,10 +1136,10 @@ jobs:
 
   run-fast-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
-    needs: [changes, build-fast, build-fast-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes, prepare-typescript-e2e]
     if: needs.changes.outputs.fast_state_count != '0' && github.event_name != 'pull_request'
     runs-on: ci-light
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}
@@ -1220,21 +1188,15 @@ jobs:
           binary: ${{ matrix.binary }}-metadata-hash
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
-          node-artifact-id: ${{ needs.build-fast.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-fast.outputs.artifact_digest }}
-          runtime-artifact-id: ${{ needs.build-fast-metadata-hash.outputs.artifact_id }}
-          runtime-artifact-digest: ${{ needs.build-fast-metadata-hash.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   run-release-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
-    needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes, prepare-typescript-e2e]
     if: needs.changes.outputs.release_state_count != '0'
     # See run-release-e2e-tests: the dev suite needs more than one CPU.
     runs-on: ${{ matrix.test == 'dev' && 'ci-standard' || 'ci-light' }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
@@ -1283,20 +1245,14 @@ jobs:
           binary: ${{ matrix.binary }}-metadata-hash
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          runtime-artifact-id: ${{ needs.build-release-metadata-hash.outputs.artifact_id }}
-          runtime-artifact-digest: ${{ needs.build-release-metadata-hash.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
 
   run-shield-metadata-hash-tests:
     name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
-    needs: [changes, build-release, build-release-metadata-hash, build-bittensor-ts, prepare-typescript-e2e]
+    needs: [changes, prepare-typescript-e2e]
     if: needs.changes.outputs.shield_count != '0'
     runs-on: ci-standard
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
@@ -1344,10 +1300,4 @@ jobs:
         with:
           binary: ${{ matrix.binary }}-metadata-hash
           test: ${{ matrix.test }}
-          node-artifact-id: ${{ needs.build-release.outputs.artifact_id }}
-          node-artifact-digest: ${{ needs.build-release.outputs.artifact_digest }}
-          runtime-artifact-id: ${{ needs.build-release-metadata-hash.outputs.artifact_id }}
-          runtime-artifact-digest: ${{ needs.build-release-metadata-hash.outputs.artifact_digest }}
-          sdk-artifact-id: ${{ needs.build-bittensor-ts.outputs.artifact_id }}
-          sdk-artifact-digest: ${{ needs.build-bittensor-ts.outputs.artifact_digest }}
           github-token: ${{ github.token }}
