@@ -79,7 +79,7 @@
         {
             "name": "zombienet_shield",
             "timeout": 600000,
-            "multiThreads": 6,
+            "multiThreads": 7,
             "envVars": [
                 "SHIELD_RUNTIME=release"
             ],
