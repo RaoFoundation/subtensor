@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.7,<1.17"]  # 1.17.0 relocks the sdist before the vendored patches are in it
 build-backend = "maturin"
 
 [project]
