@@ -88,6 +88,8 @@ type Trade = {
   receiveDigits: number;
   route: string;
   stays: string | null;
+  /** The canonical token that a purchase brings to the wallet. */
+  receiveToken?: {address: string; symbol: string};
 };
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
@@ -880,6 +882,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           payLabel,
           receiveLabel,
           supportId: `live-${sent.nonce}`,
+          receiveToken: trade.receiveToken,
         });
         setScreen('form');
         setAmountText('');
@@ -894,6 +897,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
             payLabel,
             receiveLabel,
             config,
+            receiveToken: trade.receiveToken,
           }),
         );
         await refresh();
@@ -1341,6 +1345,7 @@ function livePendingOrderRecord({
   payLabel,
   receiveLabel,
   config,
+  receiveToken,
 }: {
   sent: {nonce: bigint; hash: string; block: number};
   account: Address;
@@ -1349,6 +1354,7 @@ function livePendingOrderRecord({
   payLabel: string;
   receiveLabel: string;
   config: RailsConfig;
+  receiveToken?: {address: string; symbol: string};
 }): MockOrderRecord {
   return {
     nonce: String(sent.nonce),
@@ -1382,6 +1388,7 @@ function livePendingOrderRecord({
       payoutTx: null,
     },
     supportId: `live-${sent.nonce}`,
+    receiveToken,
   };
 }
 
@@ -1423,6 +1430,7 @@ function storedToMockRecord(order: StoredOrder, config: RailsConfig): MockOrderR
       payoutTx: null,
     },
     supportId: order.supportId,
+    receiveToken: order.receiveToken,
   };
 }
 
@@ -1828,6 +1836,7 @@ function describeTrade(
     receiveDigits: 4,
     route: routeTo(token, STABLE),
     stays: null,
+    receiveToken: {address: token.address, symbol: token.symbol},
   };
 }
 

@@ -1,6 +1,8 @@
 'use client';
 
 import clsx from 'clsx';
+import {useState} from 'react';
+import {useAccount, useWatchAsset} from 'wagmi';
 import {useElapsed} from '../rails/hooks';
 import type {MockOrderRecord, PipelineStep, StepState} from '../rails/mock/store';
 import {TYPICAL_ETA_SECONDS} from '../config';
@@ -94,6 +96,31 @@ function orderLabel(id: string): string {
   return `Bridge order ID: ${live ? live[1] : id}`;
 }
 
+/** Asks the connected wallet to show the token that the order bought (EIP-747). */
+function WatchToken({token}: {token: {address: string; symbol: string}}) {
+  const {isConnected} = useAccount();
+  const {watchAssetAsync, isPending} = useWatchAsset();
+  const [added, setAdded] = useState(false);
+  if (!isConnected) return null;
+  return (
+    <button
+      type='button'
+      className={styles.ghost}
+      disabled={isPending || added}
+      onClick={() =>
+        watchAssetAsync({
+          type: 'ERC20',
+          options: {address: token.address as `0x${string}`, symbol: token.symbol, decimals: 9},
+        })
+          .then((ok) => setAdded(ok))
+          .catch(() => undefined)
+      }
+    >
+      {added ? `${token.symbol} is in your wallet` : `Add ${token.symbol} to wallet`}
+    </button>
+  );
+}
+
 export function OrderStepper({
   order,
   onClose,
@@ -163,7 +190,10 @@ export function OrderStepper({
           </p>
         )}
         {done && order.status === 'settled' && (
-          <p className={styles.good}>Done. {orderLabel(order.supportId)}</p>
+          <>
+            <p className={styles.good}>Done. {orderLabel(order.supportId)}</p>
+            {order.receiveToken && <WatchToken token={order.receiveToken} />}
+          </>
         )}
         {done && order.status === 'refunded' && (
           <p className={styles.bad}>

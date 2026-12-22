@@ -22,7 +22,12 @@ export type StoredOrder = {
   receiveLabel: string;
   messageId?: string | null;
   supportId: string;
+  /** The canonical token the order buys, for the wallet to watch. */
+  receiveToken?: WatchedToken;
 };
+
+/** An ERC-20 of the bridge that a wallet can be asked to show (EIP-747). */
+export type WatchedToken = {address: string; symbol: string};
 
 export function loadOrders(account: string | null): StoredOrder[] {
   if (typeof window === 'undefined' || !account) return [];

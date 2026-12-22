@@ -52,6 +52,8 @@ export type MockOrderRecord = {
     payoutTx: ExplorerLink | null;
   };
   supportId: string;
+  /** The canonical token the order buys, for the wallet to watch. */
+  receiveToken?: {address: string; symbol: string};
 };
 
 export type MockBalances = {
