@@ -10,13 +10,21 @@ import {
     getAccountNonce,
     getBalance,
     getNextKey,
+    getShieldSlotDurationMs,
     getSignerFromKeypair,
     fundShieldAccounts,
     shieldAccount,
     submitEncrypted,
     waitForFinalizedBlocks,
     waitForShieldKeysReady,
+    waitForSlotPosition,
 } from "../../utils";
+
+// Every position is a fraction of the slot: 12 s on the production runtime, 2 s
+// on the runtime that most pull requests use.
+const MID_SLOT = 1 / 2;
+const JUST_BEFORE_NEXT_BLOCK = 11 / 12;
+const SLOT_DURATION_MS = getShieldSlotDurationMs();
 
 describeSuite({
     id: "03_timing",
@@ -59,9 +67,11 @@ describeSuite({
             id: "T01",
             title: "Submit immediately after a new block",
             test: async () => {
-                // Wait for a fresh finalized block, then immediately read NextKey and submit.
-                // This tests the "just after block" boundary where keys just rotated.
+                // Wait for a fresh finalized block, then for a new block, and immediately read
+                // NextKey and submit. This tests the "just after block" boundary where keys
+                // just rotated.
                 await waitForFinalizedBlocks(api, 1);
+                await waitForSlotPosition(api, 0);
 
                 const nextKey = await getNextKey(api);
                 expect(nextKey).toBeDefined();
@@ -83,12 +93,12 @@ describeSuite({
 
         it({
             id: "T02",
-            title: "Submit mid-block (~6s after block)",
+            title: "Submit mid-block (half a slot after block)",
             test: async () => {
-                // Wait for a block, then sleep 6s (half of 12s slot) before submitting.
+                // Wait for a block, then for half of its slot (6s of 12s) before submitting.
                 // The key should still be valid — the same NextKey applies until the next block.
                 await waitForFinalizedBlocks(api, 1);
-                await sleep(6_000);
+                await waitForSlotPosition(api, MID_SLOT);
 
                 const nextKey = await getNextKey(api);
                 expect(nextKey).toBeDefined();
@@ -110,14 +120,14 @@ describeSuite({
 
         it({
             id: "T03",
-            title: "Submit just before next block (~11s after block)",
+            title: "Submit just before next block (11/12 of a slot after block)",
             test: async () => {
-                // Wait for a block, then sleep ~11s to submit right before the next slot.
+                // Wait for a block, then until 11s of 12s have passed to submit right before the next slot.
                 // The tx enters the pool just as the next block is about to be produced.
                 // It should still be included because the N+2 author hasn't changed yet,
                 // and PendingKey will match on the next block's proposer check.
                 await waitForFinalizedBlocks(api, 1);
-                await sleep(11_000);
+                await waitForSlotPosition(api, JUST_BEFORE_NEXT_BLOCK);
 
                 const nextKey = await getNextKey(api);
                 expect(nextKey).toBeDefined();
@@ -139,15 +149,18 @@ describeSuite({
 
         it({
             id: "T04",
-            title: "Read key, wait full slot (12s), then submit",
+            title: "Read key, wait full slot, then submit",
             test: async () => {
                 // Read NextKey, wait a full slot duration, then submit.
                 // After one full slot, the key rotates: old NextKey becomes PendingKey.
-                // The tx should still be included by the target N+2 author.
+                // The tx should still be included by the target N+2 author. Only that author
+                // can include it, so start right after a block: a key read late in a slot
+                // would leave no time to reach the N+2 author.
+                await waitForSlotPosition(api, 0);
                 const nextKey = await getNextKey(api);
                 expect(nextKey).toBeDefined();
 
-                await sleep(12_000);
+                await sleep(SLOT_DURATION_MS);
 
                 const balanceBefore = await getBalance(api, two.address);
 
