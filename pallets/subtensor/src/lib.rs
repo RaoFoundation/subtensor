@@ -5067,3 +5067,5 @@ pub trait CommitmentsInterface<AccountId> {
 /// refilling turnover bucket can spend more on transaction fees than it rebalances. Half a TAO
 /// keeps the trade well above its fee while still allowing modest funds to rebalance incrementally.
 pub const MIN_BASKET_TRADE_TAO: u64 = 500_000_000;
+
+// CI timing check: comment only, never merged.
