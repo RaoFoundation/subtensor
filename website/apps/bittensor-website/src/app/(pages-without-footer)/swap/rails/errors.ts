@@ -1,7 +1,7 @@
 import {isUnauthorized} from './authorize';
 /**
  * Plain-language errors with a recovery action. Maps wallet, RPC, revert and cap
- * failures to copy the user can act on, plus a copyable support id.
+ * failures to copy the user can act on.
  */
 
 import {explainRefusal} from './orders';
@@ -15,17 +15,9 @@ export type AppError = {
   title: string;
   detail: string;
   action: ErrorAction | null;
-  supportId: string;
-  /** Original code or reason, for support. */
+  /** The original code or reason. */
   code: string | null;
 };
-
-let supportSeq = 0;
-
-export function supportId(prefix = 'err'): string {
-  supportSeq += 1;
-  return `${prefix}-${Date.now().toString(36)}-${supportSeq.toString(36)}`;
-}
 
 export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = {label: 'Try again', kind: 'retry'}): AppError {
   const error = cause as {
@@ -48,7 +40,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       detail:
         'Open the wallet, allow this site to use your account on Base (or disconnect here and connect again), then try again.',
       action: {label: 'Try again', kind: 'retry'},
-      supportId: supportId('auth'),
       code,
     };
   }
@@ -57,7 +48,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       title: 'You closed the wallet prompt',
       detail: 'Nothing was sent. You can try again when you are ready.',
       action: {label: 'Try again', kind: 'retry'},
-      supportId: supportId('reject'),
       code,
     };
   }
@@ -66,7 +56,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       title: 'Wrong network',
       detail: 'This bridge runs on Base. Switch your wallet to Base to continue.',
       action: {label: 'Switch to Base', kind: 'switch-network'},
-      supportId: supportId('net'),
       code,
     };
   }
@@ -75,7 +64,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       title: 'Wallet not connected',
       detail: 'Connect a wallet to sign. You can still browse markets and quotes.',
       action: {label: 'Connect wallet', kind: 'connect'},
-      supportId: supportId('wallet'),
       code,
     };
   }
@@ -84,7 +72,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       title: 'Wallet changed',
       detail: 'Your account or network changed while you were reviewing. Check the order and confirm again.',
       action: {label: 'Review again', kind: 'retry'},
-      supportId: supportId('session'),
       code,
     };
   }
@@ -97,7 +84,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       detail:
         'You need USDC on Base for this amount. Bridge USDC to Base, or lower the amount.',
       action: {label: 'Dismiss', kind: 'dismiss'},
-      supportId: supportId('usdc'),
       code,
     };
   }
@@ -110,7 +96,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       detail:
         'You need a little ETH on Base (about a few cents) to pay for your own transaction. The bridge fee is still zero.',
       action: {label: 'Dismiss', kind: 'dismiss'},
-      supportId: supportId('gas'),
       code,
     };
   }
@@ -133,7 +118,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       title: 'Network hiccup',
       detail: 'The chain or hub RPC did not answer, or asked the page to slow down. We retry.',
       action: {label: 'Retry', kind: 'retry'},
-      supportId: supportId('rpc'),
     };
   }
   if (code === '-32002' || /already pending|request.*pending/i.test(message)) {
@@ -141,7 +125,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       title: 'Wallet is waiting on you',
       detail: 'Open your wallet: a previous request is still open there.',
       action: {label: 'Dismiss', kind: 'dismiss'},
-      supportId: supportId('pending'),
       code,
     };
   }
@@ -153,7 +136,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       title: 'This order cannot go through',
       detail: explainRefusal(message),
       action: fallbackAction,
-      supportId: supportId('refuse'),
       code: message,
     };
   }
@@ -162,7 +144,6 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
     title: 'Something went wrong',
     detail: message || 'The request failed. You can try again.',
     action: fallbackAction,
-    supportId: supportId('gen'),
     code,
   };
 }

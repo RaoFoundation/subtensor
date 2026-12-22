@@ -17,16 +17,6 @@ export function ErrorBanner({
       <div>
         <p className={styles.errorTitle}>{error.title}</p>
         <p className={styles.note}>{error.detail}</p>
-        <p className={styles.supportId}>
-          Support id:{' '}
-          <button
-            type='button'
-            className={styles.copyId}
-            onClick={() => navigator.clipboard?.writeText(error.supportId)}
-          >
-            {error.supportId}
-          </button>
-        </p>
       </div>
       <div className={styles.errorActions}>
         {error.action && (

@@ -766,22 +766,6 @@
   gap: 8px;
 }
 
-.supportId,
-.copyId {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.copyId {
-  appearance: none;
-  border: 0;
-  border-bottom: 1px solid currentColor;
-  background: none;
-  cursor: pointer;
-  padding: 0;
-}
-
 .rpcPill {
   width: 100%;
   max-width: 30rem;

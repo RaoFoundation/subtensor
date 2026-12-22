@@ -87,6 +87,13 @@ const ORDERED: PipelineStep[] = [
   'payoutTx',
 ];
 
+/** The order's number on the portal, which names it in the portal's and the hub's events. */
+function orderLabel(id: string): string {
+  if (!id) return '';
+  const live = /^live-(\d+)$/.exec(id);
+  return `Bridge order ID: ${live ? live[1] : id}`;
+}
+
 export function OrderStepper({
   order,
   onClose,
@@ -152,16 +159,16 @@ export function OrderStepper({
         {!done && order.steps.payoutTx === 'active' && (
           <p className={styles.note}>
             Base recorded a credit. Any USDC the vault has not released yet stays claimable —
-            use Collect from the vault. Support id: {order.supportId}
+            use Collect from the vault. {orderLabel(order.supportId)}
           </p>
         )}
         {done && order.status === 'settled' && (
-          <p className={styles.good}>Done. Support id: {order.supportId}</p>
+          <p className={styles.good}>Done. {orderLabel(order.supportId)}</p>
         )}
         {done && order.status === 'refunded' && (
           <p className={styles.bad}>
-            Refunded on the hub. Base credit released with nothing left to claim. Support id:{' '}
-            {order.supportId}
+            Refunded on the hub. Base credit released with nothing left to claim.{' '}
+            {orderLabel(order.supportId)}
           </p>
         )}
       </div>
