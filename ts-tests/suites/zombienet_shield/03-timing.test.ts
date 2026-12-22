@@ -125,7 +125,7 @@ describeSuite({
                 // Wait for a block, then until 11s of 12s have passed to submit right before the next slot.
                 // The tx enters the pool just as the next block is about to be produced.
                 // It should still be included because the N+2 author hasn't changed yet,
-                // and PendingKey will match on the next block's proposer check.
+                // and that author's own key will match on its proposer check.
                 await waitForFinalizedBlocks(api, 1);
                 await waitForSlotPosition(api, JUST_BEFORE_NEXT_BLOCK);
 

@@ -1,8 +1,11 @@
 use super::*;
 
-fn units(value: &Value) -> Result<u64> {
+pub(super) fn scaled_units(value: &Value, label: &str) -> Result<u64> {
     u64::try_from(decimal_scaled(value, 1_000_000_000, true, 1000)?)
-        .map_err(|_| range("gamma amount exceeds u64"))
+        .map_err(|_| range(format!("{label} exceeds u64")))
+}
+fn units(value: &Value) -> Result<u64> {
+    scaled_units(value, "gamma amount")
 }
 fn render(value: u64) -> String {
     let tail = format!("{:09}", value % 1_000_000_000);

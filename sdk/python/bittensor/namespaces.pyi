@@ -82,7 +82,7 @@ class Chain(_ReadNamespace):
     async def timestamp(self, *, block: Optional[int] = None) -> dict:
         """Current chain time (from the Timestamp pallet) and the block it was read at."""
 
-    async def tx_rate_limit(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def tx_rate_limit(self, *, block: Optional[int] = None) -> int:
         """Global transaction rate limit in blocks."""
 
 class Collateral(_ReadNamespace):
@@ -196,7 +196,7 @@ class Delegation(_ReadNamespace):
 class Epochs(_ReadNamespace):
     """Epoch timing: blocks since/until steps, epoch status."""
 
-    async def blocks_since_last_step(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def blocks_since_last_step(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Blocks since the subnet's last epoch step ran."""
 
     async def blocks_since_last_update(self, netuid: int, uid: int, mechid: int = 0, *, block: Optional[int] = None) -> Optional[int]:
@@ -293,28 +293,28 @@ class Gamma(_ReadNamespace):
 class Hyperparameters(_ReadNamespace):
     """Per-subnet hyperparameter scalars (difficulty, immunity period, ...)."""
 
-    async def difficulty(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def difficulty(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Current PoW registration difficulty for a subnet."""
 
-    async def immunity_period(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def immunity_period(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Blocks a newly registered neuron is immune from deregistration."""
 
-    async def max_weight_limit(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def max_weight_limit(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Normalized-fraction cap on any single weight: after the chain normalizes the submitted vector, no weight may exceed max_weight_limit/65535 of the total. Not a raw u16 ceiling per weight."""
 
-    async def min_allowed_weights(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def min_allowed_weights(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Minimum number of weights a validator must set on a subnet. A pure self-weight (a single entry pointing at the caller's own uid) bypasses the minimum, and the subnet owner bypasses validator-permit rules."""
 
-    async def reveal_period(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def reveal_period(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Commit-reveal reveal window, in epochs, for a subnet."""
 
-    async def subnet_emission_enabled(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def subnet_emission_enabled(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Root-controlled pool-side TAO emission flag for a subnet (1 = enabled). New registrations start enabled. When 0, the subnet earns no TAO emission share even while subnet_is_active is true; only root can flip it (see the set_subnet_emission_enabled intent)."""
 
-    async def subnet_gamma_emission_whitelisted(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def subnet_gamma_emission_whitelisted(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Root-controlled gamma emission whitelist flag for a subnet (1 = whitelisted); other subnets' gamma shares may name it only while it is set (see the set_subnet_gamma_emission_whitelisted intent)."""
 
-    async def weights_rate_limit(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
+    async def weights_rate_limit(self, netuid: int, *, block: Optional[int] = None) -> int:
         """Blocks a hotkey must wait between weight sets on a subnet."""
 
 class Identity(_ReadNamespace):
@@ -732,6 +732,16 @@ class Staking(_ReadNamespace):
         `claim_root_with_hotkey` would redeem; `spot_value_tao` marks the
         same slice at spot prices (display only). Returns `None` when the
         staker holds no beta there.
+        """
+
+    async def basket_redeem_preview(self, hotkey_ss58: str, coldkey_ss58: str, shares_raw: Optional[int] = None, *, block: Optional[int] = None) -> Optional[dict]:
+        """What `redeem_basket` would pay to free TAO for a slice of one validator's basket.
+
+        Computed under a rolled-back runtime transaction using the same dust rules as
+        `redeem_basket`. Excludes separately owed deferred dividends and ignores
+        `RootClaimableThreshold`. Omit `shares_raw` (`None`) for all owed shares.
+        Returns `None` when the holder has no owed shares, requested zero or more than owed,
+        or the fund cannot be valued.
         """
 
     async def basket_trading_status(self, hotkey_ss58: str, *, block: Optional[int] = None) -> dict:

@@ -61,10 +61,18 @@ def input_source(catalog):
     for tool in catalog:
         properties = tool["input_schema"]["properties"]
         lines.append(f"/** {tool['summary'].replace('*/', '* /')} */")
-        lines.append(f"export interface {names[tool['name']]}Input {{")
+        is_short_alpha_alias = tool["name"] in ("open_short", "open_short_with_root_stake")
+        iface_name = f"{names[tool['name']]}BaseInput" if is_short_alpha_alias else f"{names[tool['name']]}Input"
+        lines.append(f"{'interface' if is_short_alpha_alias else 'export interface'} {iface_name} {{")
+        alpha_description = ""
         for name, schema in properties.items():
+            if is_short_alpha_alias and name == "alpha":
+                alpha_description = schema.get("description", "").replace("*/", "* /").replace("\n", " ")
+                continue
             kind = schema_type(schema)
-            if name.endswith("_gamma"):
+            if name.endswith("_gamma") or (
+                tool["name"] == "redeem_basket" and name == "shares"
+            ):
                 kind = "number | string"
             elif name in tool["money_fields"]:
                 kind = "IntentAmountInput"
@@ -101,11 +109,21 @@ def input_source(catalog):
                 lines.append(f"  /** {description} */")
             lines.append(f"  {name}{'' if required else '?'}: {kind}{nullable}")
         lines.append("}")
+        if is_short_alpha_alias:
+            doc_line = f"  /** {alpha_description} */\n" if alpha_description else ""
+            lines.append(
+                f"export type {names[tool['name']]}Input = {iface_name} & (\n"
+                f"  | {{\n{doc_line}  alpha: IntentAmountInput; amount_alpha?: never }}\n"
+                f"  | {{\n{doc_line}  amount_alpha: IntentAmountInput; alpha?: never }}\n"
+                ")"
+            )
     lines.append("export interface IntentInputMap {")
     lines.extend(f"  {op}: {name}Input" for op, name in names.items())
     lines.append("}")
     lines.extend(
-        f"export interface {name}JSON extends {name}Input {{ op: '{op}' }}"
+        f"export type {name}JSON = {name}Input & {{ op: '{op}' }}"
+        if op in ("open_short", "open_short_with_root_stake")
+        else f"export interface {name}JSON extends {name}Input {{ op: '{op}' }}"
         for op, name in names.items()
     )
     lines.extend(

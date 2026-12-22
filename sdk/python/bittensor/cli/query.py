@@ -46,14 +46,12 @@ def _is_required(pname: str, fetch_params) -> bool:
     """True when omitting the param would fail the read.
 
     Own-key params fall back to the wallet (or keep None for owner lookup).
-    A fetch default of ``None`` is not a usable value — those still fail
-    (hyperparameter reads declare ``netuid=None`` on the shared fetch).
-    A real default (``mechid=0``, ``lite=True``) is optional.
+    Any param that declares a default on the fetch function (including ``None``
+    when ``None`` is a meaningful value, e.g. ``shares_raw=None``) is optional.
     """
     if pname in _OWN_KEY:
         return False
-    default = _fetch_default(pname, fetch_params)
-    return default is inspect.Parameter.empty or default is None
+    return _fetch_default(pname, fetch_params) is inspect.Parameter.empty
 
 
 def _option_help(spec, pname: str, ptype: str, fetch_params) -> Optional[str]:

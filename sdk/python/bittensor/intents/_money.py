@@ -113,6 +113,19 @@ def gamma_from_units(units: int) -> str:
     return evaluate_policy("financial.gamma.from_units", {"value": units})
 
 
+def beta_amount(value: Money, *, allow_all: bool = False) -> str:
+    """Normalize a positive beta share count (1 β = 10^9 raw units) or ``"all"``."""
+    if isinstance(value, Balance):
+        raise UnitMismatchError(f"beta share amounts are plain numbers, not a Balance: {value}.")
+    try:
+        normalized = gamma_amount(value, allow_all=allow_all)
+    except BittensorError as error:
+        raise BittensorError(f"invalid beta share amount: {value!r}") from error
+    if normalized != ALL and gamma_units(normalized) <= 0:
+        raise BittensorError("beta share amount must be greater than zero.")
+    return normalized
+
+
 # Unit per (pallet, call, param) for pre-newtype metadata, derived from the
 # runtime source (pallets/subtensor/src/macros/dispatches.rs). Once the chain
 # metadata carries the TaoBalance/AlphaBalance newtypes, the regenerated call

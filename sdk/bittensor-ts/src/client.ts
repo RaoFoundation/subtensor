@@ -27,6 +27,7 @@ import { encodeIntentCall, listIntentTools, intentSignerRole, type Intent } from
 import { createNodeUpgradeClient } from './node-upgrade'
 import type { UpgradeClient } from './upgrade'
 import { dispatchRead, listReads, readAddress, type ReadName, type ReadParams, type ReadResult, type ReadArgs, type ReadView } from './reads'
+import { decodeMetagraphTexts } from './reads/base'
 import { fetchMetagraph, fetchCommitments, type CommitmentReadOptions } from './metagraph'
 import { bindReadNamespace, type AccountsReadNamespace, type ChainReadNamespace, type SubnetsReadNamespace, type StakingReadNamespace, type EpochsReadNamespace, type HyperparametersReadNamespace, type DelegationReadNamespace, type NeuronsReadNamespace, type LeasingReadNamespace, type CollateralReadNamespace, type LocksReadNamespace, type IdentityReadNamespace, type WeightsReadNamespace, type GammaReadNamespace, type LendingReadNamespace, type PricesReadNamespace, type ReadBlock } from './read-namespaces'
 import type { ReadAddress } from './read-catalog'
@@ -661,12 +662,14 @@ export class BrowserChainClient {
     const blockHash = await this.resolveReadBlockHash(blockRef)
     const runtime = await this.runtimeAt(blockHash)
     const keys = runtime.storageKeyBatch(moduleName, itemName, sets)
-    const raw = await this.rpc('state_queryStorageAt', [keys.map(hex), blockHash])
+    const keyHexes = keys.map((key) => hex(key).toLowerCase())
+    const uniqueKeys = [...new Set(keyHexes)]
+    const raw = await this.rpc('state_queryStorageAt', [uniqueKeys, blockHash])
     const changes = ((raw as Array<{ changes?: Array<[string, string | null]> }>)[0]?.changes ?? [])
     const valueByKey = new Map(changes.map(([key, value]) => [key.toLowerCase(), value]))
     const entry = runtime.storageEntry(moduleName, itemName)
-    return keys.map((key) => {
-      const value = valueByKey.get(hex(key).toLowerCase())
+    return keyHexes.map((keyHex) => {
+      const value = valueByKey.get(keyHex)
       return decodeStorageValue<T>(runtime, entry, value)
     })
   }
@@ -2619,13 +2622,13 @@ export class SubnetsNamespace {
     if (native != null) {
       const blockHash = await this.client.resolveReadBlockHash(block)
       try {
-        return await native.metagraph(netuid, blockHash) as T
+        return decodeMetagraphTexts(await native.metagraph(netuid, blockHash) as T)
       } catch (error) {
         if (!this.client.hasArchiveFallback() || blockHash == null || !isPrunedState(error)) throw error
-        return this.client.archiveRuntimeCall<T>(runtimeApi.SubnetInfoRuntimeApi.get_metagraph, [netuid], blockHash)
+        return decodeMetagraphTexts(await this.client.archiveRuntimeCall<T>(runtimeApi.SubnetInfoRuntimeApi.get_metagraph, [netuid], blockHash))
       }
     }
-    return this.client.runtime<T>(runtimeApi.SubnetInfoRuntimeApi.get_metagraph, [netuid], block)
+    return decodeMetagraphTexts(await this.client.runtime<T>(runtimeApi.SubnetInfoRuntimeApi.get_metagraph, [netuid], block))
   }
 
   async hyperparameters<T = SubnetHyperparameters | null>(netuid: number, block?: number | string | null): Promise<T> {

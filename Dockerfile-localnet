@@ -86,7 +86,7 @@ RUN mkdir -p /scripts/specs
 ENV BUILD_BINARY=0
 ENV RUN_IN_DOCKER=1
 
-EXPOSE 30334 30335 30336 9944 9945 9946
+EXPOSE 30334 30335 30336 30337 9944 9945 9946 9947
 
 HEALTHCHECK --interval=5s --timeout=3s --start-period=90s --retries=6 \
   CMD ["/scripts/localnet_healthcheck.sh"]

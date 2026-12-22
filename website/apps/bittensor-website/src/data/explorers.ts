@@ -21,14 +21,6 @@ export const explorers: ExplorerCardData[] = [
     logoSrc: '/assets/explorers/taostats-logo.svg',
   },
   {
-    id: 'taoapp',
-    name: 'Tao App',
-    href: 'https://www.tao.app/explorer',
-    imageSrc: '/assets/explorers/taoapp-card.png',
-    leftIconSrc: '/assets/explorers/taoapp-logo-icon.svg',
-    logoSrc: '/assets/explorers/taoapp-logo-text.svg',
-  },
-  {
     id: 'backprop',
     name: 'Backprop',
     href: 'https://backprop.finance/screener',

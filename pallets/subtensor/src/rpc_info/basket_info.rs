@@ -3,7 +3,7 @@ extern crate alloc;
 use frame_support::pallet_prelude::{Decode, Encode};
 use frame_support::storage::{TransactionOutcome, with_transaction};
 use sp_runtime::DispatchError;
-use substrate_fixed::types::{I96F32, U64F64};
+use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 use subtensor_swap_interface::SwapHandler;
 
@@ -209,8 +209,10 @@ impl<T: Config> Pallet<T> {
     /// Summaries for every validator with an active basket (outstanding shares), the
     /// network-wide leaderboard in one call.
     pub fn get_all_validator_baskets() -> Vec<BasketSummary<T::AccountId>> {
-        BasketShares::<T>::iter_keys()
-            .map(|hotkey| Self::get_validator_basket_summary(&hotkey))
+        BasketShares::<T>::iter()
+            .filter_map(|(hotkey, shares)| {
+                (shares > 0).then(|| Self::get_validator_basket_summary(&hotkey))
+            })
             .collect()
     }
 
@@ -250,7 +252,7 @@ impl<T: Config> Pallet<T> {
     /// A coldkey's full basket portfolio: one beta-denominated position per validator on
     /// which it has owed beta.
     pub fn get_root_basket_portfolio(coldkey: &T::AccountId) -> Vec<BasketPosition<T::AccountId>> {
-        StakingHotkeys::<T>::get(coldkey)
+        Self::basket_hotkeys_for_coldkey(coldkey, None)
             .into_iter()
             .filter_map(|hotkey| Self::get_basket_position(&hotkey, coldkey))
             .collect()
@@ -262,7 +264,7 @@ impl<T: Config> Pallet<T> {
     pub fn get_root_basket_positions(
         coldkey: &T::AccountId,
     ) -> Vec<(T::AccountId, u64, TaoBalance)> {
-        StakingHotkeys::<T>::get(coldkey)
+        Self::basket_hotkeys_for_coldkey(coldkey, None)
             .into_iter()
             .filter_map(|hotkey| {
                 let owed_shares = Self::get_basket_owed_shares(&hotkey, coldkey)
@@ -330,7 +332,69 @@ pub struct BasketClaimPreview<AccountId: TypeInfo + Encode + Decode> {
     pub flushed_credits: u32,
 }
 
+/// What one `redeem_basket` call would do right now for a holder redeeming `shares` (or all
+/// owed shares when `None`) directly to free TAO. Computed the same way as `redeem_basket`
+/// under a rolled-back transaction: pending deposits are flushed, debts settled, sub-threshold
+/// holdings consolidated, and dust skip rules applied to the exact requested slice. Excludes
+/// separately owed deferred dividends and does not apply `RootClaimableThreshold`.
+#[freeze_struct("32ded77ef1a0d78d")]
+#[derive(Decode, Encode, PartialEq, Eq, Clone, Debug, TypeInfo)]
+pub struct BasketRedeemPreview<AccountId: TypeInfo + Encode + Decode> {
+    pub hotkey: AccountId,
+    /// The holder's total owed shares on this validator after pending credits are flushed
+    /// (capped at the outstanding supply).
+    pub owed_shares: u64,
+    /// The exact raw share count quoted by this preview (`shares.unwrap_or(owed_shares)`).
+    pub shares: u64,
+    /// Gross pro-rata realizable entitlement of `shares`: `shares × NAV / P` before dust skips.
+    pub gross_tao: TaoBalance,
+    /// What `redeem_basket` would pay to free balance: `shares` entitlement excluding skipped
+    /// dust slices.
+    pub redeemable_tao: TaoBalance,
+    /// Estimated value of skipped dust slices left in the fund for the remaining holders.
+    pub forfeited_tao_est: TaoBalance,
+    /// Fund rows scanned.
+    pub rows: u32,
+    /// Rows redeemed (sold or transferred from root cash) or written off.
+    pub rows_to_sell: u32,
+    /// Rows skipped as dust.
+    pub dust_rows: u32,
+    /// Sub-threshold rows consolidated into root cash first.
+    pub swept: u32,
+}
+
 impl<T: Config> Pallet<T> {
+    /// Dust-aware redemption preview for `shares` (or all owed shares when `None`) on one
+    /// validator; `None` when the redemption would fail (`AmountTooLow`,
+    /// `NotEnoughStakeToWithdraw`, `RootClaimTooHeavy`, `BasketDepositPending`,
+    /// `BetaBasketSeedInProgress`, or a zero-payout slice).
+    pub fn get_basket_redeem_preview(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        shares: Option<u64>,
+    ) -> Option<BasketRedeemPreview<T::AccountId>> {
+        with_transaction(|| {
+            TransactionOutcome::Rollback(Ok::<_, DispatchError>(Self::preview_basket_redeem(
+                hotkey, coldkey, shares,
+            )))
+        })
+        .ok()
+        .flatten()
+    }
+
+    fn preview_basket_redeem(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        shares: Option<u64>,
+    ) -> Option<BasketRedeemPreview<T::AccountId>> {
+        Self::ensure_beta_basket_seed_idle().ok()?;
+        Self::root_claim_hotkey_work(hotkey)?;
+        let mut outcome = crate::staking::RootClaimOutcome::default();
+        Self::try_do_redeem_basket(coldkey, hotkey, shares, TaoBalance::ZERO, &mut outcome)
+            .ok()
+            .map(|(preview, _)| preview)
+    }
+
     /// Dust-aware claim preview for one staker on one validator; `None` when the staker has
     /// no owed shares or deferred dividends there, or the fund cannot be valued.
     pub fn get_basket_claim_preview(
@@ -404,13 +468,15 @@ impl<T: Config> Pallet<T> {
         let dust_rows = rows.iter().filter(|row| row.dust).count() as u32;
         let basket_accrued = Self::basket_payout_from(owed_shares, nav, shares_total);
         let basket_redeemable = Self::basket_payout_from(owed_shares, redeemable_nav, shares_total);
-        let basket_redeems = deferred_tao == 0
-            || rows.iter().any(|row| row.terminal_garbage)
-            || (basket_redeemable > 0
-                && I96F32::saturating_from_num(basket_redeemable)
-                    >= RootClaimableThreshold::<T>::get(NetUid::ROOT));
+        let has_terminal_garbage = rows.iter().any(|row| row.terminal_garbage);
+        let basket_redeems =
+            Self::basket_claim_redeems(basket_redeemable, has_terminal_garbage, false);
         let (basket_redeemable, forfeited, rows_to_sell, dust_rows) = if basket_redeems {
             (basket_redeemable, forfeited, rows_to_sell, dust_rows)
+        } else if deferred_tao == 0 && basket_redeemable == 0 {
+            // All-dust no-op: keep `dust_rows` and `forfeited` so callers see why
+            // `redeemable_tao` is zero.
+            (0, forfeited, 0, dust_rows)
         } else {
             (0, 0, 0, 0)
         };

@@ -78,7 +78,6 @@
 }
 
 .card[data-id='backprop'] .image,
-.card[data-id='taoapp'] .image,
 .card[data-id='taoxyz'] .image,
 .card[data-id='bittensorai'] .image {
   filter: brightness(1.15);
@@ -212,16 +211,6 @@
 .card[data-id='taobot'] .rightLogo {
   width: 30.469cqw;
   height: 5.816cqw;
-}
-
-.card[data-id='taoapp'] .leftIcon {
-  width: 6.587cqw;
-  height: 5.688cqw;
-}
-
-.card[data-id='taoapp'] .rightLogo {
-  width: 29.616cqw;
-  height: 9.872cqw;
 }
 
 .card[data-id='taoxyz'] .leftIcon {

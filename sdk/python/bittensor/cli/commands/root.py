@@ -21,7 +21,8 @@ from rich.console import Console
 from ..._generated import storage
 from ...balance import Balance
 from ...basket_index import age_days, index_level, normalize_positions
-from ...intents import ALL, ClaimRootWithHotkey, RootRegister, StakeIntoBasket
+from ...intents import ALL, ClaimRootWithHotkey, RedeemBasket, RootRegister, StakeIntoBasket
+from ...intents._money import beta_amount, gamma_units
 from ...receiving import parse_recipient
 from ...settings import guide_docs_url
 from ..context import AppContext, address_cli_name, ctx_of, ss58_param_help
@@ -449,9 +450,6 @@ def _claim_position(
     facts (accrued, rate, redeem estimate, destination) render as the
     "Claim" stage of the pre-sign review card.
     """
-    # Chain positions use AccountIds; the CLI selector may retain a public
-    # receiving descriptor. This is an identity lookup, not a payment target.
-    hotkey = parse_recipient(hotkey).account
     with app_ctx.output.activity("reading your position…"):
         if accrued is None:
             positions = app_ctx.run(lambda c: fetch_root_positions(c, owner))
@@ -495,6 +493,41 @@ def _claim_position(
     )
 
 
+def _resolve_root_position_target(
+    app_ctx: AppContext,
+    console: Console,
+    hotkey_ss58: Optional[str],
+    coldkey_ss58: Optional[str],
+):
+    """Resolve ``(hotkey, owner, chosen_position)`` for ``root claim`` and ``root redeem``."""
+    if hotkey_ss58 is not None:
+        hotkey = parse_recipient(app_ctx.resolve_address("hotkey_ss58", hotkey_ss58)).account
+        wallet_name, owner = resolve_position_wallet(app_ctx, coldkey_ss58)
+        app_ctx.wallet_name = wallet_name
+        app_ctx.wallet_given = True
+        return hotkey, owner, None
+
+    if not interactive(app_ctx):
+        app_ctx.output.error(
+            "missing required option: `--hotkey`",
+            help="pass `--hotkey`, or run on a terminal to pick a root position",
+        )
+        raise typer.Exit(2)
+
+    # Resolve the wallet before any chain read: the resolver may prompt, and a
+    # prompt under a live query spinner cannot take input (same as root list).
+    wallet_name, owner = resolve_position_wallet(app_ctx, coldkey_ss58)
+    app_ctx.wallet_name = wallet_name
+    app_ctx.wallet_given = True
+
+    with app_ctx.output.activity("reading root positions…"):
+        positions = app_ctx.run(lambda c: fetch_root_positions(c, owner))
+    chosen = pick_claim_hotkey(console, app_ctx, positions, flag="--hotkey")
+    record_answers(["--hotkey", chosen.hotkey])
+    console.print()  # one blank line between the picker and what follows
+    return chosen.hotkey, owner, chosen
+
+
 @app.command("claim")
 @with_tx_globals
 def root_claim(
@@ -525,36 +558,15 @@ def root_claim(
     free TAO cannot cover the reserve.
     """
     app_ctx: AppContext = ctx_of(ctx)
-    console = Console()
-
-    if hotkey_ss58 is not None:
-        hotkey = app_ctx.resolve_address("hotkey_ss58", hotkey_ss58)
-        wallet_name, owner = resolve_position_wallet(app_ctx, coldkey_ss58)
-        app_ctx.wallet_name = wallet_name
-        app_ctx.wallet_given = True
-        _claim_position(app_ctx, hotkey=hotkey, owner=owner)
-        return
-
-    if not interactive(app_ctx):
-        app_ctx.output.error(
-            "missing required option: `--hotkey`",
-            help="pass `--hotkey`, or run on a terminal to pick a root position",
-        )
-        raise typer.Exit(2)
-
-    # Resolve the wallet before any chain read: the resolver may prompt, and a
-    # prompt under a live query spinner cannot take input (same as root list).
-    wallet_name, owner = resolve_position_wallet(app_ctx, coldkey_ss58)
-    app_ctx.wallet_name = wallet_name
-    app_ctx.wallet_given = True
-
-    with app_ctx.output.activity("reading root positions…"):
-        positions = app_ctx.run(lambda c: fetch_root_positions(c, owner))
-    chosen = pick_claim_hotkey(console, app_ctx, positions, flag="--hotkey")
-    record_answers(["--hotkey", chosen.hotkey])
-    console.print()  # one blank line between the picker and what follows
-
-    _claim_position(app_ctx, hotkey=chosen.hotkey, owner=owner, accrued=chosen.accrued)
+    hotkey, owner, chosen = _resolve_root_position_target(
+        app_ctx, Console(), hotkey_ss58, coldkey_ss58
+    )
+    _claim_position(
+        app_ctx,
+        hotkey=hotkey,
+        owner=owner,
+        accrued=chosen.accrued if chosen is not None else None,
+    )
 
 
 def _allocate_review(
@@ -678,6 +690,113 @@ def root_allocate(
         resolved,
         name=chosen.get("name"),
         beta_price_tao=chosen.get("beta_price_tao"),
+    )
+
+
+@app.command("redeem")
+@with_tx_globals
+def root_redeem(
+    ctx: typer.Context,
+    shares: Optional[str] = typer.Option(
+        None,
+        "--shares",
+        help="Beta shares to redeem (1 β = 10^9 raw units), or `all` for your owed balance.",
+    ),
+    all_shares: bool = typer.Option(
+        False,
+        "--all",
+        help="Redeem all owed beta shares on this validator (same as `--shares all`).",
+    ),
+    hotkey_ss58: Optional[str] = typer.Option(
+        None,
+        address_cli_name("hotkey_ss58"),
+        help="Validator whose basket shares to redeem. Omit on a terminal to pick a position.",
+    ),
+    coldkey_ss58: Optional[str] = typer.Option(
+        None,
+        address_cli_name("coldkey_ss58"),
+        help=ss58_param_help("coldkey_ss58"),
+    ),
+    max_slippage: float = typer.Option(
+        root_swap.DEFAULT_MAX_SLIPPAGE_PCT,
+        "--max-slippage",
+        min=0.0,
+        max=100.0,
+        help="Payout floor in percent of the quoted TAO "
+        "(`BasketMinOutNotMet` below it; 100 disables).",
+    ),
+):
+    """Redeem basket shares (β) from a validator's fund directly to free TAO."""
+    app_ctx: AppContext = ctx_of(ctx)
+    hotkey, owner, _ = _resolve_root_position_target(app_ctx, Console(), hotkey_ss58, coldkey_ss58)
+    resolved = resolve_all_amount(app_ctx, shares, all_shares, flag="--shares")
+    normalized = beta_amount(resolved, allow_all=True)
+    shares_raw = None if normalized == ALL else gamma_units(normalized)
+
+    async def _preview_context(client):
+        preview = await client.read(
+            "basket_redeem_preview",
+            hotkey_ss58=hotkey,
+            coldkey_ss58=owner,
+            shares_raw=shares_raw,
+        )
+        name = local_address_names(app_ctx.wallet_path).get(hotkey)
+        if name is None:
+            name = (await chain_identity_names(client, [hotkey])).get(hotkey)
+        return preview, name
+
+    with app_ctx.output.activity("quoting your redemption…"):
+        preview, name = app_ctx.run(_preview_context)
+
+    if preview is None:
+        detail = (
+            f"no redeemable basket shares on {hotkey}"
+            if shares_raw is None
+            else f"cannot redeem {normalized} β from {hotkey} (exceeds owed shares or unavailable)"
+        )
+        app_ctx.output.error(detail)
+        raise typer.Exit(1)
+
+    expected_out = preview["redeemable_tao"]
+    floor = root_swap._min_amount_out(expected_out, max_slippage)
+    app_ctx.output.name_address(hotkey, name)
+    label = name or f"{hotkey[:8]}…"
+    qty = f"{preview['beta']:,.4f} β ({preview['shares_raw']:,} raw)"
+    rows: list[tuple] = [
+        ("wallet", owner),
+        ("validator", hotkey),
+        ("redeem", f"ALL ({qty})" if normalized == ALL else qty),
+        ("remaining", f"{preview['remaining_beta']:,.4f} β"),
+        ("expected out", f"~{expected_out}"),
+    ]
+    if preview["dust_rows"] > 0:
+        rows.append(
+            (
+                "dust skipped",
+                f"{preview['dust_rows']} row(s), ~{preview['forfeited_tao_est']} left in fund",
+            )
+        )
+    rows.extend(
+        [
+            (
+                "minimum out",
+                f"{floor} (expected less {max_slippage:g}% max slippage; rolls back below this)",
+            ),
+            ("destination", "free balance (wallet)"),
+            (
+                "note",
+                "root stake and any withdrawal hold stay untouched; deferred dividends remain "
+                "claimable with btcli root claim",
+                "dim",
+            ),
+        ]
+    )
+    app_ctx.submit(
+        RedeemBasket(hotkey_ss58=hotkey, shares=normalized, min_tao_out=floor),
+        summary=(
+            f"redeem {preview['beta']:,.4f} β from {label}'s fund for ~{expected_out} to wallet"
+        ),
+        card_sections=[("Redeem", rows)],
     )
 
 

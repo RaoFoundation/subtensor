@@ -88,7 +88,7 @@ describeSuite({
 
                 // Sign with short mortality (must be ≤ MAX_SHIELD_ERA_PERIOD=8 to pass
                 // CheckMortality validation). The tx enters the pool but no proposer
-                // will include it (tampered key_hash doesn't match PendingKey).
+                // will include it (tampered key_hash doesn't match any author's key).
                 const signedHex = await tx.sign(getSignerFromKeypair(mortalitySender), {
                     nonce,
                     mortality: { mortal: true, period: 8 },

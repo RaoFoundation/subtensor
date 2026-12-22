@@ -59,10 +59,7 @@ describeSuite({
             id: "T01",
             title: "LimitBuy submitted via MEVShield submit_encrypted is decrypted and executed in the same block",
             test: async () => {
-                // Use PendingKey — this is the key the current block's proposer checks against.
-                // NextKey is one rotation ahead; encrypting with it would require waiting an extra
-                // block for it to advance to PendingKey, which doesn't happen automatically in
-                // manual-seal mode.
+                // On the dev node PendingKey is the proposer's own fixed key.
                 const pendingKeyRaw = await polkadotJs.query.mevShield.pendingKey();
                 if ((pendingKeyRaw as any).isNone)
                     throw new Error("MEVShield PendingKey not available — create more blocks first");

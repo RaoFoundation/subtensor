@@ -111,9 +111,11 @@ Two ways in:
 
 A claim
 ([`claim-root-with-hotkey`](/docs/tx/claim-root-with-hotkey),
-`btcli root claim`) sells your slice of the pile and stakes the TAO onto
-your root. It does not land in your free balance. Unstake from netuid 0
-after that if you want cash.
+`btcli root claim`) sells your whole slice of the pile and stakes the TAO
+onto your root. A redemption
+([`redeem-basket`](/docs/tx/redeem-basket), `btcli root redeem`) burns
+part or all of your β and pays the TAO straight to your free balance,
+leaving root stake and any root hold untouched.
 
 Nothing auto-claims. Unclaimed β just sits there.
 
