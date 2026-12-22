@@ -7,6 +7,7 @@ description: Design of the canonical cross-chain rails and the bridge between Ba
 
 This document is the design of the canonical rails as they are built in this repository.
 It replaces `docs/canonical-rails-design.md` of the earlier demo (PR 3110).
+[`canonical-bridge.md`](./canonical-bridge.md) is the map of the bridge's architecture: its parts, keys and message paths.
 [`AUDIT.md`](https://github.com/RaoFoundation/subtensor/blob/main/AUDIT.md) lists the
 trust assumptions, the admin powers, the invariants and the known risks.
 
