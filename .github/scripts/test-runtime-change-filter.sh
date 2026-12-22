@@ -66,11 +66,14 @@ assert_classification rust-toolchain.toml "$runtime_and_sdk"
 assert_classification $'README.md\nsdk/python/example.py' "$docs_and_python"
 assert_classification $'README.md\nnode/src/renamed-service.rs' "$runtime_and_sdk"
 
-# The snapshot-backed clone split must remain fail-closed: both independent
+# The snapshot-backed clone split must remain fail-closed: all independent
 # phases run when a trusted artifact exists, while planner/fresh-state fallback
 # preserves the complete sequential suite. These are static workflow contract
 # checks; snapshot selection itself is exercised by test-snapshot-artifact.sh.
-grep -Fq 'matrix={"phase":["pristine","remaining"]}' "$runtime_workflow"
+phases=$(sed -n 's/^const CLONE_REGRESSION_PHASES = \(\[.*\]\) as const;$/\1/p' \
+  "$script_dir/../../clones/js-tests/scripts/run-clone-regressions.ts" | tr -d ' ')
+[[ "$phases" == *'"pristine"'* ]]
+grep -Fq "matrix={\"phase\":$phases}" "$runtime_workflow"
 grep -Fq 'matrix={"phase":["combined"]}' "$runtime_workflow"
 grep -Fq "needs.clone-plan.outputs.matrix || '{\"phase\":[\"combined\"]}'" "$runtime_workflow"
 grep -Fq './clones/scripts/run-clone-regression-phase.sh "${{ matrix.phase }}"' "$runtime_workflow"

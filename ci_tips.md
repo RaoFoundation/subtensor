@@ -389,7 +389,7 @@ PR fights every other open PR. Two in-flight PRs must not claim the
 same number. A missing bump on a release PR means the release train
 builds and then no-ops at every deploy guard.
 
-### `clone-upgrade (pristine|remaining|combined)` and
+### `clone-upgrade (pristine|emission|staking|combined)` and
 `Sudo-upgrade mainnet clone and test`
 
 **What it is:** CI builds a Linux release node, sudo-upgrades a copy
@@ -398,19 +398,19 @@ and (when relevant) SDK metadata drift against that upgraded chain.
 
 **Phases:**
 
-- Snapshot available: `pristine` and `remaining` run in parallel.
+- Snapshot available: `pristine`, `emission` and `staking` run in parallel.
 - Live scrape or `fresh-mainnet-clone` label: one `combined` job.
-- **`pristine` does not run the SDK drift gate.** It can pass while
-  `_generated/` is stale. `remaining` (or the end of `combined`) is
+- **`pristine` and `staking` do not run the SDK drift gate.** They can
+  pass while `_generated/` is stale. `emission` (or `combined`) is
   the metadata check.
-- `remaining` / end of `combined` runs
+- `emission` / `combined` runs
   `uv run python -m codegen.check --drift ws://127.0.0.1:9944`
   when the path classifier sets `sdk_drift`.
 
 The required name is **`Sudo-upgrade mainnet clone and test`**.
 That is a fan-in job. If a sibling clone job is `failure`, this
 gate dies in about 3 seconds with `CLONE: failure`. That is not a
-second product bug. Open the inner `clone-upgrade (remaining)` log.
+second product bug. Open the inner `clone-upgrade (emission)` log.
 
 If clone is skipped because the **build** failed, the gate is red.
 If clone is skipped because of `skip-clone-upgrade` or a docs-only
