@@ -22,6 +22,7 @@ import { maximumShieldedCiphertextSize, shieldedCiphertextSize, validateShielded
 import { callNeedsDecode, composeShieldCarrierDescriptor, inspectRawCallShielding, resolveCarrierTarget, resolveShieldCarrierFeePayer, validateCarrierOptions } from './shield-carrier'
 import { MultisigCallCache, prepareMultisigApproval, type MultisigApprovalRequest } from './multisig-workflow'
 import { UpgradeClient, type UpgradeAdapter } from './upgrade'
+import { createMessagingClient, type MessagingClient } from './messaging'
 import { bindReadNamespace, type AccountsReadNamespace, type SubnetsReadNamespace, type StakingReadNamespace, type NeuronsReadNamespace, type ChainReadNamespace, type EpochsReadNamespace, type HyperparametersReadNamespace, type DelegationReadNamespace, type LeasingReadNamespace, type CollateralReadNamespace, type LocksReadNamespace, type IdentityReadNamespace, type WeightsReadNamespace, type GammaReadNamespace, type LendingReadNamespace, type PricesReadNamespace } from './read-namespaces'
 import {
   Runtime, initBrowser, publicKeyFromSs58, accountIdFromEcdsaPublic, ss58FromPublic, verifySignature, verifyStrict,
@@ -103,6 +104,7 @@ export class Client {
   readonly gamma: GammaReadNamespace = bindReadNamespace({}, 'Gamma', block => this.at(block)) as GammaReadNamespace
   readonly lending: LendingReadNamespace = bindReadNamespace({}, 'Lending', block => this.at(block)) as LendingReadNamespace
   readonly prices: PricesReadNamespace = bindReadNamespace({}, 'Prices & swaps', block => this.at(block)) as PricesReadNamespace
+  readonly messaging: MessagingClient = createMessagingClient(this as any, { publicKeyFromSs58, ss58FromPublic })
   readonly transport: JsonRpcTransport
   readonly network: string
   private genesis?: string

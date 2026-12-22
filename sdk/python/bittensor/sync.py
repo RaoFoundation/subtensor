@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import threading
 import weakref
 from datetime import datetime
@@ -98,19 +99,43 @@ class _Loop:
 
 
 class _SyncNamespace:
-    """Wraps an async namespace, turning each coroutine method into a blocking call.
+    """Wraps an async namespace, turning coroutine and async-generator methods into blocking calls.
 
     Non-coroutine attributes (plain methods, properties) pass through untouched
     instead of being fed to the event loop, so a sync method added to a
     namespace later cannot break the facade.
     """
 
-    def __init__(self, target: Any, call: Callable[[Any], Any]):
+    def __init__(
+        self,
+        target: Any,
+        call: Callable[[Any], Any],
+        loop: Optional[Callable[[], Optional[_Loop]]] = None,
+    ):
         self._target = target
         self._call = call
+        self._loop_getter = loop
 
     def __getattr__(self, name: str):
         attr = getattr(self._target, name)
+        if inspect.isasyncgenfunction(attr):
+
+            def gen_wrapper(*args, **kwargs):
+                agen = attr(*args, **kwargs)
+                try:
+                    while True:
+                        try:
+                            yield self._call(agen.__anext__())
+                        except StopAsyncIteration:
+                            return
+                finally:
+                    loop = self._loop_getter() if self._loop_getter is not None else None
+                    if loop is None or not loop.is_shutdown:
+                        self._call(agen.aclose())
+
+            gen_wrapper.__name__ = name
+            gen_wrapper.__doc__ = attr.__doc__
+            return gen_wrapper
         if not asyncio.iscoroutinefunction(attr):
             return attr
 
@@ -118,7 +143,11 @@ class _SyncNamespace:
             return self._call(attr(*args, **kwargs))
 
         wrapper.__name__ = name
+        wrapper.__doc__ = attr.__doc__
         return wrapper
+
+    def __dir__(self):
+        return dir(self._target)
 
 
 class SyncSnapshot:
@@ -251,7 +280,12 @@ class SyncClient:
         self.staking = _SyncNamespace(self._client.staking, self._call)
         self.subnets = _SyncNamespace(self._client.subnets, self._call)
         self.weights = _SyncNamespace(self._client.weights, self._call)
-        self.limit_orders = _SyncNamespace(self._client.limit_orders, self._call)
+        self.limit_orders = _SyncNamespace(
+            self._client.limit_orders, self._call, lambda: self._loop_thread
+        )
+        self.messaging = _SyncNamespace(
+            self._client.messaging, self._call, lambda: self._loop_thread
+        )
 
     # Lifecycle ----------------------------------------------------------------
 

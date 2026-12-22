@@ -583,6 +583,46 @@ export const READ_CATALOG = [
     "summary": "Emission split between mechanisms on a subnet."
   },
   {
+    "name": "messaging_budget",
+    "category": "Identity & commitments",
+    "params": {
+      "account_ss58": "string"
+    },
+    "defaults": {},
+    "summary": "In-window statement-store byte quota for an account."
+  },
+  {
+    "name": "messaging_can_post",
+    "category": "Identity & commitments",
+    "params": {
+      "account_ss58": "string",
+      "netuid": "integer",
+      "channel_id": "integer"
+    },
+    "defaults": {
+      "netuid": null,
+      "channel_id": 0
+    },
+    "summary": "Whether an account satisfies a public channel's PostRule."
+  },
+  {
+    "name": "messaging_can_sign",
+    "category": "Identity & commitments",
+    "params": {
+      "author_ss58": "string",
+      "signer_ss58": "string"
+    },
+    "defaults": {},
+    "summary": "Whether signer may sign messaging statements on behalf of author."
+  },
+  {
+    "name": "messaging_spaces",
+    "category": "Identity & commitments",
+    "params": {},
+    "defaults": {},
+    "summary": "All live public messaging spaces (general + every active non-root subnet)."
+  },
+  {
     "name": "metagraph",
     "category": "Subnets",
     "params": {
@@ -1292,6 +1332,10 @@ export interface ReadParams {
   mech_weight_delegate: { netuid: number; mechid?: number; hotkey_ss58?: ReadAddress | null }
   mechanism_count: { netuid: number }
   mechanism_emission_split: { netuid: number }
+  messaging_budget: { account_ss58: ReadAddress }
+  messaging_can_post: { account_ss58: ReadAddress; netuid?: number | null; channel_id?: number }
+  messaging_can_sign: { author_ss58: ReadAddress; signer_ss58: ReadAddress }
+  messaging_spaces: {  }
   metagraph: { netuid: number }
   mev_shield_next_key: {  }
   min_allowed_weights: { netuid: number }

@@ -12,6 +12,7 @@ from .balance import Balance
 from .metagraph import CommitmentEncoding, Metagraph, NeuronCommitment
 from .reads.delegation import DelegateInfo, DelegatedStake
 from .reads.identity import ChannelCommitment, Commitment
+from .reads.messaging import MessagingSpaceInfo
 from .reads.neurons import Neuron
 from .reads.prices import SwapQuote
 from .reads.staking import StakePosition, StakeValuation
@@ -358,6 +359,18 @@ class Identity(_ReadNamespace):
 
     async def identity(self, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
         """The on-chain identity of a coldkey (name, links, description), or None."""
+
+    async def messaging_budget(self, account_ss58: str, *, block: Optional[int] = None) -> int:
+        """In-window statement-store byte quota for an account."""
+
+    async def messaging_can_post(self, account_ss58: str, netuid: Optional[int] = None, channel_id: int = 0, *, block: Optional[int] = None) -> bool:
+        """Whether an account satisfies a public channel's PostRule."""
+
+    async def messaging_can_sign(self, author_ss58: str, signer_ss58: str, *, block: Optional[int] = None) -> bool:
+        """Whether signer may sign messaging statements on behalf of author."""
+
+    async def messaging_spaces(self, *, block: Optional[int] = None) -> list[MessagingSpaceInfo]:
+        """All live public messaging spaces (general + every active non-root subnet)."""
 
     async def revealed_commitment(self, netuid: int, hotkey_ss58: str, *, block: Optional[int] = None) -> Any:
         """The revealed (timelock-decrypted) commitment for a hotkey on a subnet, or None."""

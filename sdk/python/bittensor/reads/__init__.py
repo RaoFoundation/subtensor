@@ -25,6 +25,7 @@ from . import (  # noqa: F401  (imported for registration side effects)
     leasing,
     lending,
     locks,
+    messaging,
     neurons,
     prices,
     root,
@@ -36,6 +37,7 @@ from .accounts import balance, balances, existential_deposit
 from .base import REGISTRY, Grouped, Matrix, ReadSpec, dispatch, list_reads, read
 from .delegation import DelegatedStake, DelegateInfo
 from .identity import Commitment
+from .messaging import MessagingChannelInfo, MessagingSpaceInfo
 from .neurons import Neuron
 from .prices import SwapQuote
 from .staking import StakePosition, StakeValuation, stake, stake_for_coldkey
@@ -48,6 +50,8 @@ __all__ = [
     "DelegatedStake",
     "Grouped",
     "Matrix",
+    "MessagingChannelInfo",
+    "MessagingSpaceInfo",
     "Neuron",
     "ReadSpec",
     "StakePosition",

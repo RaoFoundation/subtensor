@@ -544,6 +544,11 @@ DESCRIPTIONS: dict[str, str] = {
         "`AdminUtils.sudo_set_staker_yield_half_life_blocks` refuses `blocks < 1`; the "
         "live value is in `StakerYieldHalfLifeBlocks` (default 50_400 ≈ 7 days)."
     ),
+    "InvalidMessagingSpace": (
+        "The messaging space configuration passed to `set_messaging_space` was invalid: channels "
+        "must be non-empty (up to 32) with strictly ascending u16 IDs and printable UTF-8 names "
+        "(1..=32 bytes), and moderators must contain at most 16 unique accounts."
+    ),
     "InvalidVotingPowerEmaAlpha": (
         "The alpha passed to set the voting power EMA exceeds 10^18, which represents 1.0. "
         "Check the `alpha` argument to sudo_set_voting_power_ema_alpha; it must be at most "

@@ -69,6 +69,7 @@ from .limit_orders import (
     ExecuteOrders,
 )
 from .lock import LockStake, MoveLock, SetPerpetualLock, SetRejectLockedAlpha
+from .messaging import SetMessagingSpace
 from .multisig import (
     MultisigApprove,
     MultisigCancel,
@@ -223,6 +224,7 @@ __all__ = [
     "SetLongingEnabled",
     "SetMechWeightDelegate",
     "SetMechanismCount",
+    "SetMessagingSpace",
     "SetMinCollateral",
     "SetPerpetualLock",
     "SetRejectLockedAlpha",

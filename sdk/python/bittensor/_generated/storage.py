@@ -335,6 +335,7 @@ class SubtensorModule:
     Prometheus = Item('SubtensorModule', 'Prometheus', 'PrometheusInfo')
     Services = Item('SubtensorModule', 'Services', 'ServiceInfo')
     IdentitiesV2 = Item('SubtensorModule', 'IdentitiesV2', 'ChainIdentityV2')
+    MessagingSpaces = Item('SubtensorModule', 'MessagingSpaces', 'MessagingSpaceConfig')
     SubnetIdentitiesV3 = Item('SubtensorModule', 'SubnetIdentitiesV3', 'SubnetIdentityV3')
     TransactionKeyLastBlock = Item('SubtensorModule', 'TransactionKeyLastBlock', 'u64')
     LastTxBlock = Item('SubtensorModule', 'LastTxBlock', 'u64')

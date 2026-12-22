@@ -32,6 +32,15 @@ pub fn policy_evaluate(operation: String, input: String) -> String {
     bittensor_core::policy::evaluate_json(&operation, &input)
 }
 
+#[napi(js_name = "messagingCall")]
+pub fn messaging_call(
+    operation: String,
+    input: String,
+    signer: Option<&keys::NativeKeypair>,
+) -> String {
+    bittensor_core::messaging::dispatch_json(&operation, &input, signer.map(|kp| &kp.inner))
+}
+
 #[napi(object)]
 pub struct NativeCoreValueField {
     pub name: String,

@@ -92,7 +92,7 @@ export const INTENT_CATALOG = [
         },
         "proxy_type": {
           "type": "string",
-          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
+          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending, Messaging. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
         },
         "delay": {
           "type": "integer",
@@ -1114,7 +1114,7 @@ export const INTENT_CATALOG = [
       "properties": {
         "proxy_type": {
           "type": "string",
-          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
+          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending, Messaging. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
         },
         "delay": {
           "type": "integer",
@@ -4715,6 +4715,56 @@ export const INTENT_CATALOG = [
     "mev_shield_required": false,
     "all_amount_fields": [],
     "defaults": {},
+    "money_fields": []
+  },
+  {
+    "name": "set_messaging_space",
+    "summary": "Configure channels and extra moderators for a public messaging space.",
+    "description": "Configure channels and extra moderators for a public messaging space.\n\n`netuid=None` targets the general space (requires Root/Sudo); `netuid=<int>`\ntargets that subnet's space (requires subnet owner or lease beneficiary).",
+    "signer": "coldkey",
+    "origin": "subnet_owner",
+    "verify": null,
+    "wraps": [
+      [
+        "SubtensorModule",
+        "set_messaging_space"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/set-messaging-space",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "1..=32 channels sorted by ascending u16 id: [{'id': 0, 'name': 'general', 'post': 'Staked'}]."
+        },
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet netuid, or None/null for the general space (root-only)."
+        },
+        "moderators": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Up to 16 unique extra moderator SS58 addresses."
+        }
+      },
+      "required": [
+        "channels"
+      ],
+      "additionalProperties": false
+    },
+    "mev_shield_default": false,
+    "mev_shield_required": false,
+    "all_amount_fields": [],
+    "defaults": {
+      "netuid": null,
+      "moderators": []
+    },
     "money_fields": []
   },
   {

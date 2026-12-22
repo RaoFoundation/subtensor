@@ -1,6 +1,8 @@
 export { SubmissionUncertainError, SubmissionNotSentError } from './transport'
 export { evaluatePolicy, policyEvaluate } from './policy'
 import { configurePolicyWasm } from './policy-wasm'
+export * from './messaging'
+import { configureMessagingWasm } from './messaging-wasm'
 import type {
   ModuleError,
   ScaleValue,
@@ -132,6 +134,8 @@ export type BrowserMetadataIr = RustMetadataIr
 
 export interface BrowserWasmModule {
   policyEvaluate(operation: string, input: string): string
+  messagingCall(operation: string, input: string): string
+  messagingCallSigned(operation: string, input: string, signer: BrowserWasmKeypair): string
   decodeReceivingAddress(address: string): Uint8Array
   encodeReceivingAddress(descriptor: Uint8Array): string
   verifyAuthorization(proof: Uint8Array, payload: Uint8Array, descriptor: Uint8Array, generation: bigint, commitment: Uint8Array, account?: Uint8Array | null): boolean
@@ -492,6 +496,11 @@ export async function initBrowser(
       }
       wasmSync = () => module
       configurePolicyWasm((operation, input) => module.policyEvaluate(operation, input))
+      configureMessagingWasm((operation, input, signer) =>
+        signer != null
+          ? module.messagingCallSigned(operation, input, signer as BrowserWasmKeypair)
+          : module.messagingCall(operation, input),
+      )
       return module
     })
   }
@@ -1122,6 +1131,10 @@ export class Keypair
       this,
       sanitizeMetadata({ ...(metadataStore.get(this) ?? {}), ...meta }),
     )
+  }
+
+  wasmHandle(): BrowserWasmKeypair {
+    return this.handle
   }
 }
 

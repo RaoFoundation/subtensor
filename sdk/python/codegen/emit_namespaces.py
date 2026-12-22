@@ -43,6 +43,7 @@ _TYPE_MODULES = (
     "bittensor.metagraph",
     "bittensor.reads.delegation",
     "bittensor.reads.identity",
+    "bittensor.reads.messaging",
     "bittensor.reads.neurons",
     "bittensor.reads.prices",
     "bittensor.reads.staking",

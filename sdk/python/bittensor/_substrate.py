@@ -227,6 +227,16 @@ class Substrate(Protocol):
         """Stream decoded block headers as they are produced (or finalized)."""
         ...
 
+    async def rpc_request(self, method: str, params: Optional[list] = None) -> Any:
+        """Send a raw JSON-RPC request and return its ``result``."""
+        ...
+
+    def rpc_subscribe(
+        self, method: str, params: Optional[list], unsubscribe_method: str
+    ) -> AsyncIterator[Any]:
+        """Open a raw JSON-RPC subscription and yield each notification's ``result``."""
+        ...
+
     async def events(self, block_hash: Optional[str] = None) -> list[dict]:
         """Decoded ``System.Events`` records for a block."""
         ...
@@ -671,6 +681,20 @@ class RpcSubstrate:
         try:
             async for header in self.raw.subscribe_heads(finalized=finalized):
                 yield {"header": header}
+        except SubstrateRequestException as error:
+            raise _public_request_error(error) from error
+
+    async def rpc_request(self, method: str, params: Optional[list] = None) -> Any:
+        """Send a raw JSON-RPC request and return its ``result``."""
+        return await self._read(lambda raw: raw.rpc_request(method, params))
+
+    async def rpc_subscribe(
+        self, method: str, params: Optional[list], unsubscribe_method: str
+    ) -> AsyncIterator[Any]:
+        """Open a raw JSON-RPC subscription and yield each notification's ``result``."""
+        try:
+            async for item in self.raw.subscribe_rpc(method, params, unsubscribe_method):
+                yield item
         except SubstrateRequestException as error:
             raise _public_request_error(error) from error
 

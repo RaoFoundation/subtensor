@@ -2654,3 +2654,14 @@ class SubstrateConnection:
     async def rpc_request(self, method: str, params: Optional[list] = None) -> Any:
         """Raw JSON-RPC request; returns the ``result``."""
         return await self._session.request(method, params or [])
+
+    async def subscribe_rpc(
+        self, method: str, params: Optional[list], unsubscribe_method: str
+    ) -> AsyncIterator[Any]:
+        """Open a raw JSON-RPC subscription and yield each notification's ``result``."""
+        subscription = await self._session.subscribe(method, params or [], unsubscribe_method)
+        try:
+            async for update in subscription:
+                yield update.get("result")
+        finally:
+            await subscription.unsubscribe()

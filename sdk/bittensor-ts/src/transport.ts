@@ -32,6 +32,8 @@ export const IDEMPOTENT_RPC_METHODS = new Set([
   'state_subscribeStorage',
   'state_unsubscribeRuntimeVersion',
   'state_unsubscribeStorage',
+  'statement_read',
+  'statement_status',
   'system_accountNextIndex',
   'system_chain',
   'system_health',

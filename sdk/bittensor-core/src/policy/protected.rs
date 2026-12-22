@@ -648,6 +648,7 @@ const TRUSTED_LEAVES: &[&str] = &[
     "SubtensorModule.set_mech_weight_delegate",
     "SubtensorModule.set_mechanism_weights",
     "SubtensorModule.set_mechanism_weights_for",
+    "SubtensorModule.set_messaging_space",
     "SubtensorModule.set_min_collateral",
     "SubtensorModule.set_perpetual_lock",
     "SubtensorModule.set_reject_locked_alpha",
