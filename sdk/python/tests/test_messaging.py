@@ -126,7 +126,8 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
         await msg.verify_statement("0x1234")
 
 
-def test_btcli_msg_commands_and_escaping(monkeypatch):
+def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
+    monkeypatch.setenv("BTCLI_GROUPS_PATH", str(tmp_path / "groups.json"))
     alice = Keypair.create_from_uri("//Alice")
     bob = Keypair.create_from_uri("//Bob")
     calls: list[tuple[str, tuple, dict]] = []
@@ -233,14 +234,35 @@ def test_btcli_msg_commands_and_escaping(monkeypatch):
         "[/nope] [red]lit[/red]" in res.output and "\x1b" not in res.output and "#2" in res.output
     )
 
-    # Private group CLI flow
+    # Private group CLI flow using local group book (no hex key pasting) + inbox auto-join
     gkey = "0x" + "77" * 32
-    assert runner.invoke(app, ["msg", "group", "create", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["msg", "group", "create", "ops", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["msg", "group", "list"]).exit_code == 0
+    assert runner.invoke(app, ["msg", "group", "invite", "ops", bob.ss58_address]).exit_code == 0
     assert (
-        runner.invoke(app, ["msg", "group", "invite", bob.ss58_address, "-k", gkey]).exit_code == 0
+        calls[-1][0] == "invite_group" and calls[-1][1][1] == gkey and calls[-1][2]["name"] == "ops"
     )
-    assert runner.invoke(app, ["msg", "group", "send", "hi group", "-k", gkey]).exit_code == 0
-    assert runner.invoke(app, ["msg", "group", "read", "-k", gkey, "--json"]).exit_code == 0
+    assert runner.invoke(app, ["msg", "group", "send", "ops", "hi group"]).exit_code == 0
+    assert runner.invoke(app, ["msg", "group", "read", "ops", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["msg", "group", "remove", "ops"]).exit_code == 0
+
+    # Auto-join from an encrypted DM invite in inbox
+    invite_msg = VerifiedMessage(
+        id="0x" + "cc" * 32,
+        author=alice.ss58_address,
+        author_hex="0x" + alice.public_key.hex(),
+        signer="0x" + alice.public_key.hex(),
+        time_ms=1_700_000_000_000,
+        data=json.dumps({"type": "group_invite", "key": gkey, "name": "ops"}).encode(),
+    )
+    FakeMessaging.read_inbox = lambda self, kp, **kw: asyncio.sleep(
+        0, result=MessagePage(messages=[invite_msg], next_cursor=None, truncated=False)
+    )
+    res = runner.invoke(app, ["msg", "group", "join"])
+    assert res.exit_code == 0, res.output
+    assert "ops" in res.output
+    assert ((tmp_path / "groups.json").stat().st_mode & 0o777) == 0o600
+    assert runner.invoke(app, ["msg", "group", "send", "ops", "joined!"]).exit_code == 0
 
     # Delegate & configure
     assert runner.invoke(app, ["msg", "delegate", bob.ss58_address]).exit_code == 0

@@ -573,42 +573,207 @@ def configure_space(
 # --- Private group subcommands (`btcli msg group ...`) ------------------------
 
 
+def _normalize_group_key(value: str) -> Optional[str]:
+    s = value.strip()
+    raw = s[2:] if s.startswith(("0x", "0X")) else s
+    if len(raw) != 64:
+        return None
+    try:
+        bytes.fromhex(raw)
+    except ValueError:
+        return None
+    return "0x" + raw.lower()
+
+
+def _resolve_group(app_ctx: AppContext, group: str) -> tuple[str, Optional[str]]:
+    """Resolve a saved group name or raw 32-byte hex key to ``(key_hex, saved_name)``."""
+    entry = cfg.get_group(group)
+    if entry and isinstance(entry.get("key"), str):
+        return entry["key"], str(entry["name"])
+    raw_key = _normalize_group_key(group)
+    if raw_key is not None:
+        return raw_key, None
+    app_ctx.output.error(f"unknown group {group!r} (run 'btcli msg group list' or pass a 0x key)")
+    raise typer.Exit(2)
+
+
 @group_app.command("create")
 @with_globals
-def group_create(ctx: typer.Context):
-    """Generate a fresh 32-byte symmetric key for an encrypted private group."""
+def group_create(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Local name for the new private group."),
+    force: bool = typer.Option(False, "--force", help="Overwrite an existing saved group name."),
+):
+    """Create a private group and save its key in the local group book."""
     app_ctx: AppContext = ctx_of(ctx)
+    if not force and cfg.get_group(name) is not None:
+        app_ctx.output.error(f"group {name!r} already exists (pass --force to replace)")
+        raise typer.Exit(2)
     info = app_ctx.run(lambda c: c.messaging.create_group())
+    cfg.add_group(name, info.group_key, topic=info.topic)
     app_ctx.output.detail(
         "private group created",
-        {"group_key": info.group_key, "topic": info.topic},
+        {"name": name, "topic": info.topic},
+        json_fields={"name": name, "group_key": info.group_key, "topic": info.topic},
     )
+
+
+@group_app.command("list")
+@with_globals
+def group_list(
+    ctx: typer.Context,
+    show_keys: bool = typer.Option(False, "--show-keys", help="Display raw symmetric group keys."),
+):
+    """List saved private groups."""
+    app_ctx: AppContext = ctx_of(ctx)
+    entries = cfg.load_groups()
+    if app_ctx.output.json_mode:
+        app_ctx.output.emit_json(
+            [
+                {
+                    "name": e.get("name"),
+                    "topic": e.get("topic"),
+                    **({"key": e.get("key")} if show_keys else {}),
+                }
+                for e in entries
+            ]
+        )
+        return
+    if not entries:
+        app_ctx.output.message("No saved private groups.")
+        return
+    headers = ["name", "topic", "key"] if show_keys else ["name", "topic"]
+    rows = [
+        [str(e.get("name", "")), str(e.get("topic") or "—")]
+        + ([str(e.get("key", ""))] if show_keys else [])
+        for e in entries
+    ]
+    app_ctx.output.columns("private groups", headers, rows)
+
+
+@group_app.command("join")
+@with_unlock_globals
+def group_join(
+    ctx: typer.Context,
+    name: Optional[str] = typer.Argument(
+        None,
+        help="Local group name (required with --key; optional override when importing from inbox).",
+    ),
+    key: Optional[str] = typer.Option(
+        None,
+        "--key",
+        "-k",
+        help="Raw 0x-prefixed 32-byte group key (omit to import invites from your DM inbox).",
+    ),
+    from_account: Optional[str] = typer.Option(
+        None,
+        "--from",
+        help="Only import inbox invites sent by this account (SS58, wallet, or address-book name).",
+    ),
+    limit: LimitOpt = 50,
+    force: bool = typer.Option(False, "--force", help="Overwrite an existing saved group name."),
+    use_hotkey: HotkeyOpt = False,
+):
+    """Join a private group from your encrypted DM inbox or a shared --key."""
+    app_ctx: AppContext = ctx_of(ctx)
+    _register_book_names(app_ctx)
+    if key is not None:
+        if not name:
+            app_ctx.output.error("NAME is required when passing --key")
+            raise typer.Exit(2)
+        norm = _normalize_group_key(key)
+        if norm is None:
+            app_ctx.output.error("--key must be a 32-byte hex string")
+            raise typer.Exit(2)
+        if not force and cfg.get_group(name) is not None:
+            app_ctx.output.error(f"group {name!r} already exists (pass --force to replace)")
+            raise typer.Exit(2)
+        cfg.add_group(name, norm)
+        app_ctx.output.detail("joined private group", {"name": name})
+        return
+
+    from_addr = _opt_account(app_ctx, "from", from_account)
+    kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
+    page = app_ctx.run(
+        lambda c: (
+            c.messaging.read_dm(kp, from_addr, limit=limit)
+            if from_addr is not None
+            else c.messaging.read_inbox(kp, limit=limit)
+        )
+    )
+    joined: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    seen_keys: set[str] = set()
+    for msg in page.messages:
+        if not msg.text:
+            continue
+        try:
+            payload = json.loads(msg.text)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict) or payload.get("type") != "group_invite":
+            continue
+        inv_key = _normalize_group_key(str(payload.get("key", "")))
+        if inv_key is None or inv_key in seen_keys:
+            continue
+        seen_keys.add(inv_key)
+        local_name = name or str(payload.get("name") or "").strip() or f"group-{inv_key[2:10]}"
+        if not force and cfg.get_group(local_name) is not None:
+            skipped.append(local_name)
+            continue
+        cfg.add_group(local_name, inv_key)
+        joined.append({"name": local_name, "from": msg.author})
+        if name:
+            break
+
+    if app_ctx.output.json_mode:
+        app_ctx.output.emit_json({"joined": joined, "skipped": skipped})
+        return
+    if not joined:
+        note = f" (skipped existing: {', '.join(skipped)})" if skipped else ""
+        app_ctx.output.message(f"No new group invites found{note}.")
+        return
+    rows = [[j["name"], app_ctx.output.account_text(j["from"], kind="coldkey")] for j in joined]
+    app_ctx.output.columns("joined private groups", ["group", "invited by"], rows)
 
 
 @group_app.command("invite")
 @with_unlock_globals
 def group_invite(
     ctx: typer.Context,
+    group: str = typer.Argument(..., help="Saved group name or 0x-prefixed 32-byte key."),
     recipient: str = typer.Argument(..., help="Member SS58, wallet, or address-book name."),
-    key: str = typer.Option(..., "--key", "-k", help="0x-prefixed 32-byte symmetric group key."),
-    name: Optional[str] = typer.Option(None, "--name", help="Optional human-readable group name."),
+    name: Optional[str] = typer.Option(None, "--name", help="Group name sent in the invite DM."),
     author: AuthorOpt = None,
     use_hotkey: HotkeyOpt = False,
 ):
     """Send a private group key to a member via an encrypted DM."""
     app_ctx: AppContext = ctx_of(ctx)
     _register_book_names(app_ctx)
+    key_hex, saved_name = _resolve_group(app_ctx, group)
     recipient_addr = app_ctx.resolve_account("recipient", recipient)
     assert recipient_addr is not None
     author_addr = _opt_account(app_ctx, "author", author)
     kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
+    invite_name = name if name is not None else saved_name
     sent = app_ctx.run(
-        lambda c: c.messaging.invite_group(kp, recipient_addr, key, name=name, author=author_addr)
+        lambda c: c.messaging.invite_group(
+            kp, recipient_addr, key_hex, name=invite_name, author=author_addr
+        )
     )
     app_ctx.output.detail(
         "group invite sent",
-        {"recipient": app_ctx.output.account_text(recipient_addr, kind="coldkey"), "id": sent.id},
-        json_fields={"id": sent.id, "recipient": recipient_addr, "status": sent.result.status},
+        {
+            "group": invite_name or f"{key_hex[:10]}…",
+            "recipient": app_ctx.output.account_text(recipient_addr, kind="coldkey"),
+            "id": sent.id,
+        },
+        json_fields={
+            "group": invite_name,
+            "recipient": recipient_addr,
+            "id": sent.id,
+            "status": sent.result.status,
+        },
     )
 
 
@@ -616,22 +781,23 @@ def group_invite(
 @with_unlock_globals
 def group_send(
     ctx: typer.Context,
+    group: str = typer.Argument(..., help="Saved group name or 0x-prefixed 32-byte key."),
     message: str = typer.Argument(..., help="Message text, or '-' to read from stdin."),
-    key: str = typer.Option(..., "--key", "-k", help="0x-prefixed 32-byte symmetric group key."),
     author: AuthorOpt = None,
     use_hotkey: HotkeyOpt = False,
 ):
     """Post an encrypted message to a private group."""
     app_ctx: AppContext = ctx_of(ctx)
     _register_book_names(app_ctx)
+    key_hex, saved_name = _resolve_group(app_ctx, group)
     author_addr = _opt_account(app_ctx, "author", author)
     kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
     body = _read_body(message)
-    sent = app_ctx.run(lambda c: c.messaging.send_group(kp, key, body, author=author_addr))
+    sent = app_ctx.run(lambda c: c.messaging.send_group(kp, key_hex, body, author=author_addr))
     app_ctx.output.detail(
         "group message sent",
-        {"id": sent.id},
-        json_fields={"id": sent.id, "status": sent.result.status},
+        {"group": saved_name or f"{key_hex[:10]}…", "id": sent.id},
+        json_fields={"group": saved_name, "id": sent.id, "status": sent.result.status},
     )
 
 
@@ -639,7 +805,7 @@ def group_send(
 @with_globals
 def group_read(
     ctx: typer.Context,
-    key: str = typer.Option(..., "--key", "-k", help="0x-prefixed 32-byte symmetric group key."),
+    group: str = typer.Argument(..., help="Saved group name or 0x-prefixed 32-byte key."),
     limit: LimitOpt = 50,
     since: SinceOpt = None,
     follow: FollowOpt = False,
@@ -647,10 +813,25 @@ def group_read(
     """Read or follow encrypted messages in a private group."""
     app_ctx: AppContext = ctx_of(ctx)
     _register_book_names(app_ctx)
+    key_hex, saved_name = _resolve_group(app_ctx, group)
     _show_feed(
         app_ctx,
-        f"private group {key[:10]}…",
+        f"private group {saved_name or f'{key_hex[:10]}…'}",
         follow=follow,
-        read_fn=lambda c: c.messaging.read_group(key, since=since, limit=limit),
-        sub_fn=lambda c: c.messaging.subscribe_group(key, since=since, limit=limit),
+        read_fn=lambda c: c.messaging.read_group(key_hex, since=since, limit=limit),
+        sub_fn=lambda c: c.messaging.subscribe_group(key_hex, since=since, limit=limit),
     )
+
+
+@group_app.command("remove")
+@with_globals
+def group_remove(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Saved group name to remove from local config."),
+):
+    """Remove a private group from the local group book."""
+    app_ctx: AppContext = ctx_of(ctx)
+    if not cfg.remove_group(name):
+        app_ctx.output.error(f"group {name!r} not found")
+        raise typer.Exit(2)
+    app_ctx.output.detail("group removed", {"name": name})
