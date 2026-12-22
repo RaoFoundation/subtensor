@@ -37,7 +37,8 @@ jobs:
   # `skipped` conclusion satisfies branch protection.
   changes:
     name: detect relevant changes
-    runs-on: ubuntu-latest
+    # The builds wait for this job; a warm self-hosted runner starts in 1-2 s.
+    runs-on: ci-light
     permissions:
       contents: read
       pull-requests: read
@@ -881,7 +882,7 @@ jobs:
     name: Sudo-upgrade mainnet clone and test
     needs: [changes, build-node-release, clone-upgrade]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ci-light
     steps:
       - name: Evaluate clone result
         env:

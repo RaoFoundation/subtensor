@@ -20,7 +20,9 @@ jobs:
   # they exercise; `skipped` satisfies branch protection.
   changes:
     name: detect e2e-relevant changes
-    runs-on: ubuntu-latest
+    # Every build waits for this job, and the gates below end the workflow. Warm
+    # self-hosted runners start in 1-2 s; hosted ones take 4-20 s each time.
+    runs-on: ci-light
     permissions:
       contents: read
       pull-requests: read
@@ -776,7 +778,7 @@ jobs:
     name: typescript-e2e-zombienet_evm
     if: always()
     needs: [changes, build-fast, run-fast-e2e-tests, sharding-audit-fast]
-    runs-on: ubuntu-latest
+    runs-on: ci-light
     steps:
       - name: Check EVM shard prerequisites
         env:
@@ -1011,7 +1013,7 @@ jobs:
     name: typescript-e2e-zombienet_shield
     if: always()
     needs: [changes, build-release, build-release-metadata-hash, run-shield-tests, run-shield-metadata-hash-tests, sharding-audit-release]
-    runs-on: ubuntu-latest
+    runs-on: ci-light
     steps:
       - name: Check Shield shard results
         env:
