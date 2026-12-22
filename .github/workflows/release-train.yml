@@ -4,7 +4,7 @@ name: Release Train
 # through the networks, gated by live smoke checks and environment approvals:
 #
 #   push to main
-#     ├─ important CI for this commit (warning only, blocks nothing)
+#     ├─ "Main CI green?" (warning only, blocks nothing)
 #     ├─ build wasm once (srtool)
 #     │    ├─ deploy devnet ── smoke-check devnet
 #     │    │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc
@@ -80,9 +80,6 @@ name: Release Train
 # release without another approval: mainnet mirror (and with it the mainnet
 # Docker images) and GitHub release.
 #
-# Discord warning (repository secret RELEASE_ALERTS_DISCORD_WEBHOOK_URL,
-# optional): one post when ci-status is red.
-#
 # Discord (secret DISCORD_WEBHOOK_URL on mainnet and mainnet-release only):
 # one post when this train's propose job submits a mainnet upgrade, one from
 # the watcher when that upgrade is live, and one from this train when stable
@@ -126,21 +123,19 @@ env:
 
 jobs:
   # ------------------------------------------------------------------
-  # Is the important CI green for this commit? A warning for the people
+  # Is main's CI green for this commit? A warning for the people
   # approving deploys. No job may list this one in `needs`: a red result
   # would then skip every later deploy, and re-running this check would
   # re-run them. ci-status-reported looks it up by name instead.
   # ------------------------------------------------------------------
   ci-status:
-    name: Important CI for this commit (warning only)
+    name: Main CI green?
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
       actions: read
       pull-requests: read
-    env:
-      MESSAGE_FILE: ${{ github.workspace }}/ci-status-message.txt
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -149,32 +144,11 @@ jobs:
 
       # 20 minutes: the testnet approval normally appears 11 to 16 minutes
       # after the train starts, and CI is normally done before that.
-      - name: Check the important CI workflows
+      - name: Check main's CI workflows
         env:
           GH_TOKEN: ${{ github.token }}
           WAIT_MINUTES: "20"
         run: .github/scripts/release-train-ci-status.sh "$GITHUB_SHA"
-
-      # Not DISCORD_WEBHOOK_URL: that one belongs to the mainnet
-      # environments and posts the public release announcements.
-      - name: Warn on Discord
-        if: failure()
-        env:
-          WEBHOOK: ${{ secrets.RELEASE_ALERTS_DISCORD_WEBHOOK_URL }}
-        run: |
-          set -euo pipefail
-          if [ -z "$WEBHOOK" ]; then
-            echo "::notice::RELEASE_ALERTS_DISCORD_WEBHOOK_URL is not set, so no Discord warning was sent."
-            exit 0
-          fi
-          details=$(cat "$MESSAGE_FILE" 2>/dev/null || echo "- the check itself failed")
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          # flags 4 is SUPPRESS_EMBEDS, as in announce-release.sh.
-          jq -n --arg content "**Release train: important CI is not green for \`${GITHUB_SHA:0:9}\`**
-          $details
-          This blocks no deploy. Check it before approving: <$run_url>" \
-            '{username: "RaoFoundation", content: $content[0:2000], allowed_mentions: {parse: []}, flags: 4}' \
-            | curl -sS --fail --max-time 20 -o /dev/null -H "Content-Type: application/json" --data-binary @- "$WEBHOOK"
 
   # ------------------------------------------------------------------
   # Stage 0: build the runtime once, deterministically.
@@ -455,7 +429,7 @@ jobs:
       - name: Wait until the CI status job has finished
         env:
           GH_TOKEN: ${{ github.token }}
-          REPORT_JOB: Important CI for this commit (warning only)
+          REPORT_JOB: Main CI green?
         run: |
           deadline=$((SECONDS + 25 * 60))
           while [ "$SECONDS" -lt "$deadline" ]; do

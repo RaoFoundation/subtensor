@@ -13,7 +13,7 @@ executes.
 
 ```
 push to main
-  ├─ important CI for this commit (warning only)
+  ├─ Main CI green? (warning only)
   └─ srtool build (once per train)
        ├─ deploy devnet ───── smoke-check devnet
        │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
@@ -47,14 +47,14 @@ green before approving mainnet. A manual dispatch can skip it with
 advisory check: it compares its own build with the artifact that workflow
 publishes and with the code mainnet finalized.
 
-### Is CI green for this commit?
+### Main CI green?
 
-The job **Important CI for this commit (warning only)** tells the people
-approving deploys whether the important tests passed for the commit being
-released: Check Rust, Runtime Checks (with the mainnet clone upgrade),
-Bittensor E2E Test, and Bittensor TS Checks (with Shield). It is red when one
-of them failed, was cancelled, did not run, or is not finished after 20
-minutes, and its summary names and links each one.
+The job **Main CI green?** tells the people approving deploys whether the
+important tests passed for the commit being released: Check Rust, Runtime
+Checks (with the mainnet clone upgrade), Bittensor E2E Test, and Bittensor TS
+Checks (with Shield). It is red when one of them failed, was cancelled, did not
+run, or is not finished after 20 minutes, and its summary names and links each
+one.
 
 It blocks nothing. The testnet approval appears once the check has reported,
 whatever the result.
