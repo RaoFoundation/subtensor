@@ -645,6 +645,7 @@ own gate.
 | `fresh-try-runtime-state` | Live RPC instead of cached try-runtime snap |
 | `skip-cargo-audit` | Skip audit |
 | `skip-bittensor-e2e-tests` | Skip Rust SDK e2e |
+| `shield-12s` | Shield E2E on the production runtime with 12 s blocks instead of 2 s |
 | `run-benchmarks` | Run `validate-benchmarks` on the PR |
 | `apply-benchmark-patch` | Apply the bot's `weights.rs` patch |
 | `check-node-compat` | Opt-in node compat harness |

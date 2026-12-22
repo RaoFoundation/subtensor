@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Reads the changed paths, one per line, from stdin. PULL_FILES may name a file
+# with GitHub's pull-files response, which narrows down the two files that hold
+# the block time among much else.
 usage() {
   echo "usage: $0 [--all] OUTPUT_FILE" >&2
   exit 2
@@ -22,6 +25,9 @@ subnets=false
 shield=false
 topology_audit=false
 plain_release=false
+# Run the Shield suite on the production runtime with its 12 s blocks instead of
+# the same runtime with 2 s blocks.
+shield_12s=false
 
 enable_all() {
   evm=true
@@ -32,9 +38,18 @@ enable_all() {
   shield=true
 }
 
+# Whether the changed hunks of FILE, including their context, concern Shield or
+# block timing. True when GitHub sent no hunks, as it does for very large diffs.
+touches_block_timing() {
+  local hunks
+  hunks=$(jq -r --arg file "$1" '.[] | select(.filename == $file) | .patch // empty' "${PULL_FILES:-/dev/null}") || return 0
+  [[ -z "$hunks" ]] || grep -Eiq 'shield|aura|babe|grandpa|slot|MILLISECS_PER_BLOCK' <<< "$hunks"
+}
+
 if [[ "$all" == true ]]; then
   enable_all
   plain_release=true
+  shield_12s=true
 else
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
@@ -126,6 +141,33 @@ else
         plain_release=true
         ;;
     esac
+
+    # What makes a pull request run the Shield suite at 12 s. Everything else is
+    # checked at 2 s, and at 12 s after the merge.
+    case "$path" in
+      # Prose and Rust tests that mention Shield do not reach the suite.
+      *.md|docs/*|website/*|*/tests/*|*/tests.rs|*/mock.rs)
+        ;;
+      # Shield in the pallet, the node, the SDK, and the suite with its helpers,
+      # finality waits and network.
+      *shield*|*mlkem*|runtime/src/check_mortality.rs|ts-tests/utils/transactions.ts|ts-tests/configs/zombie_extended.json)
+        shield_12s=true
+        ;;
+      # Block production and finality in the node.
+      node/src/consensus/*|node/src/service.rs|node/src/service/*|node/src/conditional_evm_block_import.rs)
+        shield_12s=true
+        ;;
+      # The same in the vendored Polkadot SDK: proposer, consensus clients and
+      # primitives, consensus pallets.
+      vendor/polkadot-sdk/substrate/client/basic-authorship/*|vendor/polkadot-sdk/substrate/*/consensus/*|vendor/polkadot-sdk/substrate/frame/aura/*|vendor/polkadot-sdk/substrate/frame/babe/*|vendor/polkadot-sdk/substrate/frame/grandpa/*|vendor/polkadot-sdk/substrate/frame/timestamp/*)
+        shield_12s=true
+        ;;
+      # Block time and consensus configuration. Most runtime changes edit these
+      # files elsewhere, for example to raise spec_version.
+      runtime/src/lib.rs|common/src/lib.rs)
+        ! touches_block_timing "$path" || shield_12s=true
+        ;;
+    esac
   done
 fi
 
@@ -145,4 +187,5 @@ fi
   echo "shield=$shield"
   echo "topology_audit=$topology_audit"
   echo "plain_release=$plain_release"
+  echo "shield_12s=$shield_12s"
 } >> "$output_file"
