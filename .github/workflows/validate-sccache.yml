@@ -62,6 +62,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper.py.
+  CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+
 jobs:
   test-config-boundary:
     runs-on: ubuntu-latest

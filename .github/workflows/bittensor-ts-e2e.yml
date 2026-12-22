@@ -13,6 +13,10 @@ permissions:
   contents: read
   actions: read
 
+env:
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper.py.
+  CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+
 jobs:
   # typescript-formatting is a required merge check, so the workflow must
   # always trigger and that job always runs (it is cheap). The expensive node
