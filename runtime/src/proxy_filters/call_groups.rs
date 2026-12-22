@@ -1034,6 +1034,15 @@ call_filter_group!(
         RuntimeCall::Rails(RailsCall::start),
         RuntimeCall::Rails(RailsCall::set_chain_confirmations),
         RuntimeCall::Rails(RailsCall::set_bridge_mailbox),
+        RuntimeCall::Rails(RailsCall::set_alpha_token_code),
+        RuntimeCall::Rails(RailsCall::set_market_rules),
+        RuntimeCall::Rails(RailsCall::set_market_blocked),
+        RuntimeCall::Rails(RailsCall::set_totals_policy),
+        RuntimeCall::Rails(RailsCall::set_beta_allowlist),
+        RuntimeCall::Rails(RailsCall::set_beta_payers),
+        RuntimeCall::Rails(RailsCall::set_tao_harvest_period),
+        RuntimeCall::Rails(RailsCall::adopt_tao_reserve),
+        RuntimeCall::Rails(RailsCall::harvest_tao),
     ]
 );
 
