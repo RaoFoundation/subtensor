@@ -1,0 +1,85 @@
+name: Test timing details
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ci-standard
+    environment:
+      name: sccache-reader
+      deployment: false
+    env:
+      SKIP_WASM_BUILD: 1
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          sccache-credential-mode: reader
+      - run: |
+          set -euo pipefail
+          build() {
+            cargo test --workspace --all-features --test e2e --no-run --message-format=json > messages.json
+            cp "$(jq -r 'select(.reason == "compiler-artifact") | select(.target.name == "e2e") | .executable // empty' messages.json | tail -n 1)" "$1"
+          }
+          mkdir out
+          build out/e2e
+          cargo fmt --all -- --check
+          git apply .github/lab/overlap.patch
+          build out/e2e-overlap
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: check-binaries
+          path: out
+          retention-days: 1
+
+  repeat:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ci-docker-standard
+    steps:
+      - &fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n check-binaries -D bin
+          gh run download 51198536450 -R "$GITHUB_REPOSITORY" -n localnet-image -D image
+          zstd -dcq image/localnet-image.tar.zst | docker load
+          docker tag subtensor-localnet-ci:ci-932abbad0e1fe1d4104b32409449c05b88435a6a localnet:check
+          chmod +x bin/*
+      - env:
+          SKIP_PULL: 1
+          LOCALNET_IMAGE: localnet:check
+        run: |
+          run() {
+            if bin/e2e "$1" --exact --nocapture --test-threads=1 > "log-$1-$2" 2>&1; then r=ok; else r=FAILED; tail -40 "log-$1-$2"; fi
+            echo "RESULT $1 $r $(grep -o 'finished in .*' "log-$1-$2") load $(cut -d' ' -f1 /proc/loadavg)"
+          }
+          # Three networks at a time, so that every start competes for the processor.
+          (for i in 1 2 3; do run test_gamma_lifecycle "$i"; done) &
+          (for i in $(seq 1 12); do run test_block_number "$i"; done) &
+          (for i in 1 2 3; do run test_submit_shielded_runs_full_pipeline "$i"; run test_proxy_flow "$i"; done) &
+          wait
+          ! grep -l "test result: FAILED" log-*
+
+  proof:
+    needs: build
+    runs-on: ci-docker-heavy
+    steps:
+      - *fetch
+      - env:
+          SKIP_PULL: 1
+          LOCALNET_IMAGE: localnet:check
+        run: |
+          for i in 1 2 3; do
+            for binary in e2e e2e-overlap; do
+              echo "RESULT $binary $("bin/$binary" test_transfer_moves_exactly_the_amount --exact --nocapture --test-threads=1 2>&1 | grep -o 'test result.*')"
+            done
+          done

@@ -1,0 +1,35 @@
+diff --git a/sdk/bittensor-core/tests/e2e.rs b/sdk/bittensor-core/tests/e2e.rs
+index e19455dff..ebacfffa8 100644
+--- a/sdk/bittensor-core/tests/e2e.rs
++++ b/sdk/bittensor-core/tests/e2e.rs
+@@ -536,6 +536,12 @@ fn default_rotating_migration_preserves_received_funds_and_authorizes_during_fre
+     .expect("derive scoped migration master");
+     let rotating = Keypair::from_migrated_seed(&master, address, CRYPTO_HASHED, 42).unwrap();
+     let commitment = rotating.hashed_commitment(0).unwrap();
++    // The statement holds only the keys and the genesis hash, so prove it while
++    // the chain is set up.
++    let genesis_hash = ctx.client.genesis_hash();
++    let proving = thread::spawn(move || {
++        bittensor_core::pq_prover::migrate_proof(&mini, algorithm, &commitment, genesis_hash)
++    });
+     let runtime = ctx.client.runtime().expect("local runtime metadata");
+     let fund = runtime
+         .compose_call(
+@@ -601,13 +607,10 @@ fn default_rotating_migration_preserves_received_funds_and_authorizes_during_fre
+         ctx.client.query("PqKeys", "EcFrozen", &[], None).unwrap(),
+         Value::Bool(true)
+     );
+-    let proof = bittensor_core::pq_prover::migrate_proof(
+-        &mini,
+-        algorithm,
+-        &commitment,
+-        ctx.client.genesis_hash(),
+-    )
+-    .expect("local mnemonic migration proof");
++    let proof = proving
++        .join()
++        .expect("proving thread")
++        .expect("local mnemonic migration proof");
+     let migrate = runtime
+         .compose_call(
+             "PqKeys",
