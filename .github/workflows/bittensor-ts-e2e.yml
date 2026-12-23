@@ -488,7 +488,9 @@ jobs:
   # Node 22 is the minimum supported version; Node 24 matches ts-tests/.nvmrc,
   # which the build and the E2E shards use.
   test-bittensor-ts-node:
-    name: bittensor-ts package test (Node ${{ matrix.node }})
+    # GitHub adds the matrix values to this name. A name with an expression
+    # would show as raw text when the job is skipped.
+    name: bittensor-ts package test on Node
     runs-on: ci-standard
     needs: [changes, build-bittensor-ts]
     if: needs.changes.outputs.e2e == 'true'
@@ -658,7 +660,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.fast_state_matrix) }}
 
-    name: "typescript-e2e-${{ matrix.test }}"
+    name: typescript-e2e
 
     steps:
       - name: Check-out repository
@@ -688,7 +690,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.release_state_matrix) }}
-    name: "typescript-e2e-${{ matrix.test }}"
+    name: typescript-e2e plain release
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -765,7 +767,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.shield_matrix) }}
-    name: "typescript-e2e-${{ matrix.test }}"
+    name: typescript-e2e Shield
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -784,7 +786,7 @@ jobs:
   # file shards remain equivalent to the original canonical environments and
   # catches hidden cross-file state or concurrency assumptions before merge.
   sharding-audit-fast:
-    name: Audit canonical unsharded ${{ matrix.test }}
+    name: Audit canonical unsharded EVM and staking
     needs: [changes]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-light
@@ -812,7 +814,7 @@ jobs:
           github-token: ${{ github.token }}
 
   sharding-audit-release:
-    name: Audit canonical unsharded ${{ matrix.test }}
+    name: Audit canonical unsharded Shield
     needs: [changes]
     if: needs.changes.outputs.topology_audit == 'true'
     runs-on: ci-standard
@@ -1002,7 +1004,8 @@ jobs:
   # requests; it never leaves this workflow. The plain variant is needed only
   # when the plain Shield job runs.
   build-release-2s:
-    name: Build runtime (${{ matrix.variant }})
+    # GitHub adds the variant: "Build runtime (release-2s)". Jobs wait on that name.
+    name: Build runtime
     needs: [changes]
     if: needs.changes.outputs.shield_count != '0' && needs.changes.outputs.shield_suffix == '-2s'
     runs-on: ci-heavy
@@ -1050,7 +1053,7 @@ jobs:
           retention-days: 3
 
   run-fast-metadata-hash-tests:
-    name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
+    name: bittensor-ts-e2e metadata-hash, fast node
     needs: [changes]
     if: needs.changes.outputs.fast_state_count != '0' && github.event_name != 'pull_request'
     runs-on: ci-light
@@ -1074,7 +1077,7 @@ jobs:
           github-token: ${{ github.token }}
 
   run-release-metadata-hash-tests:
-    name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
+    name: bittensor-ts-e2e metadata-hash
     needs: [changes]
     if: needs.changes.outputs.release_state_count != '0'
     # See run-release-e2e-tests: the dev suite needs more than one CPU.
@@ -1099,7 +1102,7 @@ jobs:
           github-token: ${{ github.token }}
 
   run-shield-metadata-hash-tests:
-    name: "bittensor-ts-e2e-${{ matrix.test }}-metadata-hash"
+    name: bittensor-ts-e2e metadata-hash, Shield
     needs: [changes]
     if: needs.changes.outputs.shield_count != '0'
     runs-on: ci-standard
