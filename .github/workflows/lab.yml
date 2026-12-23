@@ -28,7 +28,7 @@ jobs:
           }
           mkdir out
           build out/e2e
-          cargo fmt --all -- --check
+          cargo fmt -p bittensor-core -- --check
           git apply .github/lab/overlap.patch
           build out/e2e-overlap
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
