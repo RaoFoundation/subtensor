@@ -39,6 +39,7 @@ env:
   WS_ENDPOINT: ws://127.0.0.1:9944
   MAINNET_RPC: https://entrypoint-finney.opentensor.ai
   TRY_RUNTIME_VERSION: "0.10.1"
+  TRY_RUNTIME_SHA256: d6fcd586fba4c7245668f4ae2a06ffc94e6da4135fae22cfe24453dd11aee3c3
   # npm waits 5 min for a request by default.
   NPM_CONFIG_FETCH_TIMEOUT: "30000"
   NPM_CONFIG_FETCH_RETRIES: "4"
@@ -378,7 +379,7 @@ jobs:
             TRY_RUNTIME_BIN="$RUNNER_TEMP/try-runtime"
             .github/scripts/download-url.sh \
               "https://github.com/paritytech/try-runtime-cli/releases/download/v${TRY_RUNTIME_VERSION}/try-runtime-x86_64-unknown-linux-musl" \
-              "$TRY_RUNTIME_BIN"
+              "$TRY_RUNTIME_SHA256" "$TRY_RUNTIME_BIN"
             chmod +x "$TRY_RUNTIME_BIN"
           fi
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"

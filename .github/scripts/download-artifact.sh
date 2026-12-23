@@ -95,7 +95,8 @@ fi
 
 if [[ ! -f "$archive" ]]; then
   "$(dirname "${BASH_SOURCE[0]}")/download-url.sh" \
-    "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" "$archive" \
+    "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" \
+    "${expected_digest#sha256:}" "$archive" \
     --max-time 1800 \
     --header "Authorization: Bearer $GH_TOKEN" \
     --header 'Accept: application/vnd.github+json' \

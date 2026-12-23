@@ -26,8 +26,7 @@ if ! grep -qx 'local=true' "$tmp/cache"; then
   attempt=1
   until "$scripts/download-url.sh" \
       "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
-      "$tmp/artifact.zip" --header "Authorization: Bearer $GH_TOKEN" &&
-    echo "${digest#sha256:}  $tmp/artifact.zip" | sha256sum --check --quiet; do
+      "${digest#sha256:}" "$tmp/artifact.zip" --header "Authorization: Bearer $GH_TOKEN"; do
     if ((attempt == 5)); then
       echo "::error::downloading $name failed $attempt times"
       exit 1
