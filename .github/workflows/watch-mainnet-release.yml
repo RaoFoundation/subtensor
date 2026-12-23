@@ -314,6 +314,13 @@ jobs:
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
 
+      # Nothing is released while the chain stands still after an upgrade; the
+      # next scheduled run tries again.
+      - name: Check that mainnet finalizes blocks built by this runtime
+        env:
+          SPEC: ${{ needs.check.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
+
       # The release train uploaded the deterministic srtool build and the
       # multisig call data as the mainnet-upgrade-<spec> workflow artifact
       # (90-day retention). Attach it to the release so the deterministic
@@ -525,6 +532,11 @@ jobs:
           EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
+
+      - name: Check that mainnet finalizes blocks built by this runtime
+        env:
+          SPEC: ${{ needs.check.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
 
       # Release tags are immutable, so a fix to the floor check could never
       # reach a retry if the check came from the release commit. Keep this

@@ -1396,6 +1396,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/await-mainnet-enactment.sh
 
+      - name: Check that mainnet finalizes blocks built by this runtime
+        if: steps.wait.outputs.live == 'true'
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
+
       # Its schedule would notice the upgrade up to ten minutes later, or more.
       - name: Start the release watcher
         if: steps.wait.outputs.live == 'true'
@@ -1599,6 +1605,12 @@ jobs:
           WAIT_MINUTES: "330"
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/await-mainnet-enactment.sh
+
+      - name: Check that mainnet finalizes blocks built by this runtime
+        if: steps.wait.outputs.live == 'true'
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
 
       - name: Deploy to Vercel (production)
         if: steps.wait.outputs.live == 'true'
