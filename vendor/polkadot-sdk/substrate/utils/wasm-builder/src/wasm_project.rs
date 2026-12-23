@@ -192,10 +192,10 @@ pub(crate) fn create_and_compile(
 				Some((cargo_args.as_slice(), rustc_args)),
 			);
 
-			let hash = crate::metadata_hash::generate_metadata_hash(&raw_blob_path, extra_info);
+			let hash = crate::metadata_hash::generate_metadata_hash(&raw_blob_path, &extra_info);
 			write_file_if_changed(hash_file, array_bytes::bytes2hex("0x", &hash));
 
-			build_bloaty_blob(
+			let raw_blob_path = build_bloaty_blob(
 				target,
 				&build_config.blob_build_profile,
 				&project,
@@ -203,7 +203,22 @@ pub(crate) fn create_and_compile(
 				cargo_cmd,
 				Some(hash),
 				None,
-			)
+			);
+
+			// Pass 1 is compiled differently, and every build of this runtime would repeat the
+			// same mistake, so a reproducible build cannot reveal a wrong hash. Only production
+			// runtimes reach a chain, and the check takes several seconds, so others skip it.
+			if matches!(build_config.blob_build_profile, Profile::Production) {
+				let final_hash =
+					crate::metadata_hash::generate_metadata_hash(&raw_blob_path, &extra_info);
+				assert!(
+					final_hash == hash,
+					"The runtime contains the metadata hash {}, but its metadata has the hash {}.",
+					array_bytes::bytes2hex("0x", &hash),
+					array_bytes::bytes2hex("0x", &final_hash),
+				);
+			}
+			raw_blob_path
 		},
 		None => build_bloaty_blob(
 			target,
