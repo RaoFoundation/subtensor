@@ -358,16 +358,46 @@ jobs:
       SKIP_WASM_BUILD: 1
     steps:
       - uses: actions/checkout@v4
+      # `cargo check` needs the compiler only, not the other components of
+      # rust-toolchain.toml.
+      - name: Select the bare compiler
+        run: |
+          set -euo pipefail
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          [[ -n "$channel" ]]
+          rustup override set "$channel"
+      # The hosted image already carries what the build scripts of these crates
+      # use, and `cargo check` links nothing but those.
       - uses: ./.github/actions/rust-setup
-      - name: Cache Cargo check target (arm64)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          system-packages: "false"
+          fast-linker: "false"
+      # Only main writes this cache, so a pull request can never leave one that
+      # another run reads. A change of Cargo.lock starts from nothing on main,
+      # which keeps old crates out of the cache; a pull request then takes the
+      # newest one.
+      - name: Restore the checked crates (arm64)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: target
-          key: sdk-linux-arm64-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: sdk-linux-arm64-check-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: |
-            sdk-linux-arm64-target-
+            sdk-linux-arm64-check-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ github.event_name == 'pull_request' && 'sdk-linux-arm64-check-' || '' }}
+      - name: Mark the unchanged sources as unchanged
+        run: python3 .github/scripts/target-source-mtimes.py restore
       - name: cargo check SDK crates (aarch64-unknown-linux-gnu)
         run: cargo check -p bittensor-core -p bittensor-core-py --all-targets --all-features
+      - name: Record the checked sources
+        id: record
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: python3 .github/scripts/target-source-mtimes.py record >> "$GITHUB_OUTPUT"
+      - name: Save the checked crates (arm64)
+        if: steps.record.outputs.recorded == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: target
+          key: sdk-linux-arm64-check-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
 
   fix:
     name: cargo fix leaves no diff

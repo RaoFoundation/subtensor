@@ -10,6 +10,9 @@ inputs:
   extra-packages:
     description: "Extra apt packages beyond the standard build set"
     default: ""
+  system-packages:
+    description: "Install the standard apt build set when the image does not carry it; false only for a job proven to build without it"
+    default: "true"
   fast-linker:
     description: "Install and configure mold for native x86_64 builds"
     default: "true"
@@ -37,7 +40,7 @@ runs:
       run: .github/scripts/rust-setup-preflight.sh "$GITHUB_OUTPUT"
 
     - name: Install system dependencies
-      if: steps.runner-image.outputs.system_ready != 'true'
+      if: steps.runner-image.outputs.system_ready != 'true' && inputs.system-packages == 'true'
       shell: bash
       run: |
         sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update
