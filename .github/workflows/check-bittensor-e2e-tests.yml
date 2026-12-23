@@ -683,6 +683,8 @@ jobs:
           SKIP_PULL: 1
           RUST_BACKTRACE: 1
           TESTS_JSON: ${{ toJSON(matrix.tests) }}
+          # Every test checks that its chain runs this wasm.
+          LOCALNET_EXPECTED_RUNTIME: ${{ needs.plan.outputs.build_image == 'true' && 'localnet-runtime/node_subtensor_runtime.compact.compressed.wasm' || '' }}
         run: |
           set -uo pipefail
           chmod +x rust-e2e/bittensor-core-e2e

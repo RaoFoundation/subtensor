@@ -172,7 +172,9 @@ only the runtime wasm. Before it hands the wasm on, the build job boots that
 node with it (`.github/scripts/verify-base-node-runtime.py`) and requires every
 runtime API version and method signature, and the BABE configuration, to be
 unchanged; otherwise it builds a node and hands that on as well. The job
-summary's "Node binary" section says which path ran.
+summary's "Node binary" section says which path ran. Such a node still carries the
+base commit's runtime, so every test job also compares the runtime of its chain
+with the wasm under test and fails if they differ.
 
 ## Other suites
 

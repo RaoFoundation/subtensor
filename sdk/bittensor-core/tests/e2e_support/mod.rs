@@ -37,6 +37,7 @@ impl TestContext {
         let localnet = Localnet::start();
         let client = Client::connect(&localnet.endpoint)
             .unwrap_or_else(|error| panic!("connect {}: {error}", localnet.endpoint));
+        assert_expected_runtime(&client);
         let alice = Wallet::from_uris("//Alice", "//Alice//hot").expect("Alice dev wallet");
         let bob = Wallet::from_uris("//Bob", "//Bob//hot").expect("Bob dev wallet");
         Self {
@@ -72,6 +73,27 @@ impl TestContext {
         }
         self.owned_subnet()
     }
+}
+
+/// The node in the image may carry another commit's runtime. CI names the wasm it
+/// wants tested, so that no test can pass on any other.
+fn assert_expected_runtime(client: &Client) {
+    let path = env::var("LOCALNET_EXPECTED_RUNTIME").unwrap_or_default();
+    if path.is_empty() {
+        return;
+    }
+    let wasm = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let code_hash = client
+        .rpc_value(
+            "state_getStorageHash",
+            serde_json::json!([format!("0x{}", hex::encode(":code"))]),
+        )
+        .expect("runtime code hash read");
+    assert_eq!(
+        code_hash.as_str(),
+        Some(format!("0x{}", hex::encode(blake2_256(&wasm))).as_str()),
+        "the chain does not run {path}"
+    );
 }
 
 struct Localnet {

@@ -4,6 +4,9 @@ set -euo pipefail
 
 ROOT=$(git rev-parse --show-toplevel)
 NODE=${PROTECTED_E2E_NODE:-$ROOT/target/release/node-subtensor}
+# The node may come from another commit, so the chains boot the runtime next to it
+# and not the one it carries.
+export SUBTENSOR_LOCALNET_RUNTIME_WASM=${SUBTENSOR_LOCALNET_RUNTIME_WASM:-$(dirname "$NODE")/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm}
 RPC_PORT=${PROTECTED_E2E_PORT:-9957}
 SEALING_MS=${PROTECTED_E2E_SEALING:-400}
 EVIDENCE=${E2E_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/protected-cli-e2e.XXXXXX")}
@@ -72,11 +75,24 @@ wait_node() {
   [[ "$ready" == true ]] || { echo "Disposable node ($log_file) did not start" >&2; return 1; }
 }
 
+assert_runtime() {
+  local port=$1
+  curl --fail --silent --show-error --max-time 10 -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"state_getStorageHash","params":["0x3a636f6465"]}' \
+    "http://127.0.0.1:$port" | python3 -c '
+import hashlib, json, sys
+with open(sys.argv[1], "rb") as wasm:
+    code = hashlib.blake2b(wasm.read(), digest_size=32).hexdigest()
+if json.load(sys.stdin).get("result") != f"0x{code}":
+    sys.exit(f"the chain does not run {sys.argv[1]}")' "$SUBTENSOR_LOCALNET_RUNTIME_WASM"
+}
+
 for i in "${!NAMES[@]}"; do
   start_node "${NAMES[i]}" "$((RPC_PORT + i))"
 done
 for i in "${!NAMES[@]}"; do
   wait_node "${NODE_PIDS[i]}" "$((RPC_PORT + i))" "${NODE_LOGS[i]}"
+  assert_runtime "$((RPC_PORT + i))"
 done
 
 cd "$ROOT/sdk/python"

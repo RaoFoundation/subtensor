@@ -231,10 +231,19 @@ runs:
         # Generate shard environments from the data manifest in this disposable
         # checkout so local and CI topology cannot drift.
         node scripts/e2e-shard-plan.mjs materialize moonwall.config.json e2e-shards.json "$SHIELD_RUNTIME"
-        pnpm moonwall test "$MOONWALL_TEST"
+        run_environment() {
+          pnpm moonwall test "$1"
+          # The node may carry another runtime, so prove that its chain spec, which
+          # the environment has just written, holds the runtime under test.
+          local spec=specs/chain-spec.json
+          [[ "$1" != dev ]] || spec=specs/dev-chain-spec.json
+          node scripts/extract-runtime-wasm.mjs "$spec" "$RUNNER_TEMP/tested-runtime.wasm"
+          cmp "$RUNNER_TEMP/tested-runtime.wasm" "$SUBTENSOR_LOCALNET_RUNTIME_WASM"
+        }
+        run_environment "$MOONWALL_TEST"
         if [[ -n "$MOONWALL_ADDITIONAL_TEST" ]]; then
           echo "Starting isolated follow-up environment: $MOONWALL_ADDITIONAL_TEST"
-          pnpm moonwall test "$MOONWALL_ADDITIONAL_TEST"
+          run_environment "$MOONWALL_ADDITIONAL_TEST"
         fi
 
     # Regenerated descriptors belong to other metadata than the key names.
