@@ -4,7 +4,8 @@ import { messagingCall as rawMessagingCall } from '#bittensor-messaging'
 import { bytesHex, hexBytes } from './portable'
 
 export type MessagingBytesLike = string | Uint8Array
-export type MessagingSpaceRef = MessagingBytesLike | number | null
+export type MessagingSpaceRef = MessagingBytesLike | number | { id: string; netuid?: number | null } | null
+export type MessagingGroupRef = MessagingBytesLike | GroupInfo
 
 export interface MessagingKeypairLike {
   readonly ss58Address: string
@@ -101,6 +102,38 @@ export interface VerifiedMessage {
   text: string | null
   spaceId?: string
   channelId?: number
+  replyTo?: string
+  kind?: string
+  meta?: Record<string, unknown>
+}
+
+export interface VerifiedRecord {
+  id: string
+  author: string
+  authorHex: string
+  signer: string
+  slot: string
+  timeMs: number
+  data: Uint8Array
+  text: string | null
+  json: unknown
+}
+
+export interface ConversationSummary {
+  peer: string
+  peerHex: string
+  lastMessage: VerifiedMessage
+  messageCount: number
+}
+
+export interface AuthorProfile {
+  account: string
+  accountHex: string
+  displayName: string | null
+  bio: string | null
+  ownedSubnets: number[]
+  moderatedSubnets: (number | null)[]
+  profile: Record<string, unknown> | null
 }
 
 export interface VerifiedModAction {
@@ -141,15 +174,17 @@ export interface MessagingCodecAdapter {
 
 export interface MessagingHostClient {
   genesisHash(): Promise<string>
-  query(pallet: string, item: string, params?: unknown[]): Promise<unknown>
-  runtime(api: string, method: string, params?: unknown[]): Promise<unknown>
+  query(pallet: string, item: string, params?: any[]): Promise<unknown>
+  runtime(item: readonly [string, string], params?: any[]): Promise<unknown>
   rpc(method: string, params?: unknown[]): Promise<unknown>
-  rpcSubscribe(
-    subscribeMethod: string,
-    params: unknown[],
-    unsubscribeMethod: string,
-    onEvent: (value: unknown) => void,
-  ): Promise<() => Promise<void>>
+  transport: {
+    subscribe(
+      subscribeMethod: string,
+      params: unknown[],
+      unsubscribeMethod: string,
+      options?: { signal?: AbortSignal; resubscribe?: boolean },
+    ): Promise<AsyncIterable<unknown> & { unsubscribe(): Promise<void> }>
+  }
 }
 
 const REFUSAL_HINTS: Record<string, string> = {
@@ -226,16 +261,115 @@ const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
 
 function toHex(value: MessagingBytesLike, expectedLen?: number, label = 'bytes'): string {
-  const raw = value instanceof Uint8Array ? value : hexBytes(value.trim())
+  if (!(value instanceof Uint8Array) && typeof value !== 'string') {
+    throw new MessagingError(`${label} must be a hex string or Uint8Array`, 'type')
+  }
+  let raw: Uint8Array
+  try {
+    raw = value instanceof Uint8Array ? value : hexBytes(value.trim())
+  } catch (err) {
+    throw new MessagingError(`invalid ${label}: ${err instanceof Error ? err.message : String(err)}`, 'type')
+  }
   if (expectedLen !== undefined && raw.length !== expectedLen) {
     throw new MessagingError(`${label} must be ${expectedLen} bytes, got ${raw.length}`, 'type')
   }
   return bytesHex(raw)
 }
 
-function payloadHex(data: string | Uint8Array): string {
-  const raw = typeof data === 'string' ? utf8Encoder.encode(data) : data
-  return bytesHex(raw)
+function groupKeyHex(value: MessagingGroupRef): string {
+  const raw =
+    value && typeof value === 'object' && !(value instanceof Uint8Array) && 'groupKey' in value
+      ? value.groupKey
+      : value
+  return toHex(raw, 32, 'groupKey')
+}
+
+function channelIdU16(value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
+    throw new MessagingError(`channelId must be an integer in 0..65535, got ${value}`, 'type')
+  }
+  return value
+}
+
+function payloadHex(
+  data: string | Uint8Array,
+  envelope?: { replyTo?: MessagingBytesLike; kind?: string; meta?: Record<string, unknown> },
+): string {
+  if (typeof data !== 'string' && !(data instanceof Uint8Array)) {
+    throw new MessagingError('message payload must be a string or Uint8Array', 'type')
+  }
+  if (envelope?.meta !== undefined && (typeof envelope.meta !== 'object' || envelope.meta === null || Array.isArray(envelope.meta))) {
+    throw new MessagingError('meta must be a JSON object', 'type')
+  }
+  if (!envelope || (envelope.replyTo === undefined && envelope.kind === undefined && envelope.meta === undefined)) {
+    const raw = typeof data === 'string' ? utf8Encoder.encode(data) : data
+    return bytesHex(raw)
+  }
+  const env: Record<string, unknown> = { _samp: 1 }
+  if (typeof data === 'string') env.text = data
+  else env.dataHex = bytesHex(data)
+  if (envelope.replyTo !== undefined) env.replyTo = toHex(envelope.replyTo, 32, 'replyTo')
+  if (envelope.kind !== undefined) env.kind = String(envelope.kind)
+  if (envelope.meta !== undefined) env.meta = envelope.meta
+  return bytesHex(utf8Encoder.encode(JSON.stringify(env)))
+}
+
+function parseEnvelope(bytes: Uint8Array): {
+  data: Uint8Array
+  text: string | null
+  replyTo?: string
+  kind?: string
+  meta?: Record<string, unknown>
+} {
+  const decoded = decodeUtf8(bytes)
+  if (decoded === null) return { data: bytes, text: null }
+  if (decoded.startsWith('{')) {
+    try {
+      const obj = JSON.parse(decoded) as Record<string, unknown>
+      if (obj && typeof obj === 'object' && !Array.isArray(obj) && obj._samp === 1) {
+        let payload = new Uint8Array(0)
+        let text: string | null = null
+        if (typeof obj.text === 'string') {
+          text = obj.text
+          payload = utf8Encoder.encode(obj.text)
+        } else if (typeof obj.dataHex === 'string') {
+          try {
+            payload = hexBytes(obj.dataHex)
+            text = decodeUtf8(payload)
+          } catch {
+            return { data: bytes, text: decoded }
+          }
+        }
+        return {
+          data: payload,
+          text,
+          ...(typeof obj.replyTo === 'string' ? { replyTo: obj.replyTo } : {}),
+          ...(typeof obj.kind === 'string' ? { kind: obj.kind } : {}),
+          ...(obj.meta && typeof obj.meta === 'object' && !Array.isArray(obj.meta)
+            ? { meta: obj.meta as Record<string, unknown> }
+            : {}),
+        }
+      }
+    } catch {
+      // plain UTF-8 message starting with '{'
+    }
+  }
+  return { data: bytes, text: decoded }
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('aborted'))
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new Error('aborted'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 function decodeUtf8(bytes: Uint8Array): string | null {
@@ -248,6 +382,9 @@ function decodeUtf8(bytes: Uint8Array): string | null {
 
 function accountHex(account: MessagingBytesLike, codec: MessagingCodecAdapter): string {
   if (account instanceof Uint8Array) return toHex(account, 32, 'account')
+  if (typeof account !== 'string') {
+    throw new MessagingError('account must be an SS58 string, 32-byte hex string, or Uint8Array', 'type')
+  }
   const s = account.trim()
   if (/^(0x)?[0-9a-fA-F]{64}$/.test(s)) return toHex(s, 32, 'account')
   return bytesHex(codec.publicKeyFromSs58(s))
@@ -283,7 +420,7 @@ function pageFields(options: {
 }
 
 export function scopePublic(spaceId: MessagingBytesLike, channelId = 0): MessagingScope {
-  return { kind: 'public', space: toHex(spaceId, 32, 'spaceId'), channelId: Math.trunc(channelId) }
+  return { kind: 'public', space: toHex(spaceId, 32, 'spaceId'), channelId: channelIdU16(channelId) }
 }
 
 export function scopeModeration(spaceId: MessagingBytesLike): MessagingScope {
@@ -356,46 +493,41 @@ async function* rpcEventStream(
   filter: MessagingFilter,
   signal?: AbortSignal,
 ): AsyncGenerator<StatementEvent> {
-  const queue: StatementEvent[] = []
-  let wake: (() => void) | null = null
-  let closed = false
-  let unsub: (() => Promise<void>) | null = null
+  if (signal?.aborted) return
+  const sub = await client.transport.subscribe('statement_subscribe', [filter], 'statement_unsubscribe', {
+    signal,
+    resubscribe: false,
+  })
   const onAbort = () => {
-    closed = true
-    wake?.()
+    void sub.unsubscribe().catch(() => {})
   }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    unsub = await client.rpcSubscribe('statement_subscribe', [filter], 'statement_unsubscribe', raw => {
-      if (closed) return
-      queue.push(parseStatementEvent(raw))
-      const w = wake
-      wake = null
-      w?.()
-    })
-    while (!closed) {
-      while (queue.length > 0) {
-        yield queue.shift()!
-        if (closed) return
-      }
-      await new Promise<void>(resolve => {
-        wake = resolve
-      })
+    for await (const raw of sub) {
+      if (signal?.aborted) return
+      yield parseStatementEvent(raw)
     }
   } finally {
-    closed = true
     signal?.removeEventListener('abort', onAbort)
-    if (unsub) await unsub().catch(() => {})
+    await sub.unsubscribe().catch(() => {})
   }
 }
 
 export class MessagingClient {
   private cachedGenesis: string | null = null
+  private lastTimeMs = 0
 
   constructor(
     private readonly client: MessagingHostClient,
     private readonly codec: MessagingCodecAdapter,
   ) {}
+
+  private nextTimeMs(timeMs?: number): number {
+    if (timeMs !== undefined) return timeMs
+    const t = Math.max(Date.now(), this.lastTimeMs + 1)
+    this.lastTimeMs = t
+    return t
+  }
 
   filterScopes(
     scopes: MessagingScope[],
@@ -434,7 +566,7 @@ export class MessagingClient {
   // --- Chain reads & proxy encryption-key resolution ------------------------
 
   async spaces(): Promise<MessagingSpaceInfo[]> {
-    const raw = (await this.client.runtime('MessagingRuntimeApi', 'messaging_spaces', [])) as any[]
+    const raw = (await this.client.runtime(['MessagingRuntimeApi', 'messaging_spaces'], [])) as any[]
     return (raw ?? []).map(sp => ({
       netuid: sp.netuid == null ? null : Number(sp.netuid),
       id: toHex(sp.id, 32, 'spaceId'),
@@ -453,7 +585,7 @@ export class MessagingClient {
     const s = accountHex(signer, this.codec)
     if (a === s) return true
     return Boolean(
-      await this.client.runtime('MessagingRuntimeApi', 'messaging_can_sign', [
+      await this.client.runtime(['MessagingRuntimeApi', 'messaging_can_sign'], [
         accountSs58(a, this.codec),
         accountSs58(s, this.codec),
       ]),
@@ -462,16 +594,27 @@ export class MessagingClient {
 
   async budget(account: MessagingBytesLike): Promise<number> {
     return Number(
-      await this.client.runtime('MessagingRuntimeApi', 'messaging_budget', [accountSs58(account, this.codec)]),
+      await this.client.runtime(['MessagingRuntimeApi', 'messaging_budget'], [accountSs58(account, this.codec)]),
     )
   }
 
-  async canPost(account: MessagingBytesLike, netuid: number | null = null, channelId = 0): Promise<boolean> {
+  async canPost(account: MessagingBytesLike, space: MessagingSpaceRef = null, channelId = 0): Promise<boolean> {
+    let netuid: number | null
+    if (space === null || typeof space === 'number') {
+      netuid = space
+    } else if (typeof space === 'object' && !(space instanceof Uint8Array) && 'netuid' in space && space.netuid !== undefined) {
+      netuid = space.netuid
+    } else {
+      const spaceHex = await this.resolveSpaceId(space)
+      const match = (await this.spaces()).find(s => s.id === spaceHex)
+      if (!match) return false
+      netuid = match.netuid
+    }
     return Boolean(
-      await this.client.runtime('MessagingRuntimeApi', 'messaging_can_post', [
+      await this.client.runtime(['MessagingRuntimeApi', 'messaging_can_post'], [
         accountSs58(account, this.codec),
         netuid,
-        Math.trunc(channelId),
+        channelIdU16(channelId),
       ]),
     )
   }
@@ -529,7 +672,7 @@ export class MessagingClient {
     const payload: Record<string, unknown> = {
       genesis: await this.genesisHash(),
       scope,
-      timeMs: options.timeMs ?? Date.now(),
+      timeMs: this.nextTimeMs(options.timeMs),
       data: payloadHex(data),
     }
     if (options.author != null) payload.author = accountHex(options.author, this.codec)
@@ -540,6 +683,9 @@ export class MessagingClient {
   // --- Internal helpers -----------------------------------------------------
 
   private async resolveSpaceId(space: MessagingSpaceRef): Promise<string> {
+    if (space && typeof space === 'object' && !(space instanceof Uint8Array) && 'id' in space) {
+      return toHex(space.id, 32, 'spaceId')
+    }
     if (space === null || typeof space === 'number') {
       const match = (await this.spaces()).find(s => s.netuid === space)
       if (!match) {
@@ -566,15 +712,15 @@ export class MessagingClient {
 
   private toMessage(opened: any, extra: { spaceId?: string; channelId?: number } = {}): VerifiedMessage {
     const authorHex = String(opened.author)
-    const data = hexBytes(String(opened.data))
+    const rawData = hexBytes(String(opened.data))
+    const env = parseEnvelope(rawData)
     return {
       id: String(opened.hash),
       author: accountSs58(authorHex, this.codec),
       authorHex,
       signer: String(opened.signer),
       timeMs: Number(opened.time),
-      data,
-      text: decodeUtf8(data),
+      ...env,
       ...extra,
     }
   }
@@ -583,21 +729,77 @@ export class MessagingClient {
     filter: MessagingFilter,
     openBatch: (raws: string[], cache: Map<string, boolean>) => Promise<VerifiedMessage[]>,
     signal?: AbortSignal,
+    reconnect = true,
   ): AsyncGenerator<LiveMessageEvent> {
     const cache = new Map<string, boolean>()
-    for await (const ev of this.subscribeStatements(filter, { signal })) {
-      if (ev.kind === 'page') {
-        const messages = await openBatch(ev.page.statements, cache)
-        yield {
-          kind: 'page',
-          page: { messages, nextCursor: ev.page.nextCursor, truncated: ev.page.truncated },
+    const seen = new Set<string>()
+    const seenOrder: string[] = []
+    let lastTimeMs: number | undefined = filter.type === 'ids' ? undefined : filter.since
+    let backoffMs = 500
+    let attempt = 0
+
+    const remember = (msg: VerifiedMessage): boolean => {
+      if (seen.has(msg.id)) return false
+      seen.add(msg.id)
+      seenOrder.push(msg.id)
+      if (seenOrder.length > 2048) {
+        const oldest = seenOrder.shift()
+        if (oldest !== undefined) seen.delete(oldest)
+      }
+      if (lastTimeMs === undefined || msg.timeMs > lastTimeMs) lastTimeMs = msg.timeMs
+      return true
+    }
+
+    while (!signal?.aborted) {
+      const curFilter: MessagingFilter =
+        attempt > 0 && filter.type !== 'ids' && lastTimeMs !== undefined
+          ? { ...filter, since: Math.max(0, lastTimeMs - 60_000) }
+          : filter
+      try {
+        for await (const ev of this.subscribeStatements(curFilter, { signal })) {
+          backoffMs = 500
+          if (ev.kind === 'page') {
+            const messages = (await openBatch(ev.page.statements, cache)).filter(remember)
+            if (attempt === 0 || ev.page.truncated) {
+              yield {
+                kind: 'page',
+                page: { messages, nextCursor: ev.page.nextCursor, truncated: ev.page.truncated },
+              }
+            } else {
+              for (const message of [...messages].reverse()) {
+                yield { kind: 'message', message }
+              }
+            }
+          } else if (ev.kind === 'caughtUp') {
+            yield ev
+          } else {
+            for (const message of await openBatch([ev.statement], cache)) {
+              if (remember(message)) yield { kind: 'message', message }
+            }
+          }
         }
-      } else if (ev.kind === 'caughtUp') {
-        yield ev
-      } else {
-        for (const message of await openBatch([ev.statement], cache)) {
-          yield { kind: 'message', message }
+        return
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : ''
+        const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined
+        const permanentRpc =
+          (typeof code === 'number' && [-32700, -32600, -32601, -32602, -32603].includes(code))
+          || /method not found|invalid params|invalid request|not supported/i.test(msg)
+        if (
+          !reconnect
+          || signal?.aborted
+          || permanentRpc
+          || err instanceof MessagingError
+          || err instanceof TypeError
+          || err instanceof RangeError
+          || err instanceof ReferenceError
+          || msg === 'transport closed'
+        ) {
+          throw err
         }
+        attempt += 1
+        await sleep(backoffMs, signal)
+        backoffMs = Math.min(backoffMs * 2, 10_000)
       }
     }
   }
@@ -637,8 +839,8 @@ export class MessagingClient {
     channels?: number[],
   ): Promise<{ spaceHex: string; chIds: number[] }> {
     const spaceHex = await this.resolveSpaceId(space)
-    if (channels != null) return { spaceHex, chIds: [...new Set(channels.map(c => Math.trunc(c)))] }
-    if (channelId !== null && channelId !== undefined) return { spaceHex, chIds: [Math.trunc(channelId)] }
+    if (channels != null) return { spaceHex, chIds: [...new Set(channels.map(channelIdU16))] }
+    if (channelId !== null && channelId !== undefined) return { spaceHex, chIds: [channelIdU16(channelId)] }
     const match = (await this.spaces()).find(s => s.id === spaceHex)
     return { spaceHex, chIds: match ? match.channels.map(c => c.id) : [] }
   }
@@ -649,14 +851,23 @@ export class MessagingClient {
     signer: MessagingSigner,
     space: MessagingSpaceRef,
     data: string | Uint8Array,
-    options: { channelId?: number; author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+    options: {
+      channelId?: number
+      replyTo?: MessagingBytesLike
+      kind?: string
+      meta?: Record<string, unknown>
+      author?: MessagingBytesLike | null
+      timeMs?: number
+      useHotkey?: boolean
+      check?: boolean
+    } = {},
   ): Promise<SentStatement> {
     const payload: Record<string, unknown> = {
       genesis: await this.genesisHash(),
       space: await this.resolveSpaceId(space),
-      channelId: Math.trunc(options.channelId ?? 0),
-      timeMs: options.timeMs ?? Date.now(),
-      data: payloadHex(data),
+      channelId: channelIdU16(options.channelId ?? 0),
+      timeMs: this.nextTimeMs(options.timeMs),
+      data: payloadHex(data, options),
     }
     if (options.author != null) payload.author = accountHex(options.author, this.codec)
     const built = messagingCall<{ hash: string; raw: string }>('public.build_message', payload, signer, options.useHotkey ?? false)
@@ -751,7 +962,7 @@ export class MessagingClient {
     const payload: Record<string, unknown> = {
       genesis: await this.genesisHash(),
       space: await this.resolveSpaceId(space),
-      timeMs: options.timeMs ?? Date.now(),
+      timeMs: this.nextTimeMs(options.timeMs),
       action,
     }
     if (options.author != null) payload.moderator = accountHex(options.author, this.codec)
@@ -776,6 +987,9 @@ export class MessagingClient {
     account: MessagingBytesLike,
     options: { active?: boolean; author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
   ): Promise<SentStatement> {
+    if (typeof options !== 'object' || options === null) {
+      throw new MessagingError('ban options must be an object (e.g. { active: false } to unban)', 'type')
+    }
     return this.sendMod(
       signer,
       space,
@@ -854,13 +1068,21 @@ export class MessagingClient {
     signer: MessagingSigner,
     recipient: MessagingBytesLike,
     data: string | Uint8Array,
-    options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+    options: {
+      replyTo?: MessagingBytesLike
+      kind?: string
+      meta?: Record<string, unknown>
+      author?: MessagingBytesLike | null
+      timeMs?: number
+      useHotkey?: boolean
+      check?: boolean
+    } = {},
   ): Promise<SentStatement> {
     const payload: Record<string, unknown> = {
       genesis: await this.genesisHash(),
       recipient: await this.resolveEncryptionKey(recipient),
-      timeMs: options.timeMs ?? Date.now(),
-      data: payloadHex(data),
+      timeMs: this.nextTimeMs(options.timeMs),
+      data: payloadHex(data, options),
     }
     if (options.author != null) payload.author = accountHex(options.author, this.codec)
     const built = messagingCall<{ hash: string; raw: string }>('dm.build_message', payload, signer, options.useHotkey ?? false)
@@ -875,13 +1097,17 @@ export class MessagingClient {
     kp: MessagingKeypairLike,
     cache: Map<string, boolean>,
     outgoingRecipients: string[] = [],
+    expectedIncomingAuthor: string | null = null,
+    expectedOutgoingAuthor: string | null = null,
   ): Promise<VerifiedMessage[]> {
     const mePub = accountHex(kp.ss58Address, this.codec)
     const out: VerifiedMessage[] = []
     for (const raw of raws) {
       let opened: any = null
+      let fromIncoming = false
       try {
         opened = messagingCall('dm.open_message', { genesis, raw }, kp)
+        fromIncoming = true
       } catch (err) {
         if (!(err instanceof MessagingError)) throw err
         for (const recip of outgoingRecipients) {
@@ -897,7 +1123,10 @@ export class MessagingClient {
         }
       }
       if (!opened) continue
-      if (!(await this.checkSigner(String(opened.author), String(opened.signer), cache))) continue
+      const authorHex = String(opened.author)
+      if (fromIncoming && expectedIncomingAuthor !== null && authorHex !== expectedIncomingAuthor) continue
+      if (!fromIncoming && expectedOutgoingAuthor !== null && authorHex !== expectedOutgoingAuthor) continue
+      if (!(await this.checkSigner(authorHex, String(opened.signer), cache))) continue
       out.push(this.toMessage(opened))
     }
     return out
@@ -907,11 +1136,26 @@ export class MessagingClient {
     kp: MessagingKeypairLike,
     peer?: MessagingBytesLike,
     author?: MessagingBytesLike | null,
-  ): Promise<{ genesis: string; scopes: MessagingScope[]; authors?: string[]; outgoingRecipients: string[] }> {
+  ): Promise<{
+    genesis: string
+    scopes: MessagingScope[]
+    authors?: string[]
+    outgoingRecipients: string[]
+    expectedIncomingAuthor: string | null
+    expectedOutgoingAuthor: string | null
+  }> {
     const genesis = await this.genesisHash()
     const mePub = accountHex(kp.ss58Address, this.codec)
     const myTopic = messagingCall<{ topic: string }>('derive.dm_topic', { genesis, recipient: mePub }).topic
-    if (peer == null) return { genesis, scopes: [scopePrivate(myTopic)], outgoingRecipients: [] }
+    if (peer == null) {
+      return {
+        genesis,
+        scopes: [scopePrivate(myTopic)],
+        outgoingRecipients: [],
+        expectedIncomingAuthor: null,
+        expectedOutgoingAuthor: null,
+      }
+    }
     const meAuthor = author != null ? accountHex(author, this.codec) : mePub
     const peerHex = accountHex(peer, this.codec)
     const peerTarget = await this.resolveEncryptionKey(peerHex)
@@ -923,6 +1167,8 @@ export class MessagingClient {
       scopes,
       authors: [...new Set([meAuthor, peerHex])],
       outgoingRecipients: [peerTarget],
+      expectedIncomingAuthor: peerHex,
+      expectedOutgoingAuthor: meAuthor,
     }
   }
 
@@ -956,9 +1202,18 @@ export class MessagingClient {
     options: { author?: MessagingBytesLike | null; since?: number; until?: number; cursor?: [number, MessagingBytesLike]; limit?: number; useHotkey?: boolean } = {},
   ): Promise<MessagePage> {
     const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const { genesis, scopes, authors, outgoingRecipients } = await this.dmFilter(kp, peer, options.author)
+    const { genesis, scopes, authors, outgoingRecipients, expectedIncomingAuthor, expectedOutgoingAuthor } =
+      await this.dmFilter(kp, peer, options.author)
     const page = await this.readStatements(this.filterScopes(scopes, { ...options, authors }))
-    const messages = await this.openDmBatch(page.statements, genesis, kp, new Map(), outgoingRecipients)
+    const messages = await this.openDmBatch(
+      page.statements,
+      genesis,
+      kp,
+      new Map(),
+      outgoingRecipients,
+      expectedIncomingAuthor,
+      expectedOutgoingAuthor,
+    )
     return { messages, nextCursor: page.nextCursor, truncated: page.truncated }
   }
 
@@ -968,10 +1223,12 @@ export class MessagingClient {
     options: { author?: MessagingBytesLike | null; since?: number; limit?: number; useHotkey?: boolean; signal?: AbortSignal } = {},
   ): AsyncGenerator<LiveMessageEvent> {
     const kp = resolveKeypair(signer, options.useHotkey ?? false)
-    const { genesis, scopes, authors, outgoingRecipients } = await this.dmFilter(kp, peer, options.author)
+    const { genesis, scopes, authors, outgoingRecipients, expectedIncomingAuthor, expectedOutgoingAuthor } =
+      await this.dmFilter(kp, peer, options.author)
     yield* this.streamMessages(
       this.filterScopes(scopes, { ...options, authors }),
-      (raws, c) => this.openDmBatch(raws, genesis, kp, c, outgoingRecipients),
+      (raws, c) =>
+        this.openDmBatch(raws, genesis, kp, c, outgoingRecipients, expectedIncomingAuthor, expectedOutgoingAuthor),
       options.signal,
     )
   }
@@ -982,35 +1239,43 @@ export class MessagingClient {
     return messagingCall<GroupInfo>('group.create', { genesis: await this.genesisHash() })
   }
 
-  async groupTopic(groupKey: MessagingBytesLike): Promise<string> {
+  async groupTopic(groupKey: MessagingGroupRef): Promise<string> {
     return messagingCall<{ topic: string }>('group.topic', {
       genesis: await this.genesisHash(),
-      groupKey: toHex(groupKey, 32, 'groupKey'),
+      groupKey: groupKeyHex(groupKey),
     }).topic
   }
 
   async inviteGroup(
     signer: MessagingSigner,
     recipient: MessagingBytesLike,
-    groupKey: MessagingBytesLike,
+    groupKey: MessagingGroupRef,
     options: { name?: string; author?: MessagingBytesLike | null; useHotkey?: boolean; check?: boolean } = {},
   ): Promise<SentStatement> {
-    const body: Record<string, string> = { type: 'group_invite', groupKey: toHex(groupKey, 32, 'groupKey') }
+    const body: Record<string, string> = { type: 'group_invite', groupKey: groupKeyHex(groupKey) }
     if (options.name !== undefined) body.name = options.name
     return this.sendDm(signer, recipient, JSON.stringify(body), options)
   }
 
   async sendGroup(
     signer: MessagingSigner,
-    groupKey: MessagingBytesLike,
+    groupKey: MessagingGroupRef,
     data: string | Uint8Array,
-    options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+    options: {
+      replyTo?: MessagingBytesLike
+      kind?: string
+      meta?: Record<string, unknown>
+      author?: MessagingBytesLike | null
+      timeMs?: number
+      useHotkey?: boolean
+      check?: boolean
+    } = {},
   ): Promise<SentStatement> {
     const payload: Record<string, unknown> = {
       genesis: await this.genesisHash(),
-      groupKey: toHex(groupKey, 32, 'groupKey'),
-      timeMs: options.timeMs ?? Date.now(),
-      data: payloadHex(data),
+      groupKey: groupKeyHex(groupKey),
+      timeMs: this.nextTimeMs(options.timeMs),
+      data: payloadHex(data, options),
     }
     if (options.author != null) payload.author = accountHex(options.author, this.codec)
     const built = messagingCall<{ hash: string; raw: string }>('group.build_message', payload, signer, options.useHotkey ?? false)
@@ -1041,7 +1306,7 @@ export class MessagingClient {
   }
 
   async readGroup(
-    groupKey: MessagingBytesLike,
+    groupKey: MessagingGroupRef,
     options: {
       authors?: MessagingBytesLike | MessagingBytesLike[]
       since?: number
@@ -1051,7 +1316,7 @@ export class MessagingClient {
     } = {},
   ): Promise<MessagePage> {
     const genesis = await this.genesisHash()
-    const keyHex = toHex(groupKey, 32, 'groupKey')
+    const keyHex = groupKeyHex(groupKey)
     const topic = await this.groupTopic(keyHex)
     const page = await this.readStatements(this.filterScopes([scopePrivate(topic)], options))
     const messages = await this.openGroupBatch(page.statements, genesis, keyHex, new Map())
@@ -1059,22 +1324,379 @@ export class MessagingClient {
   }
 
   async *subscribeGroup(
-    groupKey: MessagingBytesLike,
+    groupKey: MessagingGroupRef,
     options: {
       authors?: MessagingBytesLike | MessagingBytesLike[]
       since?: number
       limit?: number
       signal?: AbortSignal
+      reconnect?: boolean
     } = {},
   ): AsyncGenerator<LiveMessageEvent> {
     const genesis = await this.genesisHash()
-    const keyHex = toHex(groupKey, 32, 'groupKey')
+    const keyHex = groupKeyHex(groupKey)
     const topic = await this.groupTopic(keyHex)
     yield* this.streamMessages(
       this.filterScopes([scopePrivate(topic)], options),
       (raws, c) => this.openGroupBatch(raws, genesis, keyHex, c),
       options.signal,
+      options.reconnect ?? true,
     )
+  }
+
+  // --- Replaceable slot records, self-sync, profiles & chat-UI helpers ------
+
+  slotId(nameOrHex: MessagingBytesLike): string {
+    if (nameOrHex instanceof Uint8Array) return toHex(nameOrHex, 32, 'slot')
+    const s = nameOrHex.trim()
+    if (/^0x[0-9a-fA-F]{64}$/.test(s)) return toHex(s, 32, 'slot')
+    return messagingCall<{ hash: string }>('derive.topic', { kind: 'slot', name: s }).hash
+  }
+
+  private async derivedTopic(kind: 'profile' | 'selfRecord' | 'spaceMeta', params: Record<string, string>): Promise<string> {
+    return messagingCall<{ hash: string }>('derive.topic', {
+      kind,
+      genesis: await this.genesisHash(),
+      ...params,
+    }).hash
+  }
+
+  async putRecord(
+    signer: MessagingSigner,
+    topic: MessagingBytesLike,
+    slot: MessagingBytesLike,
+    data: string | Uint8Array,
+    options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+  ): Promise<SentStatement> {
+    const built = await this.signRawStatement(signer, scopePrivate(topic), data, {
+      ...options,
+      channel: this.slotId(slot),
+    })
+    const result = await this.submitStatement(built.raw)
+    checkSubmit(result, built.hash, options.check ?? true)
+    return { id: built.hash, raw: built.raw, result }
+  }
+
+  private toRecord(verified: any, fallbackSlot = ''): VerifiedRecord {
+    const authorHex = String(verified.author)
+    const bytes = hexBytes(String(verified.data))
+    const text = decodeUtf8(bytes)
+    let parsedJson: unknown = null
+    if (text !== null) {
+      try {
+        parsedJson = JSON.parse(text)
+      } catch {
+        parsedJson = null
+      }
+    }
+    return {
+      id: String(verified.hash),
+      author: accountSs58(authorHex, this.codec),
+      authorHex,
+      signer: String(verified.signer),
+      slot: String(verified.channel ?? fallbackSlot),
+      timeMs: Number(verified.time),
+      data: bytes,
+      text,
+      json: parsedJson,
+    }
+  }
+
+  async readRecords(
+    topic: MessagingBytesLike,
+    options: { authors?: MessagingBytesLike | MessagingBytesLike[]; slot?: MessagingBytesLike; limit?: number } = {},
+  ): Promise<VerifiedRecord[]> {
+    const genesis = await this.genesisHash()
+    const wantTopic = toHex(topic, 32, 'topic')
+    const wantSlot = options.slot !== undefined ? this.slotId(options.slot) : null
+    const allowedAuthors = options.authors !== undefined ? new Set(normalizeAuthors(options.authors, this.codec)) : null
+    const cache = new Map<string, boolean>()
+    const latest = new Map<string, VerifiedRecord>()
+    const reqLimit = options.limit ?? 100
+    const maxScan = wantSlot !== null ? Math.max(reqLimit, 512) : reqLimit
+    let cursor: [number, string] | undefined
+    let scanned = 0
+    while (scanned < maxScan) {
+      const page = await this.readStatements(
+        this.filterScopes([scopePrivate(wantTopic)], {
+          authors: options.authors,
+          cursor,
+          limit: Math.min(reqLimit, maxScan - scanned),
+        }),
+      )
+      scanned += page.statements.length
+      for (const raw of page.statements) {
+        let ver: any
+        try {
+          ver = messagingCall('statement.verify', { genesis, raw })
+        } catch (err) {
+          if (err instanceof MessagingError) continue
+          throw err
+        }
+        const scope = ver.scope as { kind?: string; topic?: string } | undefined
+        if (!scope || scope.kind !== 'private' || String(scope.topic) !== wantTopic) continue
+        if (ver.channel == null) continue
+        const ch = String(ver.channel)
+        if (wantSlot !== null && ch !== wantSlot) continue
+        const authorHex = String(ver.author)
+        const signerHex = String(ver.signer)
+        if (allowedAuthors !== null && !allowedAuthors.has(authorHex)) continue
+        if (!(await this.checkSigner(authorHex, signerHex, cache))) continue
+        const rec = this.toRecord(ver, ch)
+        const k = `${authorHex}:${ch}`
+        const prev = latest.get(k)
+        if (!prev || rec.timeMs > prev.timeMs || (rec.timeMs === prev.timeMs && rec.id > prev.id)) {
+          latest.set(k, rec)
+        }
+      }
+      if (
+        wantSlot === null
+        || latest.size > 0
+        || !page.truncated
+        || !page.nextCursor
+        || (cursor && page.nextCursor[0] === cursor[0] && page.nextCursor[1] === cursor[1])
+      ) {
+        break
+      }
+      cursor = page.nextCursor
+    }
+    return [...latest.values()].sort((a, b) => (b.timeMs !== a.timeMs ? b.timeMs - a.timeMs : b.id.localeCompare(a.id)))
+  }
+
+  async putSelfRecord(
+    signer: MessagingSigner,
+    slot: MessagingBytesLike,
+    data: string | Uint8Array,
+    options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+  ): Promise<SentStatement> {
+    const payload: Record<string, unknown> = {
+      genesis: await this.genesisHash(),
+      slot: this.slotId(slot),
+      timeMs: this.nextTimeMs(options.timeMs),
+      data: payloadHex(data),
+    }
+    if (options.author != null) payload.author = accountHex(options.author, this.codec)
+    const built = messagingCall<{ hash: string; raw: string }>(
+      'record.build_self',
+      payload,
+      signer,
+      options.useHotkey ?? false,
+    )
+    const result = await this.submitStatement(built.raw)
+    checkSubmit(result, built.hash, options.check ?? true)
+    return { id: built.hash, raw: built.raw, result }
+  }
+
+  async readSelfRecord(
+    signer: MessagingSigner,
+    slot: MessagingBytesLike,
+    options: { author?: MessagingBytesLike | null; useHotkey?: boolean } = {},
+  ): Promise<VerifiedRecord | null> {
+    const kp = resolveKeypair(signer, options.useHotkey ?? false)
+    const genesis = await this.genesisHash()
+    const wantSlot = this.slotId(slot)
+    const mePub = accountHex(kp.ss58Address, this.codec)
+    const topic = await this.derivedTopic('selfRecord', { account: mePub })
+    const authHex = accountHex(options.author ?? kp.ss58Address, this.codec)
+    const page = await this.readStatements(this.filterScopes([scopePrivate(topic)], { authors: [authHex], limit: 50 }))
+    const cache = new Map<string, boolean>()
+    let best: VerifiedRecord | null = null
+    for (const raw of page.statements) {
+      let opened: any
+      try {
+        opened = messagingCall('record.open_self', { genesis, raw, slot: wantSlot }, kp)
+      } catch (err) {
+        if (err instanceof MessagingError) continue
+        throw err
+      }
+      const authorHex = String(opened.author)
+      const signerHex = String(opened.signer)
+      if (authorHex !== authHex || signerHex !== mePub) continue
+      if (!(await this.checkSigner(authorHex, signerHex, cache))) continue
+      const rec = this.toRecord(opened, wantSlot)
+      if (!best || rec.timeMs > best.timeMs || (rec.timeMs === best.timeMs && rec.id > best.id)) {
+        best = rec
+      }
+    }
+    return best
+  }
+
+  async saveGroups(
+    signer: MessagingSigner,
+    groups: Record<string, MessagingGroupRef>,
+    options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+  ): Promise<SentStatement> {
+    const normalized: Record<string, string> = {}
+    for (const [name, key] of Object.entries(groups)) {
+      normalized[name] = groupKeyHex(key)
+    }
+    return this.putSelfRecord(signer, 'groups', JSON.stringify({ v: 1, groups: normalized }), options)
+  }
+
+  async loadGroups(
+    signer: MessagingSigner,
+    options: { author?: MessagingBytesLike | null; useHotkey?: boolean } = {},
+  ): Promise<Record<string, string>> {
+    const rec = await this.readSelfRecord(signer, 'groups', options)
+    if (!rec) return {}
+    const obj = rec.json as { groups?: Record<string, unknown> } | null
+    if (!obj || typeof obj !== 'object' || !obj.groups || typeof obj.groups !== 'object') {
+      throw new MessagingError('corrupted groups self-sync record', 'invalid_payload')
+    }
+    const out: Record<string, string> = {}
+    for (const [name, key] of Object.entries(obj.groups)) {
+      if (typeof key === 'string') {
+        try {
+          out[name] = toHex(key, 32, 'groupKey')
+        } catch {
+          // ignore malformed entry
+        }
+      }
+    }
+    return out
+  }
+
+  async setProfile(
+    signer: MessagingSigner,
+    profile: Record<string, unknown>,
+    options: { author?: MessagingBytesLike | null; timeMs?: number; useHotkey?: boolean; check?: boolean } = {},
+  ): Promise<SentStatement> {
+    const kp = resolveKeypair(signer, options.useHotkey ?? false)
+    const accHex = accountHex(options.author ?? kp.ss58Address, this.codec)
+    const topic = await this.derivedTopic('profile', { account: accHex })
+    return this.putRecord(signer, topic, 'profile', JSON.stringify(profile), options)
+  }
+
+  async getProfile(account: MessagingBytesLike): Promise<Record<string, unknown> | null> {
+    const accHex = accountHex(account, this.codec)
+    const topic = await this.derivedTopic('profile', { account: accHex })
+    const recs = await this.readRecords(topic, { authors: [accHex], slot: 'profile', limit: 4 })
+    const j = recs[0]?.json
+    return j && typeof j === 'object' && !Array.isArray(j) ? (j as Record<string, unknown>) : null
+  }
+
+  async pinMessage(
+    signer: MessagingSigner,
+    space: MessagingSpaceRef,
+    messageId: MessagingBytesLike,
+    options: {
+      channelId?: number
+      note?: string
+      author?: MessagingBytesLike | null
+      timeMs?: number
+      useHotkey?: boolean
+      check?: boolean
+    } = {},
+  ): Promise<SentStatement> {
+    const spaceHex = await this.resolveSpaceId(space)
+    const topic = await this.derivedTopic('spaceMeta', { space: spaceHex })
+    const ch = channelIdU16(options.channelId ?? 0)
+    const body: Record<string, unknown> = {
+      messageId: toHex(messageId, 32, 'messageId'),
+      channelId: ch,
+    }
+    if (options.note !== undefined) body.note = options.note
+    return this.putRecord(signer, topic, `pin:${ch}`, JSON.stringify(body), options)
+  }
+
+  async getPin(space: MessagingSpaceRef, options: { channelId?: number } = {}): Promise<Record<string, unknown> | null> {
+    const spaceHex = await this.resolveSpaceId(space)
+    const allowed: string[] = []
+    for (const sp of await this.spaces()) {
+      if (sp.id === spaceHex) {
+        if (sp.owner) allowed.push(sp.owner)
+        allowed.push(...sp.moderators)
+        break
+      }
+    }
+    if (allowed.length === 0) return null
+    const topic = await this.derivedTopic('spaceMeta', { space: spaceHex })
+    const ch = Math.trunc(options.channelId ?? 0)
+    const recs = await this.readRecords(topic, {
+      authors: [...new Set(allowed)],
+      slot: `pin:${ch}`,
+      limit: 16,
+    })
+    const j = recs[0]?.json
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return null
+    return { ...(j as Record<string, unknown>), pinnedBy: recs[0]!.author, timeMs: recs[0]!.timeMs }
+  }
+
+  async listConversations(
+    signer: MessagingSigner,
+    options: { limit?: number; useHotkey?: boolean } = {},
+  ): Promise<ConversationSummary[]> {
+    const page = await this.readInbox(signer, { limit: options.limit ?? 200, useHotkey: options.useHotkey })
+    const grouped = new Map<string, VerifiedMessage[]>()
+    for (const msg of page.messages) {
+      const list = grouped.get(msg.authorHex)
+      if (list) list.push(msg)
+      else grouped.set(msg.authorHex, [msg])
+    }
+    const out: ConversationSummary[] = []
+    for (const [peerHex, msgs] of grouped.entries()) {
+      let last = msgs[0]!
+      for (const m of msgs) {
+        if (m.timeMs > last.timeMs || (m.timeMs === last.timeMs && m.id > last.id)) last = m
+      }
+      out.push({ peer: last.author, peerHex, lastMessage: last, messageCount: msgs.length })
+    }
+    return out.sort((a, b) =>
+      b.lastMessage.timeMs !== a.lastMessage.timeMs
+        ? b.lastMessage.timeMs - a.lastMessage.timeMs
+        : b.lastMessage.id.localeCompare(a.lastMessage.id),
+    )
+  }
+
+  async resolveAuthors(accounts: MessagingBytesLike[]): Promise<Record<string, AuthorProfile>> {
+    const uniqueHex = [...new Set(accounts.map(a => accountHex(a, this.codec)))]
+    if (uniqueHex.length === 0) return {}
+    const spacesList = await this.spaces()
+    const owned = new Map<string, number[]>()
+    const moderated = new Map<string, (number | null)[]>()
+    for (const sp of spacesList) {
+      if (sp.owner && sp.netuid != null) {
+        const k = accountHex(sp.owner, this.codec)
+        owned.set(k, [...(owned.get(k) ?? []), sp.netuid])
+      }
+      for (const mod of sp.moderators) {
+        const k = accountHex(mod, this.codec)
+        moderated.set(k, [...(moderated.get(k) ?? []), sp.netuid])
+      }
+    }
+    const profiles = await Promise.all(uniqueHex.map(a => this.getProfile(a)))
+    const out: Record<string, AuthorProfile> = {}
+    for (let i = 0; i < uniqueHex.length; i++) {
+      const accHex = uniqueHex[i]!
+      const ss58 = accountSs58(accHex, this.codec)
+      const prof = profiles[i] ?? null
+      const rawName = prof?.name ?? prof?.display_name
+      let displayName = typeof rawName === 'string' && rawName ? rawName : null
+      const bio = typeof prof?.bio === 'string' && prof.bio ? prof.bio : null
+      if (!displayName) {
+        try {
+          const ident = (await this.client.query('SubtensorModule', 'IdentitiesV2', [ss58])) as any
+          if (ident && typeof ident === 'object' && ident.name) {
+            displayName =
+              typeof ident.name === 'string'
+                ? ident.name
+                : decodeUtf8(Uint8Array.from(ident.name)) || null
+          }
+        } catch {
+          // ignore identity lookup failure
+        }
+      }
+      out[ss58] = {
+        account: ss58,
+        accountHex: accHex,
+        displayName,
+        bio,
+        ownedSubnets: [...new Set(owned.get(accHex) ?? [])].sort((a, b) => a - b),
+        moderatedSubnets: moderated.get(accHex) ?? [],
+        profile: prof,
+      }
+    }
+    return out
   }
 }
 

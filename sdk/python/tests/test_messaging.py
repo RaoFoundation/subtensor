@@ -106,11 +106,61 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
     assert events[0].page.messages[0].text == "first group msg"
     assert events[2].message.text == "second group msg"
 
-    # 3. Public message + subscription + moderation
+    # 3. Public message + reply/binary envelope + subscription + moderation
     stored.clear()
     sent = await msg.send_public(alice, space_hex, "public post", channel_id=0)
+    await msg.send_public(
+        alice, space_hex, "reply text", channel_id=0, reply_to=sent.id, meta={"tag": "release"}
+    )
+    await msg.send_public(alice, space_hex, b"\xff\xfe\x01", channel_id=0, meta={"bin": True})
     pub_events = [ev async for ev in msg.subscribe_public(space_hex, channel_id=0)]
     assert pub_events[0].page.messages[0].text == "public post"
+    assert pub_events[2].message.text == "reply text"
+    assert pub_events[2].message.reply_to == sent.id
+    assert pub_events[2].message.meta == {"tag": "release"}
+    assert pub_events[3].message.data == b"\xff\xfe\x01" and pub_events[3].message.text is None
+    assert pub_events[3].message.meta == {"bin": True}
+
+    # Self-DM must not leak into a peer's two-way thread
+    stored.clear()
+    await msg.send_dm(alice, alice.ss58_address, "self note")
+    await msg.send_dm(alice, coldkey_b.ss58_address, "to bob")
+    assert [m.text for m in (await msg.read_dm(alice, coldkey_b.ss58_address)).messages] == [
+        "to bob"
+    ]
+    assert [m.text for m in (await msg.read_dm(alice, alice.ss58_address)).messages] == [
+        "self note"
+    ]
+
+    # 4. Replaceable records: encrypted group self-sync, profile, attacker injection & conversations
+    stored.clear()
+    await msg.save_groups(alice, {"ops": group.group_key})
+    assert await msg.load_groups(alice) == {"ops": group.group_key}
+    assert await msg.load_groups(proxy_b) == {}
+
+    stored.clear()
+    await msg.set_profile(alice, {"name": "Alice", "bio": "SN1 operator"})
+    await msg.set_profile(coldkey_b, {"name": "Impostor"})
+    assert await msg.get_profile(alice.ss58_address) == {"name": "Alice", "bio": "SN1 operator"}
+
+    # Malformed _samp envelopes (surrogates, huge ints, no-text delete) never crash reads
+    stored.clear()
+    await msg.send_public(alice, space_hex, '{"_samp":1,"text":"\\ud800"}', channel_id=0)
+    await msg.send_public(
+        alice,
+        space_hex,
+        '{"_samp":1,"kind":"delete","meta":{"target":"0x' + "11" * 32 + '"}}',
+        channel_id=0,
+    )
+    mal_page = await msg.read_public(space_hex, channel_id=0)
+    assert len(mal_page.messages) == 2
+    assert mal_page.messages[1].kind == "delete" and mal_page.messages[1].text is None
+
+    stored.clear()
+    await msg.send_dm(alice, coldkey_b.ss58_address, "dm conv check")
+    convs = await msg.list_conversations(proxy_b)
+    assert len(convs) == 1 and convs[0].peer == alice.ss58_address
+    assert convs[0].last_message.text == "dm conv check"
 
     stored.clear()
     await msg.ban(alice, space_hex, coldkey_b.ss58_address, active=True)
@@ -124,6 +174,38 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
     # Invalid hex rejected cleanly
     with pytest.raises(MessagingError):
         await msg.verify_statement("0x1234")
+
+    # 5. MCP stdio request handler (read-only gating + tool dispatch)
+    from bittensor.cli.mcp_messaging import handle_mcp_request
+
+    class FakeMcpClient:
+        messaging = msg
+
+    init_resp = await handle_mcp_request(
+        FakeMcpClient(), {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+    )
+    assert (
+        init_resp is not None and init_resp["result"]["serverInfo"]["name"] == "bittensor-messaging"
+    )
+    ro_tools = await handle_mcp_request(
+        FakeMcpClient(), {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, read_only=True
+    )
+    ro_names = {t["name"] for t in ro_tools["result"]["tools"]}
+    assert "msg_read" in ro_names and "msg_send" not in ro_names
+    denied = await handle_mcp_request(
+        FakeMcpClient(),
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "msg_send", "arguments": {"message": "nope"}},
+        },
+        keypair=alice,
+        read_only=True,
+    )
+    assert denied is not None and denied["result"]["isError"] is True
+    bad_req = await handle_mcp_request(FakeMcpClient(), [1, 2, 3])
+    assert bad_req is not None and bad_req["error"]["code"] == -32600
 
 
 def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
@@ -238,6 +320,7 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
     gkey = "0x" + "77" * 32
     assert runner.invoke(app, ["msg", "group", "create", "ops", "--json"]).exit_code == 0
     assert runner.invoke(app, ["msg", "group", "list"]).exit_code == 0
+    assert runner.invoke(app, ["msg", "group", "list", "--json"]).exit_code == 0
     assert runner.invoke(app, ["msg", "group", "invite", "ops", bob.ss58_address]).exit_code == 0
     assert (
         calls[-1][0] == "invite_group" and calls[-1][1][1] == gkey and calls[-1][2]["name"] == "ops"
@@ -246,21 +329,21 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
     assert runner.invoke(app, ["msg", "group", "read", "ops", "--json"]).exit_code == 0
     assert runner.invoke(app, ["msg", "group", "remove", "ops"]).exit_code == 0
 
-    # Auto-join from an encrypted DM invite in inbox
+    # Auto-join from an encrypted DM invite in inbox (canonical camelCase groupKey)
     invite_msg = VerifiedMessage(
         id="0x" + "cc" * 32,
         author=alice.ss58_address,
         author_hex="0x" + alice.public_key.hex(),
         signer="0x" + alice.public_key.hex(),
         time_ms=1_700_000_000_000,
-        data=json.dumps({"type": "group_invite", "key": gkey, "name": "ops"}).encode(),
+        data=json.dumps({"type": "group_invite", "groupKey": gkey, "name": "ops"}).encode(),
     )
     FakeMessaging.read_inbox = lambda self, kp, **kw: asyncio.sleep(
         0, result=MessagePage(messages=[invite_msg], next_cursor=None, truncated=False)
     )
-    res = runner.invoke(app, ["msg", "group", "join"])
+    res = runner.invoke(app, ["msg", "group", "join", "--json"])
     assert res.exit_code == 0, res.output
-    assert "ops" in res.output
+    assert json.loads(res.output)["joined"][0]["name"] == "ops"
     assert ((tmp_path / "groups.json").stat().st_mode & 0o777) == 0o600
     assert runner.invoke(app, ["msg", "group", "send", "ops", "joined!"]).exit_code == 0
 

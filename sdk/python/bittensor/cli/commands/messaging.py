@@ -54,6 +54,10 @@ FollowOpt = Annotated[
     bool,
     typer.Option("--follow", "-f", help="Stream live messages until interrupted."),
 ]
+ReplyToOpt = Annotated[
+    Optional[str],
+    typer.Option("--reply-to", help="Optional 0x statement ID to reply to."),
+]
 
 
 def _register_book_names(app_ctx: AppContext) -> None:
@@ -101,9 +105,10 @@ def _format_bytes(n: int) -> str:
 
 
 def _message_text(msg: VerifiedMessage) -> str:
-    return (
+    body = (
         msg.text if msg.text is not None else f"<binary {len(msg.data)} B: 0x{msg.data.hex()[:32]}>"
     )
+    return f"↳ {msg.reply_to[:10]}…\n{body}" if msg.reply_to else body
 
 
 def _message_record(msg: VerifiedMessage) -> dict[str, Any]:
@@ -120,6 +125,12 @@ def _message_record(msg: VerifiedMessage) -> dict[str, Any]:
         rec["space_id"] = msg.space_id
     if msg.channel_id is not None:
         rec["channel_id"] = msg.channel_id
+    if msg.reply_to is not None:
+        rec["reply_to"] = msg.reply_to
+    if msg.kind is not None:
+        rec["kind"] = msg.kind
+    if msg.meta is not None:
+        rec["meta"] = msg.meta
     return rec
 
 
@@ -184,6 +195,7 @@ def dm_send(
         help="Recipient SS58, wallet name, address-book name, proxy-book name, or multisig name.",
     ),
     message: str = typer.Argument(..., help="Message text, or '-' to read from stdin."),
+    reply_to: ReplyToOpt = None,
     author: AuthorOpt = None,
     use_hotkey: HotkeyOpt = False,
 ):
@@ -195,7 +207,11 @@ def dm_send(
     author_addr = _opt_account(app_ctx, "author", author)
     kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
     body = _read_body(message)
-    sent = app_ctx.run(lambda c: c.messaging.send_dm(kp, recipient_addr, body, author=author_addr))
+    sent = app_ctx.run(
+        lambda c: c.messaging.send_dm(
+            kp, recipient_addr, body, reply_to=reply_to, author=author_addr
+        )
+    )
     app_ctx.output.detail(
         "dm sent",
         {"recipient": app_ctx.output.account_text(recipient_addr, kind="coldkey"), "id": sent.id},
@@ -252,6 +268,7 @@ def public_send(
     message: str = typer.Argument(..., help="Message text, or '-' to read from stdin."),
     netuid: NetuidOpt = None,
     channel: int = typer.Option(0, "--channel", "-c", help="Channel ID within the space."),
+    reply_to: ReplyToOpt = None,
     author: AuthorOpt = None,
     use_hotkey: HotkeyOpt = False,
 ):
@@ -262,7 +279,9 @@ def public_send(
     kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
     body = _read_body(message)
     sent = app_ctx.run(
-        lambda c: c.messaging.send_public(kp, netuid, body, channel_id=channel, author=author_addr)
+        lambda c: c.messaging.send_public(
+            kp, netuid, body, channel_id=channel, reply_to=reply_to, author=author_addr
+        )
     )
     app_ctx.output.detail(
         "message sent",
@@ -627,19 +646,15 @@ def group_list(
     """List saved private groups."""
     app_ctx: AppContext = ctx_of(ctx)
     entries = cfg.load_groups()
-    if app_ctx.output.json_mode:
-        app_ctx.output.emit_json(
-            [
-                {
-                    "name": e.get("name"),
-                    "topic": e.get("topic"),
-                    **({"key": e.get("key")} if show_keys else {}),
-                }
-                for e in entries
-            ]
-        )
-        return
-    if not entries:
+    records = [
+        {
+            "name": e.get("name"),
+            "topic": e.get("topic"),
+            **({"key": e.get("key")} if show_keys else {}),
+        }
+        for e in entries
+    ]
+    if not entries and not app_ctx.output.json_mode:
         app_ctx.output.message("No saved private groups.")
         return
     headers = ["name", "topic", "key"] if show_keys else ["name", "topic"]
@@ -648,7 +663,7 @@ def group_list(
         + ([str(e.get("key", ""))] if show_keys else [])
         for e in entries
     ]
-    app_ctx.output.columns("private groups", headers, rows)
+    app_ctx.output.columns("private groups", headers, rows, records=records)
 
 
 @group_app.command("join")
@@ -709,11 +724,11 @@ def group_join(
             continue
         try:
             payload = json.loads(msg.text)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
         if not isinstance(payload, dict) or payload.get("type") != "group_invite":
             continue
-        inv_key = _normalize_group_key(str(payload.get("key", "")))
+        inv_key = _normalize_group_key(str(payload.get("groupKey") or payload.get("key") or ""))
         if inv_key is None or inv_key in seen_keys:
             continue
         seen_keys.add(inv_key)
@@ -727,7 +742,7 @@ def group_join(
             break
 
     if app_ctx.output.json_mode:
-        app_ctx.output.emit_json({"joined": joined, "skipped": skipped})
+        app_ctx.output._json({"joined": joined, "skipped": skipped})
         return
     if not joined:
         note = f" (skipped existing: {', '.join(skipped)})" if skipped else ""
@@ -783,6 +798,7 @@ def group_send(
     ctx: typer.Context,
     group: str = typer.Argument(..., help="Saved group name or 0x-prefixed 32-byte key."),
     message: str = typer.Argument(..., help="Message text, or '-' to read from stdin."),
+    reply_to: ReplyToOpt = None,
     author: AuthorOpt = None,
     use_hotkey: HotkeyOpt = False,
 ):
@@ -793,7 +809,9 @@ def group_send(
     author_addr = _opt_account(app_ctx, "author", author)
     kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
     body = _read_body(message)
-    sent = app_ctx.run(lambda c: c.messaging.send_group(kp, key_hex, body, author=author_addr))
+    sent = app_ctx.run(
+        lambda c: c.messaging.send_group(kp, key_hex, body, reply_to=reply_to, author=author_addr)
+    )
     app_ctx.output.detail(
         "group message sent",
         {"group": saved_name or f"{key_hex[:10]}…", "id": sent.id},
@@ -835,3 +853,198 @@ def group_remove(
         app_ctx.output.error(f"group {name!r} not found")
         raise typer.Exit(2)
     app_ctx.output.detail("group removed", {"name": name})
+
+
+@group_app.command("sync")
+@with_unlock_globals
+def group_sync(
+    ctx: typer.Context,
+    push: bool = typer.Option(
+        True, "--push/--no-push", help="Upload merged groups to your encrypted self-sync slot."
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite conflicting remote group keys with local entries."
+    ),
+    author: AuthorOpt = None,
+    use_hotkey: HotkeyOpt = False,
+):
+    """Sync local private groups with your encrypted on-network backup slot."""
+    app_ctx: AppContext = ctx_of(ctx)
+    author_addr = _opt_account(app_ctx, "author", author)
+    kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
+    local = {
+        str(e["name"]): str(e["key"])
+        for e in cfg.load_groups()
+        if isinstance(e.get("name"), str) and isinstance(e.get("key"), str)
+    }
+
+    async def _sync(client: Any) -> tuple[dict[str, str], dict[str, str], bool]:
+        remote_rec = await client.messaging.read_self_record(kp, "groups", author=author_addr)
+        remote = await client.messaging.load_groups(kp, author=author_addr)
+        conflicts = sorted(n for n in local if n in remote and local[n] != remote[n])
+        if conflicts and not force:
+            raise ValueError(
+                f"conflicting remote group key(s) for {', '.join(conflicts)}; "
+                "rename locally or pass --force"
+            )
+        merged = {**remote, **local}
+        stale = (
+            remote_rec is not None
+            and (datetime.now(tz=timezone.utc).timestamp() * 1000 - remote_rec.time_ms)
+            > 15 * 86_400_000
+        )
+        should_push = push and bool(merged) and (merged != remote or stale)
+        if should_push:
+            await client.messaging.save_groups(kp, merged, author=author_addr)
+        return remote, merged, should_push
+
+    remote, merged, pushed = app_ctx.run(_sync)
+    pulled = [name for name in remote if name not in local]
+    for name in pulled:
+        cfg.add_group(name, remote[name])
+    app_ctx.output.detail(
+        "private groups synced",
+        {
+            "total": len(merged),
+            "pulled": ", ".join(pulled) if pulled else "none",
+            "pushed": "yes" if pushed else "no",
+        },
+        json_fields={
+            "total": len(merged),
+            "pulled": pulled,
+            "pushed": pushed,
+            "groups": sorted(merged),
+        },
+    )
+
+
+@app.command("conversations")
+@with_unlock_globals
+def dm_conversations(
+    ctx: typer.Context,
+    limit: LimitOpt = 200,
+    use_hotkey: HotkeyOpt = False,
+):
+    """List recent encrypted DM conversations grouped by peer."""
+    app_ctx: AppContext = ctx_of(ctx)
+    _register_book_names(app_ctx)
+    kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
+    convs = app_ctx.run(lambda c: c.messaging.list_conversations(kp, limit=limit))
+    records = [
+        {
+            "peer": c.peer,
+            "message_count": c.message_count,
+            "last_message": _message_record(c.last_message),
+        }
+        for c in convs
+    ]
+    if not convs and not app_ctx.output.json_mode:
+        app_ctx.output.message("No DM conversations found.")
+        return
+    rows = [
+        [
+            app_ctx.output.account_text(c.peer, kind="coldkey"),
+            _format_time(c.last_message.time_ms),
+            str(c.message_count),
+            (_message_text(c.last_message).splitlines() or [""])[0][:60],
+        ]
+        for c in convs
+    ]
+    app_ctx.output.columns(
+        "dm conversations", ["peer", "last", "msgs", "preview"], rows, records=records
+    )
+
+
+@app.command("profile")
+@with_unlock_globals
+def account_profile(
+    ctx: typer.Context,
+    account: Optional[str] = typer.Argument(
+        None, help="Account to inspect (omit to inspect or update your wallet's profile)."
+    ),
+    name: Optional[str] = typer.Option(None, "--name", help="Set display name."),
+    bio: Optional[str] = typer.Option(None, "--bio", help="Set short bio or agent description."),
+    url: Optional[str] = typer.Option(None, "--url", help="Set website or endpoint URL."),
+    author: AuthorOpt = None,
+    use_hotkey: HotkeyOpt = False,
+):
+    """Read or update an account's replaceable messaging profile / agent card."""
+    app_ctx: AppContext = ctx_of(ctx)
+    _register_book_names(app_ctx)
+    updating = any(v is not None for v in (name, bio, url))
+    if updating and account is not None:
+        app_ctx.output.error(
+            "cannot combine ACCOUNT with --name/--bio/--url (use --author for proxy updates)"
+        )
+        raise typer.Exit(2)
+    if updating:
+        author_addr = _opt_account(app_ctx, "author", author)
+        kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
+        target = author_addr or kp.ss58_address
+
+        async def _update(client: Any) -> tuple[dict[str, Any], str]:
+            cur = dict(await client.messaging.get_profile(target) or {})
+            if name is not None:
+                cur["name"] = name
+            if bio is not None:
+                cur["bio"] = bio
+            if url is not None:
+                cur["url"] = url
+            sent = await client.messaging.set_profile(kp, cur, author=author_addr)
+            return cur, sent.id
+
+        prof, stmt_id = app_ctx.run(_update)
+        app_ctx.output.detail(
+            "profile updated",
+            {"account": app_ctx.output.account_text(target, kind="coldkey"), **prof, "id": stmt_id},
+            json_fields={"account": target, "profile": prof, "id": stmt_id},
+        )
+        return
+
+    target_addr = _opt_account(app_ctx, "account", account)
+    if target_addr is None:
+        target_addr = app_ctx.wallet().coldkeypub.ss58_address
+    resolved = app_ctx.run(lambda c: c.messaging.resolve_authors([target_addr]))
+    prof_info = resolved[target_addr]
+    fields: dict[str, Any] = {
+        "account": app_ctx.output.account_text(prof_info.account, kind="coldkey"),
+        "name": prof_info.display_name or "—",
+        "bio": prof_info.bio or "—",
+    }
+    if prof_info.owned_subnets:
+        fields["owns"] = ", ".join(f"SN{n}" for n in prof_info.owned_subnets)
+    if prof_info.profile and prof_info.profile.get("url"):
+        fields["url"] = str(prof_info.profile["url"])
+    app_ctx.output.detail(
+        "account profile",
+        fields,
+        json_fields={
+            "account": prof_info.account,
+            "display_name": prof_info.display_name,
+            "bio": prof_info.bio,
+            "owned_subnets": list(prof_info.owned_subnets),
+            "moderated_subnets": list(prof_info.moderated_subnets),
+            "profile": prof_info.profile,
+        },
+    )
+
+
+@app.command("mcp")
+@with_unlock_globals
+def msg_mcp(
+    ctx: typer.Context,
+    read_only: bool = typer.Option(
+        False, "--read-only", help="Expose only read tools (disable sending and profile updates)."
+    ),
+    author: AuthorOpt = None,
+    use_hotkey: HotkeyOpt = False,
+):
+    """Run a stdio MCP server exposing Bittensor messaging tools to AI agents."""
+    from ..mcp_messaging import serve_stdio
+
+    app_ctx: AppContext = ctx_of(ctx)
+    author_addr = _opt_account(app_ctx, "author", author)
+    kp = None
+    if not read_only or app_ctx.wallet_name is not None:
+        kp = _unlock_signer(app_ctx, use_hotkey=use_hotkey)
+    app_ctx.run(lambda c: serve_stdio(c, keypair=kp, author=author_addr, read_only=read_only))

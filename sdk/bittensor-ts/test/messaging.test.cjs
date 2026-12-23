@@ -26,7 +26,7 @@ test('TS messaging: proxy DM, private groups, moderation, and live subscriptions
       }
       return [[], 0]
     },
-    async runtime(api, method, params) {
+    async runtime([api, method], params) {
       if (api === 'MessagingRuntimeApi' && method === 'messaging_can_sign') {
         return params[0] === coldkeyB.ss58Address && params[1] === proxyB.ss58Address
       }
@@ -53,20 +53,28 @@ test('TS messaging: proxy DM, private groups, moderation, and live subscriptions
       }
       throw new Error(`unexpected rpc ${method}`)
     },
-    async rpcSubscribe(_sub, _params, _unsub, onEvent) {
-      queueMicrotask(() => {
-        onEvent({ page: { statements: stored.slice(0, 1), nextCursor: null, truncated: false } })
-        onEvent({ caughtUp: true })
-        for (const raw of stored.slice(1)) onEvent({ statement: raw })
-      })
-      return async () => {}
+    transport: {
+      async subscribe() {
+        const events = [
+          { page: { statements: stored.slice(0, 1), nextCursor: null, truncated: false } },
+          { caughtUp: true },
+          ...stored.slice(1).map(raw => ({ statement: raw })),
+        ]
+        return {
+          async unsubscribe() {},
+          async *[Symbol.asyncIterator]() {
+            for (const ev of events) yield ev
+          },
+        }
+      },
     },
   }
 
   const msg = createMessagingClient(host, { publicKeyFromSs58, ss58FromPublic })
 
-  // 1. Cross-scheme sr25519 -> ed25519 proxy DM roundtrip
+  // 1. Cross-scheme sr25519 -> ed25519 proxy DM roundtrip + self-DM isolation
   await msg.sendDm(alice, coldkeyB.ss58Address, 'hello offline coldkey')
+  await msg.sendDm(alice, alice.ss58Address, 'private self note')
   const inbox = await msg.readInbox(proxyB)
   assert.deepEqual(inbox.messages.map(m => m.text), ['hello offline coldkey'])
 
@@ -76,6 +84,8 @@ test('TS messaging: proxy DM, private groups, moderation, and live subscriptions
     new Set(thread.messages.map(m => m.text)),
     new Set(['hello offline coldkey', 'reply from proxy']),
   )
+  const selfThread = await msg.readDm(alice, alice.ss58Address)
+  assert.deepEqual(selfThread.messages.map(m => m.text), ['private self note'])
 
   // 2. Symmetric-key private group + DM invite + live subscription
   stored.length = 0
@@ -104,11 +114,49 @@ test('TS messaging: proxy DM, private groups, moderation, and live subscriptions
   assert.equal(subEvents[0].page.messages[0].text, 'group-1')
   assert.equal(subEvents[2].message.text, 'group-2')
 
-  // 3. Public message, moderation, and status
+  // 3. Public message + reply/binary envelope, moderation, and status
   stored.length = 0
   const pub = await msg.sendPublic(alice, spaceHex, 'hello public', { channelId: 0 })
+  await msg.sendPublic(alice, spaceHex, 'reply text', {
+    channelId: 0,
+    replyTo: pub.id,
+    meta: { tag: 'release' },
+  })
+  const binBytes = new Uint8Array([0xff, 0xfe, 0x01, 0x02])
+  await msg.sendPublic(alice, spaceHex, binBytes, { channelId: 0, meta: { bin: true } })
   const readPub = await msg.readPublic(spaceHex, { channelId: 0 })
   assert.equal(readPub.messages[0].text, 'hello public')
+  assert.equal(readPub.messages[1].text, 'reply text')
+  assert.equal(readPub.messages[1].replyTo, pub.id)
+  assert.deepEqual(readPub.messages[1].meta, { tag: 'release' })
+  assert.deepEqual(readPub.messages[2].data, binBytes)
+  assert.equal(readPub.messages[2].text, null)
+  assert.deepEqual(readPub.messages[2].meta, { bin: true })
+  await assert.rejects(() => msg.sendPublic(alice, spaceHex, { bad: 1 }), /string or Uint8Array/)
+
+  // 4. Encrypted self-sync groups, replaceable profiles, and conversation list
+  stored.length = 0
+  await msg.saveGroups(alice, { ops: group.groupKey })
+  assert.deepEqual(await msg.loadGroups(alice), { ops: group.groupKey })
+  assert.deepEqual(await msg.loadGroups(proxyB), {})
+
+  stored.length = 0
+  await msg.setProfile(alice, { name: 'Alice', bio: 'SN1 operator' })
+  await msg.setProfile(coldkeyB, { name: 'Impostor' })
+  assert.deepEqual(await msg.getProfile(alice.ss58Address), { name: 'Alice', bio: 'SN1 operator' })
+
+  stored.length = 0
+  await msg.sendPublic(alice, spaceHex, '{"_samp":1,"kind":"delete","meta":{"target":"0x' + '11'.repeat(32) + '"}}', { channelId: 0 })
+  const delPage = await msg.readPublic(spaceHex, { channelId: 0 })
+  assert.equal(delPage.messages[0].kind, 'delete')
+  assert.equal(delPage.messages[0].text, null)
+
+  stored.length = 0
+  await msg.sendDm(alice, coldkeyB.ss58Address, 'dm conv check')
+  const convs = await msg.listConversations(proxyB)
+  assert.equal(convs.length, 1)
+  assert.equal(convs[0].peer, alice.ss58Address)
+  assert.equal(convs[0].lastMessage.text, 'dm conv check')
 
   stored.length = 0
   await msg.ban(alice, spaceHex, coldkeyB.ss58Address, { active: true })

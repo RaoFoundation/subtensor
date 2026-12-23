@@ -8,8 +8,9 @@ pub use bridge::dispatch_json;
 pub use crypto::{dm_topic, group_topic, verify_signature, DmEnvelope, GroupEnvelope, WalletKey};
 pub use statement::{
     build_dm_message, build_group_message, build_public_message, build_public_mod_action,
-    decode_and_verify, open_dm_message, open_group_message, open_public_mod_action, sign_statement,
-    VerifiedStatement,
+    build_self_record, decode_and_verify, open_dm_message, open_group_message,
+    open_public_mod_action, open_self_record, profile_topic, self_record_topic, sign_statement,
+    slot_id, space_meta_topic, VerifiedStatement,
 };
 pub use subtensor_statement::{
     blake2_256, AccountId, Channel, Hash, ModAction, Scope, SpaceId, Statement, StatementBody,

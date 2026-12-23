@@ -403,7 +403,7 @@ export class BrowserChainClient {
     this.gamma = bindReadNamespace({}, 'Gamma', block => scopedReadView(this, block)) as GammaReadNamespace
     this.lending = bindReadNamespace({}, 'Lending', block => scopedReadView(this, block)) as LendingReadNamespace
     this.prices = bindReadNamespace({}, 'Prices & swaps', block => scopedReadView(this, block)) as PricesReadNamespace
-    this.messaging = createMessagingClient(this as any, { publicKeyFromSs58, ss58FromPublic })
+    this.messaging = createMessagingClient(this, { publicKeyFromSs58, ss58FromPublic })
     this.headRuntimeTtlMs = nonNegativeNumber(options.headRuntimeTtlMs, DEFAULT_HEAD_RUNTIME_TTL_MS)
     this.historicalRuntimeCacheSize = nonNegativeInteger(
       options.historicalRuntimeCacheSize,

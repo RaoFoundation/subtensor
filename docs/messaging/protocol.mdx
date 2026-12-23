@@ -119,7 +119,12 @@ Symmetric-key encrypted private groups use a shared 32-byte key `K` over `Scope:
 3. `body.data` carries canonical `SCALE(GroupEnvelope { salt, ciphertext })` with `channel == None`.
 4. Group keys and rotations are distributed to members over ordinary encrypted DMs (`{"type":"group_invite","groupKey":"0x...","name":"..."}`).
 
-Higher-level client protocols can build directly on `Scope::Private` statements without changing the node or chain protocol.
+## Application conventions
+
+Higher-level client features build on `Scope::Public` and `Scope::Private` without changing the node or chain protocol:
+
+- **Structured messages (`_samp: 1`):** Plain UTF-8 or binary payloads remain raw bytes. When carrying replies, reactions, edits, or metadata, clients encode UTF-8 JSON `{"_samp": 1, "text": ... | "dataHex": "0x...", "replyTo"?: "0x...", "kind"?: ..., "meta"?: {...}}`. Client-side author edits and deletes use `kind: "edit"` (replacement `text`) and `kind: "delete"` with `meta.target` set to the target statement hash, applied by UI clients when the verified `author` matches the target's `author` in the same scope (latest `(time, hash)` wins; L2 delete is client-side only and does not purge bytes from nodes).
+- **Replaceable records:** Slotted `Scope::Private` statements (`channel = H("samp/slot", name)`) back public account profiles (`topic = H("samp/profile", g, author)`, slot `"profile"`), moderator-verified channel pins (`topic = H("samp/space-meta", g, space)`, slot `"pin:<channel_id>"`), and self-encrypted cross-device state such as synced group keys (`topic = H("samp/self", g, signer)`, slot `"groups"`, encrypted with `DmEnvelope` to `signer` using AAD `"samp/self-rec" || g || author || signer || topic || slot`, requiring `stmt.signer == signer`).
 
 ## Parameters
 
