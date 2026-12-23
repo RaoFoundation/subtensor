@@ -31,10 +31,10 @@ the repository variable CI_INCREMENTAL to 0; workflows pass it on (composite
 actions cannot read repository variables). It applies to runs started afterwards.
 
 A build that wants only the runtime wasm (CI_WASM_ONLY, set by
-build-node-reusing-base.py) stops cargo once it has it. Native crates that cargo
-starts meanwhile would only take CPU time from it, so they wait: nothing the
-wasm needs depends on them. Should that ever change, they compile after
-WASM_ONLY_WAIT_SECONDS, and the build is slow but correct.
+build-node-reusing-base.py) stops cargo once it has it or cargo reports an error.
+Native crates that cargo starts meanwhile would only take CPU time from it, so they
+wait: nothing the wasm needs depends on them. Should that ever change, they compile
+after WASM_ONLY_WAIT_SECONDS, and the build is slow but correct.
 
 The file must be called sccache: the cc crate caches C and C++ through
 RUSTC_WRAPPER only when it knows the program's name. Under another name every

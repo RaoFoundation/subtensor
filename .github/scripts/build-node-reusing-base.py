@@ -11,7 +11,8 @@ crate nor the node. Name the node package in the cargo command so the native
 dependencies keep the feature set of the node build (and of the hydrated
 target directory) instead of the runtime crate's narrower one. It fails, with
 no fallback build, unless the build script recorded the compact compressed
-wasm; --wasm-out copies that file to PATH.
+wasm; --wasm-out copies that file to PATH. Do not pass cargo -q: it hides the
+message that tells this script about a failed build.
 
 With --bundle it fills DIR with what the jobs that run the node need: the wasm
 at DIR/wbuild/node-subtensor-runtime/ and the node at DIR/node-subtensor.
@@ -50,8 +51,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
+from typing import IO
 
 RUNTIME_PACKAGE = re.compile(r"(^|#)node-subtensor-runtime[@ ]")
 WASM_INCLUDE = re.compile(
@@ -124,6 +127,7 @@ def build_runtime_wasm(cargo: list[str]) -> Path | None:
     process = subprocess.Popen(
         [*cargo, "--message-format=json-render-diagnostics"],
         stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
         # Keeps native crates from competing with the wasm; see
@@ -131,7 +135,18 @@ def build_runtime_wasm(cargo: list[str]) -> Path | None:
         env={**os.environ, "CI_WASM_ONLY": "1"},
     )
     out_dir = None
-    assert process.stdout is not None
+    assert process.stdout is not None and process.stderr is not None
+
+    def relay_errors(errors: IO[str]) -> None:
+        for line in errors:
+            print(line, end="", file=sys.stderr, flush=True)
+            # Cargo has printed the error and now waits for the jobs that still
+            # run. Those are the native crates, which sleep for minutes.
+            if "build failed, waiting for other jobs to finish" in line:
+                os.killpg(process.pid, signal.SIGTERM)
+
+    relay = threading.Thread(target=relay_errors, args=(process.stderr,), daemon=True)
+    relay.start()
     for line in process.stdout:
         try:
             message = json.loads(line)
@@ -150,12 +165,13 @@ def build_runtime_wasm(cargo: list[str]) -> Path | None:
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
     process.wait()
-    if process.stdout is not None:
-        process.stdout.close()
+    relay.join(timeout=10)
+    process.stdout.close()
 
     if out_dir is None:
         if process.returncode != 0:
-            raise SystemExit(process.returncode)
+            # Negative if it was stopped above; 101 is cargo's own status then.
+            raise SystemExit(process.returncode if process.returncode > 0 else 101)
         notice("warning", "cargo finished without reporting the runtime build script")
         return None
     match = WASM_INCLUDE.search(

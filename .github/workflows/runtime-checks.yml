@@ -223,7 +223,7 @@ jobs:
       - name: Build runtime wasm (${{ env.TRY_RUNTIME_PROFILE }}, try-runtime feature)
         run: >-
           .github/scripts/build-node-reusing-base.py --wasm-only --
-          cargo build --profile "$TRY_RUNTIME_PROFILE" -p node-subtensor-runtime --features try-runtime -q --locked
+          cargo build --profile "$TRY_RUNTIME_PROFILE" -p node-subtensor-runtime --features try-runtime --locked
 
       - name: Report try-runtime compiler cache
         if: always()
