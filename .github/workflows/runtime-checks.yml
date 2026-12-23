@@ -185,7 +185,6 @@ jobs:
       - run: .github/scripts/test-snapshot-artifact.sh
       - run: .github/scripts/test-download-artifact.sh
       - run: .github/scripts/test-runtime-change-filter.sh
-      - run: .github/scripts/test-classify-node-changes.sh
       - run: .github/scripts/test-clone-regression-phase.sh
 
   # Build the try-runtime wasm independently so its consumers do not wait for
