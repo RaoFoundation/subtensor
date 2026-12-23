@@ -9,6 +9,9 @@ name: Publish Localnet Docker Image
 # release tag. Main publishes its candidate tag directly and is the only
 # branch that advances :latest. Manual PR builds publish :pr-N without moving
 # a branch tag or :latest.
+#
+# The network branches move to commits main has already built, so their pushes
+# only add tags to those images when they exist.
 
 on:
   push:
@@ -45,6 +48,13 @@ jobs:
       image: ${{ steps.image.outputs.image }}
       repository: ${{ steps.image.outputs.repository }}
       publication_id: ${{ steps.image.outputs.publication_id }}
+      published: ${{ steps.published.outputs.published }}
+      amd64: ${{ steps.published.outputs.amd64 }}
+      arm64: ${{ steps.published.outputs.arm64 }}
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read # wait for another build of this commit
     steps:
       - name: Check out workflow scripts
         uses: actions/checkout@v4
@@ -119,10 +129,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./.github/scripts/resolve-mainnet-release.sh source
 
+      # A network branch moves to a commit that main already published, or is
+      # publishing right now. Only mainnet waits for such a build. A manual run
+      # always builds.
+      - name: Look for the images already published from this commit
+        id: published
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.image.outputs.image }}
+          SHA: ${{ steps.source.outputs.sha }}
+          WAIT_FOR_WORKFLOW: ${{ github.ref == 'refs/heads/mainnet' && 'docker-localnet.yml' || '' }}
+        run: ./.github/scripts/find-published-image.sh
+
   # Build node binaries for both runtimes on both architectures.
   artifacts:
     name: Node • ${{ matrix.runtime }} • ${{ matrix.platform.arch }}
     needs: setup
+    if: needs.setup.outputs.published == ''
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -256,7 +280,7 @@ jobs:
           tags: ${{ needs.setup.outputs.image }}:build-${{ needs.setup.outputs.publication_id }}-${{ matrix.platform.arch }}
           labels: |
             org.opencontainers.image.revision=${{ needs.setup.outputs.sha }}
-            org.opencontainers.image.version=${{ needs.setup.outputs.tag }}
+            org.opencontainers.image.version=sha-${{ needs.setup.outputs.sha }}
 
       - name: Verify architecture and bundled binaries
         env:
@@ -306,9 +330,13 @@ jobs:
           if-no-files-found: error
 
   # Publish a multi-architecture manifest composed only of the platform images
-  # that passed the smoke tests above.
+  # that passed the smoke tests above, or that an earlier run published after
+  # the same tests on the same commit.
   docker:
     needs: [setup, validate-image]
+    if: >-
+      !cancelled() && needs.setup.result == 'success' &&
+      (needs.setup.outputs.published != '' || needs.validate-image.result == 'success')
     runs-on: ubuntu-latest
     steps:
       # Publication tooling belongs to the workflow revision, not the selected
@@ -319,7 +347,19 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
 
+      - name: Take the images already published from this commit
+        if: needs.setup.outputs.published != ''
+        env:
+          IMAGE: ${{ needs.setup.outputs.image }}
+          AMD64: ${{ needs.setup.outputs.amd64 }}
+          ARM64: ${{ needs.setup.outputs.arm64 }}
+        run: |
+          mkdir -p image-descriptors
+          echo "$IMAGE@$AMD64" > image-descriptors/amd64.txt
+          echo "$IMAGE@$ARM64" > image-descriptors/arm64.txt
+
       - name: Download tested image descriptors
+        if: needs.setup.outputs.published == ''
         uses: actions/download-artifact@v5
         with:
           pattern: localnet-image-${{ needs.setup.outputs.publication_id }}-*
@@ -349,6 +389,8 @@ jobs:
   # sufficient: fail if package visibility regresses to private.
   verify-public:
     needs: [setup, docker]
+    # Named explicitly: a skipped build further up would skip this job too.
+    if: ${{ !cancelled() && needs.docker.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Verify anonymous pulls

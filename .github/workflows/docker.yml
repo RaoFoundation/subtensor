@@ -7,6 +7,9 @@ name: Publish Docker Image
 # :v<spec_version> release tag and :latest. :latest is therefore always the
 # code running on mainnet. Dispatch with tag=mainnet to republish the current
 # mainnet release.
+#
+# The network branches move to commits main has already built, so their pushes
+# only add tags to that image when it exists.
 
 on:
   push:
@@ -37,7 +40,12 @@ jobs:
     outputs:
       sha: ${{ steps.source.outputs.sha }}
       tags: ${{ steps.tags.outputs.tags }}
+      image: ${{ steps.tags.outputs.image }}
       mainnet_release: ${{ steps.tags.outputs.mainnet_release }}
+      published: ${{ steps.published.outputs.published }}
+    permissions:
+      contents: read
+      actions: read # wait for another build of this commit
     steps:
       # Publication policy belongs to the workflow revision, not the selected
       # source: a manual run may build an older ref whose copy of these
@@ -70,11 +78,63 @@ jobs:
         id: tags
         env:
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: ./.github/scripts/resolve-node-image.sh
+
+      # A network branch moves to a commit that main already published, or is
+      # publishing right now. Only mainnet waits for such a build. A manual run
+      # always builds.
+      - name: Look for the image already published from this commit
+        id: published
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.tags.outputs.image }}
+          SHA: ${{ steps.source.outputs.sha }}
+          WAIT_FOR_WORKFLOW: ${{ github.ref == 'refs/heads/mainnet' && 'docker.yml' || '' }}
+        run: ./.github/scripts/find-published-image.sh
+
+  # The same image under this branch's tags; nothing is built.
+  retag:
+    name: tag the image already published from this commit
+    needs: setup
+    if: needs.setup.outputs.published != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A newer mainnet release may have moved the mirror in the meantime.
+      - name: Verify current mainnet revision
+        if: needs.setup.outputs.mainnet_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT_SHA: ${{ needs.setup.outputs.sha }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/mainnet" --jq '.object.sha')
+          [ "$BUILT_SHA" = "$current" ] || {
+            echo "Refusing to move :mainnet and :latest to stale revision $BUILT_SHA; the mainnet mirror is now $current" >&2
+            exit 1
+          }
+
+      - name: Tag the published image
+        env:
+          SOURCE: ${{ needs.setup.outputs.image }}@${{ needs.setup.outputs.published }}
+          TAGS: ${{ needs.setup.outputs.tags }}
+        run: |
+          set -euo pipefail
+          IFS=, read -ra tags <<<"$TAGS"
+          docker buildx imagetools create "${tags[@]/#/--tag=}" "$SOURCE"
 
   binary:
     name: production binary (${{ matrix.platform.arch }})
     needs: setup
+    if: needs.setup.outputs.published == ''
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 90
     strategy:
@@ -203,3 +263,4 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ needs.setup.outputs.tags }}
+          labels: org.opencontainers.image.revision=${{ needs.setup.outputs.sha }}

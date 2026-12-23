@@ -271,8 +271,13 @@ commit is still the mirror head and carries that release tag. Production
 `:latest` moves only with it, so `:latest` is always the node running on
 mainnet. Every merge to `main` publishes the moving `:main` tag, so
 developers can prepare against merged features before they reach mainnet.
-Localnet `:latest` remains an alias for its `:main` image. To republish the
-current mainnet images, dispatch `docker.yml` with `tag=mainnet` and
+Localnet `:latest` remains an alias for its `:main` image.
+
+Every image also gets the tag `:sha-<commit>`. The mirror branches move to
+commits `main` has already built, so their runs only add their tags to that
+image when it exists, and build it otherwise. The mainnet run first waits for a
+build of its commit that is still running. A manual run always builds: to
+republish the current mainnet images, dispatch `docker.yml` with `tag=mainnet` and
 `docker-localnet.yml` with `branch-or-tag=mainnet`.
 
 ## Hotfixes
