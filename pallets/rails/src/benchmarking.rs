@@ -641,12 +641,21 @@ mod benchmarks {
         Ok(())
     }
 
-    /// The start of every bridge of the chain.
+    /// The start of every bridge of the chain, none of them started before.
     #[benchmark]
     fn start() -> Result<(), BenchmarkError> {
         rails::<T>()?;
-        for bridge in ChainPortals::<T>::get(CHAIN) {
+        let portals = ChainPortals::<T>::take(CHAIN);
+        for bridge in portals.iter().copied() {
             pallet_tusd::Pallet::<T>::set_enabled(bridge, false)?;
+        }
+        // The chain has as many bridges as the hub can serve: no other.
+        let others: Vec<u32> = pallet_tusd::Bridges::<T>::iter()
+            .filter(|(bridge, terms)| terms.route.origin == CHAIN && !portals.contains(bridge))
+            .map(|(bridge, _)| bridge)
+            .collect();
+        for bridge in others {
+            pallet_tusd::Bridges::<T>::remove(bridge);
         }
 
         #[extrinsic_call]

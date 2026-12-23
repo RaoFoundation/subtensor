@@ -1250,6 +1250,8 @@ impl<T: Config> Pallet<T> {
         let active = math::id_of(math::P.saturating_mul(400), T::BinStep::get())
             .ok_or(Error::<T>::BinOutOfRange)?;
         Enabled::<T>::put(true);
+        // Twice the tUSD that the TAO above the price is worth: the caps follow the reserves
+        // that a swap reaches, and a swap across every bin above stays within them.
         let mut deposits = alloc::vec::Vec::new();
         for i in 1..=bins {
             deposits.push(BinDeposit {
@@ -1260,7 +1262,7 @@ impl<T: Config> Pallet<T> {
             deposits.push(BinDeposit {
                 id: active.saturating_sub(i),
                 tao: TaoBalance::from(0),
-                tusd: TusdBalance::from(400_000 * UNIT),
+                tusd: TusdBalance::from(800_000 * UNIT),
             });
         }
         <T as Config>::Currency::set_balance(
@@ -1273,7 +1275,7 @@ impl<T: Config> Pallet<T> {
         );
         pallet_tusd::Pallet::<T>::benchmark_fund(
             provider,
-            TusdBalance::from(u64::from(bins).saturating_mul(400_000 * UNIT)),
+            TusdBalance::from(u64::from(bins).saturating_mul(800_000 * UNIT)),
         )?;
         ActiveId::<T>::put(active);
         Accumulator::<T>::put(PriceAccumulator::default());
