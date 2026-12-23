@@ -593,25 +593,37 @@ impl Store {
     }
 
     /// Reads `(time_ms, id)` pairs in `[min_time_ms, max_time_ms]` from `COL_BY_TIME` for Negentropy.
-    pub fn snapshot_time_range(
+    /// Visits up to `max_items` `(time_ms, id)` entries in the inclusive composite range
+    /// `[min, max]`, stopping before reading past `max_items`. Returns `Ok(true)` if the
+    /// full range fit within `max_items`, or `Ok(false)` if another matching entry exists.
+    pub fn visit_time_range(
         &self,
-        min_time_ms: u64,
-        max_time_ms: u64,
-    ) -> Result<Vec<(u64, Hash)>> {
-        let mut out = Vec::new();
-        let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
-        iter.seek(&encode_time_id(min_time_ms, &[0u8; 32]))
-            .map_err(db_err)?;
-        while let Some((k, _)) = iter.next().map_err(db_err)? {
+        min: (u64, Hash),
+        max: (u64, Hash),
+        max_items: usize,
+        mut visit: impl FnMut(u64, Hash) -> std::result::Result<(), String>,
+    ) -> std::result::Result<bool, String> {
+        let mut iter = self
+            .db
+            .iter(COL_BY_TIME)
+            .map_err(|e| db_err(e).to_string())?;
+        iter.seek(&encode_time_id(min.0, &min.1))
+            .map_err(|e| db_err(e).to_string())?;
+        let mut count = 0usize;
+        while let Some((k, _)) = iter.next().map_err(|e| db_err(e).to_string())? {
             let Some((t, id)) = decode_time_id(&k) else {
                 break;
             };
-            if t > max_time_ms {
+            if (t, id) > max {
                 break;
             }
-            out.push((t, id));
+            if count >= max_items {
+                return Ok(false);
+            }
+            visit(t, id)?;
+            count = count.saturating_add(1);
         }
-        Ok(out)
+        Ok(true)
     }
 
     fn get_u64_total(&self, key: &[u8]) -> Result<u64> {

@@ -7,7 +7,10 @@
 
 use crate::{
     Chain, ChainError, Config, SUBSCRIBER_QUEUE_CAP, Store,
-    sync::{RangeSession, SyncRequest, SyncResponse, handle_request},
+    sync::{
+        BuildStorageError, MAX_RANGE_SPLITS, RangeSession, SyncRequest, SyncResponse,
+        full_time_range, handle_request, handle_request_with_limit, split_sync_range,
+    },
 };
 use codec::{DecodeAll, Encode};
 use parking_lot::Mutex;
@@ -826,15 +829,11 @@ fn negentropy_per_round_sync_transfers_same_millisecond_statements() {
         );
     }
 
-    let (mut sess, mut msg) = RangeSession::start(&store2, now, now).unwrap();
+    let (min, max) = full_time_range(now, now);
+    let (mut sess, mut msg) = RangeSession::start(&store2, min, max).unwrap();
     let mut learned = Vec::new();
     loop {
-        let req = SyncRequest::Reconcile {
-            min_time_ms: now,
-            max_time_ms: now,
-            msg,
-        }
-        .encode();
+        let req = SyncRequest::Reconcile { min, max, msg }.encode();
         let raw_resp = handle_request(&store1, &req).unwrap();
         let SyncResponse::Reconcile { msg: reply } =
             SyncResponse::decode_all(&mut raw_resp.as_slice()).unwrap()
@@ -865,6 +864,148 @@ fn negentropy_per_round_sync_transfers_same_millisecond_statements() {
     for id in expected {
         assert!(store2.has_statement_id(&id));
     }
+}
+
+#[test]
+fn dense_range_enforces_entry_cap_and_subdivides_same_millisecond() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let author = [0x45; 32];
+    let pair = sr25519::Pair::from_seed(&[45; 32]);
+    chain.register_account(author, pair.public().0, 1024 * 1024);
+
+    let store1 = Store::open(&dir.path().join("s1"), Config::default(), chain.clone()).unwrap();
+    let store2 = Store::open(&dir.path().join("s2"), Config::default(), chain.clone()).unwrap();
+    let now = 1_800_000_000_000u64;
+    let scope = Scope::Private {
+        topic: blake2_256(&[b"dense-sync"]),
+    };
+
+    // Insert 40 statements sharing the exact same millisecond `now`.
+    let mut expected = HashSet::new();
+    for i in 0..40u32 {
+        let raw = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            scope,
+            None,
+            now,
+            i.to_le_bytes().to_vec(),
+        );
+        expected.insert(Statement::hash_encoded(&raw));
+        assert_eq!(
+            store1.submit_bytes_at(raw, StatementSource::Sync, now),
+            SubmitResult::New
+        );
+    }
+
+    let (full_min, full_max) = full_time_range(now, now);
+    let cap = 8usize;
+
+    // 1. Bounded DB iteration stops at `cap` without materializing the full range.
+    let mut visited = 0usize;
+    let complete = store1
+        .visit_time_range(full_min, full_max, cap, |_, _| {
+            visited += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!complete);
+    assert_eq!(visited, cap);
+
+    // 2. Initiator and responder both reject oversized snapshots explicitly.
+    assert_eq!(
+        RangeSession::start_with_limit(&store1, full_min, full_max, cap).err(),
+        Some(BuildStorageError::RangeTooLarge)
+    );
+    let (_, probe_msg) = RangeSession::start_with_limit(&store2, full_min, full_max, cap).unwrap();
+    let probe_req = SyncRequest::Reconcile {
+        min: full_min,
+        max: full_max,
+        msg: probe_msg,
+    }
+    .encode();
+    let probe_resp = handle_request_with_limit(&store1, &probe_req, cap).unwrap();
+    assert_eq!(
+        SyncResponse::decode_all(&mut probe_resp.as_slice()).unwrap(),
+        SyncResponse::RangeTooLarge
+    );
+
+    // 3. Same-millisecond hash subdivision converges all 40 statements under the 8-item cap.
+    let mut stack = vec![(full_min, full_max)];
+    let mut splits = 0usize;
+    while let Some((lo, hi)) = stack.pop() {
+        let Ok((mut sess, mut msg)) = RangeSession::start_with_limit(&store2, lo, hi, cap) else {
+            panic!("empty/partial local store exceeded cap");
+        };
+        let mut need_split = false;
+        let mut learned = Vec::new();
+        loop {
+            let req = SyncRequest::Reconcile {
+                min: lo,
+                max: hi,
+                msg,
+            }
+            .encode();
+            let raw_resp = handle_request_with_limit(&store1, &req, cap).unwrap();
+            match SyncResponse::decode_all(&mut raw_resp.as_slice()).unwrap() {
+                SyncResponse::RangeTooLarge => {
+                    need_split = true;
+                    break;
+                }
+                SyncResponse::Reconcile { msg: reply } => {
+                    let (next, round_need) = sess.step(&reply).unwrap();
+                    learned.extend(round_need);
+                    match next {
+                        Some(m) => msg = m,
+                        None => break,
+                    }
+                }
+                SyncResponse::Fetch { .. } => panic!("unexpected fetch reply"),
+            }
+        }
+        if need_split {
+            splits += 1;
+            assert!(splits <= MAX_RANGE_SPLITS);
+            let (left, right) = split_sync_range(lo, hi).expect("same-ms hash range splits");
+            stack.push(right);
+            stack.push(left);
+            continue;
+        }
+        if !learned.is_empty() {
+            let raw_fetch = handle_request_with_limit(
+                &store1,
+                &SyncRequest::Fetch { hashes: learned }.encode(),
+                cap,
+            )
+            .unwrap();
+            let SyncResponse::Fetch { items } =
+                SyncResponse::decode_all(&mut raw_fetch.as_slice()).unwrap()
+            else {
+                panic!("expected fetch reply");
+            };
+            for raw in items.into_iter().flatten() {
+                assert_eq!(
+                    store2.submit_bytes_at(raw, StatementSource::Sync, now),
+                    SubmitResult::New
+                );
+            }
+        }
+    }
+    assert!(splits > 0);
+    for id in &expected {
+        assert!(store2.has_statement_id(id));
+    }
+
+    // 4. Split boundary invariants: adjacent hashes split to singletons; singletons do not split.
+    let a = [0x00; 32];
+    let mut b = [0x00; 32];
+    b[31] = 1;
+    let ((l0, l1), (r0, r1)) = split_sync_range((now, a), (now, b)).unwrap();
+    assert_eq!((l0, l1), ((now, a), (now, a)));
+    assert_eq!((r0, r1), ((now, b), (now, b)));
+    assert!(split_sync_range((now, a), (now, a)).is_none());
 }
 
 #[test]

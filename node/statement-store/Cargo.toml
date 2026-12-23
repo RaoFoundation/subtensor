@@ -13,7 +13,8 @@ workspace = true
 codec = { workspace = true, features = ["std"] }
 jsonrpsee = { workspace = true, features = ["server", "macros"] }
 log = { workspace = true, features = ["std"] }
-negentropy = "0.5.3"
+# Exact-pinned: parses peer-controlled reconciliation frames (rust-nostr/negentropy, MIT).
+negentropy = "=0.5.3"
 parity-db.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive", "std"] }

@@ -20,8 +20,9 @@ use subtensor_statement::{Hash, Statement, StatementSource, SubmitResult};
 use subtensor_statement_store::{
     Store, now_ms,
     sync::{
-        MAX_FETCH_BYTES, MAX_FETCH_HASHES, MAX_FRAME_BYTES, RangeSession, SYNC_SLICE_MS,
-        SyncRequest, SyncResponse, SyncStepError, handle_request,
+        BuildStorageError, MAX_FETCH_BYTES, MAX_FETCH_HASHES, MAX_FRAME_BYTES, MAX_RANGE_SPLITS,
+        RangeSession, SYNC_SLICE_MS, SyncBound, SyncRequest, SyncResponse, SyncStepError,
+        full_time_range, handle_request, split_sync_range,
     },
 };
 
@@ -301,17 +302,21 @@ async fn reconcile_range(
     let deadline = Instant::now()
         .checked_add(MAX_RANGE_DURATION)
         .unwrap_or_else(Instant::now);
-    let mut stack = vec![(min_time_ms, max_time_ms)];
+    let mut stack = vec![full_time_range(min_time_ms, max_time_ms)];
+    let mut splits = 0usize;
     while let Some((lo, hi)) = stack.pop() {
         if Instant::now() >= deadline {
             return Err(RangeError::Stalled);
         }
         match reconcile_slice(store, network, protocol, peer, lo, hi, deadline).await {
             Ok(()) => {}
-            Err(SliceError::Split) if hi > lo => {
-                let mid = lo.saturating_add(hi.saturating_sub(lo) / 2);
-                stack.push((lo, mid));
-                stack.push((mid.saturating_add(1), hi));
+            Err(SliceError::Split) if splits < MAX_RANGE_SPLITS => {
+                let Some((left, right)) = split_sync_range(lo, hi) else {
+                    return Err(RangeError::Stalled);
+                };
+                splits = splits.saturating_add(1);
+                stack.push(right);
+                stack.push(left);
             }
             Err(SliceError::Split | SliceError::Stalled) => return Err(RangeError::Stalled),
             Err(SliceError::Fatal(e)) => return Err(RangeError::Failed(e)),
@@ -325,36 +330,38 @@ async fn reconcile_slice(
     network: &dyn NetworkService,
     protocol: &ProtocolName,
     peer: PeerId,
-    min_time_ms: u64,
-    max_time_ms: u64,
+    min: SyncBound,
+    max: SyncBound,
     deadline: Instant,
 ) -> Result<(), SliceError> {
     let store_start = store.clone();
-    let (mut session, mut msg) = tokio::task::spawn_blocking(move || {
-        RangeSession::start(&store_start, min_time_ms, max_time_ms)
-    })
-    .await
-    .map_err(|e| SliceError::Fatal(format!("range start join error: {e}")))?
-    .map_err(SliceError::Fatal)?;
+    let (mut session, mut msg) =
+        tokio::task::spawn_blocking(move || RangeSession::start(&store_start, min, max))
+            .await
+            .map_err(|e| SliceError::Fatal(format!("range start join error: {e}")))?
+            .map_err(|e| match e {
+                BuildStorageError::RangeTooLarge => SliceError::Split,
+                BuildStorageError::Other(msg) => SliceError::Fatal(msg),
+            })?;
 
     loop {
         if Instant::now() >= deadline {
             return Err(SliceError::Stalled);
         }
-        let SyncResponse::Reconcile { msg: reply } = send_request(
+        let reply = match send_request(
             network,
             protocol,
             peer,
-            &SyncRequest::Reconcile {
-                min_time_ms,
-                max_time_ms,
-                msg,
-            },
+            &SyncRequest::Reconcile { min, max, msg },
         )
         .await
         .map_err(SliceError::Fatal)?
-        else {
-            return Err(SliceError::Fatal("unexpected response variant".into()));
+        {
+            SyncResponse::Reconcile { msg: reply } => reply,
+            SyncResponse::RangeTooLarge => return Err(SliceError::Split),
+            SyncResponse::Fetch { .. } => {
+                return Err(SliceError::Fatal("unexpected response variant".into()));
+            }
         };
         let (next_opt, round_need) = match session.step(&reply) {
             Ok(pair) => pair,
