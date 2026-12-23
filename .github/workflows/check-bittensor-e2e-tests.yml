@@ -473,6 +473,9 @@ jobs:
           destination="build/ci_target/$RUNTIME/$BUILD_TRIPLE/release"
           if [[ -n "$BASE_NODE" ]]; then
             .github/scripts/fetch-base-node.sh node-subtensor-fast "$BASE_NODE" "$destination"
+            # The base commit's runtime must not get into the image: a shard that
+            # does not add this revision's has to fail.
+            rm -rf "$destination/wbuild"
           else
             .github/scripts/fetch-run-artifact.sh localnet-node "Build localnet node" "$destination"
           fi

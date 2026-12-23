@@ -35,8 +35,9 @@ COPY --chmod=0755 scripts/localnet.sh /scripts/localnet.sh
 ENV BUILD_BINARY=0
 ENV RUN_IN_DOCKER=1
 # The node may come from the PR's base commit; `local` and `dev` chains always
-# boot the runtime built from the PR. In CI that wasm is ready later than the
-# node, so the image is built without it and each test job adds it.
+# boot the runtime built from the PR, and the node fails if that file is missing.
+# In CI the wasm is ready later than the node, so the image is built without it and
+# each test job adds it.
 ENV SUBTENSOR_LOCALNET_RUNTIME_WASM=/target/fast-runtime/release/node_subtensor_runtime.compact.compressed.wasm
 
 EXPOSE 30334 30335 30336 30337 9944 9945 9946 9947
