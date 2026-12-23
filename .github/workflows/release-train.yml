@@ -1585,6 +1585,11 @@ jobs:
       - name: Enable corepack (yarn 4)
         run: corepack enable
 
+      - name: Install the locked Vercel CLI
+        run: |
+          npm ci --ignore-scripts --prefix .github/vercel
+          echo "$GITHUB_WORKSPACE/.github/vercel/node_modules/.bin" >> "$GITHUB_PATH"
+
       - name: Build production docs
         # Repo root, not website/: the Vercel root directory is resolved
         # against the cwd (see deploy-docs.yml).
@@ -1593,8 +1598,8 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_DOCS_PROJECT_ID }}
         run: |
-          npx --yes vercel@69.8.0 pull --yes --environment=production --token "$VERCEL_TOKEN"
-          npx --yes vercel@69.8.0 build --prod --token "$VERCEL_TOKEN"
+          vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
+          vercel build --prod --token "$VERCEL_TOKEN"
 
       - name: Wait until mainnet runs this runtime
         id: wait
@@ -1621,7 +1626,7 @@ jobs:
         run: |
           # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
           # upload limit (the generated docs tree alone is >30k files).
-          npx --yes vercel@69.8.0 deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+          vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
 
   # Separate from the upload so a Discord failure never re-runs it.
   # mainnet-release has no reviewers, so this does not ask for an approval.

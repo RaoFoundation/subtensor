@@ -684,6 +684,17 @@ jobs:
       - name: Enable corepack (yarn 4)
         run: corepack enable
 
+      # From this workflow's commit; the checkout below deletes untracked files.
+      - name: Install the locked Vercel CLI
+        run: |
+          cp -R .github/vercel "$RUNNER_TEMP/vercel"
+          npm ci --ignore-scripts --prefix "$RUNNER_TEMP/vercel"
+          echo "$RUNNER_TEMP/vercel/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+
       - name: Deploy to Vercel (production)
         # Repo root, not website/: the Vercel root directory is resolved
         # against the cwd (see deploy-docs.yml).
@@ -692,11 +703,11 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_DOCS_PROJECT_ID }}
         run: |
-          npx --yes vercel@69.8.0 pull --yes --environment=production --token "$VERCEL_TOKEN"
-          npx --yes vercel@69.8.0 build --prod --token "$VERCEL_TOKEN"
+          vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
+          vercel build --prod --token "$VERCEL_TOKEN"
           # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
           # upload limit (the generated docs tree alone is >30k files).
-          npx --yes vercel@69.8.0 deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+          vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
 
   tweet-preview:
     name: Preview release thread before approval

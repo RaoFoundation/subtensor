@@ -13,6 +13,7 @@ on:
     paths:
       - "docs/**"
       - "website/**"
+      - ".github/vercel/**"
       - ".github/workflows/deploy-docs.yml"
   workflow_dispatch:
     inputs:
@@ -52,6 +53,12 @@ jobs:
 
       - name: Enable corepack (yarn 4)
         run: corepack enable
+
+      # npx would take the newest version of each dependency and check no hash.
+      - name: Install the locked Vercel CLI
+        run: |
+          npm ci --ignore-scripts --prefix .github/vercel
+          echo "$GITHUB_WORKSPACE/.github/vercel/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Resolve alias and docs network
         id: target
@@ -93,21 +100,21 @@ jobs:
           NEXT_PUBLIC_DOCS_NETWORK: ${{ steps.target.outputs.docs_network }}
         run: |
           if [ "${{ inputs.production }}" = "true" ]; then
-            npx --yes vercel@69.8.0 pull --yes --environment=production --token "$VERCEL_TOKEN"
-            npx --yes vercel@69.8.0 build --prod --token "$VERCEL_TOKEN"
+            vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
+            vercel build --prod --token "$VERCEL_TOKEN"
             # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
             # upload limit (the generated docs tree alone is >30k files).
-            npx --yes vercel@69.8.0 deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+            vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
             echo "Deployed to https://$DOCS_DOMAIN (production)" >> $GITHUB_STEP_SUMMARY
           else
-            npx --yes vercel@69.8.0 pull --yes --environment=preview --token "$VERCEL_TOKEN"
+            vercel pull --yes --environment=preview --token "$VERCEL_TOKEN"
             # vercel build loads env from the pulled preview file; inject the
             # network channel so the docs banner is baked into this deploy.
             if [ -n "$NEXT_PUBLIC_DOCS_NETWORK" ]; then
               echo "NEXT_PUBLIC_DOCS_NETWORK=$NEXT_PUBLIC_DOCS_NETWORK" >> .vercel/.env.preview.local
             fi
-            npx --yes vercel@69.8.0 build --token "$VERCEL_TOKEN"
-            url=$(npx --yes vercel@69.8.0 deploy --prebuilt --archive=tgz --token "$VERCEL_TOKEN")
+            vercel build --token "$VERCEL_TOKEN"
+            url=$(vercel deploy --prebuilt --archive=tgz --token "$VERCEL_TOKEN")
             echo "Deployed: $url"
             # `vercel alias set` only accepts domains in the team-level domain
             # registry; project domains (staging/devnet/testnet.$DOCS_DOMAIN)
