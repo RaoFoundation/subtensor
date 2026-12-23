@@ -252,7 +252,10 @@ jobs:
               "$system_bin" --version 2>/dev/null | grep -Fq 'cargo-nextest 0.9.140 '; then
             install -m 0755 "$system_bin" "$HOME/.cargo/bin/cargo-nextest"
           else
-            curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "$HOME/.cargo/bin"
+            .github/scripts/download-url.sh \
+              https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.140/cargo-nextest-0.9.140-x86_64-unknown-linux-gnu.tar.gz \
+              4ee9aaa0d0171a985a5d0eb735b87355894c1c455972e9674fb9fdbd1387c9a3 "$RUNNER_TEMP/nextest.tar.gz"
+            tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
           fi
           cargo nextest --version
       # nextest runs each test in its own process with better scheduling than
@@ -419,6 +422,9 @@ jobs:
               "$system_bin" --version 2>/dev/null | grep -Fq '1.88.1'; then
             install -m 0755 "$system_bin" "$HOME/.cargo/bin/zepter"
           else
-            cargo install --locked -q zepter
+            .github/scripts/download-url.sh \
+              https://github.com/ggwpez/zepter/releases/download/v1.88.1/zepter-x86_64-unknown-linux-gnu.tar.xz \
+              62cb27297fca9ccf554346ddbfa4c753969e1fad4e4afd6fafdf1e3971731142 "$RUNNER_TEMP/zepter.tar.xz"
+            tar -xJf "$RUNNER_TEMP/zepter.tar.xz" -C "$HOME/.cargo/bin" --strip-components=1 zepter-x86_64-unknown-linux-gnu/zepter
           fi
           zepter run check
