@@ -57,6 +57,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Looking up the base commit's node.
+      actions: read
     # On a push to main, all are true or all are false.
     outputs:
       runtime: ${{ steps.filter.outputs.runtime || steps.main.outputs.needed }}

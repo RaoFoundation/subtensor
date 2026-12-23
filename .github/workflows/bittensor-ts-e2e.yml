@@ -48,6 +48,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Looking up the base commit's nodes.
+      actions: read
     outputs:
       e2e: ${{ steps.filter.outputs.e2e }}
       evm: ${{ steps.filter.outputs.evm }}

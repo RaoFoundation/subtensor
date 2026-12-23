@@ -65,6 +65,8 @@ jobs:
       contents: read
       pull-requests: read
       packages: read
+      # Looking up the base commit's node.
+      actions: read
     outputs:
       run_e2e: ${{ steps.filter.outputs.e2e }}
       build_image: ${{ steps.image.outputs.build_image }}
