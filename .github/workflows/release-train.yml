@@ -187,11 +187,16 @@ jobs:
           # actual CARGO_HOME (/home/builder/cargo) without replacing the
           # image's cargo/rustc binaries or exposing any host config.toml.
           mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
+          # srtool also compiles the runtime for the host, and nobody uses that
+          # copy. The RUSTFLAGS line leaves it unoptimized, which saves a minute.
+          # It does not reach the wasm; the rebuild below runs without it, so
+          # srtool verification proves that on every train.
           docker run --rm --user root --platform=linux/amd64 \
             -e PACKAGE=node-subtensor-runtime \
             -e BUILD_OPTS="--features=metadata-hash" \
             -e PROFILE=production \
             -e CONST_RANDOM_SEED=subtensor-runtime \
+            -e CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C opt-level=0" \
             -v "$HOME/.cargo/registry":/home/builder/cargo/registry \
             -v "$HOME/.cargo/git":/home/builder/cargo/git \
             -v "$(pwd)":/build \
