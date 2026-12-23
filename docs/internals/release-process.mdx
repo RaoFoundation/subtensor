@@ -108,8 +108,8 @@ Human approval lives in GitHub **environment settings**, not workflow code:
 
 | Stage | Environment | Gate |
 |-------|-------------|------|
-| devnet | `devnet` | none — deploys automatically, then runs the devnet smoke suite |
-| testnet | `testnet` | environment reviewers (one-click approval), then smoke suite; the SDK release candidate to PyPI asks for its own `testnet` approval |
+| devnet | `devnet` | none — deploys automatically, then checks the live chain |
+| testnet | `testnet` | environment reviewers (one-click approval), then the same check; the SDK release candidate to PyPI asks for its own `testnet` approval |
 | mainnet | `mainnet` | environment reviewers **plus** the multisig ceremony below; the one approval also starts the stable PyPI and production docs jobs, which publish once the upgrade executes |
 | release | `mainnet-release` | none — the executed multisig is the approval; see [the release watcher](#the-release-watcher) |
 
@@ -120,8 +120,9 @@ After that, the train moves the corresponding network mirror branch. That branch
 publishers from the exact deployed commit, updating the matching `:devnet` or
 `:testnet` tag in `ghcr.io/raofoundation/subtensor` and
 `ghcr.io/raofoundation/subtensor-localnet`. It does not move either package's
-`:latest` tag. The smoke suite then validates the live network while the
-independent image builds run.
+`:latest` tag. While the independent image builds run, the smoke check waits for
+a finalized block that the new runtime built and for another one after it. A
+chain that stops at the upgrade therefore fails the check.
 
 ### The mainnet multisig ceremony
 

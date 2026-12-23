@@ -29,7 +29,7 @@ name: Release Train
 #
 # Properties:
 #   - the runtime is built exactly once per train; promotion is a setCode
-#     extrinsic + a smoke suite, not a rebuild
+#     extrinsic + a live check of the chain, not a rebuild
 #   - srtool verification independently rebuilds the commit on a
 #     GitHub-hosted runner, with the srtool image built from source, and
 #     fails if the wasm differs; it is an advisory canary that blocks
@@ -421,22 +421,20 @@ jobs:
 
   check-devnet:
     name: Smoke-check devnet
-    needs: deploy-devnet
+    needs: [build, deploy-devnet]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          node-version-file: ts-tests/.nvmrc
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
-      - name: Run devnet smoke suite
-        working-directory: ts-tests
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm moonwall test smoke_devnet
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check that devnet finalizes blocks built by this runtime
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh https://dev.chain.opentensor.ai "$SPEC"
 
   # ------------------------------------------------------------------
   # Stage 2: testnet — automatic once devnet is green.
@@ -525,22 +523,20 @@ jobs:
 
   check-testnet:
     name: Smoke-check testnet
-    needs: deploy-testnet
+    needs: [build, deploy-testnet]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          node-version-file: ts-tests/.nvmrc
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
-      - name: Run testnet smoke suite
-        working-directory: ts-tests
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm moonwall test smoke_testnet
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check that testnet finalizes blocks built by this runtime
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh https://test.finney.opentensor.ai "$SPEC"
 
   # Notes are required only when this build would propose a new mainnet spec.
   # A missing file stops the tag, the multisig, and the pre-release.
