@@ -3,7 +3,7 @@ import { describeSuite } from "@moonwall/cli";
 import {
     addNewSubnetwork,
     addStakeLimit,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getStake,
     startCall,
@@ -28,8 +28,7 @@ describeSuite({
 
         beforeAll(async () => {
             api = context.papi("Node").getTypedApi(subtensor);
-            await forceSetBalance(api, hotkeyAddress);
-            await forceSetBalance(api, coldkeyAddress);
+            await forceSetBalances(api, [hotkeyAddress, coldkeyAddress]);
             await sudoSetLockReductionInterval(api, 1);
             netuid = await addNewSubnetwork(api, hotkey, coldkey);
             await startCall(api, netuid, coldkey);
