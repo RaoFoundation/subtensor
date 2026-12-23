@@ -11,15 +11,26 @@ mkdir -p "$tmp/bin"
 cat > "$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+slurp=false
+for arg in "$@"; do
+  [ "$arg" = "--slurp" ] && slurp=true
+done
 endpoint="${!#}"
+emit() {
+  if [ "$slurp" = true ]; then
+    jq -s '.' "$1"
+  else
+    cat "$1"
+  fi
+}
 case "$endpoint" in
   */actions/workflows/release-train.yml/runs*)
     [ "${MOCK_RUNS_FAIL:-false}" != true ] || { echo 'HTTP 502' >&2; exit 1; }
-    cat "$MOCK_RUNS"
+    emit "$MOCK_RUNS"
     ;;
   */actions/runs/*/jobs*)
     run=$(sed -E 's#.*/actions/runs/([0-9]+)/jobs.*#\1#' <<<"$endpoint")
-    cat "$MOCK_DIR/jobs-$run.json"
+    emit "$MOCK_DIR/jobs-$run.json"
     ;;
   *) echo "unexpected endpoint: $endpoint" >&2; exit 2 ;;
 esac
@@ -74,6 +85,10 @@ check stopped-for-newer-spec false false false
 jobs_file 11 "$(python_job completed failure "")" "$(docs_job completed failure "")" "$(ts_job completed failure "")"
 check gave-up false false false
 
+# Publish step succeeded, but overall job failed (e.g. post-publish verification failed).
+jobs_file 11 "$(python_job completed failure success)" "$(docs_job completed failure success)" "$(ts_job completed failure success)"
+check publish-step-succeeded-but-job-failed false false false
+
 # Older train before TS publish job existed (or ENABLE_NPM_PUBLISH=false).
 jobs_file 11 "$(python_job completed success success)" "$(docs_job completed success success)"
 check python-and-docs-without-ts true true false
@@ -82,6 +97,18 @@ check python-and-docs-without-ts true true false
 runs 11 12
 jobs_file 12 "$(python_job waiting "" "")" "$(docs_job completed success success)" "$(ts_job waiting "" "")"
 check second-run-waiting true true true
+
+# Paginated API responses (two pages of runs, two pages of jobs).
+{
+  jq -n '{workflow_runs: [{id: 21, head_branch: "main"}]}'
+  jq -n '{workflow_runs: [{id: 22, head_branch: "main"}]}'
+} > "$MOCK_RUNS"
+jobs_file 21 "$(python_job completed failure "")" "$(docs_job completed failure "")"
+{
+  jq -n --argjson p "$(python_job completed success success)" '{jobs: [$p]}'
+  jq -n --argjson d "$(docs_job completed success success)" --argjson t "$(ts_job completed success success)" '{jobs: [$d, $t]}'
+} > "$tmp/jobs-22.json"
+check paginated-runs-and-jobs true true true
 
 runs
 check deployed-outside-train false false false

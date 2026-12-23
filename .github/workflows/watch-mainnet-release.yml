@@ -65,9 +65,17 @@ on:
         type: boolean
         default: false
       finalize_only:
-        description: "Do what a scheduled run does: finalize a live release, without retrying PyPI. The release train sets this."
+        description: "Do what a scheduled run does: finalize a live release, without retrying PyPI/npm. The release train sets this."
         type: boolean
         default: false
+      retry_target:
+        description: "Which SDK publisher to retry on manual dispatch: all, python, or ts."
+        type: choice
+        options:
+          - all
+          - python
+          - ts
+        default: all
 
 env:
   MAINNET_HTTP: https://entrypoint-finney.opentensor.ai:443
@@ -86,6 +94,8 @@ jobs:
       release_needed: ${{ steps.compare.outputs.release_needed }}
       python_needed: ${{ steps.compare.outputs.python_needed }}
       ts_needed: ${{ steps.compare.outputs.ts_needed }}
+      pypi_check_error: ${{ steps.compare.outputs.pypi_check_error }}
+      ts_check_error: ${{ steps.compare.outputs.ts_check_error }}
       spec_version: ${{ steps.compare.outputs.spec_version }}
       release_tag: ${{ steps.compare.outputs.release_tag }}
       sha: ${{ steps.compare.outputs.sha }}
@@ -105,6 +115,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
+          EVENT_NAME: ${{ github.event_name }}
+          RETRY_TARGET: ${{ inputs.retry_target }}
+          RETRY_ANNOUNCE: ${{ inputs.retry_announce }}
+          ANNOUNCE_DRY_RUN: ${{ inputs.announce_dry_run }}
+          TWEET: ${{ inputs.tweet }}
         run: |
           set -euo pipefail
 
@@ -128,6 +143,8 @@ jobs:
             echo "release_needed=false" >> "$GITHUB_OUTPUT"
             echo "python_needed=false" >> "$GITHUB_OUTPUT"
             echo "ts_needed=false" >> "$GITHUB_OUTPUT"
+            echo "pypi_check_error=false" >> "$GITHUB_OUTPUT"
+            echo "ts_check_error=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "spec_version=$chain_spec" >> "$GITHUB_OUTPUT"
@@ -151,6 +168,8 @@ jobs:
             echo "release_needed=false" >> "$GITHUB_OUTPUT"
             echo "python_needed=false" >> "$GITHUB_OUTPUT"
             echo "ts_needed=false" >> "$GITHUB_OUTPUT"
+            echo "pypi_check_error=false" >> "$GITHUB_OUTPUT"
+            echo "ts_check_error=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -169,6 +188,8 @@ jobs:
               echo "release_needed=false" >> "$GITHUB_OUTPUT"
               echo "python_needed=false" >> "$GITHUB_OUTPUT"
               echo "ts_needed=false" >> "$GITHUB_OUTPUT"
+              echo "pypi_check_error=false" >> "$GITHUB_OUTPUT"
+              echo "ts_check_error=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             cat /tmp/release-tag.err >&2
@@ -236,6 +257,7 @@ jobs:
           echo "sdk_version=$sdk_version" >> "$GITHUB_OUTPUT"
           echo "core_version=$core_version" >> "$GITHUB_OUTPUT"
 
+          pypi_check_error=false
           if [ "$release_needed" = true ]; then
             # The exact artifact is needed only until its bytes have been
             # verified and attached to the final release.
@@ -268,49 +290,68 @@ jobs:
               echo "Stable Python publication is incomplete; dispatch this workflow to retry it."
               python_needed=true
             else
-              echo "PyPI could not provide authoritative release state."
-              exit "$python_status"
+              echo "::warning::PyPI could not provide authoritative release state (exit $python_status); recording pypi_check_error=true without blocking independent npm retries or announcements."
+              python_needed=false
+              pypi_check_error=true
             fi
           fi
 
           # Derive the TypeScript SDK version from the immutable release commit
-          # when npm publishing is enabled and the release predates private=true
-          # removal cleanly (older commits stay ts_needed=false).
+          # when npm publishing is enabled. Only HTTP 404 means the release
+          # commit predates sdk/bittensor-ts; any other GitHub API error fails
+          # closed for TypeScript without silently swallowing the failure.
           ts_version=""
           ts_needed=false
-          if [ "$ENABLE_NPM_PUBLISH" = "true" ] && gh api -H "Accept: application/vnd.github.raw+json" \
-              "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-ts/package.json?ref=${release_sha}" \
-              > /tmp/release-ts-package.json 2>/dev/null; then
-            ts_private=$(jq -r '.private // false' /tmp/release-ts-package.json)
-            if [ "$ts_private" != "true" ]; then
-              ts_version=$(jq -er '.version' /tmp/release-ts-package.json)
-              [[ "$ts_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-                || { echo "TS SDK version at $release_sha is not stable X.Y.Z: $ts_version"; exit 1; }
-              echo "ts_version=$ts_version" >> "$GITHUB_OUTPUT"
-              if [ "$release_needed" = true ]; then
-                ts_status=0
-                python3 .github/scripts/check-ts-release.py --version "$ts_version" || ts_status=$?
-                if [ "$ts_status" -eq 0 ]; then
-                  echo "Stable TypeScript packages are already complete on npm."
+          ts_check_error=false
+          if [ "$ENABLE_NPM_PUBLISH" = "true" ]; then
+            if gh api -H "Accept: application/vnd.github.raw+json" \
+                "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-ts/package.json?ref=${release_sha}" \
+                > /tmp/release-ts-package.json 2>/tmp/release-ts-package.err; then
+              ts_private=$(jq -r '.private // false' /tmp/release-ts-package.json)
+              if [ "$ts_private" != "true" ]; then
+                ts_version=$(jq -er '.version' /tmp/release-ts-package.json)
+                [[ "$ts_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+                  || { echo "TS SDK version at $release_sha is not stable X.Y.Z: $ts_version"; exit 1; }
+                echo "ts_version=$ts_version" >> "$GITHUB_OUTPUT"
+                if [ "$release_needed" = true ]; then
+                  ts_status=0
+                  python3 .github/scripts/check-ts-release.py \
+                    --version "$ts_version" \
+                    --repository "$GITHUB_REPOSITORY" \
+                    --environment mainnet || ts_status=$?
+                  if [ "$ts_status" -eq 0 ]; then
+                    echo "Stable TypeScript packages are already complete on npm."
+                    ts_needed=false
+                  else
+                    ts_needed=true
+                  fi
+                elif python3 .github/scripts/check-ts-release.py \
+                    --version "$ts_version" \
+                    --repository "$GITHUB_REPOSITORY" \
+                    --environment mainnet; then
+                  echo "Stable TypeScript packages are complete on npm."
                   ts_needed=false
                 else
-                  ts_needed=true
+                  ts_status=$?
+                  if [ "$ts_status" -eq 1 ]; then
+                    echo "Stable TypeScript npm publication is incomplete; dispatch this workflow to retry it."
+                    ts_needed=true
+                  else
+                    echo "::warning::npm registry could not provide authoritative release state (exit $ts_status); recording ts_check_error=true without blocking independent Python retries or announcements."
+                    ts_needed=false
+                    ts_check_error=true
+                  fi
                 fi
-              elif python3 .github/scripts/check-ts-release.py --version "$ts_version"; then
-                echo "Stable TypeScript packages are complete on npm."
-                ts_needed=false
               else
-                ts_status=$?
-                if [ "$ts_status" -eq 1 ]; then
-                  echo "Stable TypeScript npm publication is incomplete; dispatch this workflow to retry it."
-                  ts_needed=true
-                else
-                  echo "npm registry could not provide authoritative release state."
-                  exit "$ts_status"
-                fi
+                echo "Release commit $release_sha has private sdk/bittensor-ts; skipping npm check."
               fi
+            elif grep -q 'HTTP 404' /tmp/release-ts-package.err; then
+              echo "Release commit $release_sha predates sdk/bittensor-ts; skipping npm check."
             else
-              echo "Release commit $release_sha has private sdk/bittensor-ts; skipping npm check."
+              cat /tmp/release-ts-package.err >&2
+              echo "::error::GitHub API error while reading sdk/bittensor-ts/package.json at $release_sha; failing closed for TypeScript."
+              ts_needed=false
+              ts_check_error=true
             fi
           fi
 
@@ -337,10 +378,33 @@ jobs:
             echo "release_needed=$release_needed"
             echo "python_needed=$python_needed"
             echo "ts_needed=$ts_needed"
+            echo "pypi_check_error=$pypi_check_error"
+            echo "ts_check_error=$ts_check_error"
             echo "train_publishes_python=$train_publishes_python"
             echo "train_publishes_ts=$train_publishes_ts"
             echo "train_deploys_docs=$train_deploys_docs"
           } >> "$GITHUB_OUTPUT"
+
+          # Fail closed if the explicitly targeted registry check failed, or if
+          # a registry check failed and no other independent action can proceed.
+          if [ "$RETRY_TARGET" = "python" ] && [ "$pypi_check_error" = "true" ]; then
+            echo "::error::PyPI check failed during retry_target=python dispatch."
+            exit 2
+          fi
+          if [ "$RETRY_TARGET" = "ts" ] && [ "$ts_check_error" = "true" ]; then
+            echo "::error::TypeScript/npm check failed during retry_target=ts dispatch."
+            exit 2
+          fi
+          if { [ "$pypi_check_error" = "true" ] || [ "$ts_check_error" = "true" ]; } \
+              && [ "$release_needed" = "false" ] \
+              && [ "$python_needed" = "false" ] \
+              && [ "$ts_needed" = "false" ] \
+              && [ "$RETRY_ANNOUNCE" != "true" ] \
+              && [ "$ANNOUNCE_DRY_RUN" != "true" ] \
+              && [ "$TWEET" != "true" ]; then
+            echo "::error::Registry verification failed (pypi_check_error=$pypi_check_error, ts_check_error=$ts_check_error) and no other work is pending."
+            exit 2
+          fi
 
   release:
     name: Cut GitHub release v${{ needs.check.outputs.spec_version }}
@@ -499,6 +563,8 @@ jobs:
     needs: check
     if: >-
       inputs.announce_dry_run != true &&
+      inputs.retry_target != 'ts' &&
+      needs.check.outputs.pypi_check_error != 'true' &&
       needs.check.outputs.python_needed == 'true' &&
       (
         (github.event_name == 'workflow_dispatch' && inputs.finalize_only != true) ||
@@ -547,6 +613,8 @@ jobs:
       always() &&
       !cancelled() &&
       inputs.announce_dry_run != true &&
+      inputs.retry_target != 'ts' &&
+      needs.check.outputs.pypi_check_error != 'true' &&
       needs.check-python-notes.result == 'success' &&
       needs.check.outputs.python_needed == 'true' &&
       (
@@ -716,17 +784,19 @@ jobs:
       !cancelled() &&
       vars.ENABLE_NPM_PUBLISH == 'true' &&
       inputs.announce_dry_run != true &&
+      inputs.retry_target != 'python' &&
       needs.check.result == 'success' &&
+      needs.check.outputs.ts_check_error != 'true' &&
       needs.check.outputs.ts_needed == 'true' &&
       (
         (needs.release.result == 'success' &&
          needs.release.outputs.finalized == 'true' &&
-         ((github.event_name == 'workflow_dispatch' && inputs.finalize_only != true) ||
-          needs.check.outputs.train_publishes_ts != 'true')) ||
+         needs.check.outputs.train_publishes_ts != 'true') ||
         (github.event_name == 'workflow_dispatch' &&
          inputs.finalize_only != true &&
-         needs.check.outputs.release_needed == 'false' &&
-         needs.release.result == 'skipped')
+         (needs.release.result == 'success' ||
+          (needs.check.outputs.release_needed == 'false' &&
+           needs.release.result == 'skipped')))
       )
     uses: ./.github/workflows/build-ts-native.yml
     with:
@@ -741,23 +811,41 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      manifest_sha256: ${{ steps.pack.outputs.manifest_sha256 }}
     steps:
-      # Keep packaging/smoke tooling and install-tool.sh from this workflow's
-      # commit before checking out the immutable release commit.
+      - name: Require the main branch
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/main" ] || {
+            echo "watch-mainnet-release only builds/publishes TS SDK from main"
+            exit 1
+          }
+
+      # Keep packaging/smoke tooling and install-tool.sh (+ download-url.sh)
+      # from this workflow's commit before checking out the immutable release
+      # commit; run install-tool.sh AFTER checking out sha so wasm-bindgen
+      # validates against the release commit's Cargo.lock.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
 
-      - name: Keep this workflow's scripts and install WASM tools
+      - name: Keep this workflow's scripts
         run: |
           set -euo pipefail
-          cp .github/scripts/prepare-ts-dist.cjs .github/scripts/smoke-test-ts-tarballs.cjs "$RUNNER_TEMP/"
-          .github/scripts/install-tool.sh wasm-pack wasm-bindgen wasm-opt
+          cp .github/scripts/prepare-ts-dist.cjs \
+             .github/scripts/smoke-test-ts-tarballs.cjs \
+             .github/scripts/install-tool.sh \
+             .github/scripts/download-url.sh \
+             "$RUNNER_TEMP/"
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
+
+      - name: Install wasm-pack, wasm-bindgen and wasm-opt
+        run: |
+          "$RUNNER_TEMP/install-tool.sh" wasm-pack wasm-bindgen wasm-opt
 
       - name: Verify preinstalled browser
         run: |
@@ -812,17 +900,21 @@ jobs:
           rm -f sdk/bittensor-ts/*.node
 
       - name: Stage and pack all 5 npm tarballs
+        id: pack
         env:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
           GITHUB_TOKEN: ""
           GH_TOKEN: ""
         run: |
+          set -euo pipefail
           node "$RUNNER_TEMP/prepare-ts-dist.cjs" \
             --sdk-dir sdk/bittensor-ts \
             --native-dir ts-native-artifacts \
             --out-dir ts-dist \
             --license LICENSE \
             --version "$TS_VERSION"
+          manifest_sha256=$(sha256sum ts-dist/manifest.json | awk '{print $1}')
+          echo "manifest_sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
 
       - name: Smoke-test clean consumer tarball install (Node + browser)
         env:
@@ -852,6 +944,16 @@ jobs:
           test -z "$(find sdk/bittensor-ts -maxdepth 1 -name '*.node')"
           NAPI_RS_ENFORCE_VERSION_CHECK=1 node --test sdk/bittensor-ts/test/*.test.cjs
 
+      - name: Verify distribution integrity before upload
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ steps.pack.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          actual_manifest_sha256=$(sha256sum ts-dist/manifest.json | awk '{print $1}')
+          [ "$actual_manifest_sha256" = "$EXPECTED_MANIFEST_SHA256" ] \
+            || { echo "::error::ts-dist/manifest.json changed before upload"; exit 1; }
+          jq -r '.packages[] | "\(.sha256)  ts-dist/\(.filename)"' ts-dist/manifest.json | sha256sum -c -
+
       - name: Upload the distribution
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -872,14 +974,22 @@ jobs:
       group: stable-ts-npm
       cancel-in-progress: false
     # npm Trusted Publishing (OIDC). All 5 packages (`@bittensor/sdk` and its 4
-    # platform packages) need a trusted-publisher row for
-    # watch-mainnet-release.yml on the `mainnet` environment (and configs
-    # created after Sep 3, 2026 must check **Allow npm publish** on npmjs.com).
+    # platform packages) need a one-time `0.0.0-placeholder.0` publish plus a
+    # trusted-publisher row for watch-mainnet-release.yml on the `mainnet`
+    # environment (and configs created after Sep 3, 2026 must check
+    # **Allow npm publish** on npmjs.com).
     environment: mainnet
     permissions:
       id-token: write
       contents: read
     steps:
+      - name: Require the main branch
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/main" ] || {
+            echo "watch-mainnet-release only publishes TS SDK from main"
+            exit 1
+          }
+
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
@@ -909,13 +1019,25 @@ jobs:
           name: ts-dist
           path: ts-dist
 
+      # Re-verify finalized mainnet runtime immediately before publishing in
+      # case mainnet upgraded while waiting on check-chain-progress/download.
+      - name: Recheck that mainnet still runs this runtime
+        env:
+          EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
+          EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
+        run: .github/scripts/mainnet-finalized-runtime.sh
+
       - name: Publish to npm
         env:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
+          MANIFEST_SHA256: ${{ needs.build-ts-sdk.outputs.manifest_sha256 }}
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION"
+            --expected-version "$TS_VERSION" \
+            --expected-manifest-sha256 "$MANIFEST_SHA256" \
+            --repository "$GITHUB_REPOSITORY" \
+            --environment mainnet
 
       - name: Verify complete publication on npm
         env:
@@ -924,7 +1046,10 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
+            python3 .github/scripts/check-ts-release.py \
+              --version "$TS_VERSION" \
+              --repository "$GITHUB_REPOSITORY" \
+              --environment mainnet || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi
@@ -1192,6 +1317,7 @@ jobs:
         (
           github.event_name == 'workflow_dispatch' &&
           inputs.retry_announce == true &&
+          needs.check.outputs.pypi_check_error != 'true' &&
           needs.check.outputs.python_needed == 'false' &&
           needs.check.outputs.sdk_version != ''
         )

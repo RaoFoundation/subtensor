@@ -22,7 +22,11 @@ const os = require('node:os')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
-const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/
+const PRERELEASE_ID = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+const SEMVER_RE = new RegExp(
+  `^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-${PRERELEASE_ID}(?:\\.${PRERELEASE_ID})*)?$`,
+)
+const EXPECTED_REPOSITORY_URL = 'git+https://github.com/RaoFoundation/subtensor.git'
 
 const EXPECTED_TARGETS = [
   {
@@ -133,11 +137,14 @@ function listTarballEntries(tarballPath) {
     .filter(Boolean)
 }
 
-function readTarballPackageJson(tarballPath) {
-  const raw = execFileSync('tar', ['-xOzf', tarballPath, 'package/package.json'], {
+function readTarballFile(tarballPath, memberPath) {
+  return execFileSync('tar', ['-xOzf', tarballPath, memberPath], {
     encoding: 'utf8',
   })
-  return JSON.parse(raw)
+}
+
+function readTarballPackageJson(tarballPath) {
+  return JSON.parse(readTarballFile(tarballPath, 'package/package.json'))
 }
 
 function createPlatformDirsFallback(npmDir, rootPkg, binaryName, packageName) {
@@ -217,7 +224,8 @@ function assertArraysEqual(actual, expected, label) {
 function verifyPlatformTarball(tarballPath, packageName, binaryName, target, version, expectLicense) {
   const entries = listTarballEntries(tarballPath)
   const entrySet = new Set(entries)
-  const binaryEntry = `package/${binaryName}.${target.platformArchABI}.node`
+  const binaryFile = `${binaryName}.${target.platformArchABI}.node`
+  const binaryEntry = `package/${binaryFile}`
   for (const required of ['package/package.json', 'package/README.md', binaryEntry]) {
     if (!entrySet.has(required)) {
       throw new Error(`${path.basename(tarballPath)} is missing required entry ${required}`)
@@ -241,10 +249,26 @@ function verifyPlatformTarball(tarballPath, packageName, binaryName, target, ver
   if (pkg.publishConfig?.access !== 'public') {
     throw new Error(`${tarballPath}: publishConfig.access must be "public"`)
   }
+  if (pkg.main !== binaryFile) {
+    throw new Error(`${tarballPath}: expected main ${binaryFile}, got ${pkg.main}`)
+  }
+  if (pkg.license !== 'Apache-2.0') {
+    throw new Error(`${tarballPath}: expected license Apache-2.0, got ${pkg.license}`)
+  }
+  if (pkg.engines?.node !== '>=22') {
+    throw new Error(`${tarballPath}: expected engines.node ">=22", got ${JSON.stringify(pkg.engines)}`)
+  }
+  if (pkg.repository?.url !== EXPECTED_REPOSITORY_URL) {
+    throw new Error(
+      `${tarballPath}: expected repository.url ${EXPECTED_REPOSITORY_URL}, got ${JSON.stringify(pkg.repository)}`,
+    )
+  }
   assertArraysEqual(pkg.os, target.os, `${expectedName} os`)
   assertArraysEqual(pkg.cpu, target.cpu, `${expectedName} cpu`)
   if (target.libc) {
     assertArraysEqual(pkg.libc, target.libc, `${expectedName} libc`)
+  } else if (pkg.libc !== undefined) {
+    throw new Error(`${expectedName} libc: expected undefined, got ${JSON.stringify(pkg.libc)}`)
   }
 }
 
@@ -285,6 +309,11 @@ function verifyMainTarball(tarballPath, packageName, version, expectedOptionalDe
   if (pkg.publishConfig?.access !== 'public') {
     throw new Error(`${tarballPath}: publishConfig.access must be "public"`)
   }
+  if (pkg.repository?.url !== EXPECTED_REPOSITORY_URL) {
+    throw new Error(
+      `${tarballPath}: expected repository.url ${EXPECTED_REPOSITORY_URL}, got ${JSON.stringify(pkg.repository)}`,
+    )
+  }
   const actualOpt = pkg.optionalDependencies ?? {}
   if (JSON.stringify(Object.keys(actualOpt).sort()) !== JSON.stringify(Object.keys(expectedOptionalDeps).sort())) {
     throw new Error(
@@ -298,15 +327,45 @@ function verifyMainTarball(tarballPath, packageName, version, expectedOptionalDe
       )
     }
   }
+
+  const loader = readTarballFile(tarballPath, 'package/native.cjs')
+  if (!loader.includes(`bindingPackageVersion !== '${version}'`)) {
+    throw new Error(`${tarballPath}: package/native.cjs is missing version check for ${version}`)
+  }
+  if (!loader.includes(`expected ${version} but got`)) {
+    throw new Error(`${tarballPath}: package/native.cjs is missing version error message for ${version}`)
+  }
+  for (const depName of Object.keys(expectedOptionalDeps)) {
+    if (!loader.includes(depName)) {
+      throw new Error(`${tarballPath}: package/native.cjs does not reference ${depName}`)
+    }
+  }
 }
 
 function updateNativeLoaderVersion(loaderPath, fromVersion, toVersion) {
   if (fromVersion === toVersion) return
   const source = fs.readFileSync(loaderPath, 'utf8')
+  const checkNeedle = `bindingPackageVersion !== '${fromVersion}'`
+  const msgNeedle = `expected ${fromVersion} but got`
+  if (!source.includes(checkNeedle)) {
+    throw new Error(`native.cjs is missing expected version check ${JSON.stringify(checkNeedle)}`)
+  }
+  if (!source.includes(msgNeedle)) {
+    throw new Error(`native.cjs is missing expected version message ${JSON.stringify(msgNeedle)}`)
+  }
   const updated = source
-    .replaceAll(`bindingPackageVersion !== '${fromVersion}'`, `bindingPackageVersion !== '${toVersion}'`)
-    .replaceAll(`expected ${fromVersion} but got`, `expected ${toVersion} but got`)
+    .replaceAll(checkNeedle, `bindingPackageVersion !== '${toVersion}'`)
+    .replaceAll(msgNeedle, `expected ${toVersion} but got`)
   fs.writeFileSync(loaderPath, updated)
+}
+
+function cleanOutDir(outDir) {
+  fs.mkdirSync(outDir, { recursive: true })
+  for (const name of fs.readdirSync(outDir)) {
+    if (name === 'manifest.json' || name.endsWith('.tgz')) {
+      fs.rmSync(path.join(outDir, name), { force: true })
+    }
+  }
 }
 
 function main() {
@@ -339,6 +398,9 @@ function main() {
   )
 
   const baseVersion = rootPkg.version
+  if (!SEMVER_RE.test(baseVersion)) {
+    throw new Error(`Invalid package.json version: ${baseVersion}`)
+  }
   const version = args.version ?? baseVersion
   if (!SEMVER_RE.test(version)) {
     throw new Error(`Invalid package version: ${version}`)
@@ -373,7 +435,7 @@ function main() {
     requireNonEmptyFile(licensePath, 'LICENSE')
   }
 
-  fs.mkdirSync(outDir, { recursive: true })
+  cleanOutDir(outDir)
   const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-stage-'))
   const stageDir = path.join(workRoot, 'root')
   const npmDir = path.join(workRoot, 'npm')

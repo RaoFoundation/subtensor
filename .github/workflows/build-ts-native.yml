@@ -128,13 +128,43 @@ jobs:
           ls -lh "$addon"
           file "$addon"
           ldd "$addon"
-          if ldd "$addon" | grep -qiE 'libssl|libcrypto|libudev'; then
-            echo "::error::unexpected external libssl/libcrypto/libudev linkage in $addon"
+
+          # Verify every NEEDED shared library is within the manylinux allowlist
+          # (no external libstdc++.so.6, libssl, libcrypto, libudev, etc.).
+          needed_libs=$(readelf -d "$addon" | sed -nE 's/.*\(NEEDED\).*\[([^]]+)\].*/\1/p')
+          echo "ELF NEEDED libraries:"
+          printf '  %s\n' $needed_libs
+          if [ -z "$needed_libs" ]; then
+            echo "::error::could not parse ELF NEEDED libraries from $addon"
             exit 1
           fi
-          max_seen=$(objdump -T "$addon" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -n 1 || true)
+          saw_libc=false
+          for lib in $needed_libs; do
+            case "$lib" in
+              libc.so.6)
+                saw_libc=true
+                ;;
+              libm.so.6|libdl.so.2|librt.so.1|libpthread.so.0|libgcc_s.so.1|ld-linux-x86-64.so.2|ld-linux-aarch64.so.1)
+                ;;
+              *)
+                echo "::error::unexpected ELF NEEDED library '$lib' in $addon (outside manylinux allowlist)"
+                exit 1
+                ;;
+            esac
+          done
+          if [ "$saw_libc" != "true" ]; then
+            echo "::error::expected libc.so.6 in ELF NEEDED libraries of $addon"
+            exit 1
+          fi
+
+          objdump -T "$addon" > "$RUNNER_TEMP/dynsym.txt"
+          max_seen=$(grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' "$RUNNER_TEMP/dynsym.txt" | sed 's/GLIBC_//' | sort -V | tail -n 1 || true)
           echo "Max GLIBC symbol version in $addon: ${max_seen:-none} (limit: $MAX_GLIBC)"
-          if [ -n "$max_seen" ] && [ "$(printf '%s\n%s\n' "$MAX_GLIBC" "$max_seen" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]; then
+          if [ -z "$max_seen" ]; then
+            echo "::error::no GLIBC_* symbol versions found in objdump -T output for $addon"
+            exit 1
+          fi
+          if [ "$(printf '%s\n%s\n' "$MAX_GLIBC" "$max_seen" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]; then
             echo "::error::$addon requires GLIBC_$max_seen, exceeding manylinux floor GLIBC_$MAX_GLIBC"
             exit 1
           fi
@@ -212,6 +242,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           PLATFORM_ABI: ${{ matrix.platform_abi }}
           EMIT_BINDINGS: ${{ matrix.emit_bindings }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
           CARGO_INCREMENTAL: "0"
           CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
           CARGO_PROFILE_RELEASE_STRIP: "symbols"
@@ -238,7 +269,7 @@ jobs:
               --release \
               --no-default-features \
               --features ledger \
-              --no-js-binding \
+              --no-js \
               --target "$TARGET" \
               -- --locked
           fi
@@ -250,15 +281,37 @@ jobs:
           PLATFORM_ABI: ${{ matrix.platform_abi }}
           EXPECTED_ARCH: ${{ matrix.arch }}
           EMIT_BINDINGS: ${{ matrix.emit_bindings }}
+          MAX_MACOS_MINOS: "11.0"
         run: |
           set -euo pipefail
           addon="ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
           ls -lh "$addon"
-          file "$addon"
+          file "$addon" | grep -q "Mach-O"
+          lipo -info "$addon"
           lipo -archs "$addon" | grep -qx "$EXPECTED_ARCH"
           otool -L "$addon"
           if otool -L "$addon" | grep -qE '/opt/homebrew/|/usr/local/'; then
             echo "::error::unexpected Homebrew/local dylib linkage in $addon"
+            exit 1
+          fi
+          minos=$(otool -l "$addon" | awk '
+            /cmd LC_BUILD_VERSION/ { in_bv=1; next }
+            /cmd LC_VERSION_MIN_MACOSX/ { in_min=1; next }
+            /cmd LC_/ { in_bv=0; in_min=0 }
+            in_bv && $1 == "minos" { print $2; exit }
+            in_min && $1 == "version" { print $2; exit }
+          ')
+          echo "Mach-O minimum macOS version (minos) for $addon: ${minos:-none} (limit: $MAX_MACOS_MINOS)"
+          if [ -z "$minos" ]; then
+            echo "::error::could not parse Mach-O LC_BUILD_VERSION minos from $addon"
+            exit 1
+          fi
+          if [ "$(printf '%s\n%s\n' "$MAX_MACOS_MINOS" "$minos" | sort -V | tail -n 1)" != "$MAX_MACOS_MINOS" ]; then
+            echo "::error::$addon requires macOS $minos, exceeding deployment target $MAX_MACOS_MINOS"
+            exit 1
+          fi
+          if ! nm -gU "$addon" | grep -qE '(^|[[:space:]])_?napi_register_module_v1$'; then
+            echo "::error::$addon does not export napi_register_module_v1"
             exit 1
           fi
           if [ "$EMIT_BINDINGS" = "true" ]; then

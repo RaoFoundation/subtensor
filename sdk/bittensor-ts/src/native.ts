@@ -911,12 +911,12 @@ export interface NativeBinding {
   evmCommitmentSignatureFromPrivateKey(privateKey: Buffer, genesisHash: Buffer, address: Buffer, publicKey: Buffer, keyAlg?: number | null): Buffer
   evmBindFromMnemonic(mnemonic: string, genesisHash: Buffer, path?: string | null, passphrase?: string | null): NativeEvmPqDerivation
   evmBindFromPrivateKey(privateKey: Buffer, pqKey: NativePqMigrationKeypairHandle, genesisHash: Buffer): NativeEvmPqDerivation
-  migrateProof(miniSecret: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer, classicalScheme?: number | null): Promise<unknown>
-  proveMnemonicMigration(mnemonic: string, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer, password?: string | null, suriPath?: string | null, expectedAddress?: Buffer | null, classicalScheme?: number | null): Promise<unknown>
-  proveLedgerMigration(seed: Buffer, path: number[], addr: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer): Promise<unknown>
-  proveEvmMigration(seed: Buffer, path: number[], addr: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer): Promise<unknown>
-  proveLedgerMnemonicMigration(mnemonic: string, path: number[], addr: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer, passphrase?: string | null): Promise<unknown>
-  proveEvmMnemonicMigration(mnemonic: string, path: number[], addr: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer, passphrase?: string | null): Promise<unknown>
+  migrateProof?(miniSecret: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer, classicalScheme?: number | null): Promise<unknown>
+  proveMnemonicMigration?(mnemonic: string, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer, password?: string | null, suriPath?: string | null, expectedAddress?: Buffer | null, classicalScheme?: number | null): Promise<unknown>
+  proveLedgerMigration?(seed: Buffer, path: number[], addr: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer): Promise<unknown>
+  proveEvmMigration?(seed: Buffer, path: number[], addr: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer): Promise<unknown>
+  proveLedgerMnemonicMigration?(mnemonic: string, path: number[], addr: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer, passphrase?: string | null): Promise<unknown>
+  proveEvmMnemonicMigration?(mnemonic: string, path: number[], addr: Buffer, pqPublic: Buffer, keyAlg: number, genesisHash: Buffer, passphrase?: string | null): Promise<unknown>
   keypairNew(
     ss58Address: string | null | undefined,
     publicKey: Buffer | null | undefined,

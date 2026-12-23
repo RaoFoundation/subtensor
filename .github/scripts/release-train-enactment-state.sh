@@ -10,11 +10,11 @@
 #   train_publishes_ts=true|false
 #
 # true means a release-train job for COMMIT is still waiting or running, or
-# finished its upload/deploy step successfully. watch-mainnet-release.yml uses
-# this to ask for its own `mainnet` approval only when the train will not
-# publish: its jobs stopped for a newer spec, gave up, or failed, or the
-# runtime was deployed outside the train. Any GitHub API failure prints false,
-# which falls back to asking for the approval.
+# completed successfully with its upload/deploy step succeeding.
+# watch-mainnet-release.yml uses this to ask for its own `mainnet` approval
+# only when the train will not publish: its jobs stopped for a newer spec,
+# gave up, or failed, or the runtime was deployed outside the train. Any
+# GitHub API failure prints false, which falls back to asking for the approval.
 
 set -uo pipefail
 
@@ -39,20 +39,24 @@ python=false
 docs=false
 ts=false
 
-# Prints true when the named job is not finished yet, or finished with the
-# named step succeeding.
+# Prints true when the named job is not finished yet, or completed with overall
+# conclusion == success AND the named step succeeding. Accepts either a single
+# API page object or a --paginate --slurp array of pages.
 handles() {
   jq -r --arg job "$2" --arg step "$3" '
-    [.jobs[] | select(.name == $job)
+    [(if type == "array" then .[] else . end)
+      | .jobs[]?
+      | select(.name == $job)
       | (.status != "completed")
-        or ((first(.steps[]? | select(.name == $step) | .conclusion) // "") == "success")]
+        or ((.conclusion == "success")
+            and ((first(.steps[]? | select(.name == $step) | .conclusion) // "") == "success"))]
     | any' <<<"$1"
 }
 
-if runs=$(gh_api "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${commit}&per_page=10" \
-    | jq -r '.workflow_runs[] | select(.head_branch == "main") | .id'); then
+if runs=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${commit}&per_page=100" \
+    | jq -r '(if type == "array" then .[] else . end) | .workflow_runs[]? | select(.head_branch == "main") | .id'); then
   for run in $runs; do
-    jobs=$(gh_api "repos/$GITHUB_REPOSITORY/actions/runs/${run}/jobs?filter=latest&per_page=100") || continue
+    jobs=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${run}/jobs?filter=latest&per_page=100") || continue
     [ "$(handles "$jobs" "$python_job" "$python_step")" = true ] && python=true
     [ "$(handles "$jobs" "$docs_job" "$docs_step")" = true ] && docs=true
     [ "$(handles "$jobs" "$ts_job" "$ts_step")" = true ] && ts=true
