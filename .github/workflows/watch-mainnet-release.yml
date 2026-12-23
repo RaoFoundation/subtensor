@@ -4,6 +4,8 @@ name: Watch Mainnet Release
 # proposal submitted by the release train (release-train.yml). Those
 # signatures are the approval: this watcher polls finalized chain state and,
 # once an upgrade executes, publishes the release without waiting for anyone.
+# The release train also starts it as soon as it sees the upgrade live
+# (finalize_only), so the schedule is only the fallback.
 # The immutable release tag, protected mainnet mirror, and finalized runtime
 # hash must all identify the same release-train commit.
 #   1. The `mainnet` branch is force-updated to the release commit, so it
@@ -55,6 +57,10 @@ on:
         default: false
       tweet:
         description: "Post the release thread to X after the confirmed mainnet upgrade (requires release environment approval)."
+        type: boolean
+        default: false
+      finalize_only:
+        description: "Do what a scheduled run does: finalize a live release, without retrying PyPI. The release train sets this."
         type: boolean
         default: false
 
@@ -421,8 +427,8 @@ jobs:
   # the one on this workflow's checkout, so a release older than the checker
   # still runs. Grandfathered versions pass without a file.
   # On a schedule this runs only in the run that finalizes the release and
-  # only when no release-train job is publishing the packages; a dispatch
-  # always retries.
+  # only when no release-train job is publishing the packages, and so does a
+  # dispatch with finalize_only; any other dispatch always retries.
   check-python-notes:
     name: Check Python release notes
     needs: check
@@ -430,7 +436,7 @@ jobs:
       inputs.announce_dry_run != true &&
       needs.check.outputs.python_needed == 'true' &&
       (
-        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_dispatch' && inputs.finalize_only != true) ||
         (needs.check.outputs.release_needed == 'true' &&
          needs.check.outputs.train_publishes_python != 'true')
       )

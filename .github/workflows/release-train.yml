@@ -1326,6 +1326,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/await-mainnet-enactment.sh
 
+      # Its schedule would notice the upgrade up to ten minutes later, or more.
+      - name: Start the release watcher
+        if: steps.wait.outputs.live == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f finalize_only=true \
+            || echo "::warning::could not start the release watcher; its next scheduled run finalizes the release."
+
       - name: Decide whether to upload
         id: state
         if: steps.wait.outputs.live == 'true'

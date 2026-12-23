@@ -152,8 +152,9 @@ running your runtime with a public endpoint
 
 ## The release watcher
 
-`watch-mainnet-release.yml` polls mainnet every 10 minutes. When an upgrade
-executes, it resolves the release-train artifact whose commit matches the
+The release train starts `watch-mainnet-release.yml` as soon as it sees its
+upgrade live on mainnet. As a fallback, the watcher also polls mainnet every 10
+minutes. When an upgrade executes, it resolves the release-train artifact whose commit matches the
 immutable tag and whose runtime hash matches the finalized on-chain `:code`.
 The triumvirate's signatures already approved that exact runtime, so the
 watcher publishes the release without waiting for anyone:
