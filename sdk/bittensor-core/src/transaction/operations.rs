@@ -402,12 +402,19 @@ impl IntentCall {
             },
             "LiquidityBook.add_liquidity" => {
                 let mut total: u128 = 0;
+                let mut tusd = false;
                 for bin in as_list(field(&params, "bins")?)? {
                     total = total
                         .checked_add(number(field(bin, "tao")?)?)
                         .ok_or_else(|| invalid("liquidity TAO overflows"))?;
+                    tusd |= number(field(bin, "tusd")?)? != 0;
                 }
-                Spend::Bounded(total)
+                // tUSD in a bin leaves the signer too: a TAO spend cap cannot bound it.
+                if tusd {
+                    Spend::Unbounded
+                } else {
+                    Spend::Bounded(total)
+                }
             }
             // tUSD leaves the signer: a TAO spend cap cannot bound it.
             "Tusd.transfer" | "LiquidityBook.swap_tusd_for_tao" => Spend::Unbounded,
@@ -985,6 +992,30 @@ mod tests {
         assert_eq!(policy.check(&call, None).len(), 2);
         assert!(!call.security.raw);
         assert!(IntentCall::operation("Balances.force_transfer", record(&[])).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn liquidity_with_tusd_is_an_unbounded_spend() -> Result<(), CoreError> {
+        let liquidity = |tusd: i128| {
+            IntentCall::operation(
+                "LiquidityBook.add_liquidity",
+                record(&[
+                    (
+                        "bins",
+                        Value::List(vec![record(&[
+                            ("id", Value::Int(1)),
+                            ("tao", Value::Int(500)),
+                            ("tusd", Value::Int(tusd)),
+                        ])]),
+                    ),
+                    ("expected_active", Value::Int(1)),
+                    ("max_drift", Value::Int(0)),
+                ]),
+            )
+        };
+        assert_eq!(liquidity(0)?.security.spend, Spend::Bounded(500));
+        assert_eq!(liquidity(1)?.security.spend, Spend::Unbounded);
         Ok(())
     }
 
