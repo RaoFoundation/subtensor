@@ -709,9 +709,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: .github/scripts/install-uv.sh
       - name: Set rc versions and pin native packages
         run: |
           sdk_version="${{ needs.rc-versions.outputs.sdk }}"
@@ -1567,8 +1565,8 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_DOCS_PROJECT_ID }}
         run: |
-          npx --yes vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
-          npx --yes vercel build --prod --token "$VERCEL_TOKEN"
+          npx --yes vercel@69.8.0 pull --yes --environment=production --token "$VERCEL_TOKEN"
+          npx --yes vercel@69.8.0 build --prod --token "$VERCEL_TOKEN"
 
       - name: Wait until mainnet runs this runtime
         id: wait
@@ -1589,7 +1587,7 @@ jobs:
         run: |
           # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
           # upload limit (the generated docs tree alone is >30k files).
-          npx --yes vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+          npx --yes vercel@69.8.0 deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
 
   # Separate from the upload so a Discord failure never re-runs it.
   # mainnet-release has no reviewers, so this does not ask for an approval.

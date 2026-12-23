@@ -93,21 +93,21 @@ jobs:
           NEXT_PUBLIC_DOCS_NETWORK: ${{ steps.target.outputs.docs_network }}
         run: |
           if [ "${{ inputs.production }}" = "true" ]; then
-            npx --yes vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
-            npx --yes vercel build --prod --token "$VERCEL_TOKEN"
+            npx --yes vercel@69.8.0 pull --yes --environment=production --token "$VERCEL_TOKEN"
+            npx --yes vercel@69.8.0 build --prod --token "$VERCEL_TOKEN"
             # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
             # upload limit (the generated docs tree alone is >30k files).
-            npx --yes vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+            npx --yes vercel@69.8.0 deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
             echo "Deployed to https://$DOCS_DOMAIN (production)" >> $GITHUB_STEP_SUMMARY
           else
-            npx --yes vercel pull --yes --environment=preview --token "$VERCEL_TOKEN"
+            npx --yes vercel@69.8.0 pull --yes --environment=preview --token "$VERCEL_TOKEN"
             # vercel build loads env from the pulled preview file; inject the
             # network channel so the docs banner is baked into this deploy.
             if [ -n "$NEXT_PUBLIC_DOCS_NETWORK" ]; then
               echo "NEXT_PUBLIC_DOCS_NETWORK=$NEXT_PUBLIC_DOCS_NETWORK" >> .vercel/.env.preview.local
             fi
-            npx --yes vercel build --token "$VERCEL_TOKEN"
-            url=$(npx --yes vercel deploy --prebuilt --archive=tgz --token "$VERCEL_TOKEN")
+            npx --yes vercel@69.8.0 build --token "$VERCEL_TOKEN"
+            url=$(npx --yes vercel@69.8.0 deploy --prebuilt --archive=tgz --token "$VERCEL_TOKEN")
             echo "Deployed: $url"
             # `vercel alias set` only accepts domains in the team-level domain
             # registry; project domains (staging/devnet/testnet.$DOCS_DOMAIN)

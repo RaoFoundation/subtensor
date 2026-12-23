@@ -680,11 +680,11 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_DOCS_PROJECT_ID }}
         run: |
-          npx --yes vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
-          npx --yes vercel build --prod --token "$VERCEL_TOKEN"
+          npx --yes vercel@69.8.0 pull --yes --environment=production --token "$VERCEL_TOKEN"
+          npx --yes vercel@69.8.0 build --prod --token "$VERCEL_TOKEN"
           # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
           # upload limit (the generated docs tree alone is >30k files).
-          npx --yes vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+          npx --yes vercel@69.8.0 deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
 
   tweet-preview:
     name: Preview release thread before approval
