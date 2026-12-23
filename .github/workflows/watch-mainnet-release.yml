@@ -528,18 +528,18 @@ jobs:
 
       # Release tags are immutable, so a fix to the floor check could never
       # reach a retry if the check came from the release commit. Keep this
-      # workflow's copy before checking the release out.
-      - name: Keep this workflow's floor check
-        run: cp .github/scripts/check-sdk-core-floor.sh "$RUNNER_TEMP/check-sdk-core-floor.sh"
+      # workflow's copy, and that of the uv installer, before checking the
+      # release out.
+      - name: Keep this workflow's scripts
+        run: |
+          cp .github/scripts/{check-sdk-core-floor,install-uv,download-url}.sh "$RUNNER_TEMP/"
 
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.check.outputs.sha }}
 
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
+        run: '"$RUNNER_TEMP/install-uv.sh"'
 
       - name: Download bittensor-core wheels
         uses: actions/download-artifact@v4
