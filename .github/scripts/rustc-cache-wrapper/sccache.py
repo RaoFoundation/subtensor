@@ -30,6 +30,12 @@ Cargo's own flags and ignore the seed's state. To switch it off for every job, s
 the repository variable CI_INCREMENTAL to 0; workflows pass it on (composite
 actions cannot read repository variables). It applies to runs started afterwards.
 
+A build that wants only the runtime wasm (CI_WASM_ONLY, set by
+build-node-reusing-base.py) stops cargo once it has it. Native crates that cargo
+starts meanwhile would only take CPU time from it, so they wait: nothing the
+wasm needs depends on them. Should that ever change, they compile after
+WASM_ONLY_WAIT_SECONDS, and the build is slow but correct.
+
 The file must be called sccache: the cc crate caches C and C++ through
 RUSTC_WRAPPER only when it knows the program's name. Under another name every
 rerun build script compiles its C++ from scratch, 15 minutes for risc0's.
@@ -40,6 +46,9 @@ identifier, such as the CARGO_BIN_EXE_node-subtensor that tests read.
 
 import os
 import sys
+import time
+
+WASM_ONLY_WAIT_SECONDS = 300
 
 
 def main() -> None:
@@ -57,6 +66,13 @@ def main() -> None:
     if not changed:
         command.insert(0, "sccache")
     else:
+        if (
+            os.environ.get("CI_WASM_ONLY") == "1"
+            and out_dir.endswith("/deps")
+            and "/wbuild/" not in out_dir
+            and "proc-macro" not in command
+        ):
+            time.sleep(WASM_ONLY_WAIT_SECONDS)
         # rustc allocates with jemalloc; huge pages make it 4-7 % faster.
         os.environ["MALLOC_CONF"] = "thp:always,metadata_thp:always"
         # Build scripts compile outside deps/.
