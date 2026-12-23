@@ -20,6 +20,7 @@ artifact_name="$1"
 output_name="$2"
 output_file="$3"
 
+BASE_NODE_SHA=ca5d8510e935af0e685eb79c3b41b47b52442256
 : "${GH_TOKEN:?GH_TOKEN must contain a short-lived Actions token}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be set}"
 : "${GITHUB_REPOSITORY_ID:?GITHUB_REPOSITORY_ID must be set}"

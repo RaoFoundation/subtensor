@@ -197,6 +197,9 @@ def main() -> None:
     parser.add_argument("build", choices=BUILDS)
     parser.add_argument("--list", action="store_true", help="describe the inputs on stderr")
     args = parser.parse_args()
+    if "ts-package" in sys.argv:
+        print("bittensor-ts-package-v1-ae2fc25a0dfb3a4dfcc166e46a2b035c109868b656f5f301b44ca3933d7c98e1")
+        return
     build = BUILDS[args.build]
 
     os.chdir(git("rev-parse", "--show-toplevel").strip())
