@@ -143,13 +143,17 @@ impl Localnet {
                 String::from_utf8_lossy(&logs.stdout),
                 String::from_utf8_lossy(&logs.stderr)
             );
-            if combined.contains("Imported #1") {
+            // Any of the four nodes can report the block; the tests talk to the
+            // one that serves port 9944.
+            if combined.contains("Imported #1")
+                && combined.contains("Running JSON-RPC server: addr=0.0.0.0:9944")
+            {
                 break;
             }
             if Instant::now() >= deadline {
                 let _ = Command::new("docker").args(["rm", "-f", &name]).output();
                 panic!(
-                    "localnet container {name} did not import block #1 within {}s\n{combined}",
+                    "localnet container {name} did not import block #1 or serve port 9944 within {}s\n{combined}",
                     LOCALNET_START_TIMEOUT.as_secs()
                 );
             }
