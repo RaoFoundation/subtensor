@@ -396,6 +396,13 @@ jobs:
           else
             echo "devnet already on $chain; skipping."
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            # An upgrade that went live after the first attempt gave up still has
+            # to move the mirror branch.
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$SPEC" -eq "$chain" ] \
+                && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
+                  https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
+              echo "move_mirror=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -439,7 +446,7 @@ jobs:
       # mirror deploy key may update it, so the push goes over SSH. Force push
       # because deploys are not fast-forwards of the previous mirror.
       - name: Point devnet branch at deployed commit
-        if: steps.guard.outputs.should_deploy == 'true'
+        if: steps.guard.outputs.should_deploy == 'true' || steps.guard.outputs.move_mirror == 'true'
         env:
           MIRROR_DEPLOY_KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
         run: |
@@ -495,6 +502,13 @@ jobs:
           else
             echo "testnet already on $chain; skipping."
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            # An upgrade that went live after the first attempt gave up still has
+            # to move the mirror branch.
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$SPEC" -eq "$chain" ] \
+                && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
+                  https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
+              echo "move_mirror=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -533,7 +547,7 @@ jobs:
         run: .github/scripts/await-chain-runtime.sh https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm
 
       - name: Point testnet branch at deployed commit
-        if: steps.guard.outputs.should_deploy == 'true'
+        if: steps.guard.outputs.should_deploy == 'true' || steps.guard.outputs.move_mirror == 'true'
         env:
           MIRROR_DEPLOY_KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
         run: |

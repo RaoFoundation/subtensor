@@ -127,7 +127,8 @@ Human approval lives in GitHub **environment settings**, not workflow code:
 Deploys to devnet and testnet are direct `setCode` transactions via the CI
 deploy key. The deploy script gets five minutes; whether the deploy worked is
 then read from the chain, whose finalized runtime must be exactly this wasm.
-After that, the train moves the corresponding network mirror branch. That branch push triggers both Docker
+After that, the train moves the corresponding network mirror branch. A re-run
+moves it too when the upgrade went live after the first attempt had given up. That branch push triggers both Docker
 publishers from the exact deployed commit, updating the matching `:devnet` or
 `:testnet` tag in `ghcr.io/raofoundation/subtensor` and
 `ghcr.io/raofoundation/subtensor-localnet`. It does not move either package's
