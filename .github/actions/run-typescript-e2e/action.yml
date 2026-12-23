@@ -209,15 +209,6 @@ runs:
         test -s sdk/bittensor-ts/dist/index.js
         test -s sdk/bittensor-ts/native.cjs
 
-    - name: Install lsof (dev foundation RPC port discovery)
-      if: inputs.test == 'dev'
-      shell: bash
-      run: |
-        if ! command -v lsof >/dev/null 2>&1; then
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends lsof
-        fi
-
     - name: Run tests
       shell: bash
       working-directory: ts-tests

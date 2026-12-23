@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install uv
-        run: .github/scripts/install-uv.sh
+        run: .github/scripts/install-tool.sh uv
 
       - name: Set dev version
         working-directory: sdk/python
@@ -49,7 +49,9 @@ jobs:
 
       - name: Build SDK wheel and sdist
         working-directory: sdk/python
-        run: uv build --out-dir ../../dist
+        run: >-
+          uv build --out-dir ../../dist
+          --build-constraints ../../.github/scripts/deploy/sdk-build-requirements.txt --require-hashes
 
       # PEP 740 provenance, same as the rc/stable publish jobs. Running it on
       # the dev channel means a broken attestation step fails here on every

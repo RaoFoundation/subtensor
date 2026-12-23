@@ -38,13 +38,22 @@ runs:
           "$config_file" \
           "$GITHUB_OUTPUT"
 
-    - name: Install sccache v0.15.0
-      id: install
+    # sccache-action takes the binary from the tool cache. It never downloads one
+    # itself: it would compare it only with a hash from the same server.
+    - name: Get sccache
+      id: tool
       if: steps.prepare.outputs.available == 'true'
+      continue-on-error: true
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/../../scripts/install-tool.sh" sccache'
+
+    - name: Set up sccache
+      id: install
+      if: steps.tool.outcome == 'success'
       continue-on-error: true
       uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
       with:
-        version: "v0.15.0"
+        version: ${{ steps.tool.outputs.version }}
 
     - name: Enable sccache after R2 startup check
       id: activate

@@ -539,19 +539,17 @@ jobs:
         run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
 
       # Release tags are immutable, so a fix to the floor check could never
-      # reach a retry if the check came from the release commit. Keep this
-      # workflow's copy, and that of the uv installer, before checking the
-      # release out.
-      - name: Keep this workflow's scripts
+      # reach a retry if the check came from the release commit. Take it, uv and
+      # the hashes of the build tools from this workflow's commit, before
+      # checking the release out.
+      - name: Install uv and keep this workflow's scripts
         run: |
-          cp .github/scripts/{check-sdk-core-floor,install-uv,download-url}.sh "$RUNNER_TEMP/"
+          .github/scripts/install-tool.sh uv
+          cp .github/scripts/check-sdk-core-floor.sh .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
 
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.check.outputs.sha }}
-
-      - name: Install uv
-        run: '"$RUNNER_TEMP/install-uv.sh"'
 
       - name: Download bittensor-core wheels
         uses: actions/download-artifact@v4
@@ -565,7 +563,9 @@ jobs:
 
       - name: Build SDK wheel and sdist
         working-directory: sdk/python
-        run: uv build --out-dir ../../dist
+        run: >-
+          uv build --out-dir ../../dist
+          --build-constraints "$RUNNER_TEMP/sdk-build-requirements.txt" --require-hashes
 
       # Refuse to publish development or release-candidate artifacts from the
       # stable channel. Also require the complete SDK/core platform set.
@@ -671,10 +671,6 @@ jobs:
           EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.check.outputs.sha }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

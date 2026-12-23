@@ -39,7 +39,6 @@ env:
   WS_ENDPOINT: ws://127.0.0.1:9944
   MAINNET_RPC: https://entrypoint-finney.opentensor.ai
   TRY_RUNTIME_VERSION: "0.10.1"
-  TRY_RUNTIME_SHA256: d6fcd586fba4c7245668f4ae2a06ffc94e6da4135fae22cfe24453dd11aee3c3
   # npm waits 5 min for a request by default.
   NPM_CONFIG_FETCH_TIMEOUT: "30000"
   NPM_CONFIG_FETCH_RETRIES: "4"
@@ -375,16 +374,8 @@ jobs:
       # of ten test runs, so it is only the way out when the version differs.
       - name: Get try-runtime-cli v${{ env.TRY_RUNTIME_VERSION }}
         run: |
-          contract=/etc/fireactions-runner-image/image-contract.env
-          TRY_RUNTIME_BIN=/usr/local/bin/try-runtime
-          if ! grep -qsFx "TRY_RUNTIME_VERSION=$TRY_RUNTIME_VERSION" "$contract" || [[ ! -x "$TRY_RUNTIME_BIN" ]]; then
-            TRY_RUNTIME_BIN="$RUNNER_TEMP/try-runtime"
-            .github/scripts/download-url.sh \
-              "https://github.com/paritytech/try-runtime-cli/releases/download/v${TRY_RUNTIME_VERSION}/try-runtime-x86_64-unknown-linux-musl" \
-              "$TRY_RUNTIME_SHA256" "$TRY_RUNTIME_BIN"
-            chmod +x "$TRY_RUNTIME_BIN"
-          fi
-          echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
+          .github/scripts/install-tool.sh "try-runtime@$TRY_RUNTIME_VERSION"
+          echo "TRY_RUNTIME_BIN=$HOME/.local/bin/try-runtime" >> "$GITHUB_ENV"
 
       # A plain `live --uri` scrape can silently drop keys, so fresh state is
       # scraped into a snapshot that must match the pinned header's stateRoot.
@@ -614,11 +605,7 @@ jobs:
           path: ${{ runner.temp }}/bittensor-core-wheel
 
       - name: Install uv
-        run: |
-          if ! command -v uv >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          fi
+        run: .github/scripts/install-tool.sh uv
 
       # The key files these tests write are encrypted with production cost, so
       # the time depends on the number of cores: two machines share the tests.
@@ -698,10 +685,7 @@ jobs:
       # test_protected_cli.sh runs pytest with `uv run --no-sync`.
       - name: Install uv and SDK dependencies
         run: |
-          if ! command -v uv >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          fi
+          .github/scripts/install-tool.sh uv
           PATH="$HOME/.local/bin:$PATH" .github/scripts/sync-sdk-with-core-wheel.sh \
             "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
       - name: Fetch release node + runtime wasm
@@ -1176,11 +1160,7 @@ jobs:
           path: ${{ runner.temp }}/bittensor-core-wheel
 
       - name: Install uv
-        run: |
-          if ! command -v uv >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          fi
+        run: .github/scripts/install-tool.sh uv
 
       - name: Docs drift gate (generated tx/query/errors pages)
         working-directory: sdk/python
@@ -1193,8 +1173,12 @@ jobs:
         with:
           node-version: 24
 
-      - name: Enable corepack (yarn 4)
-        run: corepack enable
+      # Not corepack, which would download the same file.
+      - name: Use the Yarn in the repository
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          ln -s "$GITHUB_WORKSPACE"/website/.yarn/releases/yarn-4.3.1.cjs "$HOME/.local/bin/yarn"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # Not through Turborepo: it does not see docs/ and the runtime sources,
       # which are outside website/, and would replay an old build after a change.

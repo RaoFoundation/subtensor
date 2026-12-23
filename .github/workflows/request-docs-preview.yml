@@ -64,8 +64,12 @@ jobs:
         with:
           node-version: 24
 
-      - name: Enable corepack (Yarn 4)
-        run: corepack enable
+      # Not corepack, which would download the same file.
+      - name: Use the Yarn in the repository
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          ln -s "$GITHUB_WORKSPACE"/website/.yarn/releases/yarn-4.3.1.cjs "$HOME/.local/bin/yarn"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install locked Vercel CLI (no secrets)
         run: |

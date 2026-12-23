@@ -19,7 +19,7 @@ bittensor=("$wheels"/bittensor-*.whl)
 [ "${#core[@]}" -eq 1 ] && [ "${#bittensor[@]}" -eq 1 ] || { echo "expected one wheel per package in $wheels" >&2; exit 1; }
 printf '%s  %s\n' "$CORE_SHA256" "${core[0]}" "$SDK_SHA256" "${bittensor[0]}" | sha256sum -c
 
-"$scripts/install-uv.sh"
+"$scripts/install-tool.sh" uv
 uv="$HOME/.local/bin/uv"
 cd "$scripts/../../sdk/python"
 requirements=$(mktemp)

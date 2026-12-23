@@ -7,9 +7,6 @@ inputs:
   components:
     description: "Comma-separated toolchain components (e.g. clippy,rustfmt)"
     default: ""
-  extra-packages:
-    description: "Extra apt packages beyond the standard build set"
-    default: ""
   system-packages:
     description: "Install the standard apt build set when the image does not carry it; false only for a job proven to build without it"
     default: "true"
@@ -47,34 +44,7 @@ runs:
         sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends \
           -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
           build-essential clang curl git make libssl-dev llvm libudev-dev protobuf-compiler pkg-config \
-          python3 python3-dev \
-          ${{ inputs.extra-packages }}
-
-    - name: Install extra system dependencies
-      if: steps.runner-image.outputs.system_ready == 'true' && inputs.extra-packages != ''
-      shell: bash
-      env:
-        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
-      run: |
-        set -euo pipefail
-        missing=()
-        for pkg in ${EXTRA_PACKAGES}; do
-          if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "${pkg}" 2>/dev/null || true)" != "ii " ]]; then
-            missing+=("${pkg}")
-          fi
-        done
-        if ((${#missing[@]} > 0)); then
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends \
-            -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-            "${missing[@]}"
-        fi
-
-    - name: Bootstrap rustup when absent
-      if: >-
-        steps.runner-image.outputs.toolchain_ready != 'true' &&
-        steps.runner-image.outputs.rustup_ready != 'true'
-      uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+          python3 python3-dev
 
     - name: Install repository Rust toolchain on image miss
       if: steps.runner-image.outputs.toolchain_ready != 'true'

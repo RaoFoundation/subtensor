@@ -16,7 +16,7 @@ sdk=$(cd "$scripts/../../sdk" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-"$scripts/install-uv.sh" >&2
+"$scripts/install-tool.sh" uv >&2
 uv="$HOME/.local/bin/uv"
 "$uv" venv --quiet "$tmp/venv" >&2
 "$uv" pip install --quiet --python "$tmp/venv/bin/python" --require-hashes --no-deps \
