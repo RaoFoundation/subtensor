@@ -8,7 +8,68 @@ permissions:
   actions: read
 
 jobs:
-  build:
+  repeat:
+    name: ${{ matrix.test }} ${{ matrix.tree }} ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [staking_a, staking_b, staking_c, staking_d, evm_a, evm_b, evm_c, coldkey_swap, subnets]
+        tree: [new]
+        part: [1, 2]
+        count: [9]
+        runner: [ci-light]
+        include:
+          - {test: shield_a, tree: new, part: 1, count: 5, runner: ci-standard}
+          - {test: shield_a, tree: new, part: 2, count: 5, runner: ci-standard}
+          - {test: shield_a, tree: new, part: 3, count: 5, runner: ci-standard}
+          - {test: shield_a, tree: new, part: 4, count: 5, runner: ci-standard}
+          - {test: shield_a, tree: main, part: 1, count: 5, runner: ci-standard}
+          - {test: shield_a, tree: main, part: 2, count: 5, runner: ci-standard}
+          - {test: shield_a, tree: main, part: 3, count: 5, runner: ci-standard}
+          - {test: shield_a, tree: main, part: 4, count: 5, runner: ci-standard}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - if: matrix.tree == 'main'
+        run: |
+          git fetch -q --depth 1 origin ca5d8510e935af0e685eb79c3b41b47b52442256
+          git checkout -q FETCH_HEAD -- ts-tests
+          rm -f "ts-tests/patches/@zombienet__orchestrator@0.0.113.patch"
+      - uses: ./.github/actions/typescript-e2e-dependencies
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TEST: ${{ matrix.test }}
+          TREE: ${{ matrix.tree }}
+          COUNT: ${{ matrix.count }}
+        run: |
+          set -euo pipefail
+          run=51198536570
+          fetch() { gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$1" -D "$2"; }
+          fetch bittensor-ts bts
+          tar -xzf bts/bittensor-ts-build.tar.gz -C sdk/bittensor-ts
+          wasm="$PWD/target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
+          if [[ "$TEST" == shield_a ]]; then
+            fetch node-subtensor-release target/release
+            fetch runtime-release-2s-metadata-hash early
+            cp "early/$(basename "$wasm")" "$wasm"
+            export SHIELD_RUNTIME=release-2s BT_TS_METADATA_HASH=1
+          else
+            fetch node-subtensor-fast target/release
+            export SHIELD_RUNTIME=release BT_TS_METADATA_HASH=0
+          fi
+          chmod +x target/release/node-subtensor
+          export SUBTENSOR_LOCALNET_RUNTIME_WASM="$wasm"
+          cd ts-tests
+          node scripts/e2e-shard-plan.mjs materialize moonwall.config.json e2e-shards.json "$SHIELD_RUNTIME"
+          failed=0
+          for i in $(seq 1 "$COUNT"); do
+            start=$SECONDS
+            if pnpm moonwall test "zombienet_$TEST" > log 2>&1; then result=ok; else result=FAILED; failed=1; grep -vE '^\s*$' log | tail -80; fi
+            echo "RESULT $TEST $TREE $result $((SECONDS - start)) s, $(grep -o 'tests [0-9.]*s' log | head -1), load $(cut -d' ' -f1 /proc/loadavg)"
+          done
+          exit "$failed"
+
+  rust-build:
     runs-on: ci-standard
     environment:
       name: sccache-reader
@@ -22,34 +83,34 @@ jobs:
           sccache-credential-mode: reader
       - run: |
           set -euo pipefail
-          build() {
-            cargo test --workspace --all-features --test e2e --no-run --message-format=json > messages.json
-            cp "$(jq -r 'select(.reason == "compiler-artifact") | select(.target.name == "e2e") | .executable // empty' messages.json | tail -n 1)" "$1"
-          }
           mkdir out
-          build out/e2e
-          cargo fmt -p bittensor-core -- --check
-          git apply .github/lab/overlap.patch
-          build out/e2e-overlap
+          cargo test --workspace --all-features --test e2e --no-run --message-format=json > messages.json
+          cp "$(jq -r 'select(.reason == "compiler-artifact") | select(.target.name == "e2e") | .executable // empty' messages.json | tail -n 1)" out/e2e-new
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: check-binaries
           path: out
           retention-days: 1
 
-  repeat:
-    needs: build
+  rust:
+    name: rust ${{ matrix.tree }} ${{ matrix.part }}
+    needs: rust-build
     strategy:
       fail-fast: false
       matrix:
+        tree: [new]
         part: [1, 2, 3, 4, 5, 6, 7, 8]
+        include:
+          - {tree: main, part: 1}
+          - {tree: main, part: 2}
     runs-on: ci-docker-standard
     steps:
-      - &fetch
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n check-binaries -D bin
+          gh run download 51198536450 -R "$GITHUB_REPOSITORY" -n bittensor-core-e2e -D old
+          cp old/bittensor-core-e2e bin/e2e-main
           gh run download 51198536450 -R "$GITHUB_REPOSITORY" -n localnet-image -D image
           zstd -dcq image/localnet-image.tar.zst | docker load
           docker tag subtensor-localnet-ci:ci-932abbad0e1fe1d4104b32409449c05b88435a6a localnet:check
@@ -57,29 +118,17 @@ jobs:
       - env:
           SKIP_PULL: 1
           LOCALNET_IMAGE: localnet:check
+          TREE: ${{ matrix.tree }}
         run: |
+          failed=0
           run() {
-            if bin/e2e "$1" --exact --nocapture --test-threads=1 > "log-$1-$2" 2>&1; then r=ok; else r=FAILED; tail -40 "log-$1-$2"; fi
-            echo "RESULT $1 $r $(grep -o 'finished in .*' "log-$1-$2") load $(cut -d' ' -f1 /proc/loadavg)"
+            if "bin/e2e-$TREE" "$1" --exact --nocapture --test-threads=1 > log 2>&1; then r=ok; else r=FAILED; failed=1; tail -40 log; fi
+            echo "RESULT $TREE $1 $r $(grep -o 'finished in .*' log) load $(cut -d' ' -f1 /proc/loadavg)"
           }
-          # Three networks at a time, so that every start competes for the processor.
-          (for i in 1 2 3; do run test_gamma_lifecycle "$i"; done) &
-          (for i in $(seq 1 12); do run test_block_number "$i"; done) &
-          (for i in 1 2 3; do run test_submit_shielded_runs_full_pipeline "$i"; run test_proxy_flow "$i"; done) &
-          wait
-          ! grep -l "test result: FAILED" log-*
-
-  proof:
-    needs: build
-    runs-on: ci-docker-heavy
-    steps:
-      - *fetch
-      - env:
-          SKIP_PULL: 1
-          LOCALNET_IMAGE: localnet:check
-        run: |
-          for i in 1 2 3; do
-            for binary in e2e e2e-overlap; do
-              echo "RESULT $binary $("bin/$binary" test_transfer_moves_exactly_the_amount --exact --nocapture --test-threads=1 2>&1 | grep -o 'test result.*')"
-            done
-          done
+          # One network at a time, as in the suite, next to processes that compete for the processor.
+          for _ in 1 2 3 4 5 6; do sha256sum /dev/zero & done
+          run test_gamma_lifecycle; run test_block_number; run test_block_number
+          run test_gamma_lifecycle; run test_block_number; run test_block_number; run test_proxy_flow
+          run test_gamma_lifecycle; run test_block_number; run test_block_number; run test_submit_shielded_runs_full_pipeline
+          kill $(jobs -p) || true
+          exit "$failed"
