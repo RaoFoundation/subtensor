@@ -2,6 +2,8 @@
 passthrough = ["LD_LIBRARY_PATH", "WASM_BUILD_WORKSPACE_HINT"]
 
 [target.aarch64-unknown-linux-gnu]
+# The `main` tag of December 2026.
+image = "ghcr.io/cross-rs/aarch64-unknown-linux-gnu@sha256:d0462a6ff71c2a5a37c3daad9acd3b659d2aa1fa7a33cff0c8eb96fe91f7c423"
 pre-build = [
   "dpkg --add-architecture $CROSS_DEB_ARCH",
   "apt-get update",
