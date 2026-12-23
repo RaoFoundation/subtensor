@@ -20,6 +20,11 @@ contract ShareTokensTest is Fixture {
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, Wire.encodeTotals(nonce, batch));
     }
 
+    /// The hub's rate of `stake` and `shares`, with its virtual stake and shares.
+    function hubRate(uint256 stake, uint256 shares) internal view returns (uint256) {
+        return (stake + tao.VIRTUAL()) * tao.RATE_SCALE() / (shares + tao.VIRTUAL());
+    }
+
     function test_TaoIsMintedAsSharesAtTheHubsRate() public {
         credit(Wire.ASSET_TAO, 0, alice, uint64(2 * UNIT), 1.25e18);
         assertEq(tao.balanceOf(alice), 2 * UNIT);
@@ -33,10 +38,12 @@ contract ShareTokensTest is Fixture {
         totals(Wire.ASSET_TAO, 0, uint64(110 * UNIT), uint64(100 * UNIT));
         assertEq(tao.hubStake(), 110 * UNIT);
         assertEq(tao.hubShares(), 100 * UNIT);
-        assertEq(tao.rate(), 1.1e18);
+        assertEq(tao.rate(), hubRate(110 * UNIT, 100 * UNIT));
         // No holder's balance changed: what it is worth did.
         assertEq(tao.balanceOf(alice), 4 * UNIT);
-        assertEq(tao.convertToAssets(4 * UNIT), 4.4 * 1e9);
+        assertEq(tao.convertToAssets(4 * UNIT), 4 * UNIT * hubRate(110 * UNIT, 100 * UNIT) / 1e18);
+        // As the hub's own rate: within a part in a hundred thousand of stake over shares.
+        assertApproxEqRel(tao.rate(), 1.1e18, 1e13);
     }
 
     function test_LateTotalsChangeNothing() public {
@@ -45,7 +52,7 @@ contract ShareTokensTest is Fixture {
         Wire.Totals[] memory batch = new Wire.Totals[](1);
         batch[0] = Wire.Totals(Wire.ASSET_TAO, 0, uint64(UNIT), uint64(UNIT));
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, Wire.encodeTotals(early, batch));
-        assertEq(tao.rate(), 1.2e18);
+        assertEq(tao.rate(), hubRate(120 * UNIT, 100 * UNIT));
     }
 
     function test_TotalsAreNineteenBytesAToken_AndAPartOfOneIsRefused() public {
@@ -71,8 +78,8 @@ contract ShareTokensTest is Fixture {
         uint64 nonce = hubNonce++;
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, Wire.encodeTotals(nonce, batch));
         assertTrue(portal.processed(nonce));
-        assertEq(tao.rate(), 1.3e18);
-        assertEq(basket.rate(), 1.5e18);
+        assertEq(tao.rate(), hubRate(130 * UNIT, 100 * UNIT));
+        assertEq(basket.rate(), hubRate(150 * UNIT, 100 * UNIT));
     }
 
     function test_TotalsOfATokenThatIsNotHereChangeNothing() public {

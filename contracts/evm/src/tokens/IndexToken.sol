@@ -19,6 +19,9 @@ import {RailsToken} from "./RailsToken.sol";
 abstract contract IndexToken is RailsToken {
     /// @notice The scale of `rate`: `RATE_SCALE` is one unit of stake for one token.
     uint256 public constant RATE_SCALE = 1e18;
+    /// @notice The virtual stake and shares of every vault on the hub
+    /// (`pallet_rails::router::VIRTUAL`): the rate here is the hub's rate.
+    uint256 public constant VIRTUAL = 1e6;
 
     /// @notice The stake that one token was worth at the hub's newest mint that arrived,
     /// times 1e18.
@@ -107,7 +110,7 @@ abstract contract IndexToken is RailsToken {
         hubShares = shares;
         emit TotalsReported(stake, shares);
         if (shares == 0) return;
-        rate = stake * RATE_SCALE / shares;
+        rate = (stake + VIRTUAL) * RATE_SCALE / (shares + VIRTUAL);
         rateUpdatedAt = block.timestamp;
         emit RateReported(rate);
     }
