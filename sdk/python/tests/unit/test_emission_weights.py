@@ -233,6 +233,15 @@ def test_validate_gamma_names_each_rule():
     leased = ew.Rules(gamma_targets={2: True}, leased=True)
     assert errors({2: five}, leased) == ["GammaEmissionNotSettableOnLeasedSubnet"]
     assert list(ew.merge_gamma({3: five, 5: five}, {5: 0, 2: 1}).items()) == [(2, 1), (3, five)]
+    # Multi-digit netuids must be ordered numerically (28 < 117), not
+    # lexicographically as JSON object keys ("117" < "28"), or the chain
+    # rejects the split with EmissionSlotsNotAscending.
+    assert list(ew.merge_gamma({117: 1, 28: 2}, {94: 3, 53: 4}).items()) == [
+        (28, 2),
+        (53, 4),
+        (94, 3),
+        (117, 1),
+    ]
 
 
 def test_validate_accepts_default_and_names_each_rule():
@@ -700,6 +709,23 @@ def test_intent_counts_the_gamma_shares_in_the_sum():
     plan = asyncio.run(client.plan(full, dev_wallet()))
     assert [v.split(":")[0] for v in plan.violations] == ["EmissionWeightsDoNotSumToOne"]
     assert "and the gamma shares (10.00%)" in plan.violations[0]
+
+
+def test_intent_sorts_multi_digit_gamma_targets_numerically():
+    """Gamma slots in sudo_set_subnet_emission_weights_v2 must be sorted by numeric
+    netuid (e.g. 28 before 117), not lexicographically ("117" before "28"), or
+    the chain rejects the call with EmissionSlotsNotAscending."""
+    _, fake = _client()
+    intent = SetSubnetEmissionWeights(
+        netuid=1,
+        slots=["burn"],
+        values=["0%"],
+        renormalize=True,
+        gamma={117: "1%", 28: "2%", 94: "1%", 53: "1%"},
+    )
+    split = asyncio.run(intent.build(fake, dev_wallet())).params["split"]
+    gamma_netuids = [slot["Gamma"]["netuid"] for slot, _ in split[5:]]
+    assert gamma_netuids == [28, 53, 94, 117]
 
 
 def test_a_runtime_with_the_v2_method_gives_the_split_in_one_call():

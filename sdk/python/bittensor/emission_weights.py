@@ -288,13 +288,15 @@ def absorb_rounding(weights: Iterable[int], gamma_share: int = 0) -> list[int]:
 
 def merge_gamma(current: Mapping[int, int], updates: Mapping[int, int]) -> dict[int, int]:
     """The gamma shares by target netuid after ``updates``: named targets are
-    replaced, a share of 0 removes one, and omitted targets keep their share."""
-    return {
-        int(key): int(value)
-        for key, value in evaluate_policy(
-            "financial.emission.merge_gamma", {"current": current, "updates": updates}
-        ).items()
-    }
+    replaced, a share of 0 removes one, and omitted targets keep their share.
+
+    Keys are returned in ascending numeric netuid order (JSON objects from the
+    policy core serialize string keys lexicographically, e.g. ``"117"`` before
+    ``"28"``)."""
+    merged = evaluate_policy(
+        "financial.emission.merge_gamma", {"current": current, "updates": updates}
+    )
+    return dict(sorted((int(key), int(value)) for key, value in merged.items()))
 
 
 def renormalize(
