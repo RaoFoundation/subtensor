@@ -1169,21 +1169,10 @@ jobs:
       - name: Enable corepack (yarn 4)
         run: corepack enable
 
-      - name: Cache Yarn, Turborepo, and Next.js build state
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            website/.yarn/cache
-            ~/.cache/yarn
-            website/.turbo
-            website/apps/bittensor-website/.next/cache
-          key: docs-website-${{ hashFiles('website/yarn.lock', 'website/package.json', 'website/apps/bittensor-website/package.json') }}-${{ github.sha }}
-          restore-keys: |
-            docs-website-${{ hashFiles('website/yarn.lock', 'website/package.json', 'website/apps/bittensor-website/package.json') }}-
-            docs-website-
-
+      # Not through Turborepo: it does not see docs/ and the runtime sources,
+      # which are outside website/, and would replay an old build after a change.
       - name: Build docs site
         working-directory: website
         run: |
           yarn install --immutable
-          yarn turbo run build --filter=@raofoundation/bittensor-website
+          yarn workspace @raofoundation/bittensor-website run build
