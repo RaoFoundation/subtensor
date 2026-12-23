@@ -410,6 +410,31 @@ def test_spent_scales_weight_parts_by_next_fee_multiplier():
     assert spent.rao == 399_448
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_value", [{"bits": None}, "not-a-number", float("inf")])
+async def test_malformed_fee_multiplier_marks_preview_unavailable(bad_value):
+    substrate = FakeSubstrate()
+    _seed_claim_quote(
+        substrate, hotkeys=[ALICE_HOT], payouts={ALICE_HOT: 10**6}, holdings={ALICE_HOT: 1}
+    )
+    substrate.seed("TransactionPayment", "NextFeeMultiplier", [], bad_value)
+    assert await fees._fee_multiplier(substrate) is None
+    reserve = await fees.root_claim_reserve(substrate, ALICE, compose=_fake_compose)
+    assert reserve.fee_multiplier is None
+    quote = await fees.quote_root_claim_fee(
+        substrate,
+        ALICE,
+        hotkeys=None,
+        compose=_fake_compose,
+        reserve=reserve,
+    )
+    assert quote is None
+
+
+async def _fake_compose():
+    return ("SubtensorModule", "claim_root", {})
+
+
 def test_scan_only_uses_scan_ref_time():
     reserved = Balance.from_rao(fees._approx_declared_fee_rao(fees._MAX_ROOT_CLAIM_WORK))
     spent = fees._spent_fee(

@@ -903,7 +903,10 @@ async def _fee_multiplier(substrate: Any) -> Optional[int]:
         return None
     if raw is None:
         return _FIXED_U128_DIV
-    value = int(raw.get("bits", raw) if isinstance(raw, dict) else raw)
+    try:
+        value = int(raw.get("bits", raw) if isinstance(raw, dict) else raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
     return value if value > 0 else _FIXED_U128_DIV
 
 
