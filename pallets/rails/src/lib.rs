@@ -206,7 +206,7 @@ pub mod validator_baskets;
 pub mod weights;
 pub mod wire;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use frame_support::{
     PalletId,
     dispatch::DispatchErrorWithPostInfo,
@@ -1689,7 +1689,8 @@ pub mod pallet {
                 threshold
             } else {
                 u32::try_from(
-                    (u64::from(threshold) * u64::from(before.saturating_add(1)))
+                    u64::from(threshold)
+                        .saturating_mul(u64::from(before.saturating_add(1)))
                         .div_ceil(u64::from(before)),
                 )
                 .unwrap_or(u32::MAX)
@@ -1738,12 +1739,12 @@ pub mod pallet {
         pub fn set_pq_key(
             origin: OriginFor<T>,
             validator: H160,
-            key: Option<PqKey>,
+            key: Option<Box<PqKey>>,
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             let set = key.is_some();
             match key {
-                Some(key) => PqKeys::<T>::insert(validator, key),
+                Some(key) => PqKeys::<T>::insert(validator, *key),
                 None => {
                     ensure!(
                         AttestationPolicyOf::<T>::get() == AttestationPolicy::SecpOnly
@@ -1770,7 +1771,7 @@ pub mod pallet {
                 ensure!(
                     BridgeAuthorities::<T>::get()
                         .iter()
-                        .all(|validator| PqKeys::<T>::contains_key(validator)),
+                        .all(PqKeys::<T>::contains_key),
                     Error::<T>::PqKeyMissing
                 );
             }
@@ -1786,7 +1787,7 @@ pub mod pallet {
         pub fn attest_with_proof(
             origin: OriginFor<T>,
             attestation: Attestation,
-            proof: AttestationProof,
+            proof: Box<AttestationProof>,
         ) -> DispatchResultWithPostInfo {
             ensure_none(origin)?;
             let (validator, position) = Self::validate_attestation(&attestation, &proof)
@@ -2097,7 +2098,9 @@ pub mod pallet {
                     attestation,
                     signature,
                 } => (attestation, AttestationProof::Secp256k1(*signature)),
-                Call::attest_with_proof { attestation, proof } => (attestation, proof.clone()),
+                Call::attest_with_proof { attestation, proof } => {
+                    (attestation, proof.as_ref().clone())
+                }
                 _ => return InvalidTransaction::Call.into(),
             };
             let (validator, _) = Self::validate_attestation(attestation, &proof)?;

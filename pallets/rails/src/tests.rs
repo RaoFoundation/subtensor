@@ -448,7 +448,7 @@ fn the_attestation_policy_moves_from_secp256k1_to_post_quantum_signatures() {
         assert_ok!(Rails::set_pq_key(
             RuntimeOrigin::root(),
             validator(0),
-            Some(pq_key(0))
+            Some(Box::new(pq_key(0)))
         ));
         assert_eq!(prover(&hybrid), Some(validator(0)));
         assert_eq!(prover(&only_pq), None);
@@ -510,7 +510,7 @@ fn an_order_settles_on_hybrid_attestations() {
         assert_ok!(Rails::set_pq_key(
             RuntimeOrigin::root(),
             validator(0),
-            Some(pq_key(0))
+            Some(Box::new(pq_key(0)))
         ));
         assert_ok!(Rails::set_attestation_policy(
             RuntimeOrigin::root(),
@@ -536,7 +536,7 @@ fn an_order_settles_on_hybrid_attestations() {
         assert_ok!(Rails::attest_with_proof(
             RuntimeOrigin::none(),
             attestation,
-            proof
+            Box::new(proof)
         ));
         assert_eq!(NextOrder::<Test>::get(BASE), 1);
     });
