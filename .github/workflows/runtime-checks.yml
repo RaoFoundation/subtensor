@@ -184,8 +184,7 @@ jobs:
       - run: .github/scripts/test-clone-regression-phase.sh
 
   # Build the try-runtime wasm independently so its consumers do not wait for
-  # the unrelated release node build. The source check also makes the
-  # --disable-mbm-checks optimization self-disabling when MBMs are introduced.
+  # the unrelated release node build.
   # Pull requests and main build the wasm with the release profile: try-runtime
   # exercises migration logic and state decoding, which LTO does not change,
   # while the production profile's single-codegen-unit LTO build is serial.
@@ -196,8 +195,6 @@ jobs:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true'
     runs-on: ci-heavy
-    outputs:
-      mbm_args: ${{ steps.mbm.outputs.args }}
     environment:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
@@ -218,23 +215,6 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           rustup component add rust-src
-
-      - name: Detect multi-block migration configuration
-        id: mbm
-        run: |
-          set -euo pipefail
-          definitions=$(grep -cE '^[[:space:]]*type MultiBlockMigrator[[:space:]]*=' runtime/src/lib.rs || true)
-          if [ "$definitions" -ne 1 ]; then
-            echo "::error::expected exactly one MultiBlockMigrator definition, found $definitions"
-            exit 1
-          fi
-          if grep -qE '^[[:space:]]*type MultiBlockMigrator[[:space:]]*=[[:space:]]*\(\)[[:space:]]*;' runtime/src/lib.rs; then
-            echo "args=--disable-mbm-checks" >> "$GITHUB_OUTPUT"
-            echo "No multi-block migrator configured; duplicate MBM state loading will be disabled."
-          else
-            echo "args=" >> "$GITHUB_OUTPUT"
-            echo "Multi-block migrator configured; retaining the full MBM execution path."
-          fi
 
       - name: Build runtime wasm (${{ env.TRY_RUNTIME_PROFILE }}, try-runtime feature)
         run: >-
@@ -332,7 +312,10 @@ jobs:
   # never contact a network endpoint.
   try-runtime:
     name: try-runtime ${{ matrix.network.name }}
-    needs: build-try-runtime
+    # Not queued behind the wasm build: the state snapshot arrives meanwhile, and
+    # the job then waits for the wasm. A failed build fails it there.
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true'
     runs-on: ci-light
     timeout-minutes: 90
     permissions:
@@ -382,16 +365,10 @@ jobs:
           "${{ matrix.network.genesis }}"
           "$GITHUB_OUTPUT"
 
-      - name: Download runtime wasm
-        uses: actions/download-artifact@v4
-        with:
-          name: try-runtime-wasm
-          path: runtime-blob
-
       - name: Download try-runtime-cli v${{ env.TRY_RUNTIME_VERSION }}
         run: |
           TRY_RUNTIME_BIN="$RUNNER_TEMP/try-runtime"
-          curl --fail --silent --show-error --location \
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
             "https://github.com/paritytech/try-runtime-cli/releases/download/v${TRY_RUNTIME_VERSION}/try-runtime-x86_64-unknown-linux-musl" \
             --output "$TRY_RUNTIME_BIN"
           chmod +x "$TRY_RUNTIME_BIN"
@@ -493,10 +470,34 @@ jobs:
             echo "- Restore and validation: ${restore_seconds}s"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Makes the --disable-mbm-checks optimization self-disabling when MBMs are
+      # introduced.
+      - name: Detect multi-block migration configuration
+        id: mbm
+        run: |
+          set -euo pipefail
+          definitions=$(grep -cE '^[[:space:]]*type MultiBlockMigrator[[:space:]]*=' runtime/src/lib.rs || true)
+          if [ "$definitions" -ne 1 ]; then
+            echo "::error::expected exactly one MultiBlockMigrator definition, found $definitions"
+            exit 1
+          fi
+          if grep -qE '^[[:space:]]*type MultiBlockMigrator[[:space:]]*=[[:space:]]*\(\)[[:space:]]*;' runtime/src/lib.rs; then
+            echo "args=--disable-mbm-checks" >> "$GITHUB_OUTPUT"
+            echo "No multi-block migrator configured; duplicate MBM state loading will be disabled."
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+            echo "Multi-block migrator configured; retaining the full MBM execution path."
+          fi
+
+      - name: Fetch runtime wasm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/fetch-run-artifact.sh try-runtime-wasm "build try-runtime wasm" runtime-blob
+
       - name: Check migrations
         env:
           FRESH_STATE: ${{ steps.state-mode.outputs.fresh-state }}
-          MBM_ARGS: ${{ needs.build-try-runtime.outputs.mbm_args }}
+          MBM_ARGS: ${{ steps.mbm.outputs.args }}
         run: |
           set -euo pipefail
           export RUST_LOG=remote-ext=debug,runtime=debug
