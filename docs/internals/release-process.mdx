@@ -245,6 +245,10 @@ newer `spec_version`.
 This ordering means the release always reflects what is *actually running on
 mainnet*, not what was merged.
 
+The release candidate needs no second build. The train takes the stable
+`bittensor-core` files, whose compiled code would be byte-identical, and changes
+only the version in their metadata.
+
 PyPI is the terminal state for stable Python publication. Completeness
 requires the SDK wheel and source distribution plus the full `bittensor-core`
 Linux and macOS wheel matrix and source distribution. Every file must carry a

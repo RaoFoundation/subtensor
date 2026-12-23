@@ -625,8 +625,8 @@ jobs:
   # SDK rc channel rides the train: publish after testnet is green
   # (replaces the publish-sdk-rc job in deploy-testnet.yml).
   #
-  # Both packages get the same rcN suffix, computed once here so the wheel
-  # matrix and the publish job stamp identical versions. The rc SDK pins
+  # Both packages get the same rcN suffix, computed once here so the
+  # core wheels and the SDK get identical versions. The rc SDK pins
   # bittensor-core exactly (==<rc>): an rc pre-release can never win version
   # resolution against a published final (0.1.1rcN < 0.1.1), so a floor
   # constraint would silently resolve to the previous stable build.
@@ -691,16 +691,40 @@ jobs:
           python3 .github/scripts/check-release-notes.py python \
             --sdk "$SDK_VERSION" --core "$CORE_VERSION"
 
-  build-core-rc:
-    name: Build bittensor-core rc wheels
-    needs: rc-versions
-    uses: ./.github/workflows/build-core-wheels.yml
-    with:
-      version: ${{ needs.rc-versions.outputs.core }}
+  # The stable wheels come from the same commit, and an rc build has the same
+  # compiled code byte for byte. So only the version in the metadata changes.
+  relabel-core-rc:
+    name: Label the stable bittensor-core wheels as the rc
+    needs: [rc-versions, stable-python-plan, build-core-stable]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: core-stable-dist-*
+          path: stable
+          merge-multiple: true
+      - name: Change the version in the package metadata
+        env:
+          STABLE: ${{ needs.stable-python-plan.outputs.core }}
+          RC: ${{ needs.rc-versions.outputs.core }}
+        run: python3 .github/scripts/relabel-core-dist.py "$STABLE" "$RC" stable rc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: core-rc-dist
+          path: rc/
+          if-no-files-found: error
+          retention-days: 30
 
   publish-sdk-rc:
     name: Publish SDK rc to PyPI
-    needs: [rc-versions, build-core-rc, check-python-notes]
+    needs: [rc-versions, relabel-core-rc, check-python-notes]
     runs-on: ubuntu-latest
     environment: testnet
     permissions:
@@ -722,9 +746,8 @@ jobs:
       - name: Download bittensor-core wheels
         uses: actions/download-artifact@v4
         with:
-          pattern: core-dist-*
+          name: core-rc-dist
           path: dist
-          merge-multiple: true
       - name: Build SDK wheel and sdist
         working-directory: sdk/python
         run: uv build --out-dir ../../dist
@@ -823,7 +846,6 @@ jobs:
     if: needs.stable-python-plan.outputs.needed == 'true'
     uses: ./.github/workflows/build-core-wheels.yml
     with:
-      # build-core-rc already uploads core-dist-* in this run.
       artifact-prefix: core-stable-dist
 
   # publish-python-on-enactment looks this job up by name.

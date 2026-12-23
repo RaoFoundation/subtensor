@@ -12,14 +12,13 @@ name: Build bittensor-core wheels
 #   SDKs, and that wheel ships without the RISC Zero prover), plus an
 #   sdist fallback for everything else (requires a Rust toolchain to build).
 #
-# Callers: release-train.yml (rc channel, and the stable wheels it publishes
-# once its mainnet upgrade executes), watch-mainnet-release.yml (stable
+# Callers: release-train.yml (the stable wheels it publishes once its mainnet
+# upgrade executes, and relabels for the rc channel), watch-mainnet-release.yml (stable
 # retries), publish-python-stable.yml (stable, with no runtime upgrade), and
 # check-core-wheels.yml (pull requests; build only, nothing is published).
 # Each job uploads its output as a <artifact-prefix>-* artifact; the caller's
 # publish job downloads them next to the SDK wheel and pushes everything in
-# one `uv publish`. A caller that builds twice in one run (the release train
-# builds rc and stable wheels) passes a distinct prefix for each build.
+# one `uv publish`.
 
 on:
   workflow_call:
@@ -28,16 +27,8 @@ on:
         description: Git ref to build (empty = the caller's commit)
         type: string
         default: ""
-      version:
-        description: >-
-          Version to stamp into sdk/bittensor-core-py/pyproject.toml before
-          building (empty = build the committed version)
-        type: string
-        default: ""
       artifact-prefix:
-        description: >-
-          Artifact name prefix. Callers that build more than once per run
-          must keep the names distinct.
+        description: Artifact name prefix
         type: string
         default: core-dist
       linux-x86_64-runner:
@@ -100,25 +91,6 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
-
-      - name: Stamp version
-        if: inputs.version != '' && steps.built.outputs.cache-hit != 'true'
-        env:
-          CORE_VERSION: ${{ inputs.version }}
-        run: |
-          python3 - <<'EOF'
-          import os
-          import re
-          from pathlib import Path
-          version = os.environ["CORE_VERSION"]
-          path = Path("sdk/bittensor-core-py/pyproject.toml")
-          text, count = re.subn(
-              r'^version = ".*"$', f'version = "{version}"', path.read_text(), count=1, flags=re.M
-          )
-          assert count == 1, "version line not found in sdk/bittensor-core-py/pyproject.toml"
-          path.write_text(text)
-          print(f"bittensor-core version stamped to {version}")
-          EOF
 
       # Default features include "ledger". On Linux hidapi uses its pure-Rust
       # hidraw backend (linux-native-basic-udev), which links no libudev and
@@ -217,25 +189,6 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Stamp version
-        if: inputs.version != '' && steps.built.outputs.cache-hit != 'true'
-        env:
-          CORE_VERSION: ${{ inputs.version }}
-        run: |
-          python3 - <<'EOF'
-          import os
-          import re
-          from pathlib import Path
-          version = os.environ["CORE_VERSION"]
-          path = Path("sdk/bittensor-core-py/pyproject.toml")
-          text, count = re.subn(
-              r'^version = ".*"$', f'version = "{version}"', path.read_text(), count=1, flags=re.M
-          )
-          assert count == 1, "version line not found in sdk/bittensor-core-py/pyproject.toml"
-          path.write_text(text)
-          print(f"bittensor-core version stamped to {version}")
-          EOF
-
       - name: Build sdist
         if: steps.built.outputs.cache-hit != 'true'
         working-directory: sdk/bittensor-core-py
@@ -320,25 +273,6 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
-
-      - name: Stamp version
-        if: inputs.version != '' && steps.built.outputs.cache-hit != 'true'
-        env:
-          CORE_VERSION: ${{ inputs.version }}
-        run: |
-          python3 - <<'EOF'
-          import os
-          import re
-          from pathlib import Path
-          version = os.environ["CORE_VERSION"]
-          path = Path("sdk/bittensor-core-py/pyproject.toml")
-          text, count = re.subn(
-              r'^version = ".*"$', f'version = "{version}"', path.read_text(), count=1, flags=re.M
-          )
-          assert count == 1, "version line not found in sdk/bittensor-core-py/pyproject.toml"
-          path.write_text(text)
-          print(f"bittensor-core version stamped to {version}")
-          EOF
 
       # Hosted macOS images ship without Rust; rust-toolchain.toml pins the
       # toolchain once rustup is present.
