@@ -25,17 +25,18 @@ LABEL org.opencontainers.image.authors="operations@bittensor.com" \
 ENV RUST_BACKTRACE=1
 
 # Modes are set while copying: a later chmod would store a second copy of the
-# node in the image.
+# node in the image. The wasm is optional (see below), hence the pattern.
 COPY --chmod=0755 build/ci_target/fast-runtime/${BUILD_TRIPLE}/release/node-subtensor \
-    /target/fast-runtime/release/node-subtensor
+    build/ci_target/fast-runtime/${BUILD_TRIPLE}/release/wbuild*/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm \
+    /target/fast-runtime/release/
 COPY snapshot.json /snapshot.json
 COPY --chmod=0755 scripts/localnet.sh /scripts/localnet.sh
 
 ENV BUILD_BINARY=0
 ENV RUN_IN_DOCKER=1
 # The node may come from the PR's base commit; `local` and `dev` chains always
-# boot the runtime built from the PR. That wasm is not in this image: it is ready
-# later than the node, so each test job adds it to the image itself.
+# boot the runtime built from the PR. In CI that wasm is ready later than the
+# node, so the image is built without it and each test job adds it.
 ENV SUBTENSOR_LOCALNET_RUNTIME_WASM=/target/fast-runtime/release/node_subtensor_runtime.compact.compressed.wasm
 
 EXPOSE 30334 30335 30336 30337 9944 9945 9946 9947
