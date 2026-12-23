@@ -182,7 +182,7 @@ export interface RustRuntimePublic<
     params: RustSignedExtrinsicParams<Integer>,
   ): RustSignedExtrinsic<Bytes>
   decodeExtrinsic<T extends ScaleValue = ScaleValue>(
-    data: ByteInput,
+    data: ByteInput | string,
     strict?: boolean,
   ): T
   runtimeApiMap(): RustRuntimeApiMap

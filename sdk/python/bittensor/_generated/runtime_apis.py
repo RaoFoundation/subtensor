@@ -48,6 +48,7 @@ class BetaBasketRuntimeApi:
     get_basket_trading_status = Method('BetaBasketRuntimeApi', 'get_basket_trading_status')
     get_basket_claim_preview = Method('BetaBasketRuntimeApi', 'get_basket_claim_preview')
     get_root_basket_claim_previews = Method('BetaBasketRuntimeApi', 'get_root_basket_claim_previews')
+    get_basket_redeem_preview = Method('BetaBasketRuntimeApi', 'get_basket_redeem_preview')
 
 class BlockBuilder:
     apply_extrinsic = Method('BlockBuilder', 'apply_extrinsic')

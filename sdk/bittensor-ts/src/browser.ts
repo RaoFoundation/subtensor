@@ -869,10 +869,22 @@ export class Runtime
   }
 
   decodeExtrinsic<T extends ScaleValue = ScaleValue>(
-    data: BrowserByteLike,
+    data: BrowserByteLike | string,
     strict = true,
   ): T {
-    return this.handle.decodeExtrinsic(toBytes(data, 'data'), strict) as T
+    const bytes = typeof data === 'string'
+      ? (() => {
+          if (!data.startsWith('0x') && !data.startsWith('0X')) {
+            throw new TypeError('data must be a Uint8Array, ArrayBuffer, ArrayBufferView, or 0x-hex string')
+          }
+          const raw = data.slice(2)
+          if (raw.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(raw)) {
+            throw new TypeError('hex string contains invalid bytes')
+          }
+          return hexToBytes(raw)
+        })()
+      : toBytes(data, 'data')
+    return this.handle.decodeExtrinsic(bytes, strict) as T
   }
 
   runtimeApiMap(): BrowserRuntimeApiMap {

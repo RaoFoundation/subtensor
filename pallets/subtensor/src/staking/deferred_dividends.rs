@@ -616,8 +616,6 @@ impl<T: Config> Pallet<T> {
         frame_support::storage::with_storage_layer(|| -> DispatchResult {
             let state = DeferredBasketRates::<T>::take(hotkey, netuid)
                 .ok_or(DispatchError::Other("missing dividend entitlement"))?;
-            let total_stake_before_sale =
-                (!NetworksAdded::<T>::get(netuid)).then(TotalStake::<T>::get);
             let tao = if alpha.is_zero() {
                 0
             } else {
@@ -638,10 +636,6 @@ impl<T: Config> Pallet<T> {
                     Err(error) => return Err(error),
                 }
             };
-            // Dissolve start already removed this subnet's reserves from TotalStake.
-            if let Some(total) = total_stake_before_sale {
-                TotalStake::<T>::put(total);
-            }
             SubnetRootSellTao::<T>::mutate(netuid, |total| {
                 *total = total.saturating_add(tao.into())
             });
@@ -687,18 +681,24 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    pub(super) fn move_deferred_dividends(old: &T::AccountId, new: &T::AccountId) -> u32 {
+    pub(super) fn move_deferred_dividends(
+        old: &T::AccountId,
+        new: &T::AccountId,
+    ) -> (u32, alloc::collections::BTreeSet<T::AccountId>) {
         let generation = DeferredBasketGeneration::<T>::take(old);
         DeferredBasketGeneration::<T>::insert(new, generation);
         let rates: Vec<_> = DeferredBasketRates::<T>::drain_prefix(old).collect();
         let debts: Vec<_> = DeferredBasketDebts::<T>::drain_prefix(old).collect();
         let conversions: Vec<_> = DeferredBasketConversions::<T>::drain_prefix((old,)).collect();
         let cash_claimed: Vec<_> = DeferredBasketCashClaimed::<T>::drain_prefix(old).collect();
-        let rows = rates
-            .len()
-            .saturating_add(debts.len())
-            .saturating_add(conversions.len())
-            .saturating_add(cash_claimed.len()) as u32;
+        let rows = u32::try_from(
+            rates
+                .len()
+                .saturating_add(debts.len())
+                .saturating_add(conversions.len())
+                .saturating_add(cash_claimed.len()),
+        )
+        .unwrap_or(u32::MAX);
         let cash_rate = DeferredBasketCashRate::<T>::take(old);
         if cash_rate != I64F64::from_num(0) {
             DeferredBasketCashRate::<T>::insert(new, cash_rate);
@@ -710,11 +710,14 @@ impl<T: Config> Pallet<T> {
         if !rates.is_empty() {
             BasketShares::<T>::mutate(new, |_| {});
         }
+        let mut migrated_coldkeys = alloc::collections::BTreeSet::new();
         for (coldkey, claimed) in cash_claimed {
             DeferredBasketCashClaimed::<T>::insert(new, &coldkey, claimed);
-            if claimed < 0 && !StakingHotkeys::<T>::get(&coldkey).contains(new) {
+            let had_credit = HotkeySwapBasketCredits::<T>::take(&coldkey, old).is_some();
+            if (had_credit || claimed < 0) && !StakingHotkeys::<T>::get(&coldkey).contains(new) {
                 HotkeySwapBasketCredits::<T>::insert(&coldkey, new, ());
             }
+            migrated_coldkeys.insert(coldkey);
         }
         for (netuid, state) in rates {
             DeferredBasketRates::<T>::insert(new, netuid, state);
@@ -729,11 +732,12 @@ impl<T: Config> Pallet<T> {
             {
                 HotkeySwapBasketCredits::<T>::insert(&coldkey, new, ());
             }
+            migrated_coldkeys.insert(coldkey);
         }
         for ((netuid, generation), conversion) in conversions {
             DeferredBasketConversions::<T>::insert((new, netuid, generation), conversion);
         }
-        rows
+        (rows, migrated_coldkeys)
     }
 }
 

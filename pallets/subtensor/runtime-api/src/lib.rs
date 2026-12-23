@@ -6,8 +6,8 @@ use codec::Compact;
 pub use pallet_subtensor::rpc_info::metagraph::normalize_metagraph_indices;
 use pallet_subtensor::rpc_info::{
     basket_info::{
-        BasketClaimPreview, BasketPosition, BasketSummary, BasketTradingStatus, BetaPosition,
-        BetaPricing, BetaPricingPage,
+        BasketClaimPreview, BasketPosition, BasketRedeemPreview, BasketSummary,
+        BasketTradingStatus, BetaPosition, BetaPricing, BetaPricingPage,
     },
     delegate_info::DelegateInfo,
     dynamic_info::DynamicInfo,
@@ -203,6 +203,11 @@ sp_api::decl_runtime_apis! {
         /// The same for every validator a coldkey-wide `claim_root` would touch.
         #[api_version(5)]
         fn get_root_basket_claim_previews(coldkey: AccountId32) -> Vec<BasketClaimPreview<AccountId32>>;
+        /// What `redeem_basket` would pay to free balance for `shares` (or all owed shares when
+        /// `None`) with the dust rules applied. `None` when the slice cannot be redeemed or the
+        /// fund cannot be valued.
+        #[api_version(6)]
+        fn get_basket_redeem_preview(hotkey: AccountId32, coldkey: AccountId32, shares: Option<u64>) -> Option<BasketRedeemPreview<AccountId32>>;
     }
 
     #[api_version(2)]

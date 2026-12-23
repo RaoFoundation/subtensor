@@ -38,6 +38,7 @@
       "types": "./dist/browser.d.ts",
       "import": "./dist/browser.mjs"
     },
+    "./package.json": "./package.json",
     "./native": {
       "node": {
         "types": "./native.generated.d.ts",
@@ -65,7 +66,7 @@
   "scripts": {
     "build:native": "napi build --manifest-path native/Cargo.toml --output-dir . --platform --release --all-features --js native.cjs --dts native.generated.d.ts",
     "build:bridge": "esbuild scripts/extension-dapp.mjs --bundle --platform=browser --format=esm --minify --outfile=dist/extension-dapp.js",
-    "build:wasm": "wasm-pack build ../bittensor-core-wasm --target bundler --out-dir ../bittensor-ts/dist/wasm --out-name bittensor_core_wasm",
+    "build:wasm": "wasm-pack build ../bittensor-core-wasm --target bundler --out-dir ../bittensor-ts/dist/wasm --out-name bittensor_core_wasm && node -e \"require('node:fs').rmSync('dist/wasm/.gitignore', { force: true })\"",
     "build:ts": "tsc -p tsconfig.json && node scripts/generate-esm.cjs && npm run build:bridge",
     "build": "npm run build:native && npm run check:policy-catalog && npm run build:ts && npm run build:wasm && npm run check:binding-parity",
     "check": "npm run build && npm test",

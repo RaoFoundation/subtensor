@@ -339,6 +339,13 @@ rstest = "0.27.0"
 [profile.release]
 panic = "unwind"
 
+# Proc macros and the runtime wasm builder (Binaryen, zstd, and Wasmtime for the
+# metadata hash) run on every runtime build. Cargo compiles such host tools
+# without optimization by default, which costs more than it saves. They do not
+# affect the code of the crates that use them.
+[profile.release.build-override]
+opt-level = 3
+
 [profile.test]
 opt-level = 3
 
@@ -411,6 +418,10 @@ opt-level = 1
 inherits = "release"
 lto = true
 codegen-units = 1
+
+# Published runtimes and nodes keep Cargo's default host tool build.
+[profile.production.build-override]
+opt-level = 0
 
 [features]
 default = []

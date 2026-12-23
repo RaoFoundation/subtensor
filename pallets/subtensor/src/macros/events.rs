@@ -1196,6 +1196,20 @@ mod events {
             /// The remark payload (at most 256 bytes).
             remark: Vec<u8>,
         },
+        /// A holder redeemed `shares` of a validator's beta basket directly to their free
+        /// TAO balance.
+        BasketRedeemed {
+            /// Validator hotkey the basket belongs to.
+            hotkey: T::AccountId,
+            /// Coldkey that redeemed and received the TAO.
+            coldkey: T::AccountId,
+            /// Raw fund shares burned.
+            shares: u64,
+            /// TAO realized and credited to the coldkey's free balance.
+            tao: TaoBalance,
+            /// Holder's remaining owed shares on this validator after redemption.
+            remaining_shares: u64,
+        },
         /// A public messaging space's channels or moderators were updated.
         MessagingSpaceSet {
             /// The subnet, or `None` for the general space.

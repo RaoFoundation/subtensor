@@ -184,7 +184,17 @@ pub mod time {
     /// slot_duration()`.
     ///
     /// Change this to adjust the block time.
-    pub const MILLISECS_PER_BLOCK: u64 = prod_or_fast!(12000, 250);
+    ///
+    /// `two-second-blocks` is an E2E-only feature: it shortens the slot of an otherwise
+    /// production runtime. It has no effect together with `fast-runtime`.
+    pub const MILLISECS_PER_BLOCK: u64 = prod_or_fast!(
+        if cfg!(feature = "two-second-blocks") {
+            2_000
+        } else {
+            12_000
+        },
+        250
+    );
 
     // NOTE: Currently it is not possible to change the slot duration after the chain has started.
     //       Attempting to do so will brick block production.

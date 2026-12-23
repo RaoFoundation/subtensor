@@ -2,7 +2,14 @@
 # published images exercise the same userspace.
 ARG BASE_IMAGE=ubuntu:24.04@sha256:4fbb8e6a8395de5a7550b33509421a2bafbc0aab6c06ba2cef9ebffbc7092d90
 
-FROM $BASE_IMAGE
+# Everything that needs no build output; CI prepares it while the node compiles.
+FROM $BASE_IMAGE AS userspace
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM userspace
 
 ARG BUILD_TRIPLE=x86_64-unknown-linux-gnu
 
@@ -17,18 +24,14 @@ LABEL org.opencontainers.image.authors="operations@bittensor.com" \
 
 ENV RUST_BACKTRACE=1
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY build/ci_target/fast-runtime/${BUILD_TRIPLE}/release/node-subtensor \
+# Modes are set while copying: a later chmod would store a second copy of the
+# node in the image.
+COPY --chmod=0755 build/ci_target/fast-runtime/${BUILD_TRIPLE}/release/node-subtensor \
     /target/fast-runtime/release/node-subtensor
 COPY build/ci_target/fast-runtime/${BUILD_TRIPLE}/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm \
     /target/fast-runtime/release/node_subtensor_runtime.compact.compressed.wasm
 COPY snapshot.json /snapshot.json
-COPY scripts/localnet.sh /scripts/localnet.sh
-
-RUN chmod +x /target/fast-runtime/release/node-subtensor /scripts/localnet.sh
+COPY --chmod=0755 scripts/localnet.sh /scripts/localnet.sh
 
 ENV BUILD_BINARY=0
 ENV RUN_IN_DOCKER=1
@@ -36,7 +39,7 @@ ENV RUN_IN_DOCKER=1
 # boot the runtime built from the PR.
 ENV SUBTENSOR_LOCALNET_RUNTIME_WASM=/target/fast-runtime/release/node_subtensor_runtime.compact.compressed.wasm
 
-EXPOSE 30334 30335 9944 9945
+EXPOSE 30334 30335 30336 30337 9944 9945 9946 9947
 
 ENTRYPOINT ["/scripts/localnet.sh"]
 CMD ["True"]

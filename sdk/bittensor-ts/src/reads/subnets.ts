@@ -1,5 +1,5 @@
 import { OWNER_RATE_LIMIT_BLOCKS, DEFAULT_OWNER, normalizeWeights, shares, shareToFloat, minValidatorParts, rateLimitStatus, gammaEmissionShare, gammaEmissionShares } from '../emission-weights'
-import { type ReadView, type ChainRecord, st, api, num, integer, fixed, bal, blockOf, textRecord, utf8Text, absentFeature, missingMetadataFeature, keyOf, min } from './base'
+import { type ReadView, type ChainRecord, st, api, num, integer, fixed, bal, blockOf, textRecord, utf8Text, decodeMetagraphTexts, absentFeature, missingMetadataFeature, keyOf, min } from './base'
 export type SubnetLifecycleState = 'registered' | 'started' | 'pending_dissolution' | 'dissolving'
 function decodeState(value: any): SubnetLifecycleState | null {
   if (value == null) return null
@@ -128,7 +128,7 @@ export const subnetReads = {
   },
   metagraph: async (view: ReadView, p: { netuid: number }): Promise<ChainRecord | null> => {
     const graph = await view.runtime(api('SubnetInfoRuntimeApi', 'get_metagraph'), [p.netuid])
-    return graph && typeof graph === 'object' ? { ...graph, name: utf8Text(graph.name), symbol: utf8Text(graph.symbol) } : graph
+    return decodeMetagraphTexts(graph)
   },
   subnet_identity: async (view: ReadView, p: { netuid: number }) => textRecord(await view.query(st('SubnetIdentitiesV3'), [p.netuid])),
   subnet_names: async (view: ReadView): Promise<Record<number, string>> => Object.fromEntries((await view.queryMap(st('SubnetIdentitiesV3'))).flatMap(([id, identity]) => identity?.subnet_name ? [[num(keyOf(id)), String(utf8Text(identity.subnet_name))]] : [])),

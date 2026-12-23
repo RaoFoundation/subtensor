@@ -515,10 +515,9 @@ pub const TEST_RUNTIME_BABE_EPOCH_CONFIGURATION: BabeEpochConfiguration = BabeEp
 /// Write encoded `ShieldedTransaction` / `Extrinsic` to these keys via `add_extra_storage`
 /// on the test client builder.
 pub const SHIELD_TEST_DECODE_KEY: &[u8] = b"shield_test:decode_result";
+/// When set, `try_decode_shielded_tx` only matches the encoded extrinsic stored here.
+pub const SHIELD_TEST_DECODE_ONLY_TX_KEY: &[u8] = b"shield_test:decode_only_tx";
 pub const SHIELD_TEST_UNSHIELD_KEY: &[u8] = b"shield_test:unshield_result";
-/// When set to encoded `false`, `is_shielded_using_current_key` returns false.
-/// Absent or any other value → returns true (default behavior).
-pub const SHIELD_TEST_CURRENT_KEY: &[u8] = b"shield_test:is_current_key";
 /// When set to encoded `false`, `carrier_dispatched` returns false.
 /// Absent or any other value → returns true (default behavior).
 pub const SHIELD_TEST_CARRIER_DISPATCHED_KEY: &[u8] = b"shield_test:carrier_dispatched";
@@ -875,15 +874,18 @@ impl_runtime_apis! {
 
 	#[api_version(2)]
 	impl stp_shield::ShieldApi<Block> for Runtime {
-		fn try_decode_shielded_tx(_uxt: <Block as BlockT>::Extrinsic) -> Option<stp_shield::ShieldedTransaction> {
+		fn try_decode_shielded_tx(uxt: <Block as BlockT>::Extrinsic) -> Option<stp_shield::ShieldedTransaction> {
+			if let Some(expected) = sp_io::storage::get(SHIELD_TEST_DECODE_ONLY_TX_KEY) {
+				if uxt.encode() != expected {
+					return None;
+				}
+			}
 			sp_io::storage::get(SHIELD_TEST_DECODE_KEY)
 				.and_then(|bytes| Decode::decode(&mut &bytes[..]).ok())
 		}
 
 		fn is_shielded_using_current_key(_key_hash: &[u8; 16]) -> bool {
-			sp_io::storage::get(SHIELD_TEST_CURRENT_KEY)
-				.and_then(|bytes| Decode::decode(&mut &bytes[..]).ok())
-				.unwrap_or(true)
+			true
 		}
 
 		fn try_unshield_tx(_dec_key_bytes: Vec<u8>, _shielded_tx: stp_shield::ShieldedTransaction) -> Option<<Block as BlockT>::Extrinsic> {

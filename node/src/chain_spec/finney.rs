@@ -82,7 +82,7 @@ pub fn finney_mainnet_config() -> Result<ChainSpec, String> {
     .with_id("bittensor")
     .with_chain_type(ChainType::Live)
 	.with_boot_nodes(vec![
-        "/dns/bootnode.finney.chain.opentensor.ai/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC"
+        "/dns/bootnode.finney.bittensor.com/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC"
             .parse()
             .unwrap(),
     ])

@@ -2095,7 +2095,7 @@ export const CHAIN_ERROR_CATALOG = [
     "errorIndex": 171,
     "pallet": "SubtensorModule",
     "name": "BasketMinOutNotMet",
-    "docs": "The `swap_basket` buy leg credited less than the caller's `min_amount_out` (destination alpha, or TAO when the destination is root). The trade rolled back. Re-quote and retry, or lower the floor."
+    "docs": "A basket operation credited less than the caller's minimum output floor (`min_amount_out` on `swap_basket` or `min_tao_out` on `redeem_basket`). The call rolled back. Re-quote and retry, or lower the floor."
   },
   {
     "palletIndex": 7,

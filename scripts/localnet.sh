@@ -157,20 +157,20 @@ echo "*** Building chainspec..."
 "$NODE_BINARY" build-spec --disable-default-bootnode --raw --chain "$CHAIN" >"$FULL_PATH"
 echo "*** Chainspec built and output to file"
 
+AUTHORITIES=(one two three four)
+
 # Generate node keys (exits non-zero when a key already exists — that's fine)
-"$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path /tmp/one || true
-"$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path /tmp/two || true
-"$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path /tmp/three || true
-"$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path /tmp/four || true
+for authority in "${AUTHORITIES[@]}"; do
+  "$NODE_BINARY" key generate-node-key --chain="$FULL_PATH" --base-path "/tmp/$authority" || true
+done
 
 if [ $NO_PURGE -eq 1 ]; then
   echo "*** Purging previous state skipped..."
 else
   echo "*** Purging previous state..."
-  "$NODE_BINARY" purge-chain -y --base-path /tmp/two --chain="$FULL_PATH" >/dev/null 2>&1
-  "$NODE_BINARY" purge-chain -y --base-path /tmp/one --chain="$FULL_PATH" >/dev/null 2>&1
-  "$NODE_BINARY" purge-chain -y --base-path /tmp/three --chain="$FULL_PATH" >/dev/null 2>&1
-  "$NODE_BINARY" purge-chain -y --base-path /tmp/four --chain="$FULL_PATH" >/dev/null 2>&1
+  for authority in "${AUTHORITIES[@]}"; do
+    "$NODE_BINARY" purge-chain -y --base-path "/tmp/$authority" --chain="$FULL_PATH" >/dev/null 2>&1
+  done
   echo "*** Previous chainstate purged"
 fi
 
@@ -185,7 +185,7 @@ if [ $BUILD_ONLY -eq 0 ]; then
     SHUTDOWN_STARTED=1
     trap - EXIT INT TERM
 
-    terminate_pids "${NODE_PIDS[@]}"
+    [ "${#NODE_PIDS[@]}" -eq 0 ] || terminate_pids "${NODE_PIDS[@]}"
     rm -f "$PID_FILE"
   }
 
@@ -216,113 +216,61 @@ if [ $BUILD_ONLY -eq 0 ]; then
     done
   }
 
-  one_start=(
-    "$NODE_BINARY"
-    --base-path /tmp/one
+  # Substrate only provides --one/--two shorthands; insert //Three and //Four keys before launch.
+  for entry in three:Three four:Four; do
+    dir="${entry%%:*}"
+    name="${entry#*:}"
+    "$NODE_BINARY" key insert \
+      --base-path "/tmp/$dir" \
+      --chain="$FULL_PATH" \
+      --scheme Sr25519 \
+      --suri "//$name" \
+      --key-type aura
+    "$NODE_BINARY" key insert \
+      --base-path "/tmp/$dir" \
+      --chain="$FULL_PATH" \
+      --scheme Ed25519 \
+      --suri "//$name" \
+      --key-type gran
+  done
+
+  common_args=(
     --chain="$FULL_PATH"
-    --one
-    --port 30334
-    --rpc-port 9944
     --validator
     --rpc-cors=all
     --allow-private-ipv4
     --enable-statement-store
-    --discover-local
-    --unsafe-force-node-key-generation
-  )
-
-  two_start=(
-    "$NODE_BINARY"
-    --base-path /tmp/two
-    --chain="$FULL_PATH"
-    --two
-    --port 30335
-    --rpc-port 9945
-    --validator
-    --rpc-cors=all
-    --allow-private-ipv4
-    --enable-statement-store
-    --discover-local
-    --unsafe-force-node-key-generation
-  )
-
-  # Insert //Three keys manually (no --three shorthand exists in Substrate)
-  "$NODE_BINARY" key insert \
-    --base-path /tmp/three \
-    --chain="$FULL_PATH" \
-    --scheme Sr25519 \
-    --suri "//Three" \
-    --key-type aura
-  "$NODE_BINARY" key insert \
-    --base-path /tmp/three \
-    --chain="$FULL_PATH" \
-    --scheme Ed25519 \
-    --suri "//Three" \
-    --key-type gran
-
-  three_start=(
-    "$NODE_BINARY"
-    --base-path /tmp/three
-    --chain="$FULL_PATH"
-    --name Three
-    --port 30336
-    --rpc-port 9946
-    --validator
-    --rpc-cors=all
-    --allow-private-ipv4
-    --enable-statement-store
-    --discover-local
-    --unsafe-force-node-key-generation
-  )
-
-  # Insert //Four keys manually so every genesis authority in localnet.rs
-  # authors its slots and announces MEV Shield keys without skipped turns.
-  "$NODE_BINARY" key insert \
-    --base-path /tmp/four \
-    --chain="$FULL_PATH" \
-    --scheme Sr25519 \
-    --suri "//Four" \
-    --key-type aura
-  "$NODE_BINARY" key insert \
-    --base-path /tmp/four \
-    --chain="$FULL_PATH" \
-    --scheme Ed25519 \
-    --suri "//Four" \
-    --key-type gran
-
-  four_start=(
-    "$NODE_BINARY"
-    --base-path /tmp/four
-    --chain="$FULL_PATH"
-    --name Four
-    --port 30337
-    --rpc-port 9947
-    --validator
-    --rpc-cors=all
-    --allow-private-ipv4
     --discover-local
     --unsafe-force-node-key-generation
   )
 
   # Provide RUN_IN_DOCKER local environment variable if run script in the docker image
   if [ "${RUN_IN_DOCKER:-}" == "1" ]; then
-    one_start+=(--unsafe-rpc-external)
-    two_start+=(--unsafe-rpc-external)
-    three_start+=(--unsafe-rpc-external)
-    four_start+=(--unsafe-rpc-external)
+    common_args+=(--unsafe-rpc-external)
   fi
 
   trap shutdown_nodes EXIT
   trap handle_signal INT TERM
 
-  "${one_start[@]}" 2>&1 &
-  NODE_PIDS+=("$!")
-  "${two_start[@]}" 2>&1 &
-  NODE_PIDS+=("$!")
-  "${three_start[@]}" 2>&1 &
-  NODE_PIDS+=("$!")
-  "${four_start[@]}" 2>&1 &
-  NODE_PIDS+=("$!")
+  i=0
+  for entry in one:One two:Two three:Three four:Four; do
+    dir="${entry%%:*}"
+    name="${entry#*:}"
+    if [ "$i" -lt 2 ]; then
+      identity_args=("--$dir")
+    else
+      identity_args=(--name "$name")
+    fi
+
+    "$NODE_BINARY" \
+      --base-path "/tmp/$dir" \
+      "${identity_args[@]}" \
+      --port $((30334 + i)) \
+      --rpc-port $((9944 + i)) \
+      "${common_args[@]}" 2>&1 &
+    NODE_PIDS+=("$!")
+    i=$((i + 1))
+  done
   printf '%s\n' "${NODE_PIDS[@]}" >"$PID_FILE"
 
   set +e

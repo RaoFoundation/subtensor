@@ -421,6 +421,57 @@ async def basket_trading_status(view, hotkey_ss58: str) -> dict:
 
 
 @read(
+    "basket_redeem_preview",
+    {"hotkey_ss58": "string", "coldkey_ss58": "string", "shares_raw": "integer"},
+    category="Staking",
+    param_docs={
+        "hotkey_ss58": "Validator whose basket to preview redemption from.",
+        "coldkey_ss58": "Coldkey holding the basket shares.",
+        "shares_raw": (
+            "Raw share count to preview (1 beta = 10^9 raw units). "
+            "Omit (None) to preview all owed shares."
+        ),
+    },
+)
+async def basket_redeem_preview(
+    view, hotkey_ss58: str, coldkey_ss58: str, shares_raw: Optional[int] = None
+) -> Optional[dict]:
+    """What ``redeem_basket`` would pay to free TAO for a slice of one validator's basket.
+
+    Computed under a rolled-back runtime transaction using the same dust rules as
+    ``redeem_basket``. Excludes separately owed deferred dividends and ignores
+    ``RootClaimableThreshold``. Omit ``shares_raw`` (``None``) for all owed shares.
+    Returns ``None`` when the holder has no owed shares, requested zero or more than owed,
+    or the fund cannot be valued.
+    """
+    arg = None if shares_raw is None else int(shares_raw)
+    row = await view.runtime(
+        api.BetaBasketRuntimeApi.get_basket_redeem_preview, [hotkey_ss58, coldkey_ss58, arg]
+    )
+    if row is None:
+        return None
+    owed_raw = int(row["owed_shares"])
+    selected_raw = int(row["shares"])
+    remaining_raw = max(owed_raw - selected_raw, 0)
+    return {
+        "hotkey": str(row["hotkey"]),
+        "owed_shares_raw": owed_raw,
+        "owed_beta": owed_raw / _RAW_PER_BETA,
+        "shares_raw": selected_raw,
+        "beta": selected_raw / _RAW_PER_BETA,
+        "remaining_shares_raw": remaining_raw,
+        "remaining_beta": remaining_raw / _RAW_PER_BETA,
+        "gross_tao": view.balance(int(row["gross_tao"]), _ROOT_NETUID),
+        "redeemable_tao": view.balance(int(row["redeemable_tao"]), _ROOT_NETUID),
+        "forfeited_tao_est": view.balance(int(row["forfeited_tao_est"]), _ROOT_NETUID),
+        "rows": int(row["rows"]),
+        "rows_to_sell": int(row["rows_to_sell"]),
+        "dust_rows": int(row["dust_rows"]),
+        "swept": int(row["swept"]),
+    }
+
+
+@read(
     "root_basket_total_nav",
     {},
     category="Staking",

@@ -843,10 +843,14 @@ impl<T: Config> Pallet<T> {
         metagraphs
     }
 
+    fn is_mechanism_reportable(netuid: NetUid, mecid: MechId) -> bool {
+        // Reporting wrapper: do not use `ensure_mechanism_exists`, which rejects a subnet
+        // as soon as `NetworksAdded` is cleared.
+        Self::is_subnet_reportable(netuid) && MechanismCountCurrent::<T>::get(netuid) > mecid
+    }
+
     pub fn get_mechagraph(netuid: NetUid, mecid: MechId) -> Option<Metagraph<T::AccountId>> {
-        // This is a reporting wrapper, so do not use `ensure_mechanism_exists`: that helper is
-        // intentionally operational and rejects a subnet as soon as `NetworksAdded` is cleared.
-        if !Self::is_subnet_reportable(netuid) || MechanismCountCurrent::<T>::get(netuid) <= mecid {
+        if !Self::is_mechanism_reportable(netuid, mecid) {
             return None;
         }
 
@@ -907,7 +911,7 @@ impl<T: Config> Pallet<T> {
         metagraph_indexes: Vec<u16>,
     ) -> Option<SelectiveMetagraph<T::AccountId>> {
         let metagraph_indexes = normalize_metagraph_indices(metagraph_indexes);
-        if !Self::is_subnet_reportable(netuid) {
+        if !Self::is_mechanism_reportable(netuid, mecid) {
             None
         } else {
             let mut result = SelectiveMetagraph::default();

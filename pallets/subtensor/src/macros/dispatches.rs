@@ -2820,7 +2820,7 @@ mod dispatches {
         }
 
         /// Configures the channels and moderators of a public messaging space (`None` = general, root only).
-        #[pallet::call_index(182)]
+        #[pallet::call_index(183)]
         #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::set_messaging_space())]
         pub fn set_messaging_space(
             origin: OriginFor<T>,
@@ -3305,8 +3305,9 @@ mod dispatches {
             origin: OriginFor<T>,
             hotkey: T::AccountId,
             netuid: NetUid,
-        ) -> DispatchResult {
-            Self::do_close_gamma_deposit(origin, hotkey, netuid)
+        ) -> DispatchResultWithPostInfo {
+            Self::do_close_gamma_deposit(origin, hotkey, netuid)?;
+            Ok(Pays::No.into())
         }
 
         // Call indices 158 (`mint_gamma`), 159 (`mint_gamma_with_stake`), 164 (`spend_gamma`) and
@@ -3543,6 +3544,21 @@ mod dispatches {
         ) -> DispatchResult {
             let who = ensure_signed(origin)?;
             Self::do_subnet_owner_remark(&who, netuid, remark)
+        }
+
+        /// Redeems `shares` (or all owed shares when `None`) of a validator's beta basket directly
+        /// to the caller's free TAO balance, leaving root stake, the root withdrawal hold, and
+        /// separately owed deferred dividends untouched.
+        #[pallet::call_index(182)]
+        #[pallet::weight(Pallet::<T>::redeem_basket_declared_weight_for(&hotkey, *shares))]
+        pub fn redeem_basket(
+            origin: OriginFor<T>,
+            hotkey: T::AccountId,
+            shares: Option<u64>,
+            min_tao_out: TaoBalance,
+        ) -> DispatchResultWithPostInfo {
+            let coldkey: T::AccountId = ensure_signed(origin)?;
+            Self::do_redeem_basket(coldkey, hotkey, shares, min_tao_out)
         }
     }
 }

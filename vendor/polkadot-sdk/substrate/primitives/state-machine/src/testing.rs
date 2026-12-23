@@ -243,7 +243,19 @@ where
 	/// Execute the given closure while `self` is set as externalities.
 	///
 	/// Returns the result of the given closure.
+	//
+	// Inlined, and with the type of the closure erased, so that a test's body is compiled in the
+	// test's own module. Otherwise the bodies of all tests of a crate end up in the one codegen
+	// unit of the generic functions behind `execute_dyn`, which a single thread then optimizes.
+	#[inline]
 	pub fn execute_with<R>(&mut self, execute: impl FnOnce() -> R) -> R {
+		let mut execute = Some(execute);
+		let mut result = None;
+		self.execute_dyn(&mut || result = execute.take().map(|execute| execute()));
+		result.expect("`execute_dyn` calls its argument once; qed")
+	}
+
+	fn execute_dyn(&mut self, execute: &mut dyn FnMut()) {
 		let mut ext = self.ext();
 		sp_externalities::set_and_run_with_externalities(&mut ext, execute)
 	}

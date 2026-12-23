@@ -200,8 +200,10 @@ export class Client {
       const { events } = await this.eventsAt(hash)
       return params.map(() => events)
     }
-    const keys = runtime.storageKeyBatch(module, name, params).map(hex)
-    const changes = new Map<string, string | null>((await this.rpc('state_queryStorageAt', [keys, hash]))[0]?.changes ?? [])
+    const keys = runtime.storageKeyBatch(module, name, params).map((key) => hex(key).toLowerCase())
+    const uniqueKeys = [...new Set(keys)]
+    const rawChanges = (await this.rpc('state_queryStorageAt', [uniqueKeys, hash]))[0]?.changes ?? []
+    const changes = new Map<string, string | null>(rawChanges.map(([key, value]: [string, string | null]) => [key.toLowerCase(), value]))
     return keys.map(key => decodeStorage(runtime, module, name, changes.get(key)))
   }
   async queryMap(item: Descriptor, params?: ScaleValue[], block?: BlockRef): Promise<Array<[any, any]>>

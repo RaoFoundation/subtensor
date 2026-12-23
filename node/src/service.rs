@@ -215,7 +215,9 @@ pub fn new_partial(
                         .unwrap_or(""),
                     create_if_missing: true,
                     thread_count: eth_config.frontier_sql_backend_thread_count,
-                    cache_size: eth_config.frontier_sql_backend_cache_size,
+                    cache_size: crate::ethereum::sql_backend_cache_size_kib(
+                        eth_config.frontier_sql_backend_cache_size,
+                    ),
                 }),
                 eth_config.frontier_sql_backend_pool_size,
                 std::num::NonZeroU32::new(eth_config.frontier_sql_backend_num_ops_timeout),
