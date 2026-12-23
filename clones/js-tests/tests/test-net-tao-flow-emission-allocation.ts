@@ -4,6 +4,7 @@ import { Keyring } from "@polkadot/api";
 
 import { connectApi } from "../lib/api.js";
 import { createTempLogger } from "../lib/file-log.js";
+import { runMain } from "../lib/run.js";
 
 const WS_ENDPOINT = process.env.WS_ENDPOINT ?? "ws://127.0.0.1:9944";
 const MAX_BLOCKS_TO_WAIT = Number(process.env.NET_TAO_FLOW_WAIT_BLOCKS ?? 120);
@@ -85,11 +86,7 @@ async function connect() {
   return connectApi(WS_ENDPOINT, { log: console.log });
 }
 
-main().then(() => logger.flush()).catch(async (error) => {
-  await logger.error(error);
-  await logger.flush();
-  process.exit(1);
-});
+runMain(main, logger);
 
 function assertMetadataAvailable() {
   const missing = [

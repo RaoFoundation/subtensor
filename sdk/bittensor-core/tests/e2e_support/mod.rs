@@ -8,6 +8,7 @@
 
 use std::env;
 use std::net::ToSocketAddrs;
+use std::panic::resume_unwind;
 use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -152,7 +153,7 @@ impl Localnet {
                     LOCALNET_START_TIMEOUT.as_secs()
                 );
             }
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(Duration::from_millis(100));
         }
 
         let port = output(
@@ -208,6 +209,30 @@ pub fn assert_success(result: &TxOutcome) {
         "transaction failed: {} ({:?})\nevents: {:#?}",
         result.message, result.error, result.events
     );
+}
+
+/// Submits calls that do not depend on each other at the same time, so that they
+/// share one wait for finalization. Every call must succeed; the outcomes keep
+/// the order of the calls.
+pub fn execute_together(client: &Client, calls: &[IntentCall], wallet: &Wallet) -> Vec<TxOutcome> {
+    thread::scope(|scope| {
+        let pending: Vec<_> = calls
+            .iter()
+            .map(|call| {
+                scope.spawn(move || {
+                    let result = Executor::new(client)
+                        .execute(call, wallet)
+                        .expect("call submits");
+                    assert_success(&result);
+                    result
+                })
+            })
+            .collect();
+        pending
+            .into_iter()
+            .map(|call| call.join().unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect()
+    })
 }
 
 pub fn amount_tao(tao: u128) -> u128 {

@@ -15,6 +15,10 @@ paths:
     ignore:
       - '^unexpected key "background" for step to run shell command\.'
       - '^step must run script with "run" section or run action with "uses" section$'
+  .github/workflows/check-rust.yml:
+    ignore:
+      - '^unexpected key "background" for step to run shell command\.'
+      - '^step must run script with "run" section or run action with "uses" section$'
   .github/workflows/check-bittensor-e2e-tests.yml:
     ignore:
       - '^unexpected key "background" for step to run shell command\.'
