@@ -558,7 +558,7 @@ jobs:
           esac
 
   # Build the bittensor-core wheel once (cached by content) for every job that
-  # installs the Python SDK: sdk-checks, sdk-protected-e2e, clone-upgrade's
+  # installs the Python SDK: sdk-tests, sdk-protected-e2e, clone-upgrade's
   # drift check, and docs-website. The condition is the union of theirs; a
   # consumer whose need skipped would itself skip.
   bittensor-core-wheel:
@@ -577,13 +577,17 @@ jobs:
   # checks behind a multi-GB chainspec genesis init. The docs drift gate that
   # also lived there is covered by docs-website (its path filter includes
   # sdk/python/, the only input that can move the generated pages).
-  sdk-checks:
-    name: SDK offline checks
+  sdk-tests:
+    name: SDK offline tests ${{ matrix.part }}/2
     needs: [changes, bittensor-core-wheel]
     if: >-
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: ci-heavy
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     timeout-minutes: 60
     env:
       # A syncing `uv run` would replace the shared wheel with a source build.
@@ -603,14 +607,20 @@ jobs:
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           fi
 
-      - name: SDK offline checks (same as just check)
+      # The key files these tests write are encrypted with production cost, so
+      # the time depends on the number of cores: two machines share the tests.
+      # Together the parts are the same as `just check`.
+      - name: SDK offline checks
         working-directory: sdk/python
+        env:
+          PART: ${{ matrix.part }}
         run: |
           python3 ../../.github/scripts/test_prepare_sdk_dist.py
           ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
           uv run btcli --version
           # The tests take most of the time; everything else fits next to them.
           static_checks() {
+            [[ "$PART" == 1 ]] || return 0
             uv run ruff check .
             uv run ruff format --check .
             uv run ty check --exit-zero-on-warning bittensor
@@ -621,10 +631,27 @@ jobs:
           static_checks > "$RUNNER_TEMP/static-checks.log" 2>&1 &
           static_pid=$!
           status=0
-          uv run pytest -n 20 --dist worksteal || status=$?
+          uv run pytest -n 20 --dist worksteal --part "$PART/2" || status=$?
           wait "$static_pid" || status=$?
           cat "$RUNNER_TEMP/static-checks.log"
           exit "$status"
+
+  # Keeps the check name of the job that ran all of the above by itself.
+  sdk-checks:
+    name: SDK offline checks
+    needs: [changes, sdk-tests]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
+      !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
+    runs-on: ci-light
+    steps:
+      - name: Evaluate the offline tests
+        env:
+          RESULT: ${{ needs.sdk-tests.result }}
+        run: |
+          echo "sdk-tests=$RESULT"
+          [[ "$RESULT" == success ]]
 
   sdk-protected-e2e:
     name: SDK protected-account E2E
