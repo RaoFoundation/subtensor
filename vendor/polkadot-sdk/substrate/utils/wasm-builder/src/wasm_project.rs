@@ -156,7 +156,8 @@ pub(crate) fn create_and_compile(
 			// The metadata hash is part of the runtime, so the runtime is linked twice.
 			// Pass 1 only computes the hash and its cdylib is discarded, so it is linked as
 			// fast as possible; every dependency `.rlib` still gets the exact profile. Pass 2
-			// links the blob at full optimization.
+			// links the blob at full optimization. Production needs `opt-level=1`: without any
+			// optimization, functions exceed the executor's limit on locals.
 			//
 			// The hash also is a compile time input of the runtime crate. Pass 1 uses the hash
 			// of the previous build of this project: if it still is the hash (a change that
@@ -164,6 +165,23 @@ pub(crate) fn create_and_compile(
 			// depends on the final hash alone, never on where Pass 1 got its value from.
 			let hash_file = project.join("metadata-hash");
 			let previous_hash = read_metadata_hash(&hash_file);
+			let mut cargo_args = Vec::new();
+			let rustc_args: &[&str] = match build_config.blob_build_profile {
+				Profile::Production => {
+					// Without a previous hash, Pass 2 compiles the runtime crate again in any
+					// case, so Pass 1 need not optimize that crate fully either.
+					if previous_hash.is_none() {
+						let runtime = get_crate_name(orig_project_cargo_toml);
+						for setting in ["opt-level=1", "codegen-units=16"] {
+							cargo_args.push("--config".to_string());
+							cargo_args
+								.push(format!("profile.production.package.{runtime}.{setting}"));
+						}
+					}
+					&["-C", "lto=thin", "-C", "opt-level=1"]
+				},
+				_ => &["-C", "opt-level=0"],
+			};
 			let raw_blob_path = build_bloaty_blob(
 				target,
 				&build_config.blob_build_profile,
@@ -171,10 +189,7 @@ pub(crate) fn create_and_compile(
 				default_rustflags,
 				cargo_cmd.clone(),
 				previous_hash,
-				Some(match build_config.blob_build_profile {
-					Profile::Production => "lto=thin",
-					_ => "opt-level=0",
-				}),
+				Some((cargo_args.as_slice(), rustc_args)),
 			);
 
 			let hash = crate::metadata_hash::generate_metadata_hash(&raw_blob_path, extra_info);
@@ -881,7 +896,7 @@ fn build_bloaty_blob(
 	default_rustflags: &str,
 	cargo_cmd: CargoCommandVersioned,
 	#[cfg(feature = "metadata-hash")] metadata_hash: Option<[u8; 32]>,
-	#[cfg(feature = "metadata-hash")] metadata_pass_codegen: Option<&str>,
+	#[cfg(feature = "metadata-hash")] metadata_pass_args: Option<(&[String], &[&str])>,
 ) -> PathBuf {
 	let manifest_path = project.join("Cargo.toml");
 	let mut build_cmd = cargo_cmd.command();
@@ -1002,12 +1017,12 @@ fn build_bloaty_blob(
 	}
 
 	#[cfg(feature = "metadata-hash")]
-	if let Some(codegen) = metadata_pass_codegen {
+	if let Some((cargo_args, rustc_args)) = metadata_pass_args {
 		if target == RuntimeTarget::Wasm && !has_rustc_separator {
-			// Override codegen only for the temporary Pass-1 cdylib; arguments after `--`
-			// apply only to the top-level crate, so dependency `.rlib` fingerprints
-			// remain identical for Pass 2's full link.
-			build_cmd.args(["--", "-C", codegen]);
+			// Override codegen only for the runtime crate and the temporary Pass-1 cdylib;
+			// arguments after `--` apply only to the top-level crate, so dependency `.rlib`
+			// fingerprints remain identical for Pass 2's full link.
+			build_cmd.args(cargo_args).arg("--").args(rustc_args);
 		}
 	}
 	#[cfg(not(feature = "metadata-hash"))]
