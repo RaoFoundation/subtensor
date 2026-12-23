@@ -497,7 +497,7 @@ jobs:
   # which the build and the E2E shards use.
   test-bittensor-ts-node:
     name: bittensor-ts package test (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    runs-on: ci-light
     needs: [changes, build-bittensor-ts]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 15
