@@ -256,11 +256,17 @@ jobs:
       # nextest runs each test in its own process with better scheduling than
       # libtest's per-binary threading — typically 2-3x faster on suites this
       # size. It doesn't execute doctests, so those keep running via cargo
-      # test --doc (cheap: it reuses the build nextest just did).
+      # test --doc, next to it: both use the build made here first.
+      - name: Build the tests
+        run: cargo nextest run --workspace --all-features --no-run
+      - name: cargo test --doc --workspace --all-features
+        id: doc-tests
+        background: true
+        run: cargo test --doc --workspace --all-features
       - name: cargo nextest run --workspace --all-features
         run: cargo nextest run --workspace --all-features
-      - name: cargo test --doc --workspace --all-features
-        run: cargo test --doc --workspace --all-features
+      - name: Wait for the doc tests
+        wait: [doc-tests]
       - name: Report test compiler cache
         if: always()
         run: .github/scripts/sccache-report.sh "Cargo test compiler cache"

@@ -611,13 +611,22 @@ jobs:
           python3 ../../.github/scripts/test_prepare_sdk_dist.py
           ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
           uv run btcli --version
-          uv run ruff check .
-          uv run ruff format --check .
-          uv run ty check --exit-zero-on-warning bittensor
-          uv run pytest -n 20 --dist worksteal
-          uv run python -m codegen.check --coverage
-          uv run python -m codegen.check --names
-          uv run python scripts/export_beta_baselines_rs.py --check
+          # The tests take most of the time; everything else fits next to them.
+          static_checks() {
+            uv run ruff check .
+            uv run ruff format --check .
+            uv run ty check --exit-zero-on-warning bittensor
+            uv run python -m codegen.check --coverage
+            uv run python -m codegen.check --names
+            uv run python scripts/export_beta_baselines_rs.py --check
+          }
+          static_checks > "$RUNNER_TEMP/static-checks.log" 2>&1 &
+          static_pid=$!
+          status=0
+          uv run pytest -n 20 --dist worksteal || status=$?
+          wait "$static_pid" || status=$?
+          cat "$RUNNER_TEMP/static-checks.log"
+          exit "$status"
 
   sdk-protected-e2e:
     name: SDK protected-account E2E
