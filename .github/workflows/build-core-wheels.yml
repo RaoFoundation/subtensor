@@ -40,9 +40,9 @@ on:
         default: '"ubuntu-latest"'
       cache-build:
         description: >-
-          Restore and save a cached Cargo target/ between runs. Only for
-          non-publishing PR checks; publishing callers leave it false so
-          released wheels build from scratch.
+          Start from the crates that main has built, and build incrementally.
+          Only for non-publishing PR checks; publishing callers leave it false
+          so released wheels build from scratch.
         type: boolean
         default: false
       built-marker-key:
@@ -73,8 +73,10 @@ jobs:
         include:
           - target: x86_64
             runner: ${{ fromJSON(inputs.linux-x86_64-runner) }}
+            image: quay.io/pypa/manylinux2014_x86_64:latest
           - target: aarch64
             runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64:latest
     env:
       BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-linux-{1}', inputs.built-marker-key, matrix.target) || '' }}
     steps:
@@ -108,20 +110,35 @@ jobs:
       # __ARM_ARCH") and the RISC Zero kernels; the 2_28 image carries a
       # modern gcc. x86_64 stays on auto (manylinux2014) for the wider glibc
       # floor.
-      # Manylinux builds run inside an isolated container without R2 sccache
-      # access; PR checks (cache-build) cache Cargo target artifacts across
-      # runs keyed by Cargo.lock and rust-toolchain.toml. Publishing builds
-      # start from scratch.
-      - name: Cache Cargo build artifacts (Linux)
+      # The image maturin-action chooses for this target. Its own pull joins this
+      # one, so the download runs next to the cache restore.
+      - name: Start pulling the build image
         if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: nohup docker pull --quiet "$IMAGE" > "$RUNNER_TEMP/image-pull.log" 2>&1 &
+
+      # Manylinux builds run inside an isolated container without R2 sccache
+      # access; PR checks (cache-build) start from the crates main has built.
+      # Only main writes this cache, so a pull request can never leave one that
+      # another run reads. Publishing builds start from scratch.
+      - name: Restore main's build
+        id: cache
+        if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             target
-            ~/.cargo/registry/cache
-          key: core-wheel-build-linux-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+            .cargo-home/registry/index
+            .cargo-home/registry/cache
+            .cargo-home/git/db
+          key: core-wheel-target-linux-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml') }}
           restore-keys: |
-            core-wheel-build-linux-${{ matrix.target }}-
+            core-wheel-target-linux-${{ matrix.target }}-
+
+      - name: Mark the unchanged sources as unchanged
+        if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
+        run: python3 .github/scripts/target-source-mtimes.py restore
 
       - name: Build wheel (manylinux)
         if: steps.built.outputs.cache-hit != 'true'
@@ -131,7 +148,7 @@ jobs:
           # x86_64 runners; keep chown on hosted aarch64 so actions/cache can
           # archive target/ cleanly.
           RUNNER_ALLOW_RUNASROOT: ${{ matrix.target == 'x86_64' && '1' || '' }}
-          CARGO_INCREMENTAL: "0"
+          CARGO_INCREMENTAL: ${{ inputs.cache-build && '1' || '0' }}
           # Published wheels keep the default host tool build.
           CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         with:
@@ -140,9 +157,25 @@ jobs:
           args: --release --out ../../dist
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.target == 'aarch64' && '2_28' || 'auto' }}
+          # openssl-src runs Configure with OPENSSL_SRC_PERL, so the modules are
+          # installed only when OpenSSL is compiled.
           before-script-linux: |
+            cat > /usr/local/bin/perl-for-openssl <<'EOF'
+            #!/bin/bash
+            set -euo pipefail
             if command -v yum >/dev/null && ! perl -MIPC::Cmd -e 1 2>/dev/null; then
-              yum install -y --disablerepo='epel*' perl-core
+              yum install -y --disablerepo='epel*' perl-core >&2
+            fi
+            exec perl "$@"
+            EOF
+            chmod +x /usr/local/bin/perl-for-openssl
+            export OPENSSL_SRC_PERL=/usr/local/bin/perl-for-openssl
+            # For the cache steps outside the container: downloaded crates in the
+            # workspace, and files that belong to the runner's user, not to root.
+            if [[ ${{ inputs.cache-build }} == true ]]; then
+              export CARGO_HOME="$GITHUB_WORKSPACE/.cargo-home"
+              mkdir -p "$CARGO_HOME" "$GITHUB_WORKSPACE/target"
+              trap 'chown -R --reference="$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE"/{target,.cargo-home}' EXIT
             fi
 
       - uses: actions/upload-artifact@v4
@@ -163,6 +196,22 @@ jobs:
         with:
           path: .core-wheel-built
           key: ${{ env.BUILT_MARKER }}
+
+      - name: Record the sources of main's build
+        if: inputs.cache-build && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.built.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true'
+        id: record
+        run: python3 .github/scripts/target-source-mtimes.py record >> "$GITHUB_OUTPUT"
+
+      - name: Save main's build
+        if: steps.record.outputs.recorded == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target
+            .cargo-home/registry/index
+            .cargo-home/registry/cache
+            .cargo-home/git/db
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Build the source distribution in parallel with the manylinux wheels so
   # x86_64 wheel compilation starts immediately. Not via maturin-action: its
@@ -274,41 +323,49 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      # Hosted macOS images ship without Rust; rust-toolchain.toml pins the
-      # toolchain once rustup is present.
-      - name: Install rustup
+      # Hosted macOS images ship without Rust. The wheel needs the compiler
+      # only, not the other components of rust-toolchain.toml.
+      - name: Install Rust
         if: steps.built.outputs.cache-hit != 'true'
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          set -euo pipefail
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          [[ -n "$channel" ]]
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain "$channel" --target "$TARGET"
+          "$HOME/.cargo/bin/rustup" override set "$channel"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - name: Install pinned toolchain and target
-        if: steps.built.outputs.cache-hit != 'true'
-        run: |
-          rustup toolchain install # reads rust-toolchain.toml
-          rustup target add ${{ matrix.target }}
 
       # Apple clang rejects risc0-sys's C++ when targeting x86_64, so the
       # Intel wheel ships without the RISC Zero prover (default `pq-prover`
       # feature). The SDK detects the missing prover and reports it.
       # pyo3/extension-module is listed again because CLI features replace
       # the pyproject [tool.maturin] features.
-      - name: Cache Cargo build artifacts (macOS)
+      - name: Restore main's build
+        id: cache
         if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             target
+            ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: core-wheel-build-macos-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+            ~/.cargo/git/db
+          key: core-wheel-target-macos-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml') }}
           restore-keys: |
-            core-wheel-build-macos-${{ matrix.target }}-
+            core-wheel-target-macos-${{ matrix.target }}-
+
+      - name: Mark the unchanged sources as unchanged
+        if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
+        run: python3 .github/scripts/target-source-mtimes.py restore
 
       - name: Build wheel
         if: steps.built.outputs.cache-hit != 'true'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         env:
-          CARGO_INCREMENTAL: "0"
+          CARGO_INCREMENTAL: ${{ inputs.cache-build && '1' || '0' }}
           # Published wheels keep the default host tool build.
           CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         with:
@@ -337,3 +394,19 @@ jobs:
         with:
           path: .core-wheel-built
           key: ${{ env.BUILT_MARKER }}
+
+      - name: Record the sources of main's build
+        if: inputs.cache-build && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.built.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true'
+        id: record
+        run: python3 .github/scripts/target-source-mtimes.py record >> "$GITHUB_OUTPUT"
+
+      - name: Save main's build
+        if: steps.record.outputs.recorded == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.cache.outputs.cache-primary-key }}

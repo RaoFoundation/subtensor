@@ -51,7 +51,9 @@ def rebuilt() -> bool:
     recorded_at = RECORD.stat().st_mtime_ns
     return any(
         f.stat().st_mtime_ns > recorded_at
-        for f in Path("target").glob("*/.fingerprint/*/*")
+        # A build for an explicit target has a directory of its own.
+        for pattern in ("*/.fingerprint/*/*", "*/*/.fingerprint/*/*")
+        for f in Path("target").glob(pattern)
     )
 
 
