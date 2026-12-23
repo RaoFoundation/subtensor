@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 
 log_file="clone-node.log"
-ready_attempts=450
+ready_attempts=4500
 advance_timeout_seconds=60
 
 usage() {
@@ -56,12 +56,12 @@ rpc() {
 
 ready=false
 for ((attempt = 1; attempt <= ready_attempts; attempt++)); do
-  if rpc system_health > /dev/null; then
+  if rpc system_health > /dev/null 2>&1; then
     ready=true
     break
   fi
   kill -0 "$node_pid" 2>/dev/null || break
-  sleep 2
+  sleep 0.2
 done
 [[ "$ready" == true ]] || exit 1
 
@@ -86,7 +86,7 @@ while (( $(date +%s) < deadline )); do
     trap - EXIT
     exit 0
   fi
-  sleep 1
+  sleep 0.2
 done
 
 exit 1
