@@ -557,17 +557,23 @@ jobs:
         run: .github/scripts/check-chain-progress.sh https://test.finney.opentensor.ai "$SPEC"
 
   # Notes are required only when this build would propose a new mainnet spec.
-  # A missing file stops the tag, the multisig, and the pre-release.
+  # A missing file stops the tag, the multisig, and the pre-release. Runs at the
+  # start of the train, so a missing file is known before anyone approves.
   check-runtime-notes:
     name: Check runtime release notes
-    needs: [build, check-testnet]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Read spec_version
+        id: spec
+        run: |
+          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
+          : "${spec:?could not parse spec_version}"
+          echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
       - name: Require notes before a mainnet proposal
         env:
-          SPEC: ${{ needs.build.outputs.spec_version }}
+          SPEC: ${{ steps.spec.outputs.spec_version }}
         run: |
           set -euo pipefail
           chain=$(.github/scripts/chain-spec-version.sh https://entrypoint-finney.opentensor.ai)
