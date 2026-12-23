@@ -162,6 +162,7 @@ jobs:
       contents: read
     outputs:
       spec_version: ${{ steps.spec.outputs.spec_version }}
+      wasm_sha256: ${{ steps.collect.outputs.wasm_sha256 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -206,12 +207,16 @@ jobs:
               tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
 
       - name: Collect artifact
+        id: collect
         run: |
           mkdir -p wasm
           wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
           : "${wasm_path:?srtool wasm not found}"
           cp -v "$wasm_path" wasm/subtensor.wasm
           cp -v runtime/subtensor-digest.json wasm/subtensor-digest.json
+          # A job output, so no other job of the run can replace it. Every job
+          # that uses the artifact compares it with this hash.
+          echo "wasm_sha256=$(sha256sum wasm/subtensor.wasm | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -303,12 +308,14 @@ jobs:
       - name: Compare with the train's runtime
         env:
           TRAIN_SPEC: ${{ needs.build.outputs.spec_version }}
+          built: ${{ needs.build.outputs.wasm_sha256 }}
           SPEC: ${{ needs.srtool-rebuild.outputs.spec_version }}
           verified: ${{ needs.srtool-rebuild.outputs.wasm_sha256 }}
           verified_digest: ${{ needs.srtool-rebuild.outputs.digest_sha256 }}
         run: |
           set -euo pipefail
           : "${verified:?the rebuild reported no hash}" "${verified_digest:?the rebuild reported no digest}"
+          : "${built:?the train build reported no hash}"
           train=$(sha256sum train-wasm/subtensor.wasm | cut -d ' ' -f 1)
           {
             echo "srtool verification (spec_version $SPEC): \`subtensor.wasm\` sha256"
@@ -317,6 +324,10 @@ jobs:
             echo "- GitHub-hosted build: \`$verified\`"
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
+          if [ "$train" != "$built" ]; then
+            echo "::error::the artifact has sha256 $train, but the train build reported $built"
+            status=1
+          fi
           if [ "$SPEC" != "$TRAIN_SPEC" ]; then
             echo "::error::spec_version differs: train build $TRAIN_SPEC, GitHub-hosted build $SPEC"
             status=1
@@ -382,6 +393,10 @@ jobs:
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
 
       # Guard: skip (successfully) if the chain already runs >= this spec.
       # This is what makes queued/stale trains no-op instead of failing.
@@ -491,6 +506,10 @@ jobs:
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
       - name: Check whether an upgrade is needed
         id: guard
         env:
@@ -923,6 +942,10 @@ jobs:
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
       - name: Check whether an upgrade is needed
         id: guard
         env:
@@ -1257,6 +1280,10 @@ jobs:
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
       - name: Read release facts
         id: facts
         run: |
@@ -1334,6 +1361,10 @@ jobs:
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
 
       - name: Wait until mainnet runs this runtime
         id: wait
@@ -1513,6 +1544,10 @@ jobs:
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
 
       # Built while the signatures are still missing, so only the upload is left
       # once the upgrade is live. The build reads this commit, not the chain.
