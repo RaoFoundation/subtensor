@@ -20,7 +20,7 @@ jobs:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: ./.github/actions/rust-setup
         with:
@@ -39,7 +39,7 @@ jobs:
           echo '<meta http-equiv=refresh content=0;url=node_subtensor_runtime/index.html>' > target/doc/index.html
 
       - name: Upload documentation
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: ./target/doc
 
@@ -55,4 +55,4 @@ jobs:
     steps:
       - name: Deploy documentation
         id: pages
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

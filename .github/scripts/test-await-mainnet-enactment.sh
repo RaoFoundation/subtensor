@@ -79,6 +79,7 @@ export WASM="$tmp/subtensor.wasm"
 export RELEASE_SHA="$release_sha"
 export RUNTIME_PROBE="$tmp/probe"
 export POLL_SECONDS=0
+export MAIN_EVERY=5
 export MOCK_PROBE_SEQUENCE="$tmp/sequence"
 export MOCK_PROBE_CALLS="$tmp/probe-calls"
 export MOCK_GH_CALLS="$tmp/gh-calls"

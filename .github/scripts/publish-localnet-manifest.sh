@@ -38,10 +38,13 @@ read_source() {
 amd64_source="$(read_source amd64)"
 arm64_source="$(read_source arm64)"
 
-tags=(
-  --tag "$IMAGE:$TAG"
-  --tag "$IMAGE:sha-$SHA"
-)
+tags=(--tag "$IMAGE:$TAG")
+# Only main's own push run writes the tag by which its images are reused.
+case "${MAIN_PUSH:-}" in
+  true) tags+=(--tag "$IMAGE:sha-$SHA") ;;
+  false) ;;
+  *) echo "MAIN_PUSH must be true or false" >&2; exit 1 ;;
+esac
 if [[ -n "$release_tag" ]]; then
   [[ "$release_tag" =~ ^v[0-9]+$ ]] || {
     echo "RELEASE_TAG must look like vN: $release_tag" >&2

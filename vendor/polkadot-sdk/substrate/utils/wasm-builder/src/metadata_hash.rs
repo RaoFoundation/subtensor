@@ -45,7 +45,7 @@ type HostFunctions = (
 /// [RFC78](https://polkadot-fellows.github.io/RFCs/approved/0078-merkleized-metadata.html).
 ///
 /// Returns the metadata hash.
-pub fn generate_metadata_hash(wasm: &Path, extra_info: MetadataExtraInfo) -> [u8; 32] {
+pub fn generate_metadata_hash(wasm: &Path, extra_info: &MetadataExtraInfo) -> [u8; 32] {
 	sp_tracing::try_init_simple();
 
 	let wasm = std::fs::read(wasm).expect("Wasm file was just created and should be readable.");
@@ -101,7 +101,7 @@ pub fn generate_metadata_hash(wasm: &Path, extra_info: MetadataExtraInfo) -> [u8
 		spec_name: runtime_version.spec_name.into(),
 		base58_prefix,
 		decimals: extra_info.decimals,
-		token_symbol: extra_info.token_symbol,
+		token_symbol: extra_info.token_symbol.clone(),
 	};
 
 	generate_metadata_digest(&metadata, extra_info)

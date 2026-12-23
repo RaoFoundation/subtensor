@@ -56,7 +56,7 @@ push to main
 Key properties:
 
 - **The runtime is built exactly once per train.** Promotion between networks
-  is a `setCode` extrinsic plus a smoke suite, never a rebuild — every network
+  is a `setCode` extrinsic plus a live check, never a rebuild — every network
   runs the identical wasm.
 - **The ship lever is the `spec_version` bump.** A merge without a bump builds
   and then no-ops at every deploy guard. This is why the Spec Version Check

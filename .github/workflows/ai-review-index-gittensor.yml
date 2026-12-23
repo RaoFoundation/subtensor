@@ -27,24 +27,25 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          # The pinned gittensor commit requires Python >= 3.12.
-          python-version: '3.12'
-
       - name: Install gittensor (pinned to immutable commit SHA)
         # Pin to a specific reviewed commit, never @main. Any update requires a
         # new PR that re-reviews the upstream changes between SHAs.
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          pip install 'git+https://github.com/entrius/gittensor.git@b9119169ac2c33b2f4c628af85acc9ed2d014bf9'
+          .github/scripts/install-tool.sh uv
+          commit=b9119169ac2c33b2f4c628af85acc9ed2d014bf9
+          git init -q "$RUNNER_TEMP/gittensor"
+          cd "$RUNNER_TEMP/gittensor"
+          git fetch -q --depth 1 https://github.com/entrius/gittensor.git "$commit"
+          git checkout -q FETCH_HEAD
+          # The commit's uv.lock has the hash of every package.
+          "$HOME/.local/bin/uv" sync --frozen --no-dev --python 3.12
 
       - name: Run indexer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BITTENSOR_NETWORK: finney
-        run: python .github/ai-review/index_gittensor.py
+        run: '"$RUNNER_TEMP/gittensor/.venv/bin/python" .github/ai-review/index_gittensor.py'
 
       - id: diff
         name: Detect changes

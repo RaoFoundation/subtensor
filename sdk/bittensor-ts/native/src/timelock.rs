@@ -8,10 +8,11 @@ use bittensor_core::timelock::constants;
 use bittensor_core::timelock::epoch_schedule::{self, EpochScheduleError, EpochScheduleState};
 use bittensor_core::timelock::{self, UserData, WeightsTlockPayload};
 use codec::{Decode, Encode};
-use napi::bindgen_prelude::{AsyncTask, BigInt, Buffer};
+use napi::bindgen_prelude::{AsyncTask, BigInt};
 use napi::{Env, Task};
 use napi_derive::napi;
 
+use crate::buffer::Buffer;
 use crate::errors::{invalid_arg, CoreResultExt, NapiResult};
 
 #[napi(object)]

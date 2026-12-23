@@ -27,4 +27,4 @@
 
 ### Deployment
 
-Pushes to `main` that touch `website/**` build and deploy to Vercel staging via the `Deploy Docs` workflow. Production promotion happens automatically in `watch-mainnet-release.yml` once a runtime release executes on chain.
+Pushes to `main` that touch `website/**` build and deploy to Vercel staging via the `Deploy Docs` workflow. Production promotion happens automatically in `watch-mainnet-release.yml` once a runtime release executes on chain. Vercel also builds each push to `main` itself and publishes it to production; `apps/bittensor-website/vercel.json` turns its builds off for every other branch.

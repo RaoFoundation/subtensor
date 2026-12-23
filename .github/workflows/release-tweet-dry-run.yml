@@ -20,7 +20,7 @@ jobs:
     name: Render release thread
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Render the thread into the job summary
@@ -45,7 +45,7 @@ jobs:
             jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Save the rendered thread and HTML preview
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-tweet-preview-${{ inputs.version }}
           path: |

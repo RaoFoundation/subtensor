@@ -16,7 +16,7 @@ validateManifestCoverage(shardManifest, tsTestsDir);
 
 const ownershipFix = [
     "Fix: edit ts-tests/e2e-suite-ownership.json.",
-    'Use owner="pull_request" plus a selector for PR E2E coverage, or owner="scheduled" plus selector=null.',
+    'Every suite runs on pull requests: use owner="pull_request" plus a selector.',
     "Then run: node ts-tests/scripts/validate-e2e-config.mjs && node ts-tests/scripts/test-e2e-shard-plan.mjs && .github/scripts/test-classify-typescript-e2e-changes.sh",
 ];
 const ownershipError = (summary, details = []) => {
@@ -57,7 +57,7 @@ for (const [suite, registration] of Object.entries(suiteOwnership.suites)) {
             `Found fields: ${fields.join(", ") || "none"}`,
         ]);
     }
-    if (registration.owner !== "pull_request" && registration.owner !== "scheduled") {
+    if (registration.owner !== "pull_request") {
         ownershipError(`suite "${suite}" has invalid owner ${JSON.stringify(registration.owner)}`);
     }
     if (!Array.isArray(registration.environments) || registration.environments.length === 0) {
@@ -92,17 +92,13 @@ for (const [suite, registration] of Object.entries(suiteOwnership.suites)) {
         }
         registeredEnvironments.push(environment);
     }
-    if (registration.owner === "pull_request") {
-        if (typeof registration.selector !== "string" || !/^[a-z][a-z0-9_]*$/.test(registration.selector)) {
-            ownershipError(`PR-owned suite "${suite}" has invalid selector ${JSON.stringify(registration.selector)}`);
-        }
-        if (pullRequestSelectors.has(registration.selector)) {
-            ownershipError(`PR selector "${registration.selector}" is assigned to more than one suite`);
-        }
-        pullRequestSelectors.add(registration.selector);
-    } else if (registration.selector !== null) {
-        ownershipError(`scheduled suite "${suite}" must use selector=null`);
+    if (typeof registration.selector !== "string" || !/^[a-z][a-z0-9_]*$/.test(registration.selector)) {
+        ownershipError(`PR-owned suite "${suite}" has invalid selector ${JSON.stringify(registration.selector)}`);
     }
+    if (pullRequestSelectors.has(registration.selector)) {
+        ownershipError(`PR selector "${registration.selector}" is assigned to more than one suite`);
+    }
+    pullRequestSelectors.add(registration.selector);
 }
 const configuredEnvironments = baseConfig.environments.map(({ name }) => name).sort();
 registeredEnvironments.sort();
