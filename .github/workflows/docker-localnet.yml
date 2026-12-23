@@ -313,14 +313,16 @@ jobs:
           PLATFORM_IMAGE: ${{ needs.setup.outputs.image }}:build-${{ needs.setup.outputs.publication_id }}-${{ matrix.platform.arch }}
           ARCH: ${{ matrix.platform.arch }}
         run: |
+          set -o pipefail
           # One failed layer upload must not waste the build, which takes over an hour.
           for attempt in 1 2 3; do
-            docker push "$PLATFORM_IMAGE" && break
+            docker push "$PLATFORM_IMAGE" | tee push.log && break
             [ "$attempt" -lt 3 ] || { echo "::error::could not push $PLATFORM_IMAGE after $attempt attempts"; exit 1; }
             sleep $((attempt * 10))
           done
-          manifest="$(docker buildx imagetools inspect "$PLATFORM_IMAGE" --format '{{json .Manifest}}')"
-          digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$manifest")"
+          # From the push itself: somebody could move the tag before it is read again.
+          digest="$(sed -nE 's/^.*: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' push.log)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           mkdir -p image-descriptors
           printf '%s@%s\n' "$IMAGE" "$digest" > "image-descriptors/$ARCH.txt"
 
