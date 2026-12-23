@@ -17,7 +17,7 @@ import {
     createEthersWallet,
     disableWhiteListCheck,
     ethAddressToH160,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getBalance,
     getEthBalance,
@@ -97,9 +97,11 @@ describeSuite({
             ethWallet2 = createEthersWallet(provider);
 
             signer = generateKeyringPair("sr25519");
-            await forceSetBalance(api, convertPublicKeyToSs58(signer.publicKey));
-            await forceSetBalance(api, convertH160ToSS58(ethWallet.address));
-            await forceSetBalance(api, convertH160ToSS58(ethWallet2.address));
+            await forceSetBalances(api, [
+                convertPublicKeyToSs58(signer.publicKey),
+                convertH160ToSS58(ethWallet.address),
+                convertH160ToSS58(ethWallet2.address),
+            ]);
             await disableWhiteListCheck(api, true);
             await waitForFinalizedBlocks(api, 1);
         }, 300000);

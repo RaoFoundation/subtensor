@@ -5,6 +5,7 @@ import { u8aToHex } from "@polkadot/util";
 
 import { connectApi } from "../lib/api.js";
 import { createTempLogger } from "../lib/file-log.js";
+import { runMain } from "../lib/run.js";
 
 const WS_ENDPOINT = process.env.WS_ENDPOINT ?? "ws://127.0.0.1:9944";
 const RUN_ID = process.env.LOCK_DUST_RUN_ID ?? `run${Date.now()}p${process.pid}`;
@@ -151,9 +152,9 @@ async function runTwoColdkeyDustAggregateScenario() {
   console.log("coldkey1 alpha added:", coldkey1Alpha.toString());
   console.log("coldkey2 alpha added:", coldkey2Alpha.toString());
 
-  await Promise.all([
-    lockStake(testColdkey1, lockHotkey, netuid, ONE_ALPHA),
-    lockStake(testColdkey2, lockHotkey, netuid, DUST_AGGREGATE_LOCK_AMOUNT),
+  await lockStakesInOneBlock(lockHotkey, netuid, [
+    [testColdkey1, ONE_ALPHA],
+    [testColdkey2, DUST_AGGREGATE_LOCK_AMOUNT],
   ]);
 
   const aggregateAfterLocks = await requireAggregateLock(
@@ -301,11 +302,7 @@ function blocksBetween(from, to) {
   return Number(to - from);
 }
 
-main().catch(async (error) => {
-  await logger.error(error);
-  await logger.flush();
-  process.exit(1);
-});
+runMain(main, logger);
 
 function assertMetadataAvailable() {
   const missing = [
@@ -445,14 +442,28 @@ async function lockStake(signer, hotkey, netuid, amount) {
     api.tx.subtensorModule.lockStake(hotkey, netuid, amount),
     "lockStake dust amount"
   );
-  assertEvent(result.events, "StakeLocked", ({ event }) => {
-    const [, eventHotkey, eventNetuid, eventAmount] = event.data;
-    return (
-      eventHotkey.toString() === hotkey &&
-      eventNetuid.toNumber() === netuid &&
-      eventAmount.toBigInt() === amount
-    );
-  });
+  assertStakeLockedEvent(result.events, signer.address, hotkey, netuid, amount);
+}
+
+// The comparisons that follow need both locks in the same block. Sent as two transactions they can
+// land in neighbouring blocks. The second lock then rolls the aggregate forward first, which truncates
+// it by one unit (or clears it, if it held only the dust), and from there on coldkey1's row decays
+// over one block more than its share of the aggregate.
+async function lockStakesInOneBlock(hotkey, netuid, locks) {
+  const calls = locks.map(([signer, amount]) =>
+    api.tx.utility.dispatchAs(
+      { system: { Signed: signer.address } },
+      api.tx.subtensorModule.lockStake(hotkey, netuid, amount)
+    )
+  );
+  const result = await submitAndWait(
+    fundSource,
+    api.tx.sudo.sudo(api.tx.utility.batchAll(calls)),
+    "lockStake for both coldkeys"
+  );
+  for (const [signer, amount] of locks) {
+    assertStakeLockedEvent(result.events, signer.address, hotkey, netuid, amount);
+  }
 }
 
 async function requireLock(coldkey, netuid, hotkey, label) {
@@ -545,6 +556,18 @@ function structField(value, ...names) {
     if (field) return field;
   }
   throw new Error(`could not decode field ${names.join("/")} from ${value.toString()}`);
+}
+
+function assertStakeLockedEvent(events, coldkey, hotkey, netuid, amount) {
+  assertEvent(events, "StakeLocked", ({ event }) => {
+    const [eventColdkey, eventHotkey, eventNetuid, eventAmount] = event.data;
+    return (
+      eventColdkey.toString() === coldkey &&
+      eventHotkey.toString() === hotkey &&
+      eventNetuid.toNumber() === netuid &&
+      eventAmount.toBigInt() === amount
+    );
+  });
 }
 
 function assertStakeAddedEvent(events, hotkey, netuid) {
@@ -643,7 +666,7 @@ async function waitForNextFinalizedBlock(previous) {
     if (current > previous) {
       return current;
     }
-    await sleep(1_000);
+    await sleep(100);
   }
   throw new Error(`timed out waiting for finalized block after ${previous}`);
 }

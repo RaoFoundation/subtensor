@@ -5,6 +5,7 @@ import { u8aToHex } from "@polkadot/util";
 
 import { connectApi } from "../lib/api.js";
 import { createTempLogger } from "../lib/file-log.js";
+import { runMain } from "../lib/run.js";
 import { assertIssuanceMatch } from "../lib/issuance.js";
 
 const WS_ENDPOINT = process.env.WS_ENDPOINT ?? "ws://127.0.0.1:9944";
@@ -79,11 +80,7 @@ async function main() {
   }
 }
 
-main().catch(async (error) => {
-  await logger.error(error);
-  await logger.flush();
-  process.exit(1);
-});
+runMain(main, logger);
 
 function assertMetadataAvailable() {
   if (!api.query.swap?.balancerTaoReservoir && !api.query.swap?.balancerAlphaReservoir) {

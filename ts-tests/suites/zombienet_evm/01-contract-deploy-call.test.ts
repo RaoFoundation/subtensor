@@ -23,6 +23,7 @@ import {
     createEthersWallet,
     disableWhiteListCheck,
     forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getBalance,
     getProxies,
@@ -97,8 +98,10 @@ describeSuite({
             coldkey = generateKeyringPair("sr25519");
 
             await sudoSetLockReductionInterval(api, 1);
-            await forceSetBalance(api, convertPublicKeyToSs58(hotkey.publicKey));
-            await forceSetBalance(api, convertPublicKeyToSs58(coldkey.publicKey));
+            await forceSetBalances(api, [
+                convertPublicKeyToSs58(hotkey.publicKey),
+                convertPublicKeyToSs58(coldkey.publicKey),
+            ]);
 
             netuid = await addNewSubnetwork(api, hotkey, coldkey);
             await startCall(api, netuid, coldkey);
