@@ -20,6 +20,8 @@ AccountId32 = Any
 AdjustmentDirection = Any
 AlphaBalance = Any
 Attestation = Any
+AttestationPolicy = Any
+AttestationProof = Any
 BTreeSet = Any
 BasketRules = Any
 BasketTradePriceReference = Any
@@ -2455,6 +2457,11 @@ class Rails:
         return Call('Rails', 'attest', {'attestation': attestation, 'signature': signature})
 
     @staticmethod
+    def attest_with_proof(attestation: 'Attestation', proof: 'AttestationProof') -> Call:
+        'An attestation of a bridge validator with any proof that the policy takes ([`AttestationPolicy`]), as [`Pallet::attest`] otherwise.'
+        return Call('Rails', 'attest_with_proof', {'attestation': attestation, 'proof': proof})
+
+    @staticmethod
     def bridge_lock_gamma(hotkey: 'AccountId32', netuid: 'NetUid', dest_chain: 'OriginChain', recipient: 'BridgeRecipient', amount: 'GammaBalance') -> Call:
         "Reserved for lock-and-mint, which is not in this version: always fails.  It will move `amount` of the signer's gamma at `hotkey` on `netuid` into the escrow of `dest_chain` ([`BridgeEscrow`]) and have the wrapped gamma minted to `recipient` there. The call keeps its index and its arguments until then, so that it can be switched on without a change that breaks callers."
         return Call('Rails', 'bridge_lock_gamma', {'hotkey': hotkey, 'netuid': netuid, 'dest_chain': dest_chain, 'recipient': recipient, 'amount': amount})
@@ -2476,7 +2483,7 @@ class Rails:
 
     @staticmethod
     def harvest_tao() -> Call:
-        "Claims what the TAO vault's stake earned and sends the bridges the totals. Anyone, unless the hub is paused."
+        "Claims what the TAO vault's stake earned and sends the bridges the totals. Anyone, unless the hub is paused, once in [`TaoHarvestPeriod`] blocks and at least [`MIN_TAO_HARVEST_GAP`] blocks after the last harvest: each harvest sends every bridge a message and locks what it brought for a basket period, so a harvest in every block would fill the queues and hold the yield back."
         return Call('Rails', 'harvest_tao', {})
 
     @staticmethod
@@ -2506,7 +2513,7 @@ class Rails:
 
     @staticmethod
     def remove_bridge_authority(key: 'H160') -> Call:
-        'Removes a bridge validator. Only the admin. A threshold above the number of validators left falls to that number.'
+        'Removes a bridge validator. Only the admin. A threshold above the number of validators left falls to that number. The last validator stays: add another first.'
         return Call('Rails', 'remove_bridge_authority', {'key': key})
 
     @staticmethod
@@ -2518,6 +2525,11 @@ class Rails:
     def set_alpha_token_code(bridge: 'u32', code: 'H256') -> Call:
         'Sets the keccak hash of the creation code of the alpha token that the portal of `bridge` creates (`keccak256(type(AlphaToken).creationCode)`). With it the hub knows where each token will be, and lists markets on the bridge by itself. Only the admin.'
         return Call('Rails', 'set_alpha_token_code', {'bridge': bridge, 'code': code})
+
+    @staticmethod
+    def set_attestation_policy(policy: 'AttestationPolicy') -> Call:
+        'Sets which proofs of attestation the hub takes. Only the admin. A policy that asks for post-quantum signatures needs a key for every bridge validator.'
+        return Call('Rails', 'set_attestation_policy', {'policy': policy})
 
     @staticmethod
     def set_basket_blocked(validator: 'AccountId32', blocked: 'bool') -> Call:
@@ -2605,6 +2617,11 @@ class Rails:
         return Call('Rails', 'set_paused', {'paused': paused})
 
     @staticmethod
+    def set_pq_key(validator: 'H160', key: 'Any') -> Call:
+        'Sets the post-quantum key of the bridge validator `validator`, or removes it. Only the admin. While the policy asks for post-quantum signatures, a validator of the set keeps one.'
+        return Call('Rails', 'set_pq_key', {'validator': validator, 'key': key})
+
+    @staticmethod
     def set_tao_cap(bridge: 'u32', cap: 'TaoBalance') -> Call:
         'Sets the most canonical TAO the spoke of `bridge` may have outstanding.'
         return Call('Rails', 'set_tao_cap', {'bridge': bridge, 'cap': cap})
@@ -2626,5 +2643,5 @@ class Rails:
 
     @staticmethod
     def start(target: 'StartTarget') -> Call:
-        'Starts the bridges of `target`: every bridge, those of one chain, or one. Only the admin. A bridge starts disabled on Bittensor and on its chain; from this call the hub takes its orders, and the portal takes orders once the start message that this queues reaches it. Fails if no bridge of the target was waiting to start.'
+        "Starts the bridges of `target`: every bridge, those of one chain, or one. Only the admin. A bridge starts disabled on Bittensor and on its chain; from this call the hub takes its orders, and the portal takes orders once the start message that this queues reaches it, with the chain's limits and the bridge's first order slots. A bridge starts once: a bridge that a guardian disabled after its start stays disabled. Fails if no bridge of the target was waiting to start, or if no bridge validator is set."
         return Call('Rails', 'start', {'target': target})

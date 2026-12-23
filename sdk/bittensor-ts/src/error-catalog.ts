@@ -2437,71 +2437,71 @@ export const CHAIN_ERROR_CATALOG = [
     "palletIndex": 7,
     "errorIndex": 210,
     "pallet": "SubtensorModule",
-    "name": "TooManyIndexSubnets",
-    "docs": "No more subnets can have an index hotkey."
-  },
-  {
-    "palletIndex": 7,
-    "errorIndex": 211,
-    "pallet": "SubtensorModule",
-    "name": "ParentKeysTooLong",
-    "docs": "The chain has a list of parents that is longer than an index hotkey can read, or its lists were not measured yet, so no index can open."
-  },
-  {
-    "palletIndex": 7,
-    "errorIndex": 212,
-    "pallet": "SubtensorModule",
     "name": "HotkeyStillInUse",
     "docs": "The hotkey still has stake, a registration, a relationship or a position."
   },
   {
     "palletIndex": 7,
-    "errorIndex": 213,
+    "errorIndex": 211,
     "pallet": "SubtensorModule",
     "name": "NewColdKeyIsSameWithOld",
     "docs": "The new coldkey is the same as the old one."
   },
   {
     "palletIndex": 7,
-    "errorIndex": 214,
+    "errorIndex": 212,
     "pallet": "SubtensorModule",
     "name": "ColdkeySwapDestinationHasLendingPositions",
     "docs": "The destination coldkey of a coldkey swap holds an open lending position. The swap is refused when it is requested with its destination in clear and when it is carried out; nothing moves."
   },
   {
     "palletIndex": 7,
-    "errorIndex": 215,
+    "errorIndex": 213,
     "pallet": "SubtensorModule",
     "name": "LendingSwapNotFilled",
     "docs": "A lending swap leg was filled only in part: the pool hit its price limit before it took the whole amount."
   },
   {
     "palletIndex": 7,
-    "errorIndex": 216,
+    "errorIndex": 214,
     "pallet": "SubtensorModule",
     "name": "BasketSellAllowanceExceeded",
     "docs": "A validator `swap_basket` sale of this subnet's alpha would extract more TAO than the fund's remaining inflation-matched sell allowance (banked while the fund held live alpha as subnet inflation accrued; see `SubnetBasketSellRate`). Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount. Staker `claim_root` claims are not blocked by this allowance (they still debit realized TAO from it, saturating at 0); dissolution is exempt."
   },
   {
     "palletIndex": 7,
-    "errorIndex": 217,
+    "errorIndex": 215,
     "pallet": "SubtensorModule",
     "name": "InvalidPoolLiquidityTaxBps",
     "docs": "Pool liquidity tax bps exceeds 10_000 (100%/yr)."
   },
   {
     "palletIndex": 7,
-    "errorIndex": 218,
+    "errorIndex": 216,
     "pallet": "SubtensorModule",
     "name": "InvalidStakerYieldHalfLife",
     "docs": "Staker-yield EMA half-life must be at least one block."
   },
   {
     "palletIndex": 7,
-    "errorIndex": 219,
+    "errorIndex": 217,
     "pallet": "SubtensorModule",
     "name": "SubnetOwnerRemarkTooLong",
     "docs": "The subnet owner remark exceeds the maximum allowed byte length (256 bytes)."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 218,
+    "pallet": "SubtensorModule",
+    "name": "TooManyIndexSubnets",
+    "docs": "No more subnets can have an index hotkey."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 219,
+    "pallet": "SubtensorModule",
+    "name": "ParentKeysTooLong",
+    "docs": "The chain has a list of parents that is longer than an index hotkey can read, or its lists were not measured yet, so no index can open."
   },
   {
     "palletIndex": 11,
@@ -5064,6 +5064,34 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "Rails",
     "name": "BasketClosed",
     "docs": "The basket takes sales only: its validator left root or is on the blocklist, or the basket holds more than one validator, as the baskets the admin opened before the hub opened them by itself."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 52,
+    "pallet": "Rails",
+    "name": "LastAuthority",
+    "docs": "The last bridge validator cannot be removed: no set could sign the message that tells the portals, and a portal takes no set without a validator."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 53,
+    "pallet": "Rails",
+    "name": "NoAuthorities",
+    "docs": "No bridge validator is set: no message could be signed."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 54,
+    "pallet": "Rails",
+    "name": "HarvestTooSoon",
+    "docs": "The TAO vault was harvested too recently."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 55,
+    "pallet": "Rails",
+    "name": "PqKeyMissing",
+    "docs": "The policy asks for post-quantum signatures, and a bridge validator has no post-quantum key."
   }
 ] as const
 

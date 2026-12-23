@@ -410,6 +410,7 @@ export const storage = Object.freeze({
     GammaSpent: ["SubtensorModule", "GammaSpent"] as const,
     GammaBalances: ["SubtensorModule", "GammaBalances"] as const,
     GammaSpentByPayer: ["SubtensorModule", "GammaSpentByPayer"] as const,
+    TaoIndexOpen: ["SubtensorModule", "TaoIndexOpen"] as const,
     IndexSubnets: ["SubtensorModule", "IndexSubnets"] as const,
     IndexRefreshedAt: ["SubtensorModule", "IndexRefreshedAt"] as const,
     LongestParentKeys: ["SubtensorModule", "LongestParentKeys"] as const,
@@ -689,6 +690,8 @@ export const storage = Object.freeze({
     Deliveries: ["Rails", "Deliveries"] as const,
     Tree: ["Rails", "Tree"] as const,
     BridgeAuthorities: ["Rails", "BridgeAuthorities"] as const,
+    PqKeys: ["Rails", "PqKeys"] as const,
+    AttestationPolicyOf: ["Rails", "AttestationPolicyOf"] as const,
     BridgeThreshold: ["Rails", "BridgeThreshold"] as const,
     AuthorityEpoch: ["Rails", "AuthorityEpoch"] as const,
     AuthoritySets: ["Rails", "AuthoritySets"] as const,
@@ -714,6 +717,7 @@ export const storage = Object.freeze({
     ReportedTotals: ["Rails", "ReportedTotals"] as const,
     PendingTotals: ["Rails", "PendingTotals"] as const,
     TotalsWalk: ["Rails", "TotalsWalk"] as const,
+    TotalsBasketWalk: ["Rails", "TotalsBasketWalk"] as const,
     Markets: ["Rails", "Markets"] as const,
     DissolvedPot: ["Rails", "DissolvedPot"] as const,
     AlphaSupply: ["Rails", "AlphaSupply"] as const,
@@ -1727,6 +1731,7 @@ export const calls = Object.freeze({
     add_bridge_authority(key: string | Uint8Array): GeneratedCall { return ["Rails", "add_bridge_authority", { "key": key }] },
     adopt_tao_reserve(): GeneratedCall { return ["Rails", "adopt_tao_reserve", {  }] },
     attest(attestation: ScaleValue, signature: ScaleValue): GeneratedCall { return ["Rails", "attest", { "attestation": attestation, "signature": signature }] },
+    attest_with_proof(attestation: ScaleValue, proof: ScaleValue): GeneratedCall { return ["Rails", "attest_with_proof", { "attestation": attestation, "proof": proof }] },
     bridge_lock_gamma(hotkey: string | Uint8Array, netuid: number, dest_chain: ScaleValue, recipient: ScaleValue, amount: ScaleValue): GeneratedCall { return ["Rails", "bridge_lock_gamma", { "hotkey": hotkey, "netuid": netuid, "dest_chain": dest_chain, "recipient": recipient, "amount": amount }] },
     bridge_out(bridge: number, source: ScaleValue, amount: bigint | number | string, destination: ScaleValue, min_out: bigint | number | string): GeneratedCall { return ["Rails", "bridge_out", { "bridge": bridge, "source": source, "amount": amount, "destination": destination, "min_out": min_out }] },
     grant_slots(bridge: number): GeneratedCall { return ["Rails", "grant_slots", { "bridge": bridge }] },
@@ -1740,6 +1745,7 @@ export const calls = Object.freeze({
     remove_bridge_authority(key: string | Uint8Array): GeneratedCall { return ["Rails", "remove_bridge_authority", { "key": key }] },
     send_bridge_limits(bridge: number, netuid: ScaleValue): GeneratedCall { return ["Rails", "send_bridge_limits", { "bridge": bridge, "netuid": netuid }] },
     set_alpha_token_code(bridge: number, code: string | Uint8Array): GeneratedCall { return ["Rails", "set_alpha_token_code", { "bridge": bridge, "code": code }] },
+    set_attestation_policy(policy: ScaleValue): GeneratedCall { return ["Rails", "set_attestation_policy", { "policy": policy }] },
     set_basket_blocked(validator: string | Uint8Array, blocked: boolean): GeneratedCall { return ["Rails", "set_basket_blocked", { "validator": validator, "blocked": blocked }] },
     set_basket_cap(basket: number, cap: bigint | number | string): GeneratedCall { return ["Rails", "set_basket_cap", { "basket": basket, "cap": cap }] },
     set_basket_rules(rules: ScaleValue): GeneratedCall { return ["Rails", "set_basket_rules", { "rules": rules }] },
@@ -1757,6 +1763,7 @@ export const calls = Object.freeze({
     set_market_rules(rules: ScaleValue): GeneratedCall { return ["Rails", "set_market_rules", { "rules": rules }] },
     set_max_order_slots(bridge: number, max: number): GeneratedCall { return ["Rails", "set_max_order_slots", { "bridge": bridge, "max": max }] },
     set_paused(paused: boolean): GeneratedCall { return ["Rails", "set_paused", { "paused": paused }] },
+    set_pq_key(validator: string | Uint8Array, key: ScaleValue): GeneratedCall { return ["Rails", "set_pq_key", { "validator": validator, "key": key }] },
     set_tao_cap(bridge: number, cap: bigint | number | string): GeneratedCall { return ["Rails", "set_tao_cap", { "bridge": bridge, "cap": cap }] },
     set_tao_harvest_period(period: number): GeneratedCall { return ["Rails", "set_tao_harvest_period", { "period": period }] },
     set_totals_policy(policy: ScaleValue): GeneratedCall { return ["Rails", "set_totals_policy", { "policy": policy }] },
@@ -5480,6 +5487,14 @@ export const callDescriptors = [
   },
   {
     "pallet": "Rails",
+    "function": "attest_with_proof",
+    "args": [
+      "attestation",
+      "proof"
+    ]
+  },
+  {
+    "pallet": "Rails",
     "function": "bridge_lock_gamma",
     "args": [
       "hotkey",
@@ -5583,6 +5598,13 @@ export const callDescriptors = [
     "args": [
       "bridge",
       "code"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_attestation_policy",
+    "args": [
+      "policy"
     ]
   },
   {
@@ -5714,6 +5736,14 @@ export const callDescriptors = [
     "function": "set_paused",
     "args": [
       "paused"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "set_pq_key",
+    "args": [
+      "validator",
+      "key"
     ]
   },
   {

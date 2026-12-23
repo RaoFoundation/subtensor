@@ -14,7 +14,7 @@ opens it at the oracle's price; root makes it.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L484-L494) |
+| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L489-L499) |
 
 ## Parameters
 
@@ -67,7 +67,7 @@ result = sub.execute_tool("add_pool_liquidity", {...}, wallet)
 
 ## On-chain implementation
 
-`LiquidityBook.add_liquidity` — [`pallets/liquidity-book/src/lib.rs#L486`](/code/pallets/liquidity-book/src/lib.rs#L484-L494):
+`LiquidityBook.add_liquidity` — [`pallets/liquidity-book/src/lib.rs#L491`](/code/pallets/liquidity-book/src/lib.rs#L489-L499):
 
 ```rust
 #[pallet::call_index(0)]
@@ -83,6 +83,6 @@ pub fn add_liquidity(
 }
 ```
 
-Delegates to [`do_add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L734).
+Delegates to [`do_add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L783).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

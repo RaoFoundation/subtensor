@@ -46,14 +46,14 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Storage [`LiquidityBook.Enabled`](/code/pallets/liquidity-book/src/lib.rs#L346)
-- Storage [`LiquidityBook.ReserveTao`](/code/pallets/liquidity-book/src/lib.rs#L350)
-- Storage [`LiquidityBook.ReserveTusd`](/code/pallets/liquidity-book/src/lib.rs#L354)
-- Storage [`LiquidityBook.ActiveId`](/code/pallets/liquidity-book/src/lib.rs#L358)
-- Storage [`LiquidityBook.Fees`](/code/pallets/liquidity-book/src/lib.rs#L375)
-- Storage [`LiquidityBook.Caps`](/code/pallets/liquidity-book/src/lib.rs#L383)
+- Storage [`LiquidityBook.Enabled`](/code/pallets/liquidity-book/src/lib.rs#L351)
+- Storage [`LiquidityBook.ReserveTao`](/code/pallets/liquidity-book/src/lib.rs#L355)
+- Storage [`LiquidityBook.ReserveTusd`](/code/pallets/liquidity-book/src/lib.rs#L359)
+- Storage [`LiquidityBook.ActiveId`](/code/pallets/liquidity-book/src/lib.rs#L363)
+- Storage [`LiquidityBook.Fees`](/code/pallets/liquidity-book/src/lib.rs#L380)
+- Storage [`LiquidityBook.Caps`](/code/pallets/liquidity-book/src/lib.rs#L388)
 - Runtime API [`LiquidityBookApi.spot_price`](/code/pallets/lending/src/positions.rs#L159-L161)
-- Runtime API [`LiquidityBookApi.twap_price`](/code/runtime/src/lib.rs#L3825-L3827)
+- Runtime API [`LiquidityBookApi.twap_price`](/code/runtime/src/lib.rs#L3837-L3839)
 - Constant `LiquidityBook.BinStep`
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.
