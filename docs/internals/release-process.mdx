@@ -138,6 +138,7 @@ chain that stops at the upgrade therefore fails the check.
 ### The mainnet multisig ceremony
 
 CI never upgrades mainnet directly. Before any on-chain action, the train
+checks that its key, multisig proxy and balance allow the proposal, and
 reserves the immutable `v<spec_version>` tag at the exact source commit. Its
 final job then submits a **multisig proposal**: the CI key is one half of a
 2-of-2 deployment multisig that holds a `SudoUncheckedSetCode` proxy on the

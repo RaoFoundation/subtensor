@@ -6,6 +6,9 @@
 # key (ml-dsa-44, ml-dsa-65, slh-dsa-shake-128s) depending on PqKeys.PqKeyOf[ci_address].
 #
 # Usage: CI_SEED=<seed-or-mnemonic> python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]
+#        CI_SEED=<seed-or-mnemonic> python propose-upgrade-multisig.py --check <wsUrl>
+# --check stops before the wasm is read: it only verifies that the key, its
+# multisig proxy and its balance allow the proposal, and submits nothing.
 import asyncio
 import hashlib
 import json
@@ -79,14 +82,16 @@ def _proxy_type_name(raw_proxy_type: Any) -> str:
 
 
 async def main() -> None:
-    if len(sys.argv) not in (3, 4) or not sys.argv[1] or not sys.argv[2]:
+    args = sys.argv[1:]
+    check_only = args[:1] == ["--check"]
+    if check_only:
+        args = args[1:]
+    if len(args) not in ((1,) if check_only else (2, 3)) or not all(args[:2]):
         fail(
-            "Usage: CI_SEED=<seed> "
-            "python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]"
+            "Usage: CI_SEED=<seed> python propose-upgrade-multisig.py "
+            "(--check <wsUrl> | <wsUrl> <wasmPath> [blobOutPath])"
         )
-    ws_url = sys.argv[1]
-    wasm_path = sys.argv[2]
-    blob_file_path = (sys.argv[3] if len(sys.argv) > 3 else "") or "./proxy_proxy_blob.hex"
+    ws_url = args[0]
     require_seed("CI_SEED")
 
     # Like propose-upgrade-multisig.js: the CI account is whatever CI_SEED
@@ -152,6 +157,12 @@ async def main() -> None:
                 f"{required} rao for the multisig deposit plus fees — fund it and re-run"
             )
 
+        if check_only:
+            print("The CI key can submit the proposal. Nothing was submitted.")
+            return
+
+        wasm_path = args[1]
+        blob_file_path = (args[2] if len(args) > 2 else "") or "./proxy_proxy_blob.hex"
         with open(wasm_path, "rb") as handle:
             wasm = handle.read()
         print(f"WASM file size (hex): {len(wasm)} bytes")

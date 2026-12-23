@@ -955,6 +955,17 @@ jobs:
         working-directory: .github/scripts/deploy
         run: npm ci --ignore-scripts
 
+      # A key that cannot propose must stop the job before the release tag is
+      # reserved. Submits nothing.
+      - name: Check the CI key
+        if: steps.guard.outputs.should_propose == 'true'
+        working-directory: .github/scripts/deploy
+        env:
+          CI_SEED: ${{ secrets.MAINNET_CI_SEED }}
+          MAINNET_CI_ADDRESS: ${{ vars.MAINNET_CI_ADDRESS }}
+        run: |
+          "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" propose-upgrade-multisig.py --check ${{ env.MAINNET_WS }}
+
       # Reserve the release identity before any on-chain side effect. Tag
       # rules make v<spec> immutable; a retry from the same commit is safe,
       # while changed code must bump spec_version rather than retargeting a
