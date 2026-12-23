@@ -1,0 +1,13 @@
+{
+  "kind": "runtime",
+  "spec_version": 603,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v603-upgrade/page.tsx",
+  "public_path": "/releases/v603-upgrade",
+  "audiences": [
+    "subnet owners",
+    "validators",
+    "wallets and indexers",
+    "SDK developers"
+  ],
+  "summary": "Release 603 advances the runtime from spec 602 to spec 603 (keeping transaction version 3). It restores credited flow when a short is closed or defaulted: pending covers no longer subtract from reported U or R (while still counting toward the short open-interest cap), and FlowCoverCapBps credit is clamped to at most 100% of the remaining opening debit for both short covers and cash-borrow repayments. It also closes the circular gamma loophole: emission-funded gamma sales debit FlowNet via flow_borrow_out without retiring U.withheld, so two subnets cannot mint credited flow by spending emissions on each other's gamma against pending inflows. No storage migration; existing pending covers raise each subnet's credited flow at upgrade. FlowGateEnabled remains off until governance enables it. Fixes https://github.com/RaoFoundation/subtensor/issues/3564."
+}

@@ -653,7 +653,7 @@ fn a_surplus_sent_to_custody_goes_back_to_the_holder_at_the_close() {
 }
 
 #[test]
-fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
+fn mint_and_lift_covers_restore_r_without_positive_round_trip_flow() {
     use crate::{ShortFlowOpened, ShortFunding, types::ShortKind};
     use pallet_subtensor::{FlowNet, MONTH_BLOCKS};
     use substrate_fixed::types::{I96F32, U64F64};
@@ -677,18 +677,29 @@ fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
                 assert!(debit < 0);
                 assert_ok!(close(alice(), net, u64::MAX));
                 assert!(!ShortFlowOpened::<Test>::contains_key(net, alice()));
-                let (after, pending, credit) = SubtensorModule::credited_flow(net);
-                assert_eq!(after, debit + pending.to_num::<i128>());
-                assert_eq!(credit, I96F32::from_num(debit));
+                let (after, reported_u, credit) = SubtensorModule::credited_flow(net);
+                // Closing restores R: covers credit N but do not enter reported U.
+                assert_eq!(reported_u, U64F64::default());
+                assert!(after > debit);
+                assert!(after <= 0);
+                assert_eq!(credit, I96F32::from_num(after));
                 assert_eq!(FlowNet::<Test>::get(net), after);
-                assert!(pending > U64F64::default());
-                assert!(pending <= U64F64::from_num(-debit));
-                assert!(credit < I96F32::default());
+                // Cover credit is capped at the remaining opening debit, so a round
+                // trip cannot leave positive credited flow from the cover alone.
+                assert!(credit <= I96F32::default());
+                // Pending covers become live for the OI cap on the following block.
+                System::set_block_number(now + 1);
+                let pending = SubtensorModule::pending_short_covers(net);
+                assert!(pending > 0);
+                assert!(u128::from(pending) <= (-debit) as u128);
                 System::set_block_number(now + MONTH_BLOCKS);
                 let (matured, left, _) = SubtensorModule::credited_flow(net);
                 let d = (-0.5_f64).exp();
-                let p = pending.to_num::<f64>();
-                assert!((left.to_num::<f64>() - p * d * d * d).abs() < 0.01);
+                let aged = SubtensorModule::pending_short_covers(net);
+                assert_eq!(left, U64F64::default());
+                // Covers keep decaying for the OI cap even though they no longer enter U.
+                assert!(aged < pending);
+                assert!(aged as f64 > pending as f64 * d * d * d * 0.9);
                 assert!((matured as f64 - (after as f64 * d)).abs() < 2.0);
                 assert!(matured as f64 > debit as f64 * d);
                 for day in 1..=900 {
@@ -697,6 +708,7 @@ fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
                 }
                 System::set_block_number(now + 90 * MONTH_BLOCKS);
                 assert_eq!(SubtensorModule::credited_flow(net).2, I96F32::default());
+                assert_eq!(SubtensorModule::pending_short_covers(net), 0);
             });
         }
     }
@@ -720,10 +732,13 @@ fn default_buy_backs_leave_pending_cover_mass_for_both_funding_modes() {
             run_lending_to(at);
             assert!(position(alice(), net).is_none());
             assert!(!ShortFlowOpened::<Test>::contains_key(net, alice()));
-            let (net_flow, pending, credit) = SubtensorModule::credited_flow(net);
+            let (net_flow, reported_u, credit) = SubtensorModule::credited_flow(net);
             assert!(net_flow <= 0);
-            assert!(pending > U64F64::default());
-            assert!(credit < I96F32::from_num(net_flow));
+            // Covers remain for the OI cap but do not enter reported U or R.
+            assert_eq!(reported_u, U64F64::default());
+            assert_eq!(credit, I96F32::from_num(net_flow));
+            step_lending(1);
+            assert!(SubtensorModule::pending_short_covers(net) > 0);
         });
     }
 }
@@ -749,7 +764,8 @@ fn minimum_interest_and_pending_covers_limit_consecutive_short_churn() {
             assert!(quote.interest > 0);
             let before = SubtensorModule::credited_flow(net).2;
             assert_ok!(close(alice(), net, u64::MAX));
-            assert_eq!(SubtensorModule::credited_flow(net).2, before);
+            // Closing restores credited flow; pending covers still consume OI-cap room.
+            assert!(SubtensorModule::credited_flow(net).2 > before);
             step_lending(1);
             assert!(Lending::short_cap_counted(net) > 0);
         }
@@ -762,6 +778,33 @@ fn minimum_interest_and_pending_covers_limit_consecutive_short_churn() {
             0
         );
     });
+}
+
+#[test]
+fn a_short_round_trip_leaves_credited_flow_unchanged() {
+    use crate::{ShortFunding, types::ShortKind};
+
+    for kind in [ShortKind::Mint, ShortKind::Lift] {
+        new_test_ext().execute_with(|| {
+            ShortFunding::<Test>::put(kind);
+            let net = lending_subnet();
+            SubtensorModule::start_flow();
+            let credited = || SubtensorModule::credited_flow(net).2.to_num::<i128>();
+            let before = credited();
+
+            open_standard(alice(), net);
+            let proceeds = i128::from(position(alice(), net).unwrap().proceeds);
+            assert!(credited() <= before - proceeds, "an open short lowers R");
+
+            assert_ok!(close(alice(), net, u64::MAX));
+            // Only the author's share of the opening swap fee (about 0.05%) really left.
+            let lost = before - credited();
+            assert!(
+                (0..=proceeds / 1_000).contains(&lost),
+                "{kind:?}: a round trip of {proceeds} rao moved R by -{lost}"
+            );
+        });
+    }
 }
 
 #[test]
