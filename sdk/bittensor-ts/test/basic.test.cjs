@@ -9,6 +9,7 @@ const test = require('node:test')
 const { pathToFileURL } = require('node:url')
 
 const core = require('../dist/index.js')
+const { turnClock } = require('./manual-clock.cjs')
 
 function submittedExtrinsicHash(extrinsicHex) {
   return `0x${core.blake2_256(Buffer.from(String(extrinsicHex).slice(2), 'hex')).toString('hex')}`
@@ -1490,6 +1491,7 @@ test('Rust decoder unwraps Metadata_metadata_at_version responses strictly', () 
 })
 
 test('JsonRpcTransport restores websocket subscriptions after reconnect', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   let nextSubscription = 1
@@ -1538,6 +1540,7 @@ test('JsonRpcTransport restores websocket subscriptions after reconnect', async 
 })
 
 test('JsonRpcTransport routes subscriptions only to WebSocket fallbacks', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   let nextSubscription = 1
@@ -1586,6 +1589,7 @@ test('JsonRpcTransport routes subscriptions only to WebSocket fallbacks', async 
 })
 
 test('JsonRpcTransport rejects old pending websocket requests on endpoint rotation', async (t) => {
+  turnClock(t, 50)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   FakeWebSocket.onSend = () => undefined
@@ -1613,6 +1617,7 @@ test('JsonRpcTransport rejects old pending websocket requests on endpoint rotati
 })
 
 test('JsonRpcTransport rejects pending requests on malformed websocket JSON', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   const transport = new core.JsonRpcTransport('ws://node-a', [], false, {
@@ -1628,6 +1633,7 @@ test('JsonRpcTransport rejects pending requests on malformed websocket JSON', as
 })
 
 test('JsonRpcTransport validates WebSocket JSON-RPC response envelopes', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   const transport = new core.JsonRpcTransport('ws://node-a', [], false, {
@@ -1654,6 +1660,7 @@ test('JsonRpcTransport validates WebSocket JSON-RPC response envelopes', async (
 })
 
 test('JsonRpcTransport validates HTTP JSON-RPC envelopes and response size', async (t) => {
+  turnClock(t)
   const originalFetch = globalThis.fetch
   t.after(() => {
     globalThis.fetch = originalFetch
@@ -1710,6 +1717,7 @@ test('JsonRpcTransport validates HTTP JSON-RPC envelopes and response size', asy
 })
 
 test('JsonRpcTransport caps subscription notification queues', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   FakeWebSocket.onSend = (socket, message) => {
@@ -1744,6 +1752,7 @@ test('JsonRpcTransport caps subscription notification queues', async (t) => {
 })
 
 test('JsonRpcTransport validates subscription notification envelopes', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   FakeWebSocket.onSend = (socket, message) => {
@@ -1771,6 +1780,7 @@ test('JsonRpcTransport validates subscription notification envelopes', async (t)
 })
 
 test('JsonRpcTransport does not resubmit submit-and-watch subscriptions after reconnect', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   let submissions = 0
@@ -1803,6 +1813,7 @@ test('JsonRpcTransport does not resubmit submit-and-watch subscriptions after re
 })
 
 test('JsonRpcTransport bounds retries and supports request cancellation', async (t) => {
+  turnClock(t, 50)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   let requests = 0
@@ -1836,6 +1847,7 @@ test('JsonRpcTransport bounds retries and supports request cancellation', async 
 })
 
 test('JsonRpcTransport only retries idempotent RPC methods by default', async (t) => {
+  turnClock(t, 50)
   const originalFetch = globalThis.fetch
   t.after(() => {
     globalThis.fetch = originalFetch
@@ -1874,6 +1886,7 @@ test('JsonRpcTransport only retries idempotent RPC methods by default', async (t
 })
 
 test('JsonRpcTransport can disable retryForever for transaction submissions', async (t) => {
+  turnClock(t, 50)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   let requests = 0
@@ -1899,6 +1912,7 @@ test('JsonRpcTransport can disable retryForever for transaction submissions', as
 })
 
 test('Client accepts an injected WebSocket factory when no global WebSocket exists', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   restore()
   const original = globalThis.WebSocket
@@ -1931,6 +1945,7 @@ test('Client accepts an injected WebSocket factory when no global WebSocket exis
 })
 
 test('Client passes maxSubscriptionQueue into its transport', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   const genesis = `0x${'12'.repeat(32)}`
@@ -1990,6 +2005,7 @@ test('Client autoConnect exposes a handled readiness promise', async (t) => {
 })
 
 test('Client validates fallback endpoint genesis before use', async (t) => {
+  turnClock(t)
   const originalFetch = globalThis.fetch
   t.after(() => {
     globalThis.fetch = originalFetch
@@ -2036,6 +2052,7 @@ test('Client validates fallback endpoint genesis before use', async (t) => {
 })
 
 test('Client fallback can validate from expected genesis when primary is unavailable', async (t) => {
+  turnClock(t)
   const originalFetch = globalThis.fetch
   t.after(() => {
     globalThis.fetch = originalFetch
@@ -2071,6 +2088,7 @@ test('Client fallback can validate from expected genesis when primary is unavail
 })
 
 test('Client rotates past a wrong-genesis primary to a valid fallback', async (t) => {
+  turnClock(t)
   const originalFetch = globalThis.fetch
   t.after(() => {
     globalThis.fetch = originalFetch
@@ -3070,6 +3088,7 @@ test('Client submitSigned submits detached bytes without nonce coordination', as
 })
 
 test('Client watchSigned submits detached bytes without nonce coordination', async (t) => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   FakeWebSocket.onSend = (socket, message) => {
@@ -3119,6 +3138,7 @@ test('Client watchSigned submits detached bytes without nonce coordination', asy
 })
 
 test('Client submission watches support timeout for explicit-nonce JavaScript submissions', async (t) => {
+  turnClock(t, 50)
   const { FakeWebSocket, restore } = installFakeWebSocket()
   t.after(restore)
   FakeWebSocket.onSend = (socket, message) => {
@@ -3507,6 +3527,7 @@ test('rustCore mirrors the Rust CoreError module and root re-export', () => {
 })
 
 test('submission setup never retries even with retryForever and retries explicitly enabled', async t => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket(); t.after(restore)
   for (const watch of [false, true]) {
     let count = 0
@@ -3545,6 +3566,7 @@ test('Node historical map pages and values use archive fallback', async () => {
 })
 
 test('Node block subscriptions retain the configured fallback endpoints', async t => {
+  turnClock(t)
   const { FakeWebSocket, restore } = installFakeWebSocket(); t.after(restore)
   const genesis = '0x' + '11'.repeat(32), endpoints = []
   FakeWebSocket.onSend = (socket, message) => {

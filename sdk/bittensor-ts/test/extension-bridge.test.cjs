@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const { once } = require('node:events')
 const { WebSocket } = require('ws')
 const { BridgeServer, BridgeClient, connectBridgeSigner } = require('../dist/extension-bridge')
+const { manualClock, isSettled } = require('./manual-clock.cjs')
 
 async function browser(server, handler = () => ({ accounts: [] })) {
   const socket = new WebSocket(server.wsUrl, { origin: new URL(server.httpUrl).origin })
@@ -13,6 +14,8 @@ async function browser(server, handler = () => ({ accounts: [] })) {
     const result = await handler(message)
     if (result !== undefined && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: message.id, result }))
   })
+  socket.ping()
+  await once(socket, 'pong') // By now the server has handled the message above.
   await server.waitUntilReady(1000)
   return socket
 }
@@ -66,7 +69,7 @@ test('extension bridge rejects foreign origins and stale browser capabilities', 
   } finally { await server.stop() }
 })
 
-test('concurrent bridge requests get unique browser IDs; replacing tab rejects only old requests', async () => {
+test('concurrent bridge requests get unique browser IDs; replacing tab rejects only old requests', async t => {
   const server = new BridgeServer({ port: 0, requestTimeoutMs: 2000 })
   await server.start()
   const one = new BridgeClient(server.wsUrl, server.clientToken)
@@ -75,7 +78,8 @@ test('concurrent bridge requests get unique browser IDs; replacing tab rejects o
   const ids = new Set()
   try {
     page = await browser(server, message => { ids.add(message.id); return { signature: message.params.data } })
-    const results = await Promise.all([one.signBytes('a', '0x01'), two.signBytes('b', '0x02')])
+    const clock = manualClock(t) // Never moved: no request may wait for its limit.
+    const results = await clock.atOnce(Promise.all([one.signBytes('a', '0x01'), two.signBytes('b', '0x02')]))
     assert.deepEqual(results, [{ signature: '0x01' }, { signature: '0x02' }])
     assert.equal(ids.size, 2)
     page.removeAllListeners('message')
@@ -83,12 +87,12 @@ test('concurrent bridge requests get unique browser IDs; replacing tab rejects o
     const rejected = assert.rejects(pending, /disconnected/)
     await once(page, 'message')
     replacement = await browser(server, () => ({ signature: '0x04' }))
-    await rejected
-    assert.deepEqual(await two.signBytes('a', '0x04'), { signature: '0x04' })
+    await clock.atOnce(rejected)
+    assert.deepEqual(await clock.atOnce(two.signBytes('a', '0x04')), { signature: '0x04' })
   } finally { await one.close(); await two.close(); page?.terminate(); replacement?.terminate(); await server.stop() }
 })
 
-test('extension bridge bounds requests, times out, and creates an account-bound staged signer', async () => {
+test('extension bridge bounds requests, times out, and creates an account-bound staged signer', async t => {
   const server = new BridgeServer({ port: 0, requestTimeoutMs: 30 })
   await server.start()
   let page
@@ -99,6 +103,8 @@ test('extension bridge bounds requests, times out, and creates an account-bound 
       if (message.method === 'extrinsic.sign') { stages.push(message.params); return { signature: '0x' + '11'.repeat(64) } }
       return undefined
     })
+    // From here on only the unanswered request below lets time pass.
+    const clock = manualClock(t)
     const signer = await connectBridgeSigner(server.wsUrl, server.clientToken, { address: 'account' })
     try {
       assert.equal(signer.cryptoType, 0)
@@ -111,7 +117,14 @@ test('extension bridge bounds requests, times out, and creates an account-bound 
       await signer.signPayload({ address: 'account' })
       assert.equal(stages[2].moreComing, true)
       assert.throws(() => signer.signPayload({ address: 'someone-else' }), /address mismatch/)
-      await assert.rejects(server.request('bytes.sign', {}), /timed out/)
+      // The page never answers this one: it must end exactly at the limit.
+      const unanswered = server.request('bytes.sign', {})
+      const timedOut = assert.rejects(unanswered, /timed out/)
+      await clock.advance(29)
+      assert.equal(await isSettled(unanswered), false, 'the request may use its whole limit')
+      await clock.advance(1)
+      assert.equal(await isSettled(unanswered), true, 'the request must end at its limit')
+      await timedOut
       await assert.rejects(server.request('unknown.method'), /unsupported/)
     } finally { await signer.close() }
   } finally { page?.terminate(); await server.stop() }
