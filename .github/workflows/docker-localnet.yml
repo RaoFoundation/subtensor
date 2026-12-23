@@ -29,8 +29,12 @@ on:
         default: ""
 
 concurrency:
-  group: docker-localnet-${{ github.ref }}
-  cancel-in-progress: true
+  # One group per published tag, for pushes and manual runs alike, so that an
+  # older build can never finish after a newer one and move the tag back.
+  group: docker-localnet-${{ inputs.pr-number && format('pr-{0}', inputs.pr-number) || inputs.branch-or-tag || github.ref_name }}
+  # Main's runs finish: a push that changes nothing in the image must not cancel
+  # the build it could reuse, and frequent pushes must not keep main's image old.
+  cancel-in-progress: ${{ (inputs.pr-number && format('pr-{0}', inputs.pr-number) || inputs.branch-or-tag || github.ref_name) != 'main' }}
 
 permissions:
   contents: read
@@ -389,6 +393,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Runs of one tag take turns, so a first attempt is never overtaken. A re-run
+      # of an old one could still move the tag back.
+      - name: Refuse to re-publish an older revision
+        if: github.run_attempt != 1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT_SHA: ${{ needs.setup.outputs.sha }}
+          TAG: ${{ needs.setup.outputs.tag }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$TAG" \
+            | jq -r --arg ref "refs/heads/$TAG" '.[] | select(.ref == $ref) | .object.sha')
+          [ -z "$current" ] || [ "$BUILT_SHA" = "$current" ] || {
+            echo "::error::Refusing to move :$TAG back to $BUILT_SHA; the branch is now $current"
+            exit 1
+          }
 
       - name: Publish tested image manifest
         env:
