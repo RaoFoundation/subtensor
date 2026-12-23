@@ -165,20 +165,52 @@ impl<T: Config> Pallet<T> {
     /// ([`Pallet::process_index_refresh`]).
     pub fn do_open_tao_index(owner: &T::AccountId) -> DispatchResult {
         let hotkey = Self::tao_hotkey();
-        match Owner::<T>::try_get(&hotkey) {
-            Ok(current) => ensure!(current == *owner, Error::<T>::NonAssociatedColdKey),
-            Err(_) => {
-                Self::ensure_hotkey_owner_policy(owner, &hotkey)?;
-                Owner::<T>::insert(&hotkey, owner);
-                OwnedHotkeys::<T>::mutate(owner, |hotkeys| {
-                    if !hotkeys.contains(&hotkey) {
-                        hotkeys.push(hotkey.clone());
-                    }
-                });
-                Delegates::<T>::insert(&hotkey, PerU16::zero());
-            }
+        if Self::take_index_hotkey(&hotkey, owner, TaoIndexOpen::<T>::get())? {
+            Delegates::<T>::insert(&hotkey, PerU16::zero());
         }
+        TaoIndexOpen::<T>::put(true);
         Ok(())
+    }
+
+    /// Makes `owner` the owner of the index hotkey `hotkey`. Returns whether it was not
+    /// the owner before. Once the index is `open`, no other owner can take it.
+    ///
+    /// An index hotkey has no key, and its address is public. A runtime before the index
+    /// hotkeys let any coldkey associate one with itself, and let a validator name one as
+    /// its child. No such claim is anyone's: the owner of the index takes the hotkey from
+    /// whoever claimed it, and the child relations that name it end. Stake that another
+    /// coldkey put at the hotkey stays that coldkey's.
+    fn take_index_hotkey(
+        hotkey: &T::AccountId,
+        owner: &T::AccountId,
+        open: bool,
+    ) -> Result<bool, DispatchError> {
+        match Owner::<T>::try_get(hotkey) {
+            Ok(current) if current == *owner => return Ok(false),
+            Ok(_) if open => return Err(Error::<T>::NonAssociatedColdKey.into()),
+            Ok(current) => {
+                OwnedHotkeys::<T>::mutate(&current, |hotkeys| hotkeys.retain(|h| h != hotkey));
+            }
+            Err(_) => Self::ensure_hotkey_owner_policy(owner, hotkey)?,
+        }
+        Owner::<T>::insert(hotkey, owner);
+        OwnedHotkeys::<T>::mutate(owner, |hotkeys| {
+            if !hotkeys.contains(hotkey) {
+                hotkeys.push(hotkey.clone());
+            }
+        });
+        // The child relations of a squatter: the hotkey as a child of a validator.
+        let named: Vec<(NetUid, Vec<(u64, T::AccountId)>)> =
+            ParentKeys::<T>::iter_prefix(hotkey).collect();
+        for (netuid, parents) in named {
+            for (_, parent) in parents {
+                ChildKeys::<T>::mutate(&parent, netuid, |children| {
+                    children.retain(|(_, child)| child != hotkey)
+                });
+            }
+            ParentKeys::<T>::remove(hotkey, netuid);
+        }
+        Ok(true)
     }
 
     /// Sets the children of the TAO hotkey on `netuid` to what the rule of the index
@@ -243,18 +275,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::ParentKeysTooLong
         );
         let hotkey = Self::index_hotkey(netuid);
-        match Owner::<T>::try_get(&hotkey) {
-            Ok(current) => ensure!(current == *owner, Error::<T>::NonAssociatedColdKey),
-            Err(_) => {
-                Self::ensure_hotkey_owner_policy(owner, &hotkey)?;
-                Owner::<T>::insert(&hotkey, owner);
-                OwnedHotkeys::<T>::mutate(owner, |hotkeys| {
-                    if !hotkeys.contains(&hotkey) {
-                        hotkeys.push(hotkey.clone());
-                    }
-                });
-            }
-        }
+        Self::take_index_hotkey(&hotkey, owner, IndexSubnets::<T>::get().contains(&netuid))?;
         Delegates::<T>::insert(&hotkey, PerU16::zero());
         IndexSubnets::<T>::try_mutate(|subnets| {
             if !subnets.contains(&netuid) {

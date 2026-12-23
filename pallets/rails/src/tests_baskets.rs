@@ -855,6 +855,37 @@ fn the_rounding_of_the_staking_pallet_does_not_stop_a_basket() {
     });
 }
 
+/// The swap of a hotkey tells the hub at once: the basket follows its validator in the
+/// same swap, without waiting for the walk, and the blocklist follows it too.
+#[test]
+fn a_basket_follows_a_hotkey_swap_at_once_with_its_blocklist() {
+    new_test_ext().execute_with(|| {
+        add_root_validator(V1);
+        walk();
+        let basket = opened(V1);
+        assert_eq!(
+            Rails::basket_of_account(&Rails::basket_account(basket)),
+            Some(basket)
+        );
+        assert_eq!(Rails::basket_of_account(&V1), None);
+        crate::BasketBlocklist::<Test>::insert(V1, ());
+
+        swap_root_hotkey(basket, V1, V9);
+        Rails::on_root_hotkey_swap(&Rails::basket_account(basket), &V1, &V9);
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V9), Some(basket));
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V1), None);
+        assert_eq!(
+            Baskets::<Test>::get(basket).unwrap().validators[0].validator,
+            V9
+        );
+        assert!(crate::BasketBlocklist::<Test>::contains_key(V9));
+        assert!(!crate::BasketBlocklist::<Test>::contains_key(V1));
+        // An account that is no basket's changes nothing.
+        Rails::on_root_hotkey_swap(&BOB, &V9, &V1);
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V9), Some(basket));
+    });
+}
+
 /// Stake on root does not move by itself. A validator that swaps its hotkey takes the
 /// basket's stake to the new hotkey, and the new hotkey takes the validator's uid on root.
 /// Until the walk sees it there, the shares would be priced without that stake: the

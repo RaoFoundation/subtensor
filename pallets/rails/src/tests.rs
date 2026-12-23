@@ -987,8 +987,18 @@ fn a_harvest_stakes_what_the_vault_earned_and_sends_the_totals() {
         let earned = 3 * MIN_ROOT_STAKE;
         RootEarned::insert((vault.clone(), hotkey.clone()), earned);
 
+        // Not before the least gap after the last harvest.
+        assert_noop!(
+            Rails::harvest_tao(RuntimeOrigin::signed(ALICE)),
+            Error::<Test>::HarvestTooSoon
+        );
+        System::set_block_number(System::block_number() + crate::MIN_TAO_HARVEST_GAP as u64);
         assert_ok!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)));
         System::assert_has_event(Event::TaoHarvested { tao: earned.into() }.into());
+        assert_noop!(
+            Rails::harvest_tao(RuntimeOrigin::signed(ALICE)),
+            Error::<Test>::HarvestTooSoon
+        );
         // What the harvest brought enters the index over one basket period.
         assert_eq!(Rails::tao_index(), bought);
         let messages = flush();

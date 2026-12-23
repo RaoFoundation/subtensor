@@ -239,6 +239,9 @@ pub const MAX_CHAIN_PORTALS: u32 = 8;
 /// The order slots of a bridge until the admin sets them ([`MaxOrderSlots`]).
 pub const DEFAULT_ORDER_SLOTS: u32 = 16;
 
+/// The fewest blocks between two harvests of the TAO vault by the call: an hour.
+pub const MIN_TAO_HARVEST_GAP: u32 = 300;
+
 /// Passes an origin signed by the account in [`Guardian`]. Use it, joined with the admin
 /// origin, as the pause origin of this pallet, of the pool and of tUSD.
 pub struct EnsureGuardian<T>(PhantomData<T>);
@@ -565,6 +568,11 @@ pub mod pallet {
     /// ITEM --> netuid | The next netuid whose totals the walk looks at.
     #[pallet::storage]
     pub type TotalsWalk<T> = StorageValue<_, u16, ValueQuery>;
+
+    /// ITEM --> basket | The last basket whose totals the walk looked at: the next round
+    /// of the walk goes on after it, so that every basket has its turn.
+    #[pallet::storage]
+    pub type TotalsBasketWalk<T> = StorageValue<_, BasketId, OptionQuery>;
 
     /// MAP ( netuid ) --> Market | The subnets with an alpha token.
     #[pallet::storage]
@@ -1097,6 +1105,8 @@ pub mod pallet {
         LastAuthority,
         /// No bridge validator is set: no message could be signed.
         NoAuthorities,
+        /// The TAO vault was harvested too recently.
+        HarvestTooSoon,
     }
 
     #[pallet::hooks]
@@ -1140,7 +1150,16 @@ pub mod pallet {
         /// Settles the orders that the threshold attested and that wait for an earlier
         /// one, as far as the block has room.
         fn on_idle(_n: BlockNumberFor<T>, remaining: Weight) -> Weight {
-            let settled = Self::settle_ready(remaining);
+            // A paused hub settles no order and queues no message: none of the walks run,
+            // since each of them can queue messages to the spokes.
+            let check = T::DbWeight::get().reads(1);
+            if remaining.any_lt(check) {
+                return Weight::zero();
+            }
+            if Paused::<T>::get() {
+                return check;
+            }
+            let settled = Self::settle_ready(remaining.saturating_sub(check)).saturating_add(check);
             let walked = Self::walk_markets(remaining.saturating_sub(settled));
             let used = settled.saturating_add(walked);
             let used = used.saturating_add(Self::walk_baskets(remaining.saturating_sub(used)));
@@ -1817,12 +1836,20 @@ pub mod pallet {
         }
 
         /// Claims what the TAO vault's stake earned and sends the bridges the totals.
-        /// Anyone, unless the hub is paused.
+        /// Anyone, unless the hub is paused, once in [`TaoHarvestPeriod`] blocks and at
+        /// least [`MIN_TAO_HARVEST_GAP`] blocks after the last harvest: each harvest
+        /// sends every bridge a message and locks what it brought for a basket period,
+        /// so a harvest in every block would fill the queues and hold the yield back.
         #[pallet::call_index(39)]
         #[pallet::weight(Pallet::<T>::harvest_tao_weight())]
         pub fn harvest_tao(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
             ensure_signed(origin)?;
             ensure!(!Paused::<T>::get(), Error::<T>::Paused);
+            let gap = TaoHarvestPeriod::<T>::get().max(MIN_TAO_HARVEST_GAP);
+            ensure!(
+                Self::now() >= TaoHarvestedAt::<T>::get().saturating_add(gap),
+                Error::<T>::HarvestTooSoon
+            );
             match Self::do_harvest_tao() {
                 Ok(_) => Ok(().into()),
                 Err((error, used)) => Err(DispatchErrorWithPostInfo {

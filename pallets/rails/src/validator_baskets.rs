@@ -141,10 +141,19 @@ impl<T: Config> Pallet<T> {
                 max_stake: TaoBalance::from(u64::MAX),
             }]);
             let next = basket.checked_add(1)?;
-            if Self::do_open_basket(basket, name, symbol, rules.cap, validators).is_ok() {
-                ValidatorBaskets::<T>::insert(validator, basket);
-                NextBasketId::<T>::put(next);
-                return Some(basket);
+            match Self::do_open_basket(basket, name, symbol, rules.cap, validators) {
+                Ok(()) => {
+                    ValidatorBaskets::<T>::insert(validator, basket);
+                    NextBasketId::<T>::put(next);
+                    return Some(basket);
+                }
+                // A number whose account someone sent stake to is never free: the next
+                // basket starts after it, so that a few such gifts cannot hold every
+                // basket back.
+                Err(error) if error == Error::<T>::BasketAccountInUse.into() => {
+                    NextBasketId::<T>::put(next);
+                }
+                Err(_) => {}
             }
             basket = next;
         }
@@ -278,6 +287,61 @@ impl<T: Config> Pallet<T> {
             token,
         });
         Ok(())
+    }
+
+    /// The swap of a hotkey moved the root stake of the account `account` from `old` to
+    /// `new`. If `account` is the account of a basket, the basket follows the hotkey at
+    /// once: its list of validators, the basket of the validator, and the blocklist. The
+    /// spokes learn the new composition. The walk of root's uids only follows a swap
+    /// later, if at all: a basket whose stake moved under it would take no order until
+    /// then (`BasketImpaired`), and a blocked validator would leave the blocklist with a
+    /// new hotkey.
+    pub fn on_root_hotkey_swap(account: &T::AccountId, old: &T::AccountId, new: &T::AccountId) {
+        let Some(basket) = Self::basket_of_account(account) else {
+            return;
+        };
+        let Some(mut record) = Baskets::<T>::get(basket) else {
+            return;
+        };
+        let mut moved = false;
+        for constituent in record.validators.iter_mut() {
+            if &constituent.validator == old {
+                constituent.validator = new.clone();
+                moved = true;
+            }
+        }
+        if !moved {
+            return;
+        }
+        Baskets::<T>::insert(basket, record);
+        if ValidatorBaskets::<T>::get(old) == Some(basket) {
+            ValidatorBaskets::<T>::remove(old);
+            ValidatorBaskets::<T>::insert(new, basket);
+        }
+        if BasketBlocklist::<T>::take(old).is_some() {
+            BasketBlocklist::<T>::insert(new, ());
+        }
+        let bridges: Vec<BridgeId> = crate::ChainPortals::<T>::iter_values().flatten().collect();
+        Self::send_basket_composition(basket, &bridges);
+        Self::deposit_event(Event::BasketFollowedHotkey {
+            basket,
+            from: old.clone(),
+            to: new.clone(),
+        });
+    }
+
+    /// The basket whose account `account` is, if it is one.
+    pub fn basket_of_account(account: &T::AccountId) -> Option<BasketId> {
+        use sp_runtime::traits::AccountIdConversion;
+        match frame_support::PalletId::try_from_sub_account::<([u8; 4], BasketId)>(account) {
+            Some((pallet, (tag, basket)))
+                if pallet == <T as Config>::PalletId::get()
+                    && tag == subtensor_runtime_common::rails::BASKET_ACCOUNT_TAG =>
+            {
+                Some(basket)
+            }
+            _ => None,
+        }
     }
 
     /// The basket that the hotkey `validator` continues, at `uid` of root: the basket of

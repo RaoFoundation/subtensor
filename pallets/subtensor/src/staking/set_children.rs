@@ -658,6 +658,12 @@ impl<T: Config> Pallet<T> {
                         log::debug!(
                             "Dropping pending children of {hotkey:?} on {netuid:?}: a pending child was disassociated after scheduling"
                         );
+                    } else if children.iter().any(|(_, child)| Self::is_system_hotkey(child)) {
+                        // A hotkey of the protocol is nobody's child. A runtime before the
+                        // index hotkeys let a validator name one; that schedule is dropped.
+                        log::debug!(
+                            "Dropping pending children of {hotkey:?} on {netuid:?}: a pending child is a system hotkey"
+                        );
                     } else if children.is_empty()
                         || Self::hotkey_meets_childkey_threshold(&hotkey, netuid)
                     {

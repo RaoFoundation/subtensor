@@ -579,7 +579,10 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
     ) {
         <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_root_stake_hotkey_swap(
             coldkey, old_hotkey, new_hotkey,
-        )
+        );
+        // A validator basket of the rails follows its validator's new hotkey in the same
+        // swap.
+        pallet_rails::Pallet::<Runtime>::on_root_hotkey_swap(coldkey, old_hotkey, new_hotkey);
     }
 
     fn on_lock_change(coldkey: &AccountId, netuid: NetUid, hotkey: &AccountId) {

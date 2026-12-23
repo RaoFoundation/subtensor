@@ -73,6 +73,11 @@ impl TaoUsdOracle for () {
 /// How many bins below the price the protocol's tUSD spreads over.
 pub const PROTOCOL_BINS: u32 = 10;
 
+/// The least value, in tUSD with 9 decimals, of the deposit that opens a bin: ten
+/// dollars. Bins cost a place in the pool's list ([`Config::MaxBins`]) and a read in every
+/// swap that crosses them; a bin of dust would cost others that for nothing.
+pub const MIN_BIN_VALUE: u128 = 10_000_000_000;
+
 #[freeze_struct("d39872e81ac42c56")]
 #[derive(
     Clone,
@@ -613,6 +618,25 @@ impl<T: Config> Pallet<T> {
         <T as Config>::PalletId::get().into_sub_account_truncating(*b"prot")
     }
 
+    /// The reserves of the bins that a swap can reach from the price now: the active bin
+    /// and the bins at most [`Config::MaxBinsPerSwap`] bins from it.
+    pub fn reachable_reserves() -> Reserves {
+        let ids = BinIds::<T>::get();
+        let active = ActiveId::<T>::get();
+        let reach = T::MaxBinsPerSwap::get();
+        let low = active.saturating_sub(reach);
+        let high = active.saturating_add(reach);
+        let from = ids.partition_point(|id| *id < low);
+        let mut reserves = Reserves::default();
+        for id in ids.iter().skip(from).take_while(|id| **id <= high) {
+            if let Some(bin) = Bins::<T>::get(id) {
+                reserves.tao = reserves.tao.saturating_add(bin.tao);
+                reserves.tusd = reserves.tusd.saturating_add(bin.tusd);
+            }
+        }
+        reserves
+    }
+
     /// The pool's reserves, all bins together.
     pub fn reserves() -> Reserves {
         Reserves {
@@ -688,6 +712,7 @@ impl<T: Config> Pallet<T> {
         let params: math::FeeParams = Fees::<T>::get().into();
         let ids = BinIds::<T>::get();
         let mut active = ActiveId::<T>::get();
+        let start = active;
         let mut volatility: math::Volatility =
             math::Volatility::from(Volatility::<T>::get()).started(&params, Self::now(), active);
         let mut changed = alloc::vec::Vec::new();
@@ -742,6 +767,13 @@ impl<T: Config> Pallet<T> {
                 Side::TaoIn => ids.iter().rev().copied().find(|id| *id < active),
             };
             active = next.ok_or(Error::<T>::NoLiquidity)?;
+            // The price moves at most as many bins as a swap may cross, empty bins
+            // counted: a jump over a gap would move the price, and the averages that
+            // follow it, as far as the gap is wide.
+            ensure!(
+                active.abs_diff(start) <= T::MaxBinsPerSwap::get(),
+                Error::<T>::SwapTooLarge
+            );
         }
         ensure!(quote.amount_out != 0, Error::<T>::AmountTooLow);
         Ok((quote, changed, active, volatility.into()))
@@ -814,6 +846,15 @@ impl<T: Config> Pallet<T> {
             math::active_cost(bin.reserves(), offered).ok_or(Error::<T>::Overflow)?
         };
         let price = Self::price_of(deposit.id)?;
+        // A bin that opens holds a place of the pool's list of bins for as long as it has
+        // shares, and every swap that crosses it reads it: it opens with at least
+        // [`MIN_BIN_VALUE`]. The protocol's own deposits of tUSD may be smaller.
+        if bin.shares == 0 && *owner != Self::protocol_account() {
+            ensure!(
+                math::value(cost, price).ok_or(Error::<T>::Overflow)? >= MIN_BIN_VALUE,
+                Error::<T>::AmountTooLow
+            );
+        }
         let shares = math::shares_for(bin.reserves(), bin.shares, cost, price)
             .ok_or(Error::<T>::Overflow)?;
         ensure!(shares != 0, Error::<T>::AmountTooLow);
@@ -910,6 +951,11 @@ impl<T: Config> Pallet<T> {
                 bin.tao = bin.tao.saturating_sub(out.tao);
                 bin.tusd = bin.tusd.saturating_sub(out.tusd);
                 bin.shares = bin.shares.saturating_sub(*shares);
+                // A burn that pays nothing would only move value to the shares that stay.
+                ensure!(
+                    out.tao != 0 || out.tusd != 0 || bin.shares == 0,
+                    Error::<T>::AmountTooLow
+                );
                 if bin.shares == 0 {
                     Bins::<T>::remove(id);
                     BinIds::<T>::mutate(|ids| ids.retain(|kept| kept != id));
@@ -1000,7 +1046,9 @@ impl<T: Config> Pallet<T> {
     ) -> Result<(SwapQuote, u32), DispatchError> {
         ensure!(Enabled::<T>::get(), Error::<T>::PoolDisabled);
         Self::ensure_near_oracle()?;
-        let reserves = Self::reserves();
+        // The caps follow what a swap can reach. Liquidity in bins that no swap reaches
+        // would let a provider raise the caps with a deposit it takes back right after.
+        let reserves = Self::reachable_reserves();
         let caps = Caps::<T>::get();
         ensure!(
             amount_in
@@ -1013,6 +1061,9 @@ impl<T: Config> Pallet<T> {
         );
         let (quote, changed, active, volatility) = Self::simulate(side, amount_in)?;
         ensure!(quote.amount_out >= min_out, Error::<T>::SlippageExceeded);
+        // The price that the swap leaves must be near the oracle too: one swap may not
+        // take the price far from it, whatever the price was before.
+        Self::ensure_price_near_oracle(math::to_public(Self::price_of(active)?))?;
 
         with_storage_layer(|| {
             Self::consume_flow(side, reserves, caps, amount_in)?;
@@ -1088,11 +1139,19 @@ impl<T: Config> Pallet<T> {
 
     /// With the guard set, the pool's price must be near the oracle's.
     fn ensure_near_oracle() -> DispatchResult {
+        let Some(_) = OracleGuard::<T>::get() else {
+            return Ok(());
+        };
+        let price = Self::spot_price().ok_or(Error::<T>::NoLiquidity)?;
+        Self::ensure_price_near_oracle(price)
+    }
+
+    /// Whether `price`, scaled by [`PRICE_SCALE`], is within the guard of the oracle.
+    fn ensure_price_near_oracle(price: u64) -> DispatchResult {
         let Some(guard) = OracleGuard::<T>::get() else {
             return Ok(());
         };
         let oracle = T::PriceOracle::tao_usd_price().ok_or(Error::<T>::OracleUnavailable)?;
-        let price = Self::spot_price().ok_or(Error::<T>::NoLiquidity)?;
         ensure!(
             price.abs_diff(oracle) <= guard.mul_floor(oracle),
             Error::<T>::PriceOffOracle

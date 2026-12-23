@@ -1851,9 +1851,21 @@ impl<T: Config> Pallet<T> {
     /// The longest `StakingHotkeys` list that `coldkey` may come to hold:
     /// [`crate::MAX_STAKING_HOTKEYS`], or [`BASKET_MAX_STAKING_HOTKEYS`] for the account
     /// of a validator basket of the rails.
+    ///
+    /// The two vaults of the rails have room above the cap of every other account. The
+    /// alpha vault stakes at the index hotkey of each subnet that has one, up to
+    /// [`crate::staking::index_hotkey::MAX_INDEX_SUBNETS`]. The TAO vault stakes at the
+    /// sTAO hotkey. Both addresses are public, and a runtime before the rails let anyone
+    /// swap a coldkey with a full list into them: the room above the ordinary cap is
+    /// always left for the vault's own hotkeys.
     pub fn max_staking_hotkeys(coldkey: &T::AccountId) -> u32 {
         if is_basket_account(coldkey) {
             BASKET_MAX_STAKING_HOTKEYS
+        } else if subtensor_runtime_common::rails::is_alpha_vault(coldkey) {
+            crate::MAX_STAKING_HOTKEYS
+                .saturating_add(crate::staking::index_hotkey::MAX_INDEX_SUBNETS)
+        } else if subtensor_runtime_common::rails::is_tao_vault(coldkey) {
+            crate::MAX_STAKING_HOTKEYS.saturating_add(1)
         } else {
             crate::MAX_STAKING_HOTKEYS
         }

@@ -278,14 +278,25 @@ pub fn swap_in_bin(
     })
 }
 
+/// The shares that count in every bin besides those of its providers, against one tUSD
+/// unit of value that counts besides its reserves: a bin is never priced on a handful of
+/// shares. Without them, a provider alone in a bin could burn the bin down to one share
+/// and lift its value, and the next deposit would round to that one share and lose up to
+/// half of what it paid to the first. With them, what rounding can take from a deposit is
+/// a millionth of a unit.
+pub const VIRTUAL_SHARES: u128 = 1_000_000;
+
 /// The shares that a deposit of `added` into a bin of `reserves` and `shares` at `price`
-/// mints: its part of the bin's value. The first deposit mints its value.
+/// mints: its part of the bin's value, with the bin's virtual shares and value
+/// ([`VIRTUAL_SHARES`]). The first deposit mints its value times [`VIRTUAL_SHARES`].
 pub fn shares_for(reserves: Reserves, shares: u128, added: Reserves, price: u128) -> Option<u128> {
     let added_value = value(added, price)?;
-    if shares == 0 {
-        return Some(added_value);
-    }
-    mul_div(added_value, shares, value(reserves, price)?, Rounding::Down)
+    mul_div(
+        added_value,
+        shares.checked_add(VIRTUAL_SHARES)?,
+        value(reserves, price)?.checked_add(1)?,
+        Rounding::Down,
+    )
 }
 
 /// What a deposit of at most `offered` costs in the active bin of `reserves`: the bin's own
@@ -331,8 +342,11 @@ pub fn active_cost(reserves: Reserves, offered: Reserves) -> Option<Reserves> {
     }
 }
 
-/// What `shares` of a bin of `reserves` and `total` shares redeem. Rounds down.
+/// What `shares` of a bin of `reserves` and `total` shares redeem, with the bin's virtual
+/// shares ([`VIRTUAL_SHARES`]). Rounds down. What the virtual shares keep goes with the
+/// last share of the bin.
 pub fn redemption(reserves: Reserves, total: u128, shares: u128) -> Option<Reserves> {
+    let total = total.checked_add(VIRTUAL_SHARES)?;
     Some(Reserves {
         tao: u64::try_from(mul_div(
             u128::from(reserves.tao),

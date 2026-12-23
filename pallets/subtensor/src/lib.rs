@@ -4696,6 +4696,11 @@ pub mod pallet {
         ValueQuery,
     >;
 
+    /// ITEM --> bool | Whether the TAO hotkey of the rails is open: its owner is then the
+    /// owner that opened it, and no other can take it.
+    #[pallet::storage]
+    pub type TaoIndexOpen<T: Config> = StorageValue<_, bool, ValueQuery>;
+
     /// ITEM --> netuids | The subnets whose index hotkey is open, in the order they take
     /// their turn to be refreshed.
     #[pallet::storage]

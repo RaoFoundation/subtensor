@@ -190,6 +190,35 @@ fn opening_an_index_gives_it_an_owner_and_no_take() {
     });
 }
 
+/// A runtime before the index hotkeys let anyone associate an index hotkey with itself
+/// and name it as a child. The index takes it back when it opens, and ends those child
+/// relations; once it is open, nobody else takes it.
+#[test]
+fn opening_an_index_takes_its_hotkey_back_from_a_squatter() {
+    new_chain().execute_with(|| {
+        let netuid = subnet();
+        let index = SubtensorModule::index_hotkey(netuid);
+        let vault = U256::from(VAULT);
+        let squatter = U256::from(0xBAD);
+        let parent = U256::from(0xBAD + 1);
+        Owner::<Test>::insert(index, squatter);
+        OwnedHotkeys::<Test>::insert(squatter, vec![index]);
+        ChildKeys::<Test>::insert(parent, netuid, vec![(u64::MAX, index)]);
+        ParentKeys::<Test>::insert(index, netuid, vec![(u64::MAX, parent)]);
+
+        assert_ok!(SubtensorModule::do_open_index(netuid, &vault));
+        assert_eq!(Owner::<Test>::get(index), vault);
+        assert!(OwnedHotkeys::<Test>::get(squatter).is_empty());
+        assert_eq!(OwnedHotkeys::<Test>::get(vault), vec![index]);
+        assert!(ChildKeys::<Test>::get(parent, netuid).is_empty());
+        assert!(ParentKeys::<Test>::get(index, netuid).is_empty());
+        assert_noop!(
+            SubtensorModule::do_open_index(netuid, &squatter),
+            Error::<Test>::NonAssociatedColdKey
+        );
+    });
+}
+
 #[test]
 fn an_index_opens_only_on_an_existing_subnet() {
     new_chain().execute_with(|| {

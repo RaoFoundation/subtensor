@@ -12,7 +12,7 @@
 
 use frame_support::{storage::with_storage_layer, weights::Weight};
 use sp_core::Get;
-use subtensor_runtime_common::NetUid;
+use subtensor_runtime_common::{NetUid, rails::BasketId};
 
 use crate::{
     Baskets, Config, Event, Markets, Message, Pallet, PendingTotals, RailsStaking, ReportedTotals,
@@ -63,7 +63,27 @@ impl<T: Config> Pallet<T> {
         let mut netuid = TotalsWalk::<T>::get();
         if netuid == 0 || netuid >= bound {
             netuid = 1;
-            for basket in Baskets::<T>::iter_keys().take(TOTALS_BASKETS) {
+            // [`TOTALS_BASKETS`] baskets in each round, after the last one looked at.
+            let after = crate::TotalsBasketWalk::<T>::get();
+            let mut baskets: alloc::vec::Vec<BasketId> = match after {
+                Some(last) => Baskets::<T>::iter_keys_from(Baskets::<T>::hashed_key_for(last))
+                    .take(TOTALS_BASKETS)
+                    .collect(),
+                None => Baskets::<T>::iter_keys().take(TOTALS_BASKETS).collect(),
+            };
+            if baskets.len() < TOTALS_BASKETS && after.is_some() {
+                let room = TOTALS_BASKETS.saturating_sub(baskets.len());
+                let more: alloc::vec::Vec<BasketId> = Baskets::<T>::iter_keys()
+                    .take(room)
+                    .filter(|basket| !baskets.contains(basket))
+                    .collect();
+                baskets.extend(more);
+            }
+            match baskets.last() {
+                Some(last) => crate::TotalsBasketWalk::<T>::put(*last),
+                None => crate::TotalsBasketWalk::<T>::kill(),
+            }
+            for basket in baskets {
                 if let Some((stake, shares)) = Self::basket_totals(basket) {
                     Self::consider_totals(
                         &mut pending,
