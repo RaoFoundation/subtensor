@@ -277,9 +277,11 @@ mainnet. Every merge to `main` publishes the moving `:main` tag, so
 developers can prepare against merged features before they reach mainnet.
 Localnet `:latest` remains an alias for its `:main` image.
 
-Every image also gets the tag `:sha-<commit>`. The mirror branches move to
-commits `main` has already built, so their runs only add their tags to that
-image when it exists, and build it otherwise. The mainnet run first waits for a
+The images built by a push to `main` also get the tag `:sha-<commit>` and signed
+provenance. The mirror branches move to commits `main` has already built, so
+their runs only add their tags to that image. They reuse it only if its
+provenance proves that a push run of the same workflow on `main` built it from
+this commit, and build it otherwise. The mainnet run first waits for a
 build of its commit that is still running. A manual run always builds: to
 republish the current mainnet images, dispatch `docker.yml` with `tag=mainnet` and
 `docker-localnet.yml` with `branch-or-tag=mainnet`.

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Node image tag policy. Every build publishes the tag of the ref it was built
-# from (:main, :devnet, :testnet, :mainnet, or a sanitized manual ref) and
-# :sha-<commit>, by which later runs find it (find-published-image.sh). A
+# from (:main, :devnet, :testnet, :mainnet, or a sanitized manual ref). A
 # mainnet mirror build also publishes its verified release tag and :latest,
 # so :latest is always the code running on mainnet.
+#
+# Only main's own push run (MAIN_PUSH=true) also publishes :sha-<commit>, by
+# which the network branches find its image (find-published-image.sh).
 
 set -euo pipefail
 
@@ -19,7 +21,12 @@ tag="${INPUT_TAG//[^a-zA-Z0-9._-]/-}"
 [[ -n "$tag" ]] || { echo "Docker tag is empty" >&2; exit 1; }
 
 image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-tags="$image:$tag,$image:sha-$SOURCE_SHA"
+tags="$image:$tag"
+case "${MAIN_PUSH:-}" in
+  true) tags+=",$image:sha-$SOURCE_SHA" ;;
+  false) ;;
+  *) echo "MAIN_PUSH must be true or false" >&2; exit 1 ;;
+esac
 mainnet_release=false
 
 if [[ "$tag" == mainnet ]]; then

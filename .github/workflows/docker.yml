@@ -46,6 +46,7 @@ jobs:
     permissions:
       contents: read
       actions: read # wait for another build of this commit
+      attestations: read # who built the published image
     steps:
       # Publication policy belongs to the workflow revision, not the selected
       # source: a manual run may build an older ref whose copy of these
@@ -79,6 +80,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: ./.github/scripts/resolve-node-image.sh
 
       # A network branch moves to a commit that main already published, or is
@@ -91,7 +93,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE: ${{ steps.tags.outputs.image }}
           SHA: ${{ steps.source.outputs.sha }}
-          WAIT_FOR_WORKFLOW: ${{ github.ref == 'refs/heads/mainnet' && 'docker.yml' || '' }}
+          WORKFLOW: docker.yml
+          WAIT: ${{ github.ref == 'refs/heads/mainnet' }}
         run: ./.github/scripts/find-published-image.sh
 
   # The same image under this branch's tags; nothing is built.
@@ -211,6 +214,8 @@ jobs:
     needs: [setup, binary, image]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -256,6 +261,7 @@ jobs:
           }
 
       - name: Build and push
+        id: push
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -264,3 +270,20 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ needs.setup.outputs.tags }}
           labels: org.opencontainers.image.revision=${{ needs.setup.outputs.sha }}
+
+  # Signs that this run published this image, so that a network branch may use it
+  # later. If this fails, the network branches build their own.
+  provenance:
+    name: sign the image's provenance
+    needs: [setup, publish]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.setup.outputs.image }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
