@@ -1446,12 +1446,16 @@ fn test_gamma_lifecycle() {
                 "sudo_set_tao_usd_price_oracle",
                 record([("oracle", s(alice.clone()))]),
             ),
-            sudo("sudo_set_gamma_enabled", record([("enabled", boolv(true))])),
             associate(&api_key),
             associate(&moved_key),
             associate(&staked_key),
         ]);
+        // The price feed has to work before gamma is enabled.
         execute(&feed(), &ctx.alice);
+        execute(
+            &sudo("sudo_set_gamma_enabled", record([("enabled", boolv(true))])),
+            &ctx.alice,
+        );
         netuid.join().expect("owned subnet")
     });
 

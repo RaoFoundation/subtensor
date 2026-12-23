@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bittensor_core::client::{as_str, as_u128, field, Client, TxOutcome};
+use bittensor_core::client::{as_str, as_u128, field, Client, TxOutcome, TxSubmitOptions, TxWait};
 use bittensor_core::codec::extrinsic::{multisig_account_id, multisig_ss58};
 use bittensor_core::codec::Value;
 use bittensor_core::keys::{public_key_from_ss58, ss58_from_public, Keypair, CRYPTO_SR25519};
@@ -237,17 +237,29 @@ pub fn assert_success(result: &TxOutcome) {
     );
 }
 
-/// Submits calls that do not depend on each other at the same time, so that they
-/// share one wait for finalization. Every call must succeed; the outcomes keep
-/// the order of the calls.
+/// Submits coldkey calls that do not wait for each other at the same time, so that
+/// they share one wait for finalization. Their nonces make the chain execute them
+/// in the order given. Every call must succeed; the outcomes keep that order.
 pub fn execute_together(client: &Client, calls: &[IntentCall], wallet: &Wallet) -> Vec<TxOutcome> {
+    let first_nonce = client
+        .reserve_nonces(&wallet.coldkey.ss58_address(), calls.len() as u64)
+        .expect("nonces reserve");
     thread::scope(|scope| {
         let pending: Vec<_> = calls
             .iter()
-            .map(|call| {
+            .zip(first_nonce..)
+            .map(|(call, nonce)| {
                 scope.spawn(move || {
-                    let result = Executor::new(client)
-                        .execute(call, wallet)
+                    let plan = Executor::new(client)
+                        .plan(call, wallet)
+                        .expect("call plans");
+                    let options = TxSubmitOptions {
+                        nonce: Some(nonce),
+                        wait: TxWait::Finalized,
+                        ..TxSubmitOptions::default()
+                    };
+                    let result = client
+                        .submit_with_cancel(&plan.call_data, &wallet.coldkey, options)
                         .expect("call submits");
                     assert_success(&result);
                     result
