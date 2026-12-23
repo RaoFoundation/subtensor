@@ -351,10 +351,7 @@ jobs:
         env:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://dev.chain.opentensor.ai" | jq -r '.result.specVersion')
-          : "${chain:?could not fetch devnet spec_version}"
+          chain=$(.github/scripts/chain-spec-version.sh https://dev.chain.opentensor.ai)
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           else
@@ -460,10 +457,7 @@ jobs:
         env:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://test.finney.opentensor.ai" | jq -r '.result.specVersion')
-          : "${chain:?could not fetch testnet spec_version}"
+          chain=$(.github/scripts/chain-spec-version.sh https://test.finney.opentensor.ai)
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           else
@@ -556,10 +550,7 @@ jobs:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
           set -euo pipefail
-          chain=$(curl -sf --connect-timeout 10 --max-time 30 \
-            -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://entrypoint-finney.opentensor.ai" | jq -er '.result.specVersion')
+          chain=$(.github/scripts/chain-spec-version.sh https://entrypoint-finney.opentensor.ai)
           echo "built spec $SPEC; mainnet spec $chain"
           if [ "$SPEC" -gt "$chain" ]; then
             python3 .github/scripts/check-release-notes.py runtime --spec "$SPEC"
@@ -882,10 +873,7 @@ jobs:
         env:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://entrypoint-finney.opentensor.ai" | jq -r '.result.specVersion')
-          : "${chain:?could not fetch mainnet spec_version}"
+          chain=$(.github/scripts/chain-spec-version.sh https://entrypoint-finney.opentensor.ai)
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_propose=true" >> "$GITHUB_OUTPUT"
           else
