@@ -42,7 +42,10 @@ class DocsPreviewWorkflowPolicyTests(unittest.TestCase):
     def test_untrusted_workflow_is_secret_free_and_ephemeral(self):
         self.assertNotIn("secrets.", self.request)
         self.assertNotIn("self-hosted", self.request)
-        self.assertGreaterEqual(self.request.count("runs-on: ubuntu-24.04"), 2)
+        # Both kinds of runner are thrown away after one job.
+        self.assertEqual(
+            re.findall(r"runs-on: (.+)", self.request), ["ci-standard", "ubuntu-24.04"]
+        )
         self.assertIn("persist-credentials: false", self.request)
         self.assertIn("cancel-in-progress: true", self.request)
         self.assertIn("retention-days: 1", self.request)
@@ -118,6 +121,7 @@ class DocsPreviewWorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn("website/node_modules", self.deploy)
         self.assertIn("docs_preview_bundle.py \\", self.request)
         self.assertIn("seal \\", self.request)
+        self.assertIn("--preserve-function-aliases \\", self.request)
 
     def test_trusted_extract_satisfies_vercel_prebuilt_and_root_directory(self):
         self.assertIn('"${deploy_root}"\n', self.deploy)
