@@ -6,11 +6,6 @@
             "selector": "dev",
             "environments": ["dev"]
         },
-        "smoke": {
-            "owner": "scheduled",
-            "selector": null,
-            "environments": ["smoke_devnet", "smoke_mainnet", "smoke_testnet"]
-        },
         "zombienet_coldkey_swap": {
             "owner": "pull_request",
             "selector": "coldkey_swap",

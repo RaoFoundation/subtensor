@@ -4,6 +4,8 @@ name: Watch Mainnet Release
 # proposal submitted by the release train (release-train.yml). Those
 # signatures are the approval: this watcher polls finalized chain state and,
 # once an upgrade executes, publishes the release without waiting for anyone.
+# The release train also starts it as soon as it sees the upgrade live
+# (finalize_only), so the schedule is only the fallback.
 # The immutable release tag, protected mainnet mirror, and finalized runtime
 # hash must all identify the same release-train commit.
 #   1. The `mainnet` branch is force-updated to the release commit, so it
@@ -57,6 +59,10 @@ on:
         description: "Post the release thread to X after the confirmed mainnet upgrade (requires release environment approval)."
         type: boolean
         default: false
+      finalize_only:
+        description: "Do what a scheduled run does: finalize a live release, without retrying PyPI. The release train sets this."
+        type: boolean
+        default: false
 
 env:
   MAINNET_HTTP: https://entrypoint-finney.opentensor.ai:443
@@ -84,7 +90,7 @@ jobs:
       train_publishes_python: ${{ steps.compare.outputs.train_publishes_python }}
       train_deploys_docs: ${{ steps.compare.outputs.train_deploys_docs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Compare mainnet with release state
         id: compare
@@ -298,7 +304,7 @@ jobs:
     outputs:
       finalized: ${{ steps.promote.outputs.finalized }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # A queued run can start after a newer runtime won. Fail closed before
       # touching the mirror or release.
@@ -307,6 +313,13 @@ jobs:
           EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
+
+      # Nothing is released while the chain stands still after an upgrade; the
+      # next scheduled run tries again.
+      - name: Check that mainnet finalizes blocks built by this runtime
+        env:
+          SPEC: ${{ needs.check.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
 
       # The release train uploaded the deterministic srtool build and the
       # multisig call data as the mainnet-upgrade-<spec> workflow artifact
@@ -332,7 +345,7 @@ jobs:
       # The network-branch-mirrors ruleset admits only deploy keys, so the
       # mirror push goes over SSH from a checkout configured with the key.
       - name: Check out released commit with the mirror key
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.check.outputs.sha }}
           ssh-key: ${{ secrets.MIRROR_DEPLOY_KEY }}
@@ -421,8 +434,8 @@ jobs:
   # the one on this workflow's checkout, so a release older than the checker
   # still runs. Grandfathered versions pass without a file.
   # On a schedule this runs only in the run that finalizes the release and
-  # only when no release-train job is publishing the packages; a dispatch
-  # always retries.
+  # only when no release-train job is publishing the packages, and so does a
+  # dispatch with finalize_only; any other dispatch always retries.
   check-python-notes:
     name: Check Python release notes
     needs: check
@@ -430,7 +443,7 @@ jobs:
       inputs.announce_dry_run != true &&
       needs.check.outputs.python_needed == 'true' &&
       (
-        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_dispatch' && inputs.finalize_only != true) ||
         (needs.check.outputs.release_needed == 'true' &&
          needs.check.outputs.train_publishes_python != 'true')
       )
@@ -439,7 +452,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Fetch the release commit
@@ -510,7 +523,7 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # The approval can arrive long after this run read chain state. Never
       # publish packages for a runtime that mainnet has already replaced.
@@ -520,23 +533,26 @@ jobs:
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
 
-      # Release tags are immutable, so a fix to the floor check could never
-      # reach a retry if the check came from the release commit. Keep this
-      # workflow's copy before checking the release out.
-      - name: Keep this workflow's floor check
-        run: cp .github/scripts/check-sdk-core-floor.sh "$RUNNER_TEMP/check-sdk-core-floor.sh"
+      - name: Check that mainnet finalizes blocks built by this runtime
+        env:
+          SPEC: ${{ needs.check.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
 
-      - uses: actions/checkout@v4
+      # Release tags are immutable, so a fix to the floor check could never
+      # reach a retry if the check came from the release commit. Take it, uv and
+      # the hashes of the build tools from this workflow's commit, before
+      # checking the release out.
+      - name: Install uv and keep this workflow's scripts
+        run: |
+          .github/scripts/install-tool.sh uv
+          cp .github/scripts/check-sdk-core-floor.sh .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.check.outputs.sha }}
 
-      - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-
       - name: Download bittensor-core wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: core-dist-*
           path: dist
@@ -547,7 +563,9 @@ jobs:
 
       - name: Build SDK wheel and sdist
         working-directory: sdk/python
-        run: uv build --out-dir ../../dist
+        run: >-
+          uv build --out-dir ../../dist
+          --build-constraints "$RUNNER_TEMP/sdk-build-requirements.txt" --require-hashes
 
       # Refuse to publish development or release-candidate artifacts from the
       # stable channel. Also require the complete SDK/core platform set.
@@ -644,7 +662,7 @@ jobs:
     # deploy-docs.yml can redeploy production manually if this is missed.
     environment: mainnet
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Never replace the production site with docs for a runtime that
       # mainnet has already replaced.
@@ -654,17 +672,24 @@ jobs:
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
 
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.check.outputs.sha }}
-
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
 
       - name: Enable corepack (yarn 4)
         run: corepack enable
+
+      # From this workflow's commit; the checkout below deletes untracked files.
+      - name: Install the locked Vercel CLI
+        run: |
+          cp -R .github/vercel "$RUNNER_TEMP/vercel"
+          npm ci --ignore-scripts --prefix "$RUNNER_TEMP/vercel"
+          echo "$RUNNER_TEMP/vercel/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
 
       - name: Deploy to Vercel (production)
         # Repo root, not website/: the Vercel root directory is resolved
@@ -674,11 +699,11 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_DOCS_PROJECT_ID }}
         run: |
-          npx --yes vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
-          npx --yes vercel build --prod --token "$VERCEL_TOKEN"
+          vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
+          vercel build --prod --token "$VERCEL_TOKEN"
           # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
           # upload limit (the generated docs tree alone is >30k files).
-          npx --yes vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+          vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
 
   tweet-preview:
     name: Preview release thread before approval
@@ -702,7 +727,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Render the finalized release thread and HTML preview
@@ -728,7 +753,7 @@ jobs:
             jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the exact thread for approval and posting
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-tweet-preview-v${{ needs.check.outputs.spec_version }}
           path: |
@@ -751,7 +776,7 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Revalidate finalized runtime
@@ -760,7 +785,7 @@ jobs:
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
       - name: Download the approved preview thread
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-tweet-preview-v${{ needs.check.outputs.spec_version }}
           path: preview
@@ -826,7 +851,7 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Fetch the released commit
         run: git fetch --no-tags --depth=1 origin ${{ needs.check.outputs.sha }}
       - name: Read the wasm digest
@@ -897,7 +922,7 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Fetch the released commit
         run: git fetch --no-tags --depth=1 origin ${{ needs.check.outputs.sha }}
       - name: Find Python release notes
@@ -938,7 +963,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Read the release facts

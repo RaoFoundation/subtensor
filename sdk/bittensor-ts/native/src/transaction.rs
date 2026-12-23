@@ -12,11 +12,12 @@ use bittensor_core::codec::Value;
 use bittensor_core::digest::ChainInfo;
 use bittensor_core::transaction::{Executor, IntentCall, Plan, Policy, SignerRole, Spend, Wallet};
 use bittensor_core::{Client, CoreError};
-use napi::bindgen_prelude::{AsyncTask, BigInt, Buffer, PromiseRaw, Unknown};
+use napi::bindgen_prelude::{AsyncTask, BigInt, PromiseRaw, Unknown};
 use napi::{Env, JsValue, ScopedTask, Task};
 use napi_derive::napi;
 use serde_json::Value as JsonValue;
 
+use crate::buffer::Buffer;
 use crate::errors::{into_napi, invalid_arg, CoreResultExt, NapiResult};
 use crate::keys::NativeKeypair;
 use crate::protected_keys::NativePqConsensusKeys;

@@ -1,7 +1,7 @@
 use bittensor_core::digest::{self, ChainInfo};
-use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 
+use crate::buffer::Buffer;
 use crate::errors::{CoreResultExt, NapiResult};
 
 #[napi(object)]

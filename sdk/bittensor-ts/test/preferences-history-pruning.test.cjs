@@ -4,6 +4,7 @@ const { mkdtemp, readFile, writeFile, rm } = require('node:fs/promises')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
 const { SdkPreferences, MemoryJsonStore } = require('../dist/preferences.js')
+const { turnClock } = require('./manual-clock.cjs')
 const { FileJsonStore } = require('../dist/node-preferences.js')
 const { transferHistory } = require('../dist/history.js')
 const { FilePruningJournal } = require('../dist/node-pruning.js')
@@ -86,7 +87,8 @@ test('pruning keeps its recovery record after uncertain delivery', async () => {
   await assert.rejects(() => pruneNullSubnet(client, { netuid: 1, owner: 'owner', journal, submit: async () => assert.fail('must not repeat') }), /unresolved pruning/)
 })
 
-test('pruning retries only a finalized administration-window race and bounds that retry', async () => {
+test('pruning retries only a finalized administration-window race and bounds that retry', async t => {
+  const clock = turnClock(t)
   let record, attempts = 0
   const journal = { pending: async () => record, reserve: async r => { assert.equal(record, undefined); record = r }, clear: async () => { record = undefined } }
   const data = { NetworksAdded: true, SubnetOwner: 'owner', SubnetworkN: 300, NullPruningTarget: null, MechanismCountCurrent: 1, MinAllowedUids: 1, MaxAllowedUids: 1000, SubnetEpochConsensus: 'Null', Tempo: 0, LastEpochBlock: 0, PendingEpochAt: 0, AdminFreezeWindow: 0, BlockHash: 'genesis' }
@@ -98,6 +100,7 @@ test('pruning retries only a finalized administration-window race and bounds tha
     data.SubnetworkN = 256
     return { ...failure, success: true, chainError: undefined, events: [{ module_id: 'SubtensorModule', event_id: 'NullUidsPruningProgress', attributes: { netuid: 1, target: 256, cleared_commits: 0 } }] }
   } })
+  assert.ok(clock.elapsed() < options.waitTimeoutMs, 'the retry must come within the wait limit')
   assert.equal(result.batches, 1)
   assert.equal(attempts, 2)
   assert.equal(record, undefined)
