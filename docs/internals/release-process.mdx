@@ -14,6 +14,7 @@ executes.
 ```
 push to main
   ├─ Main CI green? (warning only)
+  ├─ build the signing tool (no secrets), used by every deploy
   ├─ srtool rebuild (GitHub-hosted) ── srtool verification (advisory comparison)
   └─ srtool build (once per train)
        ├─ deploy devnet ───── smoke-check devnet
@@ -46,6 +47,16 @@ green before approving mainnet. A manual dispatch can skip it with
 `skip_srtool_verification`. `publish-deployed-runtime.yml` runs the same
 advisory check: it compares its own build with the artifact that workflow
 publishes and with the code mainnet finalized.
+
+### The signing tool
+
+The deploys to devnet and testnet and the mainnet proposal are signed with this
+commit's Python SDK. One job without secrets compiles it alongside the srtool
+build, because compiling runs build code from hundreds of packages. The jobs
+that hold a key compile nothing. They install the two finished wheels, whose
+sha256 hashes the build job hands over as job outputs, and every other package
+as a wheel with the hash in `sdk/python/uv.lock`. A missing or different hash
+stops the job before the key is used.
 
 ### Main CI green?
 

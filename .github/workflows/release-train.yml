@@ -8,6 +8,7 @@ name: Release Train
 #     ├─ build wasm once (srtool)
 #     │    └─ deploy devnet ── smoke-check devnet
 #     │         └─ deploy testnet ── smoke-check testnet ── publish SDK rc
+#     ├─ build the signing tool for every deploy (no secrets)
 #     ├─ rebuild wasm on a GitHub-hosted runner at the same time
 #     │    └─ srtool verification (advisory, compares the two builds)
 #     └─ (after the srtool build) plan stable Python ── build stable dist
@@ -328,12 +329,45 @@ jobs:
           [ "$status" -eq 0 ] && echo "train build and GitHub-hosted build are identical: $verified"
           exit "$status"
 
+  # The Python SDK that signs the devnet, testnet and mainnet transactions,
+  # built once, alongside the runtime. Compiling it runs build code of hundreds
+  # of packages, so this job has no environment and no secrets, and the jobs
+  # that hold a key only install the two finished wheels. The hashes are
+  # outputs of this job, which no other job of the run can replace.
+  signing-tool:
+    name: Build the signing tool (no secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      core_sha256: ${{ steps.build.outputs.core_sha256 }}
+      sdk_sha256: ${{ steps.build.outputs.sdk_sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build the wheels
+        id: build
+        run: |
+          set -euo pipefail
+          .github/scripts/build-signing-tool.sh signing-tool | tee -a "$GITHUB_OUTPUT"
+
+      # Kept as long as a run can be re-run.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signing-tool
+          path: signing-tool/
+          if-no-files-found: error
+          retention-days: 30
+
   # ------------------------------------------------------------------
   # Stage 1: devnet — automatic.
   # ------------------------------------------------------------------
   deploy-devnet:
     name: Deploy devnet
-    needs: build
+    needs: [build, signing-tool]
     runs-on: ubuntu-latest
     environment: devnet # no required reviewers → automatic
     timeout-minutes: 60
@@ -359,26 +393,18 @@ jobs:
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Install without the deploy seed in scope, so dependency build code
-      # cannot read the sudo-capable chain key.
-      # The deploy only needs signing and call encoding; skip bittensor-core's
-      # default RISC Zero prover, which alone takes ~16 min to compile uncached.
-      # pyo3/extension-module is listed because CLI features replace the
-      # pyproject [tool.maturin] features.
-      - name: Install Python SDK
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.guard.outputs.should_deploy == 'true'
+        with:
+          name: signing-tool
+          path: signing-tool
+      # Installs hash-checked wheels only; nothing is compiled next to the key.
+      - name: Install the signing tool
         if: steps.guard.outputs.should_deploy == 'true'
         env:
-          MATURIN_PEP517_ARGS: --no-default-features --features ledger,pyo3/extension-module
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
+          CORE_SHA256: ${{ needs.signing-tool.outputs.core_sha256 }}
+          SDK_SHA256: ${{ needs.signing-tool.outputs.sdk_sha256 }}
+        run: .github/scripts/install-signing-tool.sh signing-tool
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
@@ -441,7 +467,7 @@ jobs:
   # ------------------------------------------------------------------
   deploy-testnet:
     name: Deploy testnet
-    needs: [build, check-devnet]
+    needs: [build, signing-tool, check-devnet]
     runs-on: ubuntu-latest
     # Gate is configured on the environment: required reviewers = one-click
     # promotion; no reviewers = automatic after devnet checks.
@@ -466,26 +492,18 @@ jobs:
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Install without the deploy seed in scope, so dependency build code
-      # cannot read the sudo-capable chain key.
-      # The deploy only needs signing and call encoding; skip bittensor-core's
-      # default RISC Zero prover, which alone takes ~16 min to compile uncached.
-      # pyo3/extension-module is listed because CLI features replace the
-      # pyproject [tool.maturin] features.
-      - name: Install Python SDK
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.guard.outputs.should_deploy == 'true'
+        with:
+          name: signing-tool
+          path: signing-tool
+      # Installs hash-checked wheels only; nothing is compiled next to the key.
+      - name: Install the signing tool
         if: steps.guard.outputs.should_deploy == 'true'
         env:
-          MATURIN_PEP517_ARGS: --no-default-features --features ledger,pyo3/extension-module
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
+          CORE_SHA256: ${{ needs.signing-tool.outputs.core_sha256 }}
+          SDK_SHA256: ${{ needs.signing-tool.outputs.sdk_sha256 }}
+        run: .github/scripts/install-signing-tool.sh signing-tool
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
@@ -856,7 +874,7 @@ jobs:
   # ------------------------------------------------------------------
   propose-mainnet:
     name: Propose mainnet upgrade (multisig)
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, signing-tool, check-testnet, check-runtime-notes]
     runs-on: ubuntu-latest
     environment: mainnet
     timeout-minutes: 30
@@ -882,26 +900,18 @@ jobs:
             echo "mainnet already on $chain; skipping."
             echo "should_propose=false" >> "$GITHUB_OUTPUT"
           fi
-      # Install without the deploy seed in scope, so dependency build code
-      # cannot read the CI proposal signing key.
-      # The proposal only needs signing and call encoding; skip bittensor-core's
-      # default RISC Zero prover, which alone takes ~16 min to compile uncached.
-      # pyo3/extension-module is listed because CLI features replace the
-      # pyproject [tool.maturin] features.
-      - name: Install Python SDK
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.guard.outputs.should_propose == 'true'
+        with:
+          name: signing-tool
+          path: signing-tool
+      # Installs hash-checked wheels only; nothing is compiled next to the key.
+      - name: Install the signing tool
         if: steps.guard.outputs.should_propose == 'true'
         env:
-          MATURIN_PEP517_ARGS: --no-default-features --features ledger,pyo3/extension-module
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
+          CORE_SHA256: ${{ needs.signing-tool.outputs.core_sha256 }}
+          SDK_SHA256: ${{ needs.signing-tool.outputs.sdk_sha256 }}
+        run: .github/scripts/install-signing-tool.sh signing-tool
 
       - name: Verify Finney EVM association cap (spec 426 migration)
         if: steps.guard.outputs.should_propose == 'true'
@@ -1247,7 +1257,7 @@ jobs:
   # ------------------------------------------------------------------
   publish-python-on-enactment:
     name: Publish stable Python once mainnet runs this upgrade
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, signing-tool, check-testnet, check-runtime-notes]
     runs-on: ubuntu-latest
     # PyPI trusted publishing (OIDC). `bittensor` and bittensor-core need a
     # trusted-publisher row for release-train.yml on the mainnet environment.
@@ -1431,7 +1441,7 @@ jobs:
 
   deploy-docs-on-enactment:
     name: Deploy production docs once mainnet runs this upgrade
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, signing-tool, check-testnet, check-runtime-notes]
     runs-on: ubuntu-latest
     # The production Vercel credentials live in the mainnet environment.
     # watch-mainnet-release / deploy-docs.yml handle deploys past the 5.5h wait.
