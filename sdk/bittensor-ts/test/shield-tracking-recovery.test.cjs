@@ -5,11 +5,13 @@ const assert = require('node:assert/strict')
 const { followShieldedResult } = require('../dist/shielded-receipt')
 const { SubmissionUncertainError, isDefiniteSubmissionRejection } = require('../dist/transport')
 const { Balance } = require('../dist/balance')
+const { manualClock, isSettled } = require('./manual-clock.cjs')
 const outer = { status: 'finalized', success: true, message: 'Carrier included', extrinsicHash: '0x' + '11'.repeat(32), blockHash: '0x' + '22'.repeat(32), blockNumber: 100, extrinsicIndex: 2, finalized: true, events: [{ carrier: true }], fee: Balance.fromRao(5n), data: { context: 'saved intent' } }
 const innerHash = '0x' + '33'.repeat(32)
 
 // PROTECTED_REGRESSION: interrupted Shield tracking must retain both hashes so an included payment is not retried blindly; changes require explicit human approval.
-test('Shield tracking failures preserve structured uncertainty and both reconciliation hashes', async () => {
+test('Shield tracking failures preserve structured uncertainty and both reconciliation hashes', async t => {
+  const clock = manualClock(t)
   for (const failure of ['rpc', 'receipt', 'timeout', 'abort']) {
     const controller = new AbortController()
     const cause = new Error(`${failure} interrupted tracking`)
@@ -22,7 +24,14 @@ test('Shield tracking failures preserve structured uncertainty and both reconcil
       },
       findExtrinsic: async () => { throw cause },
     }
-    await assert.rejects(followShieldedResult(outer, innerHash, 8, adapter, { timeoutMs: 20, signal: controller.signal }), error => {
+    const tracking = followShieldedResult(outer, innerHash, 8, adapter, { timeoutMs: 20, signal: controller.signal })
+    if (failure === 'timeout') {
+      await clock.advance(19)
+      assert.equal(await isSettled(tracking), false, 'tracking may use its whole limit')
+      await clock.advance(1)
+    }
+    assert.equal(await isSettled(tracking), true, 'tracking must stop at once, or at its limit')
+    await assert.rejects(tracking, error => {
       assert.equal(error.submissionUncertain, true)
       assert.ok(error instanceof SubmissionUncertainError)
       assert.equal(isDefiniteSubmissionRejection(error), false)
