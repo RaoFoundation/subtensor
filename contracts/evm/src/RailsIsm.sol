@@ -52,6 +52,8 @@ contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
     error InvalidThreshold();
     error StaleSet(uint64 fromNonce);
     error NoSet(uint64 nonce);
+    error EpochOutOfOrder(uint32 epoch, uint32 expected);
+    error NonceMismatch(uint32 header, uint256 body);
 
     constructor(address portal_, uint32 epoch, uint32 threshold, address[] memory validators) {
         portal = portal_;
@@ -83,7 +85,14 @@ contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
             revert InvalidThreshold();
         }
         uint256 count = _sets.length;
-        if (count != 0 && fromNonce <= _sets[count - 1].fromNonce) revert StaleSet(fromNonce);
+        if (count != 0) {
+            ValidatorSet storage last = _sets[count - 1];
+            if (fromNonce <= last.fromNonce) revert StaleSet(fromNonce);
+            // The hub numbers its sets one by one and sends each change to every portal.
+            // A change that arrives before the one it follows would skip that one: its
+            // message reverts, and the transport delivers it again after the other.
+            if (epoch != last.epoch + 1) revert EpochOutOfOrder(epoch, last.epoch + 1);
+        }
         _sets.push(
             ValidatorSet({
                 fromNonce: fromNonce, epoch: epoch, threshold: threshold, validators: validators
@@ -113,7 +122,15 @@ contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
         override
         returns (address[] memory, uint8)
     {
-        ValidatorSet memory set = validatorsFor(message.nonce());
+        // The set is chosen by the nonce of the envelope, and the portal marks the nonce
+        // of the body as processed. They must be one: otherwise a set that the hub retired
+        // could sign a message with an old envelope nonce and a new body nonce.
+        uint32 nonce = message.nonce();
+        bytes calldata body = message.body();
+        if (body.length < 64 || uint256(bytes32(body[32:64])) != uint256(nonce)) {
+            revert NonceMismatch(nonce, body.length < 64 ? 0 : uint256(bytes32(body[32:64])));
+        }
+        ValidatorSet memory set = validatorsFor(nonce);
         // `_push` keeps every threshold within a byte.
         // forge-lint: disable-next-line(unsafe-typecast)
         return (set.validators, uint8(set.threshold));

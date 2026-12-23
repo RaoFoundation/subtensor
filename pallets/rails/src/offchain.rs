@@ -4,8 +4,10 @@
 //! whose Ethereum address is a bridge validator. For each such key, after each block, it:
 //!
 //! 1. signs the checkpoint of every message of the hub that waits for its signature, once
-//!    the block that queued the message is final (GRANDPA). The node writes the number of
-//!    the last final block into the offchain database ([`FINALIZED_KEY`]);
+//!    the block that queued the message is final (GRANDPA). The node writes the number and
+//!    the hash of the last final block into the offchain database ([`FINALIZED_KEY`]). The
+//!    worker signs only on a block that descends from that final block: one whose chain
+//!    has that hash at that number. A worker on a fork at the same height signs nothing;
 //! 2. reads the orders that each started bridge's portal emitted, up to the block that
 //!    the chain's confirmations allow, and attests each that the hub waits for;
 //! 3. asks each bridge's Mailbox, at that block, whether the messages that have their
@@ -123,18 +125,23 @@ fn sign(key: &LocalKey, digest: &[u8; 32]) -> Option<[u8; 65]> {
     Some(bytes)
 }
 
-/// The number of the last final block of Bittensor, as the node wrote it.
-fn finalized() -> Option<u32> {
-    StorageValueRef::persistent(FINALIZED_KEY)
-        .get::<u32>()
+/// The number of the last final block of Bittensor, as the node wrote it with its hash,
+/// if the block that the worker runs on descends from it. The chain of that block must
+/// have the final block's hash at its number. Otherwise the worker runs on a fork, or the
+/// final block is older than the hashes that the chain keeps, and it signs nothing.
+fn finalized<T: Config>() -> Option<u32> {
+    let (number, hash) = StorageValueRef::persistent(FINALIZED_KEY)
+        .get::<(u32, T::Hash)>()
         .ok()
-        .flatten()
+        .flatten()?;
+    let at: BlockNumberFor<T> = number.into();
+    (frame_system::Pallet::<T>::block_hash(at) == hash).then_some(number)
 }
 
 /// Signs the checkpoints of the hub's messages that wait for this key.
 fn sign_messages<T: Config>(key: &LocalKey) {
-    let Some(final_block) = finalized() else {
-        log::info!(target: "rails", "no final block known yet");
+    let Some(final_block) = finalized::<T>() else {
+        log::info!(target: "rails", "no final block known yet on this chain");
         return;
     };
     for (bridge, nonce, record) in Outbox::<T>::iter() {
@@ -183,16 +190,17 @@ fn sign_messages<T: Config>(key: &LocalKey) {
 
 /// Reads each started bridge's portal and Mailbox, and attests what the hub waits for.
 fn watch_portals<T: Config>(key: &LocalKey) {
-    let position = Pallet::<T>::authority_set(AuthorityEpoch::<T>::get())
+    if !Pallet::<T>::authority_set(AuthorityEpoch::<T>::get())
         .validators
-        .iter()
-        .position(|validator| *validator == key.address)
-        .and_then(|position| u8::try_from(position).ok());
-    let Some(position) = position else {
+        .contains(&key.address)
+    {
         return;
-    };
+    }
     for (bridge, terms) in pallet_tusd::Bridges::<T>::iter() {
-        if !terms.enabled {
+        // A disabled bridge takes no order, but what the hub queued for it before still
+        // leaves the queue when it is delivered: a queue that never drains would block
+        // every change of the validators, which is queued to every bridge.
+        if !terms.enabled && crate::Pending::<T>::get(bridge) == 0 {
             continue;
         }
         let OriginChain::Evm(chain_id) = terms.route.origin else {
@@ -220,19 +228,14 @@ fn watch_portals<T: Config>(key: &LocalKey) {
                 .get(12..)
                 .unwrap_or(&[0u8; 20]),
         );
-        attest_orders::<T>(key, position, bridge, &rpc, portal, safe);
-        attest_deliveries::<T>(key, position, bridge, &rpc, safe);
+        if terms.enabled {
+            attest_orders::<T>(key, bridge, &rpc, portal, safe);
+        }
+        attest_deliveries::<T>(key, bridge, &rpc, safe);
     }
 }
 
-fn attest_orders<T: Config>(
-    key: &LocalKey,
-    position: u8,
-    bridge: BridgeId,
-    rpc: &Rpc,
-    portal: H160,
-    safe: u64,
-) {
+fn attest_orders<T: Config>(key: &LocalKey, bridge: BridgeId, rpc: &Rpc, portal: H160, safe: u64) {
     let next = NextOrder::<T>::get(bridge);
     let limit = Pallet::<T>::attestable_below(bridge);
     let cursor = cursor_key(bridge, &key.address);
@@ -258,7 +261,7 @@ fn attest_orders<T: Config>(
         if nonce < next || nonce >= limit {
             continue;
         }
-        if OrderVoters::<T>::get(bridge, nonce).contains(&position) {
+        if OrderVoters::<T>::get(bridge, nonce).contains(&key.address) {
             continue;
         }
         resume = resume.min(block);
@@ -277,13 +280,7 @@ fn attest_orders<T: Config>(
     cursor_ref.set(&resume);
 }
 
-fn attest_deliveries<T: Config>(
-    key: &LocalKey,
-    position: u8,
-    bridge: BridgeId,
-    rpc: &Rpc,
-    safe: u64,
-) {
+fn attest_deliveries<T: Config>(key: &LocalKey, bridge: BridgeId, rpc: &Rpc, safe: u64) {
     let Some(mailbox) = BridgeMailbox::<T>::get(bridge) else {
         return;
     };
@@ -292,7 +289,7 @@ fn attest_deliveries<T: Config>(
         if (Signatures::<T>::get(bridge, nonce).len() as u32) < set.threshold {
             continue;
         }
-        if Deliveries::<T>::get(bridge, nonce).contains(&position) {
+        if Deliveries::<T>::get(bridge, nonce).contains(&key.address) {
             continue;
         }
         if rpc.delivered(mailbox, record.id, safe) == Some(true) {

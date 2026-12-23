@@ -123,6 +123,9 @@ contract Portal is
 
     /// @notice The seconds over which a used rate refills: one hour.
     uint64 public constant LIMIT_PERIOD = 1 hours;
+    /// @notice The least amount of one order, with 9 decimals: a thousandth of a token or
+    /// of a dollar.
+    uint64 public constant MIN_ORDER = 1_000_000;
 
     /// @notice The transport.
     IMailbox public mailbox;
@@ -270,6 +273,9 @@ contract Portal is
     /// @notice The vault paid `amount` of the stablecoin to `to`. `stillOwed` is what the
     /// vault's allowance did not cover yet.
     event StablePaid(address indexed to, uint256 amount, uint256 stillOwed);
+    /// @notice The vault could not pay `to` now: it is still owed `amount` in `coin`, which
+    /// `claim` pays.
+    event PaymentDeferred(address indexed to, uint16 coin, uint256 amount);
     /// @notice The hub's message `nonce` brought version `version` of the chain's limits.
     event LimitsSet(uint64 indexed nonce, uint64 version, Wire.Limits limits);
     /// @notice The hub's message `nonce` brought the hourly rate of `netuid`: one of its
@@ -282,6 +288,7 @@ contract Portal is
     event OrderLimitRaised(uint64 indexed nonce, uint64 orderLimit);
 
     error OnlyMailbox();
+    error Expired();
     error OnlyVault();
     error OnlyGuardianOrOwner();
     error NotACanonicalToken(address caller);
@@ -525,7 +532,14 @@ contract Portal is
         uint64 deadline
     ) private returns (uint64 nonce) {
         if (!started) revert NotStarted();
-        if (amount == 0) revert AmountTooSmall();
+        // An order takes a slot until the hub answers it, and the relayer pays the gas of
+        // the answer. A sale of dust, or an order that is past its deadline before it is
+        // sent, would only take a slot and gas from everyone else. A deposit has the
+        // chain's least deposit instead.
+        if (amount == 0 || (source != Wire.ASSET_STABLE && amount < MIN_ORDER)) {
+            revert AmountTooSmall();
+        }
+        if (deadline <= block.timestamp) revert Expired();
         if (isSanctioned(payer)) revert Sanctioned(payer);
         // A stablecoin's number that names no coin of the vault pays in the recipient's
         // own choice (`Vault.payoutIn`). The order of the vault's interest, whose payer
@@ -728,11 +742,12 @@ contract Portal is
             // `Credited`, above, is the event of this change.
             // forge-lint: disable-next-line(missing-events-arithmetic)
             escrowed -= amount;
+            // A deposit that the hub refunds counted for nothing on the hub: it gives
+            // back what it used of the hourly rates here. The portal's own interest too,
+            // which anyone can report: a refunded report must not use up the rate.
+            if (credit.answersOrder && credit.refund) _giveBack(credit.order, credit.amount);
             // The portal's own interest came back: it stays in the vault as surplus.
             if (credit.to == address(this)) return;
-            // A deposit that the hub refunds counted for nothing on the hub: it gives
-            // back what it used of the hourly rates here.
-            if (credit.answersOrder && credit.refund) _giveBack(credit.order, credit.amount);
             if (listed) {
                 totalFrozen += amount;
                 return;
@@ -740,6 +755,10 @@ contract Portal is
             owed[credit.to] += amount;
             owedIn[credit.to][credit.netuid] += amount;
             totalOwed += amount;
+            // A payment that the stablecoin refuses (a recipient on its blocklist, a coin
+            // the vault cannot swap to now) must not hold the hub's message: the queue of
+            // the hub would fill with answers that never leave it. The debt stays on
+            // record, and `claim` pays it when the stablecoin takes it.
             _pay(credit.to, credit.netuid);
         } else if (listed) {
             return;
@@ -803,11 +822,16 @@ contract Portal is
     /// on record. A payment larger than the vault's allowance, and a payment while the
     /// vault is stopped, do not fail: they wait here, in part or in whole.
     ///
-    /// The debt is lowered before the vault is called. If the stablecoin refuses the
-    /// transfer, the whole call reverts: nothing is hidden from a caller that estimates
-    /// gas, and an answer of the hub stays with the transport, which delivers it again.
+    /// The debt is lowered before the vault is called. If the vault or the stablecoin
+    /// refuses the transfer (a recipient on the stablecoin's blocklist, a coin that the
+    /// vault cannot swap to now), the debt is restored and nothing is paid: an answer of
+    /// the hub must not fail with it, or the hub's queue would fill with answers that never
+    /// leave it. `claim` pays the debt when the stablecoin takes it.
     function _pay(address to, uint16 coin) private returns (uint256 paid) {
         uint256 amount = owedIn[to][coin];
+        // A recipient listed after the hub's answer arrived is paid nothing while it is
+        // listed: the debt stays on record.
+        if (isSanctioned(to)) return 0;
         uint256 available = vault.releasable();
         // A part of a payment is in whole millionths of a dollar, the least that USDC
         // carries, so that no part of the debt is lost to rounding before the last.
@@ -816,8 +840,15 @@ contract Portal is
         owedIn[to][coin] = amount - paid;
         owed[to] -= paid;
         totalOwed -= paid;
-        emit StablePaid(to, paid, owed[to]);
-        vault.release(to, paid, coin);
+        try vault.release(to, paid, coin) {
+            emit StablePaid(to, paid, owed[to]);
+        } catch {
+            owedIn[to][coin] = amount;
+            owed[to] += paid;
+            totalOwed += paid;
+            emit PaymentDeferred(to, coin, paid);
+            paid = 0;
+        }
     }
 
     function _registerToken(Wire.RegisterToken memory register) private {

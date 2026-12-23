@@ -53,7 +53,7 @@ use subtensor_runtime_common::{
 use crate::{
     AlphaSupply, BasketSupply, BetaAllowlist, BetaAllowlistEnabled, Config, CurrencyOf,
     Destination, DissolvedPot, Error, Event, Markets, Message, NativeAsset, Order, Pallet, Payer,
-    RailsStaking, SpokeAsset, SubnetStatus, TaoShares, TaoSupply, Tokens, limits::Carried,
+    RailsStaking, SpokeAsset, SubnetStatus, TaoSupply, Tokens, limits::Carried,
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.
@@ -412,13 +412,12 @@ impl<T: Config> Pallet<T> {
                 tusd.to_u64()
             }
             // The TAO is staked on root in the TAO vault, and the spoke mints its shares.
-            // The minimum is for the TAO that the shares are worth.
+            // The minimum is for the shares, as for an alpha token and a basket: the quote
+            // of an order gives shares, and the clients take the minimum from it.
             Destination::Tao { to } => {
                 let tao = Self::as_tao(funds)?;
                 let (shares, rate) = Self::mint_tao(bridge, tao)?;
-                let worth = alpha_for_shares(shares, Self::tao_index(), TaoShares::<T>::get())
-                    .ok_or(Error::<T>::Overflow)?;
-                ensure!(worth >= min_out, Error::<T>::SlippageExceeded);
+                ensure!(shares >= min_out, Error::<T>::SlippageExceeded);
                 Self::count(carried, Direction::Outbound)?;
                 Self::enqueue(bridge, credit(SpokeAsset::Tao, *to, shares, rate))?;
                 shares

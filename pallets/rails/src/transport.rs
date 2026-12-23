@@ -180,17 +180,30 @@ pub fn attestation_digest(domain: u32, attestation: &Attestation) -> [u8; 32] {
     eth_signed(&keccak_256(&payload))
 }
 
-/// The Ethereum address of the key that signed `digest`, from a signature in Ethereum's
-/// form (`v` of 0, 1, 27 or 28).
+/// Half the order of secp256k1, big-endian: the largest `s` of a canonical signature.
+const SECP256K1_HALF_N: [u8; 32] = [
+    0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b, 0x20, 0xa0,
+];
+
+/// The Ethereum address of the key that signed `digest`, from a signature in the one form
+/// that every verifier takes: `v` of 27 or 28, and `s` above zero and at most half the
+/// curve's order. OpenZeppelin's `ECDSA.recover`, which the security module of each portal
+/// runs, refuses `v` of 0 or 1 and a high `s`. A signature the hub kept in another form
+/// would hold a message at the portal for good: the hub stops taking signatures at the
+/// threshold, so no better one could take its place.
 pub fn recover(signature: &[u8; 65], digest: &[u8; 32]) -> Option<H160> {
-    let mut normalized = *signature;
-    let v = normalized.get_mut(64)?;
-    if *v >= 27 {
-        *v = v.checked_sub(27)?;
-    }
-    if *v > 1 {
+    let s: [u8; 32] = signature.get(32..64)?.try_into().ok()?;
+    if s == [0u8; 32] || s > SECP256K1_HALF_N {
         return None;
     }
+    let mut normalized = *signature;
+    let v = normalized.get_mut(64)?;
+    *v = match *v {
+        27 => 0,
+        28 => 1,
+        _ => return None,
+    };
     let public = sp_io::crypto::secp256k1_ecdsa_recover(&normalized, digest).ok()?;
     Some(address_of_uncompressed(&public))
 }
@@ -310,7 +323,7 @@ impl<T: Config> Pallet<T> {
                 ensure!(!body.is_empty(), InvalidTransaction::Call);
                 let position = position_in(&current)?;
                 ensure!(
-                    !OrderVoters::<T>::get(bridge, nonce).contains(&position),
+                    !OrderVoters::<T>::get(bridge, nonce).contains(&validator),
                     InvalidTransaction::Stale
                 );
                 position
@@ -352,7 +365,7 @@ impl<T: Config> Pallet<T> {
                 );
                 let position = position_in(&current)?;
                 ensure!(
-                    !Deliveries::<T>::get(bridge, nonce).contains(&position),
+                    !Deliveries::<T>::get(bridge, nonce).contains(&validator),
                     InvalidTransaction::Stale
                 );
                 position
@@ -376,10 +389,10 @@ impl<T: Config> Pallet<T> {
                 body,
             } => {
                 let hash = H256(keccak_256(&body));
-                OrderVoters::<T>::try_mutate(bridge, nonce, |voters| voters.try_push(position))
+                OrderVoters::<T>::try_mutate(bridge, nonce, |voters| voters.try_push(validator))
                     .map_err(|_| Error::<T>::TooManyAuthorities)?;
                 let votes = OrderVotes::<T>::try_mutate((bridge, nonce, hash), |votes| {
-                    votes.try_push(position).map(|_| votes.len() as u32)
+                    votes.try_push(validator).map(|_| Self::counted(votes))
                 })
                 .map_err(|_| Error::<T>::TooManyAuthorities)?;
                 if !OrderBodies::<T>::contains_key((bridge, nonce, hash)) {
@@ -415,15 +428,11 @@ impl<T: Config> Pallet<T> {
             }
             Attestation::Delivered { bridge, nonce } => {
                 let confirmed = Deliveries::<T>::try_mutate(bridge, nonce, |voters| {
-                    voters.try_push(position).map(|_| voters.len() as u32)
+                    voters.try_push(validator).map(|_| Self::counted(voters))
                 })
                 .map_err(|_| Error::<T>::TooManyAuthorities)?;
-                if confirmed >= threshold {
-                    Outbox::<T>::remove(bridge, nonce);
-                    Signatures::<T>::remove(bridge, nonce);
-                    Deliveries::<T>::remove(bridge, nonce);
-                    Pending::<T>::mutate(bridge, |pending| *pending = pending.saturating_sub(1));
-                    Self::deposit_event(Event::MessageDelivered { bridge, nonce });
+                if threshold > 0 && confirmed >= threshold {
+                    Self::finish_delivery(bridge, nonce);
                 }
                 Ok(false)
             }
@@ -540,16 +549,68 @@ impl<T: Config> Pallet<T> {
                 threshold,
             },
         );
-        // Old sets go when no message that they signed can still wait.
-        if let Some(old) = epoch.checked_sub(EPOCHS_KEPT) {
-            AuthoritySets::<T>::remove(old);
-        }
+        // Every set stays: a message waits for the signatures of the set of its epoch
+        // however many changes came after it. A set is at most `MAX_AUTHORITIES`
+        // addresses, and the sets grow by one at each change that root makes.
         Self::deposit_event(Event::BridgeAuthoritiesSet {
             epoch,
             validators,
             threshold,
         });
+        // The new set and threshold count the votes that wait: an order or a delivery
+        // that they already confirm does not wait for one more vote.
+        for bridge in pallet_tusd::Bridges::<T>::iter_keys().collect::<Vec<_>>() {
+            Self::recount(bridge, threshold);
+        }
         Ok(())
+    }
+
+    /// How many of `voters` are bridge validators of the set in force.
+    pub(crate) fn counted(voters: &crate::Voters) -> u32 {
+        let current = BridgeAuthorities::<T>::get();
+        voters
+            .iter()
+            .filter(|voter| current.contains(voter))
+            .count() as u32
+    }
+
+    /// Takes delivered message `nonce` of `bridge` out of the queue.
+    fn finish_delivery(bridge: BridgeId, nonce: u64) {
+        Outbox::<T>::remove(bridge, nonce);
+        Signatures::<T>::remove(bridge, nonce);
+        Deliveries::<T>::remove(bridge, nonce);
+        Pending::<T>::mutate(bridge, |pending| *pending = pending.saturating_sub(1));
+        Self::deposit_event(Event::MessageDelivered { bridge, nonce });
+    }
+
+    /// Counts again the votes that wait on `bridge` with `threshold`: the orders that the
+    /// set in force now accepts become ready, and the messages that it now confirms as
+    /// delivered leave the queue. The orders that wait are at most the attestable window
+    /// of the bridge, and the messages its queue.
+    fn recount(bridge: BridgeId, threshold: u32) {
+        if threshold == 0 {
+            return;
+        }
+        let orders: Vec<u64> = OrderVoters::<T>::iter_key_prefix(bridge).collect();
+        for nonce in orders {
+            if ReadyOrders::<T>::contains_key(bridge, nonce) {
+                continue;
+            }
+            let accepted = OrderVotes::<T>::iter_prefix((bridge, nonce))
+                .find(|(_, votes)| Self::counted(votes) >= threshold)
+                .map(|(hash, _)| hash);
+            if let Some(hash) = accepted {
+                ReadyOrders::<T>::insert(bridge, nonce, hash);
+                Self::deposit_event(Event::OrderAccepted { bridge, nonce });
+            }
+        }
+        let delivered: Vec<u64> = Deliveries::<T>::iter_prefix(bridge)
+            .filter(|(_, voters)| Self::counted(voters) >= threshold)
+            .map(|(nonce, _)| nonce)
+            .collect();
+        for nonce in delivered {
+            Self::finish_delivery(bridge, nonce);
+        }
     }
 
     /// The messages to `bridge` that wait for delivery, as a relayer reads them: the
@@ -598,12 +659,12 @@ impl<T: Config> Pallet<T> {
                 metadata,
             });
         }
+        // In the order of the queue: a portal takes a change of the validators only after
+        // the change before it, and a relayer that delivers in this order never trips it.
+        ready.sort_by_key(|relayable| relayable.nonce);
         ready
     }
 }
-
-/// How many epochs of bridge validators the hub keeps.
-pub const EPOCHS_KEPT: u32 = 64;
 
 /// A message that a relayer can deliver: `Mailbox.process(metadata, message)`.
 #[derive(Clone, Encode, Decode, Eq, PartialEq, RuntimeDebug, TypeInfo)]
@@ -709,6 +770,17 @@ mod tests {
             bytes[64] = recovery.serialize() + 27;
             assert_eq!(recover(&bytes, &digest), Some(address));
             bytes[64] = 29;
+            assert_eq!(recover(&bytes, &digest), None);
+            // The raw recovery id, which the portal's ECDSA refuses.
+            bytes[64] = recovery.serialize();
+            assert_eq!(recover(&bytes, &digest), None);
+            // The same signature with a high `s`: n - s, the other parity. It recovers the
+            // same key, and the portal refuses it.
+            bytes[64] = recovery.serialize() + 27;
+            let mut high = signature;
+            high.s = -high.s;
+            bytes[..64].copy_from_slice(&high.serialize());
+            bytes[64] = (1 - recovery.serialize()) + 27;
             assert_eq!(recover(&bytes, &digest), None);
         });
     }

@@ -4450,3 +4450,86 @@ fn test_root_register_skips_immune_when_pruning() {
         assert!(Uids::<Test>::contains_key(NetUid::ROOT, incoming_hotkey));
     });
 }
+
+/// The TAO hotkey of the rails has no root uid: it holds root stake only and validates
+/// nothing. As a parent of a subnet's validator it still takes the root share of what its
+/// stake earns there, the flush keeps that share, and its staker claims it on root.
+#[test]
+fn test_tao_hotkey_earns_root_dividends_as_a_parent_without_a_root_uid() {
+    new_test_ext(1).execute_with(|| {
+        let owner_coldkey = U256::from(1001);
+        let validator = U256::from(1002);
+        let vault = U256::from(1003);
+        let tao_hotkey =
+            U256::from_little_endian(&subtensor_runtime_common::rails::TAO_HOTKEY_ACCOUNT);
+        assert!(SubtensorModule::is_index_hotkey(&tao_hotkey));
+        let netuid = add_dynamic_network(&validator, &owner_coldkey);
+        remove_owner_registration_stake(netuid);
+        fund_pool(netuid);
+
+        SubtensorModule::set_tao_weight(u64::MAX);
+        zero_claim_threshold();
+
+        let root_stake = 2_000_000u64;
+        crate::Owner::<Test>::insert(tao_hotkey, vault);
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &tao_hotkey,
+            &vault,
+            NetUid::ROOT,
+            root_stake.into(),
+        );
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &validator,
+            &owner_coldkey,
+            netuid,
+            10_000_000u64.into(),
+        );
+        mock_set_children_no_epochs(netuid, &tao_hotkey, &[(u64::MAX, validator)]);
+        assert!(!SubtensorModule::is_hotkey_registered_on_network(
+            NetUid::ROOT,
+            &tao_hotkey
+        ));
+        assert!(SubtensorModule::earns_root_dividends(&tao_hotkey));
+
+        let pending_root = AlphaBalance::from(1_000_000u64);
+        let (_, (_, root_divs)) = SubtensorModule::calculate_dividend_and_incentive_distribution(
+            netuid,
+            pending_root,
+            AlphaBalance::ZERO,
+            vec![(
+                validator,
+                AlphaBalance::ZERO,
+                AlphaBalance::from(100_000u64),
+            )],
+            U96F32::from_num(1),
+        );
+        // The validator holds no root stake: the whole root share is the parent's.
+        assert_abs_diff_eq!(
+            root_divs
+                .get(&tao_hotkey)
+                .copied()
+                .unwrap_or_default()
+                .saturating_to_num::<u64>(),
+            pending_root.to_u64(),
+            epsilon = 2
+        );
+
+        SubtensorModule::distribute_emission(
+            netuid,
+            AlphaBalance::ZERO,
+            AlphaBalance::ZERO,
+            pending_root,
+            AlphaBalance::ZERO,
+        );
+        flush_baskets();
+        let shares_before = fund_shares(&tao_hotkey);
+        assert!(shares_before > 0);
+
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(vault),
+            tao_hotkey
+        ));
+        assert!(root_stake_of(&tao_hotkey, &vault) > root_stake);
+        assert!(fund_shares(&tao_hotkey) < shares_before);
+    });
+}

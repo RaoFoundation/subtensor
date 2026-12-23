@@ -592,20 +592,20 @@ contract PortalTest is Fixture {
             hubNonce++, Wire.ASSET_STABLE, 0, bob, uint64(100 * UNIT), false, 0, false, 0
         );
 
-        // The stablecoin refuses the transfer. The answer is not carried out: it stays
-        // with the transport, and it used none of the vault's allowance.
-        vm.expectRevert(MockStable.Blocked.selector);
+        // The stablecoin refuses the transfer. The answer is carried out all the same, so
+        // that it leaves the hub's queue: bob is owed the payment, and it used none of the
+        // vault's allowance.
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, toBob);
-        assertFalse(portal.processed(0));
-        assertEq(portal.owed(bob), 0);
+        assertTrue(portal.processed(0));
+        assertEq(portal.owed(bob), 100 * UNIT);
         assertEq(vault.releasable(), 1_000_000 * UNIT);
-        // Answers are carried out in any order: alice is paid as if nothing had happened.
+        // Alice is paid as if nothing had happened.
         credit(Wire.ASSET_STABLE, 0, alice, 50 * UNIT, 0);
         assertEq(stable.balanceOf(alice), 50 * USDC);
 
-        // When the stablecoin lets bob receive again, the transport delivers his answer.
+        // When the stablecoin lets bob receive again, a claim pays him.
         stable.setBlocked(bob, false);
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, toBob);
+        assertEq(portal.claim(bob, 0), 100 * UNIT);
         assertEq(stable.balanceOf(bob), 100 * USDC);
         assertEq(portal.totalOwed(), 0);
     }
@@ -616,10 +616,9 @@ contract PortalTest is Fixture {
         assertEq(portal.owed(bob), 500_000 * UNIT);
         skip(1 days);
 
-        // Nothing is hidden from the caller: the claim fails, and the debt stays.
+        // The claim pays nothing, and the debt stays.
         stable.setBlocked(bob, true);
-        vm.expectRevert(MockStable.Blocked.selector);
-        portal.claim(bob, 0);
+        assertEq(portal.claim(bob, 0), 0);
         assertEq(portal.owed(bob), 500_000 * UNIT);
 
         stable.setBlocked(bob, false);
@@ -832,22 +831,21 @@ contract PortalSlotsTest is Fixture {
         assertEq(portal.orderSlots(), 9);
     }
 
-    function test_APaymentThatIsNeverMadeKeepsNoSlotFromThePortal() public {
+    function test_APaymentTheStablecoinRefusesStillBringsItsLimit() public {
         deposit(alice, 100 * USDC, toTao(alice));
         deposit(alice, 100 * USDC, toTao(alice));
         assertEq(portal.orderSlots(), 0);
 
         // The hub's next message pays the stablecoin to an address that the issuer
-        // blocks, and brings a limit of four. The stablecoin refuses the transfer each
-        // time the transport tries: the message is never carried out.
+        // blocks, and brings a limit of four. The stablecoin refuses the transfer: the
+        // payment waits for a claim, and the message, with its limit, is carried out.
         stable.setBlocked(bob, true);
         bytes memory toBob = creditBody(0, Wire.ASSET_STABLE, bob, uint64(50 * UNIT), 4);
-        vm.expectRevert(MockStable.Blocked.selector);
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, toBob);
-        assertEq(portal.orderSlots(), 0);
+        assertEq(portal.owed(bob), 50 * UNIT);
+        assertEq(portal.orderSlots(), 2);
 
-        // The limit is not lost with it. Every later message of the hub says the limit
-        // as it is then, and anyone can have the hub send it alone.
+        // A later message of the hub says the limit as it is then.
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, orderLimitBody(1, 4));
         assertEq(portal.orderSlots(), 2);
         deposit(alice, 100 * USDC, toTao(alice));

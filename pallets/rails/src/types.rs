@@ -520,8 +520,11 @@ pub type OrderBody = BoundedVec<u8, ConstU32<MAX_ORDER_BODY>>;
 /// The bridge validators: the Ethereum addresses of their bridge keys.
 pub type Authorities = BoundedVec<H160, ConstU32<MAX_AUTHORITIES>>;
 
-/// The positions of the validators that did something, in their set.
-pub type Voters = BoundedVec<u8, ConstU32<MAX_AUTHORITIES>>;
+/// The validators that did something, by the Ethereum address of their bridge key. Not
+/// by their place in the set: a removal moves the places of those after it, and a vote
+/// kept by place would then count for another validator. Only the votes of validators in
+/// the set in force count.
+pub type Voters = BoundedVec<H160, ConstU32<MAX_AUTHORITIES>>;
 
 /// A set of bridge validators and how many of them must agree.
 #[freeze_struct("a833fbc07188cd46")]

@@ -30,7 +30,20 @@ contract RailsIsmTest is Test {
             bytes32(uint256(0x6A7E)),
             uint32(84_532),
             bytes32(uint256(uint160(portal))),
-            hex"0102"
+            abi.encode(uint8(1), uint64(nonce))
+        );
+    }
+
+    /// A message whose envelope nonce is not the nonce of its body.
+    function mismatched(uint32 nonce, uint64 bodyNonce) internal view returns (bytes memory) {
+        return abi.encodePacked(
+            uint8(3),
+            nonce,
+            HUB_DOMAIN,
+            bytes32(uint256(0x6A7E)),
+            uint32(84_532),
+            bytes32(uint256(uint160(portal))),
+            abi.encode(uint8(1), bodyNonce)
         );
     }
 
@@ -115,5 +128,28 @@ contract RailsIsmTest is Test {
         vm.prank(portal);
         vm.expectRevert(abi.encodeWithSelector(RailsIsm.StaleSet.selector, uint64(5)));
         ism.setValidators(5, 3, 1, next);
+    }
+
+    /// A retired set cannot sign a message for a new body nonce under an old envelope
+    /// nonce: the module refuses a message whose two nonces differ.
+    function test_TheEnvelopeNonceIsTheBodyNonce() public {
+        bytes memory body = mismatched(0, 9);
+        bytes memory metadata = signed(body, pick(0, 2));
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.NonceMismatch.selector, uint32(0), 9));
+        ism.verify(metadata, body);
+    }
+
+    /// A change of the validators that arrives before the change it follows is refused,
+    /// and taken after it.
+    function test_ChangesOfTheSetApplyInOrder() public {
+        address[] memory next = new address[](1);
+        next[0] = validators[2];
+        vm.prank(portal);
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.EpochOutOfOrder.selector, 3, 2));
+        ism.setValidators(9, 3, 1, next);
+        vm.prank(portal);
+        ism.setValidators(5, 2, 1, next);
+        vm.prank(portal);
+        ism.setValidators(9, 3, 1, next);
     }
 }

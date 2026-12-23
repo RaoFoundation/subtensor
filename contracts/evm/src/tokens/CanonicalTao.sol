@@ -15,13 +15,14 @@ import {RailsToken} from "./RailsToken.sol";
 /// `IndexToken`. The live rate is on Bittensor (`RailsApi.tao_rate`).
 contract CanonicalTao is IndexToken, ERC20Permit {
     /// @param namePrefix What the portal's label puts before the name. Empty at the
-    /// canonical deployment: the token is then "Bittensor".
+    /// canonical deployment: the token is then "Staked TAO".
     /// @param symbolPrefix What the label puts before the symbol. Empty at the canonical
-    /// deployment: the token is then "TAO".
+    /// deployment: the token is then "sTAO". It is staked TAO, not wrapped TAO: a token is
+    /// a share of the stake, and is worth more TAO as the stake earns.
     constructor(string memory namePrefix, string memory symbolPrefix)
-        ERC20Permit(string.concat(namePrefix, "Bittensor"))
+        ERC20Permit(string.concat(namePrefix, "Staked TAO"))
     {
-        _initialize(string.concat(namePrefix, "Bittensor"), string.concat(symbolPrefix, "TAO"));
+        _initialize(string.concat(namePrefix, "Staked TAO"), string.concat(symbolPrefix, "sTAO"));
     }
 
     function decimals() public pure override(ERC20, RailsToken) returns (uint8) {

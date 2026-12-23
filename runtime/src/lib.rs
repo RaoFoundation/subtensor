@@ -412,7 +412,16 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         old: &AccountId,
         new: &AccountId,
     ) -> Result<Weight, pallet_subtensor::DestinationHoldsLendingPositions> {
-        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_coldkey_swap(old, new)
+        let weight =
+            <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_coldkey_swap(old, new)?;
+        // The tUSD of the coldkey and its shares in the tUSD/TAO pool follow it too: a
+        // swap after a theft would otherwise leave them to the old key.
+        let accounts = pallet_tusd::Pallet::<Runtime>::rekey(old, new);
+        let positions = pallet_liquidity_book::Pallet::<Runtime>::rekey(old, new);
+        let touched = accounts.saturating_add(positions.saturating_mul(2));
+        Ok(weight.saturating_add(
+            <Runtime as frame_system::Config>::DbWeight::get().reads_writes(touched, touched),
+        ))
     }
 
     fn coldkey_swap_weight(budget: Weight) -> Weight {

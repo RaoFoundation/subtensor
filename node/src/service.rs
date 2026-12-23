@@ -516,7 +516,8 @@ where
 
     // The bridge validator in the offchain worker signs a message of the hub only once
     // GRANDPA finalized the block that queued it. The worker cannot see finality, so the
-    // node writes the number of each final block where the worker reads it.
+    // node writes the number and the hash of each final block where the worker reads
+    // them. The worker checks the hash against the chain it runs on.
     if let Some(mut offchain_db) = backend.offchain_storage() {
         let mut finality = client.finality_notification_stream();
         task_manager
@@ -529,7 +530,7 @@ where
                     offchain_db.set(
                         sp_offchain::STORAGE_PREFIX,
                         b"rails/finalized",
-                        &codec::Encode::encode(&number),
+                        &codec::Encode::encode(&(number, notification.hash)),
                     );
                 }
             });

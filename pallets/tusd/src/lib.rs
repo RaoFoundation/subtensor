@@ -295,6 +295,21 @@ pub mod pallet {
 }
 
 impl<T: Config> Pallet<T> {
+    /// Moves every tUSD of `old` to `new`: the swap of a coldkey. The total does not
+    /// change, and `new` holds at least the least balance if `old` did. Returns the
+    /// accounts written.
+    pub fn rekey(old: &T::AccountId, new: &T::AccountId) -> u64 {
+        if old == new {
+            return 0;
+        }
+        let moved = Balances::<T>::take(old);
+        if moved.is_zero() {
+            return 1;
+        }
+        Balances::<T>::mutate(new, |held| *held = held.saturating_add(moved));
+        2
+    }
+
     /// Enables or disables bridge `id` for the hub, which starts it.
     pub fn set_enabled(id: BridgeId, enabled: bool) -> DispatchResult {
         Bridges::<T>::try_mutate(id, |bridge| {

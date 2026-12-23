@@ -586,6 +586,23 @@ pub mod pallet {
 }
 
 impl<T: Config> Pallet<T> {
+    /// Moves every share that `old` holds in the pool's bins to `new`: the swap of a
+    /// coldkey. The bins and their totals do not change. An account holds shares in at
+    /// most every bin there is ([`Config::MaxBins`]). Returns the positions moved.
+    pub fn rekey(old: &T::AccountId, new: &T::AccountId) -> u64 {
+        if old == new {
+            return 0;
+        }
+        let held: alloc::vec::Vec<(u32, u128)> = Positions::<T>::drain_prefix(old).collect();
+        let moved = held.len() as u64;
+        for (id, shares) in held {
+            Positions::<T>::mutate(new, id, |position| {
+                *position = position.saturating_add(shares)
+            });
+        }
+        moved
+    }
+
     /// The account that holds the reserves.
     pub fn account_id() -> T::AccountId {
         <T as Config>::PalletId::get().into_account_truncating()

@@ -137,10 +137,14 @@ impl<T: Config> Pallet<T> {
         bridge: BridgeId,
         tao: TaoBalance,
     ) -> Result<(u64, u128), DispatchError> {
-        ensure!(
-            Tokens::<T>::contains_key(bridge, SpokeAsset::Tao),
-            Error::<T>::TokenNotRegistered
-        );
+        // The portal mints its own sTAO: the registry's entry for it is only what clients
+        // read, and an order needs none. A reserve of the runtime before the vault is
+        // adopted first, so that no purchase can strand it.
+        if TaoShares::<T>::get() == 0
+            && TaoSupply::<T>::iter_values().any(|supply| !supply.is_zero())
+        {
+            Self::do_adopt_tao_reserve()?;
+        }
         Self::open_tao_vault()?;
         let (staked, idle) = Self::tao_holdings();
         let before = staked.saturating_add(idle);

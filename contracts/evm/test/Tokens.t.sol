@@ -20,8 +20,8 @@ contract TokensTest is Fixture {
     }
 
     function test_CanonicalTaoIsBittensorsTaoWithNineDecimals() public view {
-        assertEq(tao.name(), "Bittensor");
-        assertEq(tao.symbol(), "TAO");
+        assertEq(tao.name(), "Staked TAO");
+        assertEq(tao.symbol(), "sTAO");
         assertEq(tao.decimals(), 9);
         assertEq(address(tao.portal()), address(portal));
         assertEq(tao.totalSupply(), 0);
@@ -242,10 +242,11 @@ contract TokensTest is Fixture {
             address from = holders[moves[i] % 3];
             address to = holders[(moves[i] / 3) % 3];
             uint256 amount = bound(parts[i], 0, chutes.balanceOf(from));
+            uint256 least = portal.MIN_ORDER();
             vm.prank(from);
             if (moves[i] % 2 == 0) {
                 chutes.transfer(to, amount);
-            } else if (amount != 0) {
+            } else if (amount >= least) {
                 chutes.sell(uint64(amount), toStable(from), 0, type(uint64).max);
             }
             uint256 total;
@@ -277,11 +278,11 @@ contract LabelledTokensTest is Fixture {
     }
 
     function test_CanonicalTaoHasTheLabel() public view {
-        assertEq(tao.name(), "TEST unofficial Bittensor");
-        assertEq(tao.symbol(), "TEST-TAO");
+        assertEq(tao.name(), "TEST unofficial Staked TAO");
+        assertEq(tao.symbol(), "TEST-sTAO");
         // A permit is signed for the name that a wallet shows.
         (, string memory signedName,,,,,) = tao.eip712Domain();
-        assertEq(signedName, "TEST unofficial Bittensor");
+        assertEq(signedName, "TEST unofficial Staked TAO");
     }
 
     function test_AnAlphaTokenHasTheLabelBeforeTheHubsNameAndKeepsItsSymbol() public {

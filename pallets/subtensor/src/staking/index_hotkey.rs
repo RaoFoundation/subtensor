@@ -203,6 +203,14 @@ impl<T: Config> Pallet<T> {
         Self::is_subnet_account_id(hotkey).is_some() || Self::is_index_hotkey(hotkey)
     }
 
+    /// Whether `hotkey` takes the root share of the dividends that its stake earns: a
+    /// hotkey registered on root, or the TAO hotkey of the rails. The TAO hotkey holds root
+    /// stake only and validates nothing, so it has no root uid; it earns as a parent of the
+    /// validators that it lends its weight to, and the TAO vault claims what it earned.
+    pub fn earns_root_dividends(hotkey: &T::AccountId) -> bool {
+        Uids::<T>::contains_key(NetUid::ROOT, hotkey) || rails::is_tao_hotkey(hotkey)
+    }
+
     /// The most children `hotkey` may have on a subnet.
     pub fn max_children(hotkey: &T::AccountId) -> usize {
         if Self::is_index_hotkey(hotkey) {

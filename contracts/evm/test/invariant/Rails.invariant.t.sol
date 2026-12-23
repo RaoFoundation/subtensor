@@ -144,24 +144,28 @@ contract Handler is Test {
     function sellTao(uint256 actor, uint256 amount, uint8 kind) external {
         address payer = actors[actor % 3];
         uint256 held = tao.balanceOf(payer);
-        if (held == 0) return;
+        uint256 least = portal.MIN_ORDER();
+        if (held < least) return;
         kind = uint8(bound(kind, 0, 5));
         if (kind == Wire.TO_TAO) kind = Wire.TO_STABLE;
         _expectRefusalWithoutASlot();
         vm.prank(payer);
-        tao.sell(uint64(bound(amount, 1, held)), _destination(kind, payer), 0, type(uint64).max);
+        tao.sell(uint64(bound(amount, least, held)), _destination(kind, payer), 0, type(uint64).max);
         _collect();
     }
 
     function sellChutes(uint256 actor, uint256 amount, uint8 kind) external {
         address payer = actors[actor % 3];
         uint256 held = chutes.balanceOf(payer);
-        if (held == 0) return;
+        uint256 least = portal.MIN_ORDER();
+        if (held < least) return;
         kind = uint8(bound(kind, 0, 5));
         if (kind == Wire.TO_ALPHA) kind = Wire.TO_TAO;
         _expectRefusalWithoutASlot();
         vm.prank(payer);
-        chutes.sell(uint64(bound(amount, 1, held)), _destination(kind, payer), 0, type(uint64).max);
+        chutes.sell(
+            uint64(bound(amount, least, held)), _destination(kind, payer), 0, type(uint64).max
+        );
         _collect();
     }
 

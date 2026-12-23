@@ -236,6 +236,9 @@ pub type CurrencyOf<T> = <T as pallet_liquidity_book::Config>::Currency;
 /// change of the chain's limits queues a message for each of them.
 pub const MAX_CHAIN_PORTALS: u32 = 8;
 
+/// The order slots of a bridge until the admin sets them ([`MaxOrderSlots`]).
+pub const DEFAULT_ORDER_SLOTS: u32 = 16;
+
 /// Passes an origin signed by the account in [`Guardian`]. Use it, joined with the admin
 /// origin, as the pause origin of this pallet, of the pool and of tUSD.
 pub struct EnsureGuardian<T>(PhantomData<T>);
@@ -340,6 +343,13 @@ pub mod pallet {
     #[pallet::type_value]
     pub fn PhaseOneLimits() -> ChainLimits {
         ChainLimits::PHASE_ONE
+    }
+
+    /// The order slots of a bridge whose admin set none: well below the places of the
+    /// queue ([`Config::MaxOutbox`]).
+    #[pallet::type_value]
+    pub fn DefaultOrderSlots() -> u32 {
+        DEFAULT_ORDER_SLOTS
     }
 
     /// ITEM --> account | The account that may pause the rails and nothing else.
@@ -479,10 +489,11 @@ pub mod pallet {
     pub type OrderLimit<T> = StorageMap<_, Twox64Concat, BridgeId, u64, ValueQuery>;
 
     /// MAP ( bridge ) --> count | The most order slots of the bridge that are out at one
-    /// time, as the admin set it. While it is zero the hub does not raise the bridge's
-    /// order limit, and the portal takes no order.
+    /// time: [`DEFAULT_ORDER_SLOTS`] until the admin sets it. While it is zero the hub
+    /// does not raise the bridge's order limit, and the portal takes no order.
     #[pallet::storage]
-    pub type MaxOrderSlots<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
+    pub type MaxOrderSlots<T> =
+        StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery, DefaultOrderSlots>;
 
     /// DMAP ( bridge, asset ) --> TokenInfo | The canonical tokens: the one registry of
     /// which contract on which chain stands for which asset.
@@ -1081,6 +1092,11 @@ pub mod pallet {
         /// or the basket holds more than one validator, as the baskets the admin opened
         /// before the hub opened them by itself.
         BasketClosed,
+        /// The last bridge validator cannot be removed: no set could sign the message that
+        /// tells the portals, and a portal takes no set without a validator.
+        LastAuthority,
+        /// No bridge validator is set: no message could be signed.
+        NoAuthorities,
     }
 
     #[pallet::hooks]
@@ -1227,7 +1243,7 @@ pub mod pallet {
                 symbol: TokenSymbol::truncate_from(symbol.to_vec()),
             };
             let token = match (asset, stable) {
-                (SpokeAsset::Tao, _) => named(b"Bittensor", b"TAO"),
+                (SpokeAsset::Tao, _) => named(b"Staked TAO", b"sTAO"),
                 (SpokeAsset::Stable, StableAsset::Usdc) => named(b"USD Coin", b"USDC"),
                 (SpokeAsset::Stable, StableAsset::Usdt) => named(b"Tether USD", b"USDT"),
                 // A stablecoin this runtime does not know yet.
@@ -1627,7 +1643,8 @@ pub mod pallet {
         }
 
         /// Removes a bridge validator. Only the admin. A threshold above the number of
-        /// validators left falls to that number.
+        /// validators left falls to that number. The last validator stays: add another
+        /// first.
         #[pallet::call_index(31)]
         #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
         pub fn remove_bridge_authority(origin: OriginFor<T>, key: H160) -> DispatchResult {
@@ -1637,6 +1654,7 @@ pub mod pallet {
                 .iter()
                 .position(|validator| *validator == key)
                 .ok_or(Error::<T>::AuthorityUnknown)?;
+            ensure!(validators.len() > 1, Error::<T>::LastAuthority);
             validators.remove(position);
             let threshold = BridgeThreshold::<T>::get().min(validators.len() as u32);
             Self::change_authorities(validators, threshold)
@@ -1659,12 +1677,20 @@ pub mod pallet {
         /// Starts the bridges of `target`: every bridge, those of one chain, or one. Only
         /// the admin. A bridge starts disabled on Bittensor and on its chain; from this
         /// call the hub takes its orders, and the portal takes orders once the start
-        /// message that this queues reaches it. Fails if no bridge of the target was
-        /// waiting to start.
+        /// message that this queues reaches it, with the chain's limits and the bridge's
+        /// first order slots. A bridge starts once: a bridge that a guardian disabled
+        /// after its start stays disabled. Fails if no bridge of the target was waiting
+        /// to start, or if no bridge validator is set.
         #[pallet::call_index(33)]
         #[pallet::weight(<T as Config>::WeightInfo::start())]
         pub fn start(origin: OriginFor<T>, target: StartTarget) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            // The start message needs signatures: without validators it would wait for
+            // good.
+            ensure!(
+                !BridgeAuthorities::<T>::get().is_empty() && BridgeThreshold::<T>::get() >= 1,
+                Error::<T>::NoAuthorities
+            );
             let mut started = false;
             let bridges: Vec<(BridgeId, pallet_tusd::Bridge)> =
                 pallet_tusd::Bridges::<T>::iter().collect();
@@ -1674,12 +1700,17 @@ pub mod pallet {
                     StartTarget::Chain(chain) => terms.route.origin == chain,
                     StartTarget::Bridge(id) => id == bridge,
                 };
-                if !matches || terms.enabled || terms.route.origin == OriginChain::Bittensor {
+                let chain = terms.route.origin;
+                // A bridge starts once. One that a guardian disabled after its start stays
+                // disabled: only `Tusd.set_bridge_enabled` enables it again.
+                if !matches
+                    || chain == OriginChain::Bittensor
+                    || ChainPortals::<T>::get(chain).contains(&bridge)
+                {
                     continue;
                 }
                 pallet_tusd::Pallet::<T>::set_enabled(bridge, true)?;
                 Self::enqueue(bridge, Message::Start)?;
-                let chain = terms.route.origin;
                 // From now the hub serves the bridge: it shares the limits of its chain.
                 Self::serve(bridge, chain)?;
                 Self::enqueue(
@@ -1689,6 +1720,11 @@ pub mod pallet {
                         limits: BridgeLimits::<T>::get(chain),
                     },
                 )?;
+                // The portal's first order slots, in a message of their own: no payment
+                // brings them before the first order.
+                if MaxOrderSlots::<T>::get(bridge) != 0 {
+                    Self::enqueue(bridge, Message::OrderLimit { limit: 0 })?;
+                }
                 Self::deposit_event(Event::BridgeStarted { bridge });
                 started = true;
             }

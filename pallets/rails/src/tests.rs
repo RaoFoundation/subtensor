@@ -106,7 +106,7 @@ pub(crate) fn execute_on(bridge: u32, order: Order<AccountId>) -> sp_runtime::Di
         if NextOrder::<Test>::get(bridge) > nonce {
             break;
         }
-        if OrderVoters::<Test>::get(bridge, nonce).contains(&(position as u8)) {
+        if OrderVoters::<Test>::get(bridge, nonce).contains(&validators[position]) {
             continue;
         }
         attest(
@@ -389,6 +389,94 @@ fn orders_settle_only_when_the_threshold_agrees_on_them() {
     });
 }
 
+/// A vote is the validator's, by its address: removing a validator before it moves no
+/// vote to another, and the removed validator's vote no longer counts.
+#[test]
+fn a_removed_validators_vote_does_not_count_and_moves_to_nobody() {
+    new_test_ext().execute_with(|| {
+        for index in 1..4 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 3));
+        let honest = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        let attestation = Attestation::Order {
+            bridge: BASE,
+            nonce: 0,
+            body: wire::encode_order(&honest).try_into().unwrap(),
+        };
+        // Validators 0 and 1 vote. Then 0 is removed: 1, 2 and 3 move down one place.
+        assert_ok!(attest(0, attestation.clone()));
+        assert_ok!(attest(1, attestation.clone()));
+        assert_ok!(Rails::remove_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(0)
+        ));
+        assert_eq!(NextOrder::<Test>::get(BASE), 0);
+        // Validator 2, now in the place that 1 had, still votes; validator 1 cannot vote
+        // twice.
+        assert!(attest(1, attestation.clone()).is_err());
+        assert_ok!(attest(2, attestation.clone()));
+        // Two votes of the set in force, with a threshold of three: it waits.
+        assert_eq!(NextOrder::<Test>::get(BASE), 0);
+        assert_ok!(attest(3, attestation));
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(UNIT));
+        assert_invariants();
+    });
+}
+
+/// Lowering the threshold settles an order that already has the votes it now needs.
+#[test]
+fn a_lower_threshold_releases_an_order_that_waits() {
+    new_test_ext().execute_with(|| {
+        for index in 1..3 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 3));
+        let honest = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        let attestation = Attestation::Order {
+            bridge: BASE,
+            nonce: 0,
+            body: wire::encode_order(&honest).try_into().unwrap(),
+        };
+        assert_ok!(attest(0, attestation.clone()));
+        assert_ok!(attest(1, attestation));
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 0).is_none());
+        // Validator 2 is gone for good: root lowers the threshold to two.
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 0).is_some());
+        Rails::on_idle(1, Weight::MAX);
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+        assert_eq!(Tusd::balance(&ALICE), TusdBalance::from(UNIT));
+    });
+}
+
+/// The last validator stays: no set would sign the message that removes it.
+#[test]
+fn the_last_validator_cannot_be_removed() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(crate::BridgeAuthorities::<Test>::get().len(), 1);
+        assert_noop!(
+            Rails::remove_bridge_authority(RuntimeOrigin::root(), validator(0)),
+            Error::<Test>::LastAuthority
+        );
+    });
+}
+
 #[test]
 fn orders_come_only_from_a_started_bridge() {
     new_test_ext().execute_with(|| {
@@ -656,7 +744,7 @@ fn stablecoin_buys_canonical_tao_staked_on_root() {
 }
 
 #[test]
-fn canonical_tao_is_capped_per_spoke_and_needs_a_registered_token() {
+fn canonical_tao_is_capped_per_spoke_and_needs_no_registered_token() {
     new_test_ext().execute_with(|| {
         assert_ok!(Rails::set_tao_cap(
             RuntimeOrigin::root(),
@@ -678,7 +766,8 @@ fn canonical_tao_is_capped_per_spoke_and_needs_a_registered_token() {
             Destination::Tao { to: wallet() },
         );
 
-        // Ethereum has no canonical TAO token yet.
+        // Ethereum has no entry for sTAO in the registry, which an order does not need,
+        // and no cap yet: nothing is minted there.
         let mut order = order(
             SpokeAsset::Stable,
             1_000 * UNIT,
@@ -689,7 +778,7 @@ fn canonical_tao_is_capped_per_spoke_and_needs_a_registered_token() {
         assert_eq!(
             Receipts::<Test>::get(ETHEREUM, 0).unwrap().outcome,
             Outcome::Refunded {
-                error: Error::<Test>::TokenNotRegistered.into()
+                error: Error::<Test>::TaoCapExceeded.into()
             }
         );
         assert_eq!(outstanding(ETHEREUM), 0);
