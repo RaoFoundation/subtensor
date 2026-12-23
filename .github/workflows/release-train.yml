@@ -11,7 +11,7 @@ name: Release Train
 #     ├─ build the signing tool for every deploy (no secrets)
 #     ├─ rebuild wasm on a GitHub-hosted runner at the same time
 #     │    └─ srtool verification (advisory, compares the two builds)
-#     └─ (after the srtool build) plan stable Python ── build stable dist
+#     └─ plan stable Python ── build stable dist
 #
 #   one `mainnet` approval starts three jobs together:
 #     ├─ propose mainnet upgrade (CI half of the deployment multisig)
@@ -707,15 +707,15 @@ jobs:
 
   # ------------------------------------------------------------------
   # Stable Python for this runtime, built before the mainnet gate.
-  # Runs beside devnet/testnet, in jobs with no environment and no
-  # id-token, so code from this commit never runs where it could mint a
-  # PyPI token. publish-python-on-enactment uploads the result once mainnet
-  # runs this train's wasm. None of these jobs is a dependency of
-  # propose-mainnet: a Python failure never blocks or re-runs the proposal.
+  # Starts with the train and waits for no other job: the wheels take longer
+  # than the srtool build. These jobs have no environment and no id-token, so
+  # code from this commit never runs where it could mint a PyPI token.
+  # publish-python-on-enactment uploads the result once mainnet runs this
+  # train's wasm. None of these jobs is a dependency of propose-mainnet: a
+  # Python failure never blocks or re-runs the proposal.
   # ------------------------------------------------------------------
   stable-python-plan:
     name: Plan stable Python for this runtime
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -728,10 +728,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Read spec_version
+        id: spec
+        run: |
+          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
+          : "${spec:?could not parse spec_version}"
+          echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
       - name: Decide whether this runtime ships new stable packages
         id: plan
         env:
-          SPEC: ${{ needs.build.outputs.spec_version }}
+          SPEC: ${{ steps.spec.outputs.spec_version }}
         run: |
           set -euo pipefail
           versions=$(python3 .github/scripts/release-python-versions.py \

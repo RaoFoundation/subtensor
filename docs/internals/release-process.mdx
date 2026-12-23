@@ -16,10 +16,10 @@ push to main
   ├─ Main CI green? (warning only)
   ├─ build the signing tool (no secrets), used by every deploy
   ├─ srtool rebuild (GitHub-hosted) ── srtool verification (advisory comparison)
+  ├─ plan stable Python ── build stable wheels + SDK (no credentials)
   └─ srtool build (once per train)
-       ├─ deploy devnet ───── smoke-check devnet
-       │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
-       └─ plan stable Python ── build stable wheels + SDK (no credentials)
+       └─ deploy devnet ───── smoke-check devnet
+            └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
 
 one `mainnet` approval starts three jobs together:
   ├─ propose mainnet upgrade (multisig)
@@ -185,10 +185,9 @@ starts all three:
 Each job waits inside the approved job, polling finalized mainnet every two
 minutes, until the runtime is this train's exact wasm (spec and `:code` hash)
 and the immutable `v<spec_version>` tag names this train's commit. Then it
-publishes. The wheels and SDK are built earlier in the train, beside the
-devnet/testnet stages, in jobs with no environment and no id-token, and that
-build is not a dependency of the proposal: a Python failure never blocks or
-re-runs `propose-mainnet`.
+publishes. The wheels and SDK are built from the start of the train, in jobs
+with no environment and no id-token, and that build is not a dependency of the
+proposal: a Python failure never blocks or re-runs `propose-mainnet`.
 
 | What happens | Result |
 |---|---|
