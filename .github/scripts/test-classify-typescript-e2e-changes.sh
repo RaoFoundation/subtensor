@@ -7,7 +7,6 @@ classifier="$script_dir/classify-typescript-e2e-changes.sh"
 extractor="$script_dir/extract-pull-file-paths.sh"
 workflow="$script_dir/../workflows/bittensor-ts-e2e.yml"
 suite_registry="$repo_root/ts-tests/e2e-suite-ownership.json"
-scheduled_smoke_workflow="$repo_root/.github/workflows/scheduled-smoke-tests.yml"
 output=$(mktemp)
 paths=$(mktemp)
 mutated_config=
@@ -108,8 +107,8 @@ assert_value evm false
 
 # The ownership registry is the structural completeness boundary. Every suite
 # directory must be present, every PR-owned suite must route through its named
-# selector, and scheduled suites stay explicitly visible instead of becoming
-# an accidental omission hidden by the generic ts-tests fallback.
+# selector instead of becoming an accidental omission hidden by the generic
+# ts-tests fallback.
 actual_suites=$(
   for directory in "$repo_root"/ts-tests/suites/*; do
     [[ -d "$directory" ]] && basename "$directory"
@@ -120,7 +119,7 @@ if [[ "$actual_suites" != "$registered_suites" ]]; then
   echo "TypeScript E2E suite ownership is incomplete." >&2
   diff -u <(printf '%s\n' "$registered_suites") <(printf '%s\n' "$actual_suites") >&2 || true
   echo "Fix: add or remove the matching entry in ts-tests/e2e-suite-ownership.json." >&2
-  echo "For PR coverage, set owner=pull_request and add its selector to the classifier and e2e-shard-plan.mjs; for scheduled smoke coverage, set owner=scheduled and selector=null." >&2
+  echo "Set owner=pull_request and add its selector to the classifier and e2e-shard-plan.mjs." >&2
   echo "Verify: node ts-tests/scripts/validate-e2e-config.mjs && node ts-tests/scripts/test-e2e-shard-plan.mjs && .github/scripts/test-classify-typescript-e2e-changes.sh" >&2
   exit 1
 fi
@@ -136,15 +135,6 @@ while IFS=$'\t' read -r suite selector; do
     exit 1
   fi
 done < <(jq -r '.suites | to_entries[] | select(.value.owner == "pull_request") | [.key, .value.selector] | @tsv' "$suite_registry")
-
-while IFS= read -r environment; do
-  if ! grep -Fq "$environment" "$scheduled_smoke_workflow"; then
-    echo "Scheduled Moonwall environment has no executing workflow: $environment" >&2
-    echo "Fix: add $environment to the test matrix in .github/workflows/scheduled-smoke-tests.yml, or change its ownership in ts-tests/e2e-suite-ownership.json." >&2
-    echo "Verify: .github/scripts/test-classify-typescript-e2e-changes.sh" >&2
-    exit 1
-  fi
-done < <(jq -r '.suites[] | select(.owner == "scheduled") | .environments[]' "$suite_registry")
 
 # Core production code is cross-suite and must retain the complete selection.
 for path in \
@@ -382,8 +372,8 @@ grep -Fq 'SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}' "$workflow"
 # Hash-enabled lanes reuse the matching ordinary node instead of rebuilding it.
 for features in metadata-hash fast-runtime,metadata-hash; do
   if ! awk -v cmd="            -- cargo build --profile release --features $features -p node-subtensor" '
-      $0 == cmd { found = 1; if (prev != "          .github/scripts/build-node-reusing-base.py --wasm-only \\") bad = 1 }
-      { prev = $0 }
+      /build-node-reusing-base.py/ { start = $0 }
+      $0 == cmd { found = 1; if (start !~ /--wasm-only|--bundle build\/runtime --node-features ""/) bad = 1 }
       END { exit !(found && !bad) }' "$workflow" ||
     grep -Eq "cargo build .*--features $features( |$)" <(grep -v -- '-- cargo build' "$workflow"); then
     echo "Metadata-hash lanes must build only the runtime wasm and reuse the matching node executable." >&2
@@ -421,7 +411,7 @@ for producer in producers:
 two_second_job = re.search(r"^  build-release-2s:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
 assert "    name: Build runtime (${{ matrix.variant }})\n" in two_second_job
 assert "          name: runtime-${{ matrix.variant }}\n" in two_second_job
-assert "build-node-reusing-base.py --wasm-only" in two_second_job
+assert 'build-node-reusing-base.py --bundle build/runtime --node-features ""' in two_second_job
 variants = set(re.findall(r'"(release-2s[a-z-]*)"', two_second_job))
 assert variants == {"release-2s", "release-2s-metadata-hash"}, variants
 assert "release|release-metadata-hash|release-2s|release-2s-metadata-hash)" in action

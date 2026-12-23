@@ -62,7 +62,7 @@ jobs:
       first_block: ${{ steps.chain.outputs.first_block }}
       current_spec: ${{ steps.chain.outputs.current_spec }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -93,7 +93,7 @@ jobs:
       # byte-identical.
       - name: Check out the commit to build
         if: steps.target.outputs.needed == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.target.outputs.commit }}
           path: source
@@ -148,7 +148,7 @@ jobs:
           cat wasm/deployment.json
 
       - if: steps.target.outputs.needed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: deployed-runtime-${{ steps.target.outputs.spec }}
           path: wasm/
@@ -289,9 +289,9 @@ jobs:
       SPEC: ${{ needs.verify.outputs.spec }}
       COMMIT: ${{ needs.verify.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: deployed-runtime-${{ needs.verify.outputs.spec }}
           path: wasm
@@ -353,7 +353,7 @@ jobs:
         run: .github/scripts/mainnet-finalized-runtime.sh
 
       - if: needs.verify.outputs.current_spec == needs.verify.outputs.spec
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.verify.outputs.commit }}
           ssh-key: ${{ secrets.MIRROR_DEPLOY_KEY }}

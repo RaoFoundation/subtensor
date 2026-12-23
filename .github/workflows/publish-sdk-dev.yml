@@ -33,12 +33,10 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
+        run: .github/scripts/install-tool.sh uv
 
       - name: Set dev version
         working-directory: sdk/python
@@ -51,7 +49,9 @@ jobs:
 
       - name: Build SDK wheel and sdist
         working-directory: sdk/python
-        run: uv build --out-dir ../../dist
+        run: >-
+          uv build --out-dir ../../dist
+          --build-constraints ../../.github/scripts/deploy/sdk-build-requirements.txt --require-hashes
 
       # PEP 740 provenance, same as the rc/stable publish jobs. Running it on
       # the dev channel means a broken attestation step fails here on every

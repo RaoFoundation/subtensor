@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Report whether the important CI workflows passed for COMMIT.
+# Report whether main's CI passed for COMMIT.
 #
 # Usage: release-train-ci-status.sh COMMIT
 # Exits 0 when all of them passed and 1 otherwise: as soon as one failed or
 # was cancelled, once nothing is left to wait for, or after WAIT_MINUTES
-# (default 20). Writes the reasons to the job summary, and a short plain-text
-# version to MESSAGE_FILE when it is set.
+# (default 20). Writes the reasons to the job summary.
 #
 # A result counts only when it tested the code being released: a run on main at
 # COMMIT itself (push, or a manual dispatch). Runtime Checks and Bittensor E2E
@@ -305,9 +304,9 @@ while :; do
 done
 
 if [ -z "$bad" ]; then
-  verdict="all important CI passed"
+  verdict="main CI is green"
 else
-  verdict="important CI is NOT green"
+  verdict="main CI is NOT green"
 fi
 
 {
@@ -328,6 +327,5 @@ fi
 } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
 [ -n "$bad" ] || exit 0
-printf '%s' "$bad" > "${MESSAGE_FILE:-/dev/null}"
-echo "::error title=Important CI is not green::$(sed 's/^- //; s/: <.*//' <<<"${bad%$'\n'}" | paste -sd ';' - | sed 's/;/; /g'). This blocks no deploy."
+echo "::error title=Main CI is not green::$(sed 's/^- //; s/: <.*//' <<<"${bad%$'\n'}" | paste -sd ';' - | sed 's/;/; /g'). This blocks no deploy."
 exit 1

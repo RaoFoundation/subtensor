@@ -30,6 +30,11 @@ concurrency:
   group: sccache-warm-${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || github.ref_name }}
   cancel-in-progress: true
 
+# These jobs exist to compile. With the runners' prebuilt target directory they
+# would compile next to nothing, and capture no keys for the host warm set.
+env:
+  CI_PREWARMED_TARGET_SEED: ""
+
 jobs:
   native:
     name: Populate native compiler cache

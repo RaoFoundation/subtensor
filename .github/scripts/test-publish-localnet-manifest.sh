@@ -27,14 +27,17 @@ chmod +x "$fake_docker"
 assert_case() {
   local publish_latest="$1"
   local release_tag="$2"
+  local main_push="${3:-false}"
   local argument index
   local -a expected actual
 
   expected=(
     buildx imagetools create
     --tag "$image:pr-2928"
-    --tag "$image:sha-$sha"
   )
+  if [[ "$main_push" == true ]]; then
+    expected+=(--tag "$image:sha-$sha")
+  fi
   if [[ -n "$release_tag" ]]; then
     expected+=(--tag "$image:$release_tag")
   fi
@@ -50,7 +53,7 @@ assert_case() {
   )
 
   IMAGE="$image" TAG=pr-2928 SHA="$sha" PUBLISH_LATEST="$publish_latest" \
-    RELEASE_TAG="$release_tag" \
+    RELEASE_TAG="$release_tag" MAIN_PUSH="$main_push" \
     PATH="$workdir:$PATH" DOCKER_ARGS_FILE="$args_file" \
     "$publisher" "$descriptor_dir"
 
@@ -73,17 +76,18 @@ assert_case() {
 }
 
 assert_case false ""
+assert_case true "" true
 assert_case true ""
 assert_case false v470
 
-if IMAGE="$image" TAG=mainnet SHA="$sha" PUBLISH_LATEST=false RELEASE_TAG=470 \
+if IMAGE="$image" TAG=mainnet SHA="$sha" PUBLISH_LATEST=false RELEASE_TAG=470 MAIN_PUSH=false \
   PATH="$workdir:$PATH" DOCKER_ARGS_FILE="$args_file" \
   "$publisher" "$descriptor_dir" >/dev/null 2>&1; then
   echo "malformed release tag unexpectedly succeeded" >&2
   exit 1
 fi
 
-if IMAGE="$image" TAG=pr-2928 SHA="$sha" PUBLISH_LATEST=invalid \
+if IMAGE="$image" TAG=pr-2928 SHA="$sha" PUBLISH_LATEST=invalid MAIN_PUSH=false \
   PATH="$workdir:$PATH" DOCKER_ARGS_FILE="$args_file" \
   "$publisher" "$descriptor_dir" >/dev/null 2>&1; then
   echo "invalid latest policy unexpectedly succeeded" >&2
@@ -91,7 +95,7 @@ if IMAGE="$image" TAG=pr-2928 SHA="$sha" PUBLISH_LATEST=invalid \
 fi
 
 printf '%s\n' "$image:not-a-digest" > "$descriptor_dir/amd64.txt"
-if IMAGE="$image" TAG=pr-2928 SHA="$sha" PUBLISH_LATEST=false \
+if IMAGE="$image" TAG=pr-2928 SHA="$sha" PUBLISH_LATEST=false MAIN_PUSH=false \
   PATH="$workdir:$PATH" DOCKER_ARGS_FILE="$args_file" \
   "$publisher" "$descriptor_dir" >/dev/null 2>&1; then
   echo "invalid image descriptor unexpectedly succeeded" >&2

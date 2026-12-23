@@ -130,11 +130,6 @@ pnpm moonwall test zombienet_subnets
 
 # If you have MacOS, you might need to run zombienet tests with sudo, because tmp folder
 sudo pnpm moonwall test zombienet_staking
-
-# Run smoke tests (against devnet, testnet, or mainnet)
-pnpm moonwall test smoke_devnet
-pnpm moonwall test smoke_testnet
-pnpm moonwall test smoke_mainnet
 ```
 
 In CI, `zombienet_shield` runs with 12-second blocks on pushes to `main`, on
@@ -167,12 +162,14 @@ SUBTENSOR_LOCALNET_RUNTIME_WASM=$PWD/target/release/wbuild/node-subtensor-runtim
 CI uses this for pull requests. When
 `.github/scripts/classify-node-changes.sh` finds no change compiled into the
 node natively, the TypeScript E2E, Rust SDK E2E, and mainnet clone jobs take
-the node that `docker-localnet.yml` built for the PR's base commit and build
-only the runtime wasm. Before using it,
-`.github/scripts/verify-base-node-runtime.py` boots that node with the new
-wasm and requires every runtime API version and method signature, and the BABE
-configuration, to be unchanged; otherwise the job builds the node as before.
-The job summary's "Node binary" section says which path ran.
+the node that Bittensor TS Checks built for the PR's base commit, and CI builds
+only the runtime wasm. Before it hands the wasm on, the build job boots that
+node with it (`.github/scripts/verify-base-node-runtime.py`) and requires every
+runtime API version and method signature, and the BABE configuration, to be
+unchanged; otherwise it builds a node and hands that on as well. The job
+summary's "Node binary" section says which path ran. Such a node still carries the
+base commit's runtime, so every test job also compares the runtime of its chain
+with the wasm under test and fails if they differ.
 
 ## Other suites
 

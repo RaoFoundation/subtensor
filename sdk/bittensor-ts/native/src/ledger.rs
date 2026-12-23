@@ -1,9 +1,10 @@
 use bittensor_core::signers::ledger::LedgerDevice;
-use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::bindgen_prelude::AsyncTask;
 use napi::{Env, Task};
 use napi_derive::napi;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::buffer::Buffer;
 use crate::errors::CoreResultExt;
 
 #[napi(object)]

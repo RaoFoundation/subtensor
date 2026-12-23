@@ -122,19 +122,14 @@ runs:
       with:
         node-version-file: ts-tests/.nvmrc
 
+    # Without wasm-bindgen and wasm-opt, wasm-pack downloads them itself and
+    # checks no hash.
+    - name: Install wasm-pack, wasm-bindgen and wasm-opt
+      shell: bash
+      run: .github/scripts/install-tool.sh wasm-pack wasm-bindgen wasm-opt
+
     - name: Warm bittensor-ts native and wasm artifacts
       shell: bash
       run: |
-        contract=/etc/fireactions-runner-image/image-contract.env
-        system_bin=/usr/local/bin/wasm-pack
-        if [[ -r "$contract" ]] && \
-            grep -Fxq 'WASM_PACK_VERSION=0.13.1' "$contract" && \
-            [[ -x "$system_bin" ]] && \
-            "$system_bin" --version 2>/dev/null | grep -Fq 'wasm-pack 0.13.1'; then
-          install -D -m 0755 "$system_bin" "$RUNNER_TEMP/wasm-pack/bin/wasm-pack"
-        else
-          cargo install --locked --version 0.13.1 --root "$RUNNER_TEMP/wasm-pack" --force wasm-pack
-        fi
-        export PATH="$RUNNER_TEMP/wasm-pack/bin:$PATH"
         npm --prefix sdk/bittensor-ts ci
         npm --prefix sdk/bittensor-ts run build

@@ -31,7 +31,9 @@ jobs:
   # base and reads proposed paths from the API, so no PR-controlled code runs.
   changes:
     name: detect rust changes
-    runs-on: ubuntu-latest
+    # Every job below waits for this one; a warm self-hosted runner starts in
+    # 1-2 s, a hosted one in 4-20 s.
+    runs-on: ci-light
     permissions:
       contents: read
       pull-requests: read
@@ -42,7 +44,7 @@ jobs:
       # own new workspace area as irrelevant.
       - name: Check out trusted Rust change classifier
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: |
@@ -114,7 +116,7 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     runs-on: ci-light
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           components: rustfmt
@@ -152,7 +154,7 @@ jobs:
           - name: all
             flags: "--all-features"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           components: clippy
@@ -203,7 +205,7 @@ jobs:
       RUSTFLAGS: -D warnings
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
@@ -232,7 +234,7 @@ jobs:
     env:
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
@@ -241,26 +243,21 @@ jobs:
       - name: Check shipped PQ guest pins
         run: tools/pq-migration-prover/check-guest-pins.sh
       - name: Install cargo-nextest
-        run: |
-          contract=/etc/fireactions-runner-image/image-contract.env
-          system_bin=/usr/local/bin/cargo-nextest
-          if [[ -r "$contract" ]] && \
-              grep -Fxq 'CARGO_NEXTEST_VERSION=0.9.140' "$contract" && \
-              [[ -x "$system_bin" ]] && \
-              "$system_bin" --version 2>/dev/null | grep -Fq 'cargo-nextest 0.9.140 '; then
-            install -m 0755 "$system_bin" "$HOME/.cargo/bin/cargo-nextest"
-          else
-            curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "$HOME/.cargo/bin"
-          fi
-          cargo nextest --version
+        run: .github/scripts/install-tool.sh cargo-nextest
       # nextest runs each test in its own process with better scheduling than
       # libtest's per-binary threading — typically 2-3x faster on suites this
       # size. It doesn't execute doctests, so those keep running via cargo
-      # test --doc (cheap: it reuses the build nextest just did).
+      # test --doc, next to it: both use the build made here first.
+      - name: Build the tests
+        run: cargo nextest run --workspace --all-features --no-run
+      - name: cargo test --doc --workspace --all-features
+        id: doc-tests
+        background: true
+        run: cargo test --doc --workspace --all-features
       - name: cargo nextest run --workspace --all-features
         run: cargo nextest run --workspace --all-features
-      - name: cargo test --doc --workspace --all-features
-        run: cargo test --doc --workspace --all-features
+      - name: Wait for the doc tests
+        wait: [doc-tests]
       - name: Report test compiler cache
         if: always()
         run: .github/scripts/sccache-report.sh "Cargo test compiler cache"
@@ -285,7 +282,7 @@ jobs:
     env:
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
@@ -306,23 +303,12 @@ jobs:
       # build overflows wasm's per-function locals limit (wasm-bindgen
       # rejects it with "too many locals"), and release is the artifact
       # that actually ships to npm.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Install wasm-pack
-        run: |
-          contract=/etc/fireactions-runner-image/image-contract.env
-          system_bin=/usr/local/bin/wasm-pack
-          if [[ -r "$contract" ]] && \
-              grep -Fxq 'WASM_PACK_VERSION=0.13.1' "$contract" && \
-              [[ -x "$system_bin" ]] && \
-              "$system_bin" --version 2>/dev/null | grep -Fq 'wasm-pack 0.13.1'; then
-            install -D -m 0755 "$system_bin" "$RUNNER_TEMP/wasm-pack/bin/wasm-pack"
-          else
-            cargo install --locked --version 0.13.1 --root "$RUNNER_TEMP/wasm-pack" --force wasm-pack
-          fi
-          echo "$RUNNER_TEMP/wasm-pack/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/wasm-pack/bin/wasm-pack" --version
+      # wasm-pack would download wasm-bindgen itself and checks no hash.
+      - name: Install wasm-pack and wasm-bindgen
+        run: .github/scripts/install-tool.sh wasm-pack wasm-bindgen
       - name: wasm smoke test (node)
         run: |
           wasm-pack build sdk/bittensor-core-wasm --target nodejs --out-dir pkg-node --no-opt
@@ -344,17 +330,47 @@ jobs:
     env:
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # `cargo check` needs the compiler only, not the other components of
+      # rust-toolchain.toml.
+      - name: Select the bare compiler
+        run: |
+          set -euo pipefail
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          [[ -n "$channel" ]]
+          rustup override set "$channel"
+      # The hosted image already carries what the build scripts of these crates
+      # use, and `cargo check` links nothing but those.
       - uses: ./.github/actions/rust-setup
-      - name: Cache Cargo check target (arm64)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          system-packages: "false"
+          fast-linker: "false"
+      # Only main writes this cache, so a pull request can never leave one that
+      # another run reads. A change of Cargo.lock starts from nothing on main,
+      # which keeps old crates out of the cache; a pull request then takes the
+      # newest one.
+      - name: Restore the checked crates (arm64)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: target
-          key: sdk-linux-arm64-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: sdk-linux-arm64-check-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: |
-            sdk-linux-arm64-target-
+            sdk-linux-arm64-check-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ github.event_name == 'pull_request' && 'sdk-linux-arm64-check-' || '' }}
+      - name: Mark the unchanged sources as unchanged
+        run: python3 .github/scripts/target-source-mtimes.py restore
       - name: cargo check SDK crates (aarch64-unknown-linux-gnu)
         run: cargo check -p bittensor-core -p bittensor-core-py --all-targets --all-features
+      - name: Record the checked sources
+        id: record
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: python3 .github/scripts/target-source-mtimes.py record >> "$GITHUB_OUTPUT"
+      - name: Save the checked crates (arm64)
+        if: steps.record.outputs.recorded == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: target
+          key: sdk-linux-arm64-check-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
 
   fix:
     name: cargo fix leaves no diff
@@ -370,7 +386,7 @@ jobs:
     env:
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
@@ -393,22 +409,13 @@ jobs:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
-      - name: Install and run zepter
-        run: |
-          contract=/etc/fireactions-runner-image/image-contract.env
-          system_bin=/usr/local/bin/zepter
-          if [[ -r "$contract" ]] && \
-              grep -Fxq 'ZEPTER_VERSION=1.88.1' "$contract" && \
-              [[ -x "$system_bin" ]] && \
-              "$system_bin" --version 2>/dev/null | grep -Fq '1.88.1'; then
-            install -m 0755 "$system_bin" "$HOME/.cargo/bin/zepter"
-          else
-            cargo install --locked -q zepter
-          fi
-          zepter run check
+      - name: Install zepter
+        run: .github/scripts/install-tool.sh zepter
+      - name: Run zepter
+        run: zepter run check

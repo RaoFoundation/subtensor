@@ -5,17 +5,13 @@ const { once } = require('node:events')
 const { setTimeout: sleep } = require('node:timers/promises')
 const { WebSocket, WebSocketServer } = require('ws')
 const { JsonRpcTransport, isDefiniteSubmissionRejection } = require('../dist/transport')
+const { manualClock, isSettled, withoutHanging: settled } = require('./manual-clock.cjs')
 
 const outcome = promise => promise.then(value => ({ value }), error => ({ error }))
-async function settled(promise) {
-  let timer
-  try {
-    return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('operation did not settle')), 1000) })])
-  } finally { clearTimeout(timer) }
-}
 
+// Both kinds of transport run on a clock that stands still unless a test moves it.
 function controlled(t, onSend) {
-  const sockets = []
+  const clock = manualClock(t), sockets = []
   class Socket {
     readyState = 0
     listeners = new Map()
@@ -36,21 +32,22 @@ function controlled(t, onSend) {
     webSocketConstructor: Socket, requestTimeoutMs: 1000, maxRequestRetries: 0,
   })
   t.after(() => transport.close())
-  return { transport, sockets }
+  return { transport, sockets, clock }
 }
 
 // PROTECTED_REGRESSION: a transfer whose deadline expires during a shared handshake must never be broadcast later; changes require explicit human approval.
 test('each shared connection waiter enforces its deadline before submission handoff', async t => {
   for (const submissionFirst of [false, true]) {
-    const { transport, sockets } = controlled(t, (socket, message) => socket.message({ jsonrpc: '2.0', id: message.id, result: 'healthy' }))
+    const { transport, sockets, clock } = controlled(t, (socket, message) => socket.message({ jsonrpc: '2.0', id: message.id, result: 'healthy' }))
     const submission = () => outcome(transport.request('author_submitExtrinsic', ['0x01'], { timeoutMs: 10 }))
     const healthy = () => outcome(transport.request('system_health', [], { timeoutMs: 1000 }))
     const first = submissionFirst ? submission() : healthy()
     await sleep(0)
     const later = submissionFirst ? healthy() : submission()
-    await sleep(80)
+    await clock.advance(80)
     sockets[0].open()
-    const result = await settled(submissionFirst ? first : later)
+    assert.ok(await isSettled(Promise.all([first, later])), 'both waiters must end as soon as the connection opens')
+    const result = await (submissionFirst ? first : later)
     assert.ok(isDefiniteSubmissionRejection(result.error), 'expired submission must be classified as not sent')
     assert.equal(result.error.cause.name, 'RequestTimeoutError')
     assert.equal((await (submissionFirst ? later : first)).value, 'healthy', 'another waiter retains the shared handshake')
@@ -115,11 +112,14 @@ test('late callbacks from a rotated handshake cannot cancel the replacement conn
 })
 
 test('the response timeout uses the budget remaining after the handshake', async t => {
-  const { transport, sockets } = controlled(t)
+  const { transport, sockets, clock } = controlled(t)
   const pending = outcome(transport.request('system_health', [], { timeoutMs: 80 }))
-  await sleep(50)
+  await clock.advance(50)
   sockets[0].open()
-  await sleep(50)
+  await clock.advance(29)
+  assert.equal(await isSettled(pending), false, 'the request may use its whole limit')
+  await clock.advance(1)
+  assert.equal(await isSettled(pending), true, 'the handshake counts towards the limit')
   const request = sockets[0].sent[0]
   sockets[0].message({ jsonrpc: '2.0', id: request.id, result: 'too late' })
   assert.equal((await settled(pending)).error?.name, 'RequestTimeoutError')
@@ -156,6 +156,7 @@ async function realServer(t, injected, onConnection) {
   wss.on('connection', onConnection)
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
+  manualClock(t)
   const transport = new JsonRpcTransport(`ws://127.0.0.1:${server.address().port}`, [], false, {
     ...(injected ? { webSocketConstructor: WebSocket } : {}), requestTimeoutMs: 1000, maxRequestRetries: 0,
   })
@@ -186,11 +187,11 @@ for (const injected of [false, true]) {
         socket._socket.uncork()
       })
     })
-    const storageSub = await transport.subscribe('state_subscribeStorage', [['0x01']], 'state_unsubscribeStorage')
+    const storageSub = await settled(transport.subscribe('state_subscribeStorage', [['0x01']], 'state_unsubscribeStorage'))
     assert.deepEqual(await settled(storageSub[Symbol.asyncIterator]().next()), { done: false, value: storage })
-    await storageSub.unsubscribe()
-    const transactionSub = await transport.subscribe('author_submitAndWatchExtrinsic', ['0x01'], 'author_unwatchExtrinsic')
+    await settled(storageSub.unsubscribe())
+    const transactionSub = await settled(transport.subscribe('author_submitAndWatchExtrinsic', ['0x01'], 'author_unwatchExtrinsic'))
     assert.deepEqual(await settled(transactionSub[Symbol.asyncIterator]().next()), { done: false, value: finalized })
-    await transactionSub.unsubscribe()
+    await settled(transactionSub.unsubscribe())
   })
 }

@@ -22,23 +22,21 @@ required_packages=(
 )
 
 system_ready=false
-rustup_ready=false
 toolchain_ready=false
-
-if command -v rustup >/dev/null 2>&1; then
-  rustup_ready=true
-fi
+missing_package=""
 
 if [[ -r "${contract_file}" && -r "${packages_file}" ]] && command -v dpkg-query >/dev/null 2>&1; then
   system_ready=true
   for package in "${required_packages[@]}"; do
     if ! grep -Fxq -- "${package}" "${packages_file}"; then
       system_ready=false
+      missing_package="${package}"
       break
     fi
     package_status="$(dpkg-query -W -f='${db:Status-Abbrev}' "${package}" 2>/dev/null || true)"
     if [[ "${package_status}" != "ii " ]]; then
       system_ready=false
+      missing_package="${package}"
       break
     fi
   done
@@ -103,8 +101,16 @@ fi
 
 {
   echo "system_ready=${system_ready}"
-  echo "rustup_ready=${rustup_ready}"
   echo "toolchain_ready=${toolchain_ready}"
 } >> "${output_file}"
 
-echo "runner image preflight: system_ready=${system_ready} rustup_ready=${rustup_ready} toolchain_ready=${toolchain_ready}"
+echo "runner image preflight: system_ready=${system_ready} toolchain_ready=${toolchain_ready}"
+# Only our own runners have a contract; GitHub's always install.
+if [[ -r "${contract_file}" ]]; then
+  if [[ "${system_ready}" != true ]]; then
+    echo "::warning::The package ${missing_package:-list} is not in the runner image; installing the system dependencies"
+  fi
+  if [[ "${toolchain_ready}" != true ]]; then
+    echo "::warning::Rust ${requested_toolchain:-of rust-toolchain.toml} with cargo,rustc,rust-std${RUST_SETUP_COMPONENTS:+,${RUST_SETUP_COMPONENTS}} is not in the runner image; downloading it"
+  fi
+fi

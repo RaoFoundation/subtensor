@@ -110,7 +110,6 @@ assert_output() {
 
 output="$(run_preflight)"
 assert_output "${output}" "system_ready=true"
-assert_output "${output}" "rustup_ready=true"
 assert_output "${output}" "toolchain_ready=true"
 test ! -s "${proxy_log}"
 
@@ -141,7 +140,6 @@ assert_output "${output}" "toolchain_ready=false"
 grep -Fq 'run: .github/scripts/rust-setup-preflight.sh "$GITHUB_OUTPUT"' "${action}"
 grep -Fq "if: steps.runner-image.outputs.system_ready != 'true'" "${action}"
 grep -Fq "if: steps.runner-image.outputs.toolchain_ready != 'true'" "${action}"
-grep -Fq "steps.runner-image.outputs.rustup_ready != 'true'" "${action}"
 grep -Fq 'RUST_SETUP_COMPONENTS: ${{ inputs.components }}' "${action}"
 grep -Fq 'run: .github/scripts/install-rust-toolchain.sh "$RUST_SETUP_COMPONENTS"' "${action}"
 

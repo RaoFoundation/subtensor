@@ -65,15 +65,18 @@ jobs:
       contents: read
       pull-requests: read
       packages: read
+      # Looking up the base commit's node.
+      actions: read
     outputs:
       run_e2e: ${{ steps.filter.outputs.e2e }}
       build_image: ${{ steps.image.outputs.build_image }}
       base_image_ref: ${{ steps.image.outputs.base_image_ref }}
-      node_reuse: ${{ steps.filter.outputs.node_reuse }}
+      # The base commit's fast node, for fetch-base-node.sh. Empty unless this
+      # revision may reuse it; the jobs below then all take the same one.
+      base_node: ${{ steps.filter.outputs.base_node }}
       test_count: ${{ steps.matrix.outputs.test_count }}
       shard_count: ${{ steps.matrix.outputs.shard_count }}
       test_matrix: ${{ steps.matrix.outputs.test_matrix }}
-      download_script: ${{ steps.download-script.outputs.content }}
     steps:
       # A PR must not be able to route itself around E2E by editing its own
       # classifier. Bootstrap absence and all lookup failures select everything.
@@ -88,6 +91,7 @@ jobs:
             .github/scripts/classify-node-changes.sh
             .github/scripts/build-bittensor-e2e-matrix.py
             .github/scripts/extract-pull-file-paths.sh
+            .github/scripts/find-base-node-artifact.sh
           path: .trusted-rust-sdk-e2e
           persist-credentials: false
 
@@ -97,6 +101,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          BASE_NODE_SHA: ${{ github.event.pull_request.base.sha }}
           SKIP_BY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'skip-bittensor-e2e-tests') }}
           BEFORE: ${{ github.event.before }}
         run: |
@@ -108,7 +113,6 @@ jobs:
             {
               echo 'e2e=true'
               echo 'build_image=true'
-              echo 'node_reuse=false'
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -133,7 +137,6 @@ jobs:
           if [[ "$needed" == false || ( "$GITHUB_EVENT_NAME" == pull_request && "$SKIP_BY_LABEL" == true ) ]]; then
             echo 'e2e=false' >> "$GITHUB_OUTPUT"
             echo 'build_image=false' >> "$GITHUB_OUTPUT"
-            echo 'node_reuse=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -143,8 +146,6 @@ jobs:
             if ! "$classifier" --all "$classification" || ! publish_classification "$classification"; then
               echo "trusted Rust SDK E2E classifier failed or emitted invalid outputs; running the full suite" >&2
               select_full_suite
-            else
-              echo 'node_reuse=false' >> "$GITHUB_OUTPUT"
             fi
             exit 0
           fi
@@ -154,6 +155,11 @@ jobs:
             select_full_suite
             exit 0
           fi
+
+          # Needed only if it may be reused, but the builds wait for this job.
+          base_node=$(mktemp)
+          .trusted-rust-sdk-e2e/.github/scripts/find-base-node-artifact.sh \
+            node-subtensor-fast base_node "$base_node" &
 
           if ! files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate); then
             echo "changed-file lookup failed; running the full Rust SDK E2E suite" >&2
@@ -179,9 +185,8 @@ jobs:
           if [[ -x "$node_classifier" ]] &&
              printf '%s\n' "$paths" | "$node_classifier" "$node_output" >/dev/null &&
              grep -qx 'node_reuse=true' "$node_output"; then
-            echo 'node_reuse=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'node_reuse=false' >> "$GITHUB_OUTPUT"
+            wait
+            cat "$base_node" >> "$GITHUB_OUTPUT"
           fi
           rm -f "$node_output"
 
@@ -192,22 +197,9 @@ jobs:
           sparse-checkout: |
             sdk/bittensor-core/tests/e2e-manifest.json
             .github/scripts/build-bittensor-e2e-matrix.py
-            .github/scripts/download-run-artifact.sh
           sparse-checkout-cone-mode: false
           path: .rust-sdk-e2e-manifest
           persist-credentials: false
-
-      # The shards need nothing else from the repository, and a checkout would
-      # take each of them longer than a cached download.
-      - name: Pass the artifact download script to the shards
-        id: download-script
-        if: steps.filter.outputs.e2e == 'true'
-        run: |
-          {
-            echo 'content<<END_OF_DOWNLOAD_SCRIPT'
-            cat .rust-sdk-e2e-manifest/.github/scripts/download-run-artifact.sh
-            echo 'END_OF_DOWNLOAD_SCRIPT'
-          } >> "$GITHUB_OUTPUT"
 
       - name: Build balanced test matrix
         id: matrix
@@ -337,11 +329,14 @@ jobs:
           path: build/rust-e2e/bittensor-core-e2e
           if-no-files-found: error
 
-  # The image pairs a node with the runtime wasm its `local` chain boots
-  # (SUBTENSOR_LOCALNET_RUNTIME_WASM). When native node code changed, both
-  # compile in parallel; for runtime-only PRs, build-localnet-runtime verifies
-  # and reuses the base commit's fast node (falling back to a full node build
-  # on any mismatch) so this job is skipped.
+  # A test runs a node (build-localnet-image) on the runtime wasm that its
+  # `local` chain boots (build-localnet-runtime, SUBTENSOR_LOCALNET_RUNTIME_WASM).
+  # The image does not wait for the wasm: each shard adds it to its copy.
+  #
+  # When native node code changed, both compile in parallel. For runtime-only
+  # PRs the image holds the base commit's fast node and this job is skipped;
+  # build-localnet-runtime verifies that this node can run the wasm, and
+  # otherwise sends a new node along with it, which replaces the image's.
   build-localnet-node:
     name: Build localnet node
     needs: [trusted-pr, plan]
@@ -350,7 +345,7 @@ jobs:
       (needs.trusted-pr.result == 'success' || github.event_name == 'push') &&
       needs.plan.result == 'success' &&
       needs.plan.outputs.build_image == 'true' &&
-      needs.plan.outputs.node_reuse != 'true'
+      needs.plan.outputs.base_node == ''
     runs-on: ci-heavy
     # Same credential boundary as build-rust-e2e-test-binary: PR code runs here.
     environment:
@@ -413,34 +408,14 @@ jobs:
         with:
           sccache-credential-mode: reader
 
-      - name: Fetch base commit's fast-runtime node
-        id: base-node
-        if: github.event_name == 'pull_request' && needs.plan.outputs.node_reuse == 'true'
-        uses: ./.github/actions/fetch-base-node
-        with:
-          runtime: fast-runtime
-
       # The daily sccache warm job runs the same script so this build hits.
       - name: Build only the localnet runtime wasm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.plan.outputs.base_node }}
         run: >-
           .github/scripts/build-localnet-runtime-wasm.py
-          --out build/localnet/node_subtensor_runtime.compact.compressed.wasm
-
-      - name: Verify base fast-runtime node or build fallback
-        if: github.event_name == 'pull_request' && needs.plan.outputs.node_reuse == 'true'
-        env:
-          BASE_NODE: ${{ steps.base-node.outputs.node }}
-        run: |
-          set -euo pipefail
-          wasm=build/localnet/node_subtensor_runtime.compact.compressed.wasm
-          if [[ -n "$BASE_NODE" && -x "$BASE_NODE" ]] &&
-             python3 .github/scripts/verify-base-node-runtime.py --node "$BASE_NODE" --wasm "$wasm"; then
-            install -Dm0755 "$BASE_NODE" target/release/node-subtensor
-            echo "Reused verified base fast-runtime node for localnet image."
-          else
-            echo "::warning::Base fast-runtime node unavailable or incompatible; building node from source."
-            cargo build --profile release --features fast-runtime -p node-subtensor
-          fi
+          --bundle build/localnet --base-node "$BASE_NODE"
 
       - name: Report localnet runtime compiler cache
         if: always()
@@ -450,23 +425,14 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: localnet-runtime-wasm
-          path: build/localnet/node_subtensor_runtime.compact.compressed.wasm
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Upload verified localnet node
-        if: github.event_name == 'pull_request' && needs.plan.outputs.node_reuse == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: localnet-node
-          path: target/release/node-subtensor
+          path: build/localnet
           if-no-files-found: error
           retention-days: 1
 
   build-localnet-image:
     name: Build PR localnet image
-    # Not queued behind the builds: it prepares the image's userspace while they
-    # compile, then waits for their artifacts.
+    # Not queued behind the node build: it prepares the image's userspace while
+    # that compiles, then waits for its artifact.
     needs: [trusted-pr, plan]
     if: >-
       !cancelled() &&
@@ -478,9 +444,6 @@ jobs:
       contents: read
       actions: read
     timeout-minutes: 75
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     env:
       BUILD_TRIPLE: x86_64-unknown-linux-gnu
       RUNTIME: fast-runtime
@@ -490,7 +453,10 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           sparse-checkout: |
+            /.github/scripts/download-artifact.sh
             /.github/scripts/download-run-artifact.sh
+            /.github/scripts/download-url.sh
+            /.github/scripts/fetch-base-node.sh
             /.github/scripts/fetch-run-artifact.sh
             /.github/scripts/wait-for-run-artifact.sh
             /sdk/bittensor-core/tests/Dockerfile.localnet-fast
@@ -498,6 +464,23 @@ jobs:
             /scripts/localnet.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - name: Fetch localnet node
+        id: fetch-node
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.plan.outputs.base_node }}
+        run: |
+          destination="build/ci_target/$RUNTIME/$BUILD_TRIPLE/release"
+          if [[ -n "$BASE_NODE" ]]; then
+            .github/scripts/fetch-base-node.sh node-subtensor-fast "$BASE_NODE" "$destination"
+            # The base commit's runtime must not get into the image: a shard that
+            # does not add this revision's has to fail.
+            rm -rf "$destination/wbuild"
+          else
+            .github/scripts/fetch-run-artifact.sh localnet-node "Build localnet node" "$destination"
+          fi
 
       - name: Prepare image userspace
         run: |
@@ -509,22 +492,8 @@ jobs:
           done
           exit 1
 
-      # Without a reusable base node, the node is there long before the wasm.
-      - name: Fetch localnet node
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # With a reusable base node, the runtime job verifies and uploads it.
-          NODE_PRODUCER: ${{ needs.plan.outputs.node_reuse == 'true' && 'Build localnet runtime wasm' || 'Build localnet node' }}
-        run: |
-          .github/scripts/fetch-run-artifact.sh localnet-node "$NODE_PRODUCER" \
-            "build/ci_target/$RUNTIME/$BUILD_TRIPLE/release"
-
-      - name: Fetch localnet runtime wasm
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/fetch-run-artifact.sh localnet-runtime-wasm "Build localnet runtime wasm" \
-            "build/ci_target/$RUNTIME/$BUILD_TRIPLE/release/wbuild/node-subtensor-runtime"
+      - name: Wait for localnet node
+        wait: [fetch-node]
 
       - name: Build Docker Image
         env:
@@ -550,7 +519,6 @@ jobs:
           docker save "$LOCALNET_IMAGE_CI" | zstd -T0 -3 -q -o "$RUNNER_TEMP/localnet-image.tar.zst"
 
       - name: Upload image
-        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: localnet-image
@@ -560,18 +528,14 @@ jobs:
           retention-days: 1
 
   run-rust-e2e-tests:
-    needs:
-      - trusted-pr
-      - plan
-      - build-rust-e2e-test-binary
-      - build-localnet-image
-    # Either this run built the PR image, or the plan pinned the base's.
+    # Shards start as soon as the tests are compiled, and load the image while the
+    # runtime wasm compiles; a failed image or wasm build fails them there.
+    needs: [trusted-pr, plan, build-rust-e2e-test-binary]
     if: >-
       !cancelled() &&
       (needs.trusted-pr.result == 'success' || github.event_name == 'push') &&
       needs.plan.outputs.run_e2e == 'true' &&
-      needs.build-rust-e2e-test-binary.result == 'success' &&
-      (needs.build-localnet-image.result == 'success' || needs.plan.outputs.build_image != 'true')
+      needs.build-rust-e2e-test-binary.result == 'success'
     # The trusted planner routes the proof-heavy shard to a larger runner.
     runs-on: ${{ matrix.runner || 'ci-docker-standard' }}
     permissions:
@@ -588,40 +552,40 @@ jobs:
     env:
       BASE_IMAGE_REF: ${{ needs.plan.outputs.base_image_ref }}
     steps:
-      # Shards on one host share a single download of the image and the binary.
-      # Whatever the host's cache does not serve comes from GitHub, as before.
-      - name: Prepare artifact download script
-        env:
-          SCRIPT: ${{ needs.plan.outputs.download_script }}
-        run: |
-          printf '%s\n' "$SCRIPT" > "$RUNNER_TEMP/download-run-artifact.sh"
-          chmod +x "$RUNNER_TEMP/download-run-artifact.sh"
+      # The shards need nothing else from the repository.
+      - name: Check out artifact download scripts
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          sparse-checkout: |
+            /.github/scripts/download-run-artifact.sh
+            /.github/scripts/download-url.sh
+            /.github/scripts/fetch-run-artifact.sh
+            /.github/scripts/wait-for-run-artifact.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
-      # The localnet image arrives in the background while the test binary
-      # downloads; "Wait for localnet image" fails the job if it did not.
+      # Shards on one host share a single download of the image and the binary.
+      # Whatever the host's cache does not serve comes from GitHub. All of it
+      # arrives in the background; "Wait for localnet image" fails the job if
+      # something did not.
+      - name: Fetch localnet runtime wasm
+        id: fetch-localnet-runtime
+        background: true
+        if: needs.plan.outputs.build_image == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/fetch-run-artifact.sh localnet-runtime-wasm "Build localnet runtime wasm" localnet-runtime
+
       - name: Load PR localnet image
         id: load-localnet-image
         background: true
         if: needs.plan.outputs.build_image == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.build-localnet-image.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.build-localnet-image.outputs.artifact_digest }}
         run: |
           set -euo pipefail
-          cache="$RUNNER_TEMP/localnet-image-cache"
-          "$RUNNER_TEMP/download-run-artifact.sh" \
-            "$ARTIFACT_ID" localnet-image "$ARTIFACT_DIGEST" localnet-image "$cache"
-          if ! grep -qx 'local=true' "$cache"; then
-            for i in 1 2 3; do
-              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name localnet-image --dir localnet-image && break
-              [[ "$i" -lt 3 ]] || { echo "::error::localnet image download failed"; exit 1; }
-              echo "image download failed (attempt $i), retrying in $((i * 10))s..."
-              sleep $((i * 10))
-            done
-          fi
+          .github/scripts/fetch-run-artifact.sh localnet-image "Build PR localnet image" localnet-image
           zstd -dcq localnet-image/localnet-image.tar.zst | docker load
-          docker tag "$LOCALNET_IMAGE_CI" "$LOCALNET_IMAGE"
 
       - name: Login to GHCR
         if: needs.plan.outputs.build_image != 'true'
@@ -661,7 +625,7 @@ jobs:
           ARTIFACT_ID: ${{ needs.build-rust-e2e-test-binary.outputs.artifact_id }}
           ARTIFACT_DIGEST: ${{ needs.build-rust-e2e-test-binary.outputs.artifact_digest }}
         run: |
-          "$RUNNER_TEMP/download-run-artifact.sh" \
+          .github/scripts/download-run-artifact.sh \
             "$ARTIFACT_ID" bittensor-core-e2e "$ARTIFACT_DIGEST" rust-e2e "$GITHUB_OUTPUT"
 
       - name: Download compiled Rust e2e binary
@@ -699,9 +663,16 @@ jobs:
           name: bittensor-core-e2e
           path: rust-e2e
 
-      # Whichever of the two did not apply was skipped and is ignored here.
+      # What did not apply was skipped and is ignored here.
       - name: Wait for localnet image
-        wait: [load-localnet-image, pull-localnet-image]
+        wait: [fetch-localnet-runtime, load-localnet-image, pull-localnet-image]
+
+      # A node comes with the wasm only when it must replace the image's.
+      - name: Add runtime wasm to localnet image
+        if: needs.plan.outputs.build_image == 'true'
+        run: |
+          printf 'FROM %s\nCOPY --chmod=0755 . /target/fast-runtime/release/\n' "$LOCALNET_IMAGE_CI" |
+            docker build -t "$LOCALNET_IMAGE" -f - localnet-runtime
 
       - name: Retag base localnet image
         if: needs.plan.outputs.build_image != 'true'
@@ -712,6 +683,8 @@ jobs:
           SKIP_PULL: 1
           RUST_BACKTRACE: 1
           TESTS_JSON: ${{ toJSON(matrix.tests) }}
+          # Every test checks that its chain runs this wasm.
+          LOCALNET_EXPECTED_RUNTIME: ${{ needs.plan.outputs.build_image == 'true' && 'localnet-runtime/node_subtensor_runtime.compact.compressed.wasm' || '' }}
         run: |
           set -uo pipefail
           chmod +x rust-e2e/bittensor-core-e2e

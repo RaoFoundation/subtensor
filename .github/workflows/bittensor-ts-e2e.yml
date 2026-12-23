@@ -31,6 +31,9 @@ permissions:
 env:
   # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+  # npm waits 5 min for a request by default.
+  NPM_CONFIG_FETCH_TIMEOUT: "30000"
+  NPM_CONFIG_FETCH_RETRIES: "4"
 
 jobs:
   # typescript-formatting is a required merge check, so the workflow must
@@ -45,6 +48,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Looking up the base commit's nodes.
+      actions: read
     outputs:
       e2e: ${{ steps.filter.outputs.e2e }}
       evm: ${{ steps.filter.outputs.evm }}
@@ -62,7 +67,10 @@ jobs:
       release_state_matrix: ${{ steps.lanes.outputs.release_state_matrix }}
       fast_build: ${{ steps.lanes.outputs.fast_build }}
       release_build: ${{ steps.lanes.outputs.release_build }}
-      node_reuse: ${{ steps.filter.outputs.node_reuse }}
+      # The base commit's nodes, for fetch-base-node.sh. Empty unless this
+      # revision may reuse them; every job then takes the same ones.
+      base_node_fast: ${{ steps.filter.outputs.base_node_fast }}
+      base_node_release: ${{ steps.filter.outputs.base_node_release }}
     steps:
       # Routing decisions for pull requests must come from the trusted base
       # revision. A PR may change these scripts, but those changes take effect
@@ -77,6 +85,7 @@ jobs:
             .github/scripts/extract-pull-file-paths.sh
             .github/scripts/split-typescript-e2e-plan.sh
             .github/scripts/classify-node-changes.sh
+            .github/scripts/find-base-node-artifact.sh
             ts-tests/scripts/e2e-shard-plan.mjs
           path: .trusted-e2e-filter
           persist-credentials: false
@@ -105,6 +114,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          BASE_NODE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           classifier=.trusted-e2e-filter/.github/scripts/classify-typescript-e2e-changes.sh
@@ -139,6 +149,13 @@ jobs:
             exit 0
           fi
 
+          # Needed only if they may be reused, but the builds wait for this job.
+          base_nodes=$(mktemp)
+          for node in fast release; do
+            .trusted-e2e-filter/.github/scripts/find-base-node-artifact.sh \
+              "node-subtensor-$node" "base_node_$node" "$base_nodes" &
+          done
+
           if ! files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate); then
             echo "changed-file lookup failed; running the full E2E matrix" >&2
             "$classifier" --all "$GITHUB_OUTPUT"
@@ -161,9 +178,8 @@ jobs:
           if [[ -x "$node_classifier" ]] &&
              printf '%s\n' "$paths" | "$node_classifier" "$node_output" >/dev/null &&
              grep -qx 'node_reuse=true' "$node_output"; then
-            echo "node_reuse=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "node_reuse=false" >> "$GITHUB_OUTPUT"
+            wait
+            cat "$base_nodes" >> "$GITHUB_OUTPUT"
           fi
           rm -f "$node_output"
 
@@ -212,9 +228,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
+        run: .github/scripts/install-tool.sh pnpm
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -282,11 +296,33 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 60
+    env:
+      PACKAGE: bittensor-ts-build.tar.gz
     steps:
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
+      - name: Compute package cache keys
+        id: key
+        run: |
+          set -euo pipefail
+          package=$(python3 .github/scripts/sdk-build-key.py ts-package --list)
+          wasm=$(python3 .github/scripts/sdk-build-key.py ts-wasm)
+          echo "package=${package}-${RUNNER_OS}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+          echo "wasm=${wasm}-${RUNNER_OS}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+
+      # A pull request that changes nothing the package is built from or checked
+      # against takes the one main built. Pushes always build it.
+      - name: Restore package built from the same sources
+        id: package
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.PACKAGE }}
+          key: ${{ steps.key.outputs.package }}
+
       - name: Setup Node.js
+        if: steps.package.outputs.cache-hit != 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ts-tests/.nvmrc
@@ -294,47 +330,32 @@ jobs:
       # The Rust set-up below does not need them; the build step waits for them.
       - name: Install package dependencies
         id: install-dependencies
+        if: steps.package.outputs.cache-hit != 'true'
         background: true
         run: npm --prefix sdk/bittensor-ts ci
 
       - name: Set up Rust build environment
+        if: steps.package.outputs.cache-hit != 'true'
         uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
-      - name: Install wasm-pack
-        run: |
-          contract=/etc/fireactions-runner-image/image-contract.env
-          system_bin=/usr/local/bin/wasm-pack
-          if [[ -r "$contract" ]] && \
-              grep -Fxq 'WASM_PACK_VERSION=0.13.1' "$contract" && \
-              [[ -x "$system_bin" ]] && \
-              "$system_bin" --version 2>/dev/null | grep -Fq 'wasm-pack 0.13.1'; then
-            install -D -m 0755 "$system_bin" "$RUNNER_TEMP/wasm-pack/bin/wasm-pack"
-          else
-            cargo install --locked --version 0.13.1 --root "$RUNNER_TEMP/wasm-pack" --force wasm-pack
-          fi
-          echo "$RUNNER_TEMP/wasm-pack/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/wasm-pack/bin/wasm-pack" --version
+      # wasm-pack would download the other two itself and checks no hash.
+      - name: Install wasm-pack, wasm-bindgen and wasm-opt
+        if: steps.package.outputs.cache-hit != 'true'
+        run: .github/scripts/install-tool.sh wasm-pack wasm-bindgen wasm-opt
 
-      - name: Compile bittensor-core-wasm and compute wasm-pack cache key
-        id: wasm-key
-        run: |
-          set -euo pipefail
-          (cd sdk/bittensor-core-wasm && cargo build --lib --release --target wasm32-unknown-unknown)
-          wasm_bin=target/wasm32-unknown-unknown/release/bittensor_core_wasm.wasm
-          test -s "$wasm_bin"
-          digest=$( (cat "$wasm_bin" sdk/bittensor-core-wasm/Cargo.toml; wasm-pack --version) | sha256sum | cut -c1-24 )
-          echo "key=bittensor-ts-wasm-v1-${digest}" >> "$GITHUB_OUTPUT"
-
+      # Keyed by its sources: pull requests compile the crate differently from
+      # main, so a key over the compiled wasm never matched main's bundle.
       - name: Cache optimized bittensor-ts wasm bundle
         id: wasm-cache
+        if: steps.package.outputs.cache-hit != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: sdk/bittensor-ts/dist/wasm
-          key: ${{ steps.wasm-key.outputs.key }}
+          key: ${{ steps.key.outputs.wasm }}
 
       - name: Wait for package dependencies
         wait: [install-dependencies]
@@ -342,6 +363,7 @@ jobs:
       # The same scripts as `npm run build`, except that the TypeScript build
       # runs next to the Rust ones: it uses nothing they produce.
       - name: Build bittensor-ts (Node)
+        if: steps.package.outputs.cache-hit != 'true'
         env:
           WASM_CACHE_HIT: ${{ steps.wasm-cache.outputs.cache-hit }}
         run: |
@@ -350,7 +372,7 @@ jobs:
           npm --prefix sdk/bittensor-ts run build:native
           npm --prefix sdk/bittensor-ts run check:policy-catalog
           if [[ "$WASM_CACHE_HIT" == "true" && -s sdk/bittensor-ts/dist/wasm/bittensor_core_wasm_bg.wasm ]]; then
-            echo "Reusing cached wasm-pack output for unchanged bittensor_core_wasm.wasm."
+            echo "Reusing cached wasm-pack output for unchanged sources."
           else
             npm --prefix sdk/bittensor-ts run build:wasm
           fi
@@ -358,10 +380,11 @@ jobs:
           npm --prefix sdk/bittensor-ts run check:binding-parity
 
       - name: Report SDK compiler cache
-        if: always()
+        if: always() && steps.package.outputs.cache-hit != 'true'
         run: .github/scripts/sccache-report.sh "Bittensor TS compiler cache"
 
       - name: Package bittensor-ts build
+        if: steps.package.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mapfile -t native_bins < <(find sdk/bittensor-ts -maxdepth 1 -type f -name '*.node' -printf '%f\n' | sort)
@@ -369,26 +392,38 @@ jobs:
             echo "::error::No bittensor-ts native binary was produced"
             exit 1
           fi
-          tar -I 'gzip -1' -cf "$RUNNER_TEMP/bittensor-ts-build.tar.gz" \
+          tar -I 'gzip -1' -cf "$PACKAGE" \
             -C sdk/bittensor-ts \
             dist \
             native.cjs \
             native.generated.d.ts \
             "${native_bins[@]}"
-          tar -tzf "$RUNNER_TEMP/bittensor-ts-build.tar.gz" > "$RUNNER_TEMP/bittensor-ts-build.files"
+
+      - name: Check package contents
+        run: |
+          set -euo pipefail
+          tar -tzf "$PACKAGE" > "$RUNNER_TEMP/bittensor-ts-build.files"
           grep -qx 'dist/index.js' "$RUNNER_TEMP/bittensor-ts-build.files"
           grep -qx 'dist/browser.mjs' "$RUNNER_TEMP/bittensor-ts-build.files"
           grep -qx 'dist/extension-dapp.js' "$RUNNER_TEMP/bittensor-ts-build.files"
           grep -qx 'dist/wasm/bittensor_core_wasm_bg.wasm' "$RUNNER_TEMP/bittensor-ts-build.files"
           grep -qx 'native.cjs' "$RUNNER_TEMP/bittensor-ts-build.files"
+          grep -qx '[^/]*\.node' "$RUNNER_TEMP/bittensor-ts-build.files"
 
       - name: Upload bittensor-ts build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bittensor-ts
-          path: ${{ runner.temp }}/bittensor-ts-build.tar.gz
+          path: ${{ env.PACKAGE }}
           compression-level: 0
           if-no-files-found: error
+
+      - name: Save package
+        if: steps.package.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.PACKAGE }}
+          key: ${{ steps.key.outputs.package }}
 
   # Run Chromium smoke tests on GitHub's maintained ubuntu-latest runner image,
   # which preinstalls Chrome/Chromium, instead of installing third-party browser
@@ -454,7 +489,7 @@ jobs:
   # which the build and the E2E shards use.
   test-bittensor-ts-node:
     name: bittensor-ts package test (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    runs-on: ci-standard
     needs: [changes, build-bittensor-ts]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 15
@@ -496,7 +531,9 @@ jobs:
   # binary do not wait for the unrelated release lane. The release node is
   # built here rather than waiting for Runtime Checks' identical build: the
   # cached build takes about as long as that wait, without coupling this
-  # workflow to another workflow's queue.
+  # workflow to another workflow's queue. When only the metadata-hash lanes run
+  # and the base commit's node can be reused, nothing would use this build: those
+  # lanes test other wasm, and Runtime Checks builds and verifies the plain one.
   build-release:
     name: build (release)
     runs-on: ci-heavy
@@ -505,7 +542,9 @@ jobs:
       name: sccache-reader
       deployment: false
     needs: changes
-    if: needs.changes.outputs.release_build == 'true'
+    if: >-
+      needs.changes.outputs.release_build == 'true' &&
+      (needs.changes.outputs.plain_release != 'false' || needs.changes.outputs.base_node_release == '')
     timeout-minutes: 60
     env:
       RUST_BACKTRACE: full
@@ -521,39 +560,29 @@ jobs:
         with:
           sccache-credential-mode: reader
 
-      - name: Fetch base commit's release node
-        id: base-node
-        if: github.event_name == 'pull_request' && needs.changes.outputs.node_reuse == 'true'
-        uses: ./.github/actions/fetch-base-node
-        with:
-          runtime: non-fast-runtime
-
       - name: Build node-subtensor (release)
         env:
-          BASE_NODE: ${{ steps.base-node.outputs.node }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.changes.outputs.base_node_release }}
         run: |
-          set -euo pipefail
-          reuse=()
-          [[ -z "$BASE_NODE" ]] || reuse=(--base-node "$BASE_NODE")
-          .github/scripts/build-node-reusing-base.py --node target/release/node-subtensor "${reuse[@]}" \
+          .github/scripts/build-node-reusing-base.py --bundle build/node \
+            --base-artifact node-subtensor-release --base-node "$BASE_NODE" \
             -- cargo build --profile release -p node-subtensor
 
       - name: Report release compiler cache
         if: always()
         run: .github/scripts/sccache-report.sh "E2E release compiler cache"
 
-      # The wasm travels with the node: when the node came from the base
-      # commit, suites boot it with this wasm via SUBTENSOR_LOCALNET_RUNTIME_WASM.
-      # Main pushes always build from source; fetch-base-node offers that node
-      # to pull requests based on this commit, so keep it for as long as such
-      # a pull request is likely to stay open.
+      # Without a node when the base commit's was verified with this wasm: suites
+      # take that one and boot it with the wasm via SUBTENSOR_LOCALNET_RUNTIME_WASM.
+      # Main pushes always build from source; find-base-node-artifact.sh offers
+      # that node to pull requests based on this commit, so keep it for as long
+      # as such a pull request is likely to stay open.
       - name: Upload node and runtime wasm
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-subtensor-release
-          path: |
-            target/release/node-subtensor
-            target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          path: build/node
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 3 }}
 
@@ -587,21 +616,13 @@ jobs:
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
-      - name: Fetch base commit's fast-runtime node
-        id: base-node
-        if: github.event_name == 'pull_request' && needs.changes.outputs.node_reuse == 'true'
-        uses: ./.github/actions/fetch-base-node
-        with:
-          runtime: fast-runtime
-
       - name: Build node-subtensor (fast)
         env:
-          BASE_NODE: ${{ steps.base-node.outputs.node }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.changes.outputs.base_node_fast }}
         run: |
-          set -euo pipefail
-          reuse=()
-          [[ -z "$BASE_NODE" ]] || reuse=(--base-node "$BASE_NODE")
-          .github/scripts/build-node-reusing-base.py --node target/release/node-subtensor "${reuse[@]}" \
+          .github/scripts/build-node-reusing-base.py --bundle build/node \
+            --base-artifact node-subtensor-fast --base-node "$BASE_NODE" \
             -- cargo build --profile release --features fast-runtime -p node-subtensor
 
       - name: Report fast compiler cache
@@ -614,9 +635,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-subtensor-fast
-          path: |
-            target/release/node-subtensor
-            target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          path: build/node
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 3 }}
 
@@ -651,6 +670,7 @@ jobs:
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}
+          base-node: ${{ needs.changes.outputs[format('base_node_{0}', matrix.binary)] }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
           github-token: ${{ github.token }}
@@ -679,6 +699,7 @@ jobs:
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}
+          base-node: ${{ needs.changes.outputs[format('base_node_{0}', matrix.binary)] }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
           github-token: ${{ github.token }}
@@ -755,6 +776,7 @@ jobs:
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}${{ needs.changes.outputs.shield_suffix }}
+          base-node: ${{ needs.changes.outputs[format('base_node_{0}', matrix.binary)] }}
           test: ${{ matrix.test }}
           github-token: ${{ github.token }}
 
@@ -785,6 +807,7 @@ jobs:
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}
+          base-node: ${{ needs.changes.outputs[format('base_node_{0}', matrix.binary)] }}
           test: ${{ matrix.test }}
           github-token: ${{ github.token }}
 
@@ -810,6 +833,7 @@ jobs:
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}
+          base-node: ${{ needs.changes.outputs[format('base_node_{0}', matrix.binary)] }}
           test: ${{ matrix.test }}
           github-token: ${{ github.token }}
 
@@ -824,7 +848,8 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}
           PLAIN_RELEASE: ${{ needs.changes.outputs.plain_release }}
-          BUILD_RESULT: ${{ needs.build-release.result }}
+          # Skipped when its node and wasm would go unused; see build-release.
+          BUILD_RESULT: ${{ needs.build-release.result == 'skipped' && needs.changes.outputs.plain_release == 'false' && needs.changes.outputs.base_node_release != '' && 'success' || needs.build-release.result }}
           BUILD_METADATA_RESULT: ${{ needs.build-release-metadata-hash.result }}
           SHIELD_SUFFIX: ${{ needs.changes.outputs.shield_suffix }}
           BUILD_2S_RESULT: ${{ needs.build-release-2s.result }}
@@ -950,10 +975,15 @@ jobs:
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
-      # Only the wasm is consumed; see build-fast-metadata-hash.
+      # Only the wasm is built; see build-fast-metadata-hash. A node comes with it
+      # only if the base commit's node could be reused but cannot run this wasm.
       - name: Build runtime (release-metadata-hash)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.changes.outputs.base_node_release }}
         run: |
-          .github/scripts/build-node-reusing-base.py --wasm-only \
+          .github/scripts/build-node-reusing-base.py --bundle build/runtime --node-features "" \
+            --base-artifact node-subtensor-release --base-node "$BASE_NODE" \
             -- cargo build --profile release --features metadata-hash -p node-subtensor
 
       - name: Report metadata-hash compiler cache
@@ -964,7 +994,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-release-metadata-hash
-          path: target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          path: build/runtime
           if-no-files-found: error
           retention-days: 3
 
@@ -996,12 +1026,15 @@ jobs:
         with:
           sccache-credential-mode: reader
 
-      # Only the wasm is consumed; see build-fast-metadata-hash.
+      # As in build-release-metadata-hash.
       - name: Build runtime (2 s blocks)
         env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.changes.outputs.base_node_release }}
           FEATURES: ${{ endsWith(matrix.variant, '-metadata-hash') && 'two-second-blocks,metadata-hash' || 'two-second-blocks' }}
         run: |
-          .github/scripts/build-node-reusing-base.py --wasm-only \
+          .github/scripts/build-node-reusing-base.py --bundle build/runtime --node-features "" \
+            --base-artifact node-subtensor-release --base-node "$BASE_NODE" \
             -- cargo build --profile release --features "$FEATURES" -p node-subtensor
 
       - name: Report 2 s runtime compiler cache
@@ -1012,7 +1045,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-${{ matrix.variant }}
-          path: target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          path: build/runtime
           if-no-files-found: error
           retention-days: 3
 
@@ -1035,6 +1068,7 @@ jobs:
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}-metadata-hash
+          base-node: ${{ needs.changes.outputs[format('base_node_{0}', matrix.binary)] }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
           github-token: ${{ github.token }}
@@ -1059,6 +1093,7 @@ jobs:
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}-metadata-hash
+          base-node: ${{ needs.changes.outputs[format('base_node_{0}', matrix.binary)] }}
           test: ${{ matrix.test }}
           additional-test: ${{ matrix.additional_test }}
           github-token: ${{ github.token }}
@@ -1082,5 +1117,6 @@ jobs:
         uses: ./.github/actions/run-typescript-e2e
         with:
           binary: ${{ matrix.binary }}${{ needs.changes.outputs.shield_suffix }}-metadata-hash
+          base-node: ${{ needs.changes.outputs[format('base_node_{0}', matrix.binary)] }}
           test: ${{ matrix.test }}
           github-token: ${{ github.token }}

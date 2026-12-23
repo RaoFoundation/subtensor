@@ -68,7 +68,7 @@ run_pristine() {
 start_sdk_sync() {
   [[ "$run_sdk_drift" == true ]] || return 0
   if ! command -v uv >/dev/null 2>&1; then
-    curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
+    "$REPO_ROOT/.github/scripts/install-tool.sh" uv
     export PATH="$HOME/.local/bin:$PATH"
   fi
   sdk_sync_log=$(mktemp)

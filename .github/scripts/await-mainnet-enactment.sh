@@ -14,8 +14,8 @@
 # Optional:
 #   WAIT_MINUTES      give up after this long (default 1200, 20 hours; the
 #                     job's GITHUB_TOKEN cannot outlive 24 hours)
-#   POLL_SECONDS      delay between mainnet checks (default 120)
-#   MAIN_EVERY        check main's spec_version every Nth poll (default 5);
+#   POLL_SECONDS      delay between mainnet checks (default 20)
+#   MAIN_EVERY        check main's spec_version every Nth poll (default 30);
 #                     GITHUB_TOKEN shares a per-repository hourly API budget
 #   PROPOSE_JOB       name of the proposal job in this run
 #   SUBMIT_STEP       name of its step that puts the multisig on chain
@@ -53,7 +53,7 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 wait_minutes="${WAIT_MINUTES:-1200}"
-poll_seconds="${POLL_SECONDS:-120}"
+poll_seconds="${POLL_SECONDS:-20}"
 propose_job="${PROPOSE_JOB:-Propose mainnet upgrade (multisig)}"
 submit_step="${SUBMIT_STEP:-Submit multisig proposal (CI half of deployment multisig)}"
 runtime_probe="${RUNTIME_PROBE:-$script_dir/mainnet-finalized-runtime.sh}"
@@ -123,7 +123,7 @@ main_spec() {
 }
 
 deadline=$(( $(date +%s) + wait_minutes * 60 ))
-main_every="${MAIN_EVERY:-5}"
+main_every="${MAIN_EVERY:-30}"
 [[ "$main_every" =~ ^[1-9][0-9]*$ ]] || { echo "MAIN_EVERY must be a positive integer" >&2; exit 2; }
 propose_succeeded=false
 polls=0

@@ -4,7 +4,7 @@ name: bittensor-core wheel
 # once per Runtime Checks run and shares it as an artifact, so the SDK jobs
 # install it instead of each compiling the Rust extension (~15 min uncached
 # with the default pq-prover feature). The wheel is cached under a key over
-# its tracked inputs (.github/scripts/bittensor-core-wheel-key.py). Pull
+# its tracked inputs (.github/scripts/sdk-build-key.py). Pull
 # requests can restore entries saved by their base branch and the default
 # branch, so pushes to main and release branches seed the cache.
 
@@ -42,7 +42,7 @@ jobs:
         id: key
         run: |
           set -euo pipefail
-          key=$(python3 .github/scripts/bittensor-core-wheel-key.py --list)
+          key=$(python3 .github/scripts/sdk-build-key.py wheel --list)
           echo "key=${key}-${RUNNER_OS}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
 
       # Runs that only seed the cache skip downloading a hit.
@@ -57,24 +57,9 @@ jobs:
       - uses: ./.github/actions/rust-setup
         if: steps.cache.outputs.cache-hit != 'true'
 
-      # Checksum-pinned release binary, as in release-train.yml; skipped when
-      # preinstalled in the runner image.
       - name: Install uv
         if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          if command -v uv >/dev/null 2>&1; then
-            uv --version
-            exit 0
-          fi
-          [ "$(uname -m)" = x86_64 ] || { echo "this job only installs the pinned x86_64 uv"; exit 1; }
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: .github/scripts/install-tool.sh uv
 
       # The same PEP 517 build `uv sync` performs for the path dependency.
       # --locked keeps the build on the Cargo.lock that the key hashes.
@@ -85,7 +70,9 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf "$WHEEL_DIR"
-          uv build --wheel --python 3.14 --out-dir "$WHEEL_DIR" sdk/bittensor-core-py
+          uv build --wheel --python 3.14 --out-dir "$WHEEL_DIR" \
+            --build-constraints .github/scripts/deploy/sdk-build-requirements.txt --require-hashes \
+            sdk/bittensor-core-py
 
       - name: Report wheel compiler cache
         if: always() && steps.cache.outputs.cache-hit != 'true'

@@ -4,7 +4,7 @@ import {
     addNewSubnetwork,
     addStake,
     burnedRegister,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getBalance,
     getStake,
@@ -37,9 +37,7 @@ describeSuite({
             api = context.papi("Node").getTypedApi(subtensor);
 
             await sudoSetLockReductionInterval(api, 1);
-            await forceSetBalance(api, ownerAddress);
-            await forceSetBalance(api, stakerAddress);
-            await forceSetBalance(api, coldkeyAddress);
+            await forceSetBalances(api, [ownerAddress, stakerAddress, coldkeyAddress]);
 
             await sudoSetAdminFreezeWindow(api, 0);
             log("Admin freeze window set to 0");

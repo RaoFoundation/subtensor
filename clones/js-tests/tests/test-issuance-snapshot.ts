@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { ApiPromise } from "@polkadot/api";
 
 import { createTempLogger } from "../lib/file-log.js";
+import { runMain } from "../lib/run.js";
 import { assertIssuanceMatch } from "../lib/issuance.js";
 
 const logger = createTempLogger("test-issuance-snapshot.log");
@@ -74,8 +75,4 @@ async function main() {
   await logger.flush();
 }
 
-main().catch(async (error) => {
-  await logger.error(error);
-  await logger.flush();
-  process.exit(1);
-});
+runMain(main, logger);

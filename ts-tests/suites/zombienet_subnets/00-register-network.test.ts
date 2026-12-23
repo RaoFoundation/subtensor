@@ -6,7 +6,7 @@ import {
     addNewSubnetwork,
     addStake,
     burnedRegister,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     keyringPairFromUri,
     rootRegister,
@@ -53,16 +53,14 @@ describeSuite({
 
                 await sudoSetLockReductionInterval(api, 1);
 
-                for (const addr of [
+                await forceSetBalances(api, [
                     rootVal1Coldkey.address,
                     rootVal1Hotkey.address,
                     rootVal2Coldkey.address,
                     rootVal2Hotkey.address,
                     subnetOwnerColdkey.address,
                     subnetOwnerHotkey.address,
-                ]) {
-                    await forceSetBalance(api, addr);
-                }
+                ]);
 
                 await sudoSetPendingChildKeyCooldown(api, 0n);
 
