@@ -1,8 +1,9 @@
+use crate::buffer::Buffer;
 use crate::errors::{invalid_arg, CoreResultExt, NapiResult};
 use crate::keys::NativeKeypair;
 
 use bittensor_core::keys;
-use napi::bindgen_prelude::{BigInt, Buffer};
+use napi::bindgen_prelude::BigInt;
 use napi_derive::napi;
 
 fn u64_value(value: BigInt) -> NapiResult<u64> {

@@ -18,11 +18,12 @@ use bittensor_core::runtime::type_string::{Primitive, TypeSpec};
 use bittensor_core::runtime::{PalletInfo, Runtime, StorageInfo};
 use bittensor_core::CoreError;
 use codec::Decode;
-use napi::bindgen_prelude::{BigInt, Buffer};
+use napi::bindgen_prelude::BigInt;
 use napi_derive::napi;
 use scale_info::TypeDef;
 use serde_json::{json, Map, Value as JsonValue};
 
+use crate::buffer::Buffer;
 use crate::errors::{into_napi, invalid_arg, CoreResultExt, NapiResult};
 use crate::values::{
     from_descriptor, from_wire, to_descriptor, to_wire, values_from_wire, values_to_wire,
