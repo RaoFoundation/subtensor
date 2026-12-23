@@ -45,12 +45,12 @@ RUN sed -i "s|http://archive.ubuntu.com/ubuntu|${UBUNTU_MIRROR}|g" /etc/apt/sour
         apt-get install --no-install-recommends -y \
             cmake pkg-config libssl-dev make protobuf-compiler \
             git clang bsdmainutils ca-certificates curl' && \
-    curl -L https://github.com/stedolan/jq/releases/download/jq-1.6/jq-linux64 --output /usr/bin/jq && chmod a+x /usr/bin/jq && \
+    curl -L https://github.com/stedolan/jq/releases/download/jq-1.6/jq-linux64 --output /usr/bin/jq && echo "af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44  /usr/bin/jq" | sha256sum -c && chmod a+x /usr/bin/jq && \
     rm -rf /var/lib/apt/lists/* /tmp/* && apt-get clean
 
-RUN curl -L https://github.com/chevdor/subwasm/releases/download/v${SUBWASM_VERSION}/subwasm_linux_amd64_v${SUBWASM_VERSION}.deb --output subwasm.deb && dpkg -i subwasm.deb && subwasm --version && \
-    curl -L https://github.com/chevdor/tera-cli/releases/download/v${TERA_CLI_VERSION}/tera-cli_linux_amd64.deb --output tera_cli.deb && dpkg -i tera_cli.deb && tera --version && \
-    curl -L https://github.com/chevdor/toml-cli/releases/download/v${TOML_CLI_VERSION}/toml_linux_amd64_v${TOML_CLI_VERSION}.deb --output toml.deb && dpkg -i toml.deb && toml --version && \
+RUN curl -L https://github.com/chevdor/subwasm/releases/download/v${SUBWASM_VERSION}/subwasm_linux_amd64_v${SUBWASM_VERSION}.deb --output subwasm.deb && echo "027592c28b89f217c4bb75218901dada50e2543bf96bda77f45ba1da12f8f09f  subwasm.deb" | sha256sum -c && dpkg -i subwasm.deb && subwasm --version && \
+    curl -L https://github.com/chevdor/tera-cli/releases/download/v${TERA_CLI_VERSION}/tera-cli_linux_amd64.deb --output tera_cli.deb && echo "532d1aa04e29acf1f79848a118757d7362c9941933bcd71fe03bcfbd6ad52584  tera_cli.deb" | sha256sum -c && dpkg -i tera_cli.deb && tera --version && \
+    curl -L https://github.com/chevdor/toml-cli/releases/download/v${TOML_CLI_VERSION}/toml_linux_amd64_v${TOML_CLI_VERSION}.deb --output toml.deb && echo "0b8eb17fc990cde354b858bfc013ce07e042ed514573902db8a592160e052e11  toml.deb" | sha256sum -c && dpkg -i toml.deb && toml --version && \
     rm -rf /tmp/*
 
 COPY ./scripts/* /srtool/
@@ -64,7 +64,9 @@ ENV CARGO_HOME="/home/${BUILDER}/cargo"
 ENV PATH="/srtool:$PATH"
 
 RUN echo $SHELL && \
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none && \
+    curl --proto '=https' --tlsv1.2 -sSfL https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init --output /tmp/rustup-init && \
+    echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  /tmp/rustup-init" | sha256sum -c && chmod +x /tmp/rustup-init && \
+    /tmp/rustup-init -y --profile minimal --default-toolchain none && rm /tmp/rustup-init && \
     . $CARGO_HOME/env && \
     rustup toolchain add --profile minimal ${RUSTC_VERSION} && \
     rustup target add wasm32-unknown-unknown --toolchain $RUSTC_VERSION && \
