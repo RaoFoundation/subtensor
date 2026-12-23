@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Keyring } from "@polkadot/api";
+import { blake2AsHex } from "@polkadot/util-crypto";
 
 import { connectApi } from "../lib/api.js";
 import { createTempLogger } from "../lib/file-log.js";
@@ -63,6 +64,14 @@ async function submitAndWait(api, signer, tx, label) {
             finish(reject, new Error(`${label} failed: ${formatDispatchError(api, error)}`));
             return;
           }
+          // Sudo itself succeeds when the call inside it fails.
+          if (event.section === "sudo" && event.method === "Sudid") {
+            const [result] = event.data;
+            if (result.isErr) {
+              finish(reject, new Error(`${label} failed: ${formatDispatchError(api, result.asErr)}`));
+              return;
+            }
+          }
         }
       }
 
@@ -107,12 +116,27 @@ async function main() {
     console.log("wasm:", WASM_PATH);
     console.log("wasm bytes:", wasm.length);
 
-    const blockHash = await submitAndWait(
-      api,
-      alice,
-      api.tx.sudo.sudo(api.tx.system.setCode(`0x${wasm.toString("hex")}`)),
-      "runtime upgrade"
-    );
+    const code = `0x${wasm.toString("hex")}`;
+    let blockHash;
+    try {
+      blockHash = await submitAndWait(
+        api,
+        alice,
+        api.tx.sudo.sudo(api.tx.system.setCode(code)),
+        "runtime upgrade"
+      );
+    } catch (error) {
+      if (!String(error).includes("system.SpecVersionNeedsToIncrease")) throw error;
+      // For example a pull request labeled no-spec-version-bump. The regressions
+      // still have to test its runtime and not mainnet's.
+      console.log("spec_version is not newer: replacing the runtime without running its migrations");
+      blockHash = await submitAndWait(
+        api,
+        alice,
+        api.tx.sudo.sudo(api.tx.system.setCodeWithoutChecks(code)),
+        "runtime replacement"
+      );
+    }
 
     console.log("runtime upgrade finalized in block:", blockHash);
 
@@ -121,6 +145,8 @@ async function main() {
 
     const after = await api.rpc.state.getRuntimeVersion();
     console.log("runtime after:", after.specName.toString(), after.specVersion.toString());
+    const codeHash = await api.rpc.state.getStorageHash("0x3a636f6465");
+    assert.equal(codeHash.toHex(), blake2AsHex(wasm), `the clone does not run ${WASM_PATH}`);
   } finally {
     await api.disconnect();
   }
