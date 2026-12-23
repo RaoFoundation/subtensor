@@ -25,6 +25,11 @@ interface IWards {
     function rely(address usr) external;
 }
 
+/// OpenZeppelin's `TimelockController`, as far as the deployment checks it.
+interface ITimelock {
+    function getMinDelay() external view returns (uint256);
+}
+
 /// @notice Deploys a spoke: the vault, the security module of the hub's bridge validators
 /// and the portal. On a test network it also deploys what the spoke needs and the network
 /// lacks: USDC, USDS, sUSDS with its PSM, and two AML lists.
@@ -36,8 +41,10 @@ interface IWards {
 ///   runtime API).
 /// - `VALIDATORS`, `THRESHOLD`, `EPOCH`: the hub's bridge validators now, comma separated
 ///   in their order, how many must sign, and their epoch.
-/// - `OWNER`: owns the portal and the vault: a timelock on a public network.
-/// - `GUARDIAN`: may pause.
+/// - `OWNER`: owns the portal and the vault: a timelock on a public network. On Base and
+///   Ethereum the script refuses an owner that is not a `TimelockController` with a delay
+///   of at least `MIN_OWNER_DELAY`.
+/// - `GUARDIAN`: may pause. On Base and Ethereum it must not be the owner.
 /// - `USDC`, `USDS`, `SUSDS`, `PSM`: the stablecoins, sUSDS and Spark's PSM3. On a test
 ///   network leave `PSM` unset: mocks are deployed for what is unset. A USDS that is set
 ///   must let the deployer `rely` the mock PSM, which mints it.
@@ -60,10 +67,14 @@ contract DeploySpoke is Script {
         address psm;
     }
 
+    /// @notice The least delay of the owner's timelock on a public network.
+    uint256 public constant MIN_OWNER_DELAY = 2 days;
+
     bool private _mainnet;
 
     function run() external {
         _mainnet = block.chainid == 8453 || block.chainid == 1;
+        if (_mainnet) _checkOwner();
         // `PRIVATE_KEY` signs, if it is set: a key never needs to be on a command line.
         uint256 key = vm.envOr("PRIVATE_KEY", uint256(0));
         if (key == 0) vm.startBroadcast();
@@ -126,6 +137,19 @@ contract DeploySpoke is Script {
             )
         );
         return Portal(payable(address(new ERC1967Proxy(address(implementation), initialize))));
+    }
+
+    /// @dev On a public network the owner upgrades the portal and moves the vault's
+    /// limits: it must be a timelock, and the guardian someone else.
+    function _checkOwner() private view {
+        address owner = vm.envAddress("OWNER");
+        require(owner.code.length != 0, "the owner is not a contract: use a timelock");
+        (bool ok, bytes memory delay) = owner.staticcall(abi.encodeCall(ITimelock.getMinDelay, ()));
+        require(
+            ok && delay.length == 32 && abi.decode(delay, (uint256)) >= MIN_OWNER_DELAY,
+            "the owner is not a timelock with the least delay"
+        );
+        require(vm.envAddress("GUARDIAN") != owner, "the guardian is the owner");
     }
 
     /// @dev On a test network with `USDS_FAUCET`: a faucet of USDS, made a ward of it.

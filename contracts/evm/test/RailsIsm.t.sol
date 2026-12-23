@@ -4,7 +4,7 @@ pragma solidity ^0.8.24;
 import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import {Test} from "forge-std/Test.sol";
 
-import {RailsIsm} from "../src/RailsIsm.sol";
+import {IOwned, RailsIsm} from "../src/RailsIsm.sol";
 
 contract RailsIsmTest is Test {
     uint32 internal constant HUB_DOMAIN = 964;
@@ -151,5 +151,39 @@ contract RailsIsmTest is Test {
         ism.setValidators(5, 2, 1, next);
         vm.prank(portal);
         ism.setValidators(9, 3, 1, next);
+    }
+
+    /// The portal's owner retires a set that left: its keys sign nothing more, and the
+    /// heir signs the nonces that it had.
+    function test_TheOwnerRetiresASetAndTheHeirSignsItsNonces() public {
+        address owner = makeAddr("owner");
+        vm.mockCall(portal, abi.encodeWithSelector(IOwned.owner.selector), abi.encode(owner));
+        address[] memory next = new address[](1);
+        next[0] = validators[2];
+        vm.prank(portal);
+        ism.setValidators(5, 2, 1, next);
+        // The old set signs its message 4 while it is not retired.
+        bytes memory body = message(4);
+        assertTrue(ism.verify(signed(body, pick(0, 1)), body));
+        // Only the owner retires, and only toward a set that the module has.
+        vm.expectRevert(RailsIsm.OnlyOwner.selector);
+        ism.retire(2, 2);
+        vm.startPrank(owner);
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.InvalidRetirement.selector, 2, 3));
+        ism.retire(2, 3);
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.InvalidRetirement.selector, 1, 2));
+        ism.retire(1, 2);
+        ism.retire(2, 2);
+        vm.stopPrank();
+        // The old keys no longer sign message 4; the heir does.
+        vm.expectRevert();
+        ism.verify(signed(body, pick(0, 1)), body);
+        uint256[] memory heir = new uint256[](1);
+        heir[0] = keys[2];
+        assertTrue(ism.verify(signed(body, heir), body));
+        // Retiring goes forward only.
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.InvalidRetirement.selector, 2, 2));
+        ism.retire(2, 2);
     }
 }

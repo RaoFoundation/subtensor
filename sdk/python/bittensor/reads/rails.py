@@ -369,7 +369,9 @@ async def rails_markets(view, bridge: Optional[int] = None) -> list[dict]:
     `sales_only` (the subnet's pool is too thin, or it is held back) or
     `winding_down` (the subnet was dissolved: holders sell what is left).
     `rate` is the alpha that one token is worth now, or None while the market
-    winds down.
+    winds down. `netuid` is the market's id, which the spokes know it by;
+    `subnet` is the netuid of its subnet. They differ for a netuid that was
+    registered again: its new subnet has a market of another id.
     """
     view = await view.at()
     bridge_id = await _bridge_or_first(view, bridge)
@@ -383,6 +385,7 @@ async def rails_markets(view, bridge: Optional[int] = None) -> list[dict]:
             {
                 "bridge": bridge_id,
                 "netuid": netuid,
+                "subnet": int(m.get("subnet", netuid)),
                 "symbol": utf8_text(token["symbol"]),
                 "name": utf8_text(token["name"]),
                 "token": str(token["address"]),

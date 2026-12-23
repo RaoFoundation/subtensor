@@ -864,7 +864,8 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
             ));
         }
         // The hub serves both bridges: they share their chains' limits.
-        for bridge in [BASE, ETHEREUM] {
+        for (bridge, chain) in [(BASE, BASE_CHAIN), (ETHEREUM, ETHEREUM_CHAIN)] {
+            assert_ok!(Rails::serve(bridge, chain));
             assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), bridge, 0));
         }
         // One bridge validator, whose word is enough. No portal learns of it: a portal

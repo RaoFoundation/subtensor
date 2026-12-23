@@ -664,10 +664,30 @@ impl<T: Config> Pallet<T> {
         if threshold == 0 {
             return;
         }
+        // Validators that left the set lose their votes: they would hold places of the
+        // bounded lists of voters, and after many changes an order could not get the
+        // votes of the set in force.
+        let current = BridgeAuthorities::<T>::get();
+        let keep = |voters: &mut crate::Voters| voters.retain(|voter| current.contains(voter));
         let orders: Vec<u64> = OrderVoters::<T>::iter_key_prefix(bridge).collect();
         for nonce in orders {
             if ReadyOrders::<T>::contains_key(bridge, nonce) {
                 continue;
+            }
+            OrderVoters::<T>::mutate(bridge, nonce, keep);
+            let hashes: Vec<H256> = OrderVotes::<T>::iter_key_prefix((bridge, nonce)).collect();
+            for hash in hashes {
+                OrderVotes::<T>::mutate_exists((bridge, nonce, hash), |votes| {
+                    if let Some(voters) = votes {
+                        keep(voters);
+                        if voters.is_empty() {
+                            *votes = None;
+                        }
+                    }
+                });
+                if !OrderVotes::<T>::contains_key((bridge, nonce, hash)) {
+                    OrderBodies::<T>::remove((bridge, nonce, hash));
+                }
             }
             let accepted = OrderVotes::<T>::iter_prefix((bridge, nonce))
                 .find(|(_, votes)| Self::counted(votes) >= threshold)
@@ -676,6 +696,10 @@ impl<T: Config> Pallet<T> {
                 ReadyOrders::<T>::insert(bridge, nonce, hash);
                 Self::deposit_event(Event::OrderAccepted { bridge, nonce });
             }
+        }
+        let waiting: Vec<u64> = Deliveries::<T>::iter_key_prefix(bridge).collect();
+        for nonce in waiting {
+            Deliveries::<T>::mutate(bridge, nonce, keep);
         }
         let delivered: Vec<u64> = Deliveries::<T>::iter_prefix(bridge)
             .filter(|(_, voters)| Self::counted(voters) >= threshold)

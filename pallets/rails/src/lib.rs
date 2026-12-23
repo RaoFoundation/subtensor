@@ -795,10 +795,6 @@ pub mod pallet {
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
-        /// The post-quantum key of a bridge validator was set, or removed.
-        PqKeySet { validator: H160, set: bool },
-        /// The hub takes these proofs of attestation from now on.
-        AttestationPolicySet { policy: AttestationPolicy },
         /// An order was settled.
         OrderSettled {
             bridge: BridgeId,
@@ -1009,6 +1005,18 @@ pub mod pallet {
         TotalsPolicySet { policy: TotalsPolicy },
         /// The totals of `count` tokens were sent to the spokes that have them.
         TotalsReported { count: u32 },
+        /// The post-quantum key of a bridge validator was set, or removed.
+        PqKeySet { validator: H160, set: bool },
+        /// The hub takes these proofs of attestation from now on.
+        AttestationPolicySet { policy: AttestationPolicy },
+        /// The `messages` to the portal of `bridge` that sets of epochs below `below`
+        /// signed are signed by the set of epoch `heir` from now.
+        EpochsRetired {
+            bridge: BridgeId,
+            below: u32,
+            heir: u32,
+            messages: u32,
+        },
     }
 
     #[pallet::error]
@@ -1424,8 +1432,8 @@ pub mod pallet {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             Self::ensure_bridge_known(bridge)?;
             ensure!(max < T::MaxOutbox::get(), Error::<T>::TooManyOrderSlots);
-            // From now the hub serves the bridge: it shares the limits of its chain.
-            Self::serve(bridge, Self::chain_of(bridge)?)?;
+            // The hub serves the bridge only from its start: `start` sends the slots of
+            // a bridge that is not started yet.
             MaxOrderSlots::<T>::insert(bridge, max);
             Self::deposit_event(Event::MaxOrderSlotsSet { bridge, max });
             Ok(())
@@ -1500,6 +1508,9 @@ pub mod pallet {
             hourly: Option<TusdBalance>,
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            // A netuid registered again has a market of another id: the rate is for the
+            // market of the subnet that lives at the netuid now.
+            let netuid = Self::market_of(netuid);
             NetuidLimits::<T>::set(chain, netuid, hourly);
             let version = Self::next_limits_version(chain);
             Self::deposit_event(Event::BridgeNetuidLimitSet {
@@ -1542,7 +1553,7 @@ pub mod pallet {
                 Error::<T>::BridgeDisabled
             );
             let version = LimitsVersion::<T>::get(chain);
-            let message = match netuid {
+            let message = match netuid.map(Self::market_of) {
                 Some(netuid) => Message::NetuidLimit {
                     version,
                     netuid,
@@ -1744,6 +1755,76 @@ pub mod pallet {
             Self::change_authorities(validators, threshold)
         }
 
+        /// Replaces the bridge validator `old` with `new` in one change of the set. Only the
+        /// admin. The set keeps its size and its threshold: adding a validator and then
+        /// removing one would raise the threshold, and each replacement would bring it
+        /// closer to every validator.
+        #[pallet::call_index(51)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn replace_bridge_authority(
+            origin: OriginFor<T>,
+            old: H160,
+            new: H160,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let mut validators = BridgeAuthorities::<T>::get();
+            ensure!(!validators.contains(&new), Error::<T>::AuthorityExists);
+            ensure!(
+                AttestationPolicyOf::<T>::get() == AttestationPolicy::SecpOnly
+                    || PqKeys::<T>::contains_key(new),
+                Error::<T>::PqKeyMissing
+            );
+            let slot = validators
+                .iter_mut()
+                .find(|validator| **validator == old)
+                .ok_or(Error::<T>::AuthorityUnknown)?;
+            *slot = new;
+            Self::change_authorities(validators, BridgeThreshold::<T>::get())
+        }
+
+        /// Has the set of epoch `heir` sign again every message to the portal of `bridge`
+        /// that a set of an epoch below `below` signs and that is not delivered. Only the
+        /// admin, when keys of a set that left may be lost, together with the portal's
+        /// owner retiring the same epochs on the spoke (`RailsIsm.retire(below, heir)`):
+        /// from then the old keys sign nothing that the portal takes. The heir is a set of
+        /// an epoch from `below` to the one in force.
+        #[pallet::call_index(52)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn retire_epochs(
+            origin: OriginFor<T>,
+            bridge: BridgeId,
+            below: u32,
+            heir: u32,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            Self::ensure_bridge_known(bridge)?;
+            ensure!(
+                below <= heir
+                    && heir <= AuthorityEpoch::<T>::get()
+                    && AuthoritySets::<T>::contains_key(heir),
+                Error::<T>::InvalidThreshold
+            );
+            let retired: Vec<u64> = Outbox::<T>::iter_prefix(bridge)
+                .filter(|(_, record)| record.epoch < below)
+                .map(|(nonce, _)| nonce)
+                .collect();
+            for nonce in &retired {
+                Outbox::<T>::mutate(bridge, nonce, |record| {
+                    if let Some(record) = record {
+                        record.epoch = heir;
+                    }
+                });
+                Signatures::<T>::remove(bridge, nonce);
+            }
+            Self::deposit_event(Event::EpochsRetired {
+                bridge,
+                below,
+                heir,
+                messages: retired.len() as u32,
+            });
+            Ok(())
+        }
+
         /// Sets how many bridge validators must agree: any number from one to their
         /// number. Only the admin.
         #[pallet::call_index(32)]
@@ -1799,6 +1880,21 @@ pub mod pallet {
                     BridgeAuthorities::<T>::get()
                         .iter()
                         .all(PqKeys::<T>::contains_key),
+                    Error::<T>::PqKeyMissing
+                );
+                // A message that waits is signed by the set of its epoch, which may hold
+                // validators that left: each needs a key too, or the message would wait
+                // for good. `retire_epochs` has such messages signed by a later set.
+                let mut epochs: Vec<u32> = Outbox::<T>::iter_values()
+                    .map(|record| record.epoch)
+                    .collect();
+                epochs.sort_unstable();
+                epochs.dedup();
+                ensure!(
+                    epochs.into_iter().all(|epoch| Self::authority_set(epoch)
+                        .validators
+                        .iter()
+                        .all(PqKeys::<T>::contains_key)),
                     Error::<T>::PqKeyMissing
                 );
             }
@@ -1933,7 +2029,8 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Blocks the market of `netuid`, or lets it be again. A blocked market takes no
+        /// Blocks the market of the subnet at `netuid`, or lets it be again: the market of
+        /// its latest registration, or the market of that id. A blocked market takes no
         /// purchase, and the hub does not open or list it by itself; holders can sell.
         /// Only the admin.
         #[pallet::call_index(37)]
@@ -1944,6 +2041,9 @@ pub mod pallet {
             blocked: bool,
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            // The market of the subnet that lives at the netuid now: a netuid registered
+            // again has a market of another id. An id above every netuid is its own.
+            let netuid = Self::market_of(netuid);
             if blocked {
                 MarketBlocklist::<T>::insert(netuid, ());
             } else {
@@ -2335,10 +2435,14 @@ impl<T: Config> Pallet<T> {
         );
         for (bridge, _) in NextMessage::<T>::iter() {
             let pending = Outbox::<T>::iter_key_prefix(bridge).count() as u64;
+            // Changes of the validator set take places beyond the queue's size.
+            let set_changes = Outbox::<T>::iter_prefix_values(bridge)
+                .filter(|record| matches!(record.message, Message::ValidatorSet { .. }))
+                .count() as u64;
             ensure!(
                 pending == u64::from(Pending::<T>::get(bridge))
                     && pending.saturating_add(Self::order_slots(bridge))
-                        <= u64::from(T::MaxOutbox::get()),
+                        <= u64::from(T::MaxOutbox::get()).saturating_add(set_changes),
                 "a bridge's queue is out of bounds, or differs from the count of it"
             );
             // No message says more than the hub's own count of the changes of its limits,
@@ -2463,7 +2567,12 @@ impl<T: Config> Pallet<T> {
             terms.enabled || matches!(message, Message::Start | Message::ValidatorSet { .. }),
             Error::<T>::BridgeDisabled
         );
-        Self::ensure_room(bridge)?;
+        // A change of the validator set always has a place: only the admin makes one,
+        // and it must reach the portal even while exits or orders fill the queue, or a
+        // stolen key could not be removed.
+        if !matches!(message, Message::ValidatorSet { .. }) {
+            Self::ensure_room(bridge)?;
+        }
         let nonce = NextMessage::<T>::get(bridge);
         NextMessage::<T>::insert(bridge, nonce.saturating_add(1));
         // The message has its place. What is left decides the limit.
@@ -2581,7 +2690,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Counts `bridge` among the portals of `chain`, which share the chain's limits.
-    fn serve(bridge: BridgeId, chain: OriginChain) -> DispatchResult {
+    pub(crate) fn serve(bridge: BridgeId, chain: OriginChain) -> DispatchResult {
         ChainPortals::<T>::try_mutate(chain, |portals| {
             if portals.contains(&bridge) {
                 return Ok(());

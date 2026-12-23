@@ -2169,3 +2169,24 @@ fn the_plans_at_their_edges() {
     let near = [slot(52, 50, 100, 1_000), slot(48, 50, 100, 1_000)];
     assert!(plan_rebalance(&near, 5).is_empty());
 }
+
+/// A hotkey swap onto a validator that has a basket of its own leaves that basket its
+/// validator, and a blocked validator with no basket stays blocked under its new hotkey.
+#[test]
+fn a_hotkey_swap_keeps_the_basket_of_the_new_hotkey_and_the_blocklist() {
+    new_test_ext().execute_with(|| {
+        add_root_validator(V1);
+        add_root_validator(V2);
+        walk();
+        let first = opened(V1);
+        let second = opened(V2);
+        Rails::on_root_hotkey_swap(&Rails::basket_account(first), &V1, &V2);
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V2), Some(second));
+        assert_eq!(crate::ValidatorBaskets::<Test>::get(V1), None);
+
+        crate::BasketBlocklist::<Test>::insert(V3, ());
+        Rails::on_root_hotkey_swap(&BOB, &V3, &V4);
+        assert!(crate::BasketBlocklist::<Test>::contains_key(V4));
+        assert!(!crate::BasketBlocklist::<Test>::contains_key(V3));
+    });
+}

@@ -1746,6 +1746,8 @@ export const calls = Object.freeze({
     rebalance_basket(basket: number): GeneratedCall { return ["Rails", "rebalance_basket", { "basket": basket }] },
     register_token(bridge: number, asset: ScaleValue, address: string | Uint8Array): GeneratedCall { return ["Rails", "register_token", { "bridge": bridge, "asset": asset, "address": address }] },
     remove_bridge_authority(key: string | Uint8Array): GeneratedCall { return ["Rails", "remove_bridge_authority", { "key": key }] },
+    replace_bridge_authority(old: string | Uint8Array, new_: string | Uint8Array): GeneratedCall { return ["Rails", "replace_bridge_authority", { "old": old, "new": new_ }] },
+    retire_epochs(bridge: number, below: number, heir: number): GeneratedCall { return ["Rails", "retire_epochs", { "bridge": bridge, "below": below, "heir": heir }] },
     send_bridge_limits(bridge: number, netuid: ScaleValue): GeneratedCall { return ["Rails", "send_bridge_limits", { "bridge": bridge, "netuid": netuid }] },
     set_alpha_token_code(bridge: number, code: string | Uint8Array): GeneratedCall { return ["Rails", "set_alpha_token_code", { "bridge": bridge, "code": code }] },
     set_attestation_policy(policy: ScaleValue): GeneratedCall { return ["Rails", "set_attestation_policy", { "policy": policy }] },
@@ -5585,6 +5587,23 @@ export const callDescriptors = [
     "function": "remove_bridge_authority",
     "args": [
       "key"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "replace_bridge_authority",
+    "args": [
+      "old",
+      "new"
+    ]
+  },
+  {
+    "pallet": "Rails",
+    "function": "retire_epochs",
+    "args": [
+      "bridge",
+      "below",
+      "heir"
     ]
   },
   {

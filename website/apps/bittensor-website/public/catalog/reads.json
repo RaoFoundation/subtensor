@@ -2790,7 +2790,7 @@
   {
     "name": "rails_markets",
     "summary": "The subnets' alpha tokens that a bridge lists, and what their markets take.",
-    "description": "The subnets' alpha tokens that a bridge lists, and what their markets take.\n\nThe hub opens a market by itself for each subnet that qualifies, and lists\nits token on every bridge. `status` is `open` (purchases and sales),\n`sales_only` (the subnet's pool is too thin, or it is held back) or\n`winding_down` (the subnet was dissolved: holders sell what is left).\n`rate` is the alpha that one token is worth now, or None while the market\nwinds down.",
+    "description": "The subnets' alpha tokens that a bridge lists, and what their markets take.\n\nThe hub opens a market by itself for each subnet that qualifies, and lists\nits token on every bridge. `status` is `open` (purchases and sales),\n`sales_only` (the subnet's pool is too thin, or it is held back) or\n`winding_down` (the subnet was dissolved: holders sell what is left).\n`rate` is the alpha that one token is worth now, or None while the market\nwinds down. `netuid` is the market's id, which the spokes know it by;\n`subnet` is the netuid of its subnet. They differ for a netuid that was\nregistered again: its new subnet has a market of another id.",
     "params": {
       "bridge": "integer"
     },

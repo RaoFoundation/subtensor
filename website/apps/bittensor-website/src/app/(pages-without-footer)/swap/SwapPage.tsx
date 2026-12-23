@@ -395,7 +395,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
             (t) => t.kind === 'alpha' && (heldByToken[t.address]?.balance ?? ZERO) > ZERO,
           );
           const pools = await Promise.all(
-            heldAlpha.map((t) => subnetSpot(rails.hub, t.netuid).catch(() => null)),
+            heldAlpha.map((t) => subnetSpot(rails.hub, t.subnet ?? t.netuid).catch(() => null)),
           );
           setSpot(
             Object.fromEntries(
@@ -1572,7 +1572,7 @@ function ModeFields(props: {
         >
           {alphaTokens.map((option) => (
             <option key={option.netuid} value={option.netuid}>
-              {option.symbol} · {option.name} · subnet {option.netuid}
+              {option.symbol} · {option.name} · subnet {option.subnet ?? option.netuid}
               {option.closed ? ' · subnet closed, sales only' : option.salesOnly ? ' · sales only' : ''}
             </option>
           ))}

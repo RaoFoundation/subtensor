@@ -26,6 +26,8 @@ function less(amount: bigint, tolerance: number): bigint {
   const keep = BigInt(Math.floor((1 - Number(tolerance)) * 1e12))
   return amount * keep / 1_000_000_000_000n
 }
+/** The virtual shares of every bin of the pool. */
+const VIRTUAL_SHARES = 1_000_000n
 const tusdText = (units: bigint) => `${tusdFromUnits(units)} tUSD`
 const integerOf = (value: unknown): bigint => value == null ? 0n : BigInt(value as bigint | number | string)
 
@@ -89,7 +91,9 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
       const record = await query('LiquidityBook', 'Bins', [bin]) as Record<string, unknown> | null
       const total = record ? integerOf(record.shares) : 0n
       if (!take || !total) continue
-      out.push([bin, take, integerOf(record!.tao) * take / total, integerOf(record!.tusd) * take / total])
+      // A bin pays out as if its virtual shares were held too.
+      const all = total + VIRTUAL_SHARES
+      out.push([bin, take, integerOf(record!.tao) * take / all, integerOf(record!.tusd) * take / all])
     }
     return out
   }
@@ -122,7 +126,8 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
         ...Array.from({ length: n }, (_, i) => ({ id: active + 1 + i, tao: share(tao, i), tusd: 0n })),
       ].filter(bin => bin.tao || bin.tusd)
       plan.call = { pallet: 'LiquidityBook', call: 'add_liquidity', params: { bins, expected_active: active, max_drift: n } }
-      plan.spendRao = tao
+      // tUSD leaves the signer too: a TAO spend cap cannot bound it.
+      plan.spendRao = tusd ? 'unbounded' : tao
       if (!await query('LiquidityBook', 'Enabled')) plan.violations.push('the pool is disabled')
       else await holds(context.coldkey, tusd)
       break

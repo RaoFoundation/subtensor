@@ -192,8 +192,9 @@ DESCRIPTIONS: dict[str, str] = {
         "The deposit locks less of the stablecoin than the chain's least for one deposit "
         "(`min_deposit` in `Rails.BridgeLimits`). The protocol pays to carry a deposit and its "
         "answer, so a deposit must be worth carrying. The portal refuses such a deposit before "
-        "it takes the funds; the hub refunds one that arrives all the same. `btcli bridge "
-        "limits` shows the least."
+        "it takes the funds; the hub refunds one that arrives all the same. A payment from "
+        "Bittensor to a spoke (`Rails.bridge_out`) must carry at least as much, in dollars, "
+        "or it is refused. `btcli bridge limits` shows the least."
     ),
     "BasketUnknown": (
         "No validator basket has this id. `btcli bridge baskets` lists the baskets, or read "

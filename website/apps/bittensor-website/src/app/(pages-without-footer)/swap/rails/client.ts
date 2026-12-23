@@ -38,8 +38,10 @@ import {RATE_SCALE, STABLE_SCALE, ZERO} from './units';
 /** A canonical token on the spoke. */
 export type Token = {
   kind: 'tao' | 'alpha' | 'basket';
-  /** The subnet of an alpha token, the id of a basket's token, 0 for TAO. */
+  /** The market id of an alpha token, the id of a basket's token, 0 for TAO. */
   netuid: number;
+  /** The netuid of an alpha token's subnet: its market id, unless the netuid was registered again. */
+  subnet?: number;
   address: string;
   symbol: string;
   name: string;
@@ -206,6 +208,7 @@ export async function loadTokens(rails: Rails): Promise<Token[]> {
       {
         kind: 'alpha' as const,
         netuid: market.netuid,
+        subnet: market.subnet,
         address,
         name: label.name + market.name,
         // Alpha is always staked: the symbol is the subnet's own, with no prefix.
@@ -252,7 +255,12 @@ export async function loadServices(rails: Rails): Promise<Service[]> {
     gammaServices(rails.hub),
     markets(rails.hub, rails.config.hub.bridge).catch(() => []),
   ]);
-  const symbols = new Map(listed.map((market) => [market.netuid, market.symbol]));
+  // Services are of the subnet that lives at a netuid now: a dissolved one's market is not.
+  const symbols = new Map(
+    listed
+      .filter((market) => market.status !== 'windingDown')
+      .map((market) => [market.subnet, market.symbol]),
+  );
   const fromHub: Service[] = found.map((service) => ({
     netuid: service.netuid,
     name: symbols.get(service.netuid) ?? `SN${service.netuid}`,

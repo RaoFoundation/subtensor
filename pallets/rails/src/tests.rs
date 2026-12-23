@@ -2516,6 +2516,30 @@ fn a_netuid_registered_again_gets_a_market_of_its_own() {
         );
         assert!(Rails::alpha_rate(new).is_some());
         flush();
+        // The admin names the subnet by its netuid: the block and the rate are for the
+        // market of the subnet that lives there now.
+        assert_ok!(Rails::set_market_blocked(
+            RuntimeOrigin::root(),
+            netuid(CHUTES),
+            true
+        ));
+        assert!(crate::MarketBlocklist::<Test>::contains_key(new));
+        assert!(!crate::MarketBlocklist::<Test>::contains_key(netuid(
+            CHUTES
+        )));
+        assert_ok!(Rails::set_market_blocked(
+            RuntimeOrigin::root(),
+            netuid(CHUTES),
+            false
+        ));
+        assert_ok!(Rails::set_bridge_netuid_limit(
+            RuntimeOrigin::root(),
+            BASE_CHAIN,
+            netuid(CHUTES),
+            Some(TusdBalance::from(u64::MAX / 8))
+        ));
+        assert!(crate::NetuidLimits::<Test>::get(BASE_CHAIN, new).is_some());
+        flush();
 
         // The new subnet ends too: each market redeems what its own subnet paid.
         set_subnet_status(CHUTES, SubnetStatus::Dissolving);
@@ -3170,5 +3194,206 @@ fn the_portals_interest_becomes_protocol_liquidity_in_the_pool() {
         assert!(outbox().is_empty());
         assert_hub_empty();
         assert_invariants();
+    });
+}
+
+#[test]
+fn slots_set_before_the_start_go_out_with_it() {
+    new_test_ext().execute_with(|| {
+        const NEW: u32 = 10;
+        assert_ok!(Tusd::set_bridge(
+            RuntimeOrigin::root(),
+            NEW,
+            pallet_tusd::BridgeRoute {
+                origin: OriginChain::Evm(10),
+                domain: NEW,
+                portal: portal(NEW),
+                asset: subtensor_runtime_common::rails::StableAsset::Usdc,
+            },
+            TusdBalance::from(u64::MAX / 4),
+            TusdBalance::from(u64::MAX / 4),
+            1,
+        ));
+        assert_ok!(Rails::add_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(1)
+        ));
+        // The admin sets the slots first: the bridge is not served, and starts all the same.
+        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), NEW, 2));
+        assert!(!crate::ChainPortals::<Test>::get(OriginChain::Evm(10)).contains(&NEW));
+        assert_ok!(Rails::start(
+            RuntimeOrigin::root(),
+            crate::StartTarget::Bridge(NEW)
+        ));
+        assert!(crate::ChainPortals::<Test>::get(OriginChain::Evm(10)).contains(&NEW));
+        assert_eq!(Outbox::<Test>::get(NEW, 1).unwrap().message, Message::Start);
+        assert_eq!(
+            Outbox::<Test>::get(NEW, 3).unwrap().message,
+            Message::OrderLimit { limit: 2 }
+        );
+        assert_noop!(
+            Rails::start(RuntimeOrigin::root(), crate::StartTarget::Bridge(NEW)),
+            Error::<Test>::AlreadyStarted
+        );
+    });
+}
+
+#[test]
+fn a_full_queue_still_takes_a_change_of_the_validator_set() {
+    new_test_ext().execute_with(|| {
+        for _ in 0..MAX_OUTBOX {
+            settled(
+                SpokeAsset::Stable,
+                40 * UNIT,
+                Destination::Tao { to: wallet() },
+            );
+        }
+        assert_noop!(
+            Rails::send_bridge_limits(RuntimeOrigin::root(), BASE, None),
+            Error::<Test>::OutboxFull
+        );
+        // A stolen key leaves the set although the queue is full.
+        let before = Pending::<Test>::get(BASE);
+        assert_ok!(Rails::add_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(7)
+        ));
+        assert_eq!(Pending::<Test>::get(BASE), before + 1);
+        assert!(matches!(
+            outbox().last().unwrap().message,
+            Message::ValidatorSet { .. }
+        ));
+        Rails::do_try_state().unwrap();
+    });
+}
+
+#[test]
+fn a_replaced_validator_keeps_the_threshold_and_leaves_no_votes() {
+    new_test_ext().execute_with(|| {
+        for index in 1..3u8 {
+            assert_ok!(Rails::add_bridge_authority(
+                RuntimeOrigin::root(),
+                validator(index)
+            ));
+        }
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        // Validator 2 attests an order, then the admin replaces it.
+        let order = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        let nonce = NextOrder::<Test>::get(BASE);
+        let order = Order { nonce, ..order };
+        let body: crate::OrderBody = wire::encode_order(&order).try_into().unwrap();
+        assert_ok!(attest(
+            2,
+            Attestation::Order {
+                bridge: BASE,
+                nonce,
+                body,
+            }
+        ));
+        assert_eq!(crate::OrderVoters::<Test>::get(BASE, nonce).len(), 1);
+        assert_noop!(
+            Rails::replace_bridge_authority(RuntimeOrigin::root(), validator(2), validator(1)),
+            Error::<Test>::AuthorityExists
+        );
+        assert_noop!(
+            Rails::replace_bridge_authority(RuntimeOrigin::root(), validator(5), validator(6)),
+            Error::<Test>::AuthorityUnknown
+        );
+        assert_ok!(Rails::replace_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(2),
+            validator(3)
+        ));
+        assert_eq!(crate::BridgeThreshold::<Test>::get(), 2);
+        assert_eq!(
+            crate::BridgeAuthorities::<Test>::get().into_inner(),
+            vec![validator(0), validator(1), validator(3)]
+        );
+        // The vote of the validator that left is gone.
+        assert!(crate::OrderVoters::<Test>::get(BASE, nonce).is_empty());
+        assert_eq!(
+            crate::OrderVotes::<Test>::iter_prefix((BASE, nonce)).count(),
+            0
+        );
+        assert_ok!(execute_on(BASE, order));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn retired_epochs_have_their_messages_signed_by_the_heir() {
+    new_test_ext().execute_with(|| {
+        // A message of epoch 1 waits; the set changes to epoch 2.
+        settled(
+            SpokeAsset::Stable,
+            400 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        let old = NextMessage::<Test>::get(BASE) - 1;
+        assert_ok!(sign_message(0, BASE, old));
+        assert_ok!(Rails::replace_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(0),
+            validator(1)
+        ));
+        assert_eq!(Outbox::<Test>::get(BASE, old).unwrap().epoch, 1);
+        // The heir is a set that the hub has, from `below` to the one in force.
+        assert_noop!(
+            Rails::retire_epochs(RuntimeOrigin::root(), BASE, 2, 3),
+            Error::<Test>::InvalidThreshold
+        );
+        assert_noop!(
+            Rails::retire_epochs(RuntimeOrigin::signed(ALICE), BASE, 2, 2),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_ok!(Rails::retire_epochs(RuntimeOrigin::root(), BASE, 2, 2));
+        // The old message waits for the heir's signatures: the old key signs it no more.
+        let record = Outbox::<Test>::get(BASE, old).unwrap();
+        assert_eq!(record.epoch, 2);
+        assert!(crate::Signatures::<Test>::get(BASE, old).is_empty());
+        assert!(sign_message(0, BASE, old).is_err());
+        assert_ok!(sign_message(1, BASE, old));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn post_quantum_signing_waits_for_the_messages_of_validators_that_left() {
+    new_test_ext().execute_with(|| {
+        use crate::AttestationPolicy as Policy;
+        // A message of epoch 1 waits; validator 0 leaves the set.
+        settled(
+            SpokeAsset::Stable,
+            400 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        let old = NextMessage::<Test>::get(BASE) - 1;
+        assert_ok!(Rails::set_pq_key(
+            RuntimeOrigin::root(),
+            validator(1),
+            Some(Box::new(pq_key(1)))
+        ));
+        assert_ok!(Rails::replace_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(0),
+            validator(1)
+        ));
+        // Validator 0 has no key and still has to sign message `old`.
+        assert_noop!(
+            Rails::set_attestation_policy(RuntimeOrigin::root(), Policy::Hybrid),
+            Error::<Test>::PqKeyMissing
+        );
+        // The heir signs the old messages: the policy can change.
+        assert_ok!(Rails::retire_epochs(RuntimeOrigin::root(), BASE, 2, 2));
+        assert_ok!(Rails::retire_epochs(RuntimeOrigin::root(), ETHEREUM, 2, 2));
+        assert_eq!(Outbox::<Test>::get(BASE, old).unwrap().epoch, 2);
+        assert_ok!(Rails::set_attestation_policy(
+            RuntimeOrigin::root(),
+            Policy::Hybrid
+        ));
     });
 }

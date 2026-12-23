@@ -148,8 +148,8 @@ What the bridge defends against, and what it trusts.
 | Adversary | Can | Bounded by |
 | --- | --- | --- |
 | Fewer than the threshold of bridge validators | Withhold their votes and signatures | Liveness only: the rest still reach the threshold. A vote of a validator that left the set no longer counts. |
-| The threshold of bridge validators | Forge orders into the hub and messages out of it | The limits of the chain on the hub, the portal's ceiling and the vault's allowance on the spoke, the per-bridge mint cap of tUSD. It is the trust root: choose the set as GRANDPA's. |
-| A retired validator set | Sign messages for nonces it was the set of, while they are undelivered | Those messages are what the hub queued; a newer set takes over from its first nonce. Messages are checked against the set of their epoch, in order (`EpochOutOfOrder`). |
+| The threshold of bridge validators | Forge orders into the hub and messages out of it | The limits of the chain on the hub, the portal's ceiling and the vault's allowance on the spoke, the per-bridge mint cap of tUSD. The ceiling and the allowance bound the stablecoin that the spoke pays out; they do not bound a forged mint of alpha, sTAO or basket tokens on the spoke. It is the trust root: choose the set as GRANDPA's. |
+| A retired validator set | Sign any message for a nonce of its own epoch that is not delivered, with any body | Only a quorum of that set, and only for those nonces: a newer set signs from its first nonce, in order (`EpochOutOfOrder`). If keys of a set that left may be lost, the portal's owner retires it (`RailsIsm.retire`) and root has its messages signed by a later set (`Rails.retire_epochs`). A rotation is complete once every message of the old set is delivered. |
 | A spoke reorganisation deeper than its confirmations | Undo a deposit the hub settled | The limits of the chain. Set confirmations to the chain's finality (64 blocks on Ethereum). |
 | A hub fork | Get a validator to sign a block that does not stay | The worker signs only on the finalized block whose hash it checks. |
 | A shared RPC provider | Feed every validator the same false logs | Validators should read different providers; a quorum on one provider trusts it. |
@@ -157,7 +157,7 @@ What the bridge defends against, and what it trusts.
 | The Hyperlane Mailbox owner | Swap the default ISM or hooks; upgrade the Mailbox | The portal names its own ISM (`RailsIsm`), so a new default ISM does not apply to it. An upgraded Mailbox could call the portal without the ISM: the bridge trusts the Mailbox and its owner, bounded by the portal's ceiling and the vault's allowance. Verifying the signatures in the portal itself would remove that trust. |
 | A spoke owner key | Upgrade the portal | The 48-hour timelock behind a Safe 2-of-3. On mainnet the owner and the guardian are different people. |
 | A stablecoin issuer | Block or freeze an address | A blocked recipient is owed, not paid (`PaymentDeferred`); its slot and its limit come back. A frozen escrow needs a portal upgrade. |
-| Order spam | Hold the slots of a bridge | A minimum order on the portal, a deadline, and the slots that each answer brings back. |
+| Order spam | Hold the slots of a bridge, fill its queue | A minimum order on the portal, a deadline, and the slots that each answer brings back. On the hub an exit carries at least the chain's `min_deposit`, and a change of the validator set always has a place in the queue, so a full queue does not block removing a key. |
 | A squatter of system accounts | Associate the TAO, index or basket hotkeys, name them as children | System hotkeys are refused as hotkeys of others; an index takes its hotkey back when it opens. |
 | A quantum adversary | Recover a secp256k1 key from its public key | See 3.2: on the hub, a policy moves attestations to ML-DSA-65; on the spokes, the ISM is the next step. |
 

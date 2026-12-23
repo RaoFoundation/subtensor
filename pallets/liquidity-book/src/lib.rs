@@ -846,18 +846,29 @@ impl<T: Config> Pallet<T> {
             math::active_cost(bin.reserves(), offered).ok_or(Error::<T>::Overflow)?
         };
         let price = Self::price_of(deposit.id)?;
-        // A bin that opens holds a place of the pool's list of bins for as long as it has
-        // shares, and every swap that crosses it reads it: it opens with at least
-        // [`MIN_BIN_VALUE`]. The protocol's own deposits of tUSD may be smaller.
-        if bin.shares == 0 && *owner != Self::protocol_account() {
-            ensure!(
-                math::value(cost, price).ok_or(Error::<T>::Overflow)? >= MIN_BIN_VALUE,
-                Error::<T>::AmountTooLow
-            );
-        }
         let shares = math::shares_for(bin.reserves(), bin.shares, cost, price)
             .ok_or(Error::<T>::Overflow)?;
         ensure!(shares != 0, Error::<T>::AmountTooLow);
+        // A bin holds a place of the pool's list of bins for as long as it has shares,
+        // and every swap that crosses it reads it. So every position is worth at least
+        // [`MIN_BIN_VALUE`] when it is made or changed, and a bin with shares is worth
+        // as much: dust cannot hold the places. The protocol's own deposits of tUSD may
+        // be smaller.
+        if *owner != Self::protocol_account() {
+            let held = Positions::<T>::get(owner, deposit.id).saturating_add(shares);
+            let after = Reserves {
+                tao: bin.tao.checked_add(cost.tao).ok_or(Error::<T>::Overflow)?,
+                tusd: bin
+                    .tusd
+                    .checked_add(cost.tusd)
+                    .ok_or(Error::<T>::Overflow)?,
+            };
+            let total = bin.shares.checked_add(shares).ok_or(Error::<T>::Overflow)?;
+            ensure!(
+                Self::position_value(after, total, held, price)? >= MIN_BIN_VALUE,
+                Error::<T>::AmountTooLow
+            );
+        }
         let pool = Self::account_id();
         if cost.tao != 0 {
             <T as Config>::Currency::transfer(
@@ -929,6 +940,18 @@ impl<T: Config> Pallet<T> {
         })
     }
 
+    /// What `held` of the `total` shares of a bin with `reserves` are worth in tUSD at
+    /// `price`.
+    fn position_value(
+        reserves: Reserves,
+        total: u128,
+        held: u128,
+        price: u128,
+    ) -> Result<u128, DispatchError> {
+        let part = math::redemption(reserves, total, held).ok_or(Error::<T>::Overflow)?;
+        Ok(math::value(part, price).ok_or(Error::<T>::Overflow)?)
+    }
+
     /// See [`Pallet::remove_liquidity`].
     pub fn do_remove_liquidity(
         who: &T::AccountId,
@@ -966,6 +989,16 @@ impl<T: Config> Pallet<T> {
                     Bins::<T>::insert(id, bin);
                 }
                 let rest = held.saturating_sub(*shares);
+                // A position that stays is worth the least that a deposit makes: else a
+                // deposit and a burn of all but a share would hold the bin's place for dust.
+                if rest != 0 && bin.shares != 0 && *who != Self::protocol_account() {
+                    let price = Self::price_of(*id)?;
+                    ensure!(
+                        Self::position_value(bin.reserves(), bin.shares, rest, price)?
+                            >= MIN_BIN_VALUE,
+                        Error::<T>::AmountTooLow
+                    );
+                }
                 if rest == 0 {
                     Positions::<T>::remove(who, id);
                 } else {

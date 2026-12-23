@@ -25,7 +25,7 @@ quote as `receive` and `minimum`, in units of the delivered asset.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Rails | [`Rails.bridge_out`](/code/pallets/rails/src/lib.rs#L1233-L1257) |
+| `coldkey` | signed account (pallet role may apply) | Rails | [`Rails.bridge_out`](/code/pallets/rails/src/lib.rs#L1241-L1265) |
 
 ## Parameters
 
@@ -90,7 +90,7 @@ result = sub.execute_tool("bridge_out", {...}, wallet)
 
 ## On-chain implementation
 
-`Rails.bridge_out` — [`pallets/rails/src/lib.rs#L1235`](/code/pallets/rails/src/lib.rs#L1233-L1257):
+`Rails.bridge_out` — [`pallets/rails/src/lib.rs#L1243`](/code/pallets/rails/src/lib.rs#L1241-L1265):
 
 ```rust
 #[pallet::call_index(2)]

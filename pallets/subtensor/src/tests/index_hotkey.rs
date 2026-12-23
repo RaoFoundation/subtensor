@@ -219,6 +219,40 @@ fn opening_an_index_takes_its_hotkey_back_from_a_squatter() {
     });
 }
 
+/// A squatter could also give the hotkey children and have it suspended. The index ends
+/// both when it takes the hotkey, and the owner that has it already clears what is left.
+#[test]
+fn opening_an_index_clears_a_squatters_children_and_suspension() {
+    new_chain().execute_with(|| {
+        let netuid = subnet();
+        let index = SubtensorModule::index_hotkey(netuid);
+        let vault = U256::from(VAULT);
+        let squatter = U256::from(0xBAD);
+        let child = U256::from(0xBAD + 2);
+        Owner::<Test>::insert(index, squatter);
+        OwnedHotkeys::<Test>::insert(squatter, vec![index]);
+        ChildKeys::<Test>::insert(index, netuid, vec![(u64::MAX, child)]);
+        ParentKeys::<Test>::insert(child, netuid, vec![(u64::MAX, index)]);
+        PendingChildKeys::<Test>::insert(netuid, index, (vec![(u64::MAX, child)], 1));
+        ChildkeyThresholdSuspended::<Test>::insert(index, ());
+
+        assert_ok!(SubtensorModule::do_open_index(netuid, &vault));
+        assert!(ParentKeys::<Test>::get(child, netuid).is_empty());
+        assert!(!PendingChildKeys::<Test>::contains_key(netuid, index));
+        assert!(!ChildkeyThresholdSuspended::<Test>::contains_key(index));
+
+        // The owner opens it again: a flag or a parent left behind goes.
+        let parent = U256::from(0xBAD + 1);
+        ChildkeyThresholdSuspended::<Test>::insert(index, ());
+        ChildKeys::<Test>::insert(parent, netuid, vec![(u64::MAX, index)]);
+        ParentKeys::<Test>::insert(index, netuid, vec![(u64::MAX, parent)]);
+        assert_ok!(SubtensorModule::do_open_index(netuid, &vault));
+        assert!(!ChildkeyThresholdSuspended::<Test>::contains_key(index));
+        assert!(ParentKeys::<Test>::get(index, netuid).is_empty());
+        assert!(ChildKeys::<Test>::get(parent, netuid).is_empty());
+    });
+}
+
 #[test]
 fn an_index_opens_only_on_an_existing_subnet() {
     new_chain().execute_with(|| {

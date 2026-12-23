@@ -51,9 +51,9 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    AlphaSupply, BasketSupply, BetaAllowlist, BetaAllowlistEnabled, Config, CurrencyOf,
-    Destination, DissolvedPot, Error, Event, Markets, Message, NativeAsset, Order, Pallet, Payer,
-    RailsStaking, SpokeAsset, SubnetStatus, TaoSupply, Tokens, limits::Carried,
+    AlphaSupply, BasketSupply, BetaAllowlist, BetaAllowlistEnabled, BridgeLimits, Config,
+    CurrencyOf, Destination, DissolvedPot, Error, Event, Markets, Message, NativeAsset, Order,
+    Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoSupply, Tokens, limits::Carried,
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.
@@ -245,6 +245,12 @@ impl<T: Config> Pallet<T> {
             [None, Self::subnet_of(destination)],
             [None, Self::basket_of(destination)],
         )?;
+        // An exit carries at least the chain's least deposit: dust exits would fill the
+        // bridge's queue for next to nothing.
+        ensure!(
+            carried.dollars >= BridgeLimits::<T>::get(carried.chain).min_deposit.to_u64(),
+            Error::<T>::BelowMinimumDeposit
+        );
         Self::deliver(bridge, funds, destination, min_out, None, &carried)
     }
 

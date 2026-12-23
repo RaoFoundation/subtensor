@@ -2517,6 +2517,16 @@ class Rails:
         return Call('Rails', 'remove_bridge_authority', {'key': key})
 
     @staticmethod
+    def replace_bridge_authority(old: 'H160', new: 'H160') -> Call:
+        'Replaces the bridge validator `old` with `new` in one change of the set. Only the admin. The set keeps its size and its threshold: adding a validator and then removing one would raise the threshold, and each replacement would bring it closer to every validator.'
+        return Call('Rails', 'replace_bridge_authority', {'old': old, 'new': new})
+
+    @staticmethod
+    def retire_epochs(bridge: 'u32', below: 'u32', heir: 'u32') -> Call:
+        "Has the set of epoch `heir` sign again every message to the portal of `bridge` that a set of an epoch below `below` signs and that is not delivered. Only the admin, when keys of a set that left may be lost, together with the portal's owner retiring the same epochs on the spoke (`RailsIsm.retire(below, heir)`): from then the old keys sign nothing that the portal takes. The heir is a set of an epoch from `below` to the one in force."
+        return Call('Rails', 'retire_epochs', {'bridge': bridge, 'below': below, 'heir': heir})
+
+    @staticmethod
     def send_bridge_limits(bridge: 'u32', netuid: 'Any') -> Call:
         "Sends the portal of `bridge` the limits of its chain as they are now: the chain's limits, or with `netuid` the hourly rate of that subnet. Only the admin: messages are free, and a free call that anyone could repeat would fill the bridge's queue.  This is for a portal that does not have the hub's limits: a new portal, or one whose message was not queued or did not arrive. The message says the version of the limits as it is now, so a portal that has them already changes nothing."
         return Call('Rails', 'send_bridge_limits', {'bridge': bridge, 'netuid': netuid})
@@ -2593,7 +2603,7 @@ class Rails:
 
     @staticmethod
     def set_market_blocked(netuid: 'NetUid', blocked: 'bool') -> Call:
-        'Blocks the market of `netuid`, or lets it be again. A blocked market takes no purchase, and the hub does not open or list it by itself; holders can sell. Only the admin.'
+        'Blocks the market of the subnet at `netuid`, or lets it be again: the market of its latest registration, or the market of that id. A blocked market takes no purchase, and the hub does not open or list it by itself; holders can sell. Only the admin.'
         return Call('Rails', 'set_market_blocked', {'netuid': netuid, 'blocked': blocked})
 
     @staticmethod

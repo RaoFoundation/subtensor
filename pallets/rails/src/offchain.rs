@@ -272,7 +272,13 @@ fn attest_orders<T: Config>(key: &LocalKey, bridge: BridgeId, rpc: &Rpc, portal:
     // validator, so that an attestation that did not make it into a block is sent again.
     let mut resume = to.saturating_add(1);
     for (block, nonce, body) in logs {
-        if nonce < next || nonce >= limit {
+        if nonce < next {
+            continue;
+        }
+        // An order past the window is attested once the hub takes the orders before it:
+        // read it again then. Every later order is past the window too.
+        if nonce >= limit {
+            resume = resume.min(block);
             continue;
         }
         if OrderVoters::<T>::get(bridge, nonce).contains(&key.address) {

@@ -1200,8 +1200,8 @@ the values that the comparison named. Every test of the workspace passes with th
 and so do the fee baselines, unchanged. No number that another machine measured is in
 the repository.
 
-The hub was also rehearsed on a copy of mainnet's state
-(`scripts/rails/testnet/hub_fork.py`): a fork of a test chain that has Finney's state
+The hub was also rehearsed on a copy of mainnet's state (with a script that is no
+longer in the repository: it drove the gateway that the bridge validators replaced): a fork of a test chain that has Finney's state
 of 2 December 2026, with this branch's runtime. The fork reads the chain and writes
 nothing to it. The script does root's steps of a launch. Then it sends orders for TAO,
 for the alpha of subnets 64 and 51, for credits at a service and for a basket of the

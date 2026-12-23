@@ -1034,6 +1034,8 @@ call_filter_group!(
         RuntimeCall::Rails(RailsCall::set_attestation_policy),
         RuntimeCall::Rails(RailsCall::add_bridge_authority),
         RuntimeCall::Rails(RailsCall::remove_bridge_authority),
+        RuntimeCall::Rails(RailsCall::replace_bridge_authority),
+        RuntimeCall::Rails(RailsCall::retire_epochs),
         RuntimeCall::Rails(RailsCall::set_bridge_threshold),
         RuntimeCall::Rails(RailsCall::start),
         RuntimeCall::Rails(RailsCall::set_chain_confirmations),

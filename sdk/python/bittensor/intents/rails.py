@@ -265,7 +265,14 @@ class AddPoolLiquidity(Intent):
         )
 
     def spend(self) -> Spend:
+        # tUSD leaves the signer too: a TAO spend cap cannot bound it.
+        if tusd_units(self.amount_tusd):
+            return UNBOUNDED
         return self.amount_tao
+
+
+# The virtual shares of every bin of the pool: a bin pays out as if they were held too.
+VIRTUAL_SHARES = 1_000_000
 
 
 @register
@@ -323,8 +330,8 @@ class RemovePoolLiquidity(Intent):
                 (
                     bin_id,
                     take,
-                    int(record["tao"]) * take // total,
-                    int(record["tusd"]) * take // total,
+                    int(record["tao"]) * take // (total + VIRTUAL_SHARES),
+                    int(record["tusd"]) * take // (total + VIRTUAL_SHARES),
                 )
             )
         return out

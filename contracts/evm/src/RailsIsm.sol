@@ -26,6 +26,16 @@ import {Message} from "../vendor/hyperlane/libs/Message.sol";
 ///
 /// Only the portal changes the set, and only on a message that this module verified. The
 /// first set is given when the module is deployed. Not upgradeable.
+///
+/// A set that left keeps signing the messages of its nonces that are not delivered, and a
+/// quorum of it could sign any body for them. When its keys may be lost, the portal's
+/// owner retires it (`retire`): from then a later set, the heir, signs those nonces, and
+/// the hub has its messages signed again by the heir (`Rails.retire_epochs`).
+/// The owner of the portal.
+interface IOwned {
+    function owner() external view returns (address);
+}
+
 contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
     using Message for bytes;
 
@@ -46,7 +56,14 @@ contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
     /// @notice The sets, the oldest first.
     ValidatorSet[] private _sets;
 
+    /// @notice The sets of epochs below this are retired: the heir signs their nonces.
+    uint32 public retiredBelow;
+
+    /// @notice The epoch of the set that signs the nonces of the retired sets.
+    uint32 public heirEpoch;
+
     event ValidatorsSet(uint64 fromNonce, uint32 epoch, uint32 threshold, address[] validators);
+    event SetsRetired(uint32 below, uint32 heir);
 
     error OnlyPortal();
     error InvalidThreshold();
@@ -54,6 +71,8 @@ contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
     error NoSet(uint64 nonce);
     error EpochOutOfOrder(uint32 epoch, uint32 expected);
     error NonceMismatch(uint32 header, uint256 body);
+    error OnlyOwner();
+    error InvalidRetirement(uint32 below, uint32 heir);
 
     constructor(address portal_, uint32 epoch, uint32 threshold, address[] memory validators) {
         portal = portal_;
@@ -101,10 +120,33 @@ contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
         emit ValidatorsSet(fromNonce, epoch, threshold, validators);
     }
 
-    /// @notice The set that signs the message of nonce `nonce` to the portal.
+    /// @notice Retires the sets of epochs below `below`: the set of epoch `heir` signs
+    /// their nonces from now. Only the portal's owner, when keys of a set that left may be
+    /// lost. The heir is a set that this module has and that is not retired; retiring
+    /// only goes forward. The hub must name the same epochs (`Rails.retire_epochs`), or
+    /// the messages of the retired sets wait for signatures that this module refuses.
+    function retire(uint32 below, uint32 heir) external {
+        if (msg.sender != IOwned(portal).owner()) revert OnlyOwner();
+        uint32 first = _sets[0].epoch;
+        uint32 last = _sets[_sets.length - 1].epoch;
+        if (below <= retiredBelow || below <= first || heir < below || heir > last) {
+            revert InvalidRetirement(below, heir);
+        }
+        retiredBelow = below;
+        heirEpoch = heir;
+        emit SetsRetired(below, heir);
+    }
+
+    /// @notice The set that signs the message of nonce `nonce` to the portal: the set in
+    /// force when the hub queued it, or the heir if that set is retired.
     function validatorsFor(uint64 nonce) public view returns (ValidatorSet memory) {
         for (uint256 index = _sets.length; index > 0; index--) {
-            if (_sets[index - 1].fromNonce <= nonce) return _sets[index - 1];
+            ValidatorSet storage set = _sets[index - 1];
+            if (set.fromNonce <= nonce) {
+                // Sets are numbered one by one from the first, so an epoch is an index.
+                if (set.epoch < retiredBelow) return _sets[heirEpoch - _sets[0].epoch];
+                return set;
+            }
         }
         revert NoSet(nonce);
     }

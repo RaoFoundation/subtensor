@@ -137,6 +137,11 @@ fn rails_ext() -> sp_io::TestExternalities {
             RuntimeOrigin::root(),
             bridge_validator()
         ));
+        pallet_rails::ChainPortals::<Runtime>::mutate(BASE_CHAIN, |portals| {
+            portals
+                .try_push(BASE)
+                .expect("a chain has room for one portal")
+        });
         assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 0));
 
         let netuid = NetUid::from(NETUID);

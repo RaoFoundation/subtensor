@@ -91,6 +91,8 @@ RAW_ONLY: dict[str, set[str]] = {
         # Root registers the bridge validators, starts a bridge and sets its terms.
         "add_bridge_authority",
         "remove_bridge_authority",
+        "replace_bridge_authority",
+        "retire_epochs",
         "set_bridge_threshold",
         "set_bridge_mailbox",
         "set_chain_confirmations",

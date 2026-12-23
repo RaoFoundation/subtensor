@@ -65,6 +65,9 @@ const GAS_MARGIN_PERCENT: u128 = 120;
 pub const BACKOFF: Duration = Duration::from_secs(60);
 /// The tip when the chain gives none.
 const DEFAULT_TIP: u128 = 1_000_000;
+/// The most that a replacement pays, as a multiple of the fees that the chain asks now:
+/// a transaction that stays unmined does not raise the fees without end.
+const MAX_FEE_MULTIPLE: u128 = 4;
 
 /// What the relayer serves: one bridge of the hub, and the spoke chain's RPC and Mailbox.
 #[derive(Clone, Debug)]
@@ -145,9 +148,10 @@ where
         for message in messages {
             if let Err(error) = relay(&spoke, &signer, &message, &mut state).await {
                 log::warn!(target: "rails-relayer", "message {}: {error}", message.nonce);
-                // Ask the chain for the nonce again, and try again at the next block.
+                // Ask the chain for the nonce again, and try again at the next block. A
+                // stalled transaction stays noted: an error of the RPC does not mean that
+                // it was mined, and its replacement still needs the higher fees.
                 state.nonce = None;
-                state.stalled = None;
                 break;
             }
         }
@@ -253,8 +257,19 @@ async fn relay(
     }
     let next = match (state.stalled, state.nonce) {
         (Some((stalled, old_tip, old_fee)), _) => {
+            let cap = max_fee.saturating_mul(MAX_FEE_MULTIPLE);
             tip = tip.max(bumped(old_tip));
             max_fee = max_fee.max(bumped(old_fee)).max(tip);
+            if max_fee > cap {
+                // The fees would run far above the chain's: wait for the stalled one to
+                // be mined, or for the chain's fees to rise.
+                log::warn!(
+                    target: "rails-relayer",
+                    "message {}: the replacement at nonce {stalled} would pay {max_fee} wei per gas, over {MAX_FEE_MULTIPLE} times the chain's fees; waiting",
+                    message.nonce,
+                );
+                return Ok(());
+            }
             stalled
         }
         (None, Some(next)) => next,

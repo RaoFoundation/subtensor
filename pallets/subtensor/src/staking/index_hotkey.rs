@@ -185,21 +185,31 @@ impl<T: Config> Pallet<T> {
         owner: &T::AccountId,
         open: bool,
     ) -> Result<bool, DispatchError> {
-        match Owner::<T>::try_get(hotkey) {
-            Ok(current) if current == *owner => return Ok(false),
+        let taken = match Owner::<T>::try_get(hotkey) {
+            Ok(current) if current == *owner => false,
             Ok(_) if open => return Err(Error::<T>::NonAssociatedColdKey.into()),
             Ok(current) => {
                 OwnedHotkeys::<T>::mutate(&current, |hotkeys| hotkeys.retain(|h| h != hotkey));
+                true
             }
-            Err(_) => Self::ensure_hotkey_owner_policy(owner, hotkey)?,
+            Err(_) => {
+                Self::ensure_hotkey_owner_policy(owner, hotkey)?;
+                true
+            }
+        };
+        if taken {
+            Owner::<T>::insert(hotkey, owner);
+            OwnedHotkeys::<T>::mutate(owner, |hotkeys| {
+                if !hotkeys.contains(hotkey) {
+                    hotkeys.push(hotkey.clone());
+                }
+            });
+            // The children that a squatter gave the hotkey: the index sets its own.
+            Self::clear_index_children(hotkey);
         }
-        Owner::<T>::insert(hotkey, owner);
-        OwnedHotkeys::<T>::mutate(owner, |hotkeys| {
-            if !hotkeys.contains(hotkey) {
-                hotkeys.push(hotkey.clone());
-            }
-        });
-        // The child relations of a squatter: the hotkey as a child of a validator.
+        // What a squatter left before the upgrade, even for the owner that has the hotkey
+        // already: the hotkey as a child of a validator, and the suspension of its child
+        // relations, which the threshold no longer checks for an index hotkey.
         let named: Vec<(NetUid, Vec<(u64, T::AccountId)>)> =
             ParentKeys::<T>::iter_prefix(hotkey).collect();
         for (netuid, parents) in named {
@@ -210,7 +220,26 @@ impl<T: Config> Pallet<T> {
             }
             ParentKeys::<T>::remove(hotkey, netuid);
         }
-        Ok(true)
+        ChildkeyThresholdSuspended::<T>::remove(hotkey);
+        ChildkeyThresholdChecks::<T>::remove(hotkey);
+        Ok(taken)
+    }
+
+    /// Ends the child relations of `hotkey` as a parent, and the children it waits for.
+    fn clear_index_children(hotkey: &T::AccountId) {
+        let given: Vec<(NetUid, Vec<(u64, T::AccountId)>)> =
+            ChildKeys::<T>::iter_prefix(hotkey).collect();
+        for (netuid, children) in given {
+            for (_, child) in children {
+                ParentKeys::<T>::mutate(&child, netuid, |parents| {
+                    parents.retain(|(_, parent)| parent != hotkey)
+                });
+            }
+            ChildKeys::<T>::remove(hotkey, netuid);
+        }
+        for netuid in Self::get_all_subnet_netuids() {
+            PendingChildKeys::<T>::remove(netuid, hotkey);
+        }
     }
 
     /// Sets the children of the TAO hotkey on `netuid` to what the rule of the index

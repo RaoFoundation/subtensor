@@ -203,11 +203,11 @@ export const railsReads = {
   },
   rails_markets: async (view: ReadView, p: { bridge?: number }) => {
     const bridge = await bridgeOrFirst(view, p.bridge)
-    const records: Array<{ bridge: number; netuid: number; symbol: string; name: string; token: string; rate: number | null; status: string }> = []
+    const records: Array<{ bridge: number; netuid: number; subnet: number; symbol: string; name: string; token: string; rate: number | null; status: string }> = []
     for (const m of ((await view.runtime(railsApi('markets'), [bridge])) ?? []) as any[]) {
       const netuid = num(m.netuid), token = m.token
       records.push({
-        bridge, netuid, symbol: text(token.symbol), name: text(token.name), token: String(token.address),
+        bridge, netuid, subnet: m.subnet == null ? netuid : num(m.subnet), symbol: text(token.symbol), name: text(token.name), token: String(token.address),
         rate: rate(await view.runtime(railsApi('alpha_rate'), [netuid])), status: status(m.status),
       })
     }

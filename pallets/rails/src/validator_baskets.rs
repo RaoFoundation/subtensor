@@ -297,6 +297,10 @@ impl<T: Config> Pallet<T> {
     /// then (`BasketImpaired`), and a blocked validator would leave the blocklist with a
     /// new hotkey.
     pub fn on_root_hotkey_swap(account: &T::AccountId, old: &T::AccountId, new: &T::AccountId) {
+        // A blocked validator stays blocked under its new hotkey, with a basket or not.
+        if BasketBlocklist::<T>::take(old).is_some() {
+            BasketBlocklist::<T>::insert(new, ());
+        }
         let Some(basket) = Self::basket_of_account(account) else {
             return;
         };
@@ -316,10 +320,11 @@ impl<T: Config> Pallet<T> {
         Baskets::<T>::insert(basket, record);
         if ValidatorBaskets::<T>::get(old) == Some(basket) {
             ValidatorBaskets::<T>::remove(old);
-            ValidatorBaskets::<T>::insert(new, basket);
-        }
-        if BasketBlocklist::<T>::take(old).is_some() {
-            BasketBlocklist::<T>::insert(new, ());
+            // A hotkey that has a basket of its own keeps it: the basket that followed
+            // the swap is impaired, not the other one orphaned.
+            if !ValidatorBaskets::<T>::contains_key(new) {
+                ValidatorBaskets::<T>::insert(new, basket);
+            }
         }
         let bridges: Vec<BridgeId> = crate::ChainPortals::<T>::iter_values().flatten().collect();
         Self::send_basket_composition(basket, &bridges);
@@ -359,6 +364,8 @@ impl<T: Config> Pallet<T> {
         if &from == validator
             || T::Staking::is_root_validator(&from)
             || ValidatorBaskets::<T>::get(&from) != Some(basket)
+            // A hotkey that has a basket of its own keeps it.
+            || ValidatorBaskets::<T>::contains_key(validator)
             || T::Staking::root_staked(&Self::basket_account(basket), validator).to_u64() == 0
         {
             return None;

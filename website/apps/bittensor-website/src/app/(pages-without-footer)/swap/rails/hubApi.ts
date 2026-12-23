@@ -249,7 +249,10 @@ function readCompact(bytes: Uint8Array, at: number): [number, number] {
 }
 
 export type HubMarket = {
+  /** The id that the spokes know the market by; the netuid of its subnet's first market. */
   netuid: number;
+  /** The netuid of the subnet that the market was opened for. */
+  subnet: number;
   token: string;
   name: string;
   symbol: string;
@@ -260,7 +263,7 @@ const MARKET_STATUSES: HubMarket['status'][] = ['open', 'salesOnly', 'windingDow
 
 /**
  * `RailsApi.markets`: the alpha tokens listed on `bridge`, with what their markets take.
- * `Vec<MarketView { netuid: u16, token: TokenInfo { address, name, symbol }, status }>`.
+ * `Vec<MarketView { netuid: u16, token: TokenInfo { address, name, symbol }, status, subnet: u16 }>`.
  */
 export async function markets(hub: Hub, bridge: number): Promise<HubMarket[]> {
   const args = new Writer().uint(bridge, 4).hex();
@@ -285,7 +288,9 @@ export async function markets(hub: Hub, bridge: number): Promise<HubMarket[]> {
     const symbol = text();
     const status = MARKET_STATUSES[bytes[at]] ?? 'windingDown';
     at += 1;
-    list.push({netuid, token, name, symbol, status});
+    const subnet = Number(readUint(bytes, at, 2));
+    at += 2;
+    list.push({netuid, subnet, token, name, symbol, status});
   }
   return list;
 }

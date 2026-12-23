@@ -89,6 +89,7 @@ fn open_service() {
 /// The hub serves one more bridge of `chain`.
 fn serve(bridge: u32, chain: OriginChain) -> sp_runtime::DispatchResult {
     open_bridge(bridge, chain);
+    Rails::serve(bridge, chain)?;
     Rails::set_max_order_slots(RuntimeOrigin::root(), bridge, 0)
 }
 
@@ -675,8 +676,8 @@ fn a_deposit_is_no_less_than_the_least_of_one_deposit() {
         );
         settled(SpokeAsset::Stable, 5 * UNIT, to_alice());
 
-        // The least is for the stablecoin that a portal locks. A sale of a canonical
-        // token on the spoke and a payment from Bittensor lock none.
+        // A sale of a canonical token on the spoke locks no stablecoin: the least does
+        // not hold for it.
         let tao = settled(
             SpokeAsset::Stable,
             400 * UNIT,
@@ -685,11 +686,24 @@ fn a_deposit_is_no_less_than_the_least_of_one_deposit() {
         flush();
         assert!(Rails::dollars_of_tao((tao / 400).into()).unwrap() < 5 * UNIT);
         settled(SpokeAsset::Tao, tao / 400, to_alice());
+        // A payment from Bittensor carries at least the least as well: dust exits would
+        // fill the bridge's queue for next to nothing.
+        assert_noop!(
+            Rails::bridge_out(
+                RuntimeOrigin::signed(ALICE),
+                BASE,
+                NativeAsset::Tusd,
+                5 * UNIT - 1,
+                to_wallet(),
+                0
+            ),
+            Error::<Test>::BelowMinimumDeposit
+        );
         assert_ok!(Rails::bridge_out(
             RuntimeOrigin::signed(ALICE),
             BASE,
             NativeAsset::Tusd,
-            UNIT,
+            5 * UNIT,
             to_wallet(),
             0
         ));
@@ -761,11 +775,16 @@ fn the_hub_serves_a_bounded_number_of_portals_of_one_chain() {
         let one_more = 1_000 + MAX_CHAIN_PORTALS;
         open_bridge(one_more, optimism);
         assert_noop!(
-            Rails::set_max_order_slots(RuntimeOrigin::root(), one_more, 0),
+            Rails::serve(one_more, optimism),
             Error::<Test>::TooManyPortals
         );
-        // A bridge that the hub serves already sets its slots again.
-        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), 1_000, 2));
+        // Slots of a bridge that the hub does not serve yet wait for its start.
+        assert_ok!(Rails::set_max_order_slots(
+            RuntimeOrigin::root(),
+            one_more,
+            2
+        ));
+        assert!(!ChainPortals::<Test>::get(optimism).contains(&one_more));
         Rails::do_try_state().unwrap();
     });
 }

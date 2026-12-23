@@ -150,27 +150,18 @@ An order that the validators cannot agree on, or that the hub cannot read, would
 the orders behind it. Root passes over it with `Rails.skip_order(bridge)`. What its payer
 locked stays on Base and is returned by governance.
 
-## Deploy the Base side on Base Sepolia
+## Deploy a spoke
 
-`scripts/rails/testnet/base_sepolia.py` deploys the contracts of Base to Base Sepolia
-(chain 84532): the admin multisig, the timelock, the vault, the portal and its security
-module. It needs Foundry and the SDK's Python environment. With `--fork` it runs against
-a copy of Base Sepolia on your machine first.
-
-## Rehearse on a copy of mainnet
-
-`scripts/rails/testnet/hub_fork.py` runs the hub on a copy of a chain with mainnet's
-state: real subnets, real validators and their real funds. It does what root does at a
-launch, then buys and sells TAO, alpha, credits and a validator basket, and harvests. A
-development account stands in for the bridge, so no other chain takes part.
+`contracts/evm/script/DeploySpoke.s.sol` deploys the contracts of a spoke: the vault,
+the security module of the bridge validators and the portal. On a test network it also
+deploys mocks of what the network lacks. Its header lists the environment it reads. On
+Base and Ethereum it refuses an owner that is not a timelock of at least 48 hours, and
+a guardian that is the owner.
 
 ```bash
-cd sdk/python && source .venv/bin/activate && cd ../..
-python scripts/rails/testnet/hub_fork.py --endpoint ws://TEST_CHAIN:9944 \
-    --wasm target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+cd contracts/evm
+forge script script/DeploySpoke.s.sol:DeploySpoke --rpc-url $RPC --broadcast
 ```
-
-The chain must be a copy of mainnet whose root is the development account `//Alice`.
 
 ## What to watch
 

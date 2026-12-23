@@ -51,7 +51,7 @@ wallet with a key or a contract wallet.
 | The bridge validator, in the node's offchain worker | `pallets/rails/src/offchain.rs`, `pallets/rails/src/transport.rs` |
 | The hub's runtime API for relayers and wallets | `pallets/rails/src/runtime_api.rs` (`RailsApi`) |
 | Portal, vault, security module, tokens | `contracts/evm` |
-| Test deployments: Base Sepolia, a fork of a test chain | `scripts/rails/testnet` |
+| Deploying a spoke | `contracts/evm/script/DeploySpoke.s.sol` |
 | The relayer, a module of the node (`--rails-relayer`) | `node/src/rails_relayer.rs`, [guide](/docs/guides/bridge-validators) |
 | How the bridge is operated and funded | [guide](/docs/guides/bridge-operations) |
 | Requests that a payer on another chain signs (`btauth/1-evm`) | `sdk/python/bittensor/http_auth_evm.py`, [guide](/docs/guides/signed-requests) |
@@ -1115,7 +1115,9 @@ payer paid about as much gas to send the order.
 - The relayers decide nothing. They hold only gas.
 - Nobody holds a key of a vault, a basket or an index hotkey: those accounts have none.
 
-Jacob holds the multisig and the guardian keys at the start.
+Jacob holds the multisig keys at the start. On a public network the guardian is held
+by someone else: `DeploySpoke` refuses a guardian that is the owner, and an owner that
+is not a timelock of at least 48 hours.
 
 ## 7. Decisions of 27 November (section 10.10 of the draft)
 
@@ -1486,9 +1488,8 @@ cargo test -p pallet-rails -p pallet-tusd -p pallet-liquidity-book   # the hub
 just rails-contracts # the contracts' unit, fuzz and invariant tests
 ```
 
-`scripts/rails/testnet/base_sepolia.py` deploys the contracts of Base to Base Sepolia,
-and `scripts/rails/testnet/hub_fork.py` runs the hub on a fork of a chain that has
-mainnet's state: see [operate the bridge](/docs/guides/bridge-operations). The test
+`contracts/evm/script/DeploySpoke.s.sol` deploys the contracts of a spoke: see
+[operate the bridge](/docs/guides/bridge-operations). The test
 deployment of December 2026 (a clone of mainnet as the hub, Base Sepolia as the spoke)
 runs the node's relayer (`--rails-relayer`).
 
@@ -1519,7 +1520,7 @@ runs the node's relayer (`--rails-relayer`).
   claim is worth its fee, and check the staking pallet's floors for a claim against
   the least harvest (decision 65).
 - Rehearse the launch on a copy of mainnet's state, with the runtime that will be
-  deployed (`scripts/rails/testnet/hub_fork.py`). The first rehearsal showed what the
+  deployed, as the test deployment of December 2026 does. The first rehearsal showed what the
   rig cannot: what a claim costs and loses at a large validator, that an order above
   2% of the pool's reserve is refunded whatever the chain's limits allow, and that
   credits wait for the pool's first hour.

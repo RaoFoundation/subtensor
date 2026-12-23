@@ -417,3 +417,50 @@ fn one_swap_takes_at_most_its_cap_of_the_reserve() {
         ));
     });
 }
+
+/// Every position is worth the least of a bin when it is made or changed: a deposit and a
+/// burn of all but a share cannot keep a bin's place for dust.
+#[test]
+fn a_position_that_stays_is_worth_the_least_of_a_bin() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        fund(BOB);
+        let far = active - 10;
+        // $10 opens a bin.
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(far, 0, 11 * UNIT)]),
+            active,
+            0
+        ));
+        let held = Positions::<Test>::get(BOB, far);
+        // Keeping one share is refused; taking all of it is not.
+        assert_noop!(
+            Pool::remove_liquidity(
+                RuntimeOrigin::signed(BOB),
+                vec![(far, held - 1)].try_into().unwrap(),
+                TaoBalance::from(0),
+                TusdBalance::from(0)
+            ),
+            Error::<Test>::AmountTooLow
+        );
+        // Nor can dust join a bin that another holds.
+        assert_noop!(
+            Pool::add_liquidity(
+                RuntimeOrigin::signed(ALICE),
+                deposits(&[(far, 0, UNIT)]),
+                active,
+                0
+            ),
+            Error::<Test>::AmountTooLow
+        );
+        assert_ok!(Pool::remove_liquidity(
+            RuntimeOrigin::signed(BOB),
+            vec![(far, held)].try_into().unwrap(),
+            TaoBalance::from(0),
+            TusdBalance::from(0)
+        ));
+        assert!(!BinIds::<Test>::get().contains(&far));
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
