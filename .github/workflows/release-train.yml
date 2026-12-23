@@ -218,7 +218,7 @@ jobs:
           # that uses the artifact compares it with this hash.
           echo "wasm_sha256=$(sha256sum wasm/subtensor.wasm | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-${{ steps.spec.outputs.spec_version }}
           path: wasm/
@@ -388,8 +388,8 @@ jobs:
     environment: devnet # no required reviewers → automatic
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
@@ -501,8 +501,8 @@ jobs:
     environment: testnet
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
@@ -602,7 +602,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Read spec_version
         id: spec
         run: |
@@ -682,7 +682,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Require notes for the stable versions behind this rc
         env:
           SDK_VERSION: ${{ needs.stable-python-plan.outputs.sdk }}
@@ -731,7 +731,7 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install uv
         run: .github/scripts/install-tool.sh uv
       - name: Set rc versions and pin native packages
@@ -744,7 +744,7 @@ jobs:
             || { echo "failed to pin bittensor-core in sdk/python/pyproject.toml"; exit 1; }
           echo "Publishing bittensor-core ${core_version} and bittensor ${sdk_version} to PyPI"
       - name: Download bittensor-core wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: core-rc-dist
           path: dist
@@ -792,7 +792,7 @@ jobs:
       sdk: ${{ steps.plan.outputs.sdk }}
       core: ${{ steps.plan.outputs.core }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Read spec_version
@@ -859,7 +859,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -867,7 +867,7 @@ jobs:
         run: .github/scripts/install-tool.sh uv
 
       - name: Download bittensor-core wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: core-stable-dist-*
           path: dist
@@ -921,7 +921,7 @@ jobs:
       # The publish job may start up to 20 hours later, once mainnet runs this
       # wasm, or on a re-run within GitHub's 30-day re-run window.
       - name: Upload the distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stable-python-dist
           path: dist/
@@ -948,12 +948,12 @@ jobs:
     outputs:
       should_propose: ${{ steps.guard.outputs.should_propose }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           sparse-checkout: |
             .github
             sdk/python
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
@@ -1135,7 +1135,7 @@ jobs:
 
       - name: Upload runtime + call data artifacts
         if: steps.guard.outputs.should_propose == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mainnet-upgrade-${{ needs.build.outputs.spec_version }}
           path: |
@@ -1290,8 +1290,8 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
@@ -1369,10 +1369,10 @@ jobs:
       sdk: ${{ steps.state.outputs.sdk }}
       core: ${{ steps.state.outputs.core }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
@@ -1468,7 +1468,7 @@ jobs:
 
       - name: Download the built distribution
         if: steps.state.outputs.should_upload == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: stable-python-dist
           path: dist
@@ -1549,10 +1549,10 @@ jobs:
       contents: read
       actions: read # read this run's jobs while waiting
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
@@ -1564,7 +1564,7 @@ jobs:
       # Built while the signatures are still missing, so only the upload is left
       # once the upgrade is live. The build reads this commit, not the chain.
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
 
@@ -1633,7 +1633,7 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Find Python release notes
         id: facts
         env:

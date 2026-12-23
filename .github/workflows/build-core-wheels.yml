@@ -93,13 +93,13 @@ jobs:
 
       # The build tools come from this workflow's own commit: the release that
       # a caller names below can be older than install-tool.sh.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.built.outputs.cache-hit != 'true'
       - name: Install maturin
         if: steps.built.outputs.cache-hit != 'true'
         run: .github/scripts/install-tool.sh maturin
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
@@ -202,7 +202,7 @@ jobs:
               maturin build --release --out ../../dist $BUILD_ARGS
             '
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.built.outputs.cache-hit != 'true'
         with:
           name: ${{ inputs.artifact-prefix }}-linux-${{ matrix.target }}
@@ -257,7 +257,7 @@ jobs:
           lookup-only: true
 
       # From this workflow's own commit, as in the Linux job.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.built.outputs.cache-hit != 'true'
       - name: Install uv
         if: steps.built.outputs.cache-hit != 'true'
@@ -265,7 +265,7 @@ jobs:
           .github/scripts/install-tool.sh uv
           cp .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
@@ -300,7 +300,7 @@ jobs:
           tar -czf "$source_dir/repacked.tar.gz" -C "$source_dir" "$package"
           mv "$source_dir/repacked.tar.gz" "$archive"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.built.outputs.cache-hit != 'true'
         with:
           name: ${{ inputs.artifact-prefix }}-sdist
@@ -343,13 +343,13 @@ jobs:
           lookup-only: true
 
       # From this workflow's own commit, as in the Linux job.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.built.outputs.cache-hit != 'true'
       - name: Install maturin
         if: steps.built.outputs.cache-hit != 'true'
         run: .github/scripts/install-tool.sh maturin
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
@@ -401,7 +401,7 @@ jobs:
           maturin build --release --out ../../dist --target ${{ matrix.target }}
           ${{ matrix.target == 'x86_64-apple-darwin' && '--no-default-features --features ledger,pyo3/extension-module' || '' }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.built.outputs.cache-hit != 'true'
         with:
           name: ${{ inputs.artifact-prefix }}-macos-${{ matrix.target }}

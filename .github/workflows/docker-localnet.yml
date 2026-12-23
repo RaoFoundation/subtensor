@@ -58,7 +58,7 @@ jobs:
       attestations: read # who built the published image
     steps:
       - name: Check out workflow scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Validate image tag policy
         run: ./.github/scripts/test-resolve-localnet-image.sh
@@ -69,7 +69,7 @@ jobs:
       - name: Get PR source (if pr-number is specified)
         id: pr-info
         if: ${{ github.event.inputs.pr-number != '' }}
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           PR_NUMBER: ${{ github.event.inputs.pr-number }}
         with:
@@ -114,7 +114,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out immutable source revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.vars.outputs.ref }}
           path: source
@@ -167,7 +167,7 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-writer' || 'sccache-reader' }}
       deployment: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
@@ -229,7 +229,7 @@ jobs:
             build/ci_target/${RUNTIME}/${TRIPLE}/release/wbuild/node-subtensor-runtime/
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: binaries-${{ matrix.platform.triple }}-${{ matrix.runtime }}
           path: build/
@@ -255,24 +255,24 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.platform.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
       - name: Download architecture artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           pattern: binaries-${{ matrix.platform.triple }}-*
           path: build/
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Build native image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile-localnet
@@ -329,7 +329,7 @@ jobs:
           printf '%s@%s\n' "$IMAGE" "$digest" > "image-descriptors/$ARCH.txt"
 
       - name: Upload tested image descriptor
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: localnet-image-${{ needs.setup.outputs.publication_id }}-${{ matrix.platform.arch }}
           path: image-descriptors/${{ matrix.platform.arch }}.txt
@@ -351,7 +351,7 @@ jobs:
       # application source. Manual runs may intentionally build an older ref or
       # a PR whose copy of this script is missing or incompatible.
       - name: Check out publication tooling
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.workflow_sha }}
 
@@ -368,14 +368,14 @@ jobs:
 
       - name: Download tested image descriptors
         if: needs.setup.outputs.published == ''
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           pattern: localnet-image-${{ needs.setup.outputs.publication_id }}-*
           path: image-descriptors/
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 

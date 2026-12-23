@@ -63,7 +63,7 @@ jobs:
       already_published: ${{ steps.meta.outputs.already_published }}
       announce_missing: ${{ steps.meta.outputs.announce_missing }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -147,7 +147,7 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -188,7 +188,7 @@ jobs:
     steps:
       # The selected release can be older than install-tool.sh, so the build
       # tools come from this workflow's commit.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.notes.outputs.tooling_sha }}
           fetch-depth: 1
@@ -199,14 +199,14 @@ jobs:
           .github/scripts/install-tool.sh uv
           cp .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.notes.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
 
       - name: Download bittensor-core wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: core-dist-*
           path: dist
@@ -263,7 +263,7 @@ jobs:
           fi
 
       - name: Upload the distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stable-python-dist
           path: dist/
@@ -297,7 +297,7 @@ jobs:
       contents: read
       statuses: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.notes.outputs.tooling_sha }}
           fetch-depth: 1
@@ -373,7 +373,7 @@ jobs:
 
       - name: Download the built distribution
         if: steps.state.outputs.should_upload == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: stable-python-dist
           path: dist

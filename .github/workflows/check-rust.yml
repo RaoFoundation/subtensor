@@ -44,7 +44,7 @@ jobs:
       # own new workspace area as irrelevant.
       - name: Check out trusted Rust change classifier
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: |
@@ -116,7 +116,7 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     runs-on: ci-light
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           components: rustfmt
@@ -154,7 +154,7 @@ jobs:
           - name: all
             flags: "--all-features"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           components: clippy
@@ -205,7 +205,7 @@ jobs:
       RUSTFLAGS: -D warnings
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
@@ -234,7 +234,7 @@ jobs:
     env:
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
@@ -282,7 +282,7 @@ jobs:
     env:
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
@@ -303,7 +303,7 @@ jobs:
       # build overflows wasm's per-function locals limit (wasm-bindgen
       # rejects it with "too many locals"), and release is the artifact
       # that actually ships to npm.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       # wasm-pack would download wasm-bindgen itself and checks no hash.
@@ -330,7 +330,7 @@ jobs:
     env:
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # `cargo check` needs the compiler only, not the other components of
       # rust-toolchain.toml.
       - name: Select the bare compiler
@@ -386,7 +386,7 @@ jobs:
     env:
       SKIP_WASM_BUILD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto
@@ -409,7 +409,7 @@ jobs:
       name: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'sccache-reader' || 'sccache-writer' }}
       deployment: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-setup
         with:
           sccache-credential-mode: auto

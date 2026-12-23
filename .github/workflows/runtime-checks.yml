@@ -71,7 +71,7 @@ jobs:
     steps:
       - name: Checkout trusted path classifier
         if: github.event_name != 'workflow_dispatch'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
           sparse-checkout: |
@@ -181,7 +181,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.snapshot_ci == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: .github/scripts/test-snapshot-artifact.sh
       - run: .github/scripts/test-download-artifact.sh
       - run: .github/scripts/test-runtime-change-filter.sh
@@ -208,7 +208,7 @@ jobs:
       RUST_BACKTRACE: full
       TRY_RUNTIME_PROFILE: ${{ github.event_name == 'workflow_dispatch' && 'production' || 'release' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: ./.github/actions/rust-setup
         with:
@@ -231,7 +231,7 @@ jobs:
         run: .github/scripts/sccache-report.sh "Try-runtime wasm compiler cache"
 
       - name: Upload try-runtime wasm
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: try-runtime-wasm
           path: target/${{ env.TRY_RUNTIME_PROFILE }}/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
@@ -259,7 +259,7 @@ jobs:
     env:
       RUST_BACKTRACE: full
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: ./.github/actions/rust-setup
         with:
@@ -301,7 +301,7 @@ jobs:
           test -s build/node/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
 
       - name: Upload release node + runtime wasm
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           # The exact merge SHA lets TypeScript E2E prove this artifact was
           # built from the same source while clone consumers reuse it in-run.
@@ -346,7 +346,7 @@ jobs:
             uri: wss://archive.dev.opentensor.ai:443
             genesis: "0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve cached or fresh state mode
         id: state-mode
@@ -542,7 +542,7 @@ jobs:
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Compare against mainnet
         run: |
@@ -597,7 +597,7 @@ jobs:
       # A syncing `uv run` would replace the shared wheel with a source build.
       UV_NO_SYNC: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -667,7 +667,7 @@ jobs:
       # Waiting for the node reads this run's jobs and artifacts.
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Fetch base commit's release node
         id: fetch-base-node
@@ -711,7 +711,7 @@ jobs:
         run: bash sdk/python/scripts/test_protected_cli.sh
       - name: Upload public CLI receipts and disposable node log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: protected-cli-evidence-${{ github.sha }}
           path: ${{ runner.temp }}/protected-cli-evidence
@@ -738,7 +738,7 @@ jobs:
       run_id: ${{ steps.plan.outputs.run_id }}
     steps:
       - name: Check out trusted snapshot selector
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
           sparse-checkout: .github/scripts/snapshot-artifact.sh
@@ -832,10 +832,10 @@ jobs:
       # it must never create an empty matrix that silently skips coverage.
       matrix: ${{ fromJSON(needs.clone-plan.outputs.matrix || '{"phase":["combined"]}') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
 
@@ -1038,7 +1038,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # A pull_request checkout is the merge commit; fetch its base parent.
           fetch-depth: 2
@@ -1152,7 +1152,7 @@ jobs:
           echo "::error::bittensor-core wheel job result: ${{ needs.bittensor-core-wheel.result }}"
           exit 1
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1169,7 +1169,7 @@ jobs:
           uv run --no-sync python ../../website/apps/bittensor-website/scripts/generate.py --check
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
 

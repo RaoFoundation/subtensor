@@ -90,7 +90,7 @@ jobs:
       train_publishes_python: ${{ steps.compare.outputs.train_publishes_python }}
       train_deploys_docs: ${{ steps.compare.outputs.train_deploys_docs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Compare mainnet with release state
         id: compare
@@ -304,7 +304,7 @@ jobs:
     outputs:
       finalized: ${{ steps.promote.outputs.finalized }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # A queued run can start after a newer runtime won. Fail closed before
       # touching the mirror or release.
@@ -345,7 +345,7 @@ jobs:
       # The network-branch-mirrors ruleset admits only deploy keys, so the
       # mirror push goes over SSH from a checkout configured with the key.
       - name: Check out released commit with the mirror key
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.check.outputs.sha }}
           ssh-key: ${{ secrets.MIRROR_DEPLOY_KEY }}
@@ -452,7 +452,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Fetch the release commit
@@ -523,7 +523,7 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # The approval can arrive long after this run read chain state. Never
       # publish packages for a runtime that mainnet has already replaced.
@@ -547,12 +547,12 @@ jobs:
           .github/scripts/install-tool.sh uv
           cp .github/scripts/check-sdk-core-floor.sh .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.check.outputs.sha }}
 
       - name: Download bittensor-core wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: core-dist-*
           path: dist
@@ -662,7 +662,7 @@ jobs:
     # deploy-docs.yml can redeploy production manually if this is missed.
     environment: mainnet
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Never replace the production site with docs for a runtime that
       # mainnet has already replaced.
@@ -673,7 +673,7 @@ jobs:
         run: .github/scripts/mainnet-finalized-runtime.sh
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
 
@@ -687,7 +687,7 @@ jobs:
           npm ci --ignore-scripts --prefix "$RUNNER_TEMP/vercel"
           echo "$RUNNER_TEMP/vercel/node_modules/.bin" >> "$GITHUB_PATH"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.check.outputs.sha }}
 
@@ -727,7 +727,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Render the finalized release thread and HTML preview
@@ -753,7 +753,7 @@ jobs:
             jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the exact thread for approval and posting
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-tweet-preview-v${{ needs.check.outputs.spec_version }}
           path: |
@@ -776,7 +776,7 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Revalidate finalized runtime
@@ -785,7 +785,7 @@ jobs:
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
       - name: Download the approved preview thread
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-tweet-preview-v${{ needs.check.outputs.spec_version }}
           path: preview
@@ -851,7 +851,7 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Fetch the released commit
         run: git fetch --no-tags --depth=1 origin ${{ needs.check.outputs.sha }}
       - name: Read the wasm digest
@@ -922,7 +922,7 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Fetch the released commit
         run: git fetch --no-tags --depth=1 origin ${{ needs.check.outputs.sha }}
       - name: Find Python release notes
@@ -963,7 +963,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Read the release facts
