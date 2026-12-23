@@ -66,7 +66,7 @@ TAO is bought only in the canonical pool. Alpha is reached only through TAO.
 | Limits | `pallets/rails/src/limits.rs` | Dollar bounds per chain, per message, per hour, per subnet and per basket. |
 | Markets | `pallets/rails/src/markets.rs` | Opens and lists subnet alpha markets by rule (age, pool depth), at most `per_block` a block. |
 | Validator baskets | `pallets/rails/src/validator_baskets.rs`, `baskets.rs` | One basket per root validator, opened by the hub on idle, named "beta <identity>". It follows hotkey swaps and takes sales only off root or when blocklisted. |
-| TAO vault | `pallets/rails/src/tao.rs` | The stake behind canonical TAO, and its harvest. |
+| TAO vault | `pallets/rails/src/tao.rs` | The stake behind sTAO (staked TAO, the bridge's canonical TAO token), and its harvest. Its hotkey earns root dividends like a root validator. |
 | Totals | `pallets/rails/src/totals.rs` | Sends each token's backing and shares to the spokes in batches of up to 64. |
 | Transport | `pallets/rails/src/transport.rs` | The outbox (`Rails.Outbox`, 1,024 places), Hyperlane message ids, the merkle tree, checkpoints. |
 | Wire format | `pallets/rails/src/wire.rs` | ABI encoding of orders and answers. Golden vectors are shared with `Wire.sol`. |
@@ -139,6 +139,55 @@ What bounds a fault:
 - **The vault's allowance**: a rate limit on releases.
 - **Per-bridge mint cap** on tUSD: a compromised bridge mints at most its own cap and
   drains at most its own vault.
+
+### 3.1 Threat model
+
+What the bridge defends against, and what it trusts.
+
+| Adversary | Can | Bounded by |
+| --- | --- | --- |
+| Fewer than the threshold of bridge validators | Withhold their votes and signatures | Liveness only: the rest still reach the threshold. A vote of a validator that left the set no longer counts. |
+| The threshold of bridge validators | Forge orders into the hub and messages out of it | The limits of the chain on the hub, the portal's ceiling and the vault's allowance on the spoke, the per-bridge mint cap of tUSD. It is the trust root: choose the set as GRANDPA's. |
+| A retired validator set | Sign messages for nonces it was the set of, while they are undelivered | Those messages are what the hub queued; a newer set takes over from its first nonce. Messages are checked against the set of their epoch, in order (`EpochOutOfOrder`). |
+| A spoke reorganisation deeper than its confirmations | Undo a deposit the hub settled | The limits of the chain. Set confirmations to the chain's finality (64 blocks on Ethereum). |
+| A hub fork | Get a validator to sign a block that does not stay | The worker signs only on the finalized block whose hash it checks. |
+| A shared RPC provider | Feed every validator the same false logs | Validators should read different providers; a quorum on one provider trusts it. |
+| A relayer | Delay, reorder, drop | Nothing else: it cannot forge or change a message; a second relayer takes over after a minute. |
+| The Hyperlane Mailbox owner | Swap the default ISM or hooks; upgrade the Mailbox | The portal names its own ISM (`RailsIsm`), so a new default ISM does not apply to it. An upgraded Mailbox could call the portal without the ISM: the bridge trusts the Mailbox and its owner, bounded by the portal's ceiling and the vault's allowance. Verifying the signatures in the portal itself would remove that trust. |
+| A spoke owner key | Upgrade the portal | The 48-hour timelock behind a Safe 2-of-3. On mainnet the owner and the guardian are different people. |
+| A stablecoin issuer | Block or freeze an address | A blocked recipient is owed, not paid (`PaymentDeferred`); its slot and its limit come back. A frozen escrow needs a portal upgrade. |
+| Order spam | Hold the slots of a bridge | A minimum order on the portal, a deadline, and the slots that each answer brings back. |
+| A squatter of system accounts | Associate the TAO, index or basket hotkeys, name them as children | System hotkeys are refused as hotkeys of others; an index takes its hotkey back when it opens. |
+| A quantum adversary | Recover a secp256k1 key from its public key | See 3.2: on the hub, a policy moves attestations to ML-DSA-65; on the spokes, the ISM is the next step. |
+
+### 3.2 Path to post-quantum attestations
+
+The hub knows each bridge validator by the Ethereum address of its secp256k1 key,
+because the spokes verify secp256k1 (`RailsIsm`, OpenZeppelin `ECDSA`). The hub is
+ready to take more:
+
+- `AttestationProof`: `Secp256k1`, `MlDsa65 { validator, signature }`, or
+  `Hybrid { secp, pq }`.
+- `Rails.PqKeys`: the ML-DSA-65 public key of a validator, set by root with
+  `set_pq_key`. A validator keeps its key while the policy asks for it; a validator
+  without one cannot join then.
+- `Rails.AttestationPolicyOf`: `SecpOnly` (default), `Hybrid`, `PqOnly`. Root moves it
+  with `set_attestation_policy`, only when every validator has a key.
+- `Rails.attest_with_proof(attestation, proof)` takes any proof the policy allows;
+  `Rails.attest` stays the secp256k1 call. The post-quantum key signs the whole payload
+  (`pq_attestation_message`), not its keccak hash, with the FIPS 204 context
+  `bittensor/rails/attest/v1`.
+
+The steps:
+
+1. Validators register ML-DSA-65 keys while the policy is `SecpOnly`.
+2. A signer that holds the ML-DSA-65 key submits `attest_with_proof` (the node's
+   worker signs secp256k1 only, and stops under another policy).
+3. Root sets `Hybrid`: a forger needs both schemes.
+4. Root sets `PqOnly` once secp256k1 is no longer trusted.
+5. On the spokes, the checkpoint signatures that the hub keeps (`Attestation::Signature`)
+   stay secp256k1 until the ISM verifies a post-quantum scheme; a new attestation kind
+   carries them then. That needs a portal upgrade through the timelock, not a hub change.
 
 ## 4. Into the hub: an order
 
@@ -239,7 +288,7 @@ new bridge, and the old one is retired with `Tusd.set_bridge_enabled(false)`.
 | Bridge validator | every Bittensor validator node in the set | `brdg` key in keystore; `--offchain-worker always`; spoke RPC in offchain storage under `rails/rpc/<chain id>` |
 | Relayer | at least one node per bridge, a second for reliability | `--rails-relayer`, `--rails-relayer-rpc`, `--rails-relayer-mailbox`; funded `rrly` address |
 | Spoke contracts | each chain | `contracts/evm/script/DeploySpoke.s.sol`, env: `MAILBOX`, `HUB_DOMAIN`, `HUB`, `VALIDATORS`, `THRESHOLD`, `EPOCH`, `OWNER`, `GUARDIAN`, stablecoins, `PSM`, `AML_ORACLES`, ceilings |
-| Hub configuration | root | `Tusd.set_bridge`, `add_bridge_authority`, `set_bridge_threshold`, `set_chain_confirmations`, `set_bridge_mailbox`, `set_bridge_limits`, `set_alpha_token_code`, `set_basket_token_code`, `register_token`, `set_tao_cap`, `set_market_rules`, `set_basket_rules`, `set_bridge_enabled`, `start`, `set_max_order_slots`, `grant_slots` |
+| Hub configuration | root | `Tusd.set_bridge`, `add_bridge_authority`, `set_bridge_threshold`, `set_chain_confirmations`, `set_bridge_mailbox`, `set_bridge_limits`, `set_alpha_token_code`, `set_basket_token_code`, `set_tao_cap`, `set_market_rules`, `set_basket_rules`, `set_bridge_enabled`, `start`. The sTAO address is registered from the deployment file; `start` sets the default 16 order slots and sends the first order limit. |
 
 The steps in full are in [bridge operations](/docs/guides/bridge-operations) and
 [bridge validators](/docs/guides/bridge-validators).

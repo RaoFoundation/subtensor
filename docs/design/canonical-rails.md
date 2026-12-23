@@ -94,7 +94,9 @@ wallet with a key or a contract wallet.
   whose number is below the limit. The limit is a total that only rises.
 - **tUSD**: the dollar on Bittensor. One tUSD exists for each dollar of stablecoin that a
   vault holds.
-- **Canonical TAO**: a token on a spoke. One token is one TAO in the hub's reserve.
+- **Canonical TAO** (sTAO, "Staked TAO"): a token on a spoke for TAO staked on the hub's
+  root. Its rate in TAO grows with the root dividends of the TAO hotkey. It is not wTAO,
+  which the bridge does not handle.
 - **Alpha token**: a token on a spoke. One token is one share of the hub's alpha stake on
   a subnet.
 - **Alpha vault** (on the hub): the one keyless coldkey that holds the staked alpha of
@@ -328,8 +330,9 @@ the portal may send the orders whose number is below it.
 - The hub keeps the limit of each bridge (`Rails.OrderLimit`). The slots that are out
   are the orders below the limit that the hub has not taken yet.
 - Root sets how many slots can be out for a bridge at one time
-  (`Rails.set_max_order_slots`). It must be below the places of the queue, so that the
-  hub can always queue a message of the limit.
+  (`Rails.set_max_order_slots`); 16 until it does. It must be below the places of the
+  queue, so that the hub can always queue a message of the limit. `Rails.start` sends
+  the first limit with the start.
 - The hub raises the limit when it queues a payment for the portal, by the slots that
   are missing, as far as the queue has places. The payment takes the limit along.
 - The hub never lowers the limit. The portal keeps the highest limit that a message has
@@ -1053,7 +1056,9 @@ payer paid about as much gas to send the order.
 | --- | --- | --- |
 | tUSD mint cap of a bridge | set per bridge | root |
 | tUSD mint window of a bridge | set per bridge | root |
-| Canonical TAO cap of a bridge | 0 until set | root |
+| sTAO (canonical TAO) cap of a bridge | 0 until set | root |
+| Order slots of a bridge | 16 | root |
+| Attestation policy | secp256k1 only | root |
 | Alpha cap of a market | set when opened | root |
 | Pool fee | 0.3%, from 0.05% to 1% | root |
 | Pool swap limit | 2% of the reserve | root |
@@ -1527,9 +1532,9 @@ in their order.
 - Deploy the timelocks, the vault, the portal and its security module, and transfer
   nothing to a plain account.
 - Set the caps low at the start. Enable the bridge, then the pool.
-- For each bridge, set the order slots (`Rails.set_max_order_slots`) and have the hub
-  send the order limit (`Rails.grant_slots`). The portal takes no order before the
-  limit arrives, and none before its start (`Rails.start`).
+- Start each bridge (`Rails.start`): it needs the bridge validators, gives the bridge
+  the default 16 order slots unless root set others, and queues the start and the
+  first order limit. The portal takes no order before both arrive.
 - Check the route of each bridge before it is added. It cannot change.
 - Run the oracle feed and watch the relayers: a message that stays in a queue with its
   signatures is one that no relayer delivered, or that the portal refuses. Section 11
