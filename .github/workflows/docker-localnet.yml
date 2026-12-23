@@ -10,8 +10,9 @@ name: Publish Localnet Docker Image
 # branch that advances :latest. Manual PR builds publish :pr-N without moving
 # a branch tag or :latest.
 #
-# The network branches move to commits main has already built, so their pushes
-# only add tags to those images when they exist.
+# A push only adds tags when main already published the images that a build would
+# repeat: a network branch moves to a commit main has built, and many pushes to
+# main change nothing that reaches the images (find-published-image.sh).
 
 on:
   push:
@@ -118,6 +119,9 @@ jobs:
         with:
           ref: ${{ steps.vars.outputs.ref }}
           path: source
+          # What changed since the published image; older file contents stay out.
+          fetch-depth: 50
+          filter: blob:none
 
       - name: Record source commit
         id: source
@@ -130,16 +134,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./.github/scripts/resolve-mainnet-release.sh source
 
-      # A network branch moves to a commit that main already published, or is
-      # publishing right now. Only mainnet waits for such a build. A manual run
-      # always builds.
-      - name: Look for the images already published from this commit
+      # Main may still be publishing a network branch's commit; only mainnet
+      # waits for that. A manual run always builds.
+      - name: Look for images that need no new build
         id: published
-        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE: ${{ steps.image.outputs.image }}
           SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_DIR: source
           WORKFLOW: docker-localnet.yml
           WAIT: ${{ github.ref == 'refs/heads/mainnet' }}
         run: ./.github/scripts/find-published-image.sh
@@ -337,7 +341,7 @@ jobs:
 
   # Publish a multi-architecture manifest composed only of the platform images
   # that passed the smoke tests above, or that an earlier run published after
-  # the same tests on the same commit.
+  # the same tests on the same source.
   docker:
     needs: [setup, validate-image]
     if: >-
@@ -355,7 +359,7 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
 
-      - name: Take the images already published from this commit
+      - name: Take the images already published
         if: needs.setup.outputs.published != ''
         env:
           IMAGE: ${{ needs.setup.outputs.image }}
@@ -399,7 +403,7 @@ jobs:
       # The digest to sign must be the index of exactly the two tested images.
       - name: Read the published digest
         id: digest
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.setup.outputs.published == ''
         env:
           TAGGED: ${{ needs.setup.outputs.image }}:sha-${{ needs.setup.outputs.sha }}
         run: |
@@ -408,12 +412,12 @@ jobs:
           diff <(jq -r '.manifests[].digest' index.json | sort) <(cut -d @ -f 2 image-descriptors/*.txt | sort)
           echo "digest=sha256:$(sha256sum index.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
-  # Signs that this run published this image, so that a network branch may use it
-  # later. If this fails, the network branches build their own.
+  # Signs that this run built this image, so that later pushes may use it. If this
+  # fails, they build their own. A run that built nothing has nothing to sign.
   provenance:
     name: sign the image's provenance
     needs: [setup, docker]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.setup.outputs.published == ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

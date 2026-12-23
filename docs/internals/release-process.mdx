@@ -277,14 +277,25 @@ mainnet. Every merge to `main` publishes the moving `:main` tag, so
 developers can prepare against merged features before they reach mainnet.
 Localnet `:latest` remains an alias for its `:main` image.
 
-The images built by a push to `main` also get the tag `:sha-<commit>` and signed
-provenance. The mirror branches move to commits `main` has already built, so
-their runs only add their tags to that image. They reuse it only if its
-provenance proves that a push run of the same workflow on `main` built it from
-this commit, and build it otherwise. The mainnet run first waits for a
-build of its commit that is still running. A manual run always builds: to
-republish the current mainnet images, dispatch `docker.yml` with `tag=mainnet` and
-`docker-localnet.yml` with `branch-or-tag=mainnet`.
+A push to `main` also publishes the tag `:sha-<commit>`, and the images it builds
+get signed provenance. The runs on `main` follow each other, and GitHub keeps only
+the newest waiting one: when merges come quickly, a commit in between gets no tag.
+
+A push to `main` or to a mirror branch only adds its tags to an existing image
+when a build would repeat it. For that, the image must carry provenance of a push
+run of the same workflow on `main`, built from this commit or from an earlier one
+since which nothing changed that reaches the image. Every changed path counts,
+except the ones `.github/scripts/classify-node-changes.sh --image` lists, such as
+documentation, the SDK, and other workflows; when anything is unclear, the run
+builds. It also builds when that image is older than seven days, for its system
+packages. A reused image names the commit it was built from in its
+`org.opencontainers.image.revision` label and in `node-subtensor --version`, not
+the newer commit of the tag.
+
+The mainnet run first waits for a build of its commit that is still running. A
+manual run always builds: to republish the current mainnet images, dispatch
+`docker.yml` with `tag=mainnet` and `docker-localnet.yml` with
+`branch-or-tag=mainnet`.
 
 ## Hotfixes
 
