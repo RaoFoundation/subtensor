@@ -47,6 +47,7 @@ concurrency:
 
 env:
   TRY_RUNTIME_VERSION: "0.10.1"
+  TRY_RUNTIME_SHA256: d6fcd586fba4c7245668f4ae2a06ffc94e6da4135fae22cfe24453dd11aee3c3
   # v0.10.1 exposes parallelism only through the number of URI values.
   SNAPSHOT_RPC_CLIENTS: "4"
 
@@ -255,9 +256,9 @@ jobs:
       - name: Download try-runtime-cli v${{ env.TRY_RUNTIME_VERSION }}
         run: |
           TRY_RUNTIME_BIN="$RUNNER_TEMP/try-runtime"
-          curl --fail --silent --show-error --location \
+          .github/scripts/download-url.sh \
             "https://github.com/paritytech/try-runtime-cli/releases/download/v${TRY_RUNTIME_VERSION}/try-runtime-x86_64-unknown-linux-musl" \
-            --output "$TRY_RUNTIME_BIN"
+            "$TRY_RUNTIME_SHA256" "$TRY_RUNTIME_BIN"
           chmod +x "$TRY_RUNTIME_BIN"
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
 

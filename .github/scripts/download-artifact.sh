@@ -76,10 +76,14 @@ if [[ -n "$cache_endpoint" ]]; then
   # Artifact IDs are immutable and scheduled producers prefill the fleet.
   # A compliant cache returns a stored response or a fast 504 instead of
   # synchronously fetching a multi-gigabyte miss while the job waits.
+  # Several jobs of a run on one host want the same base node, which is small:
+  # there the first request fills the cache for the others.
+  cache_policy=(--header 'Cache-Control: only-if-cached')
+  [[ "$artifact_name" != node-subtensor-* ]] || cache_policy=()
   if curl --fail --silent --show-error \
-    --connect-timeout 5 --max-time 1800 \
+    --connect-timeout 5 --max-time 1800 --speed-limit 1 --speed-time 30 \
     --header "Authorization: Bearer $GH_TOKEN" \
-    --header 'Cache-Control: only-if-cached' \
+    ${cache_policy[@]+"${cache_policy[@]}"} \
     --dump-header "$headers" --output "$archive" \
     "$cache_endpoint/v1/artifacts/$artifact_id"; then
     cache_result=$(awk -F': *' 'tolower($1)=="x-fireactions-cache" {gsub("\\r", "", $2); print tolower($2)}' "$headers" | tail -1)
@@ -90,13 +94,13 @@ if [[ -n "$cache_endpoint" ]]; then
 fi
 
 if [[ ! -f "$archive" ]]; then
-  curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
-    --connect-timeout 10 --max-time 1800 \
+  "$(dirname "${BASH_SOURCE[0]}")/download-url.sh" \
+    "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" \
+    "${expected_digest#sha256:}" "$archive" \
+    --max-time 1800 \
     --header "Authorization: Bearer $GH_TOKEN" \
     --header 'Accept: application/vnd.github+json' \
-    --header 'X-GitHub-Api-Version: 2022-11-28' \
-    --output "$archive" \
-    "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip"
+    --header 'X-GitHub-Api-Version: 2022-11-28'
   source=github
 fi
 

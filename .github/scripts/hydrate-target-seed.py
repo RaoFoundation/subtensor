@@ -50,31 +50,36 @@ def wait_writable(path: Path, timeout: float = 3.0) -> bool:
         time.sleep(0.05)
 
 
-def copy_tree(src: Path, dst: Path) -> None:
-    """Copy src to dst like `cp -a`, in parallel below the second level.
+def copy_tree(src: Path, dst: Path, *options: str) -> None:
+    """Copy src to dst like `cp -a`, with concurrent `cp -a` batches.
 
-    Entries of second-level directories (registry/src/<index>/<crate>,
-    git/checkouts/<repo>/<rev>, ...) are copied by concurrent `cp -a` batches;
-    the directories above them are created.
+    A directory with many entries (target/release/deps, registry/src/<index>,
+    ...) is split into batches of entries. One with few is created, and its
+    subdirectories are treated the same way, so that no batch holds most of the
+    tree. Hard links between batches become separate copies.
     """
     batches: list[list[str]] = []
+    created: list[tuple[Path, Path]] = []
     for dirpath, dirnames, filenames in os.walk(src):
         here = Path(dirpath)
-        rel = here.relative_to(src)
-        target = dst / rel
+        target = dst / here.relative_to(src)
         target.mkdir(parents=True, exist_ok=True)
-        if len(rel.parts) == 2:
+        created.append((here, target))
+        if len(dirnames) + len(filenames) >= 32:
             entries, dirnames[:] = dirnames + filenames, []
         else:
             links = [d for d in dirnames if (here / d).is_symlink()]
             dirnames[:] = [d for d in dirnames if d not in links]
             entries = filenames + links
-        for i in range(0, len(entries), 64):
-            batch = [str(here / e) for e in entries[i : i + 64]]
-            batches.append(["cp", "-a", "-t", str(target), *batch])
+        size = min(64, 1 + len(entries) // 32)
+        for i in range(0, len(entries), size):
+            batch = [str(here / e) for e in entries[i : i + size]]
+            batches.append(["cp", "-a", *options, "-t", str(target), *batch])
     with ThreadPoolExecutor(max_workers=8) as pool:
         for proc in pool.map(lambda cmd: subprocess.run(cmd, check=False), batches):
             proc.check_returncode()
+    for here, target in reversed(created):
+        shutil.copystat(here, target)
 
 
 def sync_mtimes(workspace: Path, manifest_path: Path) -> tuple[int, int]:
@@ -182,10 +187,7 @@ def main() -> int:
 
     t0 = time.monotonic()
     try:
-        subprocess.run(
-            ["cp", "-a", "--reflink=always", str(seed_target), str(work_target)],
-            check=True,
-        )
+        copy_tree(seed_target, work_target, "--reflink=always")
         t_target = time.monotonic() - t0
         for sub, stage in stages.items():
             shutil.rmtree(stage, ignore_errors=True)

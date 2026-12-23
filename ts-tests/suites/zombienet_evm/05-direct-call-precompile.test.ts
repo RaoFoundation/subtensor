@@ -15,6 +15,7 @@ import {
     createEthersWallet,
     disableWhiteListCheck,
     forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getBalance,
     getStake,
@@ -51,16 +52,17 @@ describeSuite({
             ethWallet = createEthersWallet(provider);
             ethWallet2 = createEthersWallet(provider);
 
-            await forceSetBalance(api, convertH160ToSS58(ethWallet.address));
-            await forceSetBalance(api, convertH160ToSS58(ethWallet2.address));
+            await forceSetBalances(api, [convertH160ToSS58(ethWallet.address), convertH160ToSS58(ethWallet2.address)]);
             await disableWhiteListCheck(api, true);
 
             hotkey = generateKeyringPair("sr25519");
             coldkey = generateKeyringPair("sr25519");
 
             await sudoSetLockReductionInterval(api, 1);
-            await forceSetBalance(api, convertPublicKeyToSs58(hotkey.publicKey));
-            await forceSetBalance(api, convertPublicKeyToSs58(coldkey.publicKey));
+            await forceSetBalances(api, [
+                convertPublicKeyToSs58(hotkey.publicKey),
+                convertPublicKeyToSs58(coldkey.publicKey),
+            ]);
 
             netuid = await addNewSubnetwork(api, hotkey, coldkey);
             await startCall(api, netuid, coldkey);
@@ -227,8 +229,10 @@ describeSuite({
 
                 const newHotkey = generateKeyringPair("sr25519");
                 const newColdkey = generateKeyringPair("sr25519");
-                await forceSetBalance(api, convertPublicKeyToSs58(newHotkey.publicKey));
-                await forceSetBalance(api, convertPublicKeyToSs58(newColdkey.publicKey));
+                await forceSetBalances(api, [
+                    convertPublicKeyToSs58(newHotkey.publicKey),
+                    convertPublicKeyToSs58(newColdkey.publicKey),
+                ]);
 
                 const burnAmount = tao(100);
                 const registerTx = await wrapperContract.burnedRegister(netuid, newHotkey.publicKey, {

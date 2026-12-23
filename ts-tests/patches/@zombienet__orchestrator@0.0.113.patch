@@ -1,0 +1,25 @@
+diff --git a/dist/orchestrator.js b/dist/orchestrator.js
+index 98a5ac6e072fd3aa76c0a1147e171d2b9a85f7c4..5b669e342806187dda7fd4748e6d5a55b90b6f5a 100644
+--- a/dist/orchestrator.js
++++ b/dist/orchestrator.js
+@@ -274,7 +274,9 @@ function start(credentials, launchConfig, options) {
+             const firstNode = networkSpec.relaychain.nodes.shift();
+             if (firstNode) {
+                 const nodeMultiAddress = yield (0, spawner_1.spawnNode)(client, firstNode, network, bootnodes, filesToCopyToNodes, spawnOpts);
+-                yield (0, utils_1.sleep)(2000);
++                // Only nodes that follow need the first one to be listening.
++                if (networkSpec.relaychain.nodes.length > 0)
++                    yield (0, utils_1.sleep)(2000);
+                 // add bootnodes to chain spec
+                 bootnodes.push(nodeMultiAddress);
+                 yield (0, chainSpec_1.addBootNodes)(chainSpecFullPath, bootnodes);
+@@ -341,8 +343,7 @@ function start(credentials, launchConfig, options) {
+             }
+             // Set `tracing_collator` config to the network if is available.
+             yield (0, tracing_collator_1.setTracingCollatorConfig)(networkSpec, network, client);
+-            // sleep to give time to last node process' to start
+-            yield (0, utils_1.sleep)(2 * 1000);
++            // This waits for every node, however long its start takes.
+             yield (0, verifier_1.verifyNodes)(network, networkSpec.settings.node_verifier);
+             // inject chaos to the running network
+             if (chaosSpecs.length > 0)
