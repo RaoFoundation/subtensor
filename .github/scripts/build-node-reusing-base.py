@@ -115,6 +115,9 @@ def build_runtime_wasm(cargo: list[str]) -> Path | None:
         stdout=subprocess.PIPE,
         text=True,
         start_new_session=True,
+        # Keeps native crates from competing with the wasm; see
+        # rustc-cache-wrapper/sccache.py.
+        env={**os.environ, "CI_WASM_ONLY": "1"},
     )
     out_dir = None
     assert process.stdout is not None
