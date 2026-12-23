@@ -65,6 +65,20 @@ curl -s -H 'Content-Type: application/json' http://127.0.0.1:9944 -d \
 
 The setting survives a restart. Set it again to change the endpoint.
 
+The node keeps where it read up to, per bridge and key, under
+`rails/cursor/<bridge>/<key address>` (a SCALE `u64`, little-endian: a block of Base).
+A node without that entry starts a day behind the newest safe block. After a longer
+outage with its database lost, an order older than that can wait for votes: set the
+cursor to a block before the oldest order that waits (`Rails.NextOrder` of the bridge,
+`OrderSent` on the portal), the same way as the RPC, and the node reads forward from it.
+
+```bash
+KEY=$(printf 'rails/cursor/4/0x<key address, lowercase>' | xxd -p | tr -d '\n')
+VALUE=$(python3 -c "import sys;print(int(sys.argv[1]).to_bytes(8,'little').hex())" 12345678)
+curl -s -H 'Content-Type: application/json' http://127.0.0.1:9944 -d \
+  "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"offchain_localStorageSet\",\"params\":[\"PERSISTENT\",\"0x$KEY\",\"0x$VALUE\"]}"
+```
+
 ### 3. Run the node
 
 Run the node as you do now, with the offchain worker on (it is on by default for a node
