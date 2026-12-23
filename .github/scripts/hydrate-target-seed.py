@@ -6,8 +6,14 @@ prewarmed local seed (CI_PREWARMED_TARGET_SEED / CI_PREWARMED_TARGET_WORK) or
 if the seed's toolchain digest does not match rust-toolchain.toml.
 
 Correctness invariant:
-- Copies target/ and unpacked cargo-home/ using CoW reflinks (--reflink=always)
-  so each job owns an isolated writable copy with zero cross-job state sharing.
+- Copies target/ using CoW reflinks (--reflink=always) so each job owns an
+  isolated writable copy with zero cross-job state sharing.
+- Copies the unpacked registry and git checkouts into real directories under
+  CARGO_HOME, never a symlink: Cargo runs rustc inside each registry crate's
+  directory, and rustc (crate hash, debuginfo) and sccache (cache key) record
+  the physical working directory. Behind a symlink every registry crate, and
+  through their rlibs every crate built on them, misses the shared compiler
+  cache written by other runners.
 - Restores seed mtimes ONLY on clean tracked workspace files whose current git
   blob SHA matches the seed manifest. Any modified, newly added, or dirty file
   keeps its checkout timestamp so Cargo always recompiles changed crates and
@@ -22,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -41,6 +48,38 @@ def wait_writable(path: Path, timeout: float = 3.0) -> bool:
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
+
+
+def copy_tree(src: Path, dst: Path, *options: str) -> None:
+    """Copy src to dst like `cp -a`, with concurrent `cp -a` batches.
+
+    A directory with many entries (target/release/deps, registry/src/<index>,
+    ...) is split into batches of entries. One with few is created, and its
+    subdirectories are treated the same way, so that no batch holds most of the
+    tree. Hard links between batches become separate copies.
+    """
+    batches: list[list[str]] = []
+    created: list[tuple[Path, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(src):
+        here = Path(dirpath)
+        target = dst / here.relative_to(src)
+        target.mkdir(parents=True, exist_ok=True)
+        created.append((here, target))
+        if len(dirnames) + len(filenames) >= 32:
+            entries, dirnames[:] = dirnames + filenames, []
+        else:
+            links = [d for d in dirnames if (here / d).is_symlink()]
+            dirnames[:] = [d for d in dirnames if d not in links]
+            entries = filenames + links
+        size = min(64, 1 + len(entries) // 32)
+        for i in range(0, len(entries), size):
+            batch = [str(here / e) for e in entries[i : i + size]]
+            batches.append(["cp", "-a", *options, "-t", str(target), *batch])
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for proc in pool.map(lambda cmd: subprocess.run(cmd, check=False), batches):
+            proc.check_returncode()
+    for here, target in reversed(created):
+        shutil.copystat(here, target)
 
 
 def sync_mtimes(workspace: Path, manifest_path: Path) -> tuple[int, int]:
@@ -135,41 +174,39 @@ def main() -> int:
         return 0
 
     work_target = work / "target"
-    work_cargo = work / "cargo-home"
-    if work_target.exists() or work_cargo.exists():
+    if work_target.exists():
         shutil.rmtree(work_target, ignore_errors=True)
-        shutil.rmtree(work_cargo, ignore_errors=True)
+
+    cargo_home = Path(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")))
+    cargo_home.mkdir(parents=True, exist_ok=True)
+    stages = {
+        sub: cargo_home / f".{sub}.hydrate"
+        for sub in ("registry", "git")
+        if (seed_cargo / sub).is_dir()
+    }
 
     t0 = time.monotonic()
     try:
-        for src_dir, dst_dir in (
-            (seed_target, work_target),
-            (seed_cargo, work_cargo),
-        ):
-            subprocess.run(
-                ["cp", "-a", "--reflink=always", str(src_dir), str(dst_dir)],
-                check=True,
-            )
+        copy_tree(seed_target, work_target, "--reflink=always")
+        t_target = time.monotonic() - t0
+        for sub, stage in stages.items():
+            shutil.rmtree(stage, ignore_errors=True)
+            copy_tree(seed_cargo / sub, stage)
     except subprocess.CalledProcessError as exc:
-        print(f"Local build cache skipped: CoW copy failed ({exc.returncode}).")
+        print(f"Local build cache skipped: copy failed ({exc.returncode}).")
         shutil.rmtree(work_target, ignore_errors=True)
-        shutil.rmtree(work_cargo, ignore_errors=True)
+        for stage in stages.values():
+            shutil.rmtree(stage, ignore_errors=True)
         return 0
-    t_copy = time.monotonic() - t0
+    t_registry = time.monotonic() - t0 - t_target
 
-    default_cargo_home = str(Path.home() / ".cargo")
-    cargo_home = Path(os.environ.get("CARGO_HOME", default_cargo_home))
-    cargo_home.mkdir(parents=True, exist_ok=True)
-    for sub in ("registry", "git"):
-        src = work_cargo / sub
+    for sub, stage in stages.items():
         dst = cargo_home / sub
-        if not src.is_dir():
-            continue
         if dst.is_symlink():
             dst.unlink()
         elif dst.exists():
             shutil.rmtree(dst)
-        dst.symlink_to(src)
+        stage.rename(dst)
 
     ws_target.symlink_to(work_target)
     synced, skipped = sync_mtimes(workspace, manifest_file)
@@ -177,7 +214,8 @@ def main() -> int:
     rev = rev_file.read_text(encoding="utf-8").strip()[:12]
     print(
         f"Hydrated local build cache from {rev} in {total:.2f}s "
-        f"(reflink={t_copy:.2f}s, synced={synced}, skipped={skipped})."
+        f"(reflink={t_target:.2f}s, registry={t_registry:.2f}s, "
+        f"synced={synced}, skipped={skipped})."
     )
     return 0
 

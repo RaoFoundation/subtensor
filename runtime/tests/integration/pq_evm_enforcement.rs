@@ -435,10 +435,11 @@ fn migrated_h160_blocks_legacy_ethereum_and_authorizes_rotating_evm_call_during_
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     let receipt =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-succinct.borsh");
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-succinct.borsh");
     let raw_desc =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-descriptor.bin");
-    let journal = include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-journal.bin");
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-descriptor.bin");
+    let journal =
+        include_bytes!("../../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-journal.bin");
     let descriptor = Descriptor::decode(&mut &raw_desc[..]).expect("fixture V1 descriptor");
     let source = H160::from_slice(&journal[..20]);
     let genesis = H256::from_slice(&journal[54..]);

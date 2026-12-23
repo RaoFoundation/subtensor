@@ -115,6 +115,7 @@ POLICY_CATALOG = json.loads(r"""
         "unstake_all",
         "unstake_all_alpha",
         "stake_into_basket",
+        "redeem_basket",
         "claim_root",
         "claim_root_with_hotkey"
       ],
@@ -255,6 +256,7 @@ POLICY_CATALOG = json.loads(r"""
       "SubtensorModule.move_stake",
       "SubtensorModule.move_stake_limit",
       "SubtensorModule.pow_register",
+      "SubtensorModule.redeem_basket",
       "SubtensorModule.register_leased_network",
       "SubtensorModule.register_limit",
       "SubtensorModule.register_network",

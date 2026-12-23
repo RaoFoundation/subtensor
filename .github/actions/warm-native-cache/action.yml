@@ -46,7 +46,11 @@ runs:
       continue-on-error: true
       shell: bash
       working-directory: eco-tests
-      run: cargo test --no-run
+      run: |
+        # This crate intentionally has no committed lockfile. Tokio 1.55 selects
+        # parking_lot 0.13 and lock_api 0.5, which require Rust 1.95.
+        cargo update tokio --precise 1.54.2
+        cargo test --no-run
 
     - name: Install runtime wasm toolchain components
       shell: bash
@@ -84,28 +88,22 @@ runs:
         cargo clean
         cargo check --locked -p node-subtensor-runtime
 
-    # The TypeScript E2E workflow builds metadata-hash runtimes separately from
-    # the plain release and fast-runtime node builds above.
+    # The TypeScript E2E workflow builds metadata-hash runtime wasms separately
+    # from the plain release and fast-runtime node builds above, with the same
+    # commands as here.
     - name: Warm release-metadata-hash runtime artifacts
       shell: bash
       run: |
         unset SKIP_WASM_BUILD
-        cargo build --profile release --features metadata-hash -p node-subtensor-runtime --locked
+        .github/scripts/build-node-reusing-base.py --wasm-only \
+          -- cargo build --profile release --features metadata-hash -p node-subtensor
 
     - name: Warm fast-metadata-hash runtime artifacts
       shell: bash
       run: |
         unset SKIP_WASM_BUILD
-        cargo build --profile release --features fast-runtime,metadata-hash -p node-subtensor-runtime --locked
-
-    # The Rust SDK E2E workflow runs only on pull requests, so no trusted job
-    # writes its test binary's objects; its package and feature selection
-    # differs from the workspace test build above.
-    - name: Warm Rust SDK E2E test binary artifacts
-      shell: bash
-      env:
-        SKIP_WASM_BUILD: "1"
-      run: cargo test --locked -p bittensor-core --features pq-prover --test e2e --no-run
+        .github/scripts/build-node-reusing-base.py --wasm-only \
+          -- cargo build --profile release --features fast-runtime,metadata-hash -p node-subtensor
 
     # Runtime Checks builds the Python extension wheel in release mode with
     # default features (including pq-prover); warming its Rust crates here

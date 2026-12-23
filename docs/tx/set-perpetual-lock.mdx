@@ -15,7 +15,7 @@ illiquid until you switch back to decaying and the lock runs off.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_perpetual_lock`](/code/pallets/subtensor/src/macros/dispatches.rs#L2954-L2963) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_perpetual_lock`](/code/pallets/subtensor/src/macros/dispatches.rs#L2970-L2980) |
 
 ## Parameters
 
@@ -67,11 +67,12 @@ result = sub.execute_tool("set_perpetual_lock", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.set_perpetual_lock` — [`pallets/subtensor/src/macros/dispatches.rs#L2956`](/code/pallets/subtensor/src/macros/dispatches.rs#L2954-L2963):
+`SubtensorModule.set_perpetual_lock` — [`pallets/subtensor/src/macros/dispatches.rs#L2973`](/code/pallets/subtensor/src/macros/dispatches.rs#L2970-L2980):
 
 ```rust
 #[pallet::call_index(138)]
-#[pallet::weight(<T as Config>::WeightInfo::set_perpetual_lock())]
+#[pallet::weight(<T as Config>::WeightInfo::set_perpetual_lock()
+    .saturating_add(Pallet::<T>::lending_lock_change_weight()))]
 pub fn set_perpetual_lock(
     origin: OriginFor<T>,
     netuid: NetUid,
@@ -82,6 +83,6 @@ pub fn set_perpetual_lock(
 }
 ```
 
-Delegates to [`do_set_perpetual_lock`](/code/pallets/subtensor/src/staking/lock.rs#L574).
+Delegates to [`do_set_perpetual_lock`](/code/pallets/subtensor/src/staking/lock.rs#L685).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

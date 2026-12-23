@@ -118,4 +118,15 @@ fn an_empty_swap_leaves_lending_capacity_in_the_declaration() {
     );
     let fitted = <Runtime as pallet_subtensor::Config>::Lending::coldkey_swap_weight(fixed);
     assert!(fitted.any_gt(Weight::zero()));
+    let admitted = (0..=256u32)
+        .take_while(|&n| {
+            <Runtime as pallet_subtensor::Config>::Lending::coldkey_swap_actual_weight(n).ref_time()
+                <= fitted.ref_time()
+        })
+        .last()
+        .unwrap_or(0);
+    assert!(
+        admitted >= 25,
+        "coldkey swap lending budget must admit at least 25 positions, got {admitted}"
+    );
 }

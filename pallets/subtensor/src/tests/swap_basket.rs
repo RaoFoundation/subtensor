@@ -2047,6 +2047,35 @@ fn regression_basket_swapped_event_index_is_appended() {
     assert_eq!(call[0], 151);
 }
 
+// PROTECTED_REGRESSION: spec-601 event indices 182/183 must remain stable and BasketRedeemed must stay appended at 184; changes require explicit human approval.
+#[test]
+fn regression_basket_redeemed_event_index_is_appended() {
+    let lock_reduced = Event::<Test>::LendingBuyLongLockReduced {
+        coldkey: U256::from(1),
+        hotkey: U256::from(2),
+        netuid: NetUid::from(1),
+        amount: AlphaBalance::from(1),
+    }
+    .encode();
+    let owner_remark = Event::<Test>::SubnetOwnerRemark {
+        netuid: NetUid::from(1),
+        owner: U256::from(1),
+        remark: Vec::new(),
+    }
+    .encode();
+    let basket_redeemed = Event::<Test>::BasketRedeemed {
+        hotkey: U256::from(1),
+        coldkey: U256::from(2),
+        shares: 1,
+        tao: TaoBalance::from(1),
+        remaining_shares: 0,
+    }
+    .encode();
+    assert_eq!(lock_reduced[0], 182);
+    assert_eq!(owner_remark[0], 183);
+    assert_eq!(basket_redeemed[0], 184);
+}
+
 // =============================================================================
 // Documented weaknesses (calibration pass on PR #3150)
 //

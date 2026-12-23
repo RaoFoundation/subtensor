@@ -32,7 +32,7 @@ for attempt in $(seq 1 "${SYNC_ATTEMPTS}"); do
   if target/release/node-subtensor build-patched-spec \
     --base-path "${CLONE_DIR}" \
     --chain chainspecs/raw_spec_finney.json \
-    --bootnodes /dns/bootnode.finney.chain.opentensor.ai/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC \
+    --bootnodes /dns/bootnode.finney.bittensor.com/tcp/30333/ws/p2p/12D3KooWRwbMb85RWnT8DSXSYMWQtuDwh4LJzndoRrTDotTR5gDC \
     --sync-timeout-sec "${SYNC_TIMEOUT_SEC}" \
     --output "${CHAINSPEC_FILE}"; then
     exit 0

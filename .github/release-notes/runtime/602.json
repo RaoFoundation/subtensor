@@ -1,0 +1,16 @@
+{
+  "kind": "runtime",
+  "spec_version": 602,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v602-upgrade/page.tsx",
+  "public_path": "/releases/v602-upgrade",
+  "audiences": [
+    "stakers",
+    "validators",
+    "subnet owners",
+    "miners and validators",
+    "wallets and indexers",
+    "node operators",
+    "SDK developers"
+  ],
+  "summary": "Release 602 advances the runtime from spec 601 to spec 602 (keeping transaction version 3) on top of the shipped Release 601 changes (locked-alpha buy-long collateral, bounded wallet positions, configurable native and swap fees, dynamic congestion pricing, and block-author fee payment). It adds direct beta-basket redemption via SubtensorModule::redeem_basket (call index 182), burning an exact raw share count or all owed shares from one validator's basket into the caller's free TAO balance while leaving root stake, withdrawal holds, and deferred dividends untouched, together with BetaBasketRuntimeApi v6 get_basket_redeem_preview, BasketRedeemed events (appended at index 184, preserving LendingBuyLongLockReduced at 182 and SubnetOwnerRemark at 183), StakeManagementCalls proxy access, staking fee discount parity, and basket-only StakingHotkeys cleanup on root hotkey swaps. It also refunds the fee on successful direct close_gamma_deposit calls, fixes MEV Shield skipped-slot carrier decryption by checking the author's own current key (snapshotted atomically with its decapsulation key) and calling report_invalid (and starts the fourth localnet authority), fixes basket read APIs, claim previews, and metagraph checks, caches the registration decay factor while skipping at-floor subnets, and fixes node SQLite cache_size KiB conversion and --sealing interval=<ms> parsing. Python SDK 11.3.17 / bittensor-core 0.1.24 and the TypeScript SDK add redeem_basket, basket_redeem_preview, btcli root redeem, bare 40-hex EVM transfer routing, bytesN precompile length checks, duplicate/order-preserving batched storage queries, browser WASM packaging, machine-readable *_rao quote fields, and metadata-snapshot catalog parity tests."
+}

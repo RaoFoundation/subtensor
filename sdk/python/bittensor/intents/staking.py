@@ -15,7 +15,7 @@ from .._policy import evaluate_policy
 from ..balance import Balance
 from ..result import BittensorError
 from ..signing import public_view
-from ._money import ALL, Money, alpha_amount, call_amount
+from ._money import ALL, Money, alpha_amount, beta_amount, call_amount
 from ._shared import policy_arguments
 from .base import BuiltCall, Intent, IntentPreflight
 from .registry import register
@@ -1850,6 +1850,56 @@ class StakeIntoBasket(Intent):
         from ._shared import spend
 
         return spend(self)
+
+
+@register
+@dataclass
+class RedeemBasket(Intent):
+    """Redeem basket shares (beta) from one validator's fund directly to free TAO.
+
+    Burns ``shares`` beta (1 beta = 10^9 raw units; bought and earned beta share one
+    balance) or ``"all"`` for the full owed balance at execution, sells the matching
+    pro-rata fraction of every non-dust holding, and credits realized TAO to your
+    coldkey's free balance. Root stake, the root withdrawal hold, and separately owed
+    deferred dividends stay untouched. Preview an exact slice with ``basket_redeem_preview``.
+    """
+
+    op = "redeem_basket"
+    signer = "coldkey"
+    wraps = (("SubtensorModule", "redeem_basket"),)
+    mev_shield_default = True
+    all_amount_fields: ClassVar[tuple[str, ...]] = ("shares",)
+
+    hotkey_ss58: str = field(metadata={"help": "Validator whose basket shares to redeem."})
+    shares: Money = field(
+        default=ALL,
+        metadata={"help": "Beta shares to redeem (1 beta = 10^9 raw units), or `all`."},
+    )
+    min_tao_out: Money = field(
+        default=0,
+        metadata={
+            "help": "Minimum TAO credited to free balance "
+            "(`BasketMinOutNotMet` below it; 0 disables)."
+        },
+    )
+
+    def __post_init__(self):
+        self.shares = beta_amount(self.shares, allow_all=True)
+        self.min_tao_out = call_amount(self.min_tao_out, self.wraps[0], "min_tao_out", netuid=0)
+
+    async def build(self, substrate, wallet: Any):
+        return await _compose_policy_staking(
+            substrate, self.op, policy_arguments(self), hotkey=self.hotkey_ss58
+        )
+
+    def summary(self) -> str:
+        qty = "ALL β" if self.shares == ALL else f"{self.shares} β"
+        floor = cast(Balance, self.min_tao_out)
+        note = f" (at least {floor} out)" if floor.rao > 0 else ""
+        return f"redeem {qty} from {self.hotkey_ss58}'s basket to free TAO{note}"
+
+    def affects_all_subnets(self) -> bool:
+        return True
 
 
 @register

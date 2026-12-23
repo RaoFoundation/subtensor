@@ -3775,7 +3775,6 @@ fn test_coinbase_inject_and_maybe_swap_reverts_excess_tao_deposit_on_swap_failur
             .is_err()
         );
 
-        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
         let chain_before = Balances::free_balance(subnet_account);
         let subnet_tao_before = SubnetTAO::<Test>::get(netuid);
@@ -3792,7 +3791,13 @@ fn test_coinbase_inject_and_maybe_swap_reverts_excess_tao_deposit_on_swap_failur
         assert_eq!(Balances::free_balance(subnet_account), chain_before);
         assert_eq!(SubnetTAO::<Test>::get(netuid), subnet_tao_before);
         assert_eq!(SubnetExcessTao::<Test>::get(netuid), TaoBalance::ZERO);
-        assert_eq!(TotalIssuance::<Test>::get(), total_issuance_before);
+        // Default TaoRemovalMode::Burn: the refunded excess credit is burned, which lowers
+        // Balances issuance but leaves Subtensor TotalIssuance at the minted amount.
+        assert_eq!(
+            TotalIssuance::<Test>::get(),
+            total_issuance_before + tao_to_swap
+        );
+        assert_eq!(TotalTaoBurned::<Test>::get(), tao_to_swap);
         assert_eq!(Balances::total_issuance(), balances_issuance_before);
     });
 }

@@ -3,7 +3,7 @@ import { describeSuite } from "@moonwall/cli";
 import {
     addNewSubnetwork,
     addStake,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getStake,
     startCall,
@@ -39,10 +39,12 @@ describeSuite({
                 const originColdkeyAddress = originColdkey.address;
                 const destinationColdkeyAddress = destinationColdkey.address;
 
-                await forceSetBalance(api, hotkey1Address);
-                await forceSetBalance(api, hotkey2Address);
-                await forceSetBalance(api, originColdkeyAddress);
-                await forceSetBalance(api, destinationColdkeyAddress);
+                await forceSetBalances(api, [
+                    hotkey1Address,
+                    hotkey2Address,
+                    originColdkeyAddress,
+                    destinationColdkeyAddress,
+                ]);
 
                 await sudoSetLockReductionInterval(api, 1);
                 // Create first subnet
@@ -105,9 +107,7 @@ describeSuite({
                 const originColdkeyAddress = originColdkey.address;
                 const destinationColdkeyAddress = destinationColdkey.address;
 
-                await forceSetBalance(api, hotkeyAddress);
-                await forceSetBalance(api, originColdkeyAddress);
-                await forceSetBalance(api, destinationColdkeyAddress);
+                await forceSetBalances(api, [hotkeyAddress, originColdkeyAddress, destinationColdkeyAddress]);
 
                 // Create subnet
                 const netuid = await addNewSubnetwork(api, hotkey, originColdkey);

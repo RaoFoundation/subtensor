@@ -3,35 +3,14 @@ use stp_shield::{Result as TraitResult, ShieldKeystore};
 
 /// A fixed (non-rotating) shield keystore for single-validator dev/manual-seal nodes.
 ///
-/// Uses the same ML-KEM-768 keypair for both `next_enc_key()` and `current_dec_key()`,
-/// bypassing the multi-validator key-rotation timing assumption. In a real multi-validator
-/// AURA chain, each validator builds every Kth block (K≥3), so the keystore rolls at the
-/// same cadence as the on-chain PendingKey pipeline (2-block delay). In single-validator
-/// manual-seal mode the keystore would roll on every block, drifting 2 pairs ahead of
-/// PendingKey. This keystore avoids that by keeping both keys from the same generated pair.
-///
-/// Construction: capture `next_enc_key()` from a fresh `MemoryShieldKeystore`, roll once
-/// so that key becomes current, then freeze. `current_dec_key()` delegates to the inner
-/// store (which now holds the matching pair), and `roll_for_next_slot()` is a no-op.
-pub struct DevShieldKeystore {
-    enc_key_bytes: Vec<u8>,
-    inner: MemoryShieldKeystore,
-}
+/// Announces and decrypts with the current pair of an inner `MemoryShieldKeystore` and never
+/// rolls it: in manual-seal mode every block is authored by this node, so rolling would move
+/// the decryption key ahead of the key users encrypt to.
+pub struct DevShieldKeystore(MemoryShieldKeystore);
 
 impl DevShieldKeystore {
-    #[allow(clippy::expect_used)]
     pub fn new() -> Self {
-        let inner = MemoryShieldKeystore::new();
-        let enc_key_bytes = inner
-            .next_enc_key()
-            .expect("MemoryShieldKeystore always has a next key");
-        inner
-            .roll_for_next_slot()
-            .expect("initial roll should not fail");
-        Self {
-            enc_key_bytes,
-            inner,
-        }
+        Self(MemoryShieldKeystore::new())
     }
 }
 
@@ -47,10 +26,44 @@ impl ShieldKeystore for DevShieldKeystore {
     }
 
     fn next_enc_key(&self) -> TraitResult<Vec<u8>> {
-        Ok(self.enc_key_bytes.clone())
+        self.0.current_enc_key()
+    }
+
+    fn current_enc_key(&self) -> TraitResult<Vec<u8>> {
+        self.0.current_enc_key()
     }
 
     fn current_dec_key(&self) -> TraitResult<Vec<u8>> {
-        self.inner.current_dec_key()
+        self.0.current_dec_key()
+    }
+
+    fn current_key_pair(&self) -> TraitResult<(Vec<u8>, TraitResult<Vec<u8>>)> {
+        self.0.current_key_pair()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_keystore_roll_promotes_next_enc_key_to_current() {
+        let ks = MemoryShieldKeystore::new();
+        let next = ks.next_enc_key().ok();
+        assert!(next.is_some());
+        assert_ne!(ks.current_enc_key().ok(), next);
+        assert!(ks.roll_for_next_slot().is_ok());
+        assert_eq!(ks.current_enc_key().ok(), next);
+    }
+
+    #[test]
+    fn dev_keystore_keeps_announced_and_current_enc_key_fixed() {
+        let ks = DevShieldKeystore::new();
+        let before = ks.current_enc_key().ok();
+        assert!(before.is_some());
+        assert_eq!(ks.next_enc_key().ok(), before);
+        assert!(ks.roll_for_next_slot().is_ok());
+        assert_eq!(ks.current_enc_key().ok(), before);
+        assert_eq!(ks.next_enc_key().ok(), before);
     }
 }

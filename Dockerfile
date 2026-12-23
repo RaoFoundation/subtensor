@@ -82,8 +82,10 @@ CMD ["--base-path", "/data"]
 ###############################################################################
 FROM base_builder AS local_builder
 
-# Build the workspace in release mode with the pow-faucet feature
-RUN cargo build --workspace --profile release --features "pow-faucet" \
+# Build the workspace in release mode with the pow-faucet feature. Published
+# images keep the default host tool build.
+RUN CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL=0 \
+  cargo build --workspace --profile release --features "pow-faucet" \
   && test -e /build/target/release/node-subtensor  # sanity-check
 
 ###############################################################################

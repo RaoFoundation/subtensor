@@ -153,17 +153,32 @@ pub(crate) fn create_and_compile(
 	#[cfg(feature = "metadata-hash")]
 	let raw_blob_path = match enable_metadata_hash {
 		Some(extra_info) => {
-			// When the metadata hash is enabled we need to build the runtime twice.
+			// The metadata hash is part of the runtime, so the runtime is linked twice.
+			// Pass 1 only computes the hash and its cdylib is discarded, so it is linked as
+			// fast as possible; every dependency `.rlib` still gets the exact profile. Pass 2
+			// links the blob at full optimization.
+			//
+			// The hash also is a compile time input of the runtime crate. Pass 1 uses the hash
+			// of the previous build of this project: if it still is the hash (a change that
+			// leaves the metadata alone), Pass 2 reuses all `.rlib`s and only links. The blob
+			// depends on the final hash alone, never on where Pass 1 got its value from.
+			let hash_file = project.join("metadata-hash");
+			let previous_hash = read_metadata_hash(&hash_file);
 			let raw_blob_path = build_bloaty_blob(
 				target,
 				&build_config.blob_build_profile,
 				&project,
 				default_rustflags,
 				cargo_cmd.clone(),
-				None,
+				previous_hash,
+				Some(match build_config.blob_build_profile {
+					Profile::Production => "lto=thin",
+					_ => "opt-level=0",
+				}),
 			);
 
 			let hash = crate::metadata_hash::generate_metadata_hash(&raw_blob_path, extra_info);
+			write_file_if_changed(hash_file, array_bytes::bytes2hex("0x", &hash));
 
 			build_bloaty_blob(
 				target,
@@ -172,6 +187,7 @@ pub(crate) fn create_and_compile(
 				default_rustflags,
 				cargo_cmd,
 				Some(hash),
+				None,
 			)
 		},
 		None => build_bloaty_blob(
@@ -180,6 +196,7 @@ pub(crate) fn create_and_compile(
 			&project,
 			default_rustflags,
 			cargo_cmd,
+			None,
 			None,
 		),
 	};
@@ -447,15 +464,21 @@ fn create_project_cargo_toml(
 
 	let mut wasm_workspace_toml = Table::new();
 
+	let build_override =
+		|opt_level: i64| Table::from_iter([("opt-level".to_string(), opt_level.into())]).into();
+
 	// Add different profiles which are selected by setting `WASM_BUILD_TYPE`.
 	let mut release_profile = Table::new();
 	release_profile.insert("panic".into(), "abort".into());
 	release_profile.insert("lto".into(), "thin".into());
+	// Unoptimized proc macros take seconds to expand a large pallet.
+	release_profile.insert("build-override".into(), build_override(3));
 
 	let mut production_profile = Table::new();
 	production_profile.insert("inherits".into(), "release".into());
 	production_profile.insert("lto".into(), "fat".into());
 	production_profile.insert("codegen-units".into(), 1.into());
+	production_profile.insert("build-override".into(), build_override(0));
 
 	let mut dev_profile = Table::new();
 	dev_profile.insert("panic".into(), "abort".into());
@@ -842,6 +865,12 @@ fn offline_build() -> bool {
 	env::var(OFFLINE).map_or(false, |v| v == "true")
 }
 
+/// The metadata hash recorded by the previous build of this project, if any.
+#[cfg(feature = "metadata-hash")]
+fn read_metadata_hash(path: &Path) -> Option<[u8; 32]> {
+	array_bytes::hex2array(fs::read_to_string(path).ok()?.trim()).ok()
+}
+
 /// Build the project and create the bloaty runtime blob.
 ///
 /// Returns the path to the generated bloaty runtime blob.
@@ -852,6 +881,7 @@ fn build_bloaty_blob(
 	default_rustflags: &str,
 	cargo_cmd: CargoCommandVersioned,
 	#[cfg(feature = "metadata-hash")] metadata_hash: Option<[u8; 32]>,
+	#[cfg(feature = "metadata-hash")] metadata_pass_codegen: Option<&str>,
 ) -> PathBuf {
 	let manifest_path = project.join("Cargo.toml");
 	let mut build_cmd = cargo_cmd.command();
@@ -904,6 +934,7 @@ fn build_bloaty_blob(
 		.env(crate::SKIP_BUILD_ENV, "");
 
 	let cargo_args = env::var(crate::WASM_BUILD_CARGO_ARGS).unwrap_or_default();
+	let mut has_rustc_separator = false;
 	if !cargo_args.is_empty() {
 		let Some(args) = shlex::split(&cargo_args) else {
 			build_helper::warning(format!(
@@ -912,6 +943,7 @@ fn build_bloaty_blob(
 			));
 			std::process::exit(1);
 		};
+		has_rustc_separator = args.iter().any(|arg| arg == "--");
 		build_cmd.args(args);
 	}
 
@@ -968,6 +1000,18 @@ fn build_bloaty_blob(
 	if let Some(c) = get_jobserver() {
 		c.configure(&mut build_cmd);
 	}
+
+	#[cfg(feature = "metadata-hash")]
+	if let Some(codegen) = metadata_pass_codegen {
+		if target == RuntimeTarget::Wasm && !has_rustc_separator {
+			// Override codegen only for the temporary Pass-1 cdylib; arguments after `--`
+			// apply only to the top-level crate, so dependency `.rlib` fingerprints
+			// remain identical for Pass 2's full link.
+			build_cmd.args(["--", "-C", codegen]);
+		}
+	}
+	#[cfg(not(feature = "metadata-hash"))]
+	let _ = has_rustc_separator;
 
 	println!("{}", colorize_info_message("Information that should be included in a bug report."));
 	println!("{} {:?}", colorize_info_message("Executing build command:"), build_cmd);

@@ -77,7 +77,9 @@ if [[ -z "$endpoint" ]]; then
 fi
 
 started=$(date -u +%s)
-if ! curl --fail --silent --connect-timeout 2 --max-time 180 \
+# On a miss the cache first downloads the artifact itself. If nothing arrives for
+# 30 s, GitHub is the faster way.
+if ! curl --fail --silent --connect-timeout 2 --max-time 180 --speed-limit 1 --speed-time 30 \
   --header "Authorization: Bearer $GH_TOKEN" \
   --dump-header "$tmp/headers" \
   --output "$tmp/artifact.zip" \

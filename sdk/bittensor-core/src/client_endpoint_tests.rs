@@ -1153,7 +1153,6 @@ fn shield_fee_cap_reprices_the_reserved_nonce_before_signing() {
     replies.push(("payment_queryInfo", Some(json!({"partialFee":"10"}))));
     replies.push(("payment_queryInfo", Some(json!({"partialFee":"2"}))));
     replies.push(("state_getRuntimeVersion", Some(version())));
-    replies.push(("state_getStorage", Some(json!(hex_prefixed(&key_bytes)))));
     replies.push(("system_accountNextIndex", Some(json!(62))));
     replies.extend(prepare());
     replies.push(("payment_queryInfo", Some(json!({"partialFee":"10"}))));
@@ -1392,5 +1391,67 @@ fn encoded_receipt_tracking_retires_only_included_authorizations() {
     assert!(client
         .assemble_external_extrinsic(&plan, &signature, None)
         .is_err());
+    worker.join().unwrap();
+}
+
+#[test]
+fn query_batch_preserves_duplicate_and_reordered_keys() {
+    let dummy = test_client(vec!["http://127.0.0.1:1".into()], HashMap::new());
+    let runtime = dummy.runtime().unwrap();
+    let info = storage_info(&runtime, "SubtensorModule", "NetworksAdded").unwrap();
+    let k1 = hex_prefixed(&runtime.storage_key(&info, &[Value::Uint(1)]).unwrap());
+    let k2 = hex_prefixed(&runtime.storage_key(&info, &[Value::Uint(2)]).unwrap());
+    let k3 = hex_prefixed(&runtime.storage_key(&info, &[Value::Uint(3)]).unwrap());
+    let expected_query = vec![k1.clone(), k2.clone(), k3.clone()];
+    let (endpoint, worker) = inspected_server(
+        vec![
+            (
+                "state_getRuntimeVersion",
+                Some(json!({"specVersion": 419, "transactionVersion": 1})),
+            ),
+            (
+                "state_queryStorageAt",
+                Some(json!([{
+                    "changes": [
+                        [k2.to_ascii_uppercase(), "0x00"],
+                        [k3, null],
+                        [k1, "0x01"]
+                    ]
+                }])),
+            ),
+        ],
+        move |request| {
+            if request["method"] == "state_queryStorageAt" {
+                let params = request["params"].as_array().unwrap();
+                assert_eq!(params[0], json!(expected_query));
+            }
+        },
+    );
+    let mut client = test_client(vec![endpoint], HashMap::from([(0, Instant::now())]));
+    client.runtime = dummy.runtime;
+    let out = client
+        .query_batch(
+            "SubtensorModule",
+            "NetworksAdded",
+            &[
+                vec![Value::Uint(1)],
+                vec![Value::Uint(2)],
+                vec![Value::Uint(1)],
+                vec![Value::Uint(3)],
+                vec![Value::Uint(2)],
+            ],
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        out,
+        vec![
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Bool(false),
+        ]
+    );
     worker.join().unwrap();
 }

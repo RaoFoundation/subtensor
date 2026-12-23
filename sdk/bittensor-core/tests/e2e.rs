@@ -101,7 +101,7 @@ macro_rules! intent_plan_test {
         #[test]
         fn $name() {
             let ctx = TestContext::new();
-            let netuid = ctx.owned_subnet();
+            let netuid = ctx.reusable_owned_subnet();
             let intent = sample_intent(&ctx, $op, netuid).expect("Rust SDK intent sample");
             let plan = ctx
                 .executor()
@@ -318,31 +318,69 @@ fn test_mev_shield_next_key_is_mlkem768() {
 #[test]
 fn test_submit_shielded_runs_full_pipeline() {
     let ctx = TestContext::new();
-    // Same NextKey race as `test_mev_shield_next_key_is_mlkem768`: the rotation
-    // inherent leaves NextKey unset until every localnet authority has authored
-    // and announced. Poll before submitting so the pipeline does not fail open
-    // with `MevShield.NextKey is unavailable`.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let key = ctx
-            .client
-            .query("MevShield", "NextKey", &[], None)
-            .expect("NextKey read");
-        if value_bytes(&key).is_some() {
-            break;
+    let bob_cold = ctx.bob.coldkey.ss58_address();
+    let bob_before = ctx.client.balance_rao(&bob_cold).expect("bob balance");
+    let amount = amount_tao(2);
+    let intent = transfer(bob_cold.clone(), amount);
+
+    // Localnet runs 250 ms slots, so an attempt that lands right across a slot
+    // rotation can still see a rotated key before reaching the proposer. Retry
+    // only while Bob's balance is unchanged, then require full carrier + inner
+    // execution.
+    let mut last_result = None;
+    for attempt in 0..5 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let key = ctx
+                .client
+                .query("MevShield", "NextKey", &[], None)
+                .expect("NextKey read");
+            if value_bytes(&key).is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "NextKey not announced within 30s before shielded submit (attempt {attempt})"
+            );
+            thread::sleep(Duration::from_millis(100));
         }
-        assert!(
-            Instant::now() < deadline,
-            "NextKey not announced within 30s before shielded submit"
+
+        let result = ctx
+            .executor()
+            .submit_shielded(&intent, &ctx.alice, None)
+            .expect("shielded pipeline returns a typed outcome");
+        if result.success {
+            assert_eq!(result.data.get("shielded"), Some(&Value::Bool(true)));
+            let bob_after = ctx.client.balance_rao(&bob_cold).expect("bob balance");
+            assert_eq!(
+                bob_after,
+                bob_before + amount,
+                "shielded transfer succeeded without crediting Bob"
+            );
+            return;
+        }
+        let bob_now = ctx.client.balance_rao(&bob_cold).expect("bob balance");
+        assert_eq!(
+            bob_now, bob_before,
+            "shielded transfer failed after crediting Bob: {result:#?}"
         );
-        thread::sleep(Duration::from_millis(250));
+        // The carrier either failed pool validation or landed without
+        // executing the inner call; reconcile Alice's reservation floor before
+        // retrying so an unused inner nonce does not create a future-pool gap.
+        wait_for_blocks(&ctx.client, 2);
+        let bob_reconciled = ctx.client.balance_rao(&bob_cold).expect("bob balance");
+        assert_eq!(
+            bob_reconciled, bob_before,
+            "shielded transfer landed asynchronously after failure outcome: {result:#?}"
+        );
+        ctx.client
+            .invalidate_nonce(&ctx.alice.coldkey.ss58_address())
+            .expect("invalidate nonce after reconciled shielded retry");
+        last_result = Some(result);
     }
-    let intent = transfer(ctx.bob.coldkey.ss58_address(), amount_tao(2));
-    let result = ctx
-        .executor()
-        .submit_shielded(&intent, &ctx.alice, None)
-        .expect("shielded pipeline returns a typed outcome");
-    assert!(!result.message.is_empty());
+
+    let result = last_result.expect("at least one shielded submission attempt");
+    assert_success(&result);
 }
 
 #[test]
@@ -1323,20 +1361,20 @@ fn test_gamma_lifecycle() {
         assert_success(&result);
         result
     };
+    let together = |calls: &[IntentCall]| execute_together(&ctx.client, calls, &ctx.alice);
     let sudo = |function: &str, params: Value| {
         let inner = ctx
             .client
             .compose_call("AdminUtils", function, &params)
             .expect("admin call composes");
-        let call = IntentCall::new(
+        IntentCall::new(
             "raw_sudo",
             SignerRole::Coldkey,
             "Sudo",
             "sudo",
             record([("call", bytes(inner))]),
         )
-        .raw();
-        execute(&call, &ctx.alice);
+        .raw()
     };
     let gamma = |function: &str, params: Value| {
         IntentCall::new(
@@ -1349,8 +1387,9 @@ fn test_gamma_lifecycle() {
     };
     let feed = || {
         let price = record([("price", u64v(TAO_USD_PRICE))]);
-        execute(&gamma("feed_tao_usd_price", price), &ctx.alice);
+        gamma("feed_tao_usd_price", price)
     };
+    let associate = |hotkey: &str| gamma("try_associate_hotkey", record([("hotkey", s(hotkey))]));
     let read = |method: &str, params: &[Value]| {
         ctx.client
             .runtime_call("GammaRuntimeApi", method, params, None)
@@ -1388,19 +1427,39 @@ fn test_gamma_lifecycle() {
         value_u128(field(&info, "deposit").expect("deposit"), "balance")
     };
 
-    sudo(
-        "sudo_set_admin_freeze_window",
-        record([("window", u16v(0))]),
-    );
-    sudo(
-        "sudo_set_tao_usd_price_oracle",
-        record([("oracle", s(alice.clone()))]),
-    );
-    feed();
-    sudo("sudo_set_gamma_enabled", record([("enabled", boolv(true))]));
+    let api_wallet = random_wallet();
+    let api_key = api_wallet.hotkey.ss58_address();
+    let moved_wallet = random_wallet();
+    let moved_key = moved_wallet.hotkey.ss58_address();
+    let staked_key = random_wallet().hotkey.ss58_address();
+
+    // Registering a subnet and starting it takes as long as the global set-up
+    // and the first price, and neither needs the other.
+    let netuid = thread::scope(|scope| {
+        let netuid = scope.spawn(|| ctx.owned_subnet());
+        together(&[
+            sudo(
+                "sudo_set_admin_freeze_window",
+                record([("window", u16v(0))]),
+            ),
+            sudo(
+                "sudo_set_tao_usd_price_oracle",
+                record([("oracle", s(alice.clone()))]),
+            ),
+            associate(&api_key),
+            associate(&moved_key),
+            associate(&staked_key),
+        ]);
+        // The price feed has to work before gamma is enabled.
+        execute(&feed(), &ctx.alice);
+        execute(
+            &sudo("sudo_set_gamma_enabled", record([("enabled", boolv(true))])),
+            &ctx.alice,
+        );
+        netuid.join().expect("owned subnet")
+    });
 
     // The owner enables its subnet.
-    let netuid = ctx.owned_subnet();
     let enable = IntentCall::new(
         "set_hyperparameter",
         SignerRole::Coldkey,
@@ -1408,7 +1467,6 @@ fn test_gamma_lifecycle() {
         "sudo_set_subnet_gamma_enabled",
         record([("netuid", u(netuid)), ("enabled", boolv(true))]),
     );
-    execute(&enable, &ctx.alice);
 
     // The owner's coldkey publishes the owner hotkey's service.
     let url = "https://example.com/services.json";
@@ -1423,8 +1481,8 @@ fn test_gamma_lifecycle() {
             ("url", bytes(url)),
         ]),
     );
-    let result = execute(&publish, &ctx.alice);
-    assert!(event_attributes(&result, "SubtensorModule", "ServiceSet").is_some());
+    let results = together(&[enable, publish]);
+    assert!(event_attributes(&results[1], "SubtensorModule", "ServiceSet").is_some());
     let published = ctx
         .client
         .query(
@@ -1440,15 +1498,6 @@ fn test_gamma_lifecycle() {
     );
 
     // Mint with TAO against the quote; the pool can move by a block's emission.
-    let api_wallet = random_wallet();
-    let api_key = api_wallet.hotkey.ss58_address();
-    execute(
-        &gamma(
-            "try_associate_hotkey",
-            record([("hotkey", s(api_key.clone()))]),
-        ),
-        &ctx.alice,
-    );
     let amount = amount_tao(10);
     let quote = read("sim_mint_gamma", &[u(netuid), u128v(amount)]);
     let quoted = as_u128(&tuple(field(&quote, "Ok").expect("quote"))[2]).expect("quoted gamma");
@@ -1471,27 +1520,23 @@ fn test_gamma_lifecycle() {
 
     let terms = |function: &str, name: &str, value: Value, hotkey: &str| {
         let params = record([("hotkey", s(hotkey)), ("netuid", u(netuid)), (name, value)]);
-        execute(&gamma(function, params), &ctx.alice);
+        gamma(function, params)
     };
-    terms(
-        "set_gamma_deposit_daily_spend_cap",
-        "daily_spend_cap",
-        u128v(GAMMA),
-        &api_key,
-    );
+    let alice_hot = ctx.alice.hotkey.ss58_address();
+    together(&[
+        terms(
+            "set_gamma_deposit_daily_spend_cap",
+            "daily_spend_cap",
+            u128v(GAMMA),
+            &api_key,
+        ),
+        // For the mint with stake at the end.
+        add_stake(alice_hot.clone(), netuid, amount_tao(10)),
+    ]);
     assert_eq!(spend(netuid, &api_wallet, GAMMA), GAMMA);
     assert_eq!(balance(netuid, &api_key), minted_gamma - GAMMA);
     assert_eq!(spent(netuid, &api_key), GAMMA);
 
-    let moved_wallet = random_wallet();
-    let moved_key = moved_wallet.hotkey.ss58_address();
-    execute(
-        &gamma(
-            "try_associate_hotkey",
-            record([("hotkey", s(moved_key.clone()))]),
-        ),
-        &ctx.alice,
-    );
     let moving = gamma(
         "move_gamma",
         record([
@@ -1513,11 +1558,14 @@ fn test_gamma_lifecycle() {
     assert_eq!(value_u128(daily_spend_cap, "cap"), GAMMA);
     assert_eq!(value_u128(terms_moved, "balance"), minted_gamma - GAMMA);
 
-    terms(
-        "set_gamma_deposit_daily_spend_cap",
-        "daily_spend_cap",
-        Value::Null,
-        &moved_key,
+    execute(
+        &terms(
+            "set_gamma_deposit_daily_spend_cap",
+            "daily_spend_cap",
+            Value::Null,
+            &moved_key,
+        ),
+        &ctx.alice,
     );
     assert_eq!(
         spend(netuid, &moved_wallet, minted_gamma - GAMMA),
@@ -1529,23 +1577,9 @@ fn test_gamma_lifecycle() {
         "close_gamma_deposit",
         record([("hotkey", s(moved_key.clone())), ("netuid", u(netuid))]),
     );
-    let result = execute(&close, &ctx.alice);
-    assert!(event_attributes(&result, "SubtensorModule", "GammaDepositClosed").is_some());
+    let results = together(&[close, feed()]);
+    assert!(event_attributes(&results[0], "SubtensorModule", "GammaDepositClosed").is_some());
 
-    let alice_hot = ctx.alice.hotkey.ss58_address();
-    execute(
-        &add_stake(alice_hot.clone(), netuid, amount_tao(10)),
-        &ctx.alice,
-    );
-    feed();
-    let staked_key = random_wallet().hotkey.ss58_address();
-    execute(
-        &gamma(
-            "try_associate_hotkey",
-            record([("hotkey", s(staked_key.clone()))]),
-        ),
-        &ctx.alice,
-    );
     let alpha = amount_tao(1);
     assert!(field(
         &read("sim_mint_gamma_with_stake", &[u(netuid), u128v(alpha)]),

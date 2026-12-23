@@ -406,9 +406,9 @@ mod errors {
         /// [`crate::BasketLiquidityCap`] allows as a share of that subnet's alpha reserve.
         /// Trade a smaller amount or pick a deeper pool.
         BasketLiquidityCapExceeded,
-        /// The `swap_basket` buy leg credited less than the caller's `min_amount_out`
-        /// (destination alpha, or TAO when the destination is root). The trade rolled
-        /// back. Re-quote and retry, or lower the floor.
+        /// A basket operation credited less than the caller's minimum output floor
+        /// (`min_amount_out` on `swap_basket` or `min_tao_out` on `redeem_basket`).
+        /// The call rolled back. Re-quote and retry, or lower the floor.
         BasketMinOutNotMet,
         /// A `swap_basket_many` call contained no trade legs. Submit at least one leg;
         /// the bounded call argument enforces the maximum at decode time.
@@ -531,5 +531,7 @@ mod errors {
         InvalidPoolLiquidityTaxBps,
         /// Staker-yield EMA half-life must be at least one block.
         InvalidStakerYieldHalfLife,
+        /// The subnet owner remark exceeds the maximum allowed byte length (256 bytes).
+        SubnetOwnerRemarkTooLong,
     }
 }

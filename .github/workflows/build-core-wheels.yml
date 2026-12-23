@@ -47,6 +47,13 @@ on:
           runners; non-publishing PR checks pass a self-hosted label.
         type: string
         default: '"ubuntu-latest"'
+      cache-build:
+        description: >-
+          Restore and save a cached Cargo target/ between runs. Only for
+          non-publishing PR checks; publishing callers leave it false so
+          released wheels build from scratch.
+        type: boolean
+        default: false
       built-marker-key:
         description: >-
           Cache key prefix of a marker recording that a leg already built
@@ -122,6 +129,7 @@ jobs:
       # that the CentOS-based manylinux images strip from their minimal perl;
       # the Ubuntu-based rust-cross images used for cross targets have a full
       # perl and take the no-op branch.
+      # Nothing comes from EPEL, whose index can take minutes to download.
       #
       # manylinux 2_28 for aarch64: the manylinux2014 toolchains are too old
       # for ring's ARMv8 assembly (#error "ARM assembler must define
@@ -129,10 +137,11 @@ jobs:
       # modern gcc. x86_64 stays on auto (manylinux2014) for the wider glibc
       # floor.
       # Manylinux builds run inside an isolated container without R2 sccache
-      # access; cache Cargo target artifacts across runs keyed by Cargo.lock
-      # and rust-toolchain.toml.
+      # access; PR checks (cache-build) cache Cargo target artifacts across
+      # runs keyed by Cargo.lock and rust-toolchain.toml. Publishing builds
+      # start from scratch.
       - name: Cache Cargo build artifacts (Linux)
-        if: steps.built.outputs.cache-hit != 'true'
+        if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -151,6 +160,8 @@ jobs:
           # archive target/ cleanly.
           RUNNER_ALLOW_RUNASROOT: ${{ matrix.target == 'x86_64' && '1' || '' }}
           CARGO_INCREMENTAL: "0"
+          # Published wheels keep the default host tool build.
+          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         with:
           working-directory: sdk/bittensor-core-py
           command: build
@@ -159,7 +170,7 @@ jobs:
           manylinux: ${{ matrix.target == 'aarch64' && '2_28' || 'auto' }}
           before-script-linux: |
             if command -v yum >/dev/null && ! perl -MIPC::Cmd -e 1 2>/dev/null; then
-              yum install -y perl-core
+              yum install -y --disablerepo='epel*' perl-core
             fi
 
       - uses: actions/upload-artifact@v4
@@ -349,7 +360,7 @@ jobs:
       # pyo3/extension-module is listed again because CLI features replace
       # the pyproject [tool.maturin] features.
       - name: Cache Cargo build artifacts (macOS)
-        if: steps.built.outputs.cache-hit != 'true'
+        if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -364,6 +375,8 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         env:
           CARGO_INCREMENTAL: "0"
+          # Published wheels keep the default host tool build.
+          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         with:
           working-directory: sdk/bittensor-core-py
           command: build

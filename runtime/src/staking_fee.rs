@@ -147,6 +147,11 @@ fn staking_walks(call: &RuntimeCall) -> u64 {
         RuntimeCall::SubtensorModule(subtensor_call) => {
             pallet_subtensor::Pallet::<Runtime>::declared_staking_hotkeys_walks(subtensor_call)
         }
+        RuntimeCall::Lending(
+            pallet_lending::Call::open_short_with_root_stake { .. }
+            | pallet_lending::Call::open_long { .. }
+            | pallet_lending::Call::open_buy_long { .. },
+        ) => 1,
         _ => 0,
     }
 }
@@ -180,6 +185,17 @@ fn claim_discount(call: &RuntimeCall) -> Weight {
             pallet_subtensor::Pallet::<Runtime>::root_claim_hotkey_declared_weight_for(hotkey)
                 .saturating_sub(root_claim_fee_weight(ROOT_CLAIM_FEE_ALLOWANCE))
         }
+        RuntimeCall::SubtensorModule(SubtensorCall::redeem_basket { hotkey, shares, .. }) => {
+            // Same per-fund declaration as `claim_root_with_hotkey` plus wallet transfer and
+            // bounded cleanup overhead; bill the same 4-unit allowance plus fixed payout work.
+            // `Some(0)` declares 1 read, so saturating_sub naturally yields zero discount.
+            pallet_subtensor::Pallet::<Runtime>::redeem_basket_declared_weight_for(hotkey, *shares)
+                .saturating_sub(
+                    root_claim_fee_weight(ROOT_CLAIM_FEE_ALLOWANCE).saturating_add(
+                        pallet_subtensor::Pallet::<Runtime>::redeem_basket_payout_weight(),
+                    ),
+                )
+        }
         _ => Weight::zero(),
     }
 }
@@ -207,6 +223,22 @@ pub fn leaf_fee_weight(call: &RuntimeCall, declared: Weight) -> Weight {
             RuntimeCall::SubtensorModule(SubtensorCall::root_register { .. }) => {
                 <Runtime as frame_system::Config>::DbWeight::get().reads(2)
             }
+            RuntimeCall::SubtensorModule(
+                SubtensorCall::lock_stake { .. } | SubtensorCall::add_stake_and_lock { .. },
+            )
+            | RuntimeCall::Lending(
+                pallet_lending::Call::open_long { .. } | pallet_lending::Call::open_buy_long { .. },
+            ) => {
+                // `staking_scan_discount` already discounts `MAX_STAKING_HOTKEYS -
+                // STAKING_HOTKEYS_FEE_ALLOWANCE` entries; preserve the pre-walk fee
+                // baseline for the remaining `STAKING_HOTKEYS_FEE_ALLOWANCE` entries
+                // while keeping the full walk bound in dispatch weight.
+                pallet_subtensor::Pallet::<Runtime>::staking_hotkeys_walk_bound()
+                    .saturating_sub(staking_scan_discount(call))
+            }
+            RuntimeCall::AdminUtils(pallet_admin_utils::Call::sudo_set_sn_owner_hotkey {
+                ..
+            }) => pallet_subtensor::Pallet::<Runtime>::set_sn_owner_hotkey_locks_weight_bound(),
             RuntimeCall::SubtensorModule(
                 SubtensorCall::register_network { .. }
                 | SubtensorCall::register_network_with_identity { .. },
@@ -628,6 +660,41 @@ mod tests {
             ));
             let large_quote = query_info(&call, &large_info, 100, false);
             assert_eq!(large_quote.weight, large_info.total_weight());
+            assert_eq!(large_quote.partial_fee, empty_quote.partial_fee);
+            assert_eq!(
+                discount(&call),
+                large_info
+                    .call_weight
+                    .saturating_sub(extension())
+                    .saturating_sub(fee_weight)
+            );
+        });
+    }
+
+    #[test]
+    fn redeem_basket_quote_does_not_depend_on_the_fund_size() {
+        new_test_ext().execute_with(|| {
+            let hotkey = AccountId::from([2_u8; 32]);
+            let fee_weight = root_claim_fee_weight(ROOT_CLAIM_FEE_ALLOWANCE)
+                .saturating_add(SubtensorModule::redeem_basket_payout_weight());
+            let call = RuntimeCall::SubtensorModule(SubtensorCall::redeem_basket {
+                hotkey: hotkey.clone(),
+                shares: None,
+                min_tao_out: Balance::ZERO,
+            });
+            let empty_info = call.get_dispatch_info();
+            let empty_quote = query_info(&call, &empty_info, 100, false);
+
+            for netuid in 1..=200u16 {
+                pallet_subtensor::PendingBasketDeposits::<Runtime>::insert(
+                    &hotkey,
+                    NetUid::from(netuid),
+                    AlphaBalance::new(1),
+                );
+            }
+            let large_info = call.get_dispatch_info();
+            assert!(large_info.call_weight.ref_time() > empty_info.call_weight.ref_time() * 20);
+            let large_quote = query_info(&call, &large_info, 100, false);
             assert_eq!(large_quote.partial_fee, empty_quote.partial_fee);
             assert_eq!(
                 discount(&call),

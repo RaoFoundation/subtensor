@@ -5,6 +5,7 @@ const { Balance } = require('../dist/balance')
 const emission = require('../dist/emission-weights')
 const { fetchMetagraph, fetchCommitments } = require('../dist/metagraph')
 const { projectLock, blocksUntilConviction } = require('../dist/reads/locks')
+const { pythonCatalogSnapshot } = require('./python-catalog-snapshot.cjs')
 
 function view({ queries = {}, maps = {}, runtime = {}, constants = {}, block = 100, seconds = 12 } = {}) {
   const calls = []
@@ -31,8 +32,9 @@ function view({ queries = {}, maps = {}, runtime = {}, constants = {}, block = 1
   return pinned
 }
 
-test('132 Python read contracts have concrete typed handlers and validate parameters', async () => {
-  assert.equal(READ_CATALOG.length, 132)
+test('Python read contracts have concrete typed handlers and validate parameters', async () => {
+  // Expected read names come from the Python read registry (sdk/python/bittensor/reads).
+  assert.deepEqual(READ_CATALOG.map(s => s.name).sort(), pythonCatalogSnapshot().reads)
   assert.deepEqual(READ_CATALOG.map(s => s.name).sort(), Object.keys(READ_HANDLERS).sort())
   await assert.rejects(dispatchRead(view(), 'does_not_exist'), /unknown read/)
   await assert.rejects(dispatchRead(view(), 'stake', {}), /missing parameter/)
@@ -153,6 +155,46 @@ test('basket turnover budget clamps available and computes refill in bigint', as
   assert.equal(result.refill_per_block_tao.rao, 12n)
 })
 
+test('basket redeem preview round-trips u64 bigint shares_raw through public dispatch', async () => {
+  const big = 9007199254740993n
+  let seen
+  const v = view({
+    runtime: {
+      'BetaBasketRuntimeApi.get_basket_redeem_preview': params => {
+        seen = params
+        return { hotkey: 'hot', owed_shares: big + 5n, shares: big, gross_tao: 100n, redeemable_tao: 95n, forfeited_tao_est: 5n, rows: 2, rows_to_sell: 1, dust_rows: 1, swept: 0 }
+      },
+    },
+  })
+  const result = await dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: big })
+  assert.deepEqual(seen, ['hot', 'cold', big])
+  assert.equal(result.shares_raw, big)
+  assert.equal(result.remaining_shares_raw, 5n)
+  assert.equal(result.redeemable_tao.rao, 95n)
+  const encoded = JSON.parse(JSON.stringify(result))
+  assert.equal(encoded.owed_shares_raw, String(big + 5n))
+  assert.equal(encoded.shares_raw, String(big))
+  assert.equal(encoded.remaining_shares_raw, '5')
+  await dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: 0n })
+  assert.deepEqual(seen, ['hot', 'cold', 0n])
+  await dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold' })
+  assert.deepEqual(seen, ['hot', 'cold', null])
+  await assert.rejects(dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: -1n }), /u64/)
+  await assert.rejects(dispatchRead(v, 'basket_redeem_preview', { hotkey_ss58: 'hot', coldkey_ss58: 'cold', shares_raw: 1n << 64n }), /u64/)
+})
+
+test('snapshotReadValue defines own __proto__ keys without mutating prototypes', () => {
+  const { snapshotReadValue } = require('../dist/reads')
+  const payload = JSON.parse('{"__proto__":{"polluted":true},"netuid":1}')
+  const snap = snapshotReadValue(payload)
+  assert.equal(Object.getPrototypeOf(snap), Object.prototype)
+  assert.equal(Object.hasOwn(snap, '__proto__'), true)
+  assert.deepEqual(Object.getOwnPropertyDescriptor(snap, '__proto__').value, { polluted: true })
+  assert.equal(snap.netuid, 1)
+  assert.equal(({}).polluted, undefined)
+  assert.equal(snap.polluted, undefined)
+})
+
 test('collateral reports exact headroom and needed work and survives deregistration', async () => {
   const v = view({ queries: { 'SubtensorModule.Owner': 'cold', 'SubtensorModule.MinerCollateral': { locked: 9007199254740997n, min_locked: 7n, earned: 2n, drain_ratio: { bits: 1n << 63n } } } })
   const result = await dispatchRead(v, 'miner_collateral', { netuid: 2, hotkey_ss58: 'hot' })
@@ -264,23 +306,27 @@ test('Node and snapshot namespaces expose snake and camel methods at the origina
   assert.equal(await snapshot.at(), snapshot)
   assert.equal(await client.neurons.hotkeyOwner('hot'), 'owner')
   assert.equal(await snapshot.neurons.hotkey_owner('hot'), 'owner')
-  assert.equal(client.reads().length, 132)
+  assert.deepEqual(client.reads().map(s => s.name).sort(), pythonCatalogSnapshot().reads)
   await client.close()
 })
 
 test('generated catalogs expose every metadata category and exact call parameter names', () => {
   const descriptors = require('../dist/descriptors')
-  const count = catalog => Object.values(catalog).reduce((sum, value) => sum + Object.keys(value).length, 0)
-  assert.equal(count(descriptors.storage), 580)
+  // Expected entries come from the committed Python metadata snapshot (sdk/python/bittensor/_generated).
+  const snapshot = pythonCatalogSnapshot()
+  const expectedItems = source => Object.fromEntries(Object.entries(source).map(([pallet, entries]) => [pallet, Object.fromEntries(entries.map(([key, container, name]) => [key, [container, name]]))]))
+  const actualItems = catalog => Object.fromEntries(Object.entries(catalog).map(([pallet, entries]) => [pallet, Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, [...value]]))]))
+  assert.deepEqual(actualItems(descriptors.storage), expectedItems(snapshot.storage))
   assert.deepEqual(descriptors.storage.Lending.ShortCapPrincipalTotal, ['Lending', 'ShortCapPrincipalTotal'])
   assert.deepEqual(descriptors.storage.LimitOrders.ApprovedOrders, ['LimitOrders', 'ApprovedOrders'])
   assert.equal(descriptors.storage.LimitOrders.OrderNonces, undefined)
   for (const name of ['SubnetGammaEmission', 'PendingGammaEmission', 'UnconvertedGammaEmission', 'SubnetGammaEmissionWhitelisted']) {
     assert.deepEqual(descriptors.storage.SubtensorModule[name], ['SubtensorModule', name])
   }
-  assert.equal(count(descriptors.constants), 150)
-  assert.equal(count(descriptors.runtimeApi), 167)
-  assert.equal(count(descriptors.calls), 434)
+  assert.deepEqual(actualItems(descriptors.constants), expectedItems(snapshot.constants))
+  assert.deepEqual(actualItems(descriptors.runtimeApi), expectedItems(snapshot.runtimeApi))
+  assert.deepEqual(Object.fromEntries(Object.entries(descriptors.calls).map(([pallet, calls]) => [pallet, Object.keys(calls)])), snapshot.calls)
+  assert.deepEqual(Object.fromEntries(descriptors.callDescriptors.map(entry => [entry.pallet + '.' + entry.function, [...entry.args]])), snapshot.callParams)
   assert.deepEqual(descriptors.calls.AdminUtils.sudo_set_subnet_emission_weights_v2(1, []), ['AdminUtils', 'sudo_set_subnet_emission_weights_v2', { netuid: 1, split: [] }])
   assert.deepEqual(descriptors.calls.AdminUtils.sudo_set_subnet_gamma_emission_whitelisted(2, true), ['AdminUtils', 'sudo_set_subnet_gamma_emission_whitelisted', { netuid: 2, whitelisted: true }])
   assert.deepEqual(descriptors.calls.SubtensorModule.announce_coldkey_swap('0x1234'), ['SubtensorModule', 'announce_coldkey_swap', { new_coldkey_hash: '0x1234' }])

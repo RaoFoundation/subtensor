@@ -1,4 +1,5 @@
-"""Shared golden-fixture access for the offline transport tests.
+"""Shared golden-fixture access for the offline transport tests, and a cached
+btcli command tree for the CLI tests.
 
 The fixture is a corpus recorded from a live localnet (see record_golden.py);
 ``golden_codec()`` rebuilds the codec purely from the raw metadata bytes it
@@ -13,11 +14,17 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+import typer.testing
+
 from bittensor._transport.codec import RuntimeCodec, strip_option_opaque_metadata
 
 # btcli takes option defaults from its config when it is imported, so the tests
 # name one before any of them imports it, never the user's own.
 os.environ["BTCLI_CONFIG"] = "/nonexistent/btcli.json"
+
+# CliRunner builds an app's whole command tree again on every invoke: ~0.4 s for
+# btcli, over ~2000 invokes. The tree is read-only, so build it once per app.
+typer.testing._get_command = lru_cache(maxsize=None)(typer.testing._get_command)
 
 GOLDEN_FIXTURE = Path(__file__).parent / "fixtures" / "golden.json"
 

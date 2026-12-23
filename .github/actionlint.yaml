@@ -7,3 +7,23 @@ self-hosted-runner:
     - ci-light
     - ci-standard
     - Benchmarking
+
+paths:
+  # actionlint 1.7.12 predates GitHub's `background` and `wait` step keywords.
+  # Remove these entries once a release accepts them.
+  .github/workflows/bittensor-ts-e2e.yml:
+    ignore:
+      - '^unexpected key "background" for step to run shell command\.'
+      - '^step must run script with "run" section or run action with "uses" section$'
+  .github/workflows/check-rust.yml:
+    ignore:
+      - '^unexpected key "background" for step to run shell command\.'
+      - '^step must run script with "run" section or run action with "uses" section$'
+  .github/workflows/check-bittensor-e2e-tests.yml:
+    ignore:
+      - '^unexpected key "background" for step to run shell command\.'
+      - '^step must run script with "run" section or run action with "uses" section$'
+  .github/workflows/runtime-checks.yml:
+    ignore:
+      - '^unexpected key "background" for step to run shell command\.'
+      - '^step must run script with "run" section or run action with "uses" section$'

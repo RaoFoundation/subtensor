@@ -3,7 +3,8 @@ title: Mainnet clone testing
 description: How CI sudo-upgrades a clone of live mainnet with your runtime, and how to reproduce it locally when it fails.
 ---
 
-Every PR runs the **Clone Upgrade Check** (`runtime-checks.yml`): it
+Every PR, and every push to `main` that could be released, runs the
+**Clone Upgrade Check** (`runtime-checks.yml`): it
 builds your proposed runtime, applies it to a local copy of *real mainnet
 state* via a sudo upgrade, then runs regression tests and the Python SDK
 metadata drift gate against the upgraded chain. This catches problems unit
@@ -68,6 +69,10 @@ To re-sync fresh mainnet state instead of reusing the cached spec, delete
 `start-local-clone.sh` wipes the chain database (`clones/mainnet-clone/`) on
 every start, so each run replays your upgrade from the cached state — restart
 the node to retry a failed upgrade from scratch.
+
+If your `spec_version` is not newer than the clone's, `System.set_code` refuses the
+upgrade. The script then replaces the runtime without that check: the regressions run
+on your runtime, but its migrations do not run. Bump `spec_version` to test those here.
 
 ### Running the SDK drift gate against the clone
 

@@ -4,9 +4,12 @@ name: Release Train
 # through the networks, gated by live smoke checks and environment approvals:
 #
 #   push to main
+#     ├─ "Main CI green?" (warning only, blocks nothing)
 #     ├─ build wasm once (srtool)
 #     │    └─ deploy devnet ── smoke-check devnet
 #     │         └─ deploy testnet ── smoke-check testnet ── publish SDK rc
+#     ├─ rebuild wasm on a GitHub-hosted runner at the same time
+#     │    └─ srtool verification (advisory, compares the two builds)
 #     └─ (after the srtool build) plan stable Python ── build stable dist
 #
 #   one `mainnet` approval starts three jobs together:
@@ -27,6 +30,15 @@ name: Release Train
 # Properties:
 #   - the runtime is built exactly once per train; promotion is a setCode
 #     extrinsic + a smoke suite, not a rebuild
+#   - srtool verification independently rebuilds the commit on a
+#     GitHub-hosted runner, with the srtool image built from source, and
+#     fails if the wasm differs; it is an advisory canary that blocks
+#     nothing, and dispatch can skip it (skip_srtool_verification)
+#   - ci-status is red when Check Rust, Runtime Checks, Bittensor E2E Test
+#     or Bittensor TS Checks did not pass for this commit (the middle two
+#     run on main only while a release is pending, and count as fine when
+#     there is nothing to release). It is a warning for the people approving
+#     deploys: nothing waits for it
 #   - the ship lever is the spec_version bump: merges without a bump build
 #     and then no-op at every deploy guard
 #   - human gates live in environment settings, not in this file: `devnet`
@@ -93,6 +105,11 @@ on:
   # Restarting a train mid-way = re-run failed jobs on the existing run
   # (the artifact is still attached); workflow_dispatch starts a fresh train.
   workflow_dispatch:
+    inputs:
+      skip_srtool_verification:
+        description: "Skip the advisory srtool verification build"
+        type: boolean
+        default: false
 
 concurrency:
   group: release-train
@@ -106,36 +123,76 @@ env:
 
 jobs:
   # ------------------------------------------------------------------
+  # Is main's CI green for this commit? A warning for the people
+  # approving deploys. No job may list this one in `needs`: a red result
+  # would then skip every later deploy, and re-running this check would
+  # re-run them.
+  # ------------------------------------------------------------------
+  ci-status:
+    name: Main CI green?
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # 20 minutes: the testnet approval normally appears 11 to 16 minutes
+      # after the train starts, and CI is normally done before that.
+      - name: Check main's CI workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_MINUTES: "20"
+        run: .github/scripts/release-train-ci-status.sh "$GITHUB_SHA"
+
+  # ------------------------------------------------------------------
   # Stage 0: build the runtime once, deterministically.
   # ------------------------------------------------------------------
   build:
     name: Srtool build (once per train)
-    runs-on: ci-docker-heavy
+    runs-on: ci-docker-srtool
     timeout-minutes: 120
+    permissions:
+      contents: read
     outputs:
       spec_version: ${{ steps.spec.outputs.spec_version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Read spec_version
         id: spec
         run: |
           spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
-          : ${spec:?could not parse spec_version}
-          echo "spec_version=$spec" >> $GITHUB_OUTPUT
+          : "${spec:?could not parse spec_version}"
+          echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
 
-      - name: Build srtool image
+      # The digest-pinned image from srtool-image.yml when it matches the
+      # current recipe, otherwise a source build. srtool verification never
+      # uses it.
+      - name: Prepare srtool image
+        env:
+          SRTOOL_USE_PREBUILT: "1"
         run: ./scripts/srtool/build-srtool-image.sh
 
       - name: Srtool build (deterministic, metadata-hash)
         run: |
           cd runtime && [ -L node-subtensor ] || ln -s . node-subtensor && cd ..
+          # Mount only the runner's pre-seeded crate/git caches into srtool's
+          # actual CARGO_HOME (/home/builder/cargo) without replacing the
+          # image's cargo/rustc binaries or exposing any host config.toml.
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
           docker run --rm --user root --platform=linux/amd64 \
             -e PACKAGE=node-subtensor-runtime \
             -e BUILD_OPTS="--features=metadata-hash" \
             -e PROFILE=production \
             -e CONST_RANDOM_SEED=subtensor-runtime \
-            -v "$HOME/.cargo":/cargo-home \
+            -v "$HOME/.cargo/registry":/home/builder/cargo/registry \
+            -v "$HOME/.cargo/git":/home/builder/cargo/git \
             -v "$(pwd)":/build \
             srtool bash -c "git config --global --add safe.directory /build && \
               /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \
@@ -146,7 +203,7 @@ jobs:
         run: |
           mkdir -p wasm
           wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
-          : ${wasm_path:?srtool wasm not found}
+          : "${wasm_path:?srtool wasm not found}"
           cp -v "$wasm_path" wasm/subtensor.wasm
           cp -v runtime/subtensor-digest.json wasm/subtensor-digest.json
 
@@ -156,6 +213,120 @@ jobs:
           path: wasm/
           if-no-files-found: error
           retention-days: 90
+
+  # The same srtool build again, alongside `build`, on a GitHub-hosted runner
+  # rather than the shared self-hosted class `build` runs on, with the srtool
+  # image built from source and a fresh cargo home. srtool-verification compares
+  # the two.
+  srtool-rebuild:
+    name: Srtool rebuild (GitHub-hosted)
+    if: ${{ !inputs.skip_srtool_verification }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    # Outputs, not an artifact: no other job of the run can replace them.
+    outputs:
+      spec_version: ${{ steps.spec.outputs.spec_version }}
+      wasm_sha256: ${{ steps.result.outputs.wasm_sha256 }}
+      digest_sha256: ${{ steps.result.outputs.digest_sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Read spec_version
+        id: spec
+        run: |
+          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
+          : "${spec:?could not parse spec_version}"
+          echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
+
+      # Never the prebuilt registry image: a tampered image must not be able
+      # to make both builds agree.
+      - name: Build srtool image from source
+        env:
+          SRTOOL_USE_PREBUILT: "0"
+        run: ./scripts/srtool/build-srtool-image.sh
+
+      - name: Srtool build (deterministic, metadata-hash)
+        run: |
+          cd runtime && [ -L node-subtensor ] || ln -s . node-subtensor && cd ..
+          mkdir -p "$RUNNER_TEMP/cargo-home"
+          docker run --rm --user root --platform=linux/amd64 \
+            -e PACKAGE=node-subtensor-runtime \
+            -e BUILD_OPTS="--features=metadata-hash" \
+            -e PROFILE=production \
+            -e CONST_RANDOM_SEED=subtensor-runtime \
+            -v "$RUNNER_TEMP/cargo-home":/cargo-home \
+            -v "$(pwd)":/build \
+            srtool bash -c "git config --global --add safe.directory /build && \
+              /srtool/build --app > /build/runtime/node-subtensor/srtool-output.log; \
+              code=\$?; [ \$code -ne 0 ] && cat /build/runtime/node-subtensor/srtool-output.log && exit \$code; \
+              tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
+
+      # The digest's tmsp fields are build timestamps; every other field is
+      # identical between identical builds.
+      - name: Report the result
+        id: result
+        run: |
+          set -euo pipefail
+          wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
+          : "${wasm_path:?srtool wasm not found}"
+          echo "wasm_sha256=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          jq -S 'walk(if type == "object" then del(.tmsp) else . end)' runtime/subtensor-digest.json | tee digest.json
+          echo "digest_sha256=$(sha256sum digest.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+  # Compares the rebuild with the artifact devnet and testnet received, which it
+  # downloads by the same name from the same output of `build` as they do.
+  # Advisory canary: signers should check it is green before approving mainnet.
+  # No job needs it, so a mismatch or a skip blocks nothing.
+  srtool-verification:
+    name: srtool verification
+    needs: [build, srtool-rebuild]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime-${{ needs.build.outputs.spec_version }}
+          path: train-wasm
+
+      - name: Compare with the train's runtime
+        env:
+          TRAIN_SPEC: ${{ needs.build.outputs.spec_version }}
+          SPEC: ${{ needs.srtool-rebuild.outputs.spec_version }}
+          verified: ${{ needs.srtool-rebuild.outputs.wasm_sha256 }}
+          verified_digest: ${{ needs.srtool-rebuild.outputs.digest_sha256 }}
+        run: |
+          set -euo pipefail
+          : "${verified:?the rebuild reported no hash}" "${verified_digest:?the rebuild reported no digest}"
+          train=$(sha256sum train-wasm/subtensor.wasm | cut -d ' ' -f 1)
+          {
+            echo "srtool verification (spec_version $SPEC): \`subtensor.wasm\` sha256"
+            echo
+            echo "- train build: \`$train\`"
+            echo "- GitHub-hosted build: \`$verified\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          if [ "$SPEC" != "$TRAIN_SPEC" ]; then
+            echo "::error::spec_version differs: train build $TRAIN_SPEC, GitHub-hosted build $SPEC"
+            status=1
+          fi
+          if [ "$verified" != "$train" ]; then
+            echo "::error::subtensor.wasm differs: train build sha256 $train, GitHub-hosted build sha256 $verified"
+            status=1
+          fi
+          jq -S 'walk(if type == "object" then del(.tmsp) else . end)' train-wasm/subtensor-digest.json > digest.json
+          if [ "$(sha256sum digest.json | cut -d ' ' -f 1)" != "$verified_digest" ]; then
+            cat digest.json
+            echo "::error::subtensor-digest.json differs beyond its build timestamps: the train build's is above, the GitHub-hosted build's in the log of its job"
+            status=1
+          fi
+          [ "$status" -eq 0 ] && echo "train build and GitHub-hosted build are identical: $verified"
+          exit "$status"
 
   # ------------------------------------------------------------------
   # Stage 1: devnet — automatic.
@@ -177,16 +348,18 @@ jobs:
       # This is what makes queued/stale trains no-op instead of failing.
       - name: Check whether an upgrade is needed
         id: guard
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
           chain=$(curl -sf -H "Content-Type: application/json" \
             -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
             "https://dev.chain.opentensor.ai" | jq -r '.result.specVersion')
-          : ${chain:?could not fetch devnet spec_version}
-          if [ "${{ needs.build.outputs.spec_version }}" -gt "$chain" ]; then
-            echo "should_deploy=true" >> $GITHUB_OUTPUT
+          : "${chain:?could not fetch devnet spec_version}"
+          if [ "$SPEC" -gt "$chain" ]; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           else
             echo "devnet already on $chain; skipping."
-            echo "should_deploy=false" >> $GITHUB_OUTPUT
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
           fi
 
       # Install without the deploy seed in scope, so dependency build code
@@ -284,16 +457,18 @@ jobs:
           path: wasm
       - name: Check whether an upgrade is needed
         id: guard
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
           chain=$(curl -sf -H "Content-Type: application/json" \
             -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
             "https://test.finney.opentensor.ai" | jq -r '.result.specVersion')
-          : ${chain:?could not fetch testnet spec_version}
-          if [ "${{ needs.build.outputs.spec_version }}" -gt "$chain" ]; then
-            echo "should_deploy=true" >> $GITHUB_OUTPUT
+          : "${chain:?could not fetch testnet spec_version}"
+          if [ "$SPEC" -gt "$chain" ]; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           else
             echo "testnet already on $chain; skipping."
-            echo "should_deploy=false" >> $GITHUB_OUTPUT
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
           fi
 
       # Install without the deploy seed in scope, so dependency build code
@@ -481,7 +656,7 @@ jobs:
       - name: Install uv
         run: |
           curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Set rc versions and pin native packages
         run: |
           sdk_version="${{ needs.rc-versions.outputs.sdk }}"
@@ -704,16 +879,18 @@ jobs:
           path: wasm
       - name: Check whether an upgrade is needed
         id: guard
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
           chain=$(curl -sf -H "Content-Type: application/json" \
             -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
             "https://entrypoint-finney.opentensor.ai" | jq -r '.result.specVersion')
-          : ${chain:?could not fetch mainnet spec_version}
-          if [ "${{ needs.build.outputs.spec_version }}" -gt "$chain" ]; then
-            echo "should_propose=true" >> $GITHUB_OUTPUT
+          : "${chain:?could not fetch mainnet spec_version}"
+          if [ "$SPEC" -gt "$chain" ]; then
+            echo "should_propose=true" >> "$GITHUB_OUTPUT"
           else
             echo "mainnet already on $chain; skipping."
-            echo "should_propose=false" >> $GITHUB_OUTPUT
+            echo "should_propose=false" >> "$GITHUB_OUTPUT"
           fi
       # Install without the deploy seed in scope, so dependency build code
       # cannot read the CI proposal signing key.

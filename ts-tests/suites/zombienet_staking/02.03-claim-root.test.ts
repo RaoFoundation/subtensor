@@ -7,6 +7,7 @@ import {
     addStake,
     claimRoot,
     forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getBasketClaimed,
     getBasketRate,
@@ -66,11 +67,13 @@ describeSuite({
                 const stakerColdkeyAddress = stakerColdkey.address;
 
                 // Fund all accounts
-                await forceSetBalance(api, owner1HotkeyAddress);
-                await forceSetBalance(api, owner1ColdkeyAddress);
-                await forceSetBalance(api, owner2HotkeyAddress);
-                await forceSetBalance(api, owner2ColdkeyAddress);
-                await forceSetBalance(api, stakerColdkeyAddress);
+                await forceSetBalances(api, [
+                    owner1HotkeyAddress,
+                    owner1ColdkeyAddress,
+                    owner2HotkeyAddress,
+                    owner2ColdkeyAddress,
+                    stakerColdkeyAddress,
+                ]);
 
                 // Disable admin freeze window to allow enabling subtoken for ROOT
                 await sudoSetAdminFreezeWindow(api, 0);
@@ -249,11 +252,13 @@ describeSuite({
                 const stakerColdkeyAddress = stakerColdkey.address;
 
                 // Fund all accounts
-                await forceSetBalance(api, owner1HotkeyAddress);
-                await forceSetBalance(api, owner1ColdkeyAddress);
-                await forceSetBalance(api, owner2HotkeyAddress);
-                await forceSetBalance(api, owner2ColdkeyAddress);
-                await forceSetBalance(api, stakerColdkeyAddress);
+                await forceSetBalances(api, [
+                    owner1HotkeyAddress,
+                    owner1ColdkeyAddress,
+                    owner2HotkeyAddress,
+                    owner2ColdkeyAddress,
+                    stakerColdkeyAddress,
+                ]);
 
                 // Disable admin freeze window to allow enabling subtoken for ROOT
                 await sudoSetAdminFreezeWindow(api, 0);

@@ -8,11 +8,12 @@
 
 use std::env;
 use std::net::ToSocketAddrs;
+use std::panic::resume_unwind;
 use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bittensor_core::client::{as_str, as_u128, field, Client, TxOutcome};
+use bittensor_core::client::{as_str, as_u128, field, Client, TxOutcome, TxSubmitOptions, TxWait};
 use bittensor_core::codec::extrinsic::{multisig_account_id, multisig_ss58};
 use bittensor_core::codec::Value;
 use bittensor_core::keys::{public_key_from_ss58, ss58_from_public, Keypair, CRYPTO_SR25519};
@@ -36,6 +37,7 @@ impl TestContext {
         let localnet = Localnet::start();
         let client = Client::connect(&localnet.endpoint)
             .unwrap_or_else(|error| panic!("connect {}: {error}", localnet.endpoint));
+        assert_expected_runtime(&client);
         let alice = Wallet::from_uris("//Alice", "//Alice//hot").expect("Alice dev wallet");
         let bob = Wallet::from_uris("//Bob", "//Bob//hot").expect("Bob dev wallet");
         Self {
@@ -53,6 +55,45 @@ impl TestContext {
     pub fn owned_subnet(&self) -> u16 {
         register_subnet(&self.client, &self.alice)
     }
+
+    /// Return an existing non-root subnet when running read-only planning tests
+    /// against a shared `E2E_ENDPOINT`, registering one once if none exists yet.
+    pub fn reusable_owned_subnet(&self) -> u16 {
+        if self._localnet.container_name.is_none() {
+            if let Some(netuid) = self
+                .client
+                .subnets(None)
+                .expect("subnets read")
+                .into_iter()
+                .map(|subnet| subnet.netuid)
+                .find(|&netuid| netuid > 0)
+            {
+                return netuid;
+            }
+        }
+        self.owned_subnet()
+    }
+}
+
+/// The node in the image may carry another commit's runtime. CI names the wasm it
+/// wants tested, so that no test can pass on any other.
+fn assert_expected_runtime(client: &Client) {
+    let path = env::var("LOCALNET_EXPECTED_RUNTIME").unwrap_or_default();
+    if path.is_empty() {
+        return;
+    }
+    let wasm = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let code_hash = client
+        .rpc_value(
+            "state_getStorageHash",
+            serde_json::json!([format!("0x{}", hex::encode(":code"))]),
+        )
+        .expect("runtime code hash read");
+    assert_eq!(
+        code_hash.as_str(),
+        Some(format!("0x{}", hex::encode(blake2_256(&wasm))).as_str()),
+        "the chain does not run {path}"
+    );
 }
 
 struct Localnet {
@@ -124,17 +165,21 @@ impl Localnet {
                 String::from_utf8_lossy(&logs.stdout),
                 String::from_utf8_lossy(&logs.stderr)
             );
-            if combined.contains("Imported #1") {
+            // Any of the four nodes can report the block; the tests talk to the
+            // one that serves port 9944.
+            if combined.contains("Imported #1")
+                && combined.contains("Running JSON-RPC server: addr=0.0.0.0:9944")
+            {
                 break;
             }
             if Instant::now() >= deadline {
                 let _ = Command::new("docker").args(["rm", "-f", &name]).output();
                 panic!(
-                    "localnet container {name} did not import block #1 within {}s\n{combined}",
+                    "localnet container {name} did not import block #1 or serve port 9944 within {}s\n{combined}",
                     LOCALNET_START_TIMEOUT.as_secs()
                 );
             }
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(Duration::from_millis(100));
         }
 
         let port = output(
@@ -190,6 +235,42 @@ pub fn assert_success(result: &TxOutcome) {
         "transaction failed: {} ({:?})\nevents: {:#?}",
         result.message, result.error, result.events
     );
+}
+
+/// Submits coldkey calls that do not wait for each other at the same time, so that
+/// they share one wait for finalization. Their nonces make the chain execute them
+/// in the order given. Every call must succeed; the outcomes keep that order.
+pub fn execute_together(client: &Client, calls: &[IntentCall], wallet: &Wallet) -> Vec<TxOutcome> {
+    let first_nonce = client
+        .reserve_nonces(&wallet.coldkey.ss58_address(), calls.len() as u64)
+        .expect("nonces reserve");
+    thread::scope(|scope| {
+        let pending: Vec<_> = calls
+            .iter()
+            .zip(first_nonce..)
+            .map(|(call, nonce)| {
+                scope.spawn(move || {
+                    let plan = Executor::new(client)
+                        .plan(call, wallet)
+                        .expect("call plans");
+                    let options = TxSubmitOptions {
+                        nonce: Some(nonce),
+                        wait: TxWait::Finalized,
+                        ..TxSubmitOptions::default()
+                    };
+                    let result = client
+                        .submit_with_cancel(&plan.call_data, &wallet.coldkey, options)
+                        .expect("call submits");
+                    assert_success(&result);
+                    result
+                })
+            })
+            .collect();
+        pending
+            .into_iter()
+            .map(|call| call.join().unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect()
+    })
 }
 
 pub fn amount_tao(tao: u128) -> u128 {

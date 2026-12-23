@@ -1,6 +1,6 @@
 import { evaluatePolicy } from '../policy'
 import { gammaFromUnits, gammaUnits, resolveGammaQuote } from '../gamma'
-import { type ReadView, missingMetadataFeature, api, st, integer, num, blockOf } from './base'
+import { type ReadView, missingMetadataFeature, api, st, integer, num, blockOf, withBigIntJson } from './base'
 
 export interface GammaBalanceRecord {
   netuid: number
@@ -17,7 +17,9 @@ export interface GammaDepositRecord {
 export interface GammaMintQuote {
   netuid: number
   alpha_burned: ReturnType<ReadView['balance']>
+  alpha_burned_rao: bigint
   tao_value: ReturnType<ReadView['balance']>
+  tao_value_rao: bigint
   gamma: string
 }
 export interface TaoUsdPrice {
@@ -40,7 +42,7 @@ function depositRecord(info: any): GammaDepositRecord {
 async function mintQuote(view: ReadView, method: string, netuid: number, amount: number | string): Promise<GammaMintQuote> {
   const result = await view.runtime(api('GammaRuntimeApi', method), [netuid, gammaUnits(amount)])
   const [alpha, tao, gamma] = await resolveGammaQuote(result, view.moduleError?.bind(view))
-  return { netuid, alpha_burned: view.balance(alpha, netuid), tao_value: view.balance(tao, 0), gamma: gammaFromUnits(gamma) }
+  return withBigIntJson({ netuid, alpha_burned: view.balance(alpha, netuid), alpha_burned_rao: alpha, tao_value: view.balance(tao, 0), tao_value_rao: tao, gamma: gammaFromUnits(gamma) })
 }
 
 /** Reads run on the block-pinned ReadView selected by dispatchRead. */

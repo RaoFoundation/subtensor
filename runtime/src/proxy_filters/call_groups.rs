@@ -36,10 +36,16 @@ use subtensor_macros::call_filter_group;
 use subtensor_runtime_common::{SMALL_ALPHA_TRANSFER_LIMIT, SMALL_TRANSFER_LIMIT};
 
 call_filter_group!(
-    SystemCalls,
+    SystemRemarkCalls,
     [
         RuntimeCall::System(SystemCall::remark),
         RuntimeCall::System(SystemCall::remark_with_event),
+    ]
+);
+
+call_filter_group!(
+    SystemAdminCalls,
+    [
         RuntimeCall::System(SystemCall::set_heap_pages),
         RuntimeCall::System(SystemCall::set_code),
         RuntimeCall::System(SystemCall::set_code_without_checks),
@@ -51,6 +57,8 @@ call_filter_group!(
         RuntimeCall::System(SystemCall::apply_authorized_upgrade),
     ]
 );
+
+pub(super) type SystemCalls = (SystemRemarkCalls, SystemAdminCalls);
 
 call_filter_group!(
     TimestampCalls,
@@ -262,6 +270,7 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::close_long),
         RuntimeCall::Lending(LendingCall::open_buy_long),
         RuntimeCall::Lending(LendingCall::close_buy_long),
+        RuntimeCall::Lending(LendingCall::close_buy_long_v2),
     ]
 );
 
@@ -446,7 +455,6 @@ call_filter_group!(
     [
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::add_stake_limit),
-        RuntimeCall::SubtensorModule(SubtensorCall::add_stake_and_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_limit),
         RuntimeCall::SubtensorModule(SubtensorCall::remove_stake_full_limit),
@@ -457,6 +465,7 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::swap_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::swap_stake_limit),
         RuntimeCall::SubtensorModule(SubtensorCall::stake_into_basket),
+        RuntimeCall::SubtensorModule(SubtensorCall::redeem_basket),
         RuntimeCall::SubtensorModule(SubtensorCall::add_collateral),
         RuntimeCall::SubtensorModule(SubtensorCall::set_min_collateral),
     ]
@@ -645,12 +654,13 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::set_service),]
 );
 
-// A subnet's public identity and token symbol.
+// A subnet's public identity, token symbol, and bounded owner remarks.
 call_filter_group!(
     SubnetIdentityCalls,
     [
         RuntimeCall::SubtensorModule(SubtensorCall::set_subnet_identity),
         RuntimeCall::SubtensorModule(SubtensorCall::update_symbol),
+        RuntimeCall::SubtensorModule(SubtensorCall::subnet_owner_remark),
     ]
 );
 
@@ -660,8 +670,9 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::start_call),]
 );
 
-// Stake conviction-lock lifecycle. Kept separate from general stake management
-// so it can be delegated through the least-privilege `Lock` proxy type.
+// Stake conviction-lock lifecycle on already-staked alpha. Kept separate from
+// general stake management so it can be delegated through the least-privilege
+// `Lock` proxy type without granting free-TAO spending authority.
 call_filter_group!(
     LockCalls,
     [
@@ -669,6 +680,16 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::move_lock),
         RuntimeCall::SubtensorModule(SubtensorCall::set_perpetual_lock),
     ]
+);
+
+// Combined stake-and-lock call: spends free TAO to acquire alpha and locks it.
+// Excluded from both `Lock` (must not spend free TAO) and `Staking` (must not
+// lock stake); admitted only by `NonTransfer`, `NonCritical`, and `Any`.
+call_filter_group!(
+    StakeAndLockCalls,
+    [RuntimeCall::SubtensorModule(
+        SubtensorCall::add_stake_and_lock
+    ),]
 );
 
 // pallet-subtensor calls that spend or destroy the signer's TAO or alpha
@@ -1077,6 +1098,7 @@ type SubtensorSplitCalls = (
     SubnetIdentityCalls,
     SubnetActivationCalls,
     LockCalls,
+    StakeAndLockCalls,
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,

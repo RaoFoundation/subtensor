@@ -61,22 +61,28 @@ grep -Fq 'npm run runtime:update:alice' "$HARNESS_LOG"
 grep -Fq 'npm run test:clone-regressions phase=pristine' "$HARNESS_LOG"
 grep -Fq 'stop-local-clone.sh ' "$HARNESS_LOG"
 if grep -Fq 'npm test' "$HARNESS_LOG"; then
-  echo "pristine phase unexpectedly ran remaining smoke tests" >&2
+  echo "pristine phase unexpectedly ran the smoke test" >&2
   exit 1
 fi
 
-run_phase remaining
+run_phase emission
 grep -Fq 'npm test phase=' "$HARNESS_LOG"
-grep -Fq 'npm run test:clone-regressions phase=remaining' "$HARNESS_LOG"
+grep -Fq 'npm run test:clone-regressions phase=emission' "$HARNESS_LOG"
+
+run_phase staking
+grep -Fq 'start-local-clone-and-wait.sh accelerated' "$HARNESS_LOG"
+grep -Fq 'npm run runtime:update:alice' "$HARNESS_LOG"
+grep -Fq 'npm run test:clone-regressions phase=staking' "$HARNESS_LOG"
 
 run_phase combined
 [[ $(grep -Fc 'start-local-clone-and-wait.sh accelerated' "$HARNESS_LOG") -eq 2 ]]
 grep -Fq "local-clone-checkpoint.sh restore $checkpoint" "$HARNESS_LOG"
 grep -Fq 'npm run test:clone-regressions phase=pristine' "$HARNESS_LOG"
-grep -Fq 'npm run test:clone-regressions phase=remaining' "$HARNESS_LOG"
+grep -Fq 'npm run test:clone-regressions phase=emission' "$HARNESS_LOG"
+grep -Fq 'npm run test:clone-regressions phase=staking' "$HARNESS_LOG"
 
 : > "$HARNESS_LOG"
-RUN_SDK_DRIFT=true "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" remaining
+RUN_SDK_DRIFT=true "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" emission
 grep -Fq 'uv sync --locked --all-extras --dev cwd=' "$HARNESS_LOG"
 grep -Fq 'uv run --no-sync python -m codegen.check --drift ws://127.0.0.1:9944' "$HARNESS_LOG"
 
@@ -85,14 +91,14 @@ wheel="$tmp/wheel/bittensor_core-0.1.0-cp310-abi3-linux_x86_64.whl"
 : > "$wheel"
 : > "$HARNESS_LOG"
 BITTENSOR_CORE_WHEEL_DIR="$tmp/wheel" RUN_SDK_DRIFT=true \
-  "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" remaining
+  "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" emission
 grep -Fq 'uv sync --locked --all-extras --dev --no-install-package bittensor-core cwd=' "$HARNESS_LOG"
 grep -Fq "uv pip install --python .venv --no-deps --reinstall-package bittensor-core $wheel" "$HARNESS_LOG"
 grep -Fq 'uv run --no-sync python -m codegen.check --drift ws://127.0.0.1:9944' "$HARNESS_LOG"
 rm "$wheel"
 : > "$HARNESS_LOG"
 if BITTENSOR_CORE_WHEEL_DIR="$tmp/wheel" RUN_SDK_DRIFT=true \
-    "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" remaining >/dev/null 2>&1; then
+    "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" emission >/dev/null 2>&1; then
   echo "a missing bittensor-core wheel did not fail the phase" >&2
   exit 1
 fi
@@ -105,7 +111,7 @@ fi
 # and must never let the drift check run against a broken environment.
 : > "$HARNESS_LOG"
 if MOCK_UV_FAIL=sync RUN_SDK_DRIFT=true \
-    "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" remaining >/dev/null 2>&1; then
+    "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" emission >/dev/null 2>&1; then
   echo "background SDK sync failure did not fail the phase" >&2
   exit 1
 fi
@@ -118,7 +124,7 @@ fi
 rm -f "$MOCK_NPM_STATE"
 MOCK_NPM_FAIL_ONCE=runtime:update:alice \
   RUN_SDK_DRIFT=false \
-  "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" remaining
+  "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" emission
 [[ $(grep -Fc 'npm run runtime:update:alice' "$HARNESS_LOG") -eq 2 ]]
 grep -Fq 'sleep 15' "$HARNESS_LOG"
 

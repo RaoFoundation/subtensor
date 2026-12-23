@@ -34,6 +34,41 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Emit a bounded (<= 256 bytes), per-subnet rate-limited remark scoped to `netuid`.
+    pub fn do_subnet_owner_remark(
+        who: &T::AccountId,
+        netuid: NetUid,
+        remark: alloc::vec::Vec<u8>,
+    ) -> DispatchResult {
+        ensure!(NetworksAdded::<T>::get(netuid), Error::<T>::SubnetNotExists);
+        ensure!(
+            SubnetOwner::<T>::get(netuid) == *who,
+            Error::<T>::NotSubnetOwner
+        );
+        ensure!(
+            remark.len() <= crate::MAX_SUBNET_OWNER_REMARK_BYTES,
+            Error::<T>::SubnetOwnerRemarkTooLong
+        );
+        let now = Self::get_current_block_as_u64();
+        let key = RateLimitKey::SubnetOwnerRemark(netuid);
+        let last_block = Self::get_rate_limited_last_block(&key);
+        ensure!(
+            crate::utils::rate_limiting::TransactionType::check_passes_rate_limit(
+                crate::SUBNET_OWNER_REMARK_RATE_LIMIT,
+                now,
+                last_block,
+            ),
+            Error::<T>::TxRateLimitExceeded
+        );
+        Self::set_rate_limited_last_block(&key, now);
+        Self::deposit_event(Event::SubnetOwnerRemark {
+            netuid,
+            owner: who.clone(),
+            remark,
+        });
+        Ok(())
+    }
+
     /// Ensure owner-or-root with a set of TransactionType rate checks (owner only).
     pub fn ensure_sn_owner_or_root_with_limits(
         o: OriginFor<T>,
@@ -950,25 +985,41 @@ impl<T: Config> Pallet<T> {
     /// * Update the SubnetOwnerHotkey storage.
     /// * Emits a SubnetOwnerHotkeySet event.
     pub fn set_subnet_owner_hotkey(netuid: NetUid, hotkey: &T::AccountId) -> DispatchResult {
+        Self::set_subnet_owner_hotkey_weighing(netuid, hotkey).map(|_| ())
+    }
+
+    /// O(1), weight-reporting variant of [`Self::set_subnet_owner_hotkey`].
+    ///
+    /// Rolls only the two hotkey aggregates on the outgoing and incoming hotkeys and records
+    /// `LastOwnerHotkeyLostBlock` so individual locks settle lazily on next touch. Never
+    /// rejects on locker count.
+    pub fn set_subnet_owner_hotkey_weighing(
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+    ) -> Result<frame_support::weights::Weight, sp_runtime::DispatchError> {
         // Ensure that hotkey is not a special account
         ensure!(
             Self::is_subnet_account_id(hotkey).is_none(),
             Error::<T>::CannotUseSystemAccount
         );
 
+        let now = Self::get_current_block_as_u64();
+        let had_owner = SubnetOwnerHotkey::<T>::contains_key(netuid);
         let old_hotkey = SubnetOwnerHotkey::<T>::get(netuid);
-        Self::roll_forward_subnet_owner_locks(netuid);
-        if *hotkey != old_hotkey {
-            let lockers: Vec<T::AccountId> =
-                LockingColdkeys::<T>::iter_key_prefix((netuid, hotkey)).collect();
-            for coldkey in lockers {
-                T::Lending::on_lock_policy_change(&coldkey, netuid, hotkey);
-            }
+        if had_owner && *hotkey != old_hotkey {
+            ensure!(
+                LastOwnerHotkeyPromotedBlock::<T>::get(netuid, &old_hotkey) != Some(now),
+                Error::<T>::TxRateLimitExceeded
+            );
         }
+        let weight = Self::roll_forward_subnet_owner_aggregates(netuid, &old_hotkey, hotkey);
         SubnetOwnerHotkey::<T>::insert(netuid, hotkey.clone());
+        if had_owner && *hotkey != old_hotkey {
+            LastOwnerHotkeyPromotedBlock::<T>::insert(netuid, hotkey, now);
+        }
         Self::retarget_auto_parent_on_owner_change(netuid, &old_hotkey, hotkey);
         Self::deposit_event(Event::SubnetOwnerHotkeySet(netuid, hotkey.clone()));
-        Ok(())
+        Ok(weight)
     }
 
     // Get the uid of the Owner Hotkey for a subnet.
@@ -1104,7 +1155,44 @@ impl<T: Config> Pallet<T> {
         if half_life == 0 {
             return 1u64 << 32; // 1.0
         }
+        if half_life == 1 {
+            return 1u64 << 31; // 0.5
+        }
 
+        // Approximate 2^32 * 2^(-1 / half_life) = 2^32 * exp(-ln(2) / half_life) in Q60,
+        // then verify the tight 1-ULP bracket against `pow_q32` so the returned value is
+        // bit-identical to the monotonic binary search over [0, 2^32].
+        const LN2_Q60: u64 = 799_144_290_325_165_979;
+        const STEPS: [u64; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let x60: u128 = u128::from(LN2_Q60.checked_div(u64::from(half_life)).unwrap_or(0));
+        let mut sum: u64 = 1u64 << 60;
+        let mut term: u64 = 1u64 << 60;
+        for (idx, &k) in STEPS.iter().enumerate() {
+            let prod: u64 = (u128::from(term).saturating_mul(x60) >> 60) as u64;
+            term = prod.checked_div(k).unwrap_or(0);
+            if (idx & 1) == 0 {
+                sum = sum.saturating_sub(term);
+            } else {
+                sum = sum.saturating_add(term);
+            }
+        }
+
+        let approx: u64 = sum >> 28;
+        let half_q32: u64 = 1u64 << 31;
+        let next: u64 = approx.saturating_add(1);
+
+        if Self::pow_q32(next, half_life) <= half_q32 {
+            if Self::pow_q32(next.saturating_add(1), half_life) > half_q32 {
+                return next;
+            }
+        } else if Self::pow_q32(approx, half_life) <= half_q32 {
+            return approx;
+        }
+
+        Self::decay_factor_q32_binary_search(half_life)
+    }
+
+    fn decay_factor_q32_binary_search(half_life: u16) -> u64 {
         let one_q32: u64 = 1u64 << 32;
         let half_q32: u64 = 1u64 << 31; // 0.5
 

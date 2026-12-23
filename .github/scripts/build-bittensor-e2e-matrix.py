@@ -2,15 +2,21 @@
 """Validate the Rust SDK E2E manifest and split every test into balanced shards.
 
 Shards are packed by expected duration (longest first onto the least-loaded
-shard). A manifest entry may carry a measured ``seconds`` hint; entries
-without one cost ``DEFAULT_SECONDS``, the typical single-test duration, so
-only outliers need a hint and new tests balance without one.
+shard). A manifest entry may carry a measured ``seconds`` hint: the median
+wall time of the test, including its localnet start. Entries without one cost
+``DEFAULT_SECONDS``, the median of the ``test_*`` hints, so new tests balance
+without one.
+
+``intent_*`` tests share one localnet per shard. Its start takes longer than
+all of them together, so they fill ``INTENT_SHARDS`` shards instead of being
+spread over every shard. Their hints leave the start out.
 
 Shards expected to take at least ``HEAVY_SHARD_SECONDS`` run on
 ``HEAVY_RUNNER``: the slowest test generates a RISC Zero proof, which is
-CPU-bound and sets the suite's wall clock on a 4-vCPU hosted runner. Hints
-come from the PR, so at most ``MAX_HEAVY_SHARDS`` shards are routed there.
-Shards without a ``runner`` use the workflow's default.
+CPU-bound and sets the suite's wall clock. Its hint stays at its time on a
+4-vCPU hosted runner to keep that routing. Hints come from the PR, so at most
+``MAX_HEAVY_SHARDS`` shards are routed there. Shards without a ``runner`` use
+the workflow's default.
 """
 
 from __future__ import annotations
@@ -21,12 +27,14 @@ import sys
 from pathlib import Path
 
 EXPECTED_TESTS = 112
-DEFAULT_SHARDS = 48
-DEFAULT_SECONDS = 35
+DEFAULT_SHARDS = 28
+DEFAULT_SECONDS = 14
+INTENT_SHARDS = 2
+INTENT_LOCALNET_SECONDS = 15
 MAX_SECONDS = 3600
 HEAVY_SHARD_SECONDS = 300
 MAX_HEAVY_SHARDS = 2
-HEAVY_RUNNER = "ci-docker-standard"
+HEAVY_RUNNER = "ci-docker-heavy"
 TEST_NAME = re.compile(r"^(?:intent|test)_[A-Za-z0-9_]+$")
 
 
@@ -70,12 +78,21 @@ def main() -> int:
     # Longest-processing-time-first packing. Ties break on manifest order and
     # shard index, so the matrix is deterministic for a given manifest. The
     # first `shard_count` placements each land on an empty shard.
+    intents = [index for index, name in enumerate(names) if name.startswith("intent_")]
+    units = [
+        ([index], costs[index])
+        for index, name in enumerate(names)
+        if not name.startswith("intent_")
+    ]
+    for bundle in (intents[offset::INTENT_SHARDS] for offset in range(INTENT_SHARDS)):
+        if bundle:
+            units.append((bundle, INTENT_LOCALNET_SECONDS + sum(costs[i] for i in bundle)))
     loads = [0] * shard_count
     members: list[list[int]] = [[] for _ in range(shard_count)]
-    for index in sorted(range(len(names)), key=lambda i: (-costs[i], i)):
+    for indices, cost in sorted(units, key=lambda unit: (-unit[1], unit[0][0])):
         shard = min(range(shard_count), key=lambda s: (loads[s], len(members[s]), s))
-        members[shard].append(index)
-        loads[shard] += costs[index]
+        members[shard].extend(indices)
+        loads[shard] += cost
 
     heavy = sorted(
         (s for s in range(shard_count) if loads[s] >= HEAVY_SHARD_SECONDS),

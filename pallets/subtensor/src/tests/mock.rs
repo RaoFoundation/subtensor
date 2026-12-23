@@ -830,6 +830,10 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
         false
     }
 
+    fn uses_staking_hotkey_weight() -> Weight {
+        Weight::zero()
+    }
+
     fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64) {
         (alloc::collections::BTreeMap::new(), 0)
     }
@@ -877,7 +881,7 @@ impl crate::staking::lending::LendingInterface<U256> for MockLending {
     ) {
     }
 
-    fn root_hotkey_swap_weight(_coldkey: &U256) -> Weight {
+    fn root_hotkey_swap_weight(_coldkey: &U256, _old_hotkey: &U256) -> Weight {
         Weight::zero()
     }
 

@@ -302,6 +302,28 @@ pub mod pallet {
         ValueQuery,
     >;
 
+    /// Total root stake locked across all hotkeys for `coldkey` by its open
+    /// root-collateral shorts. Maintained O(1) alongside `RootStakeLockedTotal` so
+    /// `total_root_stake_locked` is a single-key lookup instead of a prefix scan.
+    #[pallet::storage]
+    pub type ColdkeyRootStakeLockedTotal<T: Config> =
+        StorageMap<_, Blake2_128Concat, <T as frame_system::Config>::AccountId, u64, ValueQuery>;
+
+    /// Number of live positions of `coldkey` (root-collateral shorts, longs, and
+    /// buy-longs) that currently reference `hotkey`. Maintained O(1) on every open,
+    /// retire, move, hotkey swap, and coldkey swap so `uses_staking_hotkey` is an O(1)
+    /// single-key lookup instead of scanning all holder positions.
+    #[pallet::storage]
+    pub type HolderHotkeyUseCount<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        u32,
+        ValueQuery,
+    >;
+
     /// Every open long, by subnet and holder: one per coldkey per subnet. Keyed by the
     /// subnet first, as `Positions` is.
     #[pallet::storage]
@@ -374,6 +396,11 @@ pub mod pallet {
     /// Open positions on all subnets, shorts and longs together.
     #[pallet::storage]
     pub type TotalPositions<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// `(block_number, count)` of new positions opened in the current block, used to bound
+    /// per-block schedule spam at extrinsic admission so `on_initialize` stays atomic.
+    #[pallet::storage]
+    pub type OpensInBlock<T: Config> = StorageValue<_, (BlockNumberFor<T>, u32), ValueQuery>;
 
     /// The alpha the open shorts of a subnet sold and owe, in rao: the sum of their `q`,
     /// minted and lift-funded alike.
@@ -922,8 +949,10 @@ pub mod pallet {
         /// `Self::long_expiries_weight`). The keys the walks read are charged at the
         /// database weight (`Self::schedule_reads_weight`), the always-on slow cover price
         /// walk (`Self::short_slow_price_update_weight`), and the switch-gated pool records
-        /// (`Self::block_start_weight`). The hook has no upper bound fixed in advance: its
-        /// weight follows the positions that fire and the active trading subnets.
+        /// (`Self::block_start_weight`). Per-block due work is capped by
+        /// `MAX_DUE_EXPIRIES_PER_BLOCK` and `MAX_DUE_CHARGES_PER_BLOCK` so `on_initialize`
+        /// stays safely below `MAXIMUM_BLOCK_WEIGHT` without a global position-count DoS cap;
+        /// any remaining due items drain on the next block.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             // Room freed by closes in the previous block is available from this block.
             Self::clear_short_closed_counted_this_block();
@@ -1014,16 +1043,25 @@ pub mod pallet {
         /// `hotkey`, lifts `lifted_tao` and the matching alpha out of the pool and pays the
         /// TAO to the caller. The collateral is fixed here: it is never topped up.
         #[pallet::call_index(2)]
-        #[pallet::weight(<T as Config>::WeightInfo::open_long())]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::open_long()
+                .saturating_add(pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_bound())
+        )]
         pub fn open_long(
             origin: OriginFor<T>,
             netuid: NetUid,
             lifted_tao: u64,
             collateral_alpha: u64,
             hotkey: T::AccountId,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
-            Self::do_open_long(&who, netuid, lifted_tao, collateral_alpha, &hotkey)
+            let result = Self::do_open_long(&who, netuid, lifted_tao, collateral_alpha, &hotkey);
+            pallet_subtensor::Pallet::<T>::with_actual_weight(
+                result,
+                <T as Config>::WeightInfo::open_long().saturating_add(
+                    pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_actual(&who),
+                ),
+            )
         }
 
         /// Closes the caller's whole long on `netuid`: settles the accrued interest from the
@@ -1090,7 +1128,10 @@ pub mod pallet {
         /// locked with the collateral. The caller does not receive the TAO. Refused if the
         /// buy returns less than `min_alpha_out`.
         #[pallet::call_index(4)]
-        #[pallet::weight(<T as Config>::WeightInfo::open_buy_long())]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::open_buy_long()
+                .saturating_add(pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_bound())
+        )]
         pub fn open_buy_long(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -1098,15 +1139,21 @@ pub mod pallet {
             collateral_alpha: u64,
             hotkey: T::AccountId,
             min_alpha_out: u64,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
-            Self::do_open_buy_long(
+            let result = Self::do_open_buy_long(
                 &who,
                 netuid,
                 lifted_tao,
                 collateral_alpha,
                 &hotkey,
                 min_alpha_out,
+            );
+            pallet_subtensor::Pallet::<T>::with_actual_weight(
+                result,
+                <T as Config>::WeightInfo::open_buy_long().saturating_add(
+                    pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_actual(&who),
+                ),
             )
         }
 
@@ -1118,6 +1165,24 @@ pub mod pallet {
         pub fn close_buy_long(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
             let who = ensure_signed(origin)?;
             Self::do_close_buy_long(&who, netuid).map(|_| ())
+        }
+
+        /// Closes the caller's buying long with an opt-in free-TAO top-up cap (`max_tao_in`)
+        /// to cover any interest or principal shortfall when unlocked/sellable alpha is
+        /// insufficient to repay `lifted_tao` + accrued interest without burning conviction-locked
+        /// collateral.
+        #[pallet::call_index(22)]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::close_buy_long()
+                .saturating_add(T::DbWeight::get().reads_writes(2, 2))
+        )]
+        pub fn close_buy_long_v2(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            max_tao_in: u64,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_close_buy_long_with_max_tao(&who, netuid, max_tao_in).map(|_| ())
         }
 
         /// Turns buying longs on or off. Open buying longs keep closing, paying interest,
@@ -1185,7 +1250,10 @@ pub mod pallet {
         /// stake stays staked and keeps earning root dividends; only `collateral` of it is
         /// locked. Custody holds the proceeds (and a lift-funded short's lifted TAO) alone.
         #[pallet::call_index(20)]
-        #[pallet::weight(<T as Config>::WeightInfo::open_short_with_root_stake())]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::open_short_with_root_stake()
+                .saturating_add(pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_bound())
+        )]
         pub fn open_short_with_root_stake(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -1193,9 +1261,61 @@ pub mod pallet {
             collateral: u64,
             min_tao_out: u64,
             hotkey: T::AccountId,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
-            Self::do_open_short_with_root_stake(&who, netuid, q, collateral, min_tao_out, &hotkey)
+            let result = Self::do_open_short_with_root_stake(
+                &who,
+                netuid,
+                q,
+                collateral,
+                min_tao_out,
+                &hotkey,
+            );
+            pallet_subtensor::Pallet::<T>::with_actual_weight(
+                result,
+                <T as Config>::WeightInfo::open_short_with_root_stake().saturating_add(
+                    pallet_subtensor::Pallet::<T>::staking_hotkeys_walk_actual(&who),
+                ),
+            )
+        }
+    }
+}
+
+/// Maximum due expiries (shorts + longs combined) processed in one `on_initialize` hook.
+/// Remaining due expiries stay in `Schedule` and drain on the next block, keeping
+/// `Lending::on_initialize` safely below `MAXIMUM_BLOCK_WEIGHT` without a global position cap.
+pub const MAX_DUE_EXPIRIES_PER_BLOCK: usize = 64;
+
+/// Maximum due interest charges (shorts + longs combined) processed in one `on_initialize` hook.
+/// Remaining due charges stay in `Schedule` and drain on the next block.
+pub const MAX_DUE_CHARGES_PER_BLOCK: usize = 64;
+
+/// Per-block cap on newly opened lending positions, enforced at extrinsic admission so no
+/// single `END_SET_BLOCKS` expiry window can be spammed unboundedly.
+pub const MAX_OPENS_PER_BLOCK: u32 = 512;
+
+impl<T: Config> Pallet<T> {
+    pub(crate) fn inc_holder_hotkey_use(coldkey: &T::AccountId, hotkey: &T::AccountId) {
+        HolderHotkeyUseCount::<T>::mutate(coldkey, hotkey, |count| {
+            *count = count.saturating_add(1);
+        });
+    }
+
+    pub(crate) fn dec_holder_hotkey_use(coldkey: &T::AccountId, hotkey: &T::AccountId) {
+        HolderHotkeyUseCount::<T>::mutate_exists(coldkey, hotkey, |count| {
+            let next = count.unwrap_or(0).saturating_sub(1);
+            *count = (next > 0).then_some(next);
+        });
+    }
+
+    pub(crate) fn move_holder_hotkey_use(
+        coldkey: &T::AccountId,
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+    ) {
+        if old_hotkey != new_hotkey {
+            Self::dec_holder_hotkey_use(coldkey, old_hotkey);
+            Self::inc_holder_hotkey_use(coldkey, new_hotkey);
         }
     }
 }

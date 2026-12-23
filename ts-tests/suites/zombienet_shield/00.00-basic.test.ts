@@ -1,5 +1,12 @@
 import { beforeAll, describeSuite, expect } from "@moonwall/cli";
-import { checkRuntime, getCurrentKey, getNextKey, waitForFinalizedBlocks } from "../../utils";
+import {
+    checkRuntime,
+    getCurrentKey,
+    getNextKey,
+    waitForFinalizedBlocks,
+    waitForShieldKeysReady,
+    waitUntilBlockFinalized,
+} from "../../utils";
 import { subtensor } from "@polkadot-api/descriptors";
 import type { TypedApi } from "polkadot-api";
 
@@ -15,7 +22,7 @@ describeSuite({
 
             await checkRuntime(api);
 
-            await waitForFinalizedBlocks(api, 3);
+            await Promise.all([waitForShieldKeysReady(api), waitUntilBlockFinalized(api, 1)]);
         }, 120000);
 
         it({
