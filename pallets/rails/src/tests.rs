@@ -2996,6 +2996,48 @@ fn the_hub_sends_the_totals_of_many_tokens_in_one_message_when_they_are_due() {
     });
 }
 
+/// What a harvest brings enters the rate of sTAO over a basket period, and the walk of
+/// the totals tells the spokes the rate that the lock released, with no other harvest.
+#[test]
+fn the_rate_of_stao_grows_after_a_harvest_and_reaches_the_spokes() {
+    new_test_ext().execute_with(|| {
+        settled(
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        flush();
+        let before = Rails::tao_rate();
+        let vault = Rails::tao_vault();
+        let hotkey = Rails::tao_hotkey();
+        RootEarned::insert((vault, hotkey), 3 * MIN_ROOT_STAKE);
+        System::set_block_number(System::block_number() + crate::MIN_TAO_HARVEST_GAP as u64);
+        assert_ok!(Rails::harvest_tao(RuntimeOrigin::signed(ALICE)));
+        // Locked at first: the rate has not moved.
+        assert_eq!(Rails::tao_rate(), before);
+        flush();
+
+        let period = <Test as crate::Config>::BasketPeriod::get()
+            .max(crate::TotalsPolicyOf::<Test>::get().period);
+        System::set_block_number(System::block_number() + u64::from(period));
+        let after = Rails::tao_rate();
+        assert!(after > before, "{after} > {before}");
+        let sent = totals_sent();
+        let tao = sent
+            .iter()
+            .find(|entry| entry.asset == SpokeAsset::Tao)
+            .expect("the walk reports sTAO");
+        assert_eq!(tao.stake, u128::from(Rails::tao_index()));
+        assert_eq!(tao.shares, u128::from(crate::TaoShares::<Test>::get()));
+        // Reported once: nothing changed since.
+        assert!(
+            totals_sent()
+                .iter()
+                .all(|entry| entry.asset != SpokeAsset::Tao)
+        );
+    });
+}
+
 #[test]
 fn the_portals_interest_becomes_protocol_liquidity_in_the_pool() {
     new_test_ext().execute_with(|| {

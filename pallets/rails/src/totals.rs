@@ -48,7 +48,10 @@ impl<T: Config> Pallet<T> {
         let bridges = Self::listing_bridges();
         let count = u64::try_from(bridges.len()).unwrap_or(u64::MAX);
         let used = db.reads(4u64.saturating_add(count));
-        let looks = u64::from(TOTALS_NETUIDS_PER_BLOCK).saturating_add(TOTALS_BASKETS as u64);
+        // The netuids, the baskets, and sTAO.
+        let looks = u64::from(TOTALS_NETUIDS_PER_BLOCK)
+            .saturating_add(TOTALS_BASKETS as u64)
+            .saturating_add(1);
         let worst = used
             .saturating_add(Self::totals_look().saturating_mul(looks))
             .saturating_add(Self::totals_send_weight(count))
@@ -83,6 +86,17 @@ impl<T: Config> Pallet<T> {
                 Some(last) => crate::TotalsBasketWalk::<T>::put(*last),
                 None => crate::TotalsBasketWalk::<T>::kill(),
             }
+            // sTAO: what a harvest brought enters its index over a basket period, after
+            // the harvest reported it. The rate that the lock releases reaches the
+            // spokes here, even when no harvest follows.
+            Self::consider_totals(
+                &mut pending,
+                &policy,
+                now,
+                SpokeAsset::Tao,
+                Self::tao_index(),
+                crate::TaoShares::<T>::get(),
+            );
             for basket in baskets {
                 if let Some((stake, shares)) = Self::basket_totals(basket) {
                     Self::consider_totals(

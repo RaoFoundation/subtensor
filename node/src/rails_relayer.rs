@@ -147,6 +147,7 @@ where
                 log::warn!(target: "rails-relayer", "message {}: {error}", message.nonce);
                 // Ask the chain for the nonce again, and try again at the next block.
                 state.nonce = None;
+                state.stalled = None;
                 break;
             }
         }
@@ -162,6 +163,11 @@ struct State {
     seen: HashMap<[u8; 32], (Instant, bool)>,
     /// Whether another relayer was faster since this one last delivered.
     backing_off: bool,
+    /// A transaction that was not mined in time: its nonce and its fees. The next one
+    /// replaces it at the same nonce, with fees a quarter higher, until the chain counts
+    /// that nonce as used. Otherwise a transaction that the chain dropped, or that pays
+    /// too little, would hold every later one of the key for good.
+    stalled: Option<(u128, u128, u128)>,
 }
 
 impl State {
@@ -237,11 +243,23 @@ async fn relay(
             return Ok(());
         }
     };
-    let next = match state.nonce {
-        Some(next) => next,
-        None => spoke.pending_nonce(signer.address).await?,
+    let (mut tip, mut max_fee) = spoke.fees().await?;
+    if let Some((stalled, _, _)) = state.stalled
+        && spoke.nonce_at(signer.address, "latest").await? > stalled
+    {
+        // The stalled transaction, or one that replaced it, was mined.
+        state.stalled = None;
+        state.nonce = None;
+    }
+    let next = match (state.stalled, state.nonce) {
+        (Some((stalled, old_tip, old_fee)), _) => {
+            tip = tip.max(bumped(old_tip));
+            max_fee = max_fee.max(bumped(old_fee)).max(tip);
+            stalled
+        }
+        (None, Some(next)) => next,
+        (None, None) => spoke.nonce_at(signer.address, "pending").await?,
     };
-    let (tip, max_fee) = spoke.fees().await?;
     let tx = Eip1559 {
         chain_id: spoke.chain_id,
         nonce: next,
@@ -261,21 +279,36 @@ async fn relay(
     match spoke.receipt(&hash).await? {
         Some(true) => {
             state.backing_off = false;
+            state.stalled = None;
             log::info!(target: "rails-relayer", "message {}: delivered in {hash}", message.nonce)
         }
         Some(false) => {
             // Most likely another relayer's delivery was mined first.
+            state.stalled = None;
             state.beaten(message.nonce);
             log::warn!(target: "rails-relayer", "message {}: reverted in {hash}", message.nonce)
         }
-        None => log::warn!(
-            target: "rails-relayer",
-            "message {}: {hash} not mined after {}s",
-            message.nonce,
-            RECEIPT_WAIT.as_secs()
-        ),
+        None => {
+            log::warn!(
+                target: "rails-relayer",
+                "message {}: {hash} not mined after {}s; it will be replaced",
+                message.nonce,
+                RECEIPT_WAIT.as_secs()
+            );
+            state.stalled = Some((next, tip, max_fee));
+            state.nonce = Some(next);
+            if let Some(entry) = state.seen.get_mut(&id) {
+                entry.1 = false;
+            }
+        }
     }
     Ok(())
+}
+
+/// A fee a quarter higher, as a replacement at the same nonce needs (nodes ask for at
+/// least a tenth).
+fn bumped(fee: u128) -> u128 {
+    fee.saturating_add(fee / 4).saturating_add(1)
 }
 
 // ---------------------------------------------------------------- the key
@@ -524,10 +557,10 @@ impl Spoke {
         quantity(&self.call("eth_estimateGas", json!([call])).await?)
     }
 
-    async fn pending_nonce(&self, from: [u8; 20]) -> Result<u128, String> {
+    async fn nonce_at(&self, from: [u8; 20], block: &str) -> Result<u128, String> {
         quantity(
             &self
-                .call("eth_getTransactionCount", json!([hex0x(&from), "pending"]))
+                .call("eth_getTransactionCount", json!([hex0x(&from), block]))
                 .await?,
         )
     }
@@ -682,6 +715,17 @@ mod tests {
         // The messages that the hub no longer offers are forgotten.
         state.keep_only(std::slice::from_ref(&second));
         assert_eq!(state.seen.len(), 1);
+    }
+
+    #[test]
+    fn a_replacement_pays_enough_more_to_replace() {
+        // Nodes take a replacement at the same nonce for a tenth more; it pays a quarter.
+        for fee in [0u128, 1, 7, 1_000_000_000, u128::MAX / 2] {
+            let more = bumped(fee);
+            assert!(more > fee);
+            assert!(more >= fee + fee / 10);
+        }
+        assert_eq!(bumped(u128::MAX), u128::MAX);
     }
 
     #[test]
