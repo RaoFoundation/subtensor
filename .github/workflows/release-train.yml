@@ -1486,28 +1486,17 @@ jobs:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
 
-      - name: Wait until mainnet runs this runtime
-        id: wait
-        env:
-          SPEC: ${{ needs.build.outputs.spec_version }}
-          WASM: wasm/subtensor.wasm
-          RELEASE_SHA: ${{ github.sha }}
-          WAIT_MINUTES: "330"
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: .github/scripts/await-mainnet-enactment.sh
-
+      # Built while the signatures are still missing, so only the upload is left
+      # once the upgrade is live. The build reads this commit, not the chain.
       - name: Set up Node.js
-        if: steps.wait.outputs.live == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
       - name: Enable corepack (yarn 4)
-        if: steps.wait.outputs.live == 'true'
         run: corepack enable
 
       - name: Build production docs
-        if: steps.wait.outputs.live == 'true'
         # Repo root, not website/: the Vercel root directory is resolved
         # against the cwd (see deploy-docs.yml).
         env:
@@ -1518,14 +1507,15 @@ jobs:
           npx --yes vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
           npx --yes vercel build --prod --token "$VERCEL_TOKEN"
 
-      # The build can take a while; never promote docs for a runtime mainnet
-      # replaced in the meantime.
-      - name: Recheck that mainnet still runs this runtime
-        if: steps.wait.outputs.live == 'true'
+      - name: Wait until mainnet runs this runtime
+        id: wait
         env:
-          EXPECTED_SPEC: ${{ needs.build.outputs.spec_version }}
-          EXPECTED_CODE_HASH: ${{ steps.wait.outputs.code_hash }}
-        run: .github/scripts/mainnet-finalized-runtime.sh
+          SPEC: ${{ needs.build.outputs.spec_version }}
+          WASM: wasm/subtensor.wasm
+          RELEASE_SHA: ${{ github.sha }}
+          WAIT_MINUTES: "330"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/await-mainnet-enactment.sh
 
       - name: Deploy to Vercel (production)
         if: steps.wait.outputs.live == 'true'
