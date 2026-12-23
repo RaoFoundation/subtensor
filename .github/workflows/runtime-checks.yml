@@ -39,6 +39,9 @@ env:
   WS_ENDPOINT: ws://127.0.0.1:9944
   MAINNET_RPC: https://entrypoint-finney.opentensor.ai
   TRY_RUNTIME_VERSION: "0.10.1"
+  # npm waits 5 min for a request by default.
+  NPM_CONFIG_FETCH_TIMEOUT: "30000"
+  NPM_CONFIG_FETCH_RETRIES: "4"
 
 jobs:
   # "Sudo-upgrade mainnet clone and test" and "Docs and website build" are
@@ -373,9 +376,9 @@ jobs:
           TRY_RUNTIME_BIN=/usr/local/bin/try-runtime
           if ! grep -qsFx "TRY_RUNTIME_VERSION=$TRY_RUNTIME_VERSION" "$contract" || [[ ! -x "$TRY_RUNTIME_BIN" ]]; then
             TRY_RUNTIME_BIN="$RUNNER_TEMP/try-runtime"
-            curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
+            .github/scripts/download-url.sh \
               "https://github.com/paritytech/try-runtime-cli/releases/download/v${TRY_RUNTIME_VERSION}/try-runtime-x86_64-unknown-linux-musl" \
-              --output "$TRY_RUNTIME_BIN"
+              "$TRY_RUNTIME_BIN"
             chmod +x "$TRY_RUNTIME_BIN"
           fi
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"

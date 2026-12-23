@@ -453,6 +453,7 @@ jobs:
           sparse-checkout: |
             /.github/scripts/download-artifact.sh
             /.github/scripts/download-run-artifact.sh
+            /.github/scripts/download-url.sh
             /.github/scripts/fetch-base-node.sh
             /.github/scripts/fetch-run-artifact.sh
             /.github/scripts/wait-for-run-artifact.sh
@@ -552,6 +553,7 @@ jobs:
         with:
           sparse-checkout: |
             /.github/scripts/download-run-artifact.sh
+            /.github/scripts/download-url.sh
             /.github/scripts/fetch-run-artifact.sh
             /.github/scripts/wait-for-run-artifact.sh
           sparse-checkout-cone-mode: false

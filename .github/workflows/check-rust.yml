@@ -331,6 +331,8 @@ jobs:
           fi
           echo "$RUNNER_TEMP/wasm-pack/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/wasm-pack/bin/wasm-pack" --version
+      - name: Install wasm-bindgen
+        run: .github/scripts/install-wasm-tools.sh
       - name: wasm smoke test (node)
         run: |
           wasm-pack build sdk/bittensor-core-wasm --target nodejs --out-dir pkg-node --no-opt

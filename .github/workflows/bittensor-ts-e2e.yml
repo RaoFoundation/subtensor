@@ -31,6 +31,9 @@ permissions:
 env:
   # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
   CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
+  # npm waits 5 min for a request by default.
+  NPM_CONFIG_FETCH_TIMEOUT: "30000"
+  NPM_CONFIG_FETCH_RETRIES: "4"
 
 jobs:
   # typescript-formatting is a required merge check, so the workflow must
@@ -354,6 +357,10 @@ jobs:
           fi
           echo "$RUNNER_TEMP/wasm-pack/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/wasm-pack/bin/wasm-pack" --version
+
+      - name: Install wasm-bindgen and wasm-opt
+        if: steps.package.outputs.cache-hit != 'true'
+        run: .github/scripts/install-wasm-tools.sh --optimizer
 
       # Keyed by its sources: pull requests compile the crate differently from
       # main, so a key over the compiled wasm never matched main's bundle.

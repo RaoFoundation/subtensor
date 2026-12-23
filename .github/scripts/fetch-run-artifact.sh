@@ -24,7 +24,9 @@ digest=$(sed -n 's/^digest=//p' "$tmp/artifact")
 "$scripts/download-run-artifact.sh" "$id" "$name" "$digest" "$destination" "$tmp/cache"
 if ! grep -qx 'local=true' "$tmp/cache"; then
   attempt=1
-  until gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$tmp/artifact.zip" &&
+  until "$scripts/download-url.sh" \
+      "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
+      "$tmp/artifact.zip" --header "Authorization: Bearer $GH_TOKEN" &&
     echo "${digest#sha256:}  $tmp/artifact.zip" | sha256sum --check --quiet; do
     if ((attempt == 5)); then
       echo "::error::downloading $name failed $attempt times"
