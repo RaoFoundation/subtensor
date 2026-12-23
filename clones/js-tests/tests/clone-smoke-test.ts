@@ -1,5 +1,6 @@
 import { ApiPromise, WsProvider } from "@polkadot/api";
 import { createTempLogger } from "../lib/file-log.js";
+import { runMain } from "../lib/run.js";
 
 const WS_ENDPOINT = "ws://127.0.0.1:9944";
 const logger = createTempLogger("clone-smoke-test.log");
@@ -23,7 +24,4 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  void logger.error(error);
-  process.exit(1);
-});
+runMain(main, logger);

@@ -70,6 +70,10 @@ To re-sync fresh mainnet state instead of reusing the cached spec, delete
 every start, so each run replays your upgrade from the cached state — restart
 the node to retry a failed upgrade from scratch.
 
+If your `spec_version` is not newer than the clone's, `System.set_code` refuses the
+upgrade. The script then replaces the runtime without that check: the regressions run
+on your runtime, but its migrations do not run. Bump `spec_version` to test those here.
+
 ### Running the SDK drift gate against the clone
 
 ```bash

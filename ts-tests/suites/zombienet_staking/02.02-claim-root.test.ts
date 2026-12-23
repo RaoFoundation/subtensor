@@ -2,7 +2,7 @@ import { expect, beforeAll } from "vitest";
 import { describeSuite } from "@moonwall/cli";
 import {
     addNewSubnetwork,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getRootClaimThreshold,
     startCall,
@@ -51,8 +51,7 @@ describeSuite({
                 // carries the Err), so assert the non-ROOT entry stays at its default.
                 const hotkey = generateKeyringPair("sr25519");
                 const coldkey = generateKeyringPair("sr25519");
-                await forceSetBalance(api, hotkey.address);
-                await forceSetBalance(api, coldkey.address);
+                await forceSetBalances(api, [hotkey.address, coldkey.address]);
                 const netuid = await addNewSubnetwork(api, hotkey, coldkey);
                 await startCall(api, netuid, coldkey);
 

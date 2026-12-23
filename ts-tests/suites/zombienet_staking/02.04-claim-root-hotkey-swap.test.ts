@@ -7,7 +7,7 @@ import {
     addNewSubnetwork,
     addStake,
     burnedRegister,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getBasketRate,
     getBasketShares,
@@ -48,17 +48,12 @@ async function setupTwoSubnetsWithBasket(
     const owner2Hotkey = generateKeyringPair("sr25519");
     const owner2Coldkey = generateKeyringPair("sr25519");
 
-    for (const kp of [
-        oldHotkey,
-        oldHotkeyColdkey,
-        newHotkey,
-        owner1Hotkey,
-        owner1Coldkey,
-        owner2Hotkey,
-        owner2Coldkey,
-    ]) {
-        await forceSetBalance(api, kp.address);
-    }
+    await forceSetBalances(
+        api,
+        [oldHotkey, oldHotkeyColdkey, newHotkey, owner1Hotkey, owner1Coldkey, owner2Hotkey, owner2Coldkey].map(
+            ({ address }) => address
+        )
+    );
 
     await sudoSetAdminFreezeWindow(api, 0);
     await sudoSetSubtokenEnabled(api, ROOT_NETUID, true);

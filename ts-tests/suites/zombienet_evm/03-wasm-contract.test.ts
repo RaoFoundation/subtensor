@@ -35,17 +35,20 @@ function requireDefined<T>(value: T | undefined | null, name: string): T {
     return value;
 }
 
-async function fundAccount(
+async function fundAccounts(
     api: TypedApi<typeof subtensor>,
     faucet: KeyringPair,
-    address: string,
+    accounts: KeyringPair[],
     amount: bigint = tao(10_000)
 ): Promise<void> {
-    const tx = api.tx.Balances.transfer_keep_alive({
-        dest: MultiAddress.Id(address),
-        value: amount,
-    });
-    await waitForTransactionWithRetry(api, tx, faucet, "fund_account", 5);
+    const calls = accounts.map(
+        ({ publicKey }) =>
+            api.tx.Balances.transfer_keep_alive({
+                dest: MultiAddress.Id(convertPublicKeyToSs58(publicKey)),
+                value: amount,
+            }).decodedCall
+    );
+    await waitForTransactionWithRetry(api, api.tx.Utility.batch_all({ calls }), faucet, "fund_accounts", 5);
 }
 
 describeSuite({
@@ -120,8 +123,7 @@ describeSuite({
         async function initSecondColdAndHotkey() {
             hotkey2 = generateKeyringPair("sr25519");
             coldkey2 = generateKeyringPair("sr25519");
-            await fundAccount(api, faucet, convertPublicKeyToSs58(coldkey2.publicKey));
-            await fundAccount(api, faucet, convertPublicKeyToSs58(hotkey2.publicKey));
+            await fundAccounts(api, faucet, [coldkey2, hotkey2]);
             await burnedRegister(api, netuid, convertPublicKeyToSs58(hotkey2.publicKey), coldkey2);
         }
 
@@ -137,8 +139,7 @@ describeSuite({
 
             hotkey = generateKeyringPair("sr25519");
             coldkey = generateKeyringPair("sr25519");
-            await fundAccount(api, faucet, convertPublicKeyToSs58(coldkey.publicKey));
-            await fundAccount(api, faucet, convertPublicKeyToSs58(hotkey.publicKey));
+            await fundAccounts(api, faucet, [coldkey, hotkey]);
 
             netuid = await addNewSubnetwork(api, hotkey, coldkey);
             await startCall(api, netuid, coldkey);
@@ -151,8 +152,7 @@ describeSuite({
         beforeEach(async () => {
             hotkey = generateKeyringPair("sr25519");
             coldkey = generateKeyringPair("sr25519");
-            await fundAccount(api, faucet, convertPublicKeyToSs58(coldkey.publicKey));
-            await fundAccount(api, faucet, convertPublicKeyToSs58(hotkey.publicKey));
+            await fundAccounts(api, faucet, [coldkey, hotkey]);
             await burnedRegister(api, netuid, convertPublicKeyToSs58(hotkey.publicKey), coldkey);
         }, 300000);
 
