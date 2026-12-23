@@ -26,6 +26,7 @@ import {AlphaToken} from "./tokens/AlphaToken.sol";
 import {BasketToken} from "./tokens/BasketToken.sol";
 import {CanonicalTao} from "./tokens/CanonicalTao.sol";
 import {TokenDeployer} from "./tokens/TokenDeployer.sol";
+import {TokenRegistry} from "./tokens/TokenRegistry.sol";
 
 /// @title The portal of the canonical rails on one chain.
 /// @notice It turns what a payer locked in the vault or burned of a canonical token into an
@@ -618,7 +619,7 @@ contract Portal is
             _raiseOrderLimit(credit.nonce, credit.orderLimit);
             _credit(credit);
         } else if (kind == Wire.KIND_REGISTER_TOKEN) {
-            _registerToken(Wire.decodeRegisterToken(body));
+            TokenRegistry.registerAlpha(body, _processed, alphaTokens, _netuidPlusOne, label.name);
         } else if (kind == Wire.KIND_ORDER_LIMIT) {
             (uint64 nonce, uint64 limit) = Wire.decodeOrderLimit(body);
             _markProcessed(nonce);
@@ -628,7 +629,9 @@ contract Portal is
         } else if (kind == Wire.KIND_NETUID_LIMIT) {
             _setNetuidLimit(Wire.decodeNetuidLimit(body));
         } else if (kind == Wire.KIND_REGISTER_BASKET) {
-            _registerBasket(Wire.decodeRegisterToken(body));
+            TokenRegistry.registerBasket(
+                body, _processed, basketTokens, _basketPlusOne, basketCode, label.name, label.symbol
+            );
         } else if (kind == Wire.KIND_VALIDATOR_SET) {
             (uint64 nonce, uint32 epoch, uint32 threshold, address[] memory validators) =
                 Wire.decodeValidatorSet(body);
@@ -639,8 +642,7 @@ contract Portal is
                 .setValidators(nonce + 1, epoch, threshold, validators);
             emit ValidatorsChanged(nonce, epoch, threshold);
         } else if (kind == Wire.KIND_RENAME_TOKEN) {
-            (uint64 nonce, uint16 netuid, string memory name) = Wire.decodeRenameToken(body);
-            _renameToken(nonce, netuid, name);
+            TokenRegistry.rename(body, _processed, alphaTokens, _nameNonce, label.name);
         } else if (kind == Wire.KIND_BASKET) {
             // For explorers only: they read the validators and weights from the body
             // (`Wire.decodeBasket`: three words, then 36 bytes a validator). The first two
@@ -851,72 +853,9 @@ contract Portal is
         }
     }
 
-    function _registerToken(Wire.RegisterToken memory register) private {
-        _markProcessed(register.nonce);
-        if (address(alphaTokens[register.netuid]) != address(0)) {
-            revert TokenExists(register.netuid);
-        }
-        // The library is this portal's own code. It creates the token, and the token's
-        // constructor calls nothing.
-        // forge-lint: disable-next-line(reentrancy-no-eth)
-        AlphaToken token = TokenDeployer.createAlpha(register.netuid);
-        alphaTokens[register.netuid] = token;
-        _netuidPlusOne[address(token)] = uint256(register.netuid) + 1;
-        // An alpha token keeps the subnet's own symbol: the label marks its name only.
-        register.name = string.concat(label.name, register.name);
-        emit TokenCreated(register.netuid, address(token), register.name, register.symbol);
-        // The token is where this portal creates it, whatever the hub lists. A difference
-        // is a mistake in the hub's registry, which its admin corrects there.
-        if (register.token != address(token)) {
-            emit RegistryMismatch(register.netuid, register.token, address(token));
-        }
-        token.initialize(register.netuid, register.name, register.symbol);
-    }
-
-    /// @dev The hub's messages can arrive in another order than it made them: a token keeps
-    /// the name of the newest message. A name for a token that does not exist yet fails,
-    /// and the transport delivers it again after the token's creation.
-    function _renameToken(uint64 nonce, uint16 netuid, string memory name) private {
-        _markProcessed(nonce);
-        AlphaToken token = alphaTokens[netuid];
-        if (address(token) == address(0)) revert NoSuchToken(netuid);
-        if (nonce < _nameNonce[netuid]) return;
-        _nameNonce[netuid] = nonce;
-        name = string.concat(label.name, name);
-        emit TokenRenamed(netuid, name);
-        token.rename(name);
-    }
-
-    /// @dev Puts this deployment's label before the name and the symbol that the hub
-    /// gave a token.
-    function _label(Wire.RegisterToken memory register) private view {
-        register.name = string.concat(label.name, register.name);
-        register.symbol = string.concat(label.symbol, register.symbol);
-    }
-
     /// @notice The address of the alpha token of `netuid`, whether it exists yet or not.
     function alphaTokenAddress(uint16 netuid) external view returns (address) {
         return TokenDeployer.alphaTokenAddress(netuid);
-    }
-
-    /// @dev As `_registerToken`, for the token of a validator basket. `register.netuid`
-    /// carries the basket's id.
-    function _registerBasket(Wire.RegisterToken memory register) private {
-        _markProcessed(register.nonce);
-        uint16 basket = register.netuid;
-        if (address(basketTokens[basket]) != address(0)) revert BasketExists(basket);
-        // The library is this portal's own code. It creates the token, and the token's
-        // constructor calls nothing.
-        // forge-lint: disable-next-line(reentrancy-no-eth)
-        BasketToken token = TokenDeployer.createBasket(basketCode, basket);
-        basketTokens[basket] = token;
-        _basketPlusOne[address(token)] = uint256(basket) + 1;
-        _label(register);
-        emit BasketTokenCreated(basket, address(token), register.name, register.symbol);
-        if (register.token != address(token)) {
-            emit RegistryMismatch(basket, register.token, address(token));
-        }
-        token.initialize(basket, register.name, register.symbol);
     }
 
     /// @notice The address of the token of the validator basket `basket`, whether it

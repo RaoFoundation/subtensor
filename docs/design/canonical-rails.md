@@ -602,6 +602,10 @@ Nothing of the rails runs in Bittensor's EVM. **On each spoke:**
 - `TokenDeployer`, a library that the portal runs as its own code. It has the creation
   code of the tokens, which the portal has no room for: a contract's code is at most
   24,576 bytes.
+- `TokenRegistry`, a library that the portal runs as its own code on its own storage:
+  the handling of the hub's messages that create an alpha or a basket token and rename
+  an alpha token. Its events and errors are the portal's. It leaves the portal about
+  2 KB of room for later versions.
 - `TimelockController` (OpenZeppelin). It owns the portal and the vault's settings.
 
 **A payment of USDC can arrive in parts.** The vault releases a limited amount in a

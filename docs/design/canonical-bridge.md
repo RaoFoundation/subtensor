@@ -97,6 +97,7 @@ Root is `EnsureRoot`. Pausing is `RailsPauseOrigin`: root or the guardian.
 | `RailsIsm` | owned by the portal | Hyperlane message-id multisig ISM. Keeps every validator set with the nonce from which it applies. Only the hub's messages (kind 8) change the set. |
 | `CanonicalTao`, `AlphaToken`, `BasketToken` (`IndexToken`) | no | Only the portal mints. Only a holder burns, through `sell`. Created with CREATE2, so the hub knows each address before the token exists. |
 | `TokenDeployer` | library | The tokens' creation code, kept outside the portal's 24 KB. |
+| `TokenRegistry` | library | The portal's handling of the messages that create and rename tokens, run on the portal's storage, kept outside its 24 KB. |
 | `TimelockController` + Safe | — | Owns the portal and the vault. 48 h delay, a 2-of-3 Safe proposes and executes. |
 | Hyperlane `Mailbox` | Hyperlane's | Delivers each message of the hub once. It is not ours: its address is read from the Hyperlane registry. |
 
