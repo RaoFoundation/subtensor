@@ -112,7 +112,11 @@ fn submit<T: Config>(key: &LocalKey, attestation: Attestation) {
         );
         return;
     }
-    let digest = attestation_digest(T::HubDomain::get(), &attestation);
+    let digest = attestation_digest(
+        T::HubDomain::get(),
+        Pallet::<T>::genesis_hash(),
+        &attestation,
+    );
     let Some(signature) = sign(key, &digest) else {
         log::warn!(target: "rails", "the bridge key {:?} could not sign", key.address);
         return;

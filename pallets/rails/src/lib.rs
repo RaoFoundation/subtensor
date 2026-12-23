@@ -1677,10 +1677,24 @@ pub mod pallet {
                     || PqKeys::<T>::contains_key(key),
                 Error::<T>::PqKeyMissing
             );
+            let before = validators.len() as u32;
             validators
                 .try_push(key)
                 .map_err(|_| Error::<T>::TooManyAuthorities)?;
+            // A new validator keeps the share of the set that must agree: the threshold
+            // grows with the set, rounded up. Otherwise each validator added would weaken
+            // the quorum without a word. Root lowers it with `set_bridge_threshold`.
             let threshold = BridgeThreshold::<T>::get().max(1);
+            let threshold = if before == 0 {
+                threshold
+            } else {
+                u32::try_from(
+                    (u64::from(threshold) * u64::from(before.saturating_add(1)))
+                        .div_ceil(u64::from(before)),
+                )
+                .unwrap_or(u32::MAX)
+                .min(before.saturating_add(1))
+            };
             Self::change_authorities(validators, threshold)
         }
 

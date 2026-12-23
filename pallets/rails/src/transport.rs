@@ -172,13 +172,24 @@ pub fn checkpoint_digest(origin: u32, hook: H256, root: H256, index: u32, id: H2
     eth_signed(&keccak_256(&checkpoint))
 }
 
-/// What a bridge key signs for an attestation to the hub of `domain`.
-pub fn attestation_digest(domain: u32, attestation: &Attestation) -> [u8; 32] {
+/// What a bridge key signs for an attestation to the hub of `domain` on the chain whose
+/// genesis block is `genesis`. The genesis hash keeps a test network's attestations off
+/// the main network even when both have the same domain and the same validator keys.
+pub fn attestation_digest(domain: u32, genesis: H256, attestation: &Attestation) -> [u8; 32] {
+    eth_signed(&keccak_256(&attestation_payload(
+        domain,
+        genesis,
+        attestation,
+    )))
+}
+
+fn attestation_payload(domain: u32, genesis: H256, attestation: &Attestation) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend_from_slice(ATTESTATION_TAG);
     payload.extend_from_slice(&domain.to_be_bytes());
+    payload.extend_from_slice(genesis.as_bytes());
     attestation.encode_to(&mut payload);
-    eth_signed(&keccak_256(&payload))
+    payload
 }
 
 /// The context of the ML-DSA-65 signatures of attestations (FIPS 204 `ctx`).
@@ -190,12 +201,8 @@ pub const PQ_VERIFY_WEIGHT: Weight = Weight::from_parts(500_000_000, 0);
 /// What a post-quantum key signs for an attestation to the hub of `domain`: the whole
 /// payload, not a hash of it. A keccak digest has the collision resistance of 128 bits
 /// against a classical computer, less against a quantum one; the payload is short.
-pub fn pq_attestation_message(domain: u32, attestation: &Attestation) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(ATTESTATION_TAG);
-    payload.extend_from_slice(&domain.to_be_bytes());
-    attestation.encode_to(&mut payload);
-    payload
+pub fn pq_attestation_message(domain: u32, genesis: H256, attestation: &Attestation) -> Vec<u8> {
+    attestation_payload(domain, genesis, attestation)
 }
 
 /// Whether `signature` is the ML-DSA-65 signature of `message` by `key`.
@@ -309,22 +316,31 @@ impl<T: Config> Pallet<T> {
         AuthoritySets::<T>::get(epoch).unwrap_or_default()
     }
 
+    /// The hash of the hub's genesis block, which every attestation names.
+    pub fn genesis_hash() -> H256 {
+        let hash = frame_system::Pallet::<T>::block_hash(
+            frame_system::pallet_prelude::BlockNumberFor::<T>::default(),
+        );
+        H256::from_slice(hash.as_ref())
+    }
+
     /// The bridge validator whose `proof` of `attestation` the policy takes, if one is.
     pub fn prover(attestation: &Attestation, proof: &AttestationProof) -> Option<H160> {
         let domain = T::HubDomain::get();
+        let genesis = Self::genesis_hash();
         let policy = AttestationPolicyOf::<T>::get();
         let pq_signed = |validator: H160, signature: &[u8; MLDSA65_SIGNATURE_LEN]| {
             PqKeys::<T>::get(validator).is_some_and(|key| {
                 verify_pq(
                     &key,
-                    &pq_attestation_message(domain, attestation),
+                    &pq_attestation_message(domain, genesis, attestation),
                     signature,
                 )
             })
         };
         match (proof, policy) {
             (AttestationProof::Secp256k1(signature), AttestationPolicy::SecpOnly) => {
-                recover(signature, &attestation_digest(domain, attestation))
+                recover(signature, &attestation_digest(domain, genesis, attestation))
             }
             (
                 AttestationProof::MlDsa65 {
@@ -334,7 +350,7 @@ impl<T: Config> Pallet<T> {
                 AttestationPolicy::PqOnly,
             ) => pq_signed(*validator, signature).then_some(*validator),
             (AttestationProof::Hybrid { secp, pq }, _) => {
-                let validator = recover(secp, &attestation_digest(domain, attestation))?;
+                let validator = recover(secp, &attestation_digest(domain, genesis, attestation))?;
                 pq_signed(validator, pq).then_some(validator)
             }
             _ => None,

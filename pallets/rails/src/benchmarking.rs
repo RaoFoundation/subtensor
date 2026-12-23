@@ -604,7 +604,11 @@ mod benchmarks {
         };
         let signature = sign_as(
             signer,
-            &transport::attestation_digest(T::HubDomain::get(), &attestation),
+            &transport::attestation_digest(
+                T::HubDomain::get(),
+                Pallet::<T>::genesis_hash(),
+                &attestation,
+            ),
         );
 
         #[extrinsic_call]

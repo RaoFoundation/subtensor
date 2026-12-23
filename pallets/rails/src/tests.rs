@@ -68,7 +68,10 @@ pub(crate) fn order(
 
 /// Bridge validator `index` attests `attestation`, as its offchain worker would.
 pub(crate) fn attest(index: u8, attestation: Attestation) -> sp_runtime::DispatchResult {
-    let signature = sign_as(index, &attestation_digest(HUB_DOMAIN, &attestation));
+    let signature = sign_as(
+        index,
+        &attestation_digest(HUB_DOMAIN, Rails::genesis_hash(), &attestation),
+    );
     Rails::attest(RuntimeOrigin::none(), attestation, signature)
         .map(|_| ())
         .map_err(|error| error.error)
@@ -330,7 +333,10 @@ fn only_a_bridge_validator_attests() {
             body: wire::encode_order(&order).try_into().unwrap(),
         };
         // An attestation comes unsigned, signed by a bridge key.
-        let signature = sign_as(0, &attestation_digest(HUB_DOMAIN, &attestation));
+        let signature = sign_as(
+            0,
+            &attestation_digest(HUB_DOMAIN, Rails::genesis_hash(), &attestation),
+        );
         for origin in [RuntimeOrigin::signed(ALICE), RuntimeOrigin::root()] {
             assert_noop!(
                 Rails::attest(origin, attestation.clone(), signature),
@@ -399,7 +405,7 @@ fn pq_key(index: u8) -> crate::PqKey {
 fn pq_sign(index: u8, attestation: &Attestation) -> [u8; crate::MLDSA65_SIGNATURE_LEN] {
     subtensor_hashed::mldsa::sign_message(
         &[index.saturating_add(0x40); 32],
-        &crate::transport::pq_attestation_message(HUB_DOMAIN, attestation),
+        &crate::transport::pq_attestation_message(HUB_DOMAIN, Rails::genesis_hash(), attestation),
         crate::transport::PQ_ATTESTATION_CONTEXT,
         &[7; 32],
     )
@@ -417,7 +423,10 @@ fn the_attestation_policy_moves_from_secp256k1_to_post_quantum_signatures() {
             bridge: BASE,
             nonce: 0,
         };
-        let secp = sign_as(0, &attestation_digest(HUB_DOMAIN, &attestation));
+        let secp = sign_as(
+            0,
+            &attestation_digest(HUB_DOMAIN, Rails::genesis_hash(), &attestation),
+        );
         let pq = pq_sign(0, &attestation);
         let only_secp = Proof::Secp256k1(secp);
         let only_pq = Proof::MlDsa65 {
@@ -518,7 +527,10 @@ fn an_order_settles_on_hybrid_attestations() {
             body: wire::encode_order(&paid).try_into().unwrap(),
         };
         let proof = crate::AttestationProof::Hybrid {
-            secp: sign_as(0, &attestation_digest(HUB_DOMAIN, &attestation)),
+            secp: sign_as(
+                0,
+                &attestation_digest(HUB_DOMAIN, Rails::genesis_hash(), &attestation),
+            ),
             pq: pq_sign(0, &attestation),
         };
         assert_ok!(Rails::attest_with_proof(
@@ -1953,7 +1965,8 @@ fn a_new_validator_set_reaches_the_portals_signed_by_the_old_one() {
             Message::ValidatorSet {
                 epoch: 2,
                 validators: vec![validator(0), validator(1)].try_into().unwrap(),
-                threshold: 1,
+                // One of one becomes two of two: the share that must agree stays.
+                threshold: 2,
             }
         );
         // The set of the epoch before signs it: the new validator cannot.

@@ -68,7 +68,11 @@ fn sign(digest: &[u8; 32]) -> [u8; 65] {
 /// The validator attests `attestation` in an unsigned transaction.
 fn attest(attestation: Attestation) -> frame_support::dispatch::DispatchResultWithPostInfo {
     let domain = node_subtensor_runtime::RailsHubDomain::get();
-    let signature = sign(&transport::attestation_digest(domain, &attestation));
+    let signature = sign(&transport::attestation_digest(
+        domain,
+        Rails::genesis_hash(),
+        &attestation,
+    ));
     Rails::attest(RuntimeOrigin::none(), attestation, signature)
 }
 
