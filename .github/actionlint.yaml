@@ -19,3 +19,7 @@ paths:
     ignore:
       - '^unexpected key "background" for step to run shell command\.'
       - '^step must run script with "run" section or run action with "uses" section$'
+  .github/workflows/runtime-checks.yml:
+    ignore:
+      - '^unexpected key "background" for step to run shell command\.'
+      - '^step must run script with "run" section or run action with "uses" section$'
