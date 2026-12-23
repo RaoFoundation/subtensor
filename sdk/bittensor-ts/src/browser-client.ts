@@ -50,9 +50,17 @@ export const MEV_SHIELD_ERA_PERIOD = 8
 const FINNEY_GENESIS = '0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03'
 export type Descriptor = readonly [string, string]
 export type BlockRef = number | string | null | undefined
+export interface CachedMetadata {
+  genesisHash: string
+  specVersion: number
+  transactionVersion?: number
+  metadata: Uint8Array
+  ss58Format?: number
+}
 export interface ClientOptions extends JsonRpcTransportOptions {
   endpoint?: string; fallbackEndpoints?: string[]; archiveEndpoints?: string[]; expectedGenesisHash?: string; retryForever?: boolean
   headRuntimeTtlMs?: number; historicalRuntimeCacheSize?: number
+  cachedMetadata?: CachedMetadata
 }
 export interface BrowserSigner {
   readonly ss58Address?: string; readonly address?: string; readonly publicKey?: Uint8Array; readonly cryptoType?: number
@@ -104,13 +112,19 @@ export class Client {
   readonly gamma: GammaReadNamespace = bindReadNamespace({}, 'Gamma', block => this.at(block)) as GammaReadNamespace
   readonly lending: LendingReadNamespace = bindReadNamespace({}, 'Lending', block => this.at(block)) as LendingReadNamespace
   readonly prices: PricesReadNamespace = bindReadNamespace({}, 'Prices & swaps', block => this.at(block)) as PricesReadNamespace
-  readonly messaging: MessagingClient = createMessagingClient(this as any, { publicKeyFromSs58, ss58FromPublic })
+  readonly messaging: MessagingClient = createMessagingClient(this, { publicKeyFromSs58, ss58FromPublic })
   readonly transport: JsonRpcTransport
   readonly network: string
   private genesis?: string
   private archiveTransport?: JsonRpcTransport
   private readonly archiveEndpoints: string[]
   private runtimeCache = new Map<string, RuntimeEntry>()
+  private runtimesBySpecVersion = new Map<number, RuntimeEntry>()
+  private runtimeInFlight = new Map<number, Promise<RuntimeEntry>>()
+  private headRuntimeCache?: { entry: RuntimeEntry; fetchedAt: number }
+  private headRuntimeInFlight?: Promise<RuntimeEntry>
+  private propertiesPromise?: Promise<any>
+  private cacheEpoch = 0
   private transactionQueues = new Map<string, Promise<unknown>>()
   private nonceFloors = new Map<string, number>()
   private nonceTokens = new Map<string, object>()
@@ -161,22 +175,114 @@ export class Client {
   finalizedHead(): Promise<string> { return this.rpc('chain_getFinalizedHead') }
   async genesisHash(): Promise<string> { return this.genesis ??= await this.blockHash(0) }
   async resolveBlockHash(block?: BlockRef): Promise<string> { return typeof block === 'string' ? block : block == null ? this.finalizedHead() : this.blockHash(block) }
-  invalidateRuntimeCache(): void { this.runtimeCache.clear() }
+  invalidateRuntimeCache(): void {
+    this.cacheEpoch += 1
+    this.runtimeCache.clear()
+    this.runtimesBySpecVersion.clear()
+    this.runtimeInFlight.clear()
+    this.headRuntimeCache = undefined
+    this.headRuntimeInFlight = undefined
+    this.propertiesPromise = undefined
+  }
+  private cacheRuntimeHash(hash: string, entry: RuntimeEntry): void {
+    this.runtimeCache.set(hash, entry)
+    const limit = this.options.historicalRuntimeCacheSize ?? 64
+    while (this.runtimeCache.size > Math.max(0, limit)) {
+      this.runtimeCache.delete(this.runtimeCache.keys().next().value!)
+    }
+  }
+  async exportMetadata(): Promise<CachedMetadata> {
+    const [genesisHash, entry] = await Promise.all([this.genesisHash(), this.runtimeEntry()])
+    const ss58Format = Number(first(entry.properties?.ss58Format ?? entry.properties?.ss58Prefix) ?? 42)
+    return {
+      genesisHash,
+      specVersion: Number(entry.version.specVersion),
+      transactionVersion: Number(entry.version.transactionVersion),
+      metadata: entry.metadata.slice(),
+      ss58Format,
+    }
+  }
+  private systemProperties(): Promise<any> {
+    const epoch = this.cacheEpoch
+    const task = this.propertiesPromise ??= this.rpc('system_properties').catch(error => {
+      if (this.cacheEpoch === epoch && this.propertiesPromise === task) this.propertiesPromise = undefined
+      throw error
+    })
+    return task
+  }
+  private async loadSpecEntry(hash: string, version: any): Promise<RuntimeEntry> {
+    const spec = Number(version.specVersion)
+    const existing = this.runtimesBySpecVersion.get(spec)
+    if (existing) return existing
+    const inFlight = this.runtimeInFlight.get(spec)
+    if (inFlight) return inFlight
+    const epoch = this.cacheEpoch
+    const task = (async () => {
+      const properties = await this.systemProperties()
+      let ss58 = Number(first(properties?.ss58Format ?? properties?.ss58Prefix) ?? 42)
+      const preloaded = this.options.cachedMetadata
+      let metadata: Uint8Array | null = null
+      if (preloaded && preloaded.specVersion === spec && preloaded.metadata.length > 0) {
+        const genesis = await this.genesisHash()
+        if (genesis.toLowerCase() === preloaded.genesisHash.toLowerCase()) {
+          metadata = preloaded.metadata.slice()
+          if (preloaded.ss58Format != null) ss58 = preloaded.ss58Format
+        }
+      }
+      if (!metadata) {
+        try { metadata = decodeOptionalOpaqueMetadata(hexBytes(await this.rpc('state_call', ['Metadata_metadata_at_version', '0x0f000000', hash]))) }
+        catch (error) { if (!/Metadata_metadata_at_version.*(?:not found|not available|unknown function)|method not found/i.test(`${error} ${(error as { data?: unknown })?.data ?? ''}`)) throw error }
+        metadata ??= hexBytes(await this.rpc('state_getMetadata', [hash]))
+      }
+      const entry: RuntimeEntry = {
+        runtime: new Runtime(metadata, version.specVersion, version.transactionVersion, ss58),
+        metadata,
+        version,
+        properties,
+      }
+      if (this.cacheEpoch === epoch) {
+        this.runtimesBySpecVersion.set(spec, entry)
+        const limit = this.options.historicalRuntimeCacheSize ?? 64
+        while (this.runtimesBySpecVersion.size > Math.max(1, limit)) {
+          this.runtimesBySpecVersion.delete(this.runtimesBySpecVersion.keys().next().value!)
+        }
+      }
+      return entry
+    })()
+    this.runtimeInFlight.set(spec, task)
+    try { return await task }
+    finally { if (this.runtimeInFlight.get(spec) === task) this.runtimeInFlight.delete(spec) }
+  }
   private async runtimeEntry(block?: BlockRef): Promise<RuntimeEntry> {
     await initBrowser()
+    if (block == null) {
+      const ttl = this.options.headRuntimeTtlMs ?? 30_000
+      if (this.headRuntimeCache && ttl > 0 && Date.now() - this.headRuntimeCache.fetchedAt < ttl) {
+        return this.headRuntimeCache.entry
+      }
+      if (this.headRuntimeInFlight) return this.headRuntimeInFlight
+      const epoch = this.cacheEpoch
+      const task = (async () => {
+        const hash = await this.finalizedHead()
+        const version = await this.rpc('state_getRuntimeVersion', [hash])
+        const entry = await this.loadSpecEntry(hash, version)
+        if (this.cacheEpoch === epoch) {
+          this.cacheRuntimeHash(hash, entry)
+          this.headRuntimeCache = { entry, fetchedAt: Date.now() }
+        }
+        return entry
+      })()
+      this.headRuntimeInFlight = task
+      try { return await task }
+      finally { if (this.headRuntimeInFlight === task) this.headRuntimeInFlight = undefined }
+    }
     const hash = await this.resolveBlockHash(block)
     const cached = this.runtimeCache.get(hash)
     if (cached) return cached
-    const [version, properties] = await Promise.all([this.rpc('state_getRuntimeVersion', [hash]), this.rpc('system_properties')])
-    let metadata: Uint8Array | null = null
-    try { metadata = decodeOptionalOpaqueMetadata(hexBytes(await this.rpc('state_call', ['Metadata_metadata_at_version', '0x0f000000', hash]))) }
-    catch (error) { if (!/Metadata_metadata_at_version.*(?:not found|not available|unknown function)|method not found/i.test(`${error} ${(error as { data?: unknown })?.data ?? ''}`)) throw error }
-    metadata ??= hexBytes(await this.rpc('state_getMetadata', [hash]))
-    const ss58 = Number(first(properties.ss58Format ?? properties.ss58Prefix) ?? 42)
-    const entry = { runtime: new Runtime(metadata, version.specVersion, version.transactionVersion, ss58), metadata, version, properties }
-    this.runtimeCache.set(hash, entry)
-    const limit = this.options.historicalRuntimeCacheSize ?? 64
-    while (this.runtimeCache.size > Math.max(0, limit)) this.runtimeCache.delete(this.runtimeCache.keys().next().value!)
+    const epoch = this.cacheEpoch
+    const version = await this.rpc('state_getRuntimeVersion', [hash])
+    const entry = await this.loadSpecEntry(hash, version)
+    if (this.cacheEpoch === epoch) this.cacheRuntimeHash(hash, entry)
     return entry
   }
   async currentRuntime(): Promise<Runtime> { return this.runtimeAt(await this.blockHash()) }
