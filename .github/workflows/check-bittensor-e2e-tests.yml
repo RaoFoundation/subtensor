@@ -809,12 +809,20 @@ jobs:
           RUST_BACKTRACE: 1
           LOCALNET_EXPECTED_RUNTIME: localnet-runtime/node_subtensor_runtime.compact.compressed.wasm
         run: |
+          sleep 130
           for i in 1 2 3 4 5 6; do (while :; do :; done) & done
           failed=0
-          for i in 1 2 3; do
+          for i in 1 2 3 4 5 6; do
             started=$SECONDS
+            (
+              until id=$(docker ps -q --filter name=bittensor-rust-e2e | head -1) && [ -n "$id" ]; do sleep 0.2; done
+              docker logs -t -f "$id" > node.log 2>&1
+            ) & watcher=$!
             rust-e2e/bittensor-core-e2e test_gamma_lifecycle --exact --nocapture --test-threads=1 && result=passed || { result=failed; failed=1; }
-            echo "GAMMA repeat $i $result in $((SECONDS - started)) s"
+            wait $watcher || true
+            took=$((SECONDS - started))
+            echo "GAMMA repeat $i $result in $took s"
+            if ((took > 50)) || [ $result = failed ]; then date -u; grep -aE "Building chainspec|Chainspec built|JSON-RPC server|Imported #|Prepared block|finalized #" node.log | cut -c1-190 | awk 'NR%4==1' | head -150; fi
           done
           kill $(jobs -p)
           exit $failed
