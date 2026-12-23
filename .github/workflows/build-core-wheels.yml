@@ -71,12 +71,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Both images were quay.io's `latest` in December 2026.
           - target: x86_64
             runner: ${{ fromJSON(inputs.linux-x86_64-runner) }}
-            image: quay.io/pypa/manylinux2014_x86_64:latest
+            image: quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
           - target: aarch64
             runner: ubuntu-24.04-arm
-            image: quay.io/pypa/manylinux_2_28_aarch64:latest
+            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
+            manylinux: --manylinux 2_28
     env:
       BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-linux-{1}', inputs.built-marker-key, matrix.target) || '' }}
     steps:
@@ -89,8 +91,16 @@ jobs:
           key: ${{ env.BUILT_MARKER }}
           lookup-only: true
 
+      # The build tools come from this workflow's own commit: the release that
+      # a caller names below can be older than install-tool.sh.
       - uses: actions/checkout@v4
         if: steps.built.outputs.cache-hit != 'true'
+      - name: Install maturin
+        if: steps.built.outputs.cache-hit != 'true'
+        run: .github/scripts/install-tool.sh maturin
+
+      - uses: actions/checkout@v4
+        if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
 
@@ -98,20 +108,13 @@ jobs:
       # hidraw backend (linux-native-basic-udev), which links no libudev and
       # no C, so the wheel stays manylinux-compliant with Ledger support in.
       #
-      # before-script-linux: openssl-src (the vendored OpenSSL that fernet's
-      # openssl-sys builds) runs its Configure with Perl modules (IPC::Cmd)
-      # that the CentOS-based manylinux images strip from their minimal perl;
-      # the Ubuntu-based rust-cross images used for cross targets have a full
-      # perl and take the no-op branch.
-      # Nothing comes from EPEL, whose index can take minutes to download.
-      #
       # manylinux 2_28 for aarch64: the manylinux2014 toolchains are too old
       # for ring's ARMv8 assembly (#error "ARM assembler must define
       # __ARM_ARCH") and the RISC Zero kernels; the 2_28 image carries a
-      # modern gcc. x86_64 stays on auto (manylinux2014) for the wider glibc
-      # floor.
-      # The image maturin-action chooses for this target. Its own pull joins this
-      # one, so the download runs next to the cache restore.
+      # modern gcc. x86_64 stays on manylinux2014 for the wider glibc floor.
+      #
+      # `docker run` joins this pull, so the download runs next to the cache
+      # restore.
       - name: Start pulling the build image
         if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
         env:
@@ -140,43 +143,64 @@ jobs:
         if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
         run: python3 .github/scripts/target-source-mtimes.py restore
 
+      # Not with maturin-action, which runs installers in the container that
+      # nothing checks. The container gets the checked maturin and the runner's
+      # Rust compiler. It needs no other component of rust-toolchain.toml.
       - name: Build wheel (manylinux)
         if: steps.built.outputs.cache-hit != 'true'
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        working-directory: sdk/bittensor-core-py
         env:
-          # Skip sudo in maturin-action's post-build target chown on sudo-less
-          # x86_64 runners; keep chown on hosted aarch64 so actions/cache can
-          # archive target/ cleanly.
-          RUNNER_ALLOW_RUNASROOT: ${{ matrix.target == 'x86_64' && '1' || '' }}
+          IMAGE: ${{ matrix.image }}
+          BUILD_ARGS: --target ${{ matrix.target }}-unknown-linux-gnu ${{ matrix.manylinux }}
+          CACHE_BUILD: ${{ inputs.cache-build }}
           CARGO_INCREMENTAL: ${{ inputs.cache-build && '1' || '0' }}
           # Published wheels keep the default host tool build.
           CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
-        with:
-          working-directory: sdk/bittensor-core-py
-          command: build
-          args: --release --out ../../dist
-          target: ${{ matrix.target }}
-          manylinux: ${{ matrix.target == 'aarch64' && '2_28' || 'auto' }}
-          # openssl-src runs Configure with OPENSSL_SRC_PERL, so the modules are
-          # installed only when OpenSSL is compiled.
-          before-script-linux: |
-            cat > /usr/local/bin/perl-for-openssl <<'EOF'
-            #!/bin/bash
-            set -euo pipefail
-            if command -v yum >/dev/null && ! perl -MIPC::Cmd -e 1 2>/dev/null; then
-              yum install -y --disablerepo='epel*' perl-core >&2
-            fi
-            exec perl "$@"
-            EOF
-            chmod +x /usr/local/bin/perl-for-openssl
-            export OPENSSL_SRC_PERL=/usr/local/bin/perl-for-openssl
-            # For the cache steps outside the container: downloaded crates in the
-            # workspace, and files that belong to the runner's user, not to root.
-            if [[ ${{ inputs.cache-build }} == true ]]; then
-              export CARGO_HOME="$GITHUB_WORKSPACE/.cargo-home"
-              mkdir -p "$CARGO_HOME" "$GITHUB_WORKSPACE/target"
-              trap 'chown -R --reference="$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE"/{target,.cargo-home}' EXIT
-            fi
+        run: |
+          set -euo pipefail
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' "$GITHUB_WORKSPACE/rust-toolchain.toml")
+          [[ -n "$channel" ]]
+          # Otherwise the next command installs every component of rust-toolchain.toml.
+          export RUSTUP_AUTO_INSTALL=0
+          grep -q "^$channel-" <<< "$(rustup toolchain list)" ||
+            rustup toolchain install "$channel" --profile minimal --no-self-update
+          toolchain=$(rustc "+$channel" --print sysroot)
+
+          # openssl-src (the vendored OpenSSL that fernet's openssl-sys builds)
+          # needs Perl modules that these images leave out. It runs Configure with
+          # OPENSSL_SRC_PERL, so they are installed only when OpenSSL is compiled.
+          # Nothing comes from EPEL, whose index can take minutes to download.
+          cat > "$RUNNER_TEMP/perl-for-openssl" <<'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          if ! perl -MIPC::Cmd -e 1 2>/dev/null; then
+            yum install -y --disablerepo='epel*' perl-core >&2
+          fi
+          exec perl "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/perl-for-openssl"
+
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$PWD" \
+            --volume "$toolchain:/opt/rust:ro" \
+            --volume "$(readlink -f "$HOME/.local/bin/maturin"):/usr/local/bin/maturin:ro" \
+            --volume "$RUNNER_TEMP/perl-for-openssl:/usr/local/bin/perl-for-openssl:ro" \
+            --env OPENSSL_SRC_PERL=/usr/local/bin/perl-for-openssl \
+            --env BUILD_ARGS --env CACHE_BUILD --env GITHUB_WORKSPACE --env CARGO_INCREMENTAL \
+            --env CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL \
+            "$IMAGE" bash -euo pipefail -c '
+              export PATH="/opt/rust/bin:$PATH:/opt/python/cp310-cp310/bin"
+              # As rustup sets it: rustc runs from build scripts only with this.
+              export LD_LIBRARY_PATH="/opt/rust/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              # For the cache steps outside the container: downloaded crates in the
+              # workspace, and files that belong to the runner user, not to root.
+              mkdir -p "$GITHUB_WORKSPACE"/{dist,target,.cargo-home}
+              trap "chown -R --reference=\"$GITHUB_WORKSPACE\" \"$GITHUB_WORKSPACE\"/{dist,target,.cargo-home}" EXIT
+              if [[ "$CACHE_BUILD" == true ]]; then
+                export CARGO_HOME="$GITHUB_WORKSPACE/.cargo-home"
+              fi
+              maturin build --release --out ../../dist $BUILD_ARGS
+            '
 
       - uses: actions/upload-artifact@v4
         if: steps.built.outputs.cache-hit != 'true'
@@ -214,9 +238,8 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Build the source distribution in parallel with the manylinux wheels so
-  # x86_64 wheel compilation starts immediately. Not via maturin-action: its
-  # native path pip-installs helpers into the system Python, which PEP 668
-  # refuses; uv runs maturin's PEP 517 sdist hook in an isolated env instead.
+  # x86_64 wheel compilation starts immediately. uv runs maturin's PEP 517
+  # sdist hook in an isolated environment.
   sdist:
     name: Source distribution
     runs-on: ${{ fromJSON(inputs.linux-x86_64-runner) }}
@@ -233,8 +256,17 @@ jobs:
           key: ${{ env.BUILT_MARKER }}
           lookup-only: true
 
+      # From this workflow's own commit, as in the Linux job.
       - uses: actions/checkout@v4
         if: steps.built.outputs.cache-hit != 'true'
+      - name: Install uv
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          .github/scripts/install-tool.sh uv
+          cp .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
+
+      - uses: actions/checkout@v4
+        if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
 
@@ -242,16 +274,8 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         working-directory: sdk/bittensor-core-py
         run: |
-          if ! command -v cargo >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            export PATH="$HOME/.cargo/bin:$PATH"
-            rustup toolchain install
-          fi
-          if ! command -v uv >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-            export PATH="$HOME/.local/bin:$PATH"
-          fi
-          uv build --sdist --out-dir ../../dist
+          uv build --sdist --out-dir ../../dist \
+            --build-constraints "$RUNNER_TEMP/sdk-build-requirements.txt" --require-hashes
 
           # Maturin prunes crates outside the bindings' graph, but Cargo
           # still opens every local workspace patch when installing the sdist.
@@ -318,13 +342,20 @@ jobs:
           key: ${{ env.BUILT_MARKER }}
           lookup-only: true
 
+      # From this workflow's own commit, as in the Linux job.
       - uses: actions/checkout@v4
         if: steps.built.outputs.cache-hit != 'true'
+      - name: Install maturin
+        if: steps.built.outputs.cache-hit != 'true'
+        run: .github/scripts/install-tool.sh maturin
+
+      - uses: actions/checkout@v4
+        if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
 
-      # Hosted macOS images ship without Rust. The wheel needs the compiler
-      # only, not the other components of rust-toolchain.toml.
+      # The wheel needs the compiler only, not the other components of
+      # rust-toolchain.toml.
       - name: Install Rust
         if: steps.built.outputs.cache-hit != 'true'
         env:
@@ -333,10 +364,8 @@ jobs:
           set -euo pipefail
           channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
           [[ -n "$channel" ]]
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-            sh -s -- -y --profile minimal --default-toolchain "$channel" --target "$TARGET"
-          "$HOME/.cargo/bin/rustup" override set "$channel"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$channel" --profile minimal --no-self-update --target "$TARGET"
+          rustup override set "$channel"
 
       # Apple clang rejects risc0-sys's C++ when targeting x86_64, so the
       # Intel wheel ships without the RISC Zero prover (default `pq-prover`
@@ -363,18 +392,14 @@ jobs:
 
       - name: Build wheel
         if: steps.built.outputs.cache-hit != 'true'
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        working-directory: sdk/bittensor-core-py
         env:
           CARGO_INCREMENTAL: ${{ inputs.cache-build && '1' || '0' }}
           # Published wheels keep the default host tool build.
           CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
-        with:
-          working-directory: sdk/bittensor-core-py
-          command: build
-          args: >-
-            --release --out ../../dist
-            ${{ matrix.target == 'x86_64-apple-darwin' && '--no-default-features --features ledger,pyo3/extension-module' || '' }}
-          target: ${{ matrix.target }}
+        run: >-
+          maturin build --release --out ../../dist --target ${{ matrix.target }}
+          ${{ matrix.target == 'x86_64-apple-darwin' && '--no-default-features --features ledger,pyo3/extension-module' || '' }}
 
       - uses: actions/upload-artifact@v4
         if: steps.built.outputs.cache-hit != 'true'
