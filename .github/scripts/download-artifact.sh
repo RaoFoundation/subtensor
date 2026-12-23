@@ -76,10 +76,14 @@ if [[ -n "$cache_endpoint" ]]; then
   # Artifact IDs are immutable and scheduled producers prefill the fleet.
   # A compliant cache returns a stored response or a fast 504 instead of
   # synchronously fetching a multi-gigabyte miss while the job waits.
+  # Several jobs of a run on one host want the same base node, which is small:
+  # there the first request fills the cache for the others.
+  cache_policy=(--header 'Cache-Control: only-if-cached')
+  [[ "$artifact_name" != node-subtensor-* ]] || cache_policy=()
   if curl --fail --silent --show-error \
     --connect-timeout 5 --max-time 1800 \
     --header "Authorization: Bearer $GH_TOKEN" \
-    --header 'Cache-Control: only-if-cached' \
+    ${cache_policy[@]+"${cache_policy[@]}"} \
     --dump-header "$headers" --output "$archive" \
     "$cache_endpoint/v1/artifacts/$artifact_id"; then
     cache_result=$(awk -F': *' 'tolower($1)=="x-fireactions-cache" {gsub("\\r", "", $2); print tolower($2)}' "$headers" | tail -1)

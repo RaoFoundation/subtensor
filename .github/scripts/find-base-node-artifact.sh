@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # Find the node artifact a trusted push to main uploaded for BASE_NODE_SHA.
+# Bittensor TS Checks builds both nodes for every push to main and keeps them
+# for 30 days. A routing job looks one up once for all jobs of its run.
 # Only runs of WORKFLOW_PATH triggered by a push to main in this repository
 # qualify, and download-artifact.sh later verifies the archive digest and size.
-# Writes found=true|false plus artifact_id, digest, and size to OUTPUT_FILE.
-# A miss is not an error: the caller then builds the node.
+# Writes OUTPUT_NAME="ID DIGEST SIZE" for fetch-base-node.sh to OUTPUT_FILE, or an
+# empty value. A miss is not an error: the run then builds the node.
 
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 WORKFLOW_PATH ARTIFACT_NAME OUTPUT_FILE" >&2
+  echo "usage: $0 ARTIFACT_NAME OUTPUT_NAME OUTPUT_FILE" >&2
   exit 2
 }
 
 [[ $# -eq 3 ]] || usage
-workflow_path="$1"
-artifact_name="$2"
+workflow_path=.github/workflows/bittensor-ts-e2e.yml
+artifact_name="$1"
+output_name="$2"
 output_file="$3"
 
 : "${GH_TOKEN:?GH_TOKEN must contain a short-lived Actions token}"
@@ -22,14 +25,14 @@ output_file="$3"
 : "${GITHUB_REPOSITORY_ID:?GITHUB_REPOSITORY_ID must be set}"
 : "${BASE_NODE_SHA:?BASE_NODE_SHA must name the base commit}"
 
-[[ "$workflow_path" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.yml$ ]] || usage
 [[ "$artifact_name" =~ ^[A-Za-z0-9._-]+$ ]] || usage
+[[ "$output_name" =~ ^[a-z_]+$ ]] || usage
 [[ "$GITHUB_REPOSITORY_ID" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$BASE_NODE_SHA" =~ ^[0-9a-f]{40}$ ]] || usage
 
 miss() {
   echo "no $artifact_name from a main push of $BASE_NODE_SHA: $1"
-  echo "found=false" >> "$output_file"
+  echo "$output_name=" >> "$output_file"
   exit 0
 }
 
@@ -68,12 +71,7 @@ for run_id in $run_ids; do
       | sort_by(.id) | last // empty
     ' <<< "$artifacts") || continue
   [[ -n "$selected" ]] || continue
-  {
-    echo "found=true"
-    echo "artifact_id=$(jq -r .id <<< "$selected")"
-    echo "digest=$(jq -r .digest <<< "$selected")"
-    echo "size=$(jq -r .size_in_bytes <<< "$selected")"
-  } >> "$output_file"
+  echo "$output_name=$(jq -r '"\(.id) \(.digest) \(.size_in_bytes)"' <<< "$selected")" >> "$output_file"
   echo "found $artifact_name from run $run_id for $BASE_NODE_SHA"
   exit 0
 done

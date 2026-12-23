@@ -39,7 +39,7 @@ case "$url" in
   */token) printf 'mmds-token' ;;
   */artifact-cache) cp "$MOCK_METADATA" "$output" ;;
   http://192.168.128.1:8093/*)
-    [[ "$cache_only" == true ]] || { echo 'local request was not cache-only' >&2; exit 2; }
+    [[ "$cache_only" == "${MOCK_CACHE_ONLY:-true}" ]] || { echo "local request cache-only: $cache_only" >&2; exit 2; }
     [[ "${MOCK_LOCAL_FAIL:-false}" != true ]] || exit 22
     cp "$MOCK_ARCHIVE" "$output"
     printf 'HTTP/1.1 200 OK\r\nX-Fireactions-Cache: hit\r\n\r\n' > "$headers"
@@ -72,7 +72,7 @@ grep -qx 'source=local-hit' "$tmp/output"
 cmp "$tmp/payload/mainnet-snapshot.tar.gz" "$tmp/try-runtime/mainnet-snapshot.tar.gz"
 
 : > "$tmp/output"
-"$helper" 123 node-subtensor-fast "$digest" "$size" \
+MOCK_CACHE_ONLY=false "$helper" 123 node-subtensor-fast "$digest" "$size" \
   "$tmp/base-node" "$tmp/output" >/dev/null
 grep -qx 'source=local-hit' "$tmp/output"
 

@@ -60,7 +60,9 @@ jobs:
       python_sdk: ${{ steps.filter.outputs.python_sdk || steps.main.outputs.needed }}
       sdk_drift: ${{ steps.filter.outputs.sdk_drift || steps.main.outputs.needed }}
       snapshot_ci: ${{ steps.filter.outputs.snapshot_ci || steps.main.outputs.needed }}
-      node_reuse: ${{ steps.filter.outputs.node_reuse }}
+      # The base commit's release node, for fetch-base-node.sh. Empty unless this
+      # revision may reuse it; every job then takes the same one.
+      base_node: ${{ steps.filter.outputs.base_node }}
     steps:
       - name: Checkout trusted path classifier
         if: github.event_name != 'workflow_dispatch'
@@ -71,6 +73,7 @@ jobs:
             .github/scripts/classify-runtime-changes.sh
             .github/scripts/classify-node-changes.sh
             .github/scripts/classify-bittensor-e2e-changes.sh
+            .github/scripts/find-base-node-artifact.sh
             .github/scripts/release-tests-on-main.sh
           sparse-checkout-cone-mode: false
           path: .trusted-runtime-filter
@@ -95,6 +98,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          BASE_NODE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           enable_all() {
@@ -104,7 +108,6 @@ jobs:
               echo "python_sdk=true"
               echo "sdk_drift=true"
               echo "snapshot_ci=true"
-              echo "node_reuse=false"
             } >> "$GITHUB_OUTPUT"
           }
           publish_classification() {
@@ -125,6 +128,11 @@ jobs:
             enable_all
             exit 0
           fi
+          # Needed only if it may be reused, but the builds wait for this job.
+          base_node=$(mktemp)
+          .trusted-runtime-filter/.github/scripts/find-base-node-artifact.sh \
+            node-subtensor-release base_node "$base_node" &
+
           if ! pages=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate --slurp); then
             echo "::warning::PR file listing failed; enabling every check."
             enable_all
@@ -158,9 +166,8 @@ jobs:
           if [[ -f "$node_classifier" ]] &&
              printf '%s\n' "$paths" | bash "$node_classifier" "$classification" >/dev/null &&
              grep -qx 'node_reuse=true' "$classification"; then
-            echo "node_reuse=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "node_reuse=false" >> "$GITHUB_OUTPUT"
+            wait
+            cat "$base_node" >> "$GITHUB_OUTPUT"
           fi
 
   snapshot-artifact-tests:
@@ -246,7 +253,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Release node + its wbuild runtime wasm, used only by clone-upgrade.
+  # Release node + its wbuild runtime wasm, used by clone-upgrade and the SDK's
+  # protected-account E2E.
   # start-local-clone.sh expects the binary at target/release/node-subtensor;
   # update-runtime-with-alice.ts expects the wasm under target/release/wbuild.
   build-node-release:
@@ -280,24 +288,18 @@ jobs:
           rustup component add rust-src
 
       # Runtime-only PRs run clone-upgrade on the base commit's node, which is
-      # what mainnet validators run when this runtime is enacted.
-      - name: Fetch base commit's release node
-        id: base-node
-        if: github.event_name == 'pull_request' && needs.changes.outputs.node_reuse == 'true'
-        uses: ./.github/actions/fetch-base-node
-        with:
-          runtime: non-fast-runtime
-
+      # what mainnet validators run when this runtime is enacted. The bundle then
+      # holds only the wasm; the jobs below take that node themselves.
       - name: Build node-subtensor (release)
         env:
-          BASE_NODE: ${{ steps.base-node.outputs.node }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.changes.outputs.base_node }}
         run: |
           set -euo pipefail
           sccache --zero-stats
           started=$(date -u +%s)
-          reuse=()
-          [[ -z "$BASE_NODE" ]] || reuse=(--base-node "$BASE_NODE")
-          .github/scripts/build-node-reusing-base.py --node target/release/node-subtensor "${reuse[@]}" \
+          .github/scripts/build-node-reusing-base.py --bundle build/node \
+            --base-artifact node-subtensor-release --base-node "$BASE_NODE" \
             -- cargo build --release -p node-subtensor
           seconds=$(($(date -u +%s) - started))
           {
@@ -311,9 +313,7 @@ jobs:
 
       - name: Validate release node artifact
         run: |
-          test -s target/release/node-subtensor
-          test -s target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
-          chmod +x target/release/node-subtensor
+          test -s build/node/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
 
       - name: Upload release node + runtime wasm
         uses: actions/upload-artifact@v4
@@ -321,9 +321,7 @@ jobs:
           # The exact merge SHA lets TypeScript E2E prove this artifact was
           # built from the same source while clone consumers reuse it in-run.
           name: node-subtensor-release-${{ github.sha }}
-          path: |
-            target/release/node-subtensor
-            target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+          path: build/node
           if-no-files-found: error
           retention-days: 3
 
@@ -643,6 +641,16 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fetch base commit's release node
+        id: fetch-base-node
+        if: needs.changes.outputs.base_node != ''
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.changes.outputs.base_node }}
+        run: .github/scripts/fetch-base-node.sh node-subtensor-release "$BASE_NODE" "$RUNNER_TEMP/base-node"
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: bittensor-core-wheel
@@ -663,12 +671,20 @@ jobs:
           .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
             "build release node" target/release
 
+      - name: Wait for base commit's release node
+        wait: [fetch-base-node]
+
+      # The build sends a node only when the base commit's cannot run its wasm.
+      - name: Put node in place
+        run: |
+          [[ -s target/release/node-subtensor ]] ||
+            install -D "$RUNNER_TEMP/base-node/node-subtensor" target/release/node-subtensor
+          chmod +x target/release/node-subtensor
+
       - name: Test protected-account CLI on a disposable chain
         env:
           E2E_EVIDENCE_DIR: ${{ runner.temp }}/protected-cli-evidence
-        run: |
-          chmod +x target/release/node-subtensor
-          bash sdk/python/scripts/test_protected_cli.sh
+        run: bash sdk/python/scripts/test_protected_cli.sh
       - name: Upload public CLI receipts and disposable node log
         if: always()
         uses: actions/upload-artifact@v4
@@ -799,6 +815,15 @@ jobs:
         with:
           node-version: 24
 
+      - name: Fetch base commit's release node
+        id: fetch-base-node
+        if: needs.changes.outputs.base_node != ''
+        background: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_NODE: ${{ needs.changes.outputs.base_node }}
+        run: .github/scripts/fetch-base-node.sh node-subtensor-release "$BASE_NODE" "$RUNNER_TEMP/base-node"
+
       # The trusted base selector pins provenance and the immutable artifact
       # ID. Read integrity metadata for that exact ID here so rollout remains
       # compatible with base revisions that predate digest/size outputs.
@@ -878,8 +903,15 @@ jobs:
           .github/scripts/fetch-run-artifact.sh "node-subtensor-release-$GITHUB_SHA" \
             "build release node" target/release
 
-      - name: Make node binary executable
-        run: chmod +x target/release/node-subtensor
+      - name: Wait for base commit's release node
+        wait: [fetch-base-node]
+
+      # The build sends a node only when the base commit's cannot run its wasm.
+      - name: Put node in place
+        run: |
+          [[ -s target/release/node-subtensor ]] ||
+            install -D "$RUNNER_TEMP/base-node/node-subtensor" target/release/node-subtensor
+          chmod +x target/release/node-subtensor
 
       - name: Create mainnet clone
         if: needs.clone-plan.outputs.use_snapshot != 'true'

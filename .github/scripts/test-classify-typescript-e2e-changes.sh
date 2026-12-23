@@ -382,8 +382,8 @@ grep -Fq 'SHIELD_SELECTED: ${{ needs.changes.outputs.shield }}' "$workflow"
 # Hash-enabled lanes reuse the matching ordinary node instead of rebuilding it.
 for features in metadata-hash fast-runtime,metadata-hash; do
   if ! awk -v cmd="            -- cargo build --profile release --features $features -p node-subtensor" '
-      $0 == cmd { found = 1; if (prev != "          .github/scripts/build-node-reusing-base.py --wasm-only \\") bad = 1 }
-      { prev = $0 }
+      /build-node-reusing-base.py/ { start = $0 }
+      $0 == cmd { found = 1; if (start !~ /--wasm-only|--bundle build\/runtime --node-features ""/) bad = 1 }
       END { exit !(found && !bad) }' "$workflow" ||
     grep -Eq "cargo build .*--features $features( |$)" <(grep -v -- '-- cargo build' "$workflow"); then
     echo "Metadata-hash lanes must build only the runtime wasm and reuse the matching node executable." >&2
@@ -421,7 +421,7 @@ for producer in producers:
 two_second_job = re.search(r"^  build-release-2s:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S).group(1)
 assert "    name: Build runtime (${{ matrix.variant }})\n" in two_second_job
 assert "          name: runtime-${{ matrix.variant }}\n" in two_second_job
-assert "build-node-reusing-base.py --wasm-only" in two_second_job
+assert 'build-node-reusing-base.py --bundle build/runtime --node-features ""' in two_second_job
 variants = set(re.findall(r'"(release-2s[a-z-]*)"', two_second_job))
 assert variants == {"release-2s", "release-2s-metadata-hash"}, variants
 assert "release|release-metadata-hash|release-2s|release-2s-metadata-hash)" in action
