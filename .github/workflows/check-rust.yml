@@ -31,7 +31,9 @@ jobs:
   # base and reads proposed paths from the API, so no PR-controlled code runs.
   changes:
     name: detect rust changes
-    runs-on: ubuntu-latest
+    # Every job below waits for this one; a warm self-hosted runner starts in
+    # 1-2 s, a hosted one in 4-20 s.
+    runs-on: ci-light
     permissions:
       contents: read
       pull-requests: read
