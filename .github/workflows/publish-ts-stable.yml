@@ -1,0 +1,284 @@
+name: Publish stable TypeScript
+
+# Stable `@bittensor/sdk` + 4 platform native packages with no runtime upgrade.
+# Mirrors `publish-python-stable.yml` for npm Trusted Publishing (OIDC).
+#
+# When a runtime upgrade executes, `release-train.yml` publishes the same
+# packages from the job approved together with `propose-mainnet` (when
+# repository variable `ENABLE_NPM_PUBLISH` is `true`), and
+# `watch-mainnet-release.yml` retries any missed or incomplete upload.
+#
+# npm Trusted Publishing setup (one-time per package on npmjs.com):
+#   - Each of the 5 packages (`@bittensor/sdk`, `@bittensor/sdk-linux-x64-gnu`,
+#     `@bittensor/sdk-linux-arm64-gnu`, `@bittensor/sdk-darwin-arm64`,
+#     `@bittensor/sdk-darwin-x64`) needs a one-time placeholder publish plus
+#     GitHub Actions Trusted Publisher rows on environment `mainnet` for
+#     `release-train.yml`, `watch-mainnet-release.yml`, and (for standalone
+#     TS-only releases) `publish-ts-stable.yml`.
+#   - Trusted publisher configurations created after September 3, 2026 default
+#     to stage-only unless **Allow npm publish** is checked on npmjs.com.
+#
+# Building and smoke-testing run with no environment and no `id-token`. Only
+# the publish job enters `environment: mainnet` with `id-token: write`, runs on
+# GitHub-hosted `ubuntu-latest` with Node 24 / npm >= 11.5.1, and publishes
+# platform packages before `@bittensor/sdk` using tokenless OIDC provenance.
+#
+# Use `dry_run: true` to run the full 4-platform native matrix, WASM build,
+# tarball packing, and clean-tarball smoke test without entering `mainnet` or
+# publishing to npm.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, pack, and smoke-test all 5 tarballs without publishing to npm."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan stable TypeScript release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      version: ${{ steps.meta.outputs.version }}
+      already_published: ${{ steps.meta.outputs.already_published }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read package version and check npm
+        id: meta
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "publish-ts-stable only publishes from main (use dry_run=true to test a branch)"
+            exit 1
+          fi
+          is_private=$(jq -r '.private // false' sdk/bittensor-ts/package.json)
+          [ "$is_private" != "true" ] || { echo "sdk/bittensor-ts/package.json has private=true"; exit 1; }
+          version=$(jq -er '.version' sdk/bittensor-ts/package.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
+
+          already=false
+          if [ "$DRY_RUN" != "true" ]; then
+            if python3 .github/scripts/check-ts-release.py --version "$version"; then
+              echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
+              already=true
+            else
+              status=$?
+              [ "$status" -eq 1 ] || exit "$status"
+            fi
+          fi
+          {
+            echo "sha=$GITHUB_SHA"
+            echo "version=$version"
+            echo "already_published=$already"
+          } >> "$GITHUB_OUTPUT"
+
+  build-native:
+    name: Build bittensor-ts native addons
+    needs: plan
+    if: inputs.dry_run == true || needs.plan.outputs.already_published != 'true'
+    uses: ./.github/workflows/build-ts-native.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      artifact-prefix: ts-native
+
+  # No environment and no id-token. Builds browser WASM + TS, packs all 5
+  # tarballs, and smoke-tests the packed tarballs in a clean consumer project.
+  build-sdk:
+    name: Build the stable TypeScript SDK distribution
+    needs: [plan, build-native]
+    if: (inputs.dry_run == true || needs.plan.outputs.already_published != 'true') && needs.build-native.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify preinstalled browser
+        run: |
+          set -euo pipefail
+          chrome_bin=""
+          for candidate in "${CHROME_BIN:-}" "${CHROMIUM_BIN:-}" /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /opt/google/chrome/chrome; do
+            [[ "$candidate" == /* ]] || continue
+            if [ -f "$candidate" ] && [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
+              chrome_bin="$candidate"
+              break
+            fi
+          done
+          : "${chrome_bin:?No runnable preinstalled browser was found on ubuntu-latest}"
+          "$chrome_bin" --version
+          echo "CHROME_BIN=$chrome_bin" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Install Rust wasm32 target
+        run: |
+          set -euo pipefail
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          [[ -n "$channel" ]]
+          rustup toolchain install "$channel" --profile minimal --no-self-update --target wasm32-unknown-unknown
+          rustup override set "$channel"
+
+      - name: Install wasm-pack, wasm-bindgen and wasm-opt
+        run: .github/scripts/install-tool.sh wasm-pack wasm-bindgen wasm-opt
+
+      - name: Install bittensor-ts dependencies
+        run: npm --prefix sdk/bittensor-ts ci
+
+      - name: Download native addons and bindings
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: ts-native-*
+          path: ts-native-artifacts
+          merge-multiple: true
+
+      - name: Build TypeScript and browser WASM
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          npm --prefix sdk/bittensor-ts run build:ts
+          npm --prefix sdk/bittensor-ts run build:wasm
+          cp ts-native-artifacts/native.cjs ts-native-artifacts/native.generated.d.ts \
+            ts-native-artifacts/bittensor_sdk.linux-x64-gnu.node sdk/bittensor-ts/
+          npm --prefix sdk/bittensor-ts run check:policy-catalog
+          npm --prefix sdk/bittensor-ts run check:binding-parity
+          rm -f sdk/bittensor-ts/*.node
+
+      - name: Stage and pack all 5 npm tarballs
+        env:
+          TS_VERSION: ${{ needs.plan.outputs.version }}
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          node .github/scripts/prepare-ts-dist.cjs \
+            --sdk-dir sdk/bittensor-ts \
+            --native-dir ts-native-artifacts \
+            --out-dir ts-dist \
+            --license LICENSE \
+            --version "$TS_VERSION"
+
+      - name: Smoke-test clean consumer tarball install (Node + browser)
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          node .github/scripts/smoke-test-ts-tarballs.cjs \
+            --dist-dir ts-dist \
+            --platform-abi linux-x64-gnu \
+            --golden-json sdk/python/tests/fixtures/golden.json \
+            --esbuild-from sdk/bittensor-ts
+
+      - name: Run full Node test suite against optionalDependency layout
+        env:
+          TS_VERSION: ${{ needs.plan.outputs.version }}
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          rm -f sdk/bittensor-ts/*.node sdk/bittensor-ts/native.cjs sdk/bittensor-ts/native.generated.d.ts
+          rm -rf sdk/bittensor-ts/dist sdk/bittensor-ts/node_modules/@bittensor
+          tar -xzf "ts-dist/bittensor-sdk-${TS_VERSION}.tgz" --strip-components=1 -C sdk/bittensor-ts \
+            package/dist package/native.cjs package/native.generated.d.ts
+          mkdir -p sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
+          tar -xzf "ts-dist/bittensor-sdk-linux-x64-gnu-${TS_VERSION}.tgz" --strip-components=1 \
+            -C sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
+          test -z "$(find sdk/bittensor-ts -maxdepth 1 -name '*.node')"
+          NAPI_RS_ENFORCE_VERSION_CHECK=1 node --test sdk/bittensor-ts/test/*.test.cjs
+
+      - name: Upload the distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stable-ts-dist
+          path: ts-dist/
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    name: Publish stable TypeScript packages to npm
+    needs: [plan, build-sdk]
+    if: inputs.dry_run != true && needs.plan.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One stable npm upload at a time, shared with watch-mainnet-release.yml.
+    concurrency:
+      group: stable-ts-npm
+      cancel-in-progress: false
+    environment: mainnet
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Require the main branch
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/main" ] || {
+            echo "publish-ts-stable only publishes from main"
+            exit 1
+          }
+
+      # Omit registry-url so setup-node does not write an empty _authToken
+      # placeholder into .npmrc; npm >= 11.5.1 uses GitHub OIDC automatically.
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Download the built distribution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stable-ts-dist
+          path: ts-dist
+
+      - name: Publish to npm
+        env:
+          TS_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node .github/scripts/publish-ts-npm.cjs \
+            --dist-dir ts-dist \
+            --expected-version "$TS_VERSION"
+
+      - name: Verify complete publication on npm
+        env:
+          TS_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            status=0
+            python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 12 ]; then
+              echo "npm registry does not expose all 5 packages yet (attempt $attempt/12); retrying."
+              sleep 10
+            fi
+          done
+          echo "npm did not expose all 5 packages at $TS_VERSION within two minutes."
+          exit 1
