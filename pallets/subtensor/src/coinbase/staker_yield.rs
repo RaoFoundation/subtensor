@@ -412,9 +412,11 @@ mod tests {
         let half_life = 50_400u64;
         let sample = 3_000u32;
         for elapsed in [360u64, 100u64] {
+            // Enough steps for ~40 half-lives regardless of the elapsed window.
+            let steps = (40 * half_life).div_ceil(elapsed);
             // Legacy truncated path stalls well below the sample.
             let mut truncated = 0u32;
-            for _ in 0..5_000 {
+            for _ in 0..steps {
                 truncated = ema_u32(truncated, sample, elapsed, half_life);
             }
             assert!(
@@ -424,7 +426,7 @@ mod tests {
 
             // Nano-bps path converges to the sample.
             let mut y = 0u64;
-            for _ in 0..6_000 {
+            for _ in 0..steps {
                 y = ema_scaled(y, sample, elapsed, half_life);
             }
             let bps = ema_to_bps(y);

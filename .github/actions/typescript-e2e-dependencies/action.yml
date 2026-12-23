@@ -1,0 +1,73 @@
+name: Set up TypeScript E2E dependencies
+description: >-
+  Put the locked dependencies of ts-tests, and those the bittensor-ts package
+  needs at run time, next to the checked-out sources. They come from the cache
+  entry of exactly these lock files; without one they are installed.
+
+inputs:
+  fill-cache:
+    description: >-
+      Only make sure that the cache holds an entry. Pull requests read main's
+      entries, but their own entries are visible to that pull request alone.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version-file: ts-tests/.nvmrc
+
+    # The key covers everything the installation below reads. There are no
+    # restore keys: a tree of other lock files must never be used.
+    - name: Restore dependencies
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ts-tests/node_modules
+          sdk/bittensor-ts/node_modules
+        key: >-
+          typescript-e2e-dependencies-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(
+          '.github/actions/typescript-e2e-dependencies/action.yml',
+          'ts-tests/.nvmrc',
+          'ts-tests/package.json',
+          'ts-tests/pnpm-lock.yaml',
+          'ts-tests/pnpm-workspace.yaml',
+          'ts-tests/patches/**',
+          'sdk/bittensor-ts/package.json',
+          'sdk/bittensor-ts/package-lock.json') }}
+        lookup-only: ${{ inputs.fill-cache == 'true' }}
+
+    - name: Setup pnpm
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      with:
+        version: 10
+
+    - name: Install locked dependencies
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # A restore that failed half-way may have left files behind.
+        rm -rf ts-tests/node_modules sdk/bittensor-ts/node_modules
+        npm --prefix sdk/bittensor-ts ci --omit=dev --ignore-scripts
+        pnpm --dir ts-tests install --frozen-lockfile
+
+    - name: Save dependencies
+      if: inputs.fill-cache == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ts-tests/node_modules
+          sdk/bittensor-ts/node_modules
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Prepare descriptor workspace
+      if: inputs.fill-cache != 'true'
+      shell: bash
+      run: |
+        node ts-tests/scripts/prepare-ci-harness.mjs ts-tests
+        echo "$GITHUB_WORKSPACE/ts-tests/node_modules/.bin" >> "$GITHUB_PATH"

@@ -260,25 +260,39 @@ existing transaction engine and wait for finalization.
 
 ## Build locally
 
+A full clone of the `RaoFoundation/subtensor` repository is required: `sdk/bittensor-ts/native`
+and `sdk/bittensor-core-wasm` link `sdk/bittensor-core` directly, inherit workspace
+settings and `rust-toolchain.toml` from the repository root, and the test suite
+reads runtime fixtures from `sdk/python/tests/fixtures/`.
+
+Prerequisites:
+
+- **Node.js `>= 22`** (required by `package.json` `engines` and `BrowserChainClient`'s global `WebSocket`; older Node runtimes can pass `webSocketFactory`/`webSocketConstructor` or use HTTP endpoints).
+- **Pinned Rust toolchain (`1.89` / `rustc 1.89.0`)** from `rust-toolchain.toml`, with the `wasm32-unknown-unknown` target installed for browser WASM builds.
+- **`wasm-pack` `0.13.1`** (`cargo install --locked --version 0.13.1 wasm-pack`). Newer `wasm-pack` releases require `rustc >= 1.91` and fail to build against this repository's pinned `1.89` toolchain.
+- Native build dependencies (on Linux: `build-essential`, `clang`, `pkg-config`, `libssl-dev`, `libudev-dev`, `protobuf-compiler`) plus Chromium/Chrome to run the browser smoke suite in `npm test`.
+
 From the repository root:
 
 ```sh
-cargo test --manifest-path sdk/bittensor-ts/native/Cargo.toml --all-features
+git clone https://github.com/RaoFoundation/subtensor.git
+cd subtensor
+rustup show
+rustup target add wasm32-unknown-unknown
+cargo install --locked --version 0.13.1 wasm-pack
+cargo test -p bittensor-core --all-features
 npm --prefix sdk/bittensor-ts ci
+npm --prefix sdk/bittensor-ts run build
 npm --prefix sdk/bittensor-ts run check
 ```
 
 The native crate is isolated under `sdk/bittensor-ts/native`; it links
 `sdk/bittensor-core` directly and contains binding glue only. Protocol cryptography and SCALE encoding stay in Rust. Portable TypeScript
 implements application workflows and preflight calculations matching Python.
-
-Node.js 22 or newer is required for `BrowserChainClient`'s default WSS path
-because that transport uses the unflagged global `WebSocket`. Older Node
-runtimes can still use HTTP endpoints with `BrowserChainClient` or pass
-`webSocketFactory`/`webSocketConstructor` explicitly. The default Node `Client`
-delegates transport to Rust.
-Browser builds also require `wasm-pack` so `npm run build` can emit the
-`dist/wasm/bittensor_core_wasm.js` bundle used by `@bittensor/sdk/browser`.
+The default Node `Client` delegates transport to Rust. `npm run build` emits
+the native `.node` addon, Node/browser TypeScript outputs, and `dist/wasm/`
+(`bittensor_core_wasm.js`, `bittensor_core_wasm_bg.js`, and
+`bittensor_core_wasm_bg.wasm`) used by `@bittensor/sdk/browser`.
 
 ## Example
 
@@ -485,8 +499,8 @@ rejects any different identity returned after unlocking.
 
 ## Semantic workflows
 
-`listReads()` describes all 117 registered reads. `listIntentTools()` describes
-all 105 semantic operations, their inputs, defaults, signer roles, and safety
+`listReads()` describes all 132 registered reads. `listIntentTools()` describes
+all 123 semantic operations, their inputs, defaults, signer roles, and safety
 requirements. Calls, storage, constants, and runtime API descriptors are generated
 from the Python metadata catalog; precompile ABIs come from canonical Solidity.
 `buildIntent()` and `intentBuilders` provide operation-specific argument types,

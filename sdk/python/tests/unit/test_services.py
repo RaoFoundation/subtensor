@@ -51,6 +51,9 @@ def wallet_hotkey() -> str:
 
 
 DOC_URL = "https://svc.example/services.json"
+# Limit for reading a large document, which must stay linear in its size. The
+# slowest one takes about 2 s of CPU time on a busy CI machine.
+CPU_SECONDS = 5
 SPEC_URL = "https://svc.example/api/openapi.json"
 BALANCE_URL = "https://svc.example/balance"
 BTAUTH = {"type": "apiKey", "in": "header", "name": "X-Bittensor-Signature"}
@@ -451,7 +454,7 @@ class TestLoad:
         web.pages[DOC_URL] = document(publishers=[long, {"netuid": 1, "hotkey": ALICE_HOT}])
         started = time.process_time()
         assert load().hotkey == ALICE_HOT
-        assert time.process_time() - started < 2
+        assert time.process_time() - started < CPU_SECONDS
 
     def test_a_document_on_this_machine_is_read_as_on_a_localnet(self, web):
         local = "http://127.0.0.1:8080/services.json"
@@ -579,7 +582,7 @@ class TestLoad:
         read = load().operation("getX").spec
         assert (read["x-one"], read["x-two"]) == ({"x": 1, "y": 9}, {"x": 1, "y": 3})
         assert read["x-many"] == {"x": 1, "y": 2} and read["x-none"] == {"y": 4}
-        assert time.process_time() - started < 2
+        assert time.process_time() - started < CPU_SECONDS
 
     def test_a_yaml_spec_needs_libyaml(self, web, monkeypatch):
         import yaml
@@ -1430,7 +1433,7 @@ class TestOperations:
         service = load()
         # Their schemas, by input, as a call reads them.
         offered = {name: [*service.operations[name]._schemas] for name in whole}
-        assert time.process_time() - started < 2
+        assert time.process_time() - started < CPU_SECONDS
         past = [skip.reason for skip in service.skipped if skip.path == SPEC_URL]
         assert (offered, past) == (whole, [] if whole else [PAST])
 

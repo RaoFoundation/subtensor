@@ -2134,7 +2134,6 @@ fn test_migrate_fix_root_pot_shortfall_partial_mint_stays_pending() {
         let owner_coldkey = U256::from(1001);
         let hotkey = U256::from(1002);
         let staker = U256::from(1003);
-        let filler = U256::from(1005);
         add_network(NetUid::ROOT, 10, 0);
         let _netuid = add_dynamic_network(&hotkey, &owner_coldkey);
         let root_pot = SubtensorModule::get_subnet_account_id(NetUid::ROOT).expect("root pot");
@@ -2159,12 +2158,8 @@ fn test_migrate_fix_root_pot_shortfall_partial_mint_stays_pending() {
 
         // Leave room for only half the gap under the 21M cap.
         let headroom = gap / 2;
-        let issuance = <Test as crate::Config>::Currency::total_issuance().to_u64();
-        assert_ok!(Balances::force_set_balance(
-            RuntimeOrigin::root(),
-            filler,
-            TaoBalance::from(MAX_TAO_ISSUANCE - issuance - headroom),
-        ));
+        // The 21M mint cap reads Subtensor TotalIssuance, so leave headroom there.
+        TotalIssuance::<Test>::put(TaoBalance::from(MAX_TAO_ISSUANCE - headroom));
 
         migrate_fix_root_pot_shortfall::<Test>();
         assert!(
@@ -2179,17 +2174,10 @@ fn test_migrate_fix_root_pot_shortfall_partial_mint_stays_pending() {
             SubnetTAO::<Test>::get(NetUid::ROOT).to_u64(),
             recorded_before + headroom
         );
-        assert_eq!(
-            <Test as crate::Config>::Currency::total_issuance().to_u64(),
-            MAX_TAO_ISSUANCE
-        );
+        assert_eq!(TotalIssuance::<Test>::get().to_u64(), MAX_TAO_ISSUANCE);
 
         // Free the cap; the retry mints exactly the remaining half and completes.
-        assert_ok!(Balances::force_set_balance(
-            RuntimeOrigin::root(),
-            filler,
-            TaoBalance::ZERO
-        ));
+        TotalIssuance::<Test>::put(TaoBalance::from(MAX_TAO_ISSUANCE - headroom));
         migrate_fix_root_pot_shortfall::<Test>();
         assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
         assert_eq!(

@@ -1,7 +1,7 @@
 import type { subtensor } from "@polkadot-api/descriptors";
 import type { TypedApi } from "polkadot-api";
 import { keyringPairFromUri } from "./account.ts";
-import { waitForFinalizedBlocks, waitForTransactionWithRetry } from "./transactions.js";
+import { waitForTransactionWithRetry } from "./transactions.js";
 export const TAO = BigInt(1000000000); // 10^9 RAO per TAO
 export const GWEI = BigInt(1000000000);
 export const MAX_TX_FEE = BigInt(21000000) * GWEI;
@@ -29,13 +29,25 @@ export async function forceSetBalance(
     ss58Address: string,
     amount: bigint = tao(1e10)
 ): Promise<void> {
+    await forceSetBalances(api, [ss58Address], amount);
+}
+
+/** Sets the balance of several accounts in one sudo transaction and waits for its finalization. */
+export async function forceSetBalances(
+    api: TypedApi<typeof subtensor>,
+    ss58Addresses: string[],
+    amount: bigint = tao(1e10)
+): Promise<void> {
     const { MultiAddress } = await import("@polkadot-api/descriptors");
     const alice = keyringPairFromUri("//Alice");
-    const internalCall = api.tx.Balances.force_set_balance({
-        who: MultiAddress.Id(ss58Address),
-        new_free: amount,
-    });
-    const tx = api.tx.Sudo.sudo({ call: internalCall.decodedCall });
+    const calls = ss58Addresses.map(
+        (ss58Address) =>
+            api.tx.Balances.force_set_balance({
+                who: MultiAddress.Id(ss58Address),
+                new_free: amount,
+            }).decodedCall
+    );
+    const batch = api.tx.Utility.batch_all({ calls });
+    const tx = api.tx.Sudo.sudo({ call: batch.decodedCall });
     await waitForTransactionWithRetry(api, tx, alice, "force_set_balance");
-    await waitForFinalizedBlocks(api, 1);
 }

@@ -5,7 +5,7 @@ import { beforeAll, expect } from "vitest";
 import {
     addNewSubnetwork,
     addStake,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getStake,
     moveStakeLimit,
@@ -39,9 +39,7 @@ describeSuite({
                 const destinationHotkeyAddress = destinationHotkey.address;
                 const coldkeyAddress = coldkey.address;
 
-                await forceSetBalance(api, originHotkeyAddress);
-                await forceSetBalance(api, destinationHotkeyAddress);
-                await forceSetBalance(api, coldkeyAddress);
+                await forceSetBalances(api, [originHotkeyAddress, destinationHotkeyAddress, coldkeyAddress]);
 
                 const originNetuid = await addNewSubnetwork(api, originHotkey, coldkey);
                 await startCall(api, originNetuid, coldkey);
@@ -102,9 +100,7 @@ describeSuite({
                 const destinationHotkeyAddress = destinationHotkey.address;
                 const coldkeyAddress = coldkey.address;
 
-                await forceSetBalance(api, originHotkeyAddress);
-                await forceSetBalance(api, destinationHotkeyAddress);
-                await forceSetBalance(api, coldkeyAddress);
+                await forceSetBalances(api, [originHotkeyAddress, destinationHotkeyAddress, coldkeyAddress]);
 
                 const originNetuid = await addNewSubnetwork(api, originHotkey, coldkey);
                 await startCall(api, originNetuid, coldkey);

@@ -135,6 +135,7 @@ fn decision(input: &Value) -> Result<Value> {
             true,
         ),
         "stake_into_basket"
+        | "redeem_basket"
         | "lock_stake"
         | "unstake_all"
         | "unstake_all_alpha"
@@ -263,6 +264,25 @@ fn call(input: &Value) -> Result<Value> {
             params = json!({"hotkey":hotkey,"origin_netuid":args["origin_netuid"],"destination_netuid":args["dest_netuid"],"min_amount_out":u64_value(&args["min_amount_out"])?.to_string()});
             add_amount("amount", &mut params)?;
             integer_paths.push(vec![json!("params"), json!("min_amount_out")]);
+        }
+        "redeem_basket" => {
+            let shares = if args["shares"] == "all" || args["shares"].is_null() {
+                Value::Null
+            } else {
+                let raw = super::gamma::scaled_units(&args["shares"], "redeem_basket shares")?;
+                if raw == 0 {
+                    return Err(range("redeem_basket shares must be greater than zero"));
+                }
+                integer_paths.push(vec![json!("params"), json!("shares")]);
+                json!(raw.to_string())
+            };
+            let min_tao = if args["min_tao_out"].is_null() {
+                0u64
+            } else {
+                u64_value(&args["min_tao_out"])?
+            };
+            params = json!({"hotkey":hotkey,"shares":shares,"min_tao_out":min_tao.to_string()});
+            integer_paths.push(vec![json!("params"), json!("min_tao_out")]);
         }
         "claim_root" => {
             let rows = array(&args["subnets"])?;

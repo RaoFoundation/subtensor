@@ -144,6 +144,52 @@ fn claim_root_with_hotkey_with_extensions_fits_normal_extrinsic_limit() {
     });
 }
 
+#[test]
+fn redeem_basket_with_extensions_fits_normal_extrinsic_limit() {
+    new_test_ext().execute_with(|| {
+        let payout = pallet_subtensor::Pallet::<Runtime>::redeem_basket_payout_weight();
+        let cleanup = pallet_subtensor::Pallet::<Runtime>::redeem_basket_cleanup_weight();
+        let hotkey = AccountId::new([1u8; 32]);
+        let make_call = |shares| {
+            RuntimeCall::SubtensorModule(pallet_subtensor::Call::redeem_basket {
+                hotkey: hotkey.clone(),
+                shares,
+                min_tao_out: TaoBalance::from(0),
+            })
+        };
+        let call = make_call(None);
+        assert_eq!(
+            call.get_dispatch_info().call_weight,
+            pallet_subtensor::Pallet::<Runtime>::root_claim_hotkey_min_declared_weight()
+                .saturating_add(payout)
+                .saturating_add(cleanup)
+        );
+        assert_call_fits_normal_limit(call.clone());
+
+        for netuid in 1..=pallet_subtensor::MAX_ROOT_CLAIM_HOTKEY_WORK as u16 {
+            pallet_subtensor::PendingBasketDeposits::<Runtime>::insert(
+                &hotkey,
+                NetUid::from(netuid),
+                subtensor_runtime_common::AlphaBalance::from(1),
+            );
+        }
+        let zero_call = make_call(Some(0));
+        assert_eq!(
+            zero_call.get_dispatch_info().call_weight,
+            <Runtime as frame_system::Config>::DbWeight::get().reads(1)
+        );
+        assert_call_fits_normal_limit(zero_call);
+
+        assert_eq!(
+            call.get_dispatch_info().call_weight,
+            pallet_subtensor::Pallet::<Runtime>::root_claim_hotkey_declared_weight()
+                .saturating_add(payout)
+                .saturating_add(cleanup)
+        );
+        assert_call_fits_normal_limit(call);
+    });
+}
+
 // PROTECTED_REGRESSION: testnet claim root with hotkey with extensions fits normal extrinsic limit; changes require explicit human approval.
 #[test]
 fn testnet_claim_root_with_hotkey_with_extensions_fits_normal_extrinsic_limit() {

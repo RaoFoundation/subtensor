@@ -2456,6 +2456,91 @@ mod pallet_benchmarks {
     }
 
     #[benchmark]
+    fn redeem_basket() {
+        let coldkey: T::AccountId = whitelisted_caller();
+        let owner_coldkey: T::AccountId = account("redeem_owner_cold", 0, 0);
+        let owner_hotkey: T::AccountId = account("redeem_owner_hot", 0, 1);
+        let hotkey: T::AccountId = account("redeem_hot", 0, 1);
+        let netuid = Subtensor::<T>::get_next_netuid();
+        let ed = <T as pallet_balances::Config>::ExistentialDeposit::get();
+        add_balance_to_coldkey_account::<T>(
+            &owner_coldkey,
+            Subtensor::<T>::get_network_lock_cost().saturating_add(ed),
+        );
+        add_balance_to_coldkey_account::<T>(&coldkey, ed);
+        assert_ok!(Subtensor::<T>::register_network(
+            RawOrigin::Signed(owner_coldkey).into(),
+            owner_hotkey
+        ));
+        SubtokenEnabled::<T>::insert(netuid, true);
+        Subtensor::<T>::set_network_registration_allowed(netuid, true);
+        FirstEmissionBlockNumber::<T>::insert(netuid, 0);
+        SubnetMechanism::<T>::insert(netuid, 1);
+        SubnetworkN::<T>::insert(netuid, 1);
+        Subtensor::<T>::set_tao_weight(u64::MAX);
+        let reserve_tao = TaoBalance::from(100_000_000_000_000_u64);
+        set_reserves::<T>(
+            netuid,
+            reserve_tao,
+            AlphaBalance::from(100_000_000_000_000_u64),
+        );
+        if let Some(subnet_account) = Subtensor::<T>::get_subnet_account_id(netuid) {
+            add_balance_to_coldkey_account::<T>(&subnet_account, reserve_tao);
+        }
+
+        let escrow = Subtensor::<T>::get_beta_escrow_account_id();
+        let holding_alpha = AlphaBalance::from(10_000_000_000_u64);
+        Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &escrow,
+            netuid,
+            holding_alpha,
+        );
+        Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding_alpha.to_u64());
+        // Seed root cash slot (debit_root_reserves) and a queued deposit (flush path).
+        let root_cash = TaoBalance::from(5_000_000_000_u64);
+        Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &escrow,
+            NetUid::ROOT,
+            AlphaBalance::from(root_cash.to_u64()),
+        );
+        Subtensor::<T>::credit_root_reserves(root_cash);
+        if let Some(root_account) = Subtensor::<T>::get_subnet_account_id(NetUid::ROOT) {
+            add_balance_to_coldkey_account::<T>(&root_account, root_cash);
+        }
+        let queued = AlphaBalance::from(1_000_000_000_u64);
+        Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &escrow, netuid, queued,
+        );
+        PendingBasketDeposits::<T>::insert(&hotkey, netuid, queued);
+        BasketShares::<T>::insert(&hotkey, 10_000_000_000_u64);
+        BasketClaimed::<T>::insert(&hotkey, &coldkey, -10_000_000_000_i128);
+        StakingHotkeys::<T>::mutate(&coldkey, |hotkeys| hotkeys.push(hotkey.clone()));
+        let other_hotkey: T::AccountId = account("redeem_other_hot", 0, 1);
+        for i in 1..=crate::staking::MAX_REDEEM_CLEANUP_AUTO_STAKE_SCAN as u16 {
+            AutoStakeDestination::<T>::insert(&coldkey, NetUid::from(i), &other_hotkey);
+        }
+        Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
+        SubnetFastMovingPrice::<T>::insert(netuid, U64F64::from_num(2));
+
+        let balance_before = Subtensor::<T>::get_coldkey_balance(&coldkey);
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(coldkey.clone()),
+            hotkey.clone(),
+            None,
+            TaoBalance::from(1_u64),
+        );
+
+        assert_eq!(BasketShares::<T>::get(&hotkey), 0_u64);
+        assert!(!PendingBasketDeposits::<T>::contains_key(&hotkey, netuid));
+        assert!(!BasketClaimed::<T>::contains_key(&hotkey, &coldkey));
+        assert!(!StakingHotkeys::<T>::get(&coldkey).contains(&hotkey));
+        assert!(Subtensor::<T>::get_coldkey_balance(&coldkey) > balance_before);
+    }
+
+    #[benchmark]
     fn sudo_set_root_claim_threshold() {
         #[extrinsic_call]
         _(RawOrigin::Root, NetUid::ROOT, 100);

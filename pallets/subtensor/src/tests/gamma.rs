@@ -1471,6 +1471,35 @@ fn close_gamma_deposit_releases_the_hotkey() {
 }
 
 #[test]
+fn close_gamma_deposit_is_free_only_on_success() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let (coldkey, hotkey) = (U256::from(COLDKEY), U256::from(HOTKEY));
+        let call =
+            RuntimeCall::SubtensorModule(crate::Call::close_gamma_deposit { hotkey, netuid });
+        assert_eq!(
+            frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call).pays_fee,
+            Pays::Yes
+        );
+
+        let gamma = mint(netuid, COLDKEY, HOTKEY, TAO);
+        let err =
+            SubtensorModule::close_gamma_deposit(RuntimeOrigin::signed(coldkey), hotkey, netuid)
+                .unwrap_err();
+        assert_eq!(err.error, Error::<Test>::GammaDepositNotEmpty.into());
+        assert_eq!(err.post_info.pays_fee, Pays::Yes);
+
+        assert_ok!(spend(netuid, HOTKEY, gamma.to_u64()));
+        assert_eq!(
+            SubtensorModule::close_gamma_deposit(RuntimeOrigin::signed(coldkey), hotkey, netuid),
+            Ok(Pays::No.into())
+        );
+        assert_eq!(GammaDeposits::<Test>::get(netuid, hotkey), None);
+        assert!(!ColdkeyGammaHotkeys::<Test>::contains_key(netuid, coldkey));
+    });
+}
+
+#[test]
 fn daily_spend_cap_bucket_rules() {
     new_test_ext(1).execute_with(|| {
         let netuid = gamma_subnet();

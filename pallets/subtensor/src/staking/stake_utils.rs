@@ -941,19 +941,40 @@ impl<T: Config> Pallet<T> {
     /// Even a zero-valued share can grow with pool-wide dividends, which do not recreate
     /// the index. Exact-zero rows are removed by storage GC.
     /// Each prefix probe visits at most one key; no relationship-wide scan is needed.
-    pub(crate) fn staking_hotkey_must_remain(
+    pub(crate) fn auto_stake_coldkeys_for_hotkey(
+        hotkey: &T::AccountId,
+    ) -> sp_std::collections::btree_set::BTreeSet<T::AccountId> {
+        AutoStakeDestinationColdkeys::<T>::iter_prefix_values(hotkey)
+            .flatten()
+            .collect()
+    }
+
+    pub(crate) fn staking_hotkey_must_remain_with<F>(
         hotkey: &T::AccountId,
         coldkey: &T::AccountId,
-    ) -> bool {
+        has_auto_stake: F,
+    ) -> bool
+    where
+        F: FnOnce() -> bool,
+    {
         (T::LegacyAlphaCompatibility::get() && Alpha::<T>::contains_prefix((hotkey, coldkey)))
             || AlphaV2::<T>::contains_prefix((hotkey, coldkey))
             || BasketClaimed::<T>::get(hotkey, coldkey) != 0
             || DeferredBasketDebts::<T>::contains_key(hotkey, coldkey)
             || DeferredBasketCashClaimed::<T>::get(hotkey, coldkey) != 0
-            || AutoStakeDestination::<T>::iter_prefix(coldkey).any(|(_, target)| target == *hotkey)
+            || has_auto_stake()
             // An open long of the coldkey took its collateral from the stake on this
             // hotkey and returns it there.
             || T::Lending::uses_staking_hotkey(coldkey, hotkey)
+    }
+
+    pub(crate) fn staking_hotkey_must_remain(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+    ) -> bool {
+        Self::staking_hotkey_must_remain_with(hotkey, coldkey, || {
+            AutoStakeDestination::<T>::iter_prefix(coldkey).any(|(_, target)| target == *hotkey)
+        })
     }
 
     /// Remove a staking-hotkey association once the pair has no alpha keys left anywhere.
@@ -962,8 +983,14 @@ impl<T: Config> Pallet<T> {
     /// long whose collateral came from the stake on the hotkey. In particular, an
     /// unstaked root claimant can have a negative watermark representing basket shares that
     /// still need to be claimed or moved during a coldkey swap.
-    pub(crate) fn maybe_remove_staking_hotkey(hotkey: &T::AccountId, coldkey: &T::AccountId) {
-        if Self::staking_hotkey_must_remain(hotkey, coldkey) {
+    pub(crate) fn maybe_remove_staking_hotkey_with<F>(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        has_auto_stake: F,
+    ) where
+        F: FnOnce() -> bool,
+    {
+        if Self::staking_hotkey_must_remain_with(hotkey, coldkey, has_auto_stake) {
             return;
         }
 
@@ -974,6 +1001,12 @@ impl<T: Config> Pallet<T> {
                     *maybe_hotkeys = None;
                 }
             }
+        });
+    }
+
+    pub(crate) fn maybe_remove_staking_hotkey(hotkey: &T::AccountId, coldkey: &T::AccountId) {
+        Self::maybe_remove_staking_hotkey_with(hotkey, coldkey, || {
+            AutoStakeDestination::<T>::iter_prefix(coldkey).any(|(_, target)| target == *hotkey)
         });
     }
 

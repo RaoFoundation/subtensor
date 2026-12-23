@@ -1259,3 +1259,81 @@ fn claim_preview_skips_below_threshold_basket_when_deferred_pays() {
         assert_eq!(owed(&fund, &claimant), SHARE);
     });
 }
+
+#[test]
+fn claim_preview_respects_threshold_without_deferred_dividends() {
+    new_test_ext(1).execute_with(|| {
+        // 1/100_000 of [20, 5, 5, 5] TAO: accrued ~350_000, redeemable ~200_000 (3 dust rows).
+        let fund = setup_fund(&[20 * TAO, 5 * TAO, 5 * TAO, 5 * TAO], &[1, 99_999]);
+        let small = fund.stakers[0];
+        let exact = preview_noop(&fund.hotkey, &small)
+            .expect("preview")
+            .redeemable_tao
+            .to_u64();
+        assert!(exact > 190_000 && exact <= 200_000, "{exact}");
+
+        // Above the redeemable payout: preview and claim both no-op.
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(exact + 1));
+        let below = preview_noop(&fund.hotkey, &small).expect("below preview");
+        assert!(below.accrued_tao.to_u64() > 340_000);
+        assert_eq!(
+            (
+                below.redeemable_tao.to_u64(),
+                below.rows,
+                below.rows_to_sell,
+                below.dust_rows,
+                below.forfeited_tao_est.to_u64(),
+            ),
+            (0, 4, 0, 0, 0)
+        );
+        let shares_before = fund_shares(&fund.hotkey);
+        assert_eq!(claim_paid(fund.hotkey, small), 0);
+        assert_eq!(fund_shares(&fund.hotkey), shares_before);
+
+        // At the exact boundary: preview reports the payout and the claim pays it.
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(exact));
+        let boundary = preview_noop(&fund.hotkey, &small).expect("boundary preview");
+        assert_eq!(
+            (
+                boundary.redeemable_tao.to_u64(),
+                boundary.rows_to_sell,
+                boundary.dust_rows
+            ),
+            (exact, 1, 3)
+        );
+        assert_close(
+            u128::from(claim_paid(fund.hotkey, small)),
+            u128::from(exact),
+            2_000,
+            "paid vs preview",
+        );
+    });
+}
+
+#[test]
+fn get_all_validator_baskets_excludes_zero_share_funds() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund(&[20 * TAO], &[1]);
+        let sole = fund.stakers[0];
+        let active = SubtensorModule::get_all_validator_baskets();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].hotkey, fund.hotkey);
+
+        // Redeem the last shares: `BasketShares` retains a zero `ValueQuery` entry,
+        // which must still be filtered out of `get_all_validator_baskets`.
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(sole),
+            fund.hotkey
+        ));
+        assert_eq!(BasketShares::<Test>::get(fund.hotkey), 0);
+        assert!(BasketShares::<Test>::contains_key(fund.hotkey));
+        assert!(SubtensorModule::get_all_validator_baskets().is_empty());
+
+        // Reopening the fund makes it visible again exactly once.
+        BasketShares::<Test>::insert(fund.hotkey, SHARE);
+        let reopened = SubtensorModule::get_all_validator_baskets();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0].hotkey, fund.hotkey);
+        assert_eq!(reopened[0].shares, SHARE);
+    });
+}

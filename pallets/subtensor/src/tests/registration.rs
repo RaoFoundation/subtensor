@@ -2477,3 +2477,333 @@ fn update_registration_prices_clears_block_counter_and_skips_false_rows() {
         assert_eq!(Burn::<Test>::get(dissolved), TaoBalance::from(500_000));
     });
 }
+
+#[test]
+fn test_decay_factor_q32_matches_reference_for_all_u16() {
+    fn ref_mul_by_q32(value: u64, factor_q32: u64) -> u64 {
+        let product: u128 = (value as u128) * (factor_q32 as u128);
+        let shifted: u128 = product >> 32;
+        core::cmp::min(shifted, u64::MAX as u128) as u64
+    }
+
+    fn ref_pow_q32(base_q32: u64, exp: u16) -> u64 {
+        let mut result: u64 = 1u64 << 32;
+        let mut factor: u64 = base_q32;
+        let mut power: u32 = u32::from(exp);
+
+        while power > 0 {
+            if (power & 1) == 1 {
+                result = ref_mul_by_q32(result, factor);
+            }
+            power >>= 1;
+            if power > 0 {
+                factor = ref_mul_by_q32(factor, factor);
+            }
+        }
+
+        result
+    }
+
+    fn ref_decay_factor_q32(half_life: u16) -> u64 {
+        if half_life == 0 {
+            return 1u64 << 32;
+        }
+        let one_q32: u64 = 1u64 << 32;
+        let half_q32: u64 = 1u64 << 31;
+        let mut lo: u64 = 0;
+        let mut hi: u64 = one_q32;
+
+        while lo + 1 < hi {
+            let mid = lo + ((hi - lo) >> 1);
+            let mid_pow = ref_pow_q32(mid, half_life);
+            if mid_pow > half_q32 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+
+        lo
+    }
+
+    for half_life in 0u16..=u16::MAX {
+        assert_eq!(
+            SubtensorModule::decay_factor_q32(half_life),
+            ref_decay_factor_q32(half_life),
+            "decay_factor_q32 mismatch at half_life={half_life}"
+        );
+    }
+}
+
+#[allow(clippy::indexing_slicing)]
+#[test]
+fn test_update_registration_prices_for_matches_reference_and_edge_cases() {
+    #[derive(Clone, Copy)]
+    struct SubnetSpec {
+        netuid: u16,
+        half_life: u16,
+        burn: u64,
+        min_burn: u64,
+        max_burn: u64,
+        difficulty: u64,
+        min_difficulty: u64,
+        max_difficulty: u64,
+    }
+
+    fn ref_mul_by_q32(value: u64, factor_q32: u64) -> u64 {
+        let product: u128 = (value as u128) * (factor_q32 as u128);
+        let shifted: u128 = product >> 32;
+        core::cmp::min(shifted, u64::MAX as u128) as u64
+    }
+
+    fn ref_pow_q32(base_q32: u64, exp: u16) -> u64 {
+        let mut result: u64 = 1u64 << 32;
+        let mut factor: u64 = base_q32;
+        let mut power: u32 = u32::from(exp);
+        while power > 0 {
+            if (power & 1) == 1 {
+                result = ref_mul_by_q32(result, factor);
+            }
+            power >>= 1;
+            if power > 0 {
+                factor = ref_mul_by_q32(factor, factor);
+            }
+        }
+        result
+    }
+
+    fn ref_decay_factor_q32(half_life: u16) -> u64 {
+        if half_life == 0 {
+            return 1u64 << 32;
+        }
+        let one_q32: u64 = 1u64 << 32;
+        let half_q32: u64 = 1u64 << 31;
+        let mut lo: u64 = 0;
+        let mut hi: u64 = one_q32;
+        while lo + 1 < hi {
+            let mid = lo + ((hi - lo) >> 1);
+            if ref_pow_q32(mid, half_life) > half_q32 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        lo
+    }
+
+    fn ref_decayed(value: u64, min: u64, max: u64, factor: Option<u64>) -> u64 {
+        factor
+            .map_or(value, |f| ref_mul_by_q32(value, f))
+            .max(min)
+            .min(max)
+    }
+
+    let specs = [
+        // Root subnet: burn decays, difficulty must remain untouched, interval resets on tempo.
+        SubnetSpec {
+            netuid: 0,
+            half_life: 17,
+            burn: 500_000,
+            min_burn: 1_000,
+            max_burn: 1_000_000,
+            difficulty: 999_999,
+            min_difficulty: 1,
+            max_difficulty: 10,
+        },
+        // Half-life = 0 (no decay, still clamps).
+        SubnetSpec {
+            netuid: 1,
+            half_life: 0,
+            burn: 2_000_000,
+            min_burn: 1_000,
+            max_burn: 1_000_000,
+            difficulty: 500,
+            min_difficulty: 1_000,
+            max_difficulty: 100_000,
+        },
+        // Half-life = 1 (halves every block > 1).
+        SubnetSpec {
+            netuid: 2,
+            half_life: 1,
+            burn: 1_000_000_000,
+            min_burn: 1_000,
+            max_burn: 2_000_000_000,
+            difficulty: 1_000_000_000,
+            min_difficulty: 500,
+            max_difficulty: 2_000_000_000,
+        },
+        // Price at floor and below floor.
+        SubnetSpec {
+            netuid: 3,
+            half_life: 360,
+            burn: 1_000,
+            min_burn: 1_000,
+            max_burn: 100_000,
+            difficulty: 10,
+            min_difficulty: 500,
+            max_difficulty: 100_000,
+        },
+        // Shared half_life = 360 above floor (exercises memoization hit).
+        SubnetSpec {
+            netuid: 4,
+            half_life: 360,
+            burn: 50_000_000,
+            min_burn: 1_000,
+            max_burn: 100_000_000,
+            difficulty: 50_000_000,
+            min_difficulty: 1_000,
+            max_difficulty: 100_000_000,
+        },
+        // Floor above cap (min > max) with value < min, value == min, value > min.
+        SubnetSpec {
+            netuid: 5,
+            half_life: 360,
+            burn: 5_000,
+            min_burn: 10_000,
+            max_burn: 2_000,
+            difficulty: 50_000,
+            min_difficulty: 20_000,
+            max_difficulty: 5_000,
+        },
+        SubnetSpec {
+            netuid: 6,
+            half_life: 720,
+            burn: 10_000,
+            min_burn: 10_000,
+            max_burn: 2_000,
+            difficulty: 20_000,
+            min_difficulty: 20_000,
+            max_difficulty: 5_000,
+        },
+        // Very large half_life = u16::MAX and u64::MAX values.
+        SubnetSpec {
+            netuid: 7,
+            half_life: u16::MAX,
+            burn: u64::MAX,
+            min_burn: 1,
+            max_burn: u64::MAX,
+            difficulty: u64::MAX,
+            min_difficulty: 1,
+            max_difficulty: u64::MAX,
+        },
+        // Mixed: burn at floor, difficulty above floor (same half_life as netuid 6).
+        SubnetSpec {
+            netuid: 8,
+            half_life: 720,
+            burn: 1_000,
+            min_burn: 1_000,
+            max_burn: 100_000,
+            difficulty: 50_000_000,
+            min_difficulty: 1_000,
+            max_difficulty: 100_000_000,
+        },
+        // Repeated half_life = 17 matching root.
+        SubnetSpec {
+            netuid: 9,
+            half_life: 17,
+            burn: 50_000_000,
+            min_burn: 1_000,
+            max_burn: 100_000_000,
+            difficulty: 1_000,
+            min_difficulty: 1_000,
+            max_difficulty: 100_000_000,
+        },
+    ];
+
+    new_test_ext(0).execute_with(|| {
+        let mut ref_burns: Vec<u64> = Vec::with_capacity(specs.len());
+        let mut ref_diffs: Vec<u64> = Vec::with_capacity(specs.len());
+
+        for spec in &specs {
+            let netuid = NetUid::from(spec.netuid);
+            if netuid.is_root() {
+                if !SubtensorModule::if_subnet_exist(netuid) {
+                    SubtensorModule::init_new_network(netuid, 3);
+                } else {
+                    Tempo::<Test>::insert(netuid, 3);
+                }
+            } else {
+                add_network_without_emission_block(netuid, 10_000, 0);
+            }
+            BurnHalfLife::<Test>::insert(netuid, spec.half_life);
+            MinBurn::<Test>::insert(netuid, TaoBalance::from(spec.min_burn));
+            MaxBurn::<Test>::insert(netuid, TaoBalance::from(spec.max_burn));
+            Burn::<Test>::insert(netuid, TaoBalance::from(spec.burn));
+            MinDifficulty::<Test>::insert(netuid, spec.min_difficulty);
+            MaxDifficulty::<Test>::insert(netuid, spec.max_difficulty);
+            Difficulty::<Test>::insert(netuid, spec.difficulty);
+
+            ref_burns.push(spec.burn);
+            ref_diffs.push(spec.difficulty);
+        }
+
+        // Exercise blocks 0, 1 (guard: no decay), then 2..30 (decay active).
+        for block in 0u64..30 {
+            System::set_block_number(block);
+            System::reset_events();
+
+            for spec in &specs {
+                RegistrationsThisBlock::<Test>::insert(NetUid::from(spec.netuid), 5);
+            }
+            RegistrationsThisInterval::<Test>::insert(NetUid::ROOT, 7);
+
+            SubtensorModule::update_registration_prices_for_networks();
+
+            let mut expected_diff_events: Vec<(NetUid, u64)> = Vec::new();
+            for (idx, spec) in specs.iter().enumerate() {
+                let netuid = NetUid::from(spec.netuid);
+                let factor =
+                    (spec.half_life > 0 && block > 1).then(|| ref_decay_factor_q32(spec.half_life));
+
+                let next_burn = ref_decayed(ref_burns[idx], spec.min_burn, spec.max_burn, factor);
+                ref_burns[idx] = next_burn;
+                assert_eq!(
+                    u64::from(SubtensorModule::get_burn(netuid)),
+                    next_burn,
+                    "burn mismatch at block={block}, netuid={netuid:?}"
+                );
+
+                if !netuid.is_root() {
+                    let min_d = spec.min_difficulty.max(1);
+                    let max_d = spec.max_difficulty.max(min_d);
+                    let next_diff = ref_decayed(ref_diffs[idx], min_d, max_d, factor);
+                    if next_diff != ref_diffs[idx] {
+                        expected_diff_events.push((netuid, next_diff));
+                    }
+                    ref_diffs[idx] = next_diff;
+                    assert_eq!(
+                        Difficulty::<Test>::get(netuid),
+                        next_diff,
+                        "difficulty mismatch at block={block}, netuid={netuid:?}"
+                    );
+                } else {
+                    // Root difficulty must stay completely untouched.
+                    assert_eq!(Difficulty::<Test>::get(netuid), spec.difficulty);
+                    let expected_interval = if block % 3 == 0 { 0 } else { 7 };
+                    assert_eq!(
+                        RegistrationsThisInterval::<Test>::get(netuid),
+                        expected_interval
+                    );
+                }
+
+                assert_eq!(RegistrationsThisBlock::<Test>::get(netuid), 0);
+            }
+
+            if block > 0 {
+                let actual_diff_events: Vec<(NetUid, u64)> = System::events()
+                    .into_iter()
+                    .filter_map(|record| match record.event {
+                        RuntimeEvent::SubtensorModule(crate::Event::DifficultySet(n, d)) => {
+                            Some((n, d))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    actual_diff_events, expected_diff_events,
+                    "DifficultySet events mismatch at block={block}"
+                );
+            }
+        }
+    });
+}

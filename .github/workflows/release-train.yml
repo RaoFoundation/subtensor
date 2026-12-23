@@ -4,10 +4,12 @@ name: Release Train
 # through the networks, gated by live smoke checks and environment approvals:
 #
 #   push to main
+#     ├─ "Main CI green?" (warning only, blocks nothing)
 #     ├─ build wasm once (srtool)
-#     │    ├─ deploy devnet ── smoke-check devnet
-#     │    │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc
-#     │    └─ srtool verification (advisory, GitHub-hosted rebuild)
+#     │    └─ deploy devnet ── smoke-check devnet
+#     │         └─ deploy testnet ── smoke-check testnet ── publish SDK rc
+#     ├─ rebuild wasm on a GitHub-hosted runner at the same time
+#     │    └─ srtool verification (advisory, compares the two builds)
 #     └─ (after the srtool build) plan stable Python ── build stable dist
 #
 #   one `mainnet` approval starts three jobs together:
@@ -32,6 +34,11 @@ name: Release Train
 #     GitHub-hosted runner, with the srtool image built from source, and
 #     fails if the wasm differs; it is an advisory canary that blocks
 #     nothing, and dispatch can skip it (skip_srtool_verification)
+#   - ci-status is red when Check Rust, Runtime Checks, Bittensor E2E Test
+#     or Bittensor TS Checks did not pass for this commit (the middle two
+#     run on main only while a release is pending, and count as fine when
+#     there is nothing to release). It is a warning for the people approving
+#     deploys: nothing waits for it
 #   - the ship lever is the spec_version bump: merges without a bump build
 #     and then no-op at every deploy guard
 #   - human gates live in environment settings, not in this file: `devnet`
@@ -116,6 +123,34 @@ env:
 
 jobs:
   # ------------------------------------------------------------------
+  # Is main's CI green for this commit? A warning for the people
+  # approving deploys. No job may list this one in `needs`: a red result
+  # would then skip every later deploy, and re-running this check would
+  # re-run them.
+  # ------------------------------------------------------------------
+  ci-status:
+    name: Main CI green?
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # 20 minutes: the testnet approval normally appears 11 to 16 minutes
+      # after the train starts, and CI is normally done before that.
+      - name: Check main's CI workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_MINUTES: "20"
+        run: .github/scripts/release-train-ci-status.sh "$GITHUB_SHA"
+
+  # ------------------------------------------------------------------
   # Stage 0: build the runtime once, deterministically.
   # ------------------------------------------------------------------
   build:
@@ -179,20 +214,22 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # srtool verification: the same srtool build again, on a GitHub-hosted
-  # runner rather than the shared self-hosted class `build` runs on, with the
-  # srtool image built from source and a fresh cargo home, compared with the
-  # artifact devnet and testnet received.
-  # Advisory canary: signers should check it is green before approving mainnet.
-  # No job needs it, so a mismatch or a skip blocks nothing.
-  srtool-verification:
-    name: srtool verification
-    needs: build
+  # The same srtool build again, alongside `build`, on a GitHub-hosted runner
+  # rather than the shared self-hosted class `build` runs on, with the srtool
+  # image built from source and a fresh cargo home. srtool-verification compares
+  # the two.
+  srtool-rebuild:
+    name: Srtool rebuild (GitHub-hosted)
     if: ${{ !inputs.skip_srtool_verification }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
+    # Outputs, not an artifact: no other job of the run can replace them.
+    outputs:
+      spec_version: ${{ steps.spec.outputs.spec_version }}
+      wasm_sha256: ${{ steps.result.outputs.wasm_sha256 }}
+      digest_sha256: ${{ steps.result.outputs.digest_sha256 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -228,22 +265,44 @@ jobs:
               code=\$?; [ \$code -ne 0 ] && cat /build/runtime/node-subtensor/srtool-output.log && exit \$code; \
               tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
 
+      # The digest's tmsp fields are build timestamps; every other field is
+      # identical between identical builds.
+      - name: Report the result
+        id: result
+        run: |
+          set -euo pipefail
+          wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
+          : "${wasm_path:?srtool wasm not found}"
+          echo "wasm_sha256=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          jq -S 'walk(if type == "object" then del(.tmsp) else . end)' runtime/subtensor-digest.json | tee digest.json
+          echo "digest_sha256=$(sha256sum digest.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+  # Compares the rebuild with the artifact devnet and testnet received, which it
+  # downloads by the same name from the same output of `build` as they do.
+  # Advisory canary: signers should check it is green before approving mainnet.
+  # No job needs it, so a mismatch or a skip blocks nothing.
+  srtool-verification:
+    name: srtool verification
+    needs: [build, srtool-rebuild]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: train-wasm
 
-      # The digest's tmsp fields are build timestamps; every other field is
-      # identical between identical builds.
       - name: Compare with the train's runtime
         env:
           TRAIN_SPEC: ${{ needs.build.outputs.spec_version }}
-          SPEC: ${{ steps.spec.outputs.spec_version }}
+          SPEC: ${{ needs.srtool-rebuild.outputs.spec_version }}
+          verified: ${{ needs.srtool-rebuild.outputs.wasm_sha256 }}
+          verified_digest: ${{ needs.srtool-rebuild.outputs.digest_sha256 }}
         run: |
           set -euo pipefail
-          wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
-          : "${wasm_path:?srtool wasm not found}"
-          verified=$(sha256sum "$wasm_path" | cut -d ' ' -f 1)
+          : "${verified:?the rebuild reported no hash}" "${verified_digest:?the rebuild reported no digest}"
           train=$(sha256sum train-wasm/subtensor.wasm | cut -d ' ' -f 1)
           {
             echo "srtool verification (spec_version $SPEC): \`subtensor.wasm\` sha256"
@@ -260,9 +319,10 @@ jobs:
             echo "::error::subtensor.wasm differs: train build sha256 $train, GitHub-hosted build sha256 $verified"
             status=1
           fi
-          normalize() { jq -S 'walk(if type == "object" then del(.tmsp) else . end)' "$1"; }
-          if ! diff <(normalize train-wasm/subtensor-digest.json) <(normalize runtime/subtensor-digest.json); then
-            echo "::error::subtensor-digest.json differs beyond its build timestamps (train build vs GitHub-hosted build)"
+          jq -S 'walk(if type == "object" then del(.tmsp) else . end)' train-wasm/subtensor-digest.json > digest.json
+          if [ "$(sha256sum digest.json | cut -d ' ' -f 1)" != "$verified_digest" ]; then
+            cat digest.json
+            echo "::error::subtensor-digest.json differs beyond its build timestamps: the train build's is above, the GitHub-hosted build's in the log of its job"
             status=1
           fi
           [ "$status" -eq 0 ] && echo "train build and GitHub-hosted build are identical: $verified"

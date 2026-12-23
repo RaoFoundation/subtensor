@@ -47,6 +47,7 @@ concurrency:
 
 env:
   TRY_RUNTIME_VERSION: "0.10.1"
+  TRY_RUNTIME_SHA256: d6fcd586fba4c7245668f4ae2a06ffc94e6da4135fae22cfe24453dd11aee3c3
   # v0.10.1 exposes parallelism only through the number of URI values.
   SNAPSHOT_RPC_CLIENTS: "4"
 
@@ -110,7 +111,10 @@ jobs:
           # The tarball is already gzipped.
           compression-level: 0
 
+      # Mirror only from main, like the try-runtime mirror job below: runs in a
+      # fork have no key that can write to R2, and use the artifact itself.
       - name: Ensure verified AWS CLI for R2 mirror
+        if: github.repository == 'RaoFoundation/subtensor' && github.ref == 'refs/heads/main'
         env:
           AWS_CLI_VERSION: "2.37.8"
           AWS_CLI_KEY_FINGERPRINT: "FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
@@ -189,6 +193,7 @@ jobs:
           aws --version
 
       - name: Mirror snapshot for fleet prefetch
+        if: github.repository == 'RaoFoundation/subtensor' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ steps.upload-snapshot.outputs.artifact-id }}
@@ -251,9 +256,9 @@ jobs:
       - name: Download try-runtime-cli v${{ env.TRY_RUNTIME_VERSION }}
         run: |
           TRY_RUNTIME_BIN="$RUNNER_TEMP/try-runtime"
-          curl --fail --silent --show-error --location \
+          .github/scripts/download-url.sh \
             "https://github.com/paritytech/try-runtime-cli/releases/download/v${TRY_RUNTIME_VERSION}/try-runtime-x86_64-unknown-linux-musl" \
-            --output "$TRY_RUNTIME_BIN"
+            "$TRY_RUNTIME_SHA256" "$TRY_RUNTIME_BIN"
           chmod +x "$TRY_RUNTIME_BIN"
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
 
@@ -333,6 +338,7 @@ jobs:
     # failed; the missing network remains visible as a failed mirror leg.
     if: >-
       always() &&
+      github.repository == 'RaoFoundation/subtensor' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.source_ref == 'main'))

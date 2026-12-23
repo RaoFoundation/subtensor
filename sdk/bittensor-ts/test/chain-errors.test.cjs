@@ -3,9 +3,11 @@ const assert = require('node:assert/strict')
 const { classifyError, classifyChainError, chainErrorFromDispatch, ErrorCode, CHAIN_ERROR_CATALOG } = require('../dist/chain-errors')
 const { ChainError, JsonRpcError } = require('../dist/transport')
 const { mapNativeError, RpcError, PolicyError } = require('../dist/errors')
+const { pythonCatalogSnapshot } = require('./python-catalog-snapshot.cjs')
 
 test('all current module error names have a semantic classification', () => {
-  assert.equal(CHAIN_ERROR_CATALOG.length, 535)
+  // Expected errors come from the committed Python metadata snapshot (sdk/python/bittensor/_generated/errors.py).
+  assert.deepEqual(CHAIN_ERROR_CATALOG.map(item => ({ ...item })), pythonCatalogSnapshot().errors)
   for (const item of CHAIN_ERROR_CATALOG) assert.notEqual(classifyError('', item.name), ErrorCode.UNKNOWN, item.name)
   assert.equal(classifyError('insufficient balance', 'UnknownNewFailure'), ErrorCode.UNKNOWN)
   assert.equal(classifyError('', 'NewRateLimitExceeded'), ErrorCode.RATE_LIMITED)

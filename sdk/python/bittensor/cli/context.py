@@ -100,6 +100,7 @@ _REVIEW_TITLES = {
     "claim_root": "Claim",
     "claim_root_with_hotkey": "Claim",
     "stake_into_basket": "Allocate",
+    "redeem_basket": "Redeem",
     "swap_basket": "Swap",
     "add_stake": "Stake",
     "add_stake_limit": "Stake",
@@ -2421,6 +2422,7 @@ class AppContext:
                             signatories=signatories,
                             threshold=threshold,
                             call_hash=call_hash,
+                            account_mode=ms_helpers.saved_account_mode(preset),
                         )
                     )
                     # Same call, different member: the round-1 confirmation

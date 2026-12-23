@@ -2907,6 +2907,79 @@ export const INTENT_CATALOG = [
     "money_fields": []
   },
   {
+    "name": "redeem_basket",
+    "summary": "Redeem basket shares (beta) from one validator's fund directly to free TAO.",
+    "description": "Redeem basket shares (beta) from one validator's fund directly to free TAO.\n\nBurns `shares` beta (1 beta = 10^9 raw units; bought and earned beta share one\nbalance) or `\"all\"` for the full owed balance at execution, sells the matching\npro-rata fraction of every non-dust holding, and credits realized TAO to your\ncoldkey's free balance. Root stake, the root withdrawal hold, and separately owed\ndeferred dividends stay untouched. Preview an exact slice with `basket_redeem_preview`.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "SubtensorModule",
+        "redeem_basket"
+      ]
+    ],
+    "docs_url": "https://www.bittensor.com/docs/tx/redeem-basket",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Validator whose basket shares to redeem."
+        },
+        "shares": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "all"
+              ]
+            }
+          ],
+          "description": "Beta shares to redeem (1 beta = 10^9 raw units), or `all`."
+        },
+        "min_tao_out": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Minimum TAO credited to free balance (`BasketMinOutNotMet` below it; 0 disables)."
+        }
+      },
+      "required": [
+        "hotkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "mev_shield_default": true,
+    "mev_shield_required": false,
+    "all_amount_fields": [
+      "shares"
+    ],
+    "defaults": {
+      "shares": "all",
+      "min_tao_out": 0
+    },
+    "money_fields": [
+      "shares",
+      "min_tao_out"
+    ]
+  },
+  {
     "name": "refund_crowdloan",
     "summary": "Refund contributors of a non-finalized crowdloan (creator only).",
     "description": "Refund contributors of a non-finalized crowdloan (creator only).\n\nReturns contributions (excluding the creator's) to their contributors.\nOnly the creator may call it. Each call refunds at most 50 contributors,\nso large loans may need several `refund_crowdloan` calls before\neveryone is paid back. Once all contributors are refunded, the creator\nruns `dissolve_crowdloan`, which returns the creator's remaining\ncontribution (including the deposit) and removes the loan.",

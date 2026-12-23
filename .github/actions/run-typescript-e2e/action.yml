@@ -1,9 +1,9 @@
 name: Run TypeScript E2E suite
-description: Download a prebuilt node and SDK and run one or two isolated Moonwall environments.
+description: Wait for this run's node, runtime and SDK builds, then run one or two isolated Moonwall environments.
 
 inputs:
   binary:
-    description: Node/runtime variant to download (release, fast, or their metadata-hash variants).
+    description: Node/runtime variant to download (release, release-2s, fast, or their metadata-hash variants).
     required: true
   test:
     description: Moonwall environment to run.
@@ -12,147 +12,95 @@ inputs:
     description: Optional second Moonwall environment to run after the first one exits.
     required: false
     default: ""
-  node-artifact-id:
-    description: Optional same-run artifact ID for the node artifact (enables host artifact cache).
-    required: false
-    default: ""
-  node-artifact-digest:
-    description: Optional SHA-256 digest for node-artifact-id.
-    required: false
-    default: ""
-  runtime-artifact-id:
-    description: Optional same-run artifact ID for the metadata-hash runtime artifact.
-    required: false
-    default: ""
-  runtime-artifact-digest:
-    description: Optional SHA-256 digest for runtime-artifact-id.
-    required: false
-    default: ""
-  sdk-artifact-id:
-    description: Optional same-run artifact ID for the bittensor-ts artifact.
-    required: false
-    default: ""
-  sdk-artifact-digest:
-    description: Optional SHA-256 digest for sdk-artifact-id.
+  base-node:
+    description: The base commit's node that this run may reuse (from find-base-node-artifact.sh), or empty.
     required: false
     default: ""
   github-token:
-    description: Short-lived token for host artifact cache validation.
-    required: false
-    default: ""
+    description: Short-lived token that reads this run's jobs and artifacts.
+    required: true
 
 runs:
   using: composite
   steps:
-    - name: Select matching node artifact
+    # Callers do not wait for the builds: each input is awaited here, in the
+    # order the builds usually finish, so set-up overlaps the compile.
+    - name: Select matching artifacts
       id: artifacts
       shell: bash
       env:
         VARIANT: ${{ inputs.binary }}
+        EVENT_NAME: ${{ github.event_name }}
       run: |
         case "$VARIANT" in
-          release|fast|release-metadata-hash|fast-metadata-hash) ;;
+          release|release-metadata-hash|release-2s|release-2s-metadata-hash) node_job="build (release)" ;;
+          fast|fast-metadata-hash) node_job="build (fast, --features fast-runtime)" ;;
           *) echo "Unsupported E2E node/runtime variant: $VARIANT" >&2; exit 1 ;;
         esac
-        echo "node=${VARIANT%-metadata-hash}" >> "$GITHUB_OUTPUT"
+        # Metadata does not depend on the metadata-hash feature, and that wasm is
+        # ready before a new node, so the release lanes take descriptors from it.
+        # Pull requests build no fast metadata-hash wasm. The 2 s runtimes run on
+        # the release node, so they are always separate.
+        early_runtime=""
+        case "$VARIANT" in
+          release-2s*) early_runtime="$VARIANT" ;;
+          release*|fast-metadata-hash) early_runtime="${VARIANT%-metadata-hash}-metadata-hash" ;;
+        esac
+        {
+          echo "node=${VARIANT%%-*}"
+          echo "node_job=$node_job"
+          echo "early_runtime=$early_runtime"
+        } >> "$GITHUB_OUTPUT"
 
-    - name: Try host cache for binary
-      id: node-cache
-      if: inputs.node-artifact-id != '' && inputs.github-token != ''
+    - name: Set up test dependencies
+      uses: ./.github/actions/typescript-e2e-dependencies
+
+    # These arrive in an order that depends on the change, so they are fetched
+    # while the steps below do what they can. With a base node, the job that built
+    # the tested wasm has verified the two together, or sends another node along.
+    - name: Start fetching the node and bittensor-ts
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
+        NODE: ${{ steps.artifacts.outputs.node }}
+        NODE_JOB: ${{ steps.artifacts.outputs.node_job }}
+        BASE_NODE: ${{ inputs.base-node }}
+        VARIANT: ${{ inputs.binary }}
+        EARLY_RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}
       run: |
-        .github/scripts/download-run-artifact.sh \
-          "${{ inputs.node-artifact-id }}" \
-          "node-subtensor-${{ steps.artifacts.outputs.node }}" \
-          "${{ inputs.node-artifact-digest }}" \
-          target/release \
-          "$GITHUB_OUTPUT"
+        action=.github/actions/run-typescript-e2e
+        fetch=.github/scripts/fetch-run-artifact.sh
+        if [[ -n "$BASE_NODE" ]]; then
+          "$action/background.sh" start base-node \
+            .github/scripts/fetch-base-node.sh "node-subtensor-$NODE" "$BASE_NODE" "$RUNNER_TEMP/base-node"
+        fi
+        if [[ -z "$BASE_NODE" || "$VARIANT" != "$EARLY_RUNTIME" ]]; then
+          "$action/background.sh" start node \
+            "$fetch" "node-subtensor-$NODE" "$NODE_JOB" target/release
+        fi
+        "$action/background.sh" start sdk \
+          "$fetch" bittensor-ts "Build bittensor-ts package" "$RUNNER_TEMP/bittensor-ts"
 
-    - name: Download binary
-      if: steps.node-cache.outputs.local != 'true'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-      with:
-        name: node-subtensor-${{ steps.artifacts.outputs.node }}
-        path: target/release
-
-    - name: Try host cache for metadata-hash runtime
-      id: runtime-cache
-      if: endsWith(inputs.binary, '-metadata-hash') && inputs.runtime-artifact-id != '' && inputs.github-token != ''
+    - name: Fetch separately built runtime
+      if: steps.artifacts.outputs.early_runtime != ''
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
+        RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}
       run: |
-        .github/scripts/download-run-artifact.sh \
-          "${{ inputs.runtime-artifact-id }}" \
-          "runtime-${{ inputs.binary }}" \
-          "${{ inputs.runtime-artifact-digest }}" \
-          target/release/wbuild/node-subtensor-runtime \
-          "$GITHUB_OUTPUT"
+        .github/scripts/fetch-run-artifact.sh "runtime-$RUNTIME" "Build runtime ($RUNTIME)" \
+          "$RUNNER_TEMP/early-runtime"
 
-    - name: Download metadata-hash runtime
-      if: endsWith(inputs.binary, '-metadata-hash') && steps.runtime-cache.outputs.local != 'true'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-      with:
-        name: runtime-${{ inputs.binary }}
-        path: target/release/wbuild/node-subtensor-runtime
-
-    # The node may come from the base commit (build-node-reusing-base.py), so
-    # `dev` and `local` chains take this revision's runtime from the artifact.
-    - name: Prepare node and runtime wasm
-      shell: bash
-      run: |
-        chmod +x target/release/node-subtensor
-        wasm="$PWD/target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
-        test -s "$wasm"
-        echo "SUBTENSOR_LOCALNET_RUNTIME_WASM=$wasm" >> "$GITHUB_ENV"
-
-    - name: Verify metadata-hash runtime works with the shared node
-      if: endsWith(inputs.binary, '-metadata-hash')
-      shell: bash
-      run: |
-        python3 .github/scripts/verify-base-node-runtime.py \
-          --node "$PWD/target/release/node-subtensor" \
-          --wasm "$SUBTENSOR_LOCALNET_RUNTIME_WASM"
-
-    - name: Try host cache for bittensor-ts build
-      id: sdk-cache
-      if: inputs.sdk-artifact-id != '' && inputs.github-token != ''
+    # Without an early runtime, the descriptors need the wasm that comes with
+    # the node, so they wait for it; see the matching step below.
+    - name: Wait for node before descriptors
+      if: steps.artifacts.outputs.early_runtime == ''
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-      run: |
-        .github/scripts/download-run-artifact.sh \
-          "${{ inputs.sdk-artifact-id }}" \
-          bittensor-ts \
-          "${{ inputs.sdk-artifact-digest }}" \
-          "${{ runner.temp }}/bittensor-ts" \
-          "$GITHUB_OUTPUT"
-
-    - name: Download bittensor-ts build
-      if: steps.sdk-cache.outputs.local != 'true'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-      with:
-        name: bittensor-ts
-        path: ${{ runner.temp }}/bittensor-ts
-
-    - name: Extract bittensor-ts build
-      shell: bash
-      run: |
-        tar -xzf "$RUNNER_TEMP/bittensor-ts/bittensor-ts-build.tar.gz" -C sdk/bittensor-ts
-        test -s sdk/bittensor-ts/dist/index.js
-        test -s sdk/bittensor-ts/native.cjs
-
-    - name: Setup Node.js
-      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-      with:
-        node-version-file: ts-tests/.nvmrc
-
-    # pnpm and all locked dependencies travel with the prepared harness.
-    - name: Use prepared package manager
-      shell: bash
-      run: echo "$GITHUB_WORKSPACE/ts-tests/node_modules/.bin" >> "$GITHUB_PATH"
+        NODE: ${{ steps.artifacts.outputs.node }}
+        BASE_NODE: ${{ inputs.base-node }}
+      run: .github/actions/run-typescript-e2e/place-node.sh
 
     - name: Compute PAPI descriptor cache key
       id: papi-key
@@ -160,27 +108,22 @@ runs:
       env:
         TEST_ENV: ${{ inputs.test }}
         EXTRA_ENV: ${{ inputs.additional-test }}
+        EARLY_RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}
       run: |
         set -euo pipefail
-        # Descriptors are generated from the runtime metadata, the locked
-        # polkadot-api toolchain, and (for ink) the contract metadata. Key on
-        # the metadata rather than the wasm, so runtime changes that keep the
-        # metadata (most of them) restore main's descriptors.
-        (cd ts-tests && pnpm exec polkadot-api add subtensor \
-          --wasm "$SUBTENSOR_LOCALNET_RUNTIME_WASM" --skip-codegen >/dev/null)
         variant=subtensor
-        files=(ts-tests/.papi/metadata/subtensor.scale ts-tests/pnpm-lock.yaml)
         if [[ "$TEST_ENV" == *evm* || "$EXTRA_ENV" == *evm* ]]; then
           variant=ink
-          files+=(ts-tests/ink/bittensor.json)
         fi
-        digest=$(cat "${files[@]}" | sha256sum | cut -c1-24)
+        wasm="$PWD/target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
+        [[ -z "$EARLY_RUNTIME" ]] || wasm="$RUNNER_TEMP/early-runtime/node_subtensor_runtime.compact.compressed.wasm"
+        key=$(.github/actions/run-typescript-e2e/papi-descriptor-key.sh "$variant" "$wasm")
         echo "variant=$variant" >> "$GITHUB_OUTPUT"
-        echo "key=papi-descriptors-v2-${variant}-${digest}" >> "$GITHUB_OUTPUT"
+        echo "key=$key" >> "$GITHUB_OUTPUT"
 
-    - name: Cache PAPI descriptors
+    - name: Restore PAPI descriptors
       id: papi-cache
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: |
           ts-tests/.papi
@@ -201,6 +144,71 @@ runs:
           rm -rf ts-tests/.papi ts-tests/node_modules/@polkadot-api/descriptors
         fi
 
+    # The environment's own script would generate these after the node arrives.
+    - name: Generate PAPI descriptors while the node builds
+      if: steps.artifacts.outputs.early_runtime != ''
+      shell: bash
+      working-directory: ts-tests
+      run: |
+        set -euo pipefail
+        [[ -s .papi/descriptors/dist/index.mjs ]] || pnpm exec polkadot-api
+        test -s .papi/metadata/subtensor.scale
+        test -s .papi/descriptors/dist/index.mjs
+        test -e node_modules/@polkadot-api/descriptors
+
+    - name: Wait for node
+      if: steps.artifacts.outputs.early_runtime != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        NODE: ${{ steps.artifacts.outputs.node }}
+        BASE_NODE: ${{ inputs.base-node }}
+        # A runtime tested here may bring the node that it needs.
+        RUNTIME: ${{ inputs.binary == steps.artifacts.outputs.early_runtime && 'early-runtime' || '' }}
+      run: .github/actions/run-typescript-e2e/place-node.sh
+
+    # The node may come from the base commit (build-node-reusing-base.py), so
+    # `dev` and `local` chains take this revision's runtime from the artifact.
+    - name: Prepare node and runtime wasm
+      id: prepare
+      shell: bash
+      env:
+        VARIANT: ${{ inputs.binary }}
+        BASE_NODE: ${{ inputs.base-node }}
+        EARLY_RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}
+        PAPI_VARIANT: ${{ steps.papi-key.outputs.variant }}
+        PAPI_KEY: ${{ steps.papi-key.outputs.key }}
+      run: |
+        set -euo pipefail
+        wasm="$PWD/target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
+        if [[ "$VARIANT" == "$EARLY_RUNTIME" ]]; then
+          mkdir -p "$(dirname "$wasm")"
+          cp "$RUNNER_TEMP/early-runtime/$(basename "$wasm")" "$wasm"
+          # Already done for the base node, by the job that built this wasm.
+          if [[ -z "$BASE_NODE" || -s "$RUNNER_TEMP/early-runtime/node-subtensor" ]]; then
+            python3 .github/scripts/verify-base-node-runtime.py --node "$PWD/target/release/node-subtensor" --wasm "$wasm"
+          fi
+        elif [[ -n "$EARLY_RUNTIME" ]]; then
+          # The descriptors came from the metadata-hash build of this runtime.
+          # Should its metadata ever differ, regenerate from the tested one.
+          key=$(.github/actions/run-typescript-e2e/papi-descriptor-key.sh "$PAPI_VARIANT" "$wasm")
+          if [[ "$key" != "$PAPI_KEY" ]]; then
+            echo "::warning::metadata-hash runtime metadata differs from the plain runtime; regenerating descriptors"
+            rm -rf ts-tests/.papi/descriptors
+            echo "descriptors=regenerated" >> "$GITHUB_OUTPUT"
+          fi
+        fi
+        test -s "$wasm"
+        echo "SUBTENSOR_LOCALNET_RUNTIME_WASM=$wasm" >> "$GITHUB_ENV"
+
+    - name: Unpack bittensor-ts build
+      shell: bash
+      run: |
+        .github/actions/run-typescript-e2e/background.sh wait sdk
+        tar -xzf "$RUNNER_TEMP/bittensor-ts/bittensor-ts-build.tar.gz" -C sdk/bittensor-ts
+        test -s sdk/bittensor-ts/dist/index.js
+        test -s sdk/bittensor-ts/native.cjs
+
     - name: Install lsof (dev foundation RPC port discovery)
       if: inputs.test == 'dev'
       shell: bash
@@ -216,14 +224,34 @@ runs:
       env:
         MOONWALL_TEST: ${{ inputs.test }}
         MOONWALL_ADDITIONAL_TEST: ${{ inputs.additional-test }}
+        SHIELD_RUNTIME: ${{ startsWith(inputs.binary, 'release-2s') && 'release-2s' || 'release' }}
         BT_TS_METADATA_HASH: ${{ endsWith(inputs.binary, '-metadata-hash') && '1' || '0' }}
       run: |
         # The checked-in Moonwall file contains only canonical environments.
         # Generate shard environments from the data manifest in this disposable
         # checkout so local and CI topology cannot drift.
-        node scripts/e2e-shard-plan.mjs materialize moonwall.config.json e2e-shards.json
-        pnpm moonwall test "$MOONWALL_TEST"
+        node scripts/e2e-shard-plan.mjs materialize moonwall.config.json e2e-shards.json "$SHIELD_RUNTIME"
+        run_environment() {
+          pnpm moonwall test "$1"
+          # The node may carry another runtime, so prove that its chain spec, which
+          # the environment has just written, holds the runtime under test.
+          local spec=specs/chain-spec.json
+          [[ "$1" != dev ]] || spec=specs/dev-chain-spec.json
+          node scripts/extract-runtime-wasm.mjs "$spec" "$RUNNER_TEMP/tested-runtime.wasm"
+          cmp "$RUNNER_TEMP/tested-runtime.wasm" "$SUBTENSOR_LOCALNET_RUNTIME_WASM"
+        }
+        run_environment "$MOONWALL_TEST"
         if [[ -n "$MOONWALL_ADDITIONAL_TEST" ]]; then
           echo "Starting isolated follow-up environment: $MOONWALL_ADDITIONAL_TEST"
-          pnpm moonwall test "$MOONWALL_ADDITIONAL_TEST"
+          run_environment "$MOONWALL_ADDITIONAL_TEST"
         fi
+
+    # Regenerated descriptors belong to other metadata than the key names.
+    - name: Save PAPI descriptors
+      if: steps.papi-cache.outputs.cache-hit != 'true' && steps.prepare.outputs.descriptors != 'regenerated'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ts-tests/.papi
+          ts-tests/node_modules/@polkadot-api/descriptors
+        key: ${{ steps.papi-key.outputs.key }}

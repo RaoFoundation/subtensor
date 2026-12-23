@@ -494,22 +494,26 @@ export interface OpenLongInput {
   collateral?: IntentAmountInput | null
 }
 /** Open a short on a subnet's alpha: name the alpha to sell. */
-export interface OpenShortInput {
+interface OpenShortBaseInput {
   /** Subnet whose alpha the short borrows and sells. */
   netuid: number | bigint | `${bigint}`
-  /** Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance. */
-  alpha: IntentAmountInput
   /** How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows. */
   rate_tolerance?: number
   /** TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. */
   collateral?: IntentAmountInput | null
 }
+export type OpenShortInput = OpenShortBaseInput & (
+  | {
+  /** Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance. */
+  alpha: IntentAmountInput; amount_alpha?: never }
+  | {
+  /** Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance. */
+  amount_alpha: IntentAmountInput; alpha?: never }
+)
 /** Open a short whose collateral is a lock on your root stake. */
-export interface OpenShortWithRootStakeInput {
+interface OpenShortWithRootStakeBaseInput {
   /** Subnet whose alpha the short borrows and sells. */
   netuid: number | bigint | `${bigint}`
-  /** Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral. */
-  alpha: IntentAmountInput
   /** Hotkey whose root stake is locked as collateral. The stake stays on root. */
   hotkey_ss58: string
   /** How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows. */
@@ -517,6 +521,14 @@ export interface OpenShortWithRootStakeInput {
   /** TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. */
   collateral?: IntentAmountInput | null
 }
+export type OpenShortWithRootStakeInput = OpenShortWithRootStakeBaseInput & (
+  | {
+  /** Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral. */
+  alpha: IntentAmountInput; amount_alpha?: never }
+  | {
+  /** Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral. */
+  amount_alpha: IntentAmountInput; alpha?: never }
+)
 /** Register using an owner-enabled proof instead of TAO. */
 export interface PowRegisterInput {
   /** Non-root subnet with PoW enabled. */
@@ -537,6 +549,15 @@ export interface PowRegisterInput {
   mining_backend?: string
   /** GPU device ids, or all discovered GPUs. */
   mining_device_ids?: readonly number[] | null
+}
+/** Redeem basket shares (beta) from one validator's fund directly to free TAO. */
+export interface RedeemBasketInput {
+  /** Validator whose basket shares to redeem. */
+  hotkey_ss58: string
+  /** Beta shares to redeem (1 beta = 10^9 raw units), or `all`. */
+  shares?: number | string
+  /** Minimum TAO credited to free balance (`BasketMinOutNotMet` below it; 0 disables). */
+  min_tao_out?: IntentAmountInput
 }
 /** Refund contributors of a non-finalized crowdloan (creator only). */
 export interface RefundCrowdloanInput {
@@ -1237,6 +1258,7 @@ export interface IntentInputMap {
   open_short: OpenShortInput
   open_short_with_root_stake: OpenShortWithRootStakeInput
   pow_register: PowRegisterInput
+  redeem_basket: RedeemBasketInput
   refund_crowdloan: RefundCrowdloanInput
   register_leased_network: RegisterLeasedNetworkInput
   register_subnet: RegisterSubnetInput
@@ -1357,9 +1379,10 @@ export interface MultisigExecuteJSON extends MultisigExecuteInput { op: 'multisi
 export interface MultisigThreshold1JSON extends MultisigThreshold1Input { op: 'multisig_threshold_1' }
 export interface OpenBuyLongJSON extends OpenBuyLongInput { op: 'open_buy_long' }
 export interface OpenLongJSON extends OpenLongInput { op: 'open_long' }
-export interface OpenShortJSON extends OpenShortInput { op: 'open_short' }
-export interface OpenShortWithRootStakeJSON extends OpenShortWithRootStakeInput { op: 'open_short_with_root_stake' }
+export type OpenShortJSON = OpenShortInput & { op: 'open_short' }
+export type OpenShortWithRootStakeJSON = OpenShortWithRootStakeInput & { op: 'open_short_with_root_stake' }
 export interface PowRegisterJSON extends PowRegisterInput { op: 'pow_register' }
+export interface RedeemBasketJSON extends RedeemBasketInput { op: 'redeem_basket' }
 export interface RefundCrowdloanJSON extends RefundCrowdloanInput { op: 'refund_crowdloan' }
 export interface RegisterLeasedNetworkJSON extends RegisterLeasedNetworkInput { op: 'register_leased_network' }
 export interface RegisterSubnetJSON extends RegisterSubnetInput { op: 'register_subnet' }
@@ -1432,6 +1455,6 @@ export interface UpdateCrowdloanMinContributionJSON extends UpdateCrowdloanMinCo
 export interface UpdateSymbolJSON extends UpdateSymbolInput { op: 'update_symbol' }
 export interface WithdrawCrowdloanJSON extends WithdrawCrowdloanInput { op: 'withdraw_crowdloan' }
 export interface WithdrawGammaJSON extends WithdrawGammaInput { op: 'withdraw_gamma' }
-export type IntentJSON = AddCollateralJSON | AddProxyJSON | AddStakeJSON | AddStakeLimitJSON | AnnounceProxyCallJSON | AssociateEvmKeyJSON | AssociateHotkeyJSON | AuthorizeOrderJSON | BatchJSON | BurnedRegisterJSON | CancelOrderJSON | ClaimRootJSON | ClaimRootWithHotkeyJSON | CloseBuyLongJSON | CloseGammaDepositJSON | CloseLongJSON | CloseShortJSON | CommitWeightHashJSON | CommitWeightsJSON | ContributeCrowdloanJSON | CreateCrowdloanJSON | CreatePureProxyJSON | DecreaseTakeJSON | DepositGammaJSON | DisassociateHotkeyJSON | DissolveCrowdloanJSON | EvmWithdrawJSON | ExecuteBatchedOrdersJSON | ExecuteOrdersJSON | ExecuteProxyAnnouncedJSON | FinalizeCrowdloanJSON | FundEvmKeyJSON | IncreaseTakeJSON | KillPureProxyJSON | LockStakeJSON | MintGammaJSON | MintGammaWithStakeJSON | MoveGammaJSON | MoveLockJSON | MoveStakeJSON | MoveSwapStakeJSON | MultisigApproveJSON | MultisigCancelJSON | MultisigExecuteJSON | MultisigThreshold1JSON | OpenBuyLongJSON | OpenLongJSON | OpenShortJSON | OpenShortWithRootStakeJSON | PowRegisterJSON | RefundCrowdloanJSON | RegisterLeasedNetworkJSON | RegisterSubnetJSON | RejectProxyAnnouncementJSON | RemarkJSON | RemoveProxiesJSON | RemoveProxyJSON | RemoveProxyAnnouncementJSON | RemoveStakeJSON | RemoveStakeLimitJSON | ResetAxonJSON | RevealWeightsJSON | RootRegisterJSON | ServeAxonJSON | ServeAxonTlsJSON | ServePrometheusJSON | SetAutoStakeJSON | SetBuyLongingEnabledJSON | SetChannelCommitmentJSON | SetChildkeyTakeJSON | SetChildrenJSON | SetCommitBurnJSON | SetCrowdloanMaxContributionJSON | SetGammaDepositDailySpendCapJSON | SetHyperparameterJSON | SetIdentityJSON | SetLendingParamsJSON | SetLongParamsJSON | SetLongYieldPerRootProportionJSON | SetLongingEnabledJSON | SetMechWeightDelegateJSON | SetMechanismCountJSON | SetMinCollateralJSON | SetPerpetualLockJSON | SetRejectLockedAlphaJSON | SetRejectStakingHotkeyGrowthJSON | SetRootClaimThresholdJSON | SetServiceJSON | SetShortFundingJSON | SetShortParamsJSON | SetShortYieldPerRootProportionJSON | SetShortingEnabledJSON | SetSubnetEmissionEnabledJSON | SetSubnetEmissionWeightsJSON | SetSubnetGammaEmissionWhitelistedJSON | SetSubnetIdentityJSON | SetTakeJSON | SetWeightsJSON | SpendGammaJSON | StakeBurnJSON | StakeIntoBasketJSON | StartCallJSON | SwapBasketJSON | SwapBasketManyJSON | SwapColdkeyJSON | SwapHotkeyJSON | SwapStakeJSON | TerminateLeaseJSON | TransferJSON | TransferAllJSON | TransferGammaJSON | TransferStakeJSON | TrimNullSubnetBatchJSON | TrimSubnetJSON | UnstakeAllJSON | UnstakeAllAlphaJSON | UpdateCrowdloanCapJSON | UpdateCrowdloanEndJSON | UpdateCrowdloanMinContributionJSON | UpdateSymbolJSON | WithdrawCrowdloanJSON | WithdrawGammaJSON
+export type IntentJSON = AddCollateralJSON | AddProxyJSON | AddStakeJSON | AddStakeLimitJSON | AnnounceProxyCallJSON | AssociateEvmKeyJSON | AssociateHotkeyJSON | AuthorizeOrderJSON | BatchJSON | BurnedRegisterJSON | CancelOrderJSON | ClaimRootJSON | ClaimRootWithHotkeyJSON | CloseBuyLongJSON | CloseGammaDepositJSON | CloseLongJSON | CloseShortJSON | CommitWeightHashJSON | CommitWeightsJSON | ContributeCrowdloanJSON | CreateCrowdloanJSON | CreatePureProxyJSON | DecreaseTakeJSON | DepositGammaJSON | DisassociateHotkeyJSON | DissolveCrowdloanJSON | EvmWithdrawJSON | ExecuteBatchedOrdersJSON | ExecuteOrdersJSON | ExecuteProxyAnnouncedJSON | FinalizeCrowdloanJSON | FundEvmKeyJSON | IncreaseTakeJSON | KillPureProxyJSON | LockStakeJSON | MintGammaJSON | MintGammaWithStakeJSON | MoveGammaJSON | MoveLockJSON | MoveStakeJSON | MoveSwapStakeJSON | MultisigApproveJSON | MultisigCancelJSON | MultisigExecuteJSON | MultisigThreshold1JSON | OpenBuyLongJSON | OpenLongJSON | OpenShortJSON | OpenShortWithRootStakeJSON | PowRegisterJSON | RedeemBasketJSON | RefundCrowdloanJSON | RegisterLeasedNetworkJSON | RegisterSubnetJSON | RejectProxyAnnouncementJSON | RemarkJSON | RemoveProxiesJSON | RemoveProxyJSON | RemoveProxyAnnouncementJSON | RemoveStakeJSON | RemoveStakeLimitJSON | ResetAxonJSON | RevealWeightsJSON | RootRegisterJSON | ServeAxonJSON | ServeAxonTlsJSON | ServePrometheusJSON | SetAutoStakeJSON | SetBuyLongingEnabledJSON | SetChannelCommitmentJSON | SetChildkeyTakeJSON | SetChildrenJSON | SetCommitBurnJSON | SetCrowdloanMaxContributionJSON | SetGammaDepositDailySpendCapJSON | SetHyperparameterJSON | SetIdentityJSON | SetLendingParamsJSON | SetLongParamsJSON | SetLongYieldPerRootProportionJSON | SetLongingEnabledJSON | SetMechWeightDelegateJSON | SetMechanismCountJSON | SetMinCollateralJSON | SetPerpetualLockJSON | SetRejectLockedAlphaJSON | SetRejectStakingHotkeyGrowthJSON | SetRootClaimThresholdJSON | SetServiceJSON | SetShortFundingJSON | SetShortParamsJSON | SetShortYieldPerRootProportionJSON | SetShortingEnabledJSON | SetSubnetEmissionEnabledJSON | SetSubnetEmissionWeightsJSON | SetSubnetGammaEmissionWhitelistedJSON | SetSubnetIdentityJSON | SetTakeJSON | SetWeightsJSON | SpendGammaJSON | StakeBurnJSON | StakeIntoBasketJSON | StartCallJSON | SwapBasketJSON | SwapBasketManyJSON | SwapColdkeyJSON | SwapHotkeyJSON | SwapStakeJSON | TerminateLeaseJSON | TransferJSON | TransferAllJSON | TransferGammaJSON | TransferStakeJSON | TrimNullSubnetBatchJSON | TrimSubnetJSON | UnstakeAllJSON | UnstakeAllAlphaJSON | UpdateCrowdloanCapJSON | UpdateCrowdloanEndJSON | UpdateCrowdloanMinContributionJSON | UpdateSymbolJSON | WithdrawCrowdloanJSON | WithdrawGammaJSON
 export type IntentArguments<N extends keyof IntentInputMap> = keyof IntentInputMap[N] extends never ? [args?: Record<string, never>] : {} extends IntentInputMap[N] ? [args?: IntentInputMap[N]] : [args: IntentInputMap[N]]
 export type IntentBuilders = { readonly [N in keyof IntentInputMap]: (...args: IntentArguments<N>) => Intent }

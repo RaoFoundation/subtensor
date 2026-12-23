@@ -4,7 +4,7 @@ import {
     addNewSubnetwork,
     addStake,
     burnedRegister,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getStake,
     startCall,
@@ -44,10 +44,7 @@ describeSuite({
                 const stakerAddress = stakerHotkey.address;
                 const coldkeyAddress = coldkey.address;
 
-                await forceSetBalance(api, owner1Address);
-                await forceSetBalance(api, owner2Address);
-                await forceSetBalance(api, stakerAddress);
-                await forceSetBalance(api, coldkeyAddress);
+                await forceSetBalances(api, [owner1Address, owner2Address, stakerAddress, coldkeyAddress]);
 
                 await sudoSetLockReductionInterval(api, 1);
                 // Create first subnet with owner1

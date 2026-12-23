@@ -7,6 +7,7 @@ on:
       - ".github/actions/sccache-setup/**"
       - ".github/scripts/sccache-configure.sh"
       - ".github/scripts/sccache-config.py"
+      - ".github/scripts/rustc-cache-wrapper/**"
       - ".github/scripts/test-sccache-configure.sh"
       - ".github/scripts/rust-setup-preflight.sh"
       - ".github/scripts/install-rust-toolchain.sh"
@@ -21,6 +22,7 @@ on:
       - ".github/scripts/build-bittensor-e2e-matrix.py"
       - ".github/scripts/test-classify-bittensor-e2e-changes.sh"
       - ".github/scripts/download-artifact.sh"
+      - ".github/scripts/download-url.sh"
       - ".github/scripts/test-download-artifact.sh"
       - ".github/scripts/split-typescript-e2e-plan.sh"
       - ".github/scripts/test-split-typescript-e2e-plan.sh"
@@ -61,6 +63,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # Off switch for incremental builds; see .github/scripts/rustc-cache-wrapper/sccache.py.
+  CI_INCREMENTAL: ${{ vars.CI_INCREMENTAL }}
 
 jobs:
   test-config-boundary:

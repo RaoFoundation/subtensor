@@ -1038,6 +1038,11 @@ fn dissolve_materializes_nonzero_protocol_reservoirs_before_cleanup() {
         pallet_subtensor_swap::BalancerAlphaReservoir::<Test>::insert(net, reservoir_alpha);
 
         let staker_before = SubtensorModule::get_coldkey_balance(&staker_cold);
+        // This test covers the recycle path: under TaoRemovalMode::Recycle a removal
+        // also lowers Subtensor TotalIssuance (the default Burn mode leaves it unchanged).
+        assert_ok!(SubtensorModule::set_tao_removal_mode(
+            TaoRemovalMode::Recycle
+        ));
         let issuance_before = TotalIssuance::<Test>::get();
 
         assert_ok!(SubtensorModule::do_dissolve_network(net));
@@ -1054,7 +1059,6 @@ fn dissolve_materializes_nonzero_protocol_reservoirs_before_cleanup() {
             staker_before
         );
 
-        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         run_block_idle();
 
         // Reservoir alpha is treated like materialized protocol pool alpha.
@@ -1292,10 +1296,14 @@ fn dissolve_chain_bought_alpha_is_converted_to_tao_and_recycled() {
         let pot: u64 = 100;
         SubnetTAO::<Test>::insert(net, TaoBalance::from(pot));
 
+        // This test covers the recycle path: under TaoRemovalMode::Recycle a removal
+        // also lowers Subtensor TotalIssuance (the default Burn mode leaves it unchanged).
+        assert_ok!(SubtensorModule::set_tao_removal_mode(
+            TaoRemovalMode::Recycle
+        ));
         let issuance_before = TotalIssuance::<Test>::get();
         let owner_before = SubtensorModule::get_coldkey_balance(&owner_cold);
 
-        RemovalMode::<Test>::put(TaoRemovalMode::Recycle);
         assert_ok!(SubtensorModule::do_dissolve_network(net));
         run_block_idle();
 

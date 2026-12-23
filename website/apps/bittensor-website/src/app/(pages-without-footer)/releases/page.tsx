@@ -23,6 +23,15 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v602',
+    date: 'Proposed',
+    title: 'Direct basket redemption and runtime fixes',
+    summary:
+      'Adds redeem_basket and slice preview APIs, free successful close_gamma_deposit, MEV Shield skipped-slot handling, basket read and registration-decay fixes, and Python/TypeScript SDK updates. ' +
+      'Raises the runtime spec from 601 to 602 and pairs Python SDK 11.3.17 / bittensor-core 0.1.24.',
+    href: '/releases/v602-upgrade',
+  },
+  {
     tag: 'v601',
     date: 'Proposed',
     title: 'Locked collateral and configurable fees',

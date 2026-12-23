@@ -6,13 +6,13 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 JS_TESTS="$REPO_ROOT/clones/js-tests"
 
 usage() {
-  echo "usage: run-clone-regression-phase.sh pristine|remaining|combined" >&2
+  echo "usage: run-clone-regression-phase.sh pristine|emission|staking|combined" >&2
   exit 2
 }
 
 [[ $# -eq 1 ]] || usage
 phase=$1
-[[ "$phase" == pristine || "$phase" == remaining || "$phase" == combined ]] || usage
+[[ "$phase" == pristine || "$phase" == emission || "$phase" == staking || "$phase" == combined ]] || usage
 
 run_sdk_drift=${RUN_SDK_DRIFT:-false}
 [[ "$run_sdk_drift" == true || "$run_sdk_drift" == false ]] || {
@@ -101,7 +101,9 @@ run_sdk_metadata_drift() {
   )
 }
 
-run_remaining() {
+# The smoke test and the SDK drift check need any upgraded clone; they belong to
+# the emission phase.
+run_emission() {
   start_sdk_sync
   start_clone
   upgrade_runtime
@@ -109,22 +111,32 @@ run_remaining() {
     cd "$JS_TESTS"
     npm test
   )
-  run_regressions remaining
+  run_regressions emission
   run_sdk_metadata_drift
+}
+
+run_staking() {
+  start_clone
+  upgrade_runtime
+  run_regressions staking
 }
 
 case "$phase" in
   pristine)
     run_pristine
     ;;
-  remaining)
-    run_remaining
+  emission)
+    run_emission
+    ;;
+  staking)
+    run_staking
     ;;
   combined)
     : "${CLONE_CHECKPOINT:?CLONE_CHECKPOINT is required for combined execution}"
     run_pristine
     "$SCRIPT_DIR/stop-local-clone.sh"
     "$SCRIPT_DIR/local-clone-checkpoint.sh" restore "$CLONE_CHECKPOINT"
-    run_remaining
+    run_emission
+    run_regressions staking
     ;;
 esac

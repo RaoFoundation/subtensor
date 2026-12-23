@@ -4,7 +4,7 @@ import {
     addNewSubnetwork,
     addStake,
     burnedRegister,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getStake,
     moveStake,
@@ -39,9 +39,7 @@ describeSuite({
                 const destinationHotkeyAddress = destinationHotkey.address;
                 const coldkeyAddress = coldkey.address;
 
-                await forceSetBalance(api, originHotkeyAddress);
-                await forceSetBalance(api, destinationHotkeyAddress);
-                await forceSetBalance(api, coldkeyAddress);
+                await forceSetBalances(api, [originHotkeyAddress, destinationHotkeyAddress, coldkeyAddress]);
 
                 // Create first subnet with origin hotkey
                 const netuid1 = await addNewSubnetwork(api, originHotkey, coldkey);
@@ -104,9 +102,7 @@ describeSuite({
                 const destinationHotkeyAddress = destinationHotkey.address;
                 const coldkeyAddress = coldkey.address;
 
-                await forceSetBalance(api, originHotkeyAddress);
-                await forceSetBalance(api, destinationHotkeyAddress);
-                await forceSetBalance(api, coldkeyAddress);
+                await forceSetBalances(api, [originHotkeyAddress, destinationHotkeyAddress, coldkeyAddress]);
 
                 // Create subnet with origin hotkey
                 const netuid = await addNewSubnetwork(api, originHotkey, coldkey);
