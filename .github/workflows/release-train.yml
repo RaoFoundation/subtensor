@@ -388,16 +388,19 @@ jobs:
           # stored in the devnet environment.
           DEPLOY_SEED: ${{ secrets.DEVNET_DEPLOY_SEED }}
         run: |
-          "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" deploy-wasm-pq.py ${{ env.DEVNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
+          # A finished upgrade is what counts, and the next step reads it from the
+          # chain. Waiting for the confirmation has hung for up to an hour before,
+          # so it is cut off after five minutes (a deploy normally takes one).
+          status=0
+          PYTHONUNBUFFERED=1 timeout --kill-after=10 300 "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" \
+            deploy-wasm-pq.py ${{ env.DEVNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm" || status=$?
+          [ "$status" -eq 0 ] || echo "::warning::the deploy script ended with status $status (124: cut off after five minutes); the next step decides from the chain."
 
-      - name: Verify on-chain spec_version
+      - name: Verify the runtime on chain
         if: steps.guard.outputs.should_deploy == 'true'
-        run: |
-          sleep 30
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://dev.chain.opentensor.ai" | jq -r '.result.specVersion')
-          [ "$chain" = "${{ needs.build.outputs.spec_version }}" ] || { echo "devnet still on $chain"; exit 1; }
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/await-chain-runtime.sh https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm
 
       # Mirror: the devnet branch always points at the code now running on
       # devnet. Its push event publishes both regular and localnet :devnet
@@ -494,16 +497,19 @@ jobs:
           # mnemonic once migrated, stored in the testnet environment.
           DEPLOY_SEED: ${{ secrets.TESTNET_DEPLOY_SEED }}
         run: |
-          "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" deploy-wasm-pq.py --js-output ${{ env.TESTNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
+          # A finished upgrade is what counts, and the next step reads it from the
+          # chain. Waiting for the confirmation has hung for up to an hour before,
+          # so it is cut off after five minutes (a deploy normally takes one).
+          status=0
+          PYTHONUNBUFFERED=1 timeout --kill-after=10 300 "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" \
+            deploy-wasm-pq.py --js-output ${{ env.TESTNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm" || status=$?
+          [ "$status" -eq 0 ] || echo "::warning::the deploy script ended with status $status (124: cut off after five minutes); the next step decides from the chain."
 
-      - name: Verify on-chain spec_version
+      - name: Verify the runtime on chain
         if: steps.guard.outputs.should_deploy == 'true'
-        run: |
-          sleep 30
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://test.finney.opentensor.ai" | jq -r '.result.specVersion')
-          [ "$chain" = "${{ needs.build.outputs.spec_version }}" ] || { echo "testnet still on $chain"; exit 1; }
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/await-chain-runtime.sh https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm
 
       - name: Point testnet branch at deployed commit
         if: steps.guard.outputs.should_deploy == 'true'

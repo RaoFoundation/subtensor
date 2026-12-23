@@ -114,8 +114,9 @@ Human approval lives in GitHub **environment settings**, not workflow code:
 | release | `mainnet-release` | none — the executed multisig is the approval; see [the release watcher](#the-release-watcher) |
 
 Deploys to devnet and testnet are direct `setCode` transactions via the CI
-deploy key. After the on-chain `spec_version` is verified, the train moves the
-corresponding network mirror branch. That branch push triggers both Docker
+deploy key. The deploy script gets five minutes; whether the deploy worked is
+then read from the chain, whose finalized runtime must be exactly this wasm.
+After that, the train moves the corresponding network mirror branch. That branch push triggers both Docker
 publishers from the exact deployed commit, updating the matching `:devnet` or
 `:testnet` tag in `ghcr.io/raofoundation/subtensor` and
 `ghcr.io/raofoundation/subtensor-localnet`. It does not move either package's
