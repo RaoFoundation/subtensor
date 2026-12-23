@@ -41,7 +41,6 @@ export async function burnedRegister(
         return;
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 1000));
     const tx = api.tx.SubtensorModule.burned_register({ hotkey: hotkeyAddress, netuid: netuid });
     await waitForTransactionWithRetry(api, tx, coldkey, "burned_register");
 }
@@ -58,16 +57,12 @@ export async function startCall(api: TypedApi<typeof subtensor>, netuid: number,
                 `startCall timed out for netuid ${netuid} (registerBlock=${registerBlock}, currentBlock=${currentBlock}, duration=${duration})`
             );
         }
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+        await new Promise((resolve) => setTimeout(resolve, 50));
         currentBlock = await api.query.System.Number.getValue();
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-
     const tx = api.tx.SubtensorModule.start_call({ netuid: netuid });
     await waitForTransactionWithRetry(api, tx, coldkey, "start_call");
-
-    await new Promise((resolve) => setTimeout(resolve, 1000));
 }
 
 export async function rootRegister(

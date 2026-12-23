@@ -4,6 +4,7 @@ import { Keyring } from "@polkadot/api";
 
 import { connectApi } from "../lib/api.js";
 import { createTempLogger } from "../lib/file-log.js";
+import { runMain } from "../lib/run.js";
 
 const WS_ENDPOINT = process.env.WS_ENDPOINT ?? "ws://127.0.0.1:9944";
 const STAKE_AMOUNT = BigInt(process.env.LOCK_TEST_STAKE_AMOUNT ?? "10000000000");
@@ -441,11 +442,7 @@ async function connect() {
   return connectApi(WS_ENDPOINT, { log: console.log });
 }
 
-main().then(() => logger.flush()).catch(async (error) => {
-  await logger.error(error);
-  await logger.flush();
-  process.exit(1);
-});
+runMain(main, logger);
 
 async function setSubnetOwnerForTest(netuid, ownerAddress) {
   const key = api.query.subtensorModule.subnetOwner.key(netuid);

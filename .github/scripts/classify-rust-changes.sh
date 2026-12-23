@@ -41,7 +41,7 @@ if [[ "$all" != true ]]; then
       Cargo.toml|*/Cargo.toml|Cargo.lock|build.rs|rust-toolchain.toml|zepter.yaml|rustfmt.toml|clippy.toml|.cargo/*)
         rust=true
         ;;
-      .github/rust-ci-paths.txt|.github/workflows/check-rust.yml|.github/actions/rust-setup/*|.github/actions/sccache-setup/*|.github/scripts/classify-rust-changes.sh|.github/scripts/test-rust-ci-paths.sh|.github/scripts/validate-rust-ci-paths.sh|.github/scripts/extract-pull-file-paths.sh|.github/scripts/rust-setup-preflight.sh|.github/scripts/install-rust-toolchain.sh|.github/scripts/sccache-configure.sh|.github/scripts/sccache-config.py|.github/scripts/rustc-cache-wrapper/*|.github/scripts/sccache-report.sh)
+      .github/rust-ci-paths.txt|.github/workflows/check-rust.yml|.github/actions/rust-setup/*|.github/actions/sccache-setup/*|.github/scripts/classify-rust-changes.sh|.github/scripts/test-rust-ci-paths.sh|.github/scripts/validate-rust-ci-paths.sh|.github/scripts/extract-pull-file-paths.sh|.github/scripts/rust-setup-preflight.sh|.github/scripts/install-rust-toolchain.sh|.github/scripts/install-wasm-tools.sh|.github/scripts/download-url.sh|.github/scripts/sccache-configure.sh|.github/scripts/sccache-config.py|.github/scripts/rustc-cache-wrapper/*|.github/scripts/sccache-report.sh)
         rust=true
         ;;
     esac

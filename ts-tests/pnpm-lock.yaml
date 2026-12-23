@@ -19,11 +19,14 @@ overrides:
 
 patchedDependencies:
   '@moonwall/cli@5.18.3':
-    hash: db003cc453eea15b7c6eb0e9420f76fd5f091bae116e30502e22b1e632379302
+    hash: fc68271521b7b5bdec47f59776d51ab1a84e0b4efbb1c52fdd8eb69234c30401
     path: patches/@moonwall__cli@5.18.3.patch
   '@polkadot-api/observable-client@0.17.3':
     hash: 95d610d3203aef8be0fb05d5e4bb45c073aae2c65a1e9c44462e015fec52a4e2
     path: patches/@polkadot-api__observable-client@0.17.3.patch
+  '@zombienet/orchestrator@0.0.113':
+    hash: 47cafa971b2d778fc252a07c60c22d1669f48e1f93ff6b554f94fc75dbd7e593
+    path: patches/@zombienet__orchestrator@0.0.113.patch
   polkadot-api@1.23.3:
     hash: 9dc1ac9f63918f308ee5b78e79e323050b39cc87530d112e8a5147e118bfa8b5
     path: patches/polkadot-api@1.23.3.patch
@@ -80,7 +83,7 @@ importers:
         version: 1.9.4
       '@moonwall/cli':
         specifier: 5.18.3
-        version: 5.18.3(patch_hash=db003cc453eea15b7c6eb0e9420f76fd5f091bae116e30502e22b1e632379302)(@polkadot/api-base@16.5.6)(@polkadot/api-derive@16.5.6)(@polkadot/api@16.5.6)(@polkadot/keyring@14.0.3(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9))(@polkadot/rpc-provider@16.5.6)(@polkadot/types-codec@16.5.6)(@polkadot/types@16.5.6)(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9)(@types/debug@4.1.12)(@types/node@25.9.2)(chokidar@3.6.0)(debug@4.3.7)(encoding@0.1.13)(jsdom@23.2.0)(postcss@8.5.15)(rxjs@7.8.2)(ts-node@10.9.2(@types/node@25.9.2)(typescript@5.8.3))(tsx@4.22.4)(typescript@5.8.3)(zod@3.25.76)
+        version: 5.18.3(patch_hash=fc68271521b7b5bdec47f59776d51ab1a84e0b4efbb1c52fdd8eb69234c30401)(@polkadot/api-base@16.5.6)(@polkadot/api-derive@16.5.6)(@polkadot/api@16.5.6)(@polkadot/keyring@14.0.3(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9))(@polkadot/rpc-provider@16.5.6)(@polkadot/types-codec@16.5.6)(@polkadot/types@16.5.6)(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9)(@types/debug@4.1.12)(@types/node@25.9.2)(chokidar@3.6.0)(debug@4.3.7)(encoding@0.1.13)(jsdom@23.2.0)(postcss@8.5.15)(rxjs@7.8.2)(ts-node@10.9.2(@types/node@25.9.2)(typescript@5.8.3))(tsx@4.22.4)(typescript@5.8.3)(zod@3.25.76)
       '@moonwall/util':
         specifier: 5.18.3
         version: 5.18.3(@polkadot/api-base@16.5.6)(@polkadot/api-derive@16.5.6)(@polkadot/api@16.5.6)(@polkadot/keyring@14.0.3(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9))(@polkadot/rpc-provider@16.5.6)(@polkadot/types-codec@16.5.6)(@polkadot/types@16.5.6)(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9)(@types/debug@4.1.12)(@types/node@25.9.2)(chokidar@3.6.0)(encoding@0.1.13)(jsdom@23.2.0)(postcss@8.5.15)(rxjs@7.8.2)(tsx@4.22.4)(typescript@5.8.3)(yaml@2.8.3)(zod@3.25.76)
@@ -5865,7 +5868,7 @@ snapshots:
 
   '@js-sdsl/ordered-map@4.4.2': {}
 
-  '@moonwall/cli@5.18.3(patch_hash=db003cc453eea15b7c6eb0e9420f76fd5f091bae116e30502e22b1e632379302)(@polkadot/api-base@16.5.6)(@polkadot/api-derive@16.5.6)(@polkadot/api@16.5.6)(@polkadot/keyring@14.0.3(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9))(@polkadot/rpc-provider@16.5.6)(@polkadot/types-codec@16.5.6)(@polkadot/types@16.5.6)(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9)(@types/debug@4.1.12)(@types/node@25.9.2)(chokidar@3.6.0)(debug@4.3.7)(encoding@0.1.13)(jsdom@23.2.0)(postcss@8.5.15)(rxjs@7.8.2)(ts-node@10.9.2(@types/node@25.9.2)(typescript@5.8.3))(tsx@4.22.4)(typescript@5.8.3)(zod@3.25.76)':
+  '@moonwall/cli@5.18.3(patch_hash=fc68271521b7b5bdec47f59776d51ab1a84e0b4efbb1c52fdd8eb69234c30401)(@polkadot/api-base@16.5.6)(@polkadot/api-derive@16.5.6)(@polkadot/api@16.5.6)(@polkadot/keyring@14.0.3(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9))(@polkadot/rpc-provider@16.5.6)(@polkadot/types-codec@16.5.6)(@polkadot/types@16.5.6)(@polkadot/util-crypto@14.0.3(@polkadot/util@13.5.9))(@polkadot/util@13.5.9)(@types/debug@4.1.12)(@types/node@25.9.2)(chokidar@3.6.0)(debug@4.3.7)(encoding@0.1.13)(jsdom@23.2.0)(postcss@8.5.15)(rxjs@7.8.2)(ts-node@10.9.2(@types/node@25.9.2)(typescript@5.8.3))(tsx@4.22.4)(typescript@5.8.3)(zod@3.25.76)':
     dependencies:
       '@acala-network/chopsticks': 1.4.2(debug@4.3.7)(ts-node@10.9.2(@types/node@25.9.2)(typescript@5.8.3))
       '@ast-grep/napi': 0.40.5
@@ -5891,7 +5894,7 @@ snapshots:
       '@types/react': 19.2.7
       '@types/tmp': 0.2.6
       '@vitest/ui': 3.2.6(vitest@3.2.6)
-      '@zombienet/orchestrator': 0.0.113(@polkadot/util@13.5.9)(@types/node@25.9.2)(chokidar@3.6.0)
+      '@zombienet/orchestrator': 0.0.113(patch_hash=47cafa971b2d778fc252a07c60c22d1669f48e1f93ff6b554f94fc75dbd7e593)(@polkadot/util@13.5.9)(@types/node@25.9.2)(chokidar@3.6.0)
       '@zombienet/utils': 0.0.30(@types/node@25.9.2)(chokidar@3.6.0)(typescript@5.8.3)
       arkregex: 0.0.4
       bottleneck: 2.19.5
@@ -7498,7 +7501,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@zombienet/orchestrator@0.0.113(@polkadot/util@13.5.9)(@types/node@25.9.2)(chokidar@3.6.0)':
+  '@zombienet/orchestrator@0.0.113(patch_hash=47cafa971b2d778fc252a07c60c22d1669f48e1f93ff6b554f94fc75dbd7e593)(@polkadot/util@13.5.9)(@types/node@25.9.2)(chokidar@3.6.0)':
     dependencies:
       '@polkadot/api': 14.3.1
       '@polkadot/keyring': 13.5.9(@polkadot/util-crypto@13.5.9(@polkadot/util@13.5.9))(@polkadot/util@13.5.9)

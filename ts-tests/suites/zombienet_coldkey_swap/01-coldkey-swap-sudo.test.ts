@@ -6,7 +6,7 @@ import {
     addNewSubnetwork,
     addStake,
     burnedRegister,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getBalance,
     getHotkeyOwner,
@@ -39,9 +39,7 @@ describeSuite({
                 const hotkey1 = generateKeyringPair("sr25519");
                 const hotkey2 = generateKeyringPair("sr25519");
 
-                await forceSetBalance(api, oldColdkey.address);
-                await forceSetBalance(api, hotkey1.address);
-                await forceSetBalance(api, hotkey2.address);
+                await forceSetBalances(api, [oldColdkey.address, hotkey1.address, hotkey2.address]);
 
                 // Create two subnets
                 const netuid1 = await addNewSubnetwork(api, hotkey1, oldColdkey);

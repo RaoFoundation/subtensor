@@ -2,7 +2,7 @@ import { beforeAll, describeSuite, expect } from "@moonwall/cli";
 import {
     addNewSubnetwork,
     addStake,
-    forceSetBalance,
+    forceSetBalances,
     generateKeyringPair,
     getStake,
     startCall,
@@ -34,8 +34,7 @@ describeSuite({
             // Without this, tests creating multiple subnets would fail with CannotAffordLockCost.
             await sudoSetLockReductionInterval(api, 1);
 
-            await forceSetBalance(api, hotkeyAddress);
-            await forceSetBalance(api, coldkeyAddress);
+            await forceSetBalances(api, [hotkeyAddress, coldkeyAddress]);
             netuid = await addNewSubnetwork(api, hotkey, coldkey);
             await startCall(api, netuid, coldkey);
         });

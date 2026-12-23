@@ -12,6 +12,10 @@ inputs:
     description: Optional second Moonwall environment to run after the first one exits.
     required: false
     default: ""
+  base-node:
+    description: The base commit's node that this run may reuse (from find-base-node-artifact.sh), or empty.
+    required: false
+    default: ""
   github-token:
     description: Short-lived token that reads this run's jobs and artifacts.
     required: true
@@ -34,7 +38,7 @@ runs:
           *) echo "Unsupported E2E node/runtime variant: $VARIANT" >&2; exit 1 ;;
         esac
         # Metadata does not depend on the metadata-hash feature, and that wasm is
-        # ready before the node, so the release lanes take descriptors from it.
+        # ready before a new node, so the release lanes take descriptors from it.
         # Pull requests build no fast metadata-hash wasm. The 2 s runtimes run on
         # the release node, so they are always separate.
         early_runtime=""
@@ -51,21 +55,29 @@ runs:
     - name: Set up test dependencies
       uses: ./.github/actions/typescript-e2e-dependencies
 
-    # These arrive in an order that depends on the change, so both are fetched
-    # while the steps below do what they can.
+    # These arrive in an order that depends on the change, so they are fetched
+    # while the steps below do what they can. With a base node, the job that built
+    # the tested wasm has verified the two together, or sends another node along.
     - name: Start fetching the node and bittensor-ts
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         NODE: ${{ steps.artifacts.outputs.node }}
         NODE_JOB: ${{ steps.artifacts.outputs.node_job }}
-        # Up to three waits of one job poll GitHub at the same time.
-        ARTIFACT_POLL_SECONDS: 3
+        BASE_NODE: ${{ inputs.base-node }}
+        VARIANT: ${{ inputs.binary }}
+        EARLY_RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}
       run: |
         action=.github/actions/run-typescript-e2e
         fetch=.github/scripts/fetch-run-artifact.sh
-        "$action/background.sh" start node \
-          "$fetch" "node-subtensor-$NODE" "$NODE_JOB" target/release
+        if [[ -n "$BASE_NODE" ]]; then
+          "$action/background.sh" start base-node \
+            .github/scripts/fetch-base-node.sh "node-subtensor-$NODE" "$BASE_NODE" "$RUNNER_TEMP/base-node"
+        fi
+        if [[ -z "$BASE_NODE" || "$VARIANT" != "$EARLY_RUNTIME" ]]; then
+          "$action/background.sh" start node \
+            "$fetch" "node-subtensor-$NODE" "$NODE_JOB" target/release
+        fi
         "$action/background.sh" start sdk \
           "$fetch" bittensor-ts "Build bittensor-ts package" "$RUNNER_TEMP/bittensor-ts"
 
@@ -84,7 +96,11 @@ runs:
     - name: Wait for node before descriptors
       if: steps.artifacts.outputs.early_runtime == ''
       shell: bash
-      run: .github/actions/run-typescript-e2e/background.sh wait node
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        NODE: ${{ steps.artifacts.outputs.node }}
+        BASE_NODE: ${{ inputs.base-node }}
+      run: .github/actions/run-typescript-e2e/place-node.sh
 
     - name: Compute PAPI descriptor cache key
       id: papi-key
@@ -143,7 +159,13 @@ runs:
     - name: Wait for node
       if: steps.artifacts.outputs.early_runtime != ''
       shell: bash
-      run: .github/actions/run-typescript-e2e/background.sh wait node
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        NODE: ${{ steps.artifacts.outputs.node }}
+        BASE_NODE: ${{ inputs.base-node }}
+        # A runtime tested here may bring the node that it needs.
+        RUNTIME: ${{ inputs.binary == steps.artifacts.outputs.early_runtime && 'early-runtime' || '' }}
+      run: .github/actions/run-typescript-e2e/place-node.sh
 
     # The node may come from the base commit (build-node-reusing-base.py), so
     # `dev` and `local` chains take this revision's runtime from the artifact.
@@ -152,16 +174,20 @@ runs:
       shell: bash
       env:
         VARIANT: ${{ inputs.binary }}
+        BASE_NODE: ${{ inputs.base-node }}
         EARLY_RUNTIME: ${{ steps.artifacts.outputs.early_runtime }}
         PAPI_VARIANT: ${{ steps.papi-key.outputs.variant }}
         PAPI_KEY: ${{ steps.papi-key.outputs.key }}
       run: |
         set -euo pipefail
-        chmod +x target/release/node-subtensor
         wasm="$PWD/target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm"
         if [[ "$VARIANT" == "$EARLY_RUNTIME" ]]; then
+          mkdir -p "$(dirname "$wasm")"
           cp "$RUNNER_TEMP/early-runtime/$(basename "$wasm")" "$wasm"
-          python3 .github/scripts/verify-base-node-runtime.py --node "$PWD/target/release/node-subtensor" --wasm "$wasm"
+          # Already done for the base node, by the job that built this wasm.
+          if [[ -z "$BASE_NODE" || -s "$RUNNER_TEMP/early-runtime/node-subtensor" ]]; then
+            python3 .github/scripts/verify-base-node-runtime.py --node "$PWD/target/release/node-subtensor" --wasm "$wasm"
+          fi
         elif [[ -n "$EARLY_RUNTIME" ]]; then
           # The descriptors came from the metadata-hash build of this runtime.
           # Should its metadata ever differ, regenerate from the tested one.
@@ -205,10 +231,19 @@ runs:
         # Generate shard environments from the data manifest in this disposable
         # checkout so local and CI topology cannot drift.
         node scripts/e2e-shard-plan.mjs materialize moonwall.config.json e2e-shards.json "$SHIELD_RUNTIME"
-        pnpm moonwall test "$MOONWALL_TEST"
+        run_environment() {
+          pnpm moonwall test "$1"
+          # The node may carry another runtime, so prove that its chain spec, which
+          # the environment has just written, holds the runtime under test.
+          local spec=specs/chain-spec.json
+          [[ "$1" != dev ]] || spec=specs/dev-chain-spec.json
+          node scripts/extract-runtime-wasm.mjs "$spec" "$RUNNER_TEMP/tested-runtime.wasm"
+          cmp "$RUNNER_TEMP/tested-runtime.wasm" "$SUBTENSOR_LOCALNET_RUNTIME_WASM"
+        }
+        run_environment "$MOONWALL_TEST"
         if [[ -n "$MOONWALL_ADDITIONAL_TEST" ]]; then
           echo "Starting isolated follow-up environment: $MOONWALL_ADDITIONAL_TEST"
-          pnpm moonwall test "$MOONWALL_ADDITIONAL_TEST"
+          run_environment "$MOONWALL_ADDITIONAL_TEST"
         fi
 
     # Regenerated descriptors belong to other metadata than the key names.
