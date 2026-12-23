@@ -26,8 +26,10 @@ sp-io.workspace = true
 sp-runtime.workspace = true
 subtensor-macros.workspace = true
 subtensor-runtime-common.workspace = true
+subtensor-hashed.workspace = true
 
 [dev-dependencies]
+subtensor-hashed = { workspace = true, features = ["std"] }
 hex = { workspace = true, features = ["std"] }
 libsecp256k1 = { workspace = true, features = ["hmac", "static-context", "std"] }
 pallet-balances = { workspace = true, features = ["std"] }
@@ -57,6 +59,7 @@ std = [
 	"sp-io/std",
 	"sp-runtime/std",
 	"subtensor-runtime-common/std",
+	"subtensor-hashed/std",
 ]
 runtime-benchmarks = [
 	"libsecp256k1/hmac",

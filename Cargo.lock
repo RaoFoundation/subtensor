@@ -11661,6 +11661,7 @@ dependencies = [
  "sp-core",
  "sp-io",
  "sp-runtime",
+ "subtensor-hashed",
  "subtensor-macros",
  "subtensor-runtime-common",
 ]

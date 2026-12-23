@@ -57,11 +57,12 @@ use sp_runtime::{
 use subtensor_runtime_common::rails::{BridgeId, OriginChain, RailsStaking};
 
 use crate::{
-    Attestation, Authorities, AuthorityEpoch, AuthoritySet, AuthoritySets, BridgeAuthorities,
-    BridgeThreshold, Config, Deliveries, Error, Event, MAX_AUTHORITIES, MAX_BASKET_VALIDATORS,
+    Attestation, AttestationPolicy, AttestationPolicyOf, AttestationProof, Authorities,
+    AuthorityEpoch, AuthoritySet, AuthoritySets, BridgeAuthorities, BridgeThreshold, Config,
+    Deliveries, Error, Event, MAX_AUTHORITIES, MAX_BASKET_VALIDATORS, MLDSA65_SIGNATURE_LEN,
     MerkleTree, Message, NextOrder, Order, OrderBodies, OrderLimit, OrderVoters, OrderVotes,
-    Outbound, Outbox, Outcome, Pallet, Paused, Pending, ReadyOrders, Signatures, WeightInfo,
-    baskets, transport, wire,
+    Outbound, Outbox, Outcome, Pallet, Paused, Pending, PqKey, PqKeys, ReadyOrders, Signatures,
+    WeightInfo, baskets, transport, wire,
 };
 
 /// The key type of the bridge keys in a node's keystore.
@@ -180,6 +181,28 @@ pub fn attestation_digest(domain: u32, attestation: &Attestation) -> [u8; 32] {
     eth_signed(&keccak_256(&payload))
 }
 
+/// The context of the ML-DSA-65 signatures of attestations (FIPS 204 `ctx`).
+pub const PQ_ATTESTATION_CONTEXT: &[u8] = b"bittensor/rails/attest/v1";
+
+/// What it costs at most to verify one ML-DSA-65 signature, besides the attestation.
+pub const PQ_VERIFY_WEIGHT: Weight = Weight::from_parts(500_000_000, 0);
+
+/// What a post-quantum key signs for an attestation to the hub of `domain`: the whole
+/// payload, not a hash of it. A keccak digest has the collision resistance of 128 bits
+/// against a classical computer, less against a quantum one; the payload is short.
+pub fn pq_attestation_message(domain: u32, attestation: &Attestation) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(ATTESTATION_TAG);
+    payload.extend_from_slice(&domain.to_be_bytes());
+    attestation.encode_to(&mut payload);
+    payload
+}
+
+/// Whether `signature` is the ML-DSA-65 signature of `message` by `key`.
+pub fn verify_pq(key: &PqKey, message: &[u8], signature: &[u8; MLDSA65_SIGNATURE_LEN]) -> bool {
+    subtensor_hashed::mldsa::verify_message(key, message, PQ_ATTESTATION_CONTEXT, signature)
+}
+
 /// Half the order of secp256k1, big-endian: the largest `s` of a canonical signature.
 const SECP256K1_HALF_N: [u8; 32] = [
     0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -286,14 +309,45 @@ impl<T: Config> Pallet<T> {
         AuthoritySets::<T>::get(epoch).unwrap_or_default()
     }
 
+    /// The bridge validator whose `proof` of `attestation` the policy takes, if one is.
+    pub fn prover(attestation: &Attestation, proof: &AttestationProof) -> Option<H160> {
+        let domain = T::HubDomain::get();
+        let policy = AttestationPolicyOf::<T>::get();
+        let pq_signed = |validator: H160, signature: &[u8; MLDSA65_SIGNATURE_LEN]| {
+            PqKeys::<T>::get(validator).is_some_and(|key| {
+                verify_pq(
+                    &key,
+                    &pq_attestation_message(domain, attestation),
+                    signature,
+                )
+            })
+        };
+        match (proof, policy) {
+            (AttestationProof::Secp256k1(signature), AttestationPolicy::SecpOnly) => {
+                recover(signature, &attestation_digest(domain, attestation))
+            }
+            (
+                AttestationProof::MlDsa65 {
+                    validator,
+                    signature,
+                },
+                AttestationPolicy::PqOnly,
+            ) => pq_signed(*validator, signature).then_some(*validator),
+            (AttestationProof::Hybrid { secp, pq }, _) => {
+                let validator = recover(secp, &attestation_digest(domain, attestation))?;
+                pq_signed(validator, pq).then_some(validator)
+            }
+            _ => None,
+        }
+    }
+
     /// Checks an attestation and its signature. Returns the validator and its position
     /// in the set that the attestation is checked against.
     pub fn validate_attestation(
         attestation: &Attestation,
-        signature: &[u8; 65],
+        proof: &AttestationProof,
     ) -> Result<(H160, u8), TransactionValidityError> {
-        let digest = attestation_digest(T::HubDomain::get(), attestation);
-        let validator = recover(signature, &digest).ok_or(InvalidTransaction::BadProof)?;
+        let validator = Self::prover(attestation, proof).ok_or(InvalidTransaction::BadProof)?;
         let current = Self::authority_set(AuthorityEpoch::<T>::get());
         let position_in = |set: &AuthoritySet| -> Result<u8, TransactionValidityError> {
             set.validators

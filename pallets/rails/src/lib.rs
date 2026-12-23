@@ -416,6 +416,16 @@ pub mod pallet {
     #[pallet::storage]
     pub type BridgeAuthorities<T> = StorageValue<_, Authorities, ValueQuery>;
 
+    /// MAP ( bridge key ) --> ML-DSA-65 key | The post-quantum key of a bridge validator,
+    /// known by the address of its bridge key. See [`AttestationPolicy`].
+    #[pallet::storage]
+    pub type PqKeys<T> = StorageMap<_, Twox64Concat, H160, PqKey, OptionQuery>;
+
+    /// ITEM --> AttestationPolicy | Which proofs of attestation the hub takes. Secp256k1
+    /// until the admin sets another.
+    #[pallet::storage]
+    pub type AttestationPolicyOf<T> = StorageValue<_, AttestationPolicy, ValueQuery>;
+
     /// ITEM --> count | How many bridge validators must agree: from one to their number.
     #[pallet::storage]
     pub type BridgeThreshold<T> = StorageValue<_, u32, ValueQuery>;
@@ -763,6 +773,10 @@ pub mod pallet {
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
+        /// The post-quantum key of a bridge validator was set, or removed.
+        PqKeySet { validator: H160, set: bool },
+        /// The hub takes these proofs of attestation from now on.
+        AttestationPolicySet { policy: AttestationPolicy },
         /// An order was settled.
         OrderSettled {
             bridge: BridgeId,
@@ -1107,6 +1121,9 @@ pub mod pallet {
         NoAuthorities,
         /// The TAO vault was harvested too recently.
         HarvestTooSoon,
+        /// The policy asks for post-quantum signatures, and a bridge validator has no
+        /// post-quantum key.
+        PqKeyMissing,
     }
 
     #[pallet::hooks]
@@ -1633,7 +1650,8 @@ pub mod pallet {
             signature: [u8; 65],
         ) -> DispatchResultWithPostInfo {
             ensure_none(origin)?;
-            let (validator, position) = Self::validate_attestation(&attestation, &signature)
+            let proof = AttestationProof::Secp256k1(signature);
+            let (validator, position) = Self::validate_attestation(&attestation, &proof)
                 .map_err(|_| Error::<T>::InvalidAttestation)?;
             AttestationsInBlock::<T>::mutate(|count| *count = count.saturating_add(1));
             let settled = Self::record_attestation(attestation, validator, position)?;
@@ -1654,6 +1672,11 @@ pub mod pallet {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             let mut validators = BridgeAuthorities::<T>::get();
             ensure!(!validators.contains(&key), Error::<T>::AuthorityExists);
+            ensure!(
+                AttestationPolicyOf::<T>::get() == AttestationPolicy::SecpOnly
+                    || PqKeys::<T>::contains_key(key),
+                Error::<T>::PqKeyMissing
+            );
             validators
                 .try_push(key)
                 .map_err(|_| Error::<T>::TooManyAuthorities)?;
@@ -1691,6 +1714,77 @@ pub mod pallet {
                 Error::<T>::InvalidThreshold
             );
             Self::change_authorities(validators, threshold)
+        }
+
+        /// Sets the post-quantum key of the bridge validator `validator`, or removes it.
+        /// Only the admin. While the policy asks for post-quantum signatures, a validator
+        /// of the set keeps one.
+        #[pallet::call_index(48)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn set_pq_key(
+            origin: OriginFor<T>,
+            validator: H160,
+            key: Option<PqKey>,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let set = key.is_some();
+            match key {
+                Some(key) => PqKeys::<T>::insert(validator, key),
+                None => {
+                    ensure!(
+                        AttestationPolicyOf::<T>::get() == AttestationPolicy::SecpOnly
+                            || !BridgeAuthorities::<T>::get().contains(&validator),
+                        Error::<T>::PqKeyMissing
+                    );
+                    PqKeys::<T>::remove(validator);
+                }
+            }
+            Self::deposit_event(Event::PqKeySet { validator, set });
+            Ok(())
+        }
+
+        /// Sets which proofs of attestation the hub takes. Only the admin. A policy that
+        /// asks for post-quantum signatures needs a key for every bridge validator.
+        #[pallet::call_index(49)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        pub fn set_attestation_policy(
+            origin: OriginFor<T>,
+            policy: AttestationPolicy,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            if policy != AttestationPolicy::SecpOnly {
+                ensure!(
+                    BridgeAuthorities::<T>::get()
+                        .iter()
+                        .all(|validator| PqKeys::<T>::contains_key(validator)),
+                    Error::<T>::PqKeyMissing
+                );
+            }
+            AttestationPolicyOf::<T>::put(policy);
+            Self::deposit_event(Event::AttestationPolicySet { policy });
+            Ok(())
+        }
+
+        /// An attestation of a bridge validator with any proof that the policy takes
+        /// ([`AttestationPolicy`]), as [`Pallet::attest`] otherwise.
+        #[pallet::call_index(50)]
+        #[pallet::weight(Pallet::<T>::attest_weight().saturating_add(crate::transport::PQ_VERIFY_WEIGHT))]
+        pub fn attest_with_proof(
+            origin: OriginFor<T>,
+            attestation: Attestation,
+            proof: AttestationProof,
+        ) -> DispatchResultWithPostInfo {
+            ensure_none(origin)?;
+            let (validator, position) = Self::validate_attestation(&attestation, &proof)
+                .map_err(|_| Error::<T>::InvalidAttestation)?;
+            AttestationsInBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+            let settled = Self::record_attestation(attestation, validator, position)?;
+            let weight = if settled {
+                Self::attest_weight()
+            } else {
+                <T as Config>::WeightInfo::attest()
+            };
+            Ok(Some(weight.saturating_add(crate::transport::PQ_VERIFY_WEIGHT)).into())
         }
 
         /// Starts the bridges of `target`: every bridge, those of one chain, or one. Only
@@ -1984,14 +2078,15 @@ pub mod pallet {
         /// Admits an attestation of a bridge validator with a valid signature of a
         /// registered bridge key, once for each validator, kind and message.
         fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
-            let Call::attest {
-                attestation,
-                signature,
-            } = call
-            else {
-                return InvalidTransaction::Call.into();
+            let (attestation, proof) = match call {
+                Call::attest {
+                    attestation,
+                    signature,
+                } => (attestation, AttestationProof::Secp256k1(*signature)),
+                Call::attest_with_proof { attestation, proof } => (attestation, proof.clone()),
+                _ => return InvalidTransaction::Call.into(),
             };
-            let (validator, _) = Self::validate_attestation(attestation, signature)?;
+            let (validator, _) = Self::validate_attestation(attestation, &proof)?;
             let (bridge, nonce) = attestation.subject();
             ValidTransaction::with_tag_prefix("RailsAttestation")
                 .priority(TransactionPriority::MAX / 2)

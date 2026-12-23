@@ -654,6 +654,84 @@ impl Attestation {
     }
 }
 
+/// The length of an ML-DSA-65 public key (FIPS 204).
+pub const MLDSA65_PUBLIC_KEY_LEN: usize = 1952;
+/// The length of an ML-DSA-65 signature (FIPS 204).
+pub const MLDSA65_SIGNATURE_LEN: usize = 3309;
+
+/// The post-quantum key of a bridge validator: an ML-DSA-65 public key.
+pub type PqKey = [u8; MLDSA65_PUBLIC_KEY_LEN];
+
+/// What proves that a bridge validator made an attestation to the hub.
+///
+/// The hub knows each validator by the Ethereum address of its bridge key, which the
+/// spokes know it by too. A validator may also have a post-quantum key at the hub
+/// ([`crate::PqKeys`]). Which proofs the hub takes is the [`AttestationPolicy`].
+#[derive(
+    Clone,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub enum AttestationProof {
+    /// A secp256k1 signature of the bridge key, `r`, `s` and `v`, of
+    /// [`crate::transport::attestation_digest`].
+    #[codec(index = 0)]
+    Secp256k1([u8; 65]),
+    /// An ML-DSA-65 signature of [`crate::transport::pq_attestation_message`] by the
+    /// post-quantum key of `validator`.
+    #[codec(index = 1)]
+    MlDsa65 {
+        validator: H160,
+        signature: [u8; MLDSA65_SIGNATURE_LEN],
+    },
+    /// Both: the secp256k1 signature names the validator, and its post-quantum key signs
+    /// too. A forger then needs to break both schemes.
+    #[codec(index = 2)]
+    Hybrid {
+        secp: [u8; 65],
+        pq: [u8; MLDSA65_SIGNATURE_LEN],
+    },
+}
+
+/// Which proofs of attestation the hub takes.
+///
+/// The path to post-quantum attestations: validators register their keys while the hub
+/// takes secp256k1 alone; the admin then asks for both; at last for the post-quantum
+/// signature alone. The checkpoint signatures that the hub keeps for the spokes stay
+/// secp256k1 for as long as the security modules of the portals verify secp256k1:
+/// that part changes with the spokes, not here.
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Default,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub enum AttestationPolicy {
+    /// A secp256k1 signature; a hybrid proof passes too, if both of its signatures do.
+    #[default]
+    #[codec(index = 0)]
+    SecpOnly,
+    /// Hybrid proofs only.
+    #[codec(index = 1)]
+    Hybrid,
+    /// An ML-DSA-65 signature; a hybrid proof passes too, if both of its signatures do.
+    #[codec(index = 2)]
+    PqOnly,
+}
+
 /// A message of the hub that has not been delivered yet, as Hyperlane carries it.
 #[freeze_struct("7c5390aca5453a46")]
 #[derive(

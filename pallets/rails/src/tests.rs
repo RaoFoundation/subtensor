@@ -391,6 +391,145 @@ fn orders_settle_only_when_the_threshold_agrees_on_them() {
 
 /// A vote is the validator's, by its address: removing a validator before it moves no
 /// vote to another, and the removed validator's vote no longer counts.
+/// The ML-DSA-65 key of validator `index`, and its signature of `attestation`.
+fn pq_key(index: u8) -> crate::PqKey {
+    subtensor_hashed::mldsa::public_key_from_seed(&[index.saturating_add(0x40); 32]).unwrap()
+}
+
+fn pq_sign(index: u8, attestation: &Attestation) -> [u8; crate::MLDSA65_SIGNATURE_LEN] {
+    subtensor_hashed::mldsa::sign_message(
+        &[index.saturating_add(0x40); 32],
+        &crate::transport::pq_attestation_message(HUB_DOMAIN, attestation),
+        crate::transport::PQ_ATTESTATION_CONTEXT,
+        &[7; 32],
+    )
+    .unwrap()
+}
+
+/// The hub takes secp256k1 attestations until the admin asks for more. It asks for
+/// post-quantum signatures only once every validator has a key, and a validator keeps
+/// its key while they are asked for. Under each policy only its proofs pass.
+#[test]
+fn the_attestation_policy_moves_from_secp256k1_to_post_quantum_signatures() {
+    new_test_ext().execute_with(|| {
+        use crate::{AttestationPolicy as Policy, AttestationProof as Proof};
+        let attestation = Attestation::Delivered {
+            bridge: BASE,
+            nonce: 0,
+        };
+        let secp = sign_as(0, &attestation_digest(HUB_DOMAIN, &attestation));
+        let pq = pq_sign(0, &attestation);
+        let only_secp = Proof::Secp256k1(secp);
+        let only_pq = Proof::MlDsa65 {
+            validator: validator(0),
+            signature: pq,
+        };
+        let hybrid = Proof::Hybrid { secp, pq };
+        let prover = |proof: &Proof| Rails::prover(&attestation, proof);
+
+        assert_eq!(crate::AttestationPolicyOf::<Test>::get(), Policy::SecpOnly);
+        assert_eq!(prover(&only_secp), Some(validator(0)));
+        // No key yet: nothing post-quantum passes, and no policy asks for it.
+        assert_eq!(prover(&hybrid), None);
+        assert_noop!(
+            Rails::set_attestation_policy(RuntimeOrigin::root(), Policy::Hybrid),
+            Error::<Test>::PqKeyMissing
+        );
+
+        assert_ok!(Rails::set_pq_key(
+            RuntimeOrigin::root(),
+            validator(0),
+            Some(pq_key(0))
+        ));
+        assert_eq!(prover(&hybrid), Some(validator(0)));
+        assert_eq!(prover(&only_pq), None);
+        // A post-quantum signature of something else does not pass.
+        let other = Attestation::Delivered {
+            bridge: BASE,
+            nonce: 1,
+        };
+        let forged = Proof::Hybrid {
+            secp,
+            pq: pq_sign(0, &other),
+        };
+        assert_eq!(prover(&forged), None);
+
+        assert_ok!(Rails::set_attestation_policy(
+            RuntimeOrigin::root(),
+            Policy::Hybrid
+        ));
+        assert_eq!(prover(&only_secp), None);
+        assert_eq!(prover(&only_pq), None);
+        assert_eq!(prover(&hybrid), Some(validator(0)));
+        // A validator without a key cannot join, and a validator keeps its key.
+        assert_noop!(
+            Rails::add_bridge_authority(RuntimeOrigin::root(), validator(1)),
+            Error::<Test>::PqKeyMissing
+        );
+        assert_noop!(
+            Rails::set_pq_key(RuntimeOrigin::root(), validator(0), None),
+            Error::<Test>::PqKeyMissing
+        );
+        // The secp256k1 call is refused now.
+        assert_noop!(
+            attest(0, attestation.clone()),
+            Error::<Test>::InvalidAttestation
+        );
+
+        assert_ok!(Rails::set_attestation_policy(
+            RuntimeOrigin::root(),
+            Policy::PqOnly
+        ));
+        assert_eq!(prover(&only_secp), None);
+        assert_eq!(prover(&only_pq), Some(validator(0)));
+        assert_eq!(prover(&hybrid), Some(validator(0)));
+        assert_eq!(
+            prover(&Proof::MlDsa65 {
+                validator: validator(1),
+                signature: pq,
+            }),
+            None
+        );
+    });
+}
+
+/// Under the hybrid policy an order settles with hybrid proofs, by the call that takes
+/// them.
+#[test]
+fn an_order_settles_on_hybrid_attestations() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Rails::set_pq_key(
+            RuntimeOrigin::root(),
+            validator(0),
+            Some(pq_key(0))
+        ));
+        assert_ok!(Rails::set_attestation_policy(
+            RuntimeOrigin::root(),
+            crate::AttestationPolicy::Hybrid
+        ));
+        let paid = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        let attestation = Attestation::Order {
+            bridge: BASE,
+            nonce: 0,
+            body: wire::encode_order(&paid).try_into().unwrap(),
+        };
+        let proof = crate::AttestationProof::Hybrid {
+            secp: sign_as(0, &attestation_digest(HUB_DOMAIN, &attestation)),
+            pq: pq_sign(0, &attestation),
+        };
+        assert_ok!(Rails::attest_with_proof(
+            RuntimeOrigin::none(),
+            attestation,
+            proof
+        ));
+        assert_eq!(NextOrder::<Test>::get(BASE), 1);
+    });
+}
+
 #[test]
 fn a_removed_validators_vote_does_not_count_and_moves_to_nobody() {
     new_test_ext().execute_with(|| {

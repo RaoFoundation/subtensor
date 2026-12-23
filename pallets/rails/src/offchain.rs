@@ -102,6 +102,16 @@ pub fn run<T: Config>(_block: BlockNumberFor<T>) {
 }
 
 fn submit<T: Config>(key: &LocalKey, attestation: Attestation) {
+    // The worker signs with the bridge key of the keystore, secp256k1. A policy that asks
+    // for post-quantum signatures needs a signer that holds the ML-DSA-65 key, outside
+    // the worker: it submits `attest_with_proof`.
+    if crate::AttestationPolicyOf::<T>::get() != crate::AttestationPolicy::SecpOnly {
+        log::warn!(
+            target: "rails",
+            "the attestation policy asks for post-quantum signatures: the worker submits none"
+        );
+        return;
+    }
     let digest = attestation_digest(T::HubDomain::get(), &attestation);
     let Some(signature) = sign(key, &digest) else {
         log::warn!(target: "rails", "the bridge key {:?} could not sign", key.address);
