@@ -801,3 +801,20 @@ jobs:
             printf 'Failed tests: %s\n' "${failures[*]}"
             exit 1
           fi
+
+      - name: Repeat the gamma test under load
+        if: matrix.shard <= 8 && needs.plan.outputs.build_image == 'true'
+        env:
+          SKIP_PULL: 1
+          RUST_BACKTRACE: 1
+          LOCALNET_EXPECTED_RUNTIME: localnet-runtime/node_subtensor_runtime.compact.compressed.wasm
+        run: |
+          for i in 1 2 3 4 5 6; do (while :; do :; done) & done
+          failed=0
+          for i in 1 2 3; do
+            started=$SECONDS
+            rust-e2e/bittensor-core-e2e test_gamma_lifecycle --exact --nocapture --test-threads=1 && result=passed || { result=failed; failed=1; }
+            echo "GAMMA repeat $i $result in $((SECONDS - started)) s"
+          done
+          kill $(jobs -p)
+          exit $failed
