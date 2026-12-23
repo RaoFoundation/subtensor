@@ -584,9 +584,31 @@ pub mod pallet {
     #[pallet::storage]
     pub type TotalsBasketWalk<T> = StorageValue<_, BasketId, OptionQuery>;
 
-    /// MAP ( netuid ) --> Market | The subnets with an alpha token.
+    /// MAP ( market ) --> Market | The markets of alpha tokens, by the id that the spokes
+    /// know them by. The first market of a netuid has the netuid as its id; a market for a
+    /// later registration of the netuid has an id from [`NextMarketId`], and
+    /// [`MarketSubnet`] names its netuid.
     #[pallet::storage]
     pub type Markets<T> = StorageMap<_, Twox64Concat, NetUid, Market, OptionQuery>;
+
+    /// MAP ( market ) --> netuid | The netuid of each market whose id is not its netuid.
+    #[pallet::storage]
+    pub type MarketSubnet<T> = StorageMap<_, Twox64Concat, NetUid, NetUid, OptionQuery>;
+
+    /// MAP ( netuid ) --> market | The market of the netuid's latest registration, where its
+    /// id is not the netuid.
+    #[pallet::storage]
+    pub type CurrentMarket<T> = StorageMap<_, Twox64Concat, NetUid, NetUid, OptionQuery>;
+
+    #[pallet::type_value]
+    pub fn DefaultNextMarketId() -> u16 {
+        u16::MAX
+    }
+
+    /// ITEM --> id | The id of the next market for a netuid registered again. Ids count down
+    /// from the top of the netuids, so that no netuid takes one.
+    #[pallet::storage]
+    pub type NextMarketId<T> = StorageValue<_, u16, ValueQuery, DefaultNextMarketId>;
 
     /// MAP ( netuid ) --> TAO | What the dissolution of the market's subnet paid the alpha
     /// vault for its stake there and the subnet's tokens have not redeemed yet. Their
@@ -859,6 +881,9 @@ pub mod pallet {
             netuid: NetUid,
             generation: u64,
             automatic: bool,
+            /// The id that the spokes know the market by: the netuid, or for a later
+            /// registration of the netuid, an id of its own.
+            market: NetUid,
         },
         /// The alpha token of `netuid` on the spoke of `bridge` takes a new name.
         TokenRenamed {
@@ -1124,6 +1149,8 @@ pub mod pallet {
         /// The policy asks for post-quantum signatures, and a bridge validator has no
         /// post-quantum key.
         PqKeyMissing,
+        /// No market id is left for a netuid registered again.
+        NoMarketId,
     }
 
     #[pallet::hooks]

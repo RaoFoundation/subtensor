@@ -292,6 +292,10 @@ DESCRIPTIONS: dict[str, str] = {
         "The attestation policy asks for post-quantum signatures and a bridge validator has "
         "no ML-DSA-65 key. Root sets the key first, or keeps the secp256k1 policy."
     ),
+    "NoMarketId": (
+        "No market id is left for a subnet registered again at a netuid that had a market, "
+        "or the netuid is one that a market id took. Nothing changed."
+    ),
     "MarketSalesOnly": (
         "The subnet's market takes sales only: its pool is too thin, or root held it back. The "
         "order was refunded; `btcli bridge markets` shows what each market takes."

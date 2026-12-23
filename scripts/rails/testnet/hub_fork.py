@@ -3,7 +3,7 @@
     hub_fork.py --endpoint ws://HOST:9944                      # the chain's own runtime
     hub_fork.py --endpoint ws://HOST:9944 --wasm RUNTIME.wasm  # the chain's state, this runtime
 
-The rig (`just rails-up`) runs the rails end to end on a new chain. This script runs the
+This script runs the
 hub on the state of a chain that exists: real subnets, real validators, the staking
 pallet's real funds. It finds what only that state shows, as what a claim on a large
 validator costs.

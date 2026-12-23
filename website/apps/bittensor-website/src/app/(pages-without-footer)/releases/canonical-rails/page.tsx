@@ -194,17 +194,7 @@ export default function Page() {
         </section>
 
         <section className={styles.section}>
-          <h2 className={styles.subtitle}>Try it on your machine</h2>
-          <p>
-            The repository has a rig with two chains and the transport between them. It runs every
-            flow end to end, and it serves the swap page against them.
-          </p>
-          <pre className={styles.code_block}>
-            <code>{`just rails-up      # a localnet, anvil as Base, Hyperlane, the contracts, two subnets
-just rails-e2e     # every flow, checked on both chains
-just rails-page    # the swap page at http://localhost:3000/swap
-just rails-down`}</code>
-          </pre>
+          <h2 className={styles.subtitle}>Read more</h2>
           <p>
             See the{' '}
             <Link className={styles.inline_link} href='/docs/guides/rails'>

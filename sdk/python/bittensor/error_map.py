@@ -637,6 +637,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "LastAuthority": _C.INVALID_ARGUMENT,
     "NoAuthorities": _C.NOT_FOUND,
     "PqKeyMissing": _C.NOT_FOUND,
+    "NoMarketId": _C.LIMIT_EXCEEDED,
     # ── Lending ─────────────────────────────────────────────────────────
     "ShortingDisabled": _C.DISABLED,
     "LongingDisabled": _C.DISABLED,

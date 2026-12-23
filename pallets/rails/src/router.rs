@@ -107,11 +107,11 @@ pub fn rate(staked: u64, shares: u64) -> u128 {
 }
 
 impl<T: Config> Pallet<T> {
-    /// The alpha one share of the vault of `netuid` is worth now, times [`RATE_SCALE`].
-    /// `None` if the subnet has no market or its market only winds down.
+    /// The alpha one share of the market `netuid` is worth now, times [`RATE_SCALE`].
+    /// `None` if there is no such market or it only winds down.
     pub fn alpha_rate(netuid: NetUid) -> Option<u128> {
         let market = Self::live_market(netuid).ok()?;
-        let staked = T::Staking::staked(&Self::alpha_vault(), netuid);
+        let staked = T::Staking::staked(&Self::alpha_vault(), Self::market_subnet(netuid));
         Some(rate(staked.to_u64(), market.shares))
     }
 
@@ -553,10 +553,10 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// The market of `netuid`, if its subnet is the one it was opened for.
+    /// The market `netuid`, if the subnet at its netuid is the one it was opened for.
     pub(crate) fn live_market(netuid: NetUid) -> Result<crate::Market, DispatchError> {
         let market = Markets::<T>::get(netuid).ok_or(Error::<T>::MarketUnknown)?;
-        match T::Staking::subnet_status(netuid) {
+        match T::Staking::subnet_status(Self::market_subnet(netuid)) {
             SubnetStatus::Live { generation } if generation == market.generation => Ok(market),
             SubnetStatus::Dissolving => Err(Error::<T>::MarketSettling.into()),
             _ => Err(Error::<T>::MarketClosed.into()),
@@ -577,9 +577,10 @@ impl<T: Config> Pallet<T> {
         );
         ensure!(Self::takes_purchases(netuid), Error::<T>::MarketSalesOnly);
         let vault = Self::alpha_vault();
-        let staked = T::Staking::staked(&vault, netuid).to_u64();
+        let subnet = Self::market_subnet(netuid);
+        let staked = T::Staking::staked(&vault, subnet).to_u64();
         Self::transfer_tao(&Self::hub_account(), &vault, tao)?;
-        let alpha = T::Staking::stake(&vault, netuid, tao)?.to_u64();
+        let alpha = T::Staking::stake(&vault, subnet, tao)?.to_u64();
         let shares = shares_for_alpha(alpha, staked, market.shares).ok_or(Error::<T>::Overflow)?;
         ensure!(shares != 0, Error::<T>::AmountTooLow);
         let staked = staked.checked_add(alpha).ok_or(Error::<T>::Overflow)?;
@@ -611,18 +612,25 @@ impl<T: Config> Pallet<T> {
             .checked_sub(shares)
             .ok_or(Error::<T>::Unbacked)?;
         let vault = Self::alpha_vault();
+        let subnet = Self::market_subnet(netuid);
         let tao = match Self::live_market(netuid) {
             Ok(_) => {
-                let staked = T::Staking::staked(&vault, netuid).to_u64();
+                let staked = T::Staking::staked(&vault, subnet).to_u64();
                 let alpha =
                     alpha_for_shares(shares, staked, market.shares).ok_or(Error::<T>::Overflow)?;
                 ensure!(alpha != 0, Error::<T>::AmountTooLow);
-                T::Staking::unstake(&vault, netuid, alpha.into())?
+                T::Staking::unstake(&vault, subnet, alpha.into())?
             }
             Err(error) if error == Error::<T>::MarketClosed.into() => {
-                // What the staking pallet paid the vault for this subnet joins the pot.
-                let pot = DissolvedPot::<T>::get(netuid)
-                    .saturating_add(T::Staking::take_dissolved_tao(netuid));
+                // What the staking pallet paid the vault for this subnet joins the pot. A
+                // market of a later registration of the netuid took it already, and what
+                // the staking pallet holds now is for that one.
+                let paid = if Self::market_of(subnet) == netuid {
+                    T::Staking::take_dissolved_tao(subnet)
+                } else {
+                    TaoBalance::ZERO
+                };
+                let pot = DissolvedPot::<T>::get(netuid).saturating_add(paid);
                 let tao: TaoBalance = multiply_by_rational_with_rounding(
                     u128::from(shares),
                     u128::from(pot.to_u64()),

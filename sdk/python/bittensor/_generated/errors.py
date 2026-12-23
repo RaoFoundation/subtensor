@@ -630,4 +630,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (39, 53): ErrorInfo('Rails', 'NoAuthorities', 'No bridge validator is set: no message could be signed.'),
     (39, 54): ErrorInfo('Rails', 'HarvestTooSoon', 'The TAO vault was harvested too recently.'),
     (39, 55): ErrorInfo('Rails', 'PqKeyMissing', 'The policy asks for post-quantum signatures, and a bridge validator has no post-quantum key.'),
+    (39, 56): ErrorInfo('Rails', 'NoMarketId', 'No market id is left for a netuid registered again.'),
 }

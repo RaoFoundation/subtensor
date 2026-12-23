@@ -22,18 +22,43 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    AlphaTokenCode, Config, Error, Event, Market, MarketBlocklist, MarketRules, MarketRulesOf,
-    MarketStatus, MarketView, MarketWalk, Markets, Message, Pallet, Pending, SpokeAsset, TokenInfo,
-    Tokens, weights::WeightInfo,
+    AlphaTokenCode, Config, CurrentMarket, DissolvedPot, Error, Event, Market, MarketBlocklist,
+    MarketRules, MarketRulesOf, MarketStatus, MarketSubnet, MarketView, MarketWalk, Markets,
+    Message, NextMarketId, Pallet, Pending, SpokeAsset, TokenInfo, Tokens, weights::WeightInfo,
 };
 
 /// The most netuids that one block looks at.
 const NETUIDS_PER_BLOCK: u16 = 8;
 
 impl<T: Config> Pallet<T> {
+    /// The netuid of the subnet that the market `market` was opened for.
+    pub fn market_subnet(market: NetUid) -> NetUid {
+        MarketSubnet::<T>::get(market).unwrap_or(market)
+    }
+
+    /// The market of the latest registration of `netuid` that has one, or the netuid
+    /// itself, the id of its first market.
+    pub fn market_of(netuid: NetUid) -> NetUid {
+        CurrentMarket::<T>::get(netuid).unwrap_or(netuid)
+    }
+
+    /// Whether the subnet that lives at `netuid` now has a market.
+    pub fn has_live_market(netuid: NetUid) -> bool {
+        let SubnetStatus::Live { generation } = T::Staking::subnet_status(netuid) else {
+            return false;
+        };
+        Markets::<T>::get(Self::market_of(netuid))
+            .is_some_and(|market| market.generation == generation)
+    }
+
     /// Whether the subnet at `netuid` qualifies for a market that the hub opens itself.
+    /// The admin's blocklist holds a netuid that has had no market, and the market of
+    /// the subnet that lives at it; a subnet registered again at the netuid starts free.
     pub fn qualifies(netuid: NetUid, rules: &MarketRules) -> bool {
-        if netuid.is_root() || MarketBlocklist::<T>::contains_key(netuid) {
+        let market = Self::market_of(netuid);
+        let blocked = MarketBlocklist::<T>::contains_key(market)
+            && (!Markets::<T>::contains_key(market) || Self::has_live_market(netuid));
+        if netuid.is_root() || blocked {
             return false;
         }
         if !matches!(T::Staking::subnet_status(netuid), SubnetStatus::Live { .. }) {
@@ -46,22 +71,23 @@ impl<T: Config> Pallet<T> {
         age >= rules.min_age && T::Staking::pool_reserves(netuid).0 >= rules.min_pool_tao
     }
 
-    /// Whether the market of `netuid` sells its token now. The admin's blocklist holds
+    /// Whether the market `market` sells its token now. The admin's blocklist holds
     /// every purchase; with the automatic rules on, so does a pool below the least.
-    pub fn takes_purchases(netuid: NetUid) -> bool {
-        if MarketBlocklist::<T>::contains_key(netuid) {
+    pub fn takes_purchases(market: NetUid) -> bool {
+        if MarketBlocklist::<T>::contains_key(market) {
             return false;
         }
         let rules = MarketRulesOf::<T>::get();
-        !rules.automatic || T::Staking::pool_reserves(netuid).0 >= rules.min_pool_tao
+        !rules.automatic
+            || T::Staking::pool_reserves(Self::market_subnet(market)).0 >= rules.min_pool_tao
     }
 
-    /// What the market of `netuid` takes now, if it has one.
-    pub fn market_status(netuid: NetUid) -> Option<MarketStatus> {
-        let market = Markets::<T>::get(netuid)?;
-        Some(match T::Staking::subnet_status(netuid) {
+    /// What the market `market` takes now, if there is one.
+    pub fn market_status(id: NetUid) -> Option<MarketStatus> {
+        let market = Markets::<T>::get(id)?;
+        Some(match T::Staking::subnet_status(Self::market_subnet(id)) {
             SubnetStatus::Live { generation } if generation == market.generation => {
-                if Self::takes_purchases(netuid) {
+                if Self::takes_purchases(id) {
                     MarketStatus::Open
                 } else {
                     MarketStatus::SalesOnly
@@ -75,18 +101,19 @@ impl<T: Config> Pallet<T> {
     pub fn markets_of(bridge: BridgeId) -> Vec<MarketView> {
         Tokens::<T>::iter_prefix(bridge)
             .filter_map(|(asset, token)| match asset {
-                SpokeAsset::Alpha(netuid) => Some(MarketView {
-                    netuid,
+                SpokeAsset::Alpha(market) => Some(MarketView {
+                    netuid: market,
                     token,
-                    status: Self::market_status(netuid)?,
+                    status: Self::market_status(market)?,
+                    subnet: Self::market_subnet(market),
                 }),
                 _ => None,
             })
             .collect()
     }
 
-    /// Where the portal of `bridge` creates the alpha token of `netuid`: the CREATE2
-    /// address from the portal, the netuid as salt and the hash of the token's creation
+    /// Where the portal of `bridge` creates the alpha token of the market `netuid`: the
+    /// CREATE2 address from the portal, the market's id as salt and the hash of the token's creation
     /// code ([`AlphaTokenCode`]). None while the admin has not set the hash.
     pub fn alpha_token_address(bridge: BridgeId, netuid: NetUid) -> Option<H160> {
         let code = AlphaTokenCode::<T>::get(bridge)?;
@@ -106,19 +133,61 @@ impl<T: Config> Pallet<T> {
         Some(address)
     }
 
-    /// Opens the market of `netuid` for its live subnet. `automatic` says whether the hub
-    /// opened it by itself.
+    /// Opens the market of the subnet that lives at `netuid`. `automatic` says whether the
+    /// hub opened it by itself.
+    ///
+    /// The first market of a netuid has the netuid as its id. A subnet registered again at
+    /// a netuid whose market was for an earlier registration gets a market of a new id,
+    /// and so a new token on each spoke: the old token winds down on its own, and what the
+    /// dissolution of the old subnet paid the vault stays with it.
     pub fn do_open_market(netuid: NetUid, cap: AlphaBalance, automatic: bool) -> DispatchResult {
-        ensure!(
-            !Markets::<T>::contains_key(netuid),
-            Error::<T>::MarketExists
-        );
         let SubnetStatus::Live { generation } = T::Staking::subnet_status(netuid) else {
             return Err(Error::<T>::SubnetUnknown.into());
         };
+        // A netuid that a market id took is no netuid of a subnet the hub serves.
+        ensure!(
+            MarketSubnet::<T>::get(netuid).is_none_or(|subnet| subnet == netuid),
+            Error::<T>::NoMarketId
+        );
+        let previous = Self::market_of(netuid);
+        let id = match Markets::<T>::get(previous) {
+            None => previous,
+            Some(market) if market.generation == generation => {
+                return Err(Error::<T>::MarketExists.into());
+            }
+            Some(_) => {
+                let id = NextMarketId::<T>::get();
+                ensure!(
+                    id > T::Staking::netuid_bound() && id > u16::from(netuid),
+                    Error::<T>::NoMarketId
+                );
+                T::Staking::open_index(netuid, &Self::alpha_vault())?;
+                // The old subnet's dissolution paid the vault for the old market's stake.
+                DissolvedPot::<T>::mutate(previous, |pot| {
+                    *pot = pot.saturating_add(T::Staking::take_dissolved_tao(netuid))
+                });
+                NextMarketId::<T>::put(id.saturating_sub(1));
+                let id = NetUid::from(id);
+                MarketSubnet::<T>::insert(id, netuid);
+                CurrentMarket::<T>::insert(netuid, id);
+                Self::insert_market(netuid, id, generation, cap, automatic);
+                return Ok(());
+            }
+        };
         T::Staking::open_index(netuid, &Self::alpha_vault())?;
+        Self::insert_market(netuid, id, generation, cap, automatic);
+        Ok(())
+    }
+
+    fn insert_market(
+        netuid: NetUid,
+        id: NetUid,
+        generation: u64,
+        cap: AlphaBalance,
+        automatic: bool,
+    ) {
         Markets::<T>::insert(
-            netuid,
+            id,
             Market {
                 generation,
                 shares: 0,
@@ -129,8 +198,8 @@ impl<T: Config> Pallet<T> {
             netuid,
             generation,
             automatic,
+            market: id,
         });
-        Ok(())
     }
 
     /// Lists the alpha token of `netuid` on `bridge` at `address`, and queues its
@@ -146,7 +215,7 @@ impl<T: Config> Pallet<T> {
             !Tokens::<T>::contains_key(bridge, asset),
             Error::<T>::MarketExists
         );
-        let (name, symbol) = Self::token_identity(netuid);
+        let (name, symbol) = Self::token_identity(Self::market_subnet(netuid));
         let token = TokenInfo {
             address,
             name: name.clone(),
@@ -230,14 +299,15 @@ impl<T: Config> Pallet<T> {
                 netuid
             };
             used = used.saturating_add(look);
-            let id = NetUid::from(netuid);
-            if !Markets::<T>::contains_key(id) && Self::qualifies(id, &rules) {
-                let alpha = T::Staking::pool_reserves(id).1;
+            let subnet = NetUid::from(netuid);
+            if !Self::has_live_market(subnet) && Self::qualifies(subnet, &rules) {
+                let alpha = T::Staking::pool_reserves(subnet).1;
                 let cap = AlphaBalance::from(rules.cap_share.mul_floor(alpha.to_u64()));
-                if Self::do_open_market(id, cap, true).is_ok() {
+                if Self::do_open_market(subnet, cap, true).is_ok() {
                     used = used.saturating_add(open);
                 }
             }
+            let id = Self::market_of(subnet);
             // Whether the netuid still needs a message that this block has no room for: the
             // next block starts here.
             let mut unfinished = false;
@@ -273,7 +343,9 @@ impl<T: Config> Pallet<T> {
     fn needs_message(netuid: NetUid, bridge: BridgeId, list: bool, rename: bool) -> bool {
         match Tokens::<T>::get(bridge, SpokeAsset::Alpha(netuid)) {
             None => list && AlphaTokenCode::<T>::contains_key(bridge),
-            Some(token) => rename && Self::token_identity(netuid).0 != token.name,
+            Some(token) => {
+                rename && Self::token_identity(Self::market_subnet(netuid)).0 != token.name
+            }
         }
     }
 
@@ -290,7 +362,7 @@ impl<T: Config> Pallet<T> {
             },
             Some(_) if !rename => false,
             Some(mut token) => {
-                let (name, _) = Self::token_identity(netuid);
+                let (name, _) = Self::token_identity(Self::market_subnet(netuid));
                 if name == token.name {
                     return false;
                 }

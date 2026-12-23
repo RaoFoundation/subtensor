@@ -7,7 +7,7 @@
  *   explored with no chain, no wallet and no funds. Scenarios are switched with
  *   `?scenario=` or the floating panel.
  * - `test`: the unofficial pilot on Base mainnet with real USDC and small caps.
- * - `local`: the rig that `just rails-up` starts.
+ * - `local`: a deployment on this machine (localhost).
  * - `mainnet`: the configuration that ships when the rails are live (contracts null
  *   until then).
  */
@@ -108,7 +108,7 @@ const PILOT_NOTICE =
   'TEST / unofficial. This is a trial of the Bittensor rails on a copy of Bittensor. ' +
   'Its tokens have no value outside this trial. Do not send more than you are ready to lose.';
 
-/** Unofficial Base mainnet pilot (scripts/rails/pilot). Real USDC, small caps. */
+/** Unofficial Base mainnet pilot. Real USDC, small caps. */
 export const pilotConfig: RailsConfig = {
   mode: 'test',
   notice: PILOT_NOTICE,

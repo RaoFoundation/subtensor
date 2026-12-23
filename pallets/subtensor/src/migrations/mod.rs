@@ -8,6 +8,7 @@ pub mod beta_baseline_table;
 pub mod migrate_alpha_v2;
 pub mod migrate_associated_evm_address_index;
 pub mod migrate_auto_stake_destination;
+pub mod migrate_backfill_gamma_spent_by_payer;
 pub mod migrate_backfill_historical_alpha_burned;
 pub mod migrate_cleanup_staking_hotkeys;
 pub mod migrate_cleanup_swap_v3;

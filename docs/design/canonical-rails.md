@@ -51,7 +51,7 @@ wallet with a key or a contract wallet.
 | The bridge validator, in the node's offchain worker | `pallets/rails/src/offchain.rs`, `pallets/rails/src/transport.rs` |
 | The hub's runtime API for relayers and wallets | `pallets/rails/src/runtime_api.rs` (`RailsApi`) |
 | Portal, vault, security module, tokens | `contracts/evm` |
-| The local rig and the end-to-end tests | `scripts/rails`, `just rails-up` |
+| Test deployments: Base Sepolia, a fork of a test chain | `scripts/rails/testnet` |
 | The relayer, a module of the node (`--rails-relayer`) | `node/src/rails_relayer.rs`, [guide](/docs/guides/bridge-validators) |
 | How the bridge is operated and funded | [guide](/docs/guides/bridge-operations) |
 | Requests that a payer on another chain signs (`btauth/1-evm`) | `sdk/python/bittensor/http_auth_evm.py`, [guide](/docs/guides/signed-requests) |
@@ -291,9 +291,18 @@ stakers in TAO. The alpha vault receives that TAO, together with what other subn
 paid it. So the staking pallet records what it paid the vault for each subnet
 (`RailsDissolvedTao`), and the hub moves that record into the market's pot
 (`Rails.DissolvedPot`). From then on the alpha token can only be sold: each share gets
-its part of that subnet's pot, and nothing of another's. In version 1 a netuid
-has one market for ever. If the netuid is registered again for another subnet, the old
-market still only winds down, and the new subnet cannot have a market.
+its part of that subnet's pot, and nothing of another's.
+
+**A netuid registered again.** Markets have ids, and the spokes know a token by its
+market's id (the `netuid` field of the messages). The first market of a netuid has the
+netuid as its id. If the netuid is registered again for another subnet, the old market
+keeps its id and its pot and only winds down; the new subnet gets a market with an id
+of its own, counted down from 65,535 (`Rails.NextMarketId`), above every netuid. That
+market has a new token on each spoke, at the CREATE2 address with its id as salt.
+`Rails.MarketSubnet` maps such an id to its netuid, and `Rails.CurrentMarket` a netuid
+to its latest market. The hub moves the old subnet's dissolution TAO into the old pot
+when it opens the new market, so the pots never mix. `RailsApi.markets_of` gives each
+token's market id and subnet.
 
 **The outbox.** The hub cannot call a contract. It puts each message for a spoke in that
 bridge's queue (`Rails.Outbox`), at most 1,024 messages. Each message is a Hyperlane
@@ -1469,28 +1478,15 @@ holds.
 ## 10. Run it
 
 ```bash
-just rails-up        # the localnet, anvil as Base, Hyperlane, contracts, configuration
-just rails-e2e       # the rails end to end, then every btcli bridge and pool command
-just rails-page      # the swap page at http://localhost:3000/swap
-just rails-down      # stop
+cargo test -p pallet-rails -p pallet-tusd -p pallet-liquidity-book   # the hub
 just rails-contracts # the contracts' unit, fuzz and invariant tests
 ```
 
-The rig runs the rails on a new chain. `scripts/rails/testnet/hub_fork.py` runs the
-hub on a fork of a chain that has mainnet's state: see
-[operate the bridge](/docs/guides/bridge-operations). The test deployment of December
-2026 (a clone of mainnet as the hub, Base Sepolia as the spoke) is run with the
-operator's `ops/hub.mjs` and the node's relayer (`--rails-relayer`).
-
-The local rig (`just rails-*`, `scripts/rails`) and the pilot below predate the bridge
-validators: they still deploy a gateway and run a script relayer. Bring them up to date
-before relying on them.
-
-`scripts/rails/pilot` runs the rails as a pilot: a test with real USDC on Base mainnet
-and a copy of Bittensor as the hub, under caps of 100 dollars. It deploys a transport
-of its own on both chains, so nothing of it touches Hyperlane's deployment, and its
-tokens have a label (decision 66). `scripts/rails/pilot/RUNBOOK.md` gives its commands
-in their order.
+`scripts/rails/testnet/base_sepolia.py` deploys the contracts of Base to Base Sepolia,
+and `scripts/rails/testnet/hub_fork.py` runs the hub on a fork of a chain that has
+mainnet's state: see [operate the bridge](/docs/guides/bridge-operations). The test
+deployment of December 2026 (a clone of mainnet as the hub, Base Sepolia as the spoke)
+runs the node's relayer (`--rails-relayer`).
 
 ## 11. Before mainnet
 

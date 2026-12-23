@@ -350,6 +350,7 @@
     "NoExistingLock",
     "NoLinkedOutput",
     "NoLiquidity",
+    "NoMarketId",
     "NoMigrationPerformed",
     "NoNeuronIdAvailable",
     "NoPermission",

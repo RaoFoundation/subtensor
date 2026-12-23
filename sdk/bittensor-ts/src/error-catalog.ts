@@ -569,6 +569,7 @@ export const CHAIN_ERROR_CODES = {
   "LastAuthority": "invalid_argument",
   "NoAuthorities": "not_found",
   "PqKeyMissing": "not_found",
+  "NoMarketId": "limit_exceeded",
   "ShortingDisabled": "disabled",
   "LongingDisabled": "disabled",
   "DissolutionInProgress": "disabled",
@@ -5096,6 +5097,13 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "Rails",
     "name": "PqKeyMissing",
     "docs": "The policy asks for post-quantum signatures, and a bridge validator has no post-quantum key."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 56,
+    "pallet": "Rails",
+    "name": "NoMarketId",
+    "docs": "No market id is left for a netuid registered again."
   }
 ] as const
 

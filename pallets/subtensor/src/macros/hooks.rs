@@ -250,7 +250,9 @@ mod hooks {
                 .saturating_add(migrations::migrate_cleanup_staking_hotkeys::kickoff_staking_hotkeys_cleanup::<T>())
                 // Start the measurement of the longest list of parents, which bounds what an
                 // index hotkey reads. The lists are read in on_idle, a part in each block.
-                .saturating_add(migrations::migrate_measure_longest_parent_keys::kickoff_measure_longest_parent_keys::<T>());
+                .saturating_add(migrations::migrate_measure_longest_parent_keys::kickoff_measure_longest_parent_keys::<T>())
+                // Copy the gamma that hotkeys spent at services into the totals by payer.
+                .saturating_add(migrations::migrate_backfill_gamma_spent_by_payer::migrate_backfill_gamma_spent_by_payer::<T>());
             // The beta-baseline seed (`migrate_stamp_beta_baselines`), the root pot
             // reconciliation (`migrate_fix_root_pot_shortfall`), the TotalStake resync
             // (`migrate_resync_total_stake`, issue #3156), the share-pool reconciliation,

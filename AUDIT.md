@@ -218,9 +218,8 @@ Each invariant names where the code keeps it and where a test checks it.
 
 Across the chains: the vault of a bridge holds at least that bridge's outstanding
 tUSD, in the stablecoin's units. The hub mints only for a deposit that the portal
-reported, and tells the vault to release only what it burned. Checked end to end by
-`scripts/rails/e2e.py` and by the invariant test
-`invariant_TheVaultCoversEveryDollarOwed`.
+reported, and tells the vault to release only what it burned. Checked by the invariant
+test `invariant_TheVaultCoversEveryDollarOwed`.
 
 ### 6.2 Canonical pool (`pallets/canonical-pool`)
 
@@ -1164,7 +1163,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
       registry lists for the bridge (`Rails.Tokens`), created by the portal that the
       hub knows (`Tusd.Bridges`). The swap page reads the tokens from the portal of
       its own configuration, and from no list.
-    - The pilot (`scripts/rails/pilot`) is an honest test of this kind on Base
+    - The pilot (since removed with the old local rig) was an honest test of this kind on Base
       mainnet. Its transport is its own, its portal has the label `TEST unofficial`,
       its page says that it is a test, and its caps are 100 dollars: test keys hold
       every role, and root on its hub is a development key that everyone knows.
@@ -1183,7 +1182,6 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | Precompile and wire format, with golden vectors | `precompiles/src/{rails,rails_wire}.rs` | `cargo test -p subtensor-precompiles --all-features rails` |
 | Contracts: 171 tests. Unit, fuzz (512 runs) and 10 invariants (64 runs of 128 calls). They include the limits under the ceiling, a contract wallet that deposits, sells and is refunded, and the basket token | `contracts/evm/test` | `just rails-contracts` |
 | Requests of a payer on another chain (`btauth/1-evm`): 30 tests, with ERC-1271 and EIP-6492 against a simulated chain | `sdk/python/tests/unit/test_http_auth_evm.py` | `uv run --no-sync pytest tests/unit/test_http_auth_evm.py` in `sdk/python` |
-| Both chains and the transport, end to end | `scripts/rails/e2e.py`, `scripts/rails/e2e_cli.py` | `just rails-up && just rails-e2e` |
 
 The unit tests of the hub call `try_state` of the three pallets after each operation.
 
@@ -1213,7 +1211,7 @@ after the 48 hours of the weight delay. A development account stands in for the
 gateway, so the transport and the EVM take no part: the rig tests those. The numbers
 of risks 49 and 62 are from that run.
 
-The pilot's commands (`scripts/rails/pilot`) were rehearsed on one machine, in the
+The pilot's commands (since removed) were rehearsed on one machine, in the
 order of its runbook: a fork of Base mainnet as Base, with Circle's USDC and Safe's
 contracts as they are there, and a local chain of this runtime as the hub. The run
 deployed a transport on both, started the four signers, the relayer and the keeper
@@ -1290,8 +1288,7 @@ reviewed:
 
 Each line is a state of one bridge, how it shows, and what ends it. `btcli bridge list`
 shows the queue, the deferred messages, the order slots, the reserve, the ceiling and
-what the account can pay. The rig's keeper (`scripts/rails/keeper.py`) acts on the
-first five lines by itself and reports the second and the fifth. No line needs root.
+what the account can pay. No line needs root.
 
 | State | How it shows | Who ends it, and how |
 | --- | --- | --- |

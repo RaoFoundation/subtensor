@@ -925,9 +925,13 @@ pub struct BasketView<AccountId> {
 /// A subnet's alpha token on a bridge, for clients ([`crate::runtime_api`]).
 #[derive(Clone, Decode, DecodeWithMemTracking, Encode, Eq, PartialEq, RuntimeDebug, TypeInfo)]
 pub struct MarketView {
+    /// The id that the spokes know the market by: the netuid of the subnet's first
+    /// market, or an id of its own for a later registration of the netuid.
     pub netuid: NetUid,
     pub token: TokenInfo,
     pub status: MarketStatus,
+    /// The netuid of the subnet that the market was opened for.
+    pub subnet: NetUid,
 }
 
 /// The most payers that one call puts on the beta allowlist or takes off it.

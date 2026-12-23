@@ -2435,10 +2435,105 @@ fn a_dissolved_subnets_tokens_redeem_the_tao_its_stake_was_paid_out_in() {
             refunded(SpokeAsset::Stable, 4_000 * UNIT, alpha),
             Error::<Test>::MarketClosed.into()
         );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_netuid_registered_again_gets_a_market_of_its_own() {
+    new_test_ext().execute_with(|| {
+        open_market(CHUTES, "Chutes");
+        let old = Destination::Alpha {
+            netuid: netuid(CHUTES),
+            to: wallet(),
+        };
+        let shares = settled(SpokeAsset::Stable, 4_000 * UNIT, old.clone());
+        flush();
+
+        // The subnet ends with holders left, and another one registers at its netuid.
+        set_subnet_status(CHUTES, SubnetStatus::Dissolving);
+        set_subnet_status(CHUTES, SubnetStatus::Absent);
+        pay_out_dissolved(CHUTES, 8 * UNIT);
+        set_subnet_status(CHUTES, SubnetStatus::Live { generation: 2 });
+        keep_vault_alive(CHUTES);
+
+        // The new subnet's market has an id that no netuid takes, and its own token.
+        let new = netuid(u16::MAX);
+        assert_ok!(Rails::open_market(
+            RuntimeOrigin::root(),
+            netuid(CHUTES),
+            (1_000_000 * UNIT).into()
+        ));
+        System::assert_has_event(
+            crate::Event::MarketOpened {
+                netuid: netuid(CHUTES),
+                generation: 2,
+                automatic: false,
+                market: new,
+            }
+            .into(),
+        );
+        assert_eq!(Rails::market_of(netuid(CHUTES)), new);
+        assert_eq!(Rails::market_subnet(new), netuid(CHUTES));
+        assert_eq!(crate::NextMarketId::<Test>::get(), u16::MAX - 1);
         assert_noop!(
             Rails::open_market(RuntimeOrigin::root(), netuid(CHUTES), UNIT.into()),
             Error::<Test>::MarketExists
         );
+        // What the old subnet paid the vault stays with the old market.
+        assert_eq!(
+            crate::DissolvedPot::<Test>::get(netuid(CHUTES)),
+            TaoBalance::from(8 * UNIT)
+        );
+        assert_ok!(Rails::list_market(
+            RuntimeOrigin::root(),
+            new,
+            BASE,
+            H160::repeat_byte(0xee)
+        ));
+        flush();
+
+        // The new token is bought with stake on the new subnet; the old one still sells
+        // for its share of the pot.
+        let bought = settled(
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Alpha {
+                netuid: new,
+                to: wallet(),
+            },
+        );
+        assert!(bought > 0);
+        assert_eq!(Markets::<Test>::get(new).unwrap().shares, bought);
+        assert_eq!(Rails::market_status(new), Some(crate::MarketStatus::Open));
+        assert_eq!(
+            Rails::market_status(netuid(CHUTES)),
+            Some(crate::MarketStatus::WindingDown)
+        );
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 4_000 * UNIT, old),
+            Error::<Test>::MarketClosed.into()
+        );
+        assert!(Rails::alpha_rate(new).is_some());
+        flush();
+
+        // The new subnet ends too: each market redeems what its own subnet paid.
+        set_subnet_status(CHUTES, SubnetStatus::Dissolving);
+        set_subnet_status(CHUTES, SubnetStatus::Absent);
+        pay_out_dissolved(CHUTES, 5 * UNIT);
+        let redeemed = settled(
+            SpokeAsset::Alpha(netuid(CHUTES)),
+            shares,
+            Destination::NativeTao { to: ALICE },
+        );
+        assert_eq!(redeemed, 8 * UNIT);
+        assert_eq!(Markets::<Test>::get(netuid(CHUTES)).unwrap().shares, 0);
+        let redeemed = settled(
+            SpokeAsset::Alpha(new),
+            bought,
+            Destination::NativeTao { to: BOB },
+        );
+        assert_eq!(redeemed, 5 * UNIT);
         assert_invariants();
     });
 }

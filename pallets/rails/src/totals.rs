@@ -113,11 +113,12 @@ impl<T: Config> Pallet<T> {
         let vault = Self::alpha_vault();
         let mut finished = false;
         for _ in 0..TOTALS_NETUIDS_PER_BLOCK {
-            let id = NetUid::from(netuid);
+            let subnet = NetUid::from(netuid);
+            let id = Self::market_of(subnet);
             if Markets::<T>::contains_key(id)
                 && let Ok(market) = Self::live_market(id)
             {
-                let stake = T::Staking::staked(&vault, id).into();
+                let stake = T::Staking::staked(&vault, subnet).into();
                 Self::consider_totals(
                     &mut pending,
                     &policy,

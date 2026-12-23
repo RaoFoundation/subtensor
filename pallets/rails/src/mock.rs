@@ -808,6 +808,7 @@ pub fn accrue(netuid: u16, alpha: u64) {
 /// The dissolution of `netuid` pays the alpha vault `tao` for its stake there, and the
 /// staking pallet counts it for the subnet.
 pub fn pay_out_dissolved(netuid: u16, tao: u64) {
+    Staked::remove((Rails::alpha_vault(), NetUid::from(netuid)));
     fund_tao(Rails::alpha_vault(), tao);
     DissolvedTao::mutate(NetUid::from(netuid), |paid| *paid += TaoBalance::from(tao));
 }

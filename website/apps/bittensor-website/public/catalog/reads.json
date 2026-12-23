@@ -434,8 +434,8 @@
         "container": "Rails",
         "name": "NetuidLimits",
         "path": "pallets/rails/src/lib.rs",
-        "line": 615,
-        "url": "/code/pallets/rails/src/lib.rs#L615",
+        "line": 637,
+        "url": "/code/pallets/rails/src/lib.rs#L637",
         "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       },
       {
@@ -2849,8 +2849,8 @@
         "container": "Rails",
         "name": "AlphaSupply",
         "path": "pallets/rails/src/lib.rs",
-        "line": 600,
-        "url": "/code/pallets/rails/src/lib.rs#L600",
+        "line": 622,
+        "url": "/code/pallets/rails/src/lib.rs#L622",
         "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       },
       {
@@ -2858,8 +2858,8 @@
         "container": "Rails",
         "name": "BasketSupply",
         "path": "pallets/rails/src/lib.rs",
-        "line": 693,
-        "url": "/code/pallets/rails/src/lib.rs#L693",
+        "line": 715,
+        "url": "/code/pallets/rails/src/lib.rs#L715",
         "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       },
       {

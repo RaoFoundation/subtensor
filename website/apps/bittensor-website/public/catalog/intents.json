@@ -673,9 +673,9 @@
         "pallet": "Rails",
         "call": "bridge_out",
         "path": "pallets/rails/src/lib.rs",
-        "line": 1208,
-        "end_line": 1230,
-        "url": "/code/pallets/rails/src/lib.rs#L1206-L1230",
+        "line": 1235,
+        "end_line": 1257,
+        "url": "/code/pallets/rails/src/lib.rs#L1233-L1257",
         "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       }
     ]

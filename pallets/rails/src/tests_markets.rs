@@ -107,6 +107,7 @@ fn the_hub_opens_and_lists_every_subnet_that_qualifies() {
                 netuid: netuid(64),
                 generation: 1,
                 automatic: true,
+                market: netuid(64),
             }
             .into(),
         );
