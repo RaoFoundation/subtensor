@@ -84,6 +84,10 @@ RAW_ONLY: dict[str, set[str]] = {
     "Rails": {
         # The bridge validators' nodes attest orders, signatures and deliveries.
         "attest",
+        # The same with a post-quantum proof; root sets the keys and the policy.
+        "attest_with_proof",
+        "set_pq_key",
+        "set_attestation_policy",
         # Root registers the bridge validators, starts a bridge and sets its terms.
         "add_bridge_authority",
         "remove_bridge_authority",

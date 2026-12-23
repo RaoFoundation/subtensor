@@ -276,6 +276,22 @@ DESCRIPTIONS: dict[str, str] = {
         "The hub's merkle tree of messages for this bridge is full. Root starts a new bridge."
     ),
     "TaoReserveAdopted": ("The TAO reserve was moved into the TAO vault already. Nothing changed."),
+    "HarvestTooSoon": (
+        "The TAO vault was harvested too recently. Wait for the harvest period (at least an "
+        "hour) after the last harvest, then try again."
+    ),
+    "LastAuthority": (
+        "This is the last bridge validator: the hub would have nobody to sign its messages. "
+        "Add another validator first."
+    ),
+    "NoAuthorities": (
+        "The hub has no bridge validators, so nothing could be signed. Root adds them "
+        "before it starts a bridge."
+    ),
+    "PqKeyMissing": (
+        "The attestation policy asks for post-quantum signatures and a bridge validator has "
+        "no ML-DSA-65 key. Root sets the key first, or keeps the secp256k1 policy."
+    ),
     "MarketSalesOnly": (
         "The subnet's market takes sales only: its pool is too thin, or root held it back. The "
         "order was refunded; `btcli bridge markets` shows what each market takes."

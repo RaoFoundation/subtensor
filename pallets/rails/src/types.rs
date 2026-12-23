@@ -662,6 +662,10 @@ pub const MLDSA65_SIGNATURE_LEN: usize = 3309;
 /// The post-quantum key of a bridge validator: an ML-DSA-65 public key.
 pub type PqKey = [u8; MLDSA65_PUBLIC_KEY_LEN];
 
+/// An ML-DSA-65 signature. A vector, not an array: the metadata keeps fixed arrays at
+/// most 2048 long for older clients. One of another length does not verify.
+pub type PqSignature = BoundedVec<u8, ConstU32<{ MLDSA65_SIGNATURE_LEN as u32 }>>;
+
 /// What proves that a bridge validator made an attestation to the hub.
 ///
 /// The hub knows each validator by the Ethereum address of its bridge key, which the
@@ -688,15 +692,12 @@ pub enum AttestationProof {
     #[codec(index = 1)]
     MlDsa65 {
         validator: H160,
-        signature: [u8; MLDSA65_SIGNATURE_LEN],
+        signature: PqSignature,
     },
     /// Both: the secp256k1 signature names the validator, and its post-quantum key signs
     /// too. A forger then needs to break both schemes.
     #[codec(index = 2)]
-    Hybrid {
-        secp: [u8; 65],
-        pq: [u8; MLDSA65_SIGNATURE_LEN],
-    },
+    Hybrid { secp: [u8; 65], pq: PqSignature },
 }
 
 /// Which proofs of attestation the hub takes.

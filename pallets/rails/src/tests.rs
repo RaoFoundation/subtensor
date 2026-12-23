@@ -402,14 +402,15 @@ fn pq_key(index: u8) -> crate::PqKey {
     subtensor_hashed::mldsa::public_key_from_seed(&[index.saturating_add(0x40); 32]).unwrap()
 }
 
-fn pq_sign(index: u8, attestation: &Attestation) -> [u8; crate::MLDSA65_SIGNATURE_LEN] {
-    subtensor_hashed::mldsa::sign_message(
+fn pq_sign(index: u8, attestation: &Attestation) -> crate::PqSignature {
+    let signature = subtensor_hashed::mldsa::sign_message(
         &[index.saturating_add(0x40); 32],
         &crate::transport::pq_attestation_message(HUB_DOMAIN, Rails::genesis_hash(), attestation),
         crate::transport::PQ_ATTESTATION_CONTEXT,
         &[7; 32],
     )
-    .unwrap()
+    .unwrap();
+    signature.to_vec().try_into().unwrap()
 }
 
 /// The hub takes secp256k1 attestations until the admin asks for more. It asks for
@@ -431,9 +432,12 @@ fn the_attestation_policy_moves_from_secp256k1_to_post_quantum_signatures() {
         let only_secp = Proof::Secp256k1(secp);
         let only_pq = Proof::MlDsa65 {
             validator: validator(0),
-            signature: pq,
+            signature: pq.clone(),
         };
-        let hybrid = Proof::Hybrid { secp, pq };
+        let hybrid = Proof::Hybrid {
+            secp,
+            pq: pq.clone(),
+        };
         let prover = |proof: &Proof| Rails::prover(&attestation, proof);
 
         assert_eq!(crate::AttestationPolicyOf::<Test>::get(), Policy::SecpOnly);

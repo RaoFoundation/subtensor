@@ -3265,6 +3265,24 @@
         }
       ]
     },
+    "HarvestTooSoon": {
+      "code": "rate_limited",
+      "description": "The TAO vault was harvested too recently. Wait for the harvest period (at least an hour) after the last harvest, then try again.",
+      "docs_url": "/docs/errors/chain/HarvestTooSoon",
+      "markdown_url": "/llms.mdx/docs/errors/chain/HarvestTooSoon/content.md",
+      "pallets": [
+        "Rails"
+      ],
+      "sources": [
+        {
+          "pallet": "Rails",
+          "path": "pallets/rails/src/lib.rs",
+          "line": 1123,
+          "url": "/code/pallets/rails/src/lib.rs#L1123",
+          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+        }
+      ]
+    },
     "HotKeyAccountNotExists": {
       "code": "not_registered",
       "description": "The hotkey has no on-chain account, meaning it was never created through registration, so staking or delegation operations cannot reference it. Check the `Owner` storage for the hotkey or `btcli wallet registrations`; register the hotkey on a subnet first.",
@@ -4630,6 +4648,24 @@
         }
       ]
     },
+    "LastAuthority": {
+      "code": "invalid_argument",
+      "description": "This is the last bridge validator: the hub would have nobody to sign its messages. Add another validator first.",
+      "docs_url": "/docs/errors/chain/LastAuthority",
+      "markdown_url": "/llms.mdx/docs/errors/chain/LastAuthority/content.md",
+      "pallets": [
+        "Rails"
+      ],
+      "sources": [
+        {
+          "pallet": "Rails",
+          "path": "pallets/rails/src/lib.rs",
+          "line": 1119,
+          "url": "/code/pallets/rails/src/lib.rs#L1119",
+          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+        }
+      ]
+    },
     "LeaseCannotEndInThePast": {
       "code": "invalid_argument",
       "description": "The `end_block` supplied when registering a leased network is not after the current block. Check the current chain height and pass an `end_block` in the future, or omit it for a perpetual lease.",
@@ -5643,6 +5679,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/NoApprovalsNeeded/content.md",
       "pallets": [
         "Multisig"
+      ]
+    },
+    "NoAuthorities": {
+      "code": "not_found",
+      "description": "The hub has no bridge validators, so nothing could be signed. Root adds them before it starts a bridge.",
+      "docs_url": "/docs/errors/chain/NoAuthorities",
+      "markdown_url": "/llms.mdx/docs/errors/chain/NoAuthorities/content.md",
+      "pallets": [
+        "Rails"
+      ],
+      "sources": [
+        {
+          "pallet": "Rails",
+          "path": "pallets/rails/src/lib.rs",
+          "line": 1121,
+          "url": "/code/pallets/rails/src/lib.rs#L1121",
+          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+        }
       ]
     },
     "NoChainExtension": {
@@ -6945,6 +6999,24 @@
           "line": 768,
           "url": "/code/pallets/admin-utils/src/lib.rs#L768",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqKeyMissing": {
+      "code": "not_found",
+      "description": "The attestation policy asks for post-quantum signatures and a bridge validator has no ML-DSA-65 key. Root sets the key first, or keeps the secp256k1 policy.",
+      "docs_url": "/docs/errors/chain/PqKeyMissing",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqKeyMissing/content.md",
+      "pallets": [
+        "Rails"
+      ],
+      "sources": [
+        {
+          "pallet": "Rails",
+          "path": "pallets/rails/src/lib.rs",
+          "line": 1126,
+          "url": "/code/pallets/rails/src/lib.rs#L1126",
+          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },

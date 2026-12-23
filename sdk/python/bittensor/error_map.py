@@ -633,6 +633,10 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "TooManyAuthorities": _C.LIMIT_EXCEEDED,
     "TreeFull": _C.LIMIT_EXCEEDED,
     "TaoReserveAdopted": _C.ALREADY_EXISTS,
+    "HarvestTooSoon": _C.RATE_LIMITED,
+    "LastAuthority": _C.INVALID_ARGUMENT,
+    "NoAuthorities": _C.NOT_FOUND,
+    "PqKeyMissing": _C.NOT_FOUND,
     # ── Lending ─────────────────────────────────────────────────────────
     "ShortingDisabled": _C.DISABLED,
     "LongingDisabled": _C.DISABLED,

@@ -206,7 +206,10 @@ pub fn pq_attestation_message(domain: u32, genesis: H256, attestation: &Attestat
 }
 
 /// Whether `signature` is the ML-DSA-65 signature of `message` by `key`.
-pub fn verify_pq(key: &PqKey, message: &[u8], signature: &[u8; MLDSA65_SIGNATURE_LEN]) -> bool {
+pub fn verify_pq(key: &PqKey, message: &[u8], signature: &[u8]) -> bool {
+    let Ok(signature) = <&[u8; MLDSA65_SIGNATURE_LEN]>::try_from(signature) else {
+        return false;
+    };
     subtensor_hashed::mldsa::verify_message(key, message, PQ_ATTESTATION_CONTEXT, signature)
 }
 
@@ -329,7 +332,7 @@ impl<T: Config> Pallet<T> {
         let domain = T::HubDomain::get();
         let genesis = Self::genesis_hash();
         let policy = AttestationPolicyOf::<T>::get();
-        let pq_signed = |validator: H160, signature: &[u8; MLDSA65_SIGNATURE_LEN]| {
+        let pq_signed = |validator: H160, signature: &[u8]| {
             PqKeys::<T>::get(validator).is_some_and(|key| {
                 verify_pq(
                     &key,
