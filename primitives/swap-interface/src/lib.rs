@@ -100,6 +100,28 @@ pub trait SwapHandler {
 
     fn approx_fee_amount<T: Token>(netuid: NetUid, amount: T) -> T;
     fn current_alpha_price(netuid: NetUid) -> U64F64;
+
+    /// Returns `(price, tao_reserve, alpha_reserve)` using whatever reserves were already
+    /// loaded while computing the spot price (`None` if the reserve was not read).
+    fn current_alpha_price_with_reserves(
+        netuid: NetUid,
+    ) -> (U64F64, Option<TaoBalance>, Option<AlphaBalance>) {
+        (Self::current_alpha_price(netuid), None, None)
+    }
+
+    /// Same as [`Self::current_alpha_price`], reusing an already-loaded subnet mechanism.
+    fn current_alpha_price_with_mechanism(netuid: NetUid, _mechanism: u16) -> U64F64 {
+        Self::current_alpha_price(netuid)
+    }
+
+    /// Same as [`Self::current_alpha_price`], reusing an already-loaded alpha reserve.
+    fn current_alpha_price_with_alpha_reserve(
+        netuid: NetUid,
+        _alpha_reserve: AlphaBalance,
+    ) -> U64F64 {
+        Self::current_alpha_price(netuid)
+    }
+
     fn max_price<C: Token>() -> C;
     fn min_price<C: Token>() -> C;
     fn adjust_protocol_liquidity(

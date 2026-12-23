@@ -1,10 +1,10 @@
 use super::*;
 use crate::coinbase::tao::CreditOf;
 use alloc::collections::{BTreeMap, BTreeSet};
-use frame_support::traits::Imbalance;
+use frame_support::traits::{Get, Imbalance};
 use safe_math::*;
 use sp_core::U256;
-use substrate_fixed::types::{U64F64, U96F32};
+use substrate_fixed::types::{I96F32, U64F64, U96F32};
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
@@ -91,6 +91,7 @@ impl<T: Config> Pallet<T> {
             current_block,
             block_emission_credit,
         )
+        .0
     }
 
     pub(crate) fn run_coinbase_for(
@@ -98,7 +99,7 @@ impl<T: Config> Pallet<T> {
         subnets_to_emit_to: &[NetUid],
         current_block: u64,
         block_emission_credit: CreditOf<T>,
-    ) -> Weight {
+    ) -> (Weight, Vec<NetUid>) {
         let block_emission = U96F32::saturating_from_num(block_emission_credit.peek());
         log::debug!(
             "Running coinbase for block {current_block:?} with block emission: {block_emission:?}"
@@ -128,7 +129,7 @@ impl<T: Config> Pallet<T> {
         );
 
         // --- 5. Drain pending emissions.
-        let (emissions_to_distribute, owner_change_weight) =
+        let (emissions_to_distribute, owner_change_weight, consumed_epoch_slots) =
             Self::drain_pending_weighing(subnets, current_block);
 
         // --- 6. Distribute the emissions to the subnets.
@@ -145,9 +146,10 @@ impl<T: Config> Pallet<T> {
                 }
             },
         );
-        Self::null_epochs_weight(emissions_to_distribute.keys().copied())
+        let weight = Self::null_epochs_weight(emissions_to_distribute.keys().copied())
             .saturating_add(owner_change_weight)
-            .saturating_add(auto_lock_weight)
+            .saturating_add(auto_lock_weight);
+        (weight, consumed_epoch_slots)
     }
 
     /// Weight of one Null epoch for each Null subnet in `netuids`, by its
@@ -274,14 +276,27 @@ impl<T: Config> Pallet<T> {
                 // portion may include alpha that was materialized in an earlier
                 // block and held in the reservoir.
                 let _ = Self::mint_alpha(*netuid_i, alpha_in_i);
-                SubnetAlphaInEmission::<T>::insert(*netuid_i, price_active_alpha);
+                if !price_active_alpha.is_zero()
+                    || SubnetAlphaInEmission::<T>::try_get(*netuid_i).ok()
+                        != Some(AlphaBalance::ZERO)
+                {
+                    SubnetAlphaInEmission::<T>::insert(*netuid_i, price_active_alpha);
+                }
                 Self::increase_provided_alpha_reserve(*netuid_i, price_active_alpha);
 
                 // Add only the price-active TAO to the pool reserve. This may
                 // include TAO materialized in an earlier block and held in the
                 // reservoir.
-                SubnetExcessTao::<T>::insert(*netuid_i, actual_excess);
-                SubnetTaoInEmission::<T>::insert(*netuid_i, price_active_tao);
+                if !actual_excess.is_zero()
+                    || SubnetExcessTao::<T>::try_get(*netuid_i).ok() != Some(TaoBalance::ZERO)
+                {
+                    SubnetExcessTao::<T>::insert(*netuid_i, actual_excess);
+                }
+                if !price_active_tao.is_zero()
+                    || SubnetTaoInEmission::<T>::try_get(*netuid_i).ok() != Some(TaoBalance::ZERO)
+                {
+                    SubnetTaoInEmission::<T>::insert(*netuid_i, price_active_tao);
+                }
                 if !price_active_tao.is_zero() {
                     Self::increase_provided_tao_reserve(*netuid_i, price_active_tao);
                     total_added_stake = total_added_stake.saturating_add(price_active_tao);
@@ -325,19 +340,32 @@ impl<T: Config> Pallet<T> {
             return (tao_in, alpha_in, alpha_out, excess_tao);
         }
         let weighted_root_tao = Self::weighted_root_tao();
+        let total_supply = I96F32::saturating_from_num(TotalSupply::<T>::get());
+        let default_block_emission = I96F32::saturating_from_num(DefaultBlockEmission::<T>::get());
 
         // Only calculate for subnets that we are emitting to.
         for (&netuid_i, &tao_emission_i) in subnet_emissions.iter() {
-            // Get alpha_emission this block.
-            let alpha_issuance_i = Self::get_alpha_issuance(netuid_i);
+            // Get alpha_emission this block, reusing `SubnetAlphaIn` for spot pricing below.
+            let alpha_in_reserve = SubnetAlphaIn::<T>::get(netuid_i);
+            let alpha_issuance_i =
+                Self::get_alpha_issuance_with_alpha_in(netuid_i, alpha_in_reserve);
             let alpha_emission_i: U96F32 = asfloat!(
-                Self::get_block_emission_for_issuance(alpha_issuance_i.into()).unwrap_or(0)
+                Self::get_block_emission_for_issuance_with(
+                    alpha_issuance_i.into(),
+                    total_supply,
+                    default_block_emission,
+                )
+                .unwrap_or(0)
             );
             log::debug!("alpha_emission_i: {alpha_emission_i:?}");
 
             // Get subnet price.
-            let price_i: U96F32 =
-                U96F32::saturating_from_num(T::SwapInterface::current_alpha_price(netuid_i.into()));
+            let price_i: U96F32 = U96F32::saturating_from_num(
+                T::SwapInterface::current_alpha_price_with_alpha_reserve(
+                    netuid_i.into(),
+                    alpha_in_reserve,
+                ),
+            );
             log::debug!("price_i: {price_i:?}");
 
             let mut tao_in_i: U96F32 = tao_emission_i;
@@ -400,6 +428,8 @@ impl<T: Config> Pallet<T> {
         if subnets_to_emit_to.is_empty() {
             return;
         }
+        let default_validator = Self::emission_weight_to_fixed(Self::default_validator_emission());
+        let weighted_root_tao = Self::weighted_root_tao();
         for netuid_i in subnets_to_emit_to.iter() {
             // Get alpha_out for this block.
             let alpha_out_i: U96F32 = *alpha_out.get(netuid_i).unwrap_or(&asfloat!(0));
@@ -425,7 +455,9 @@ impl<T: Config> Pallet<T> {
                 pending_server_alpha,
                 gamma_alpha,
             ]: [AlphaBalance; 6] = payouts.try_into().unwrap_or_default();
-            SubnetAlphaOutEmission::<T>::insert(*netuid_i, alpha_created);
+            if SubnetAlphaOutEmission::<T>::try_get(*netuid_i).ok() != Some(alpha_created) {
+                SubnetAlphaOutEmission::<T>::insert(*netuid_i, alpha_created);
+            }
 
             Self::resolve_to_alpha_out(Self::mint_alpha(*netuid_i, alpha_created));
             Self::burn_subnet_alpha(*netuid_i, burn_alpha);
@@ -449,7 +481,11 @@ impl<T: Config> Pallet<T> {
             // whole slot; any sub-rao remainder stays with local alpha validators.
             // Keep #3490 exact-rao slots from `apportion_largest_remainder` above; do not
             // recompute validator/miner cuts via U96F32 mul (that would break conservation).
-            let baseline_root = Self::baseline_root_emission_share(*netuid_i);
+            let baseline_root = Self::baseline_root_emission_share_with(
+                default_validator,
+                weighted_root_tao,
+                Self::get_alpha_issuance(*netuid_i),
+            );
             let root_alpha = if validator_w
                 <= crate::subnets::emission_weights::emission_share_to_parts(baseline_root)
             {
@@ -558,6 +594,7 @@ impl<T: Config> Pallet<T> {
     ) -> (
         BTreeMap<NetUid, (AlphaBalance, AlphaBalance, AlphaBalance, AlphaBalance)>,
         Weight,
+        Vec<NetUid>,
     ) {
         // Map of netuid to (pending_server_alpha, pending_validator_alpha, pending_root_alpha, pending_owner_cut).
         let mut emissions_to_distribute: BTreeMap<
@@ -565,6 +602,7 @@ impl<T: Config> Pallet<T> {
             (AlphaBalance, AlphaBalance, AlphaBalance, AlphaBalance),
         > = BTreeMap::new();
         let mut owner_change_weight = Weight::zero();
+        let mut consumed_epoch_slots: Vec<NetUid> = Vec::new();
         // Per-block cap on number of epochs that may run; the rest are deferred 1 block forward
         // by setting `PendingEpochAt`.
         let (max_epochs_per_block, slot_order) =
@@ -577,11 +615,17 @@ impl<T: Config> Pallet<T> {
             // state remains inconsistent.
             let tempo = Self::get_tempo(netuid);
             let max_blocks_since_last_step = u64::from(tempo).saturating_add(1);
-            BlocksSinceLastStep::<T>::mutate(netuid, |total| {
-                *total = total.saturating_add(1).min(max_blocks_since_last_step)
+            let blocks_since_last_step = BlocksSinceLastStep::<T>::mutate(netuid, |total| {
+                *total = total.saturating_add(1).min(max_blocks_since_last_step);
+                *total
             });
 
-            if !Self::should_run_epoch_with_tempo(netuid, current_block, tempo) {
+            if !Self::should_run_epoch_with_tempo(
+                netuid,
+                current_block,
+                tempo,
+                Some(blocks_since_last_step),
+            ) {
                 continue;
             }
 
@@ -649,8 +693,13 @@ impl<T: Config> Pallet<T> {
             LastEpochBlock::<T>::insert(netuid, current_block);
             PendingEpochAt::<T>::insert(netuid, 0);
             SubnetEpochIndex::<T>::mutate(netuid, |idx| *idx = idx.saturating_add(1));
+            consumed_epoch_slots.push(netuid);
         }
-        (emissions_to_distribute, owner_change_weight)
+        (
+            emissions_to_distribute,
+            owner_change_weight,
+            consumed_epoch_slots,
+        )
     }
 
     pub fn distribute_emissions_to_subnets(
@@ -1285,12 +1334,17 @@ impl<T: Config> Pallet<T> {
     /// * `bool`: True if the epoch should run, false otherwise.
     pub fn should_run_epoch(netuid: NetUid, current_block: u64) -> bool {
         let tempo = Self::get_tempo(netuid);
-        Self::should_run_epoch_with_tempo(netuid, current_block, tempo)
+        Self::should_run_epoch_with_tempo(netuid, current_block, tempo, None)
     }
 
-    /// Same predicate as `should_run_epoch`, using an already-loaded tempo so
-    /// callers that also need the tempo do not charge a duplicate storage read.
-    fn should_run_epoch_with_tempo(netuid: NetUid, current_block: u64, tempo: u16) -> bool {
+    /// Same predicate as `should_run_epoch`, using an already-loaded tempo (and optional
+    /// post-increment `BlocksSinceLastStep`) so callers do not charge duplicate reads.
+    fn should_run_epoch_with_tempo(
+        netuid: NetUid,
+        current_block: u64,
+        tempo: u16,
+        blocks_since_last_step: Option<u64>,
+    ) -> bool {
         if tempo == 0 {
             return false;
         }
@@ -1298,7 +1352,9 @@ impl<T: Config> Pallet<T> {
         if pending > 0 && current_block >= pending {
             return true;
         }
-        if BlocksSinceLastStep::<T>::get(netuid) > u64::from(tempo) {
+        let blocks_since_step =
+            blocks_since_last_step.unwrap_or_else(|| BlocksSinceLastStep::<T>::get(netuid));
+        if blocks_since_step > u64::from(tempo) {
             return true;
         }
         let last = LastEpochBlock::<T>::get(netuid);

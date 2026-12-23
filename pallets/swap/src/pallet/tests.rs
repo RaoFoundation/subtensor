@@ -1727,3 +1727,75 @@ fn test_prepare_commit_and_reuse_parity() {
         ));
     });
 }
+
+#[test]
+fn test_current_price_variants_parity() {
+    use subtensor_swap_interface::SwapHandler;
+
+    new_test_ext().execute_with(|| {
+        // Stable subnet (mechanism 0): returns 1 without loading reserves.
+        let stable = NetUid::from(0);
+        TaoReserve::set_mock_reserve(stable, TaoBalance::from(500_u64));
+        AlphaReserve::set_mock_reserve(stable, AlphaBalance::from(100_u64));
+        let expected_stable = <Pallet<Test> as SwapHandler>::current_alpha_price(stable);
+        assert_eq!(expected_stable, U64F64::from_num(1));
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_reserves(stable),
+            (expected_stable, None, None)
+        );
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_mechanism(stable, 0),
+            expected_stable
+        );
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_alpha_reserve(
+                stable,
+                AlphaBalance::from(100_u64)
+            ),
+            expected_stable
+        );
+
+        // Dynamic subnet with zero alpha reserve: returns (0, None, Some(0)).
+        let empty_dyn = NetUid::from(77);
+        TaoReserve::set_mock_reserve(empty_dyn, TaoBalance::from(500_u64));
+        AlphaReserve::set_mock_reserve(empty_dyn, AlphaBalance::ZERO);
+        let expected_empty = <Pallet<Test> as SwapHandler>::current_alpha_price(empty_dyn);
+        assert_eq!(expected_empty, U64F64::from_num(0));
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_reserves(empty_dyn),
+            (expected_empty, None, Some(AlphaBalance::ZERO))
+        );
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_mechanism(empty_dyn, 1),
+            expected_empty
+        );
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_alpha_reserve(
+                empty_dyn,
+                AlphaBalance::ZERO
+            ),
+            expected_empty
+        );
+
+        // Dynamic subnet with non-zero reserves: returns exact spot and both loaded reserves.
+        let dyn_net = NetUid::from(78);
+        let tao = TaoBalance::from(3_000_000_000_000_u64);
+        let alpha = AlphaBalance::from(6_000_000_000_000_u64);
+        TaoReserve::set_mock_reserve(dyn_net, tao);
+        AlphaReserve::set_mock_reserve(dyn_net, alpha);
+        let expected_dyn = <Pallet<Test> as SwapHandler>::current_alpha_price(dyn_net);
+        assert!(expected_dyn > U64F64::from_num(0));
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_reserves(dyn_net),
+            (expected_dyn, Some(tao), Some(alpha))
+        );
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_mechanism(dyn_net, 1),
+            expected_dyn
+        );
+        assert_eq!(
+            <Pallet<Test> as SwapHandler>::current_alpha_price_with_alpha_reserve(dyn_net, alpha),
+            expected_dyn
+        );
+    });
+}

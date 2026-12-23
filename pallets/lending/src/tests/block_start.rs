@@ -10,7 +10,7 @@
 
 use frame_support::{assert_noop, assert_ok, traits::Hooks};
 use sp_core::U256;
-use subtensor_runtime_common::{AlphaBalance, NetUid};
+use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
@@ -620,5 +620,191 @@ fn single_pass_hook_preserves_pre_step_seed_and_non_trading_gating() {
                 ((1_u128 << 22) << 64) | (1_u128 << 32)
             ))
         );
+    });
+}
+
+#[test]
+fn a1_5_reserve_reuse_and_unchanged_ema_write_skipping_preserve_key_presence_and_weight() {
+    let mut ext = new_test_ext();
+    let mut dyn_net = NetUid::from(0);
+    let mut zero_alpha_net = NetUid::from(0);
+    let mut stable_net = NetUid::from(0);
+
+    ext.execute_with(|| {
+        dyn_net = lending_subnet();
+        zero_alpha_net = another_subnet(1);
+        stable_net = another_subnet(2);
+
+        // Zero-alpha dynamic subnet: `current_alpha_price_with_reserves` returns (0, None, Some(0)).
+        pallet_subtensor::SubnetAlphaIn::<Test>::insert(zero_alpha_net, AlphaBalance::ZERO);
+        // Stable subnet (mechanism 0): `current_alpha_price_with_reserves` returns (1, None, None).
+        pallet_subtensor::SubnetMechanism::<Test>::insert(stable_net, 0);
+
+        // Remove EMA keys so we verify absent-key materialization even when seeded with 0.
+        for net in [dyn_net, zero_alpha_net, stable_net] {
+            crate::ShortSlowPrice::<Test>::remove(net);
+            crate::ShortSettlePrice::<Test>::remove(net);
+            crate::ShortSettleAlpha::<Test>::remove(net);
+        }
+        // Make `moving_price_step_with` return 0 on the next step for `dyn_net` by setting
+        // `FirstEmissionBlockNumber == current_block + 1` after seeding, and test steady state.
+        let now = System::block_number() + 1;
+        System::set_block_number(now);
+        Lending::on_initialize(now);
+
+        // All three subnets must have exact `BlockStartPools` records from reserve reuse / fallback.
+        for net in [dyn_net, zero_alpha_net, stable_net] {
+            let rec = BlockStartPools::<Test>::get(net).expect("block start recorded");
+            assert_eq!(rec.at, now);
+            assert_eq!(rec.tao, pool_tao(net));
+            assert_eq!(rec.alpha, pool_alpha(net));
+            assert_eq!(rec.spot, spot(net));
+            assert!(crate::ShortSlowPrice::<Test>::contains_key(net));
+            assert!(crate::ShortSettlePrice::<Test>::contains_key(net));
+            assert!(crate::ShortSettleAlpha::<Test>::contains_key(net));
+        }
+
+        // Absent-key materialization with zero value: `zero_alpha_net` has spot == 0 and alpha == 0.
+        assert_eq!(
+            crate::ShortSlowPrice::<Test>::get(zero_alpha_net),
+            Some(crate::math::Price::from_num(0))
+        );
+        assert_eq!(
+            crate::ShortSettlePrice::<Test>::get(zero_alpha_net),
+            Some(crate::math::Price::from_num(0))
+        );
+        assert_eq!(
+            crate::ShortSettleAlpha::<Test>::get(zero_alpha_net),
+            Some(0)
+        );
+
+        // Set `dyn_net` reserves so spot == 1.0 (exact fixed point for `a*spot + (1-a)*spot`),
+        // seed all three EMAs to exact steady-state values, and set `FirstEmissionBlockNumber`
+        // so `moving_price_step_with == 0` -> `next == old` for all three EMAs (verifying writes
+        // are skipped while returned `on_initialize` Weight is preserved).
+        pallet_subtensor::SubnetTAO::<Test>::insert(
+            dyn_net,
+            subtensor_runtime_common::TaoBalance::from(POOL_TAO),
+        );
+        pallet_subtensor::SubnetAlphaIn::<Test>::insert(dyn_net, AlphaBalance::from(POOL_TAO));
+        let dyn_spot = spot(dyn_net);
+        assert_eq!(dyn_spot, crate::math::Price::from_num(1));
+        let dyn_alpha = pool_alpha(dyn_net);
+        crate::ShortSlowPrice::<Test>::insert(dyn_net, dyn_spot);
+        crate::ShortSettlePrice::<Test>::insert(dyn_net, dyn_spot);
+        crate::ShortSettleAlpha::<Test>::insert(dyn_net, dyn_alpha);
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::insert(dyn_net, now + 2);
+        // Turn switches off so `BlockStartPools` isn't written either, isolating EMA writes.
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+    });
+    ext.commit_all().unwrap();
+
+    let slow_key = crate::ShortSlowPrice::<Test>::hashed_key_for(dyn_net);
+    let settle_price_key = crate::ShortSettlePrice::<Test>::hashed_key_for(dyn_net);
+    let settle_alpha_key = crate::ShortSettleAlpha::<Test>::hashed_key_for(dyn_net);
+    let zero_slow_key = crate::ShortSlowPrice::<Test>::hashed_key_for(zero_alpha_net);
+    let zero_settle_price_key = crate::ShortSettlePrice::<Test>::hashed_key_for(zero_alpha_net);
+    let zero_settle_alpha_key = crate::ShortSettleAlpha::<Test>::hashed_key_for(zero_alpha_net);
+
+    let mut actual_weight = frame_support::weights::Weight::zero();
+    let mut expected_weight = frame_support::weights::Weight::zero();
+    ext.execute_with(|| {
+        let next_block = System::block_number() + 1;
+        System::set_block_number(next_block);
+        // Compute expected settle weight (3 trading subnets at steady state, plus 2 reads if ROOT is added).
+        let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::short_slow_price_update_weight(3))
+            .saturating_add(Lending::block_start_weight(0))
+            .saturating_add(Lending::schedule_reads_weight(3));
+        let root_reads = if pallet_subtensor::NetworksAdded::<Test>::get(NetUid::ROOT) {
+            2
+        } else {
+            0
+        };
+        let expected_settle =
+            <Test as frame_system::Config>::DbWeight::get().reads_writes(30 + root_reads, 6);
+        expected_weight = idle.saturating_add(expected_settle);
+        actual_weight = Lending::on_initialize(next_block);
+    });
+
+    assert_eq!(
+        actual_weight, expected_weight,
+        "A1.5/A1.6 must preserve exact on_initialize Weight"
+    );
+    let written_keys: alloc::collections::BTreeSet<Vec<u8>> = ext
+        .overlayed_changes()
+        .changes()
+        .map(|(k, _)| k.to_vec())
+        .collect();
+    assert!(
+        !written_keys.contains(&slow_key),
+        "unchanged ShortSlowPrice write should be skipped"
+    );
+    assert!(
+        !written_keys.contains(&settle_price_key),
+        "unchanged ShortSettlePrice write should be skipped"
+    );
+    assert!(
+        !written_keys.contains(&settle_alpha_key),
+        "unchanged ShortSettleAlpha write should be skipped"
+    );
+    assert!(
+        !written_keys.contains(&zero_slow_key),
+        "unchanged zero ShortSlowPrice write should be skipped"
+    );
+    assert!(
+        !written_keys.contains(&zero_settle_price_key),
+        "unchanged zero ShortSettlePrice write should be skipped"
+    );
+    assert!(
+        !written_keys.contains(&zero_settle_alpha_key),
+        "unchanged zero ShortSettleAlpha write should be skipped"
+    );
+    ext.execute_with(|| {
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a1_6_try_state_rejects_dissolving_subnet_in_networks_added() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        assert_ok!(Lending::do_try_state());
+
+        // Proper dissolution removes from `NetworksAdded` before setting `PendingDissolution`.
+        let dissolved = another_subnet(1);
+        flag(dissolved);
+        assert!(!pallet_subtensor::NetworksAdded::<Test>::get(dissolved));
+        assert_ok!(Lending::do_try_state());
+
+        // Corrupted state: live in `NetworksAdded` while marked `PendingDissolution`.
+        pallet_subtensor::SubnetState::<Test>::insert(
+            netuid,
+            pallet_subtensor::SubnetLifecycleState::PendingDissolution,
+        );
+        assert!(
+            Lending::do_try_state().is_err(),
+            "try_state must reject a live NetworksAdded subnet marked PendingDissolution"
+        );
+
+        // Same when marked `Dissolving`.
+        pallet_subtensor::SubnetState::<Test>::insert(
+            netuid,
+            pallet_subtensor::SubnetLifecycleState::Dissolving,
+        );
+        assert!(
+            Lending::do_try_state().is_err(),
+            "try_state must reject a live NetworksAdded subnet marked Dissolving"
+        );
+
+        // Restoring valid lifecycle state passes again.
+        pallet_subtensor::SubnetState::<Test>::insert(
+            netuid,
+            pallet_subtensor::SubnetLifecycleState::Started,
+        );
+        assert_ok!(Lending::do_try_state());
     });
 }

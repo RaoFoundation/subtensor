@@ -35,10 +35,47 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn current_price(netuid: NetUid) -> U64F64 {
+        Self::current_price_with_reserves(netuid).0
+    }
+
+    pub fn current_price_with_reserves(
+        netuid: NetUid,
+    ) -> (U64F64, Option<TaoBalance>, Option<AlphaBalance>) {
         if T::SubnetInfo::mechanism(netuid.into()) != 1 {
+            return (U64F64::saturating_from_num(1), None, None);
+        }
+        let alpha_reserve = T::AlphaReserve::reserve(netuid.into());
+        if alpha_reserve.is_zero() {
+            return (U64F64::saturating_from_num(0), None, Some(alpha_reserve));
+        }
+        let tao_reserve = T::TaoReserve::reserve(netuid.into());
+        let balancer = SwapBalancer::<T>::get(netuid);
+        (
+            balancer.calculate_price(alpha_reserve.into(), tao_reserve.into()),
+            Some(tao_reserve),
+            Some(alpha_reserve),
+        )
+    }
+
+    pub fn current_price_with_mechanism(netuid: NetUid, mechanism: u16) -> U64F64 {
+        if mechanism != 1 {
             return U64F64::saturating_from_num(1);
         }
         let alpha_reserve = T::AlphaReserve::reserve(netuid.into());
+        Self::current_price_for_dynamic_alpha_reserve(netuid, alpha_reserve)
+    }
+
+    pub fn current_price_with_alpha_reserve(netuid: NetUid, alpha_reserve: AlphaBalance) -> U64F64 {
+        if T::SubnetInfo::mechanism(netuid.into()) != 1 {
+            return U64F64::saturating_from_num(1);
+        }
+        Self::current_price_for_dynamic_alpha_reserve(netuid, alpha_reserve)
+    }
+
+    fn current_price_for_dynamic_alpha_reserve(
+        netuid: NetUid,
+        alpha_reserve: AlphaBalance,
+    ) -> U64F64 {
         if alpha_reserve.is_zero() {
             return U64F64::saturating_from_num(0);
         }
@@ -654,6 +691,23 @@ impl<T: Config> SwapHandler for Pallet<T> {
 
     fn current_alpha_price(netuid: NetUid) -> U64F64 {
         Self::current_price(netuid.into())
+    }
+
+    fn current_alpha_price_with_reserves(
+        netuid: NetUid,
+    ) -> (U64F64, Option<TaoBalance>, Option<AlphaBalance>) {
+        Self::current_price_with_reserves(netuid.into())
+    }
+
+    fn current_alpha_price_with_mechanism(netuid: NetUid, mechanism: u16) -> U64F64 {
+        Self::current_price_with_mechanism(netuid.into(), mechanism)
+    }
+
+    fn current_alpha_price_with_alpha_reserve(
+        netuid: NetUid,
+        alpha_reserve: AlphaBalance,
+    ) -> U64F64 {
+        Self::current_price_with_alpha_reserve(netuid.into(), alpha_reserve)
     }
 
     fn min_price<C: Token>() -> C {

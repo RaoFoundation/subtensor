@@ -536,7 +536,7 @@ impl<T: Config> Pallet<T> {
             } else {
                 Self::effective_emission_gate_bar(&shares)
             };
-            if theta > zero {
+            if !mutate_bar && theta > zero {
                 let h = EmissionGateExponent::<T>::get();
                 for (&netuid, &share) in &shares {
                     let mult = if share > zero {
@@ -815,33 +815,31 @@ impl<T: Config> Pallet<T> {
         }
         let h = EmissionGateExponent::<T>::get();
 
-        let ungated = shares.clone();
-
-        for share in shares.values_mut() {
-            if *share <= zero {
-                continue;
-            }
-            let ratio = theta.checked_div(*share).unwrap_or_else(U64F64::max_value);
-            // For s << theta, safe_pow saturates and the gate goes to ~0;
-            // for s >> theta, the ratio underflows ln and safe_pow returns 0,
-            // so the gate goes to 1. Both limits are the intended behavior.
-            let gate = one.safe_div(one.saturating_add(Self::safe_pow(ratio, h)));
-            *share = share.saturating_mul(gate);
+        let mut gated = Vec::with_capacity(shares.len());
+        let mut total = zero;
+        for &share in shares.values() {
+            let gated_share = if share <= zero {
+                share
+            } else {
+                let ratio = theta.checked_div(share).unwrap_or_else(U64F64::max_value);
+                // For s << theta, safe_pow saturates and the gate goes to ~0;
+                // for s >> theta, the ratio underflows ln and safe_pow returns 0,
+                // so the gate goes to 1. Both limits are the intended behavior.
+                let gate = one.safe_div(one.saturating_add(Self::safe_pow(ratio, h)));
+                share.saturating_mul(gate)
+            };
+            total = total.saturating_add(gated_share);
+            gated.push(gated_share);
         }
 
-        let total = shares
-            .values()
-            .copied()
-            .fold(zero, |acc, s| acc.saturating_add(s));
         if total > zero {
-            for share in shares.values_mut() {
-                *share = share.safe_div(total);
+            for (share, gated_share) in shares.values_mut().zip(gated) {
+                *share = gated_share.safe_div(total);
             }
         } else {
             // Fixed-point underflow can zero every gated product (stale
-            // theta ≫ share with large h). Restore the pre-gate distribution
+            // theta ≫ share with large h). Keep the pre-gate distribution
             // rather than emit zero everywhere.
-            *shares = ungated;
             log::warn!("Emission gate underflowed to zero total; restoring ungated shares");
         }
     }

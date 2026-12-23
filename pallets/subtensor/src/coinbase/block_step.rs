@@ -29,7 +29,7 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         // --- 4. Run emission through network. A Null epoch reports its own weight,
         // which depends on the subnet's mechanism and UID counts.
         let subnets_to_emit_to = Self::get_subnets_to_emit_to(&non_root_subnets);
-        let null_epoch_weight = Self::run_coinbase_for(
+        let (null_epoch_weight, consumed_epoch_slots) = Self::run_coinbase_for(
             &non_root_subnets,
             &subnets_to_emit_to,
             block_number,
@@ -51,7 +51,7 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         // --- 6. Update roop prop AFTER using them for emissions.
         Self::update_root_prop_for(&subnets_to_emit_to);
         // --- 7. Set pending children on the epoch; but only after the coinbase has been run.
-        Self::try_set_pending_children(all_netuids, block_number);
+        Self::try_set_pending_children(all_netuids, &consumed_epoch_slots, block_number);
         // --- 8. Beta baskets are redeemed on-demand by stakers via `claim_root`; no auto-swap.
         // --- 9. Populate root coldkey maps.
         // Keep claimant-discovery storage immutable while the seed migration iterates it.
@@ -87,12 +87,30 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         T::DbWeight::get().reads(gate_reads.saturating_add(discount_reads))
     }
 
-    fn try_set_pending_children(all_netuids: &[NetUid], block_number: u64) {
-        // Called *after* `run_coinbase` has advanced `LastEpochBlock` for any
-        // subnet whose epoch slot fired this block — `should_run_epoch` is no
-        // longer true. Detect "epoch just fired" by `LastEpochBlock == block`.
+    fn try_set_pending_children(
+        all_netuids: &[NetUid],
+        consumed_epoch_slots: &[NetUid],
+        block_number: u64,
+    ) {
+        // At genesis / block 0, `LastEpochBlock` defaults to `0 == block_number` for
+        // every subnet even without an epoch firing; preserve that exact check.
+        if block_number == 0 {
+            for &netuid in all_netuids {
+                if LastEpochBlock::<T>::get(netuid) == 0 {
+                    Self::do_set_pending_children(netuid);
+                }
+            }
+            return;
+        }
+        // Called *after* `run_coinbase` has advanced `LastEpochBlock` for every
+        // subnet whose epoch slot was consumed this block (including skipped
+        // inconsistent slots). Use that list directly instead of re-reading
+        // `LastEpochBlock` for every subnet, while preserving `all_netuids` order.
+        if consumed_epoch_slots.is_empty() {
+            return;
+        }
         for &netuid in all_netuids {
-            if LastEpochBlock::<T>::get(netuid) == block_number {
+            if consumed_epoch_slots.contains(&netuid) {
                 Self::do_set_pending_children(netuid);
             }
         }
@@ -114,11 +132,14 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
             if netuid.is_root() {
                 continue;
             }
-            let spot = T::SwapInterface::current_alpha_price(netuid.into());
-            if SubnetMechanism::<T>::get(netuid) == 1 {
+            let mechanism = SubnetMechanism::<T>::get(netuid);
+            let spot =
+                T::SwapInterface::current_alpha_price_with_mechanism(netuid.into(), mechanism);
+            if mechanism == 1 {
                 Self::update_moving_price_with_spot(
                     netuid,
                     spot,
+                    mechanism,
                     fast_alpha,
                     current_block,
                     moving_alpha,
@@ -147,7 +168,13 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
                 U96F32::from_num(Self::get_alpha_issuance(netuid_i)),
             );
 
-            RootProp::<T>::insert(netuid_i, root_prop);
+            // When `weighted_root_tao > 0`, `root_prop` changes every block as alpha issuance
+            // grows, so only guard against redundant zero writes (preserving absent keys).
+            if root_prop != U96F32::from_num(0)
+                || RootProp::<T>::try_get(netuid_i).ok() != Some(root_prop)
+            {
+                RootProp::<T>::insert(netuid_i, root_prop);
+            }
         }
     }
 

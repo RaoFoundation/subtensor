@@ -58,6 +58,7 @@ mod subnet;
 mod subnet_emissions;
 mod subnet_info;
 mod subnet_lifecycle;
+mod subnet_scaling_a1;
 mod swap_basket;
 mod swap_basket_liquidity_cap;
 mod swap_basket_stale_ema;
