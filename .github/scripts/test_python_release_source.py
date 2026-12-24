@@ -230,6 +230,179 @@ class ReleaseSourceTests(unittest.TestCase):
                 )
             )
 
+    def test_core_sdist_includes_seed_statement_and_fips205_sources(self):
+        # H1: real bittensor-core Cargo path dependencies (tools/pq-migration-prover/seed-statement
+        # and vendor/fips205) must be allowed AND compared byte-for-byte in core sdists.
+        core_cargo = (
+            b'[package]\nname = "bittensor-core"\nversion = "0.1.0"\n'
+            b'[dependencies]\n'
+            b'fips205 = { path = "../../vendor/fips205" }\n'
+            b'pq-seed-statement = { path = "../../tools/pq-migration-prover/seed-statement" }\n'
+        )
+        bindings_cargo = (
+            b'[package]\nname = "bittensor-core-py"\nversion = "0.1.0"\n'
+            b'[dependencies]\n'
+            b'bittensor-core = { path = "../bittensor-core" }\n'
+        )
+        pyproject = b"[tool.maturin]\n"
+        seed_cargo = b'[package]\nname = "pq-seed-statement"\nversion = "0.1.0"\n'
+        seed_rs = b"pub fn seed_stmt() -> u32 { 42 }\n"
+        fips205_cargo = b'[package]\nname = "fips205"\nversion = "0.1.0"\n'
+        fips205_rs = b"pub fn slh_dsa() -> u32 { 7 }\n"
+        guest_elf = b"\x7fELFfake-guest"
+
+        def build_core(overrides=None):
+            items = {
+                "pyproject.toml": pyproject,
+                "sdk/bittensor-core-py/Cargo.toml": bindings_cargo,
+                "sdk/bittensor-core/Cargo.toml": core_cargo,
+                "sdk/bittensor-core/guests/pq-guest-r0.elf": guest_elf,
+                "tools/pq-migration-prover/seed-statement/Cargo.toml": seed_cargo,
+                "tools/pq-migration-prover/seed-statement/src/lib.rs": seed_rs,
+                "vendor/fips205/Cargo.toml": fips205_cargo,
+                "vendor/fips205/src/lib.rs": fips205_rs,
+            }
+            if overrides:
+                items.update(overrides)
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+                for dir_name in (
+                    "core",
+                    "core/tools",
+                    "core/tools/pq-migration-prover",
+                    "core/tools/pq-migration-prover/seed-statement",
+                    "core/tools/pq-migration-prover/seed-statement/src",
+                ):
+                    d = tarfile.TarInfo(dir_name)
+                    d.type = tarfile.DIRTYPE
+                    d.size = 0
+                    archive.addfile(d)
+                for path, content in items.items():
+                    entry = tarfile.TarInfo(f"core/{path}")
+                    entry.size = len(content)
+                    archive.addfile(entry, io.BytesIO(content))
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as root, chdir(root):
+            for rel, body in {
+                "sdk/bittensor-core/Cargo.toml": core_cargo,
+                "sdk/bittensor-core-py/Cargo.toml": bindings_cargo,
+                "sdk/bittensor-core-py/pyproject.toml": pyproject,
+                "tools/pq-migration-prover/seed-statement/Cargo.toml": seed_cargo,
+                "tools/pq-migration-prover/seed-statement/src/lib.rs": seed_rs,
+                "vendor/fips205/Cargo.toml": fips205_cargo,
+                "vendor/fips205/src/lib.rs": fips205_rs,
+            }.items():
+                p = Path(rel)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(body)
+            subprocess.run(["git", "init", "-q"], check=True)
+            subprocess.run(["git", "add", "."], check=True)
+            self.assertTrue(checks["source_matches"](build_core(), "core.tar.gz", sdk=False))
+            self.assertFalse(
+                checks["source_matches"](
+                    build_core({"tools/pq-migration-prover/seed-statement/src/lib.rs": b"pub fn seed_stmt() -> u32 { 99 }\n"}),
+                    "core.tar.gz",
+                    sdk=False,
+                )
+            )
+            self.assertFalse(
+                checks["source_matches"](
+                    build_core({"vendor/fips205/src/lib.rs": b"pub fn slh_dsa() -> u32 { 8 }\n"}),
+                    "core.tar.gz",
+                    sdk=False,
+                )
+            )
+
+    def test_source_matches_enforces_size_on_uncompared_members_dirs_and_completions(self):
+        # H3 + L7: enforce member/aggregate size caps on ALL members (including tests/vendor),
+        # reject non-zero-size DIRTYPE & unauthorized directories, and compare installed completions/.
+        manifest = b'[project]\nversion = "1.2.3"\n[tool.hatch]\n'
+        source = b"VALUE = 1\n"
+        completion = b"# bash completion\n"
+
+        def build_sdk_tar(*, extra=None, bad_dir=None, bad_dir_size=0):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+                if bad_dir is not None:
+                    d = tarfile.TarInfo(bad_dir)
+                    d.type = tarfile.DIRTYPE
+                    d.size = bad_dir_size
+                    archive.addfile(d, io.BytesIO(b"x" * bad_dir_size) if bad_dir_size else None)
+                items = {
+                    "pyproject.toml": manifest,
+                    "bittensor/__init__.py": source,
+                    "completions/btcli.bash": completion,
+                }
+                if extra:
+                    items.update(extra)
+                for path, content in items.items():
+                    entry = tarfile.TarInfo(f"bittensor-1.2.3/{path}")
+                    entry.size = len(content)
+                    archive.addfile(entry, io.BytesIO(content))
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as root, chdir(root):
+            sdk = Path("sdk/python")
+            (sdk / "bittensor").mkdir(parents=True)
+            (sdk / "completions").mkdir(parents=True)
+            (sdk / "pyproject.toml").write_bytes(manifest.replace(b'1.2.3"', b'1.2.3.dev0"'))
+            (sdk / "bittensor/__init__.py").write_bytes(source)
+            (sdk / "completions/btcli.bash").write_bytes(completion)
+            subprocess.run(["git", "init", "-q"], check=True)
+            subprocess.run(["git", "add", "sdk"], check=True)
+
+            self.assertTrue(checks["source_matches"](build_sdk_tar(), "bittensor-1.2.3.tar.gz", sdk=True))
+            # Modified installed completion script MUST be caught!
+            self.assertFalse(
+                checks["source_matches"](
+                    build_sdk_tar(extra={"completions/btcli.bash": b"# tampered\n"}),
+                    "bittensor-1.2.3.tar.gz",
+                    sdk=True,
+                )
+            )
+            # Oversized allowed non-compared member (tests/bomb.txt) MUST raise ApiError before filtering!
+            bomb_tar = build_sdk_tar(extra={"tests/bomb.txt": b"A" * 120})
+            with patch.dict(checks["source_matches"].__globals__, MAX_SDIST_SIZE=100):
+                with self.assertRaisesRegex(checks["ApiError"], "invalid member"):
+                    checks["source_matches"](bomb_tar, "bittensor-1.2.3.tar.gz", sdk=True)
+            # Unauthorized directory & directory outside root & non-zero-size DIRTYPE MUST be rejected!
+            for bad_dir, sz in (
+                ("bittensor-1.2.3/evil_dir", 0),
+                ("other-root/bittensor", 0),
+                ("bittensor-1.2.3/bittensor", 4),
+            ):
+                self.assertFalse(
+                    checks["source_matches"](
+                        build_sdk_tar(bad_dir=bad_dir, bad_dir_size=sz),
+                        "bittensor-1.2.3.tar.gz",
+                        sdk=True,
+                    ),
+                    msg=f"must reject dir {bad_dir!r} size={sz}",
+                )
+
+    def test_check_python_release_cli_honors_deadline(self):
+        # M15: --deadline aborts cleanly with exit 2 when expired.
+        script = Path(__file__).with_name("check-python-release.py")
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--sdk-version",
+                "1.2.3",
+                "--core-version",
+                "0.1.24",
+                "--repository",
+                "RaoFoundation/subtensor",
+                "--deadline",
+                "1",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("deadline reached", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

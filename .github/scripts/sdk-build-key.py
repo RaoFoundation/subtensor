@@ -37,11 +37,16 @@ import hashlib
 import os
 import subprocess
 import sys
-import tomllib
 from collections import defaultdict
 from collections.abc import Iterable
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from release_archive import load_toml_text
 
 SCHEMA = "sdk-build-key/1"
 NON_LIBRARY_DIRS = ("tests", "benches", "examples")
@@ -70,6 +75,7 @@ BUILDS = {
             ".github/workflows/bittensor-core-wheel.yml",
             ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
+            ".github/scripts/release_archive.py",
             ".github/scripts/deploy/sdk-build-requirements.txt",
         ),
     ),
@@ -87,6 +93,7 @@ BUILDS = {
             "sdk/python/tests/fixtures/golden.json",
             ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
+            ".github/scripts/release_archive.py",
             ".github/actions/rust-setup",
             ".github/actions/sccache-setup",
             ".github/workflows/bittensor-ts-e2e.yml",
@@ -100,6 +107,7 @@ BUILDS = {
             "sdk/bittensor-ts/package.json",
             ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
+            ".github/scripts/release_archive.py",
             ".github/actions/rust-setup",
             ".github/actions/sccache-setup",
             ".github/workflows/bittensor-ts-e2e.yml",
@@ -149,8 +157,7 @@ def tracked_manifests() -> dict[str, dict]:
     manifests = {}
     for path in git("ls-files", "-z", "--", "Cargo.toml", "*/Cargo.toml").split("\0"):
         if path:
-            with open(path, "rb") as handle:
-                manifests[path] = tomllib.load(handle)
+            manifests[path] = load_toml_text(Path(path).read_text(encoding="utf-8"))
     return manifests
 
 
@@ -207,8 +214,7 @@ def main() -> None:
     build = BUILDS[args.build]
 
     os.chdir(git("rev-parse", "--show-toplevel").strip())
-    with open("Cargo.lock", "rb") as handle:
-        closure = lock_closure(tomllib.load(handle), build.packages)
+    closure = lock_closure(load_toml_text(Path("Cargo.lock").read_text(encoding="utf-8")), build.packages)
     manifests = tracked_manifests()
 
     required = {*COMMON_INPUTS, *build.inputs}

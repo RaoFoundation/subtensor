@@ -68,6 +68,33 @@ class PrepareSdkDistributionTests(unittest.TestCase):
             self.assertNotIn("[tool.uv.sources]", manifest)
             self.assertFalse((package / "uv.lock").exists())
 
+    def test_round_trip_rejects_ambiguous_or_drifted_toml_edits(self) -> None:
+        # L13: full round-trip parsed TOML validation rejects edits that hit a non-dependency
+        # match (e.g., description/extra text) or encounter duplicate bittensor-core entries.
+        script = Path(__file__).with_name("prepare-sdk-dist.py")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "sdk/python"
+            package.mkdir(parents=True)
+            (package / "pyproject.toml").write_text(
+                '[project]\n'
+                'name = "bittensor"\n'
+                'version = "1.2.3.dev0"\n'
+                'keywords = ["bittensor-core>=0.1.0"]\n'
+                'dependencies = ["bittensor-core>=0.1.0,<0.2.0"]\n'
+                '\n[tool.uv.sources]\n'
+                'bittensor-core = { path = "../bittensor-core-py" }\n',
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [sys.executable, str(script), "--sdk-version", "1.2.3rc1", "--core-version", "0.1.9rc1"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("drifted", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,12 +8,14 @@ async function loadBrowserEntry(tag) {
   return import(`${href}?reconf=${tag}-${Date.now()}`)
 }
 
-test('M7: configureBrowserWasm resets wasmSync and prevents stale overlapping initBrowser completions', async () => {
+test('M7 + M12 + M14 + L10: configureBrowserWasm resets wasmSync/policy immediately, isolates Node SDK policy, and retries after rejection', async () => {
+  const nodeSdk = require('../dist/index')
+  const policyWasm = require('../dist/policy-wasm')
   const browser = await loadBrowserEntry('stale-sync')
   let resolveSlow
   const slowGate = new Promise((resolve) => { resolveSlow = resolve })
 
-  // 1. Initialize with module A and verify sync WASM + policy binding work.
+  // 1. Initialize browser with module A: browser uses WASM A while Node SDK stays isolated on native (M12).
   browser.configureBrowserWasm(async () => ({
     default: async () => undefined,
     coreVersion: () => 'v-first',
@@ -22,8 +24,9 @@ test('M7: configureBrowserWasm resets wasmSync and prevents stale overlapping in
   await browser.initBrowser()
   assert.equal(browser.coreVersion(), 'v-first')
   assert.equal(browser.evaluatePolicy('protected.delay', { raw: '1m', block_time: 12 }), 111)
+  assert.equal(nodeSdk.evaluatePolicy('protected.delay', { raw: '1m', block_time: 12 }), 5)
 
-  // 2. Reconfigure with a slow loader B: wasmSync and policy MUST reset immediately before B settles.
+  // 2. Reconfigure with a slow loader B: wasmSync AND WASM policy MUST reset immediately before B settles (L10).
   browser.configureBrowserWasm(async () => {
     await slowGate
     return {
@@ -33,6 +36,8 @@ test('M7: configureBrowserWasm resets wasmSync and prevents stale overlapping in
     }
   })
   assert.throws(() => browser.coreVersion(), /Call await initBrowser\(\)/)
+  assert.equal(policyWasm.getPolicyWasm(), undefined)
+  assert.equal(browser.evaluatePolicy('protected.delay', { raw: '1m', block_time: 12 }), 5)
   const slowPromise = browser.initBrowser()
 
   // 3. Reconfigure again with fast loader C and await it while B is still pending.
@@ -51,12 +56,30 @@ test('M7: configureBrowserWasm resets wasmSync and prevents stale overlapping in
   assert.equal(browser.coreVersion(), 'v-current')
   assert.equal(browser.evaluatePolicy('protected.delay', { raw: '1m', block_time: 12 }), 222)
 
-  // 5. Partial mock loader lacking policyEvaluate clears WASM policy and falls back cleanly to native.
+  // 5. M14: a rejected initBrowser() attempt clears wasmPromise so a subsequent retry succeeds without reconfiguring.
+  let attempts = 0
+  browser.configureBrowserWasm(async () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('transient wasm fetch failure')
+    return {
+      default: async () => undefined,
+      coreVersion: () => 'v-retried',
+      policyEvaluate: () => JSON.stringify({ version: 1, value: 333 }),
+    }
+  })
+  await assert.rejects(() => browser.initBrowser(), /transient wasm fetch failure/)
+  await browser.initBrowser()
+  assert.equal(attempts, 2)
+  assert.equal(browser.coreVersion(), 'v-retried')
+  assert.equal(browser.evaluatePolicy('protected.delay', { raw: '1m', block_time: 12 }), 333)
+
+  // 6. Partial mock loader lacking policyEvaluate clears WASM policy and falls back cleanly to native.
   browser.configureBrowserWasm(async () => ({
     default: async () => undefined,
     coreVersion: () => 'v-partial',
   }))
   await browser.initBrowser()
   assert.equal(browser.coreVersion(), 'v-partial')
+  assert.equal(policyWasm.getPolicyWasm(), undefined)
   assert.equal(browser.evaluatePolicy('protected.delay', { raw: '1m', block_time: 12 }), 5)
 })

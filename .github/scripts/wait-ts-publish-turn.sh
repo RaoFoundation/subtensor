@@ -15,12 +15,13 @@ max_api_errors="${TS_PUBLISH_TURN_MAX_API_ERRORS:-3}"
 settle_sec="${TS_PUBLISH_TURN_SETTLE_SECONDS:-15}"
 now_init=$(date +%s)
 deadline=$(( now_init + max_wait ))
-# M13: cap turn-wait deadline against shared JOB_DEADLINE (leaving reserve for upload & post-publish verify).
+# M13 + L9: cap turn-wait deadline against shared JOB_DEADLINE (leaving reserve for upload & post-publish verify),
+# and fail fast if remaining turn budget cannot even cover the mandatory settle window.
 if [ -n "${JOB_DEADLINE:-}" ]; then
   reserve_sec="${TS_PUBLISH_TURN_RESERVE_SECONDS:-480}"
   capped=$(( JOB_DEADLINE - reserve_sec ))
-  if [ "$capped" -le "$now_init" ]; then
-    echo "::error::Insufficient job budget remaining before deadline to wait for npm publish turn ($(( JOB_DEADLINE - now_init ))s left)." >&2
+  if [ "$capped" -le $(( now_init + settle_sec )) ]; then
+    echo "::error::Insufficient job budget remaining before deadline to wait for npm publish turn ($(( JOB_DEADLINE - now_init ))s left, need >$(( reserve_sec + settle_sec ))s)." >&2
     exit 1
   fi
   [ "$capped" -lt "$deadline" ] && deadline="$capped"

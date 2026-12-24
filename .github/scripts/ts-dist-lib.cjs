@@ -3,8 +3,8 @@
 
 /**
  * TypeScript SDK npm release library: isolated npm context, safe tar helpers
- * (`release_archive.py`), tarball packer, AST-backed native loader hardening,
- * and manifest verification delegating to `release_archive.py` (M2).
+ * (`release_archive.py`), tarball packer, single-parser JS-tokenized native
+ * loader hardening, and manifest verification delegating to `release_archive.py` (M2).
  *
  * SemVer 2.0.0, dist-tag, registry URL, target resolution, and
  * optionalDependencies policy are owned solely by `check-ts-release.py`;
@@ -45,17 +45,6 @@ const REQUIRED_MAIN_FILES = [
 
 // L5: honor PYTHON_BIN when set by callers such as publish-ts-npm.cjs --python-bin.
 const getPythonBin = () => process.env.PYTHON_BIN || 'python3'
-
-function tryLoadTypeScript() {
-  for (const cand of [
-    path.resolve(__dirname, '../../sdk/bittensor-ts/node_modules/typescript'),
-    path.resolve(process.cwd(), 'sdk/bittensor-ts/node_modules/typescript'),
-    'typescript',
-  ]) {
-    try { return require(cand) } catch {}
-  }
-  return null
-}
 
 function runCheckHelper(args, { input } = {}) {
   const res = spawnSync(getPythonBin(), [CHECK_TS_PY, ...args], {
@@ -231,11 +220,11 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXP
       } catch (err) {
         try { fs.renameSync(backupDir, resolvedOut) } catch {}
         throw err
-      } finally {
-        if (swapped) fs.rmSync(backupDir, { recursive: true, force: true })
       }
     } catch (err) {
-      if (!err || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EXDEV')) throw err
+      // M10: once the atomic swap succeeded, never enter the non-atomic fallback (which would
+      // remove committed files from `resolvedOut` after `swapDir` was already moved).
+      if (swapped || !err || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EXDEV')) throw err
       // Fallback when `outDir` cannot be renamed (e.g. mountpoint or cwd): move tarballs
       // first and move `manifest.json` last after verifying every tarball landed cleanly.
       for (const name of staleManaged) {
@@ -248,8 +237,13 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXP
       fs.rmSync(path.join(resolvedOut, 'manifest.json'), { force: true })
       moveOrCopy(path.join(swapDir, 'manifest.json'), path.join(resolvedOut, 'manifest.json'))
     }
+    // M10: remove the replaced backup outside the rename-fallback try/catch so a post-swap
+    // EBUSY/EPERM on `backupDir` can never touch or corrupt the newly committed `resolvedOut`.
+    if (swapped) {
+      try { fs.rmSync(backupDir, { recursive: true, force: true }) } catch {}
+    }
   } finally {
-    fs.rmSync(swapDir, { recursive: true, force: true })
+    try { fs.rmSync(swapDir, { recursive: true, force: true }) } catch {}
   }
 }
 
@@ -295,26 +289,80 @@ function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-// M6 + M15: strip JS line/block comments while preserving string/template literals AND
-// JS regex literals so the production no-TypeScript fallback never misparses `/` inside regexes.
-const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'new', 'yield', 'await'])
-function stripJsComments(source) {
-  let out = '', i = 0
-  let canStartRegex = true
-  while (i < source.length) {
-    const ch = source[i], next = source[i + 1]
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const q = ch
-      out += ch; i += 1
-      while (i < source.length) {
-        const c = source[i]
-        out += c; i += 1
-        if (c === '\\' && i < source.length) { out += source[i]; i += 1; continue }
-        if (c === q) break
+// H4: single self-contained JS lexer shared across dev, tests, and production workflows
+// (no TypeScript dependency or divergent fallback). Properly tokenizes comments, strings
+// with escapes, regex literals, and nested template `${...}` expressions so inert literal
+// text can never spoof `bindingPackageVersion !== version`, `require(...)`, or env guards.
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'new', 'yield', 'await', 'else', 'do',
+])
+const MULTI_CHAR_OPS = ['!==', '===', '>>>', '...', '??=', '&&=', '||=', '!=', '==', '<=', '>=', '&&', '||', '??', '=>', '?.', '++', '--', '**']
+
+function decodeJsEscape(source, i) {
+  const esc = source[i]
+  if (esc === undefined) return { ch: '', next: i }
+  if (esc === '\r') return { ch: '', next: source[i + 1] === '\n' ? i + 2 : i + 1 }
+  if (esc === '\n') return { ch: '', next: i + 1 }
+  if (esc === 'n') return { ch: '\n', next: i + 1 }
+  if (esc === 'r') return { ch: '\r', next: i + 1 }
+  if (esc === 't') return { ch: '\t', next: i + 1 }
+  if (esc === 'b') return { ch: '\b', next: i + 1 }
+  if (esc === 'f') return { ch: '\f', next: i + 1 }
+  if (esc === 'v') return { ch: '\v', next: i + 1 }
+  if (esc === '0' && !/[0-9]/.test(source[i + 1] || '')) return { ch: '\0', next: i + 1 }
+  if (esc === 'x') {
+    const hex = source.slice(i + 1, i + 3)
+    if (/^[0-9a-fA-F]{2}$/.test(hex)) return { ch: String.fromCharCode(parseInt(hex, 16)), next: i + 3 }
+  }
+  if (esc === 'u') {
+    if (source[i + 1] === '{') {
+      const end = source.indexOf('}', i + 2)
+      const hex = end > i + 2 ? source.slice(i + 2, end) : ''
+      if (/^[0-9a-fA-F]+$/.test(hex)) {
+        const cp = parseInt(hex, 16)
+        if (cp <= 0x10ffff) return { ch: String.fromCodePoint(cp), next: end + 1 }
       }
-      canStartRegex = false
-      continue
+    } else {
+      const hex = source.slice(i + 1, i + 5)
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) return { ch: String.fromCharCode(parseInt(hex, 16)), next: i + 5 }
     }
+  }
+  return { ch: esc, next: i + 1 }
+}
+
+function tokenizeJs(source) {
+  const tokens = []
+  const templateBraceDepths = []
+  let i = 0
+  let canStartRegex = true
+
+  const scanTemplateChunk = (startPos) => {
+    while (i < source.length) {
+      const c = source[i]
+      if (c === '\\') { i += 2; continue }
+      if (c === '`') {
+        i += 1
+        tokens.push({ type: 'template', pos: startPos })
+        canStartRegex = false
+        return
+      }
+      if (c === '$' && source[i + 1] === '{') {
+        tokens.push({ type: 'template', pos: startPos })
+        i += 2
+        templateBraceDepths.push(0)
+        canStartRegex = true
+        return
+      }
+      i += 1
+    }
+    tokens.push({ type: 'template', pos: startPos })
+    canStartRegex = false
+  }
+
+  while (i < source.length) {
+    const ch = source[i]
+    const next = source[i + 1]
+    if (/\s/.test(ch)) { i += 1; continue }
     if (ch === '/' && next === '/') {
       i += 2
       while (i < source.length && source[i] !== '\n') i += 1
@@ -324,86 +372,150 @@ function stripJsComments(source) {
       i += 2
       while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1
       i += 2
-      out += ' '
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      const pos = i, q = ch
+      let value = ''
+      i += 1
+      while (i < source.length) {
+        const c = source[i]
+        if (c === '\\') {
+          const decoded = decodeJsEscape(source, i + 1)
+          value += decoded.ch
+          i = decoded.next
+          continue
+        }
+        i += 1
+        if (c === q) break
+        value += c
+      }
+      tokens.push({ type: 'string', value, pos })
+      canStartRegex = false
+      continue
+    }
+    if (ch === '`') {
+      const pos = i
+      i += 1
+      scanTemplateChunk(pos)
       continue
     }
     if (ch === '/' && canStartRegex) {
-      // Regex literal: preserve characters (including `//` or `/*` inside regex or `[...]`).
-      out += ch; i += 1
+      const pos = i
+      i += 1
       let inClass = false
       while (i < source.length) {
         const c = source[i]
-        out += c; i += 1
-        if (c === '\\' && i < source.length) { out += source[i]; i += 1; continue }
+        i += 1
+        if (c === '\\' && i < source.length) { i += 1; continue }
         if (c === '[') { inClass = true; continue }
         if (c === ']') { inClass = false; continue }
         if (c === '/' && !inClass) break
         if (c === '\n') break
       }
-      while (i < source.length && /[a-z]/i.test(source[i])) { out += source[i]; i += 1 }
+      while (i < source.length && /[a-z]/i.test(source[i])) i += 1
+      tokens.push({ type: 'regex', pos })
       canStartRegex = false
       continue
     }
     if (/[A-Za-z_$]/.test(ch)) {
+      const pos = i
       let word = ''
       while (i < source.length && /[A-Za-z0-9_$]/.test(source[i])) { word += source[i]; i += 1 }
-      out += word
+      tokens.push({ type: 'ident', value: word, pos })
       canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
       continue
     }
     if (/[0-9]/.test(ch)) {
-      while (i < source.length && /[0-9.a-fA-FxXoObB_n]/.test(source[i])) { out += source[i]; i += 1 }
+      const pos = i
+      let num = ''
+      while (i < source.length && /[0-9.a-fA-FxXoObB_n]/.test(source[i])) { num += source[i]; i += 1 }
+      tokens.push({ type: 'number', value: num, pos })
       canStartRegex = false
       continue
     }
-    out += ch; i += 1
-    if (!/\s/.test(ch)) {
-      canStartRegex = '([,;:!?&|=+-*%^~<>{}'.includes(ch)
+    if (ch === '{' && templateBraceDepths.length > 0) {
+      templateBraceDepths[templateBraceDepths.length - 1] += 1
+      tokens.push({ type: 'punct', value: '{', pos: i })
+      i += 1
+      canStartRegex = true
+      continue
     }
+    if (ch === '}' && templateBraceDepths.length > 0) {
+      const depth = templateBraceDepths[templateBraceDepths.length - 1]
+      if (depth === 0) {
+        templateBraceDepths.pop()
+        const pos = i
+        i += 1
+        scanTemplateChunk(pos)
+        continue
+      }
+      templateBraceDepths[templateBraceDepths.length - 1] = depth - 1
+      tokens.push({ type: 'punct', value: '}', pos: i })
+      i += 1
+      canStartRegex = true
+      continue
+    }
+    const pos = i
+    let matchedOp = null
+    for (const op of MULTI_CHAR_OPS) {
+      if (source.startsWith(op, i)) { matchedOp = op; break }
+    }
+    const op = matchedOp || ch
+    i += op.length
+    tokens.push({ type: 'punct', value: op, pos })
+    canStartRegex = ![']', ')', '++', '--'].includes(op)
   }
-  return out
+  return tokens
 }
 
-// M6 + M15 + L11: unified per-target loader invariant validator across both TypeScript AST
-// mode and the regex-aware comment-stripped fallback. Prevents cross-target bypasses by
-// requiring EVERY require(pkg) to be preceded by its own require(pkg/package.json) AND a
-// `bindingPackageVersion !== version` check strictly between them with no intervening target require.
-function assertLoaderVersionBeforeRequire(source, targets, version, label = 'native.cjs', { useAst = true } = {}) {
+// H4 + M6 + M15 + L11: single authoritative JS-tokenized per-target loader invariant validator
+// used identically across dev, tests, and production workflows. Prevents string/template
+// literal bypasses and cross-target bypasses by requiring EVERY require(pkg) to be preceded by
+// its own require(pkg/package.json) AND a `bindingPackageVersion !== version` check strictly
+// between them with no intervening target require.
+function assertLoaderVersionBeforeRequire(source, targets, version, label = 'native.cjs', _opts = {}) {
   const reqPositions = new Map()
   const verCheckPositions = []
   let sawEnvGuard = false
-  const ts = useAst ? tryLoadTypeScript() : null
-  if (ts) {
-    const sf = ts.createSourceFile(label, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-    const visit = (node) => {
-      if (ts.isIdentifier(node) && node.text === 'NAPI_RS_ENFORCE_VERSION_CHECK') sawEnvGuard = true
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require' && node.arguments.length === 1 && ts.isStringLiteral(node.arguments[0])) {
-        const spec = node.arguments[0].text
-        if (!reqPositions.has(spec)) reqPositions.set(spec, [])
-        reqPositions.get(spec).push(node.getStart(sf))
-      }
-      if (
-        ts.isBinaryExpression(node)
-        && node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken
-        && ts.isIdentifier(node.left) && node.left.text === 'bindingPackageVersion'
-        && ts.isStringLiteral(node.right) && node.right.text === version
-      ) {
-        verCheckPositions.push(node.getStart(sf))
-      }
-      ts.forEachChild(node, visit)
+  const tokens = tokenizeJs(source)
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const tok = tokens[idx]
+    const prev = idx > 0 ? tokens[idx - 1] : null
+    const next1 = tokens[idx + 1]
+    const next2 = tokens[idx + 2]
+    const next3 = tokens[idx + 3]
+    const isPropertyAccess = prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.')
+
+    if (tok.type === 'ident' && tok.value === 'NAPI_RS_ENFORCE_VERSION_CHECK') {
+      sawEnvGuard = true
+    } else if (
+      prev?.type === 'punct' && prev.value === '['
+      && tok.type === 'string' && tok.value === 'NAPI_RS_ENFORCE_VERSION_CHECK'
+      && next1?.type === 'punct' && next1.value === ']'
+    ) {
+      sawEnvGuard = true
     }
-    visit(sf)
-  } else {
-    const clean = stripJsComments(source)
-    sawEnvGuard = /\bNAPI_RS_ENFORCE_VERSION_CHECK\b/.test(clean)
-    const verCheckRe = new RegExp(`\\bbindingPackageVersion\\s*!==\\s*(['"])${escapeRe(version)}\\1`, 'g')
-    let m
-    while ((m = verCheckRe.exec(clean)) !== null) verCheckPositions.push(m.index)
-    const reqRe = /\brequire\(\s*(['"])([^'"]+)\1\s*\)/g
-    while ((m = reqRe.exec(clean)) !== null) {
-      const spec = m[2]
+
+    if (
+      !isPropertyAccess
+      && tok.type === 'ident' && tok.value === 'require'
+      && next1?.type === 'punct' && next1.value === '('
+      && next2?.type === 'string'
+      && next3?.type === 'punct' && next3.value === ')'
+    ) {
+      const spec = next2.value
       if (!reqPositions.has(spec)) reqPositions.set(spec, [])
-      reqPositions.get(spec).push(m.index)
+      reqPositions.get(spec).push(tok.pos)
+    }
+
+    if (
+      !isPropertyAccess
+      && tok.type === 'ident' && tok.value === 'bindingPackageVersion'
+      && next1?.type === 'punct' && next1.value === '!=='
+      && next2?.type === 'string' && next2.value === version
+    ) {
+      verCheckPositions.push(tok.pos)
     }
   }
 

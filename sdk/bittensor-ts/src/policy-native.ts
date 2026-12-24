@@ -23,11 +23,12 @@ function loadNativeBinding(): PolicyBinding | undefined {
 }
 
 export function policyEvaluate(operation: string, input: string): string {
-  // L1: honor explicit `await initBrowser()` WASM configuration before falling back to native.
-  const wasm = getPolicyWasm()
-  if (wasm) return wasm(operation, input)
+  // M12: keep ordinary Node SDK policy isolated on the native addon when present;
+  // fall back to configured browser WASM only in addon-free Node/SSR environments.
   const native = loadNativeBinding()
   if (native) return native.policyEvaluate(operation, input)
+  const wasm = getPolicyWasm()
+  if (wasm) return wasm(operation, input)
   const detail = nativeLoadError instanceof Error ? nativeLoadError.message : String(nativeLoadError ?? 'unknown error')
   throw new Error(
     `SDK policy requires either the @bittensor/sdk native addon or browser WASM (call await initBrowser() before using SDK policy). Native load error: ${detail}`,

@@ -51,10 +51,16 @@ common_check_args=(
 [ -n "${EXPECTED_COMMIT:-}" ] && common_check_args+=(--expected-commit "$EXPECTED_COMMIT")
 [ -n "${PACKAGE_JSON:-}" ] && common_check_args+=(--package-json "$PACKAGE_JSON")
 
-# M3 + L8: recheck npm completion right after acquiring the publish turn (unless
-# the caller already ran this exact post-turn check while holding the turn).
+# M3 + M4 + L8: recheck npm completion right after acquiring the publish turn (unless
+# the caller already ran this exact post-turn check while holding the turn). Bind the
+# precheck to the approved local manifest tarballs so a concurrent different build of
+# the same version can never be treated as complete.
 if [ "${SKIP_PRECHECK:-false}" != "true" ]; then
-  precheck_args=("${common_check_args[@]}")
+  precheck_args=(
+    "${common_check_args[@]}"
+    --expected-manifest "$DIST_DIR/manifest.json"
+    --verified-manifest-sha256 "$MANIFEST_SHA256"
+  )
   if [ "$is_prerelease" = false ] && [ "$NPM_TAG" = "latest" ]; then
     if [ "${ALLOW_SUPERSEDED:-false}" = "true" ]; then
       precheck_args+=(--allow-superseded)

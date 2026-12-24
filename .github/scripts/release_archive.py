@@ -40,9 +40,35 @@ DOTTED_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
 SPEC_VERSION_RE = re.compile(r"(?m)^\s*spec_version:\s*([0-9]+)\s*,\s*$")
 RUST_CHANNEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 
-# M3: strict PEP 600 / manylinux2014 / macosx wheel platform tag allowlists (no substring checks).
-_MANYLINUX_TAG_RE = re.compile(r"^(?:manylinux_(?:[1-9][0-9]*)_(?:0|[1-9][0-9]*)|manylinux2014)_(x86_64|aarch64)$")
+# M3 + M7: strict PEP 600 / manylinux2014 / macosx wheel platform tag allowlists with
+# per-architecture glibc floors matching build-core-wheels.yml & ts-targets.json.
+_MANYLINUX_TAG_RE = re.compile(r"^(?:manylinux_([1-9][0-9]*)_(0|[1-9][0-9]*)|manylinux2014)_(x86_64|aarch64)$")
+_MAX_MANYLINUX_GLIBC: dict[str, tuple[int, int]] = {
+    "x86_64": (2, 17),
+    "aarch64": (2, 28),
+}
 _MACOSX_TAG_RE = re.compile(r"^macosx_(?:[1-9][0-9]*)_(?:0|[1-9][0-9]*)_(x86_64|arm64)$")
+
+_PEP440_FALLBACK_RE = re.compile(
+    r"^\s*"
+    r"(?:(?P<epoch>[0-9]+)!)?"
+    r"(?P<release>[0-9]+(?:\.[0-9]+)*)"
+    r"(?:[-_.]?(?P<pre_l>a|alpha|b|beta|c|rc|pre|preview)[-_.]?(?P<pre_n>[0-9]+)?)?"
+    r"(?:(?:-(?P<post_n1>[0-9]+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?))?"
+    r"(?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]+)?)?"
+    r"\s*$",
+    re.IGNORECASE,
+)
+_PEP440_PRE_RANK = {
+    "a": 0,
+    "alpha": 0,
+    "b": 1,
+    "beta": 1,
+    "c": 2,
+    "rc": 2,
+    "pre": 2,
+    "preview": 2,
+}
 
 EXPECTED_CORE_PLATFORMS = frozenset({
     "linux-x86_64",
@@ -60,6 +86,14 @@ class TargetConfigError(ValueError):
     """Invalid npm target configuration in package.json or ts-targets.json (L4)."""
 
 
+class ArchiveEntryLimitError(ValueError):
+    """Archive exceeded entry count or filename-byte bounds."""
+
+
+class ArchiveSizeLimitError(ValueError):
+    """Archive exceeded per-member or aggregate decompressed size bounds."""
+
+
 class _NoRedirectHandler(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
         raise ApiError(f"refusing HTTP {code} redirect from {req.full_url} to {newurl}")
@@ -69,12 +103,13 @@ _OPENER = build_opener(_NoRedirectHandler())
 
 
 def _remaining_seconds(deadline: float | None, cap: float) -> float:
+    """M11: enforce strict remaining wall-clock budget without extending past deadline."""
     if deadline is None:
         return cap
     rem = deadline - time.time()
     if rem <= 0:
         raise ApiError("job deadline reached")
-    return max(0.5, min(cap, rem))
+    return min(cap, rem)
 
 
 def fetch_bytes(
@@ -82,12 +117,12 @@ def fetch_bytes(
     *,
     max_bytes: int = MAX_RESPONSE_SIZE,
     accept: str = "application/octet-stream",
-    timeout: int = 30,
+    timeout: float = 30.0,
     user_agent: str = "subtensor-release-watcher/1",
     opener: Any = None,
     deadline: float | None = None,
 ) -> bytes | None:
-    # M13: bound both connection setup AND streaming response-body reads by `deadline`.
+    # M11 + M13: bound connection setup AND every streaming read strictly by `deadline`.
     eff_timeout = _remaining_seconds(deadline, float(timeout))
     request = Request(url, headers={"Accept": accept, "User-Agent": user_agent})
     active_opener = _OPENER if opener is None else opener
@@ -96,6 +131,7 @@ def fetch_bytes(
             buf = io.BytesIO()
             total = 0
             raw_sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+            read_chunk = getattr(response, "read1", response.read)
             while True:
                 if deadline is not None:
                     rem = deadline - time.time()
@@ -103,10 +139,12 @@ def fetch_bytes(
                         raise ApiError("job deadline reached")
                     if raw_sock is not None and hasattr(raw_sock, "settimeout"):
                         try:
-                            raw_sock.settimeout(max(0.5, min(float(timeout), rem)))
+                            raw_sock.settimeout(min(float(timeout), rem))
                         except OSError:
                             pass
-                chunk = response.read(min(CHUNK, max_bytes - total + 1))
+                chunk = read_chunk(min(CHUNK, max_bytes - total + 1))
+                if deadline is not None and time.time() >= deadline:
+                    raise ApiError("job deadline reached")
                 if not chunk:
                     break
                 total += len(chunk)
@@ -121,6 +159,8 @@ def fetch_bytes(
     except ApiError:
         raise
     except (OSError, URLError, http.client.HTTPException) as error:
+        if deadline is not None and time.time() >= deadline:
+            raise ApiError("job deadline reached") from error
         raise ApiError(f"could not fetch {url}: {error}") from error
     return data
 
@@ -128,7 +168,7 @@ def fetch_bytes(
 def fetch_json(
     url: str,
     *,
-    timeout: int = 30,
+    timeout: float = 30.0,
     accept: str = "application/json",
     user_agent: str = "subtensor-release-watcher/1",
     opener: Any = None,
@@ -276,36 +316,88 @@ def read_sdk_core_floor(manifest_path: Path) -> tuple[str, str]:
     raise ValueError(f"could not parse bittensor-core requirement from {manifest_path}")
 
 
-def resolve_min_pypi_core_version(floor: str, dist_dir: Path, *, base_url: str = "https://pypi.org") -> str:
-    """L14: resolve the lowest installable bittensor-core >= floor using release_archive.fetch_json & packaging."""
-    available = {wheel.name.split("-")[1] for wheel in dist_dir.glob("bittensor_core-*.whl") if len(wheel.name.split("-")) >= 2}
+def _parse_pep440_fallback(version: str) -> tuple[tuple[Any, ...], bool] | None:
+    """M19: canonical PEP 440 sort key and is_prerelease matching packaging.version.Version."""
+    m = _PEP440_FALLBACK_RE.fullmatch(version)
+    if m is None:
+        return None
+    epoch = int(m.group("epoch") or 0)
+    release_parts = [int(part) for part in m.group("release").split(".")]
+    while len(release_parts) > 1 and release_parts[-1] == 0:
+        release_parts.pop()
+    release = tuple(release_parts)
+
+    pre_l = m.group("pre_l")
+    pre = (_PEP440_PRE_RANK[pre_l.lower()], int(m.group("pre_n") or 0)) if pre_l is not None else None
+    post_n1 = m.group("post_n1")
+    post_l = m.group("post_l")
+    if post_n1 is not None:
+        post = int(post_n1)
+    elif post_l is not None:
+        post = int(m.group("post_n2") or 0)
+    else:
+        post = None
+    dev = int(m.group("dev_n") or 0) if m.group("dev_l") is not None else None
+
+    if pre is None and post is None and dev is not None:
+        pre_key: tuple[int, ...] = (-1, -1)
+    elif pre is None:
+        pre_key = (1, 0)
+    else:
+        pre_key = (0, pre[0], pre[1])
+    post_key = (0, 0) if post is None else (1, post)
+    dev_key = (0, dev) if dev is not None else (1, 0)
+    is_prerelease = (pre is not None) or (dev is not None)
+    return ((epoch, release, pre_key, post_key, dev_key), is_prerelease)
+
+
+def resolve_min_pypi_core_version(
+    floor: str,
+    dist_dir: Path,
+    *,
+    base_url: str = "https://pypi.org",
+    use_packaging: bool = True,
+) -> str:
+    """L12 + L14 + M19: resolve lowest binary-wheel-installable bittensor-core >= floor."""
+    available: set[str] = set()
+    for wheel in dist_dir.glob("bittensor_core-*.whl"):
+        parts = wheel.name.split("-")
+        if len(parts) >= 2 and core_platform(wheel.name, parts[1]) is not None:
+            available.add(parts[1])
     if floor in available:
         return floor
     payload = fetch_json(f"{base_url.rstrip('/')}/pypi/bittensor-core/json", timeout=30)
     if not isinstance(payload, dict) or not isinstance(payload.get("releases"), dict):
         raise ApiError(f"could not read PyPI releases to resolve bittensor-core>={floor}")
     for version, files in payload["releases"].items():
-        if isinstance(files, list) and any(isinstance(f, dict) and not f.get("yanked") for f in files):
+        if not isinstance(files, list):
+            continue
+        # L12: require a non-yanked binary cp310-abi3 wheel because check-sdk-core-floor.sh installs
+        # with `--only-binary bittensor-core` (source-only sdist releases are not binary-installable).
+        if any(
+            isinstance(f, dict)
+            and not f.get("yanked")
+            and f.get("packagetype") == "bdist_wheel"
+            and isinstance(f.get("filename"), str)
+            and core_platform(f["filename"], version) is not None
+            for f in files
+        ):
             available.add(version)
-    try:
-        from packaging.version import InvalidVersion, Version
+    parse_v = _parse_pep440_fallback
+    if use_packaging:
+        try:
+            from packaging.version import InvalidVersion, Version
 
-        def parse_v(v: str) -> tuple[Any, bool] | None:
-            try:
-                pv = Version(v)
-                return (pv, pv.is_prerelease)
-            except InvalidVersion:
-                return None
-    except ImportError:
-        pep_re = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?$")
+            def _parse_packaging(v: str) -> tuple[Any, bool] | None:
+                try:
+                    pv = Version(v)
+                    return (pv, pv.is_prerelease)
+                except InvalidVersion:
+                    return None
 
-        def parse_v(v: str) -> tuple[Any, bool] | None:
-            m = pep_re.fullmatch(v)
-            if m is None:
-                return None
-            major, minor, patch, rc = m.groups()
-            is_pre = rc is not None
-            return ((int(major), int(minor), int(patch), int(rc) if is_pre else float("inf")), is_pre)
+            parse_v = _parse_packaging
+        except ImportError:
+            pass
 
     floor_parsed = parse_v(floor)
     if floor_parsed is None:
@@ -321,7 +413,7 @@ def resolve_min_pypi_core_version(floor: str, dist_dir: Path, *, base_url: str =
 
 
 def core_platform(filename: str, version: str) -> str | None:
-    """M3: strict canonical platform key for a `bittensor_core` cp310-abi3 wheel, or None."""
+    """M3 + M7: strict canonical platform key for a `bittensor_core` cp310-abi3 wheel, or None."""
     prefix = f"bittensor_core-{version}-"
     if not filename.startswith(prefix) or not filename.endswith(".whl"):
         return None
@@ -341,7 +433,11 @@ def core_platform(filename: str, version: str) -> str | None:
         m = _MANYLINUX_TAG_RE.fullmatch(tag)
         if m is None:
             return None
-        arches.add(m.group(1))
+        arch = m.group(3)
+        glibc = (2, 17) if m.group(1) is None else (int(m.group(1)), int(m.group(2)))
+        if glibc > _MAX_MANYLINUX_GLIBC[arch]:
+            return None
+        arches.add(arch)
     if len(arches) != 1:
         return None
     return f"linux-{next(iter(arches))}"
@@ -409,8 +505,8 @@ def resolve_ts_targets(package_json: Path | None = None) -> list[dict[str, Any]]
 
 
 def digest_file(path: Path, algorithm: str = "sha256") -> bytes:
-    """L2 + L24: single streaming file digest helper shared across Python release scripts."""
-    h = hashlib.new(algorithm)
+    """L2 + L5 + L24: single streaming file digest helper shared across Python release scripts."""
+    h = hashlib.blake2b(digest_size=32) if algorithm == "blake2b-256" else hashlib.new(algorithm)
     with path.open("rb") as fh:
         while chunk := fh.read(CHUNK):
             h.update(chunk)
@@ -431,13 +527,13 @@ def copy_bounded(
     total: int = 0,
     label: str = "archive entry",
 ) -> int:
-    """Stream `src_fh` to `dst_fh` in bounded chunks; raises ValueError on overflow."""
+    """Stream `src_fh` to `dst_fh` in bounded chunks; raises ArchiveSizeLimitError on overflow."""
     written = 0
     while chunk := src_fh.read(CHUNK):
         written += len(chunk)
         total += len(chunk)
         if written > max_member or total > max_total:
-            raise ValueError(f"Expanded {label} exceeds size limit")
+            raise ArchiveSizeLimitError(f"Expanded {label} exceeds size limit")
         dst_fh.write(chunk)
     return total
 
@@ -603,6 +699,15 @@ def verify_ts_manifest(
     return resolved_dist, manifest
 
 
+def open_bounded_zip(src: Path, *, max_archive_bytes: int = MAX_ZIP_TOTAL) -> zipfile.ZipFile:
+    """L17: reject oversized zip files before ZipFile parses the central directory."""
+    if src.is_symlink() or not src.is_file():
+        raise ValueError(f"Refusing non-regular zip file: {src}")
+    if src.stat().st_size > max_archive_bytes:
+        raise ArchiveSizeLimitError(f"Zip archive {src.name} exceeds size limit ({max_archive_bytes} bytes)")
+    return zipfile.ZipFile(src)
+
+
 def validate_flat_zip(
     zf: zipfile.ZipFile,
     *,
@@ -614,19 +719,22 @@ def validate_flat_zip(
     reject_names: tuple[str, ...] = (),
 ) -> dict[str, zipfile.ZipInfo]:
     """Validate a flat zip archive (no subdirectories, symlinks, duplicates, or count/name/size overflows)."""
+    # L17: fail immediately on central-directory entry count before allocating a copy via infolist().
+    if len(zf.filelist) > max_entries:
+        raise ArchiveEntryLimitError(f"Zip entry count exceeds limit ({max_entries})")
     files: dict[str, zipfile.ZipInfo] = {}
     rejected = {n.lower() for n in reject_names}
     total = 0
     entries = 0
     filename_bytes = 0
-    for info in zf.infolist():
+    for info in zf.filelist:
         entries += 1
         if entries > max_entries:
-            raise ValueError(f"Zip entry count exceeds limit ({max_entries})")
+            raise ArchiveEntryLimitError(f"Zip entry count exceeds limit ({max_entries})")
         name = info.filename
         filename_bytes += len(name.encode("utf-8", errors="surrogateescape"))
         if filename_bytes > max_filename_bytes:
-            raise ValueError(f"Zip encoded filename bytes exceed limit ({max_filename_bytes})")
+            raise ArchiveEntryLimitError(f"Zip encoded filename bytes exceed limit ({max_filename_bytes})")
         if (
             stat.S_ISLNK(info.external_attr >> 16)
             or name.startswith("/")
@@ -652,7 +760,7 @@ def validate_flat_zip(
         if name in files:
             raise ValueError(f"Refusing duplicate zip entry: {name!r}")
         if info.file_size < 0 or info.file_size > max_member or total + info.file_size > max_total:
-            raise ValueError(f"Zip entry exceeds size limit: {name!r}")
+            raise ArchiveSizeLimitError(f"Zip entry exceeds size limit: {name!r}")
         total += info.file_size
         files[name] = info
     return files
@@ -684,35 +792,49 @@ def validate_strict_ts_dist_zip(files: dict[str, zipfile.ZipInfo]) -> None:
         raise ValueError(f"TS distribution total size ({total_tgz} bytes) exceeds limit ({max_dist} bytes)")
 
 
-def _iter_validated_tar(tf: tarfile.TarFile, base: str) -> Iterator[tuple[tarfile.TarInfo, str]]:
-    """Lazily stream and validate tar headers so oversized/unsafe entries abort before decompression."""
+def _iter_validated_tar(
+    tf: tarfile.TarFile,
+    base: str,
+    *,
+    expected_root: str = "package",
+    max_member: int = MAX_MEMBER,
+    max_total: int = MAX_TOTAL,
+    max_entries: int = MAX_ENTRIES,
+    max_filename_bytes: int = MAX_FILENAME_BYTES,
+    reject_basenames: tuple[str, ...] = (".npmrc",),
+) -> Iterator[tuple[tarfile.TarInfo, str]]:
+    """H3 + L7: lazily stream and validate tar headers before decompression across npm and PyPI archives."""
     seen: set[str] = set()
+    rejected = {name.lower() for name in reject_basenames}
     total = 0
     entries = 0
     filename_bytes = 0
     while (m := tf.next()) is not None:
         entries += 1
-        if entries > MAX_ENTRIES:
-            raise ValueError(f"Tar entry count in {base} exceeds limit ({MAX_ENTRIES})")
+        if entries > max_entries:
+            raise ArchiveEntryLimitError(f"Tar entry count in {base} exceeds limit ({max_entries})")
         raw = m.name
         filename_bytes += len(raw.encode("utf-8", errors="surrogateescape"))
-        if filename_bytes > MAX_FILENAME_BYTES:
-            raise ValueError(f"Tar encoded filename bytes in {base} exceed limit ({MAX_FILENAME_BYTES})")
+        if filename_bytes > max_filename_bytes:
+            raise ArchiveEntryLimitError(f"Tar encoded filename bytes in {base} exceed limit ({max_filename_bytes})")
         if m.issym() or m.islnk() or not (m.isreg() or m.isdir()):
             raise ValueError(f"Refusing non-regular tar entry in {base}: {raw}")
         if raw.startswith("/") or "\\" in raw or "\x00" in raw:
             raise ValueError(f"Refusing unsafe tar path in {base}: {raw}")
         segs = [s for s in raw.removeprefix("./").rstrip("/").split("/") if s]
-        if not segs or ".." in segs or "." in segs or segs[0] != "package":
-            raise ValueError(f"Refusing tar path outside package/ in {base}: {raw}")
-        if segs[-1].lower() == ".npmrc":
-            raise ValueError(f"Refusing .npmrc inside tarball {base}: {raw}")
+        if not segs or ".." in segs or "." in segs or segs[0] != expected_root:
+            raise ValueError(f"Refusing tar path outside {expected_root}/ in {base}: {raw}")
+        if rejected and segs[-1].lower() in rejected:
+            raise ValueError(f"Refusing {segs[-1].lower()} inside tarball {base}: {raw}")
         norm = "/".join(segs)
         if norm in seen:
             raise ValueError(f"Refusing duplicate tar entry in {base}: {norm}")
-        if m.isreg():
-            if m.size < 0 or m.size > MAX_MEMBER or total + m.size > MAX_TOTAL:
-                raise ValueError(f"Tar entry exceeds size limit in {base}: {raw}")
+        if m.isdir():
+            if m.size != 0:
+                raise ValueError(f"Refusing non-zero-size directory tar entry in {base}: {raw}")
+        else:
+            if m.size < 0 or m.size > max_member or total + m.size > max_total:
+                raise ArchiveSizeLimitError(f"Tar entry exceeds size limit in {base}: {raw}")
             total += m.size
         seen.add(norm)
         yield m, norm
@@ -777,7 +899,7 @@ def main() -> int:
             max_mem = int(catalog["maxTarballBytes"]) if catalog else MAX_ZIP_MEMBER
             max_tot = (int(catalog["maxDistributionBytes"]) + 1024 * 1024) if catalog else MAX_ZIP_TOTAL
             total = 0
-            with zipfile.ZipFile(src) as zf:
+            with open_bounded_zip(src, max_archive_bytes=max_tot) as zf:
                 files = validate_flat_zip(zf, max_member=max_mem, max_total=max_tot, allow_dirs=allow_dirs, reject_names=(".npmrc",))
                 if strict_ts:
                     validate_strict_ts_dist_zip(files)
@@ -821,6 +943,8 @@ def main() -> int:
         elif cmd == "parse-spec" and len(sys.argv) == 3:
             src_text = sys.stdin.read() if sys.argv[2] == "-" else Path(sys.argv[2]).read_text(encoding="utf-8")
             print(parse_runtime_spec_version(src_text))
+        elif cmd == "digest-file" and len(sys.argv) == 4:
+            print(digest_file(Path(sys.argv[3]), sys.argv[2]).hex())
         elif cmd == "stream-cap" and len(sys.argv) == 4:
             stream_cap_to_file(sys.stdin.buffer, Path(sys.argv[2]), int(sys.argv[3]), label="artifact zip download")
         elif cmd == "verify-manifest" and len(sys.argv) == 3 and sys.argv[2] == "-":

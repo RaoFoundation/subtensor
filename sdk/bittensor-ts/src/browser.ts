@@ -1,6 +1,18 @@
 export { SubmissionUncertainError, SubmissionNotSentError } from './transport'
-export { evaluatePolicy, policyEvaluate } from './policy'
-import { configurePolicyWasm } from './policy-wasm'
+import { evaluatePolicyWith, policyEvaluate as defaultPolicyEvaluate } from './policy'
+import { configurePolicyWasm, getPolicyWasm } from './policy-wasm'
+
+// M12: browser entrypoints prefer explicit browser WASM policy when configured via
+// `initBrowser()`, without hijacking ordinary Node SDK `index.ts` native policy evaluation.
+export function policyEvaluate(operation: string, input: string): string {
+  const wasm = getPolicyWasm()
+  if (wasm) return wasm(operation, input)
+  return defaultPolicyEvaluate(operation, input)
+}
+
+export function evaluatePolicy<T = unknown>(operation: string, input: unknown): T {
+  return evaluatePolicyWith(policyEvaluate, operation, input)
+}
 import type {
   ModuleError,
   ScaleValue,
@@ -494,23 +506,32 @@ export async function initBrowser(
 ): Promise<BrowserWasmModule> {
   if (wasmPromise == null) {
     const generation = loaderGeneration
-    wasmPromise = loader().then(async (module) => {
-      if (typeof module.default === 'function') {
-        await module.default()
-      }
-      // M7: ignore obsolete completions if loader was reconfigured while awaiting.
-      if (generation === loaderGeneration) {
-        wasmSync = () => module
-        // Only bind WASM policy when the loaded module actually provides policyEvaluate
-        // (partial test/custom loaders without policyEvaluate fall back cleanly to native).
-        configurePolicyWasm(
-          typeof module.policyEvaluate === 'function'
-            ? (operation, input) => module.policyEvaluate(operation, input)
-            : undefined,
-        )
-      }
-      return module
-    })
+    wasmPromise = Promise.resolve()
+      .then(() => loader())
+      .then(async (module) => {
+        if (typeof module.default === 'function') {
+          await module.default()
+        }
+        // M7: ignore obsolete completions if loader was reconfigured while awaiting.
+        if (generation === loaderGeneration) {
+          wasmSync = () => module
+          // Only bind WASM policy when the loaded module actually provides policyEvaluate
+          // (partial test/custom loaders without policyEvaluate fall back cleanly to native).
+          configurePolicyWasm(
+            typeof module.policyEvaluate === 'function'
+              ? (operation, input) => module.policyEvaluate(operation, input)
+              : undefined,
+          )
+        }
+        return module
+      })
+      .catch((err) => {
+        // M14: never permanently poison wasmPromise on a transient failure; allow retry.
+        if (generation === loaderGeneration) {
+          wasmPromise = undefined
+        }
+        throw err
+      })
   }
   return wasmPromise
 }

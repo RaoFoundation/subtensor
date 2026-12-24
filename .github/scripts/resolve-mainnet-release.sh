@@ -7,30 +7,25 @@
 
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/gh-api-retry.sh"
+
 source_dir="${1:?usage: resolve-mainnet-release.sh <source-dir> [output-file]}"
 output_file="${2:-${GITHUB_OUTPUT:-}}"
 : "${output_file:?pass an output file or set GITHUB_OUTPUT}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 
 sha=$(git -C "$source_dir" rev-parse HEAD)
-spec=$(grep -m 1 -Eo 'spec_version: *[0-9]+' "$source_dir/runtime/src/lib.rs" | grep -Eo '[0-9]+')
+spec=$(python3 "$script_dir/release_archive.py" parse-spec "$source_dir/runtime/src/lib.rs")
 release_tag="v${spec:?could not parse spec_version from $source_dir/runtime/src/lib.rs}"
 
-mainnet_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/mainnet" --jq '.object.sha')
+mainnet_sha=$(gh_api "repos/$GITHUB_REPOSITORY/git/ref/heads/mainnet" --jq '.object.sha')
 [[ "$mainnet_sha" == "$sha" ]] || {
   echo "mainnet mirror is at $mainnet_sha; refusing to publish $sha as a mainnet release" >&2
   exit 1
 }
 
-tag_json=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$release_tag")
-[[ "$(jq -er '.object.type' <<<"$tag_json")" == commit ]] || {
-  echo "release tag $release_tag must be a lightweight Git tag" >&2
-  exit 1
-}
-tag_sha=$(jq -er '.object.sha' <<<"$tag_json")
-[[ "$tag_sha" == "$sha" ]] || {
-  echo "release tag $release_tag points at $tag_sha, not mainnet commit $sha" >&2
-  exit 1
-}
+# L2: reuse shared retrying lightweight Git tag verifier in gh-api-retry.sh.
+gh_verify_lightweight_tag "$release_tag" "$sha" >/dev/null
 
 echo "release_tag=$release_tag" >> "$output_file"

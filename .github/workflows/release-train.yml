@@ -1780,8 +1780,8 @@ jobs:
     # wait, and a job queued behind it would ask for a second approval later.
     # check-python-release.py runs right before the upload and
     # `uv publish --check-url` skips files that are already on the index.
-    # H5 + L25: least privilege — no `actions: write` alongside `id-token: write`;
-    # watcher finalization/recovery dispatches run in `dispatch-python-watcher-fallback`.
+    # H5 + M9 + L25: least privilege — no `actions: write` alongside `id-token: write`;
+    # coalesced watcher finalization/recovery dispatches run in `dispatch-watcher-fallback`.
     permissions:
       id-token: write
       contents: read
@@ -1790,6 +1790,7 @@ jobs:
     outputs:
       live: ${{ steps.wait.outputs.live }}
       uploaded: ${{ steps.state.outputs.should_upload }}
+      skipped_build: ${{ steps.build_check.outputs.skipped_build }}
       sdk: ${{ steps.state.outputs.sdk }}
       core: ${{ steps.state.outputs.core }}
     steps:
@@ -1832,17 +1833,22 @@ jobs:
       - name: Decide whether to upload
         id: state
         if: steps.wait.outputs.live == 'true'
+        env:
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
           versions=$(python3 .github/scripts/release-python-versions.py \
             sdk/python/pyproject.toml sdk/bittensor-core-py/pyproject.toml)
           sdk=$(jq -er '.sdk' <<<"$versions")
           core=$(jq -er '.core' <<<"$versions")
+          rem=$(( JOB_DEADLINE - $(date +%s) ))
+          [ "$rem" -gt 0 ] || { echo "::error::Job deadline reached before post-enactment PyPI check."; exit 1; }
           should_upload=true
-          if python3 .github/scripts/check-python-release.py \
+          if timeout "$rem" python3 .github/scripts/check-python-release.py \
               --sdk-version "$sdk" \
               --core-version "$core" \
-              --repository "$GITHUB_REPOSITORY"; then
+              --repository "$GITHUB_REPOSITORY" \
+              --deadline "$JOB_DEADLINE"; then
             echo "bittensor $sdk and bittensor-core $core are already complete on PyPI."
             should_upload=false
           else
@@ -1856,6 +1862,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Require the attested stable Python build from this run
+        id: build_check
         if: steps.state.outputs.should_upload == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1863,16 +1870,28 @@ jobs:
         run: |
           set -euo pipefail
           source .github/scripts/gh-api-retry.sh
-          # H5: reserve 8m before job_deadline (23m before 360m hard timeout) for download/attest/upload/verify.
+          # H5 + M15: reserve 8m before job_deadline (23m before 360m hard timeout) and handle
+          # skipped attest job (rc=10) explicitly so dispatch-watcher-fallback hands off cleanly.
           poll_deadline=$(( JOB_DEADLINE - 8 * 60 ))
-          wait_for_run_job "$TS_TRAIN_PYTHON_ATTEST_JOB" "$PY_TRAIN_UPSTREAM_PREFIXES" "$poll_deadline"
+          rc=0
+          wait_for_run_job "$TS_TRAIN_PYTHON_ATTEST_JOB" "$PY_TRAIN_UPSTREAM_PREFIXES" "$poll_deadline" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "skipped_build=false" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 10 ]; then
+            echo "::warning::$TS_TRAIN_PYTHON_ATTEST_JOB was skipped in this run (for example, spec was already live when stable-python-plan ran). Follow-on job will dispatch watch-mainnet-release.yml."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "skipped_build=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$rc"
+          fi
 
       - name: Install uv
-        if: steps.state.outputs.should_upload == 'true'
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         run: .github/scripts/install-tool.sh uv
 
       - name: Download the built distribution
-        if: steps.state.outputs.should_upload == 'true'
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: stable-python-dist
@@ -1882,7 +1901,7 @@ jobs:
       # (--deny-self-hosted-runners) and verify every file in dist/ against SHA256SUMS
       # before minting PEP 740 attestations and publishing.
       - name: Verify build provenance attestation and digests of stable-python-dist
-        if: steps.state.outputs.should_upload == 'true'
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_API_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
@@ -1893,80 +1912,39 @@ jobs:
           python3 .github/scripts/select-stable-dist.py --verify dist "$sums_sha256"
 
       - name: Keep only the expected distribution files
-        if: steps.state.outputs.should_upload == 'true'
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
           SDK_VERSION: ${{ steps.state.outputs.sdk }}
           CORE_VERSION: ${{ steps.state.outputs.core }}
         run: python3 .github/scripts/select-stable-dist.py "$SDK_VERSION" "$CORE_VERSION" dist
 
       - name: Generate PEP 740 attestations
-        if: steps.state.outputs.should_upload == 'true'
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         uses: astral-sh/attest-action@f589a42a7efb6fe400b4f400de60b4bc90390027 # v0.0.6
 
       # The build steps above can take minutes; never upload for a runtime
       # mainnet replaced in the meantime.
       - name: Recheck that mainnet still runs this runtime
-        if: steps.state.outputs.should_upload == 'true'
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
           EXPECTED_SPEC: ${{ needs.build.outputs.spec_version }}
           EXPECTED_CODE_HASH: ${{ steps.wait.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
 
       - name: Publish to PyPI
-        if: steps.state.outputs.should_upload == 'true'
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         run: |
           ls -la dist
           uv publish --trusted-publishing always \
             --check-url https://pypi.org/simple/ dist/*
 
       - name: Verify complete publication on PyPI
-        if: steps.state.outputs.should_upload == 'true'
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
           SDK_VERSION: ${{ steps.state.outputs.sdk }}
           CORE_VERSION: ${{ steps.state.outputs.core }}
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: .github/scripts/wait-pypi-release.sh
-
-  # H5 + M6 + L25: least-privilege follow-on job holding `actions: write` (no `id-token: write`,
-  # no `environment`) to kick release finalization on success or dispatch targeted Python recovery
-  # (`target_sha` + `target_spec`) if `publish-python-on-enactment` failed or timed out (`cancelled`).
-  dispatch-python-watcher-fallback:
-    name: Notify or hand Python recovery to the release watcher
-    needs: [build, publish-python-on-enactment]
-    if: >-
-      always() && !cancelled() &&
-      needs.publish-python-on-enactment.outputs.live == 'true' &&
-      (
-        needs.publish-python-on-enactment.result == 'success' ||
-        needs.publish-python-on-enactment.result == 'failure' ||
-        needs.publish-python-on-enactment.result == 'cancelled'
-      )
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - name: Dispatch watch-mainnet-release.yml
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SPEC: ${{ needs.build.outputs.spec_version }}
-          PUB_RESULT: ${{ needs.publish-python-on-enactment.result }}
-        run: |
-          set -euo pipefail
-          if [ "$PUB_RESULT" = "success" ]; then
-            .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f finalize_only=true \
-              || echo "::warning::could not start the release watcher; its next scheduled run finalizes the release."
-          else
-            .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f retry_target=python -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
-            echo "::error::The stable Python upload did not complete (result=${PUB_RESULT}) after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=python, target_spec=${SPEC}), which asks for one mainnet approval to publish it."
-          fi
 
   publish-ts-on-enactment:
     name: Publish stable TypeScript once mainnet runs this upgrade
@@ -1993,8 +1971,8 @@ jobs:
     # the 320m enactment wait would block standalone/watcher publishes for hours
     # or split the single mainnet approval. Instead, `wait-ts-publish-turn.sh`
     # serializes only the short npm upload phase across all 4 npm publishers.
-    # L15: least privilege — no `actions: write` alongside `id-token: write`;
-    # recovery watcher dispatches run in `dispatch-ts-watcher-fallback` below.
+    # M9 + L15: least privilege — no `actions: write` alongside `id-token: write`;
+    # coalesced recovery/finalization watcher dispatch runs in `dispatch-watcher-fallback` below.
     permissions:
       id-token: write
       contents: read
@@ -2029,8 +2007,8 @@ jobs:
           SPEC: ${{ needs.build.outputs.spec_version }}
           WASM: wasm/subtensor.wasm
           RELEASE_SHA: ${{ github.sha }}
-          # L4: 320m wait leaves 25m before job_deadline (345m) and 40m before the 360m hard timeout.
-          WAIT_MINUTES: "320"
+          # L4 + L9: 310m wait leaves 35m before job_deadline (345m) and 50m before the 360m hard timeout.
+          WAIT_MINUTES: "310"
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/await-mainnet-enactment.sh
 
@@ -2089,8 +2067,10 @@ jobs:
         run: |
           set -euo pipefail
           source .github/scripts/gh-api-retry.sh
-          # M6 + L12: shared paginated poller reserving 8m before job_deadline (23m before 360m hard timeout).
-          poll_deadline=$(( JOB_DEADLINE - 8 * 60 ))
+          # M6 + L9 + L12: reserve 18m before job_deadline (10m for download/attest/turn-wait
+          # + 8m TS_PUBLISH_TURN_RESERVE_SECONDS for upload & post-publish verify) so polling
+          # can never starve the mandatory npm turn coordinator.
+          poll_deadline=$(( JOB_DEADLINE - 18 * 60 ))
           rc=0
           wait_for_run_job "$TS_TRAIN_ATTEST_JOB" "$TS_TRAIN_UPSTREAM_PREFIXES" "$poll_deadline" || rc=$?
           if [ "$rc" -eq 0 ]; then
@@ -2139,6 +2119,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TS_PUBLISH_JOB_NAME: Publish stable TypeScript once mainnet runs this upgrade
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
+          TS_PUBLISH_TURN_TIMEOUT_SECONDS: "480"
           TS_PUBLISH_TURN_RESERVE_SECONDS: "480"
         run: .github/scripts/wait-ts-publish-turn.sh
 
@@ -2167,19 +2148,33 @@ jobs:
           NPM_TAG: latest
         run: .github/scripts/publish-and-verify-ts.sh
 
-  # M1 + L15: least-privilege follow-on job holding `actions: write` (no `id-token: write`,
-  # no `environment`) solely to dispatch watch-mainnet-release.yml when TS upload failed
-  # or its build was skipped after mainnet enacted this upgrade.
-  dispatch-ts-watcher-fallback:
-    name: Hand TypeScript npm recovery to the release watcher
-    needs: [build, publish-ts-on-enactment]
+  # H5 + M1 + M6 + M9 + M15 + L15 + L25: single coalesced least-privilege follow-on job
+  # holding `actions: write` (no `id-token: write`, no `environment`) that waits for BOTH
+  # enactment publishers and dispatches AT MOST ONE watch-mainnet-release.yml run
+  # (`retry_target=all|python|ts` or `finalize_only=true`), preventing duplicate watcher runs.
+  dispatch-watcher-fallback:
+    name: Notify or hand SDK recovery to the release watcher
+    needs: [build, publish-python-on-enactment, publish-ts-on-enactment]
     if: >-
       always() && !cancelled() &&
-      needs.publish-ts-on-enactment.outputs.live == 'true' &&
       (
-        needs.publish-ts-on-enactment.result == 'failure' ||
-        needs.publish-ts-on-enactment.result == 'cancelled' ||
-        needs.publish-ts-on-enactment.outputs.skipped_build == 'true'
+        (
+          needs.publish-python-on-enactment.outputs.live == 'true' &&
+          (
+            needs.publish-python-on-enactment.result == 'success' ||
+            needs.publish-python-on-enactment.result == 'failure' ||
+            needs.publish-python-on-enactment.result == 'cancelled' ||
+            needs.publish-python-on-enactment.outputs.skipped_build == 'true'
+          )
+        ) ||
+        (
+          needs.publish-ts-on-enactment.outputs.live == 'true' &&
+          (
+            needs.publish-ts-on-enactment.result == 'failure' ||
+            needs.publish-ts-on-enactment.result == 'cancelled' ||
+            needs.publish-ts-on-enactment.outputs.skipped_build == 'true'
+          )
+        )
       )
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2191,20 +2186,51 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - name: Dispatch watch-mainnet-release.yml for TypeScript recovery
+      - name: Dispatch coalesced watch-mainnet-release.yml run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SPEC: ${{ needs.build.outputs.spec_version }}
-          PUB_RESULT: ${{ needs.publish-ts-on-enactment.result }}
+          PY_LIVE: ${{ needs.publish-python-on-enactment.outputs.live }}
+          PY_RESULT: ${{ needs.publish-python-on-enactment.result }}
+          PY_SKIPPED_BUILD: ${{ needs.publish-python-on-enactment.outputs.skipped_build }}
+          TS_LIVE: ${{ needs.publish-ts-on-enactment.outputs.live }}
+          TS_RESULT: ${{ needs.publish-ts-on-enactment.result }}
+          TS_SKIPPED_BUILD: ${{ needs.publish-ts-on-enactment.outputs.skipped_build }}
         run: |
           set -euo pipefail
-          # M12: single-shot bounded dispatch so a timeout/5xx never creates duplicate watcher runs.
-          .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f retry_target=ts -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
-          if [ "$PUB_RESULT" = "failure" ] || [ "$PUB_RESULT" = "cancelled" ]; then
-            echo "::error::The stable TypeScript npm upload did not complete (result=${PUB_RESULT}) after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}), which asks for one mainnet approval to retry it."
-          else
-            echo "::warning::Attested stable TypeScript build was skipped in this run after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}) to recover cleanly."
+          py_need=false
+          ts_need=false
+          if [ "$PY_LIVE" = "true" ] && { [ "$PY_RESULT" = "failure" ] || [ "$PY_RESULT" = "cancelled" ] || [ "$PY_SKIPPED_BUILD" = "true" ]; }; then
+            py_need=true
+          fi
+          if [ "$TS_LIVE" = "true" ] && { [ "$TS_RESULT" = "failure" ] || [ "$TS_RESULT" = "cancelled" ] || [ "$TS_SKIPPED_BUILD" = "true" ]; }; then
+            ts_need=true
+          fi
+          # M9 + M12: single coalesced bounded dispatch so Python & TS never spawn competing watcher runs.
+          if [ "$py_need" = "true" ] && [ "$ts_need" = "true" ]; then
+            .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f retry_target=all -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
+            echo "::error::Both Python (result=${PY_RESULT}, skipped_build=${PY_SKIPPED_BUILD:-false}) and TypeScript (result=${TS_RESULT}, skipped_build=${TS_SKIPPED_BUILD:-false}) uploads need recovery after spec ${SPEC} went live. Dispatched one coalesced watch-mainnet-release.yml run (retry_target=all, force_ts_retry=true, target_spec=${SPEC})."
+          elif [ "$py_need" = "true" ]; then
+            .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f retry_target=python -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
+            if [ "$PY_RESULT" = "failure" ] || [ "$PY_RESULT" = "cancelled" ]; then
+              echo "::error::The stable Python upload did not complete (result=${PY_RESULT}) after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=python, target_spec=${SPEC}), which asks for one mainnet approval to publish it."
+            else
+              echo "::warning::Attested stable Python build was skipped in this run after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=python, target_spec=${SPEC}) to recover cleanly."
+            fi
+          elif [ "$ts_need" = "true" ]; then
+            .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f retry_target=ts -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
+            if [ "$TS_RESULT" = "failure" ] || [ "$TS_RESULT" = "cancelled" ]; then
+              echo "::error::The stable TypeScript npm upload did not complete (result=${TS_RESULT}) after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}), which asks for one mainnet approval to retry it."
+            else
+              echo "::warning::Attested stable TypeScript build was skipped in this run after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}) to recover cleanly."
+            fi
+          elif [ "$PY_LIVE" = "true" ] && [ "$PY_RESULT" = "success" ]; then
+            .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f finalize_only=true \
+              || echo "::warning::could not start the release watcher; its next scheduled run finalizes the release."
           fi
 
   deploy-docs-on-enactment:

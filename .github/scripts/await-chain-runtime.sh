@@ -27,10 +27,13 @@ finalized_runtime() {
 expected_hash=$(substrate_wasm_code_hash "$wasm") || exit 2
 expected="$spec $expected_hash"
 
-# L2: when wait_seconds > 0, bound RPC timeouts by deadline and refuse to succeed after deadline overshoot.
+# L1 + L2: when wait_seconds > 0, bound RPC timeouts by deadline, refuse to succeed after
+# deadline overshoot, and track the latest probe outcome so a subsequent RPC outage is
+# never masked as a clean mismatch (exit 1) by a stale earlier observation.
 deadline=$(( $(date +%s) + wait_seconds ))
 runtime=
 last_observed=
+last_probe_ok=false
 while :; do
   probe_rc=0
   if [ "$wait_seconds" -gt 0 ]; then
@@ -40,13 +43,17 @@ while :; do
   fi
   if [ "$probe_rc" -eq 0 ]; then
     if [ "$wait_seconds" -gt 0 ] && [ "$(date +%s)" -gt "$deadline" ]; then
+      last_probe_ok=false
       break
     fi
+    last_probe_ok=true
     last_observed="$runtime"
     if [ "$runtime" = "$expected" ]; then
       echo "$url finalized spec $spec with this wasm."
       exit 0
     fi
+  else
+    last_probe_ok=false
   fi
   now=$(date +%s)
   [ "$now" -lt "$deadline" ] || break
@@ -55,9 +62,11 @@ while :; do
   [ "$rem" -lt "$poll" ] && poll="$rem"
   [ "$poll" -gt 0 ] && sleep "$poll"
 done
-# M4: distinguish a positively observed different runtime (exit 1) from RPC/network failure (exit 2).
-if [ -z "$last_observed" ]; then
-  echo "::error::$url did not answer RPC queries within $wait_seconds seconds (expected '$expected')." >&2
+# M4 + L1: classify deadline expiry as RPC/network failure (exit 2) whenever the latest
+# probe failed (even if an earlier probe observed a mismatch), and as a confirmed runtime
+# mismatch (exit 1) only when the final probe succeeded.
+if [ "$last_probe_ok" != "true" ] || [ -z "$last_observed" ]; then
+  echo "::error::$url did not answer RPC queries within $wait_seconds seconds (last observed: '${last_observed:-none}', expected '$expected')." >&2
   exit 2
 fi
 echo "::error::$url does not run this wasm after $wait_seconds seconds: expected '$expected', the latest finalized block has '$last_observed'." >&2

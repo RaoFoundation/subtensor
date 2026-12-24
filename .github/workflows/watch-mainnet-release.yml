@@ -254,9 +254,9 @@ jobs:
           # submitting the multisig. Never accept an ambiguously named branch.
           # A runtime deployed outside the train has no tag until
           # publish-deployed-runtime.yml verifies and publishes it.
+          # L2: reuse shared lightweight Git tag verifier in gh-api-retry.sh.
           tag_rc=0
-          tag_json=$(gh_api_optional \
-            "repos/$GITHUB_REPOSITORY/git/ref/tags/${release_tag}") || tag_rc=$?
+          release_sha=$(gh_resolve_lightweight_tag "$release_tag") || tag_rc=$?
           if [ "$tag_rc" -eq 10 ]; then
             echo "No ${release_tag} tag: runtime ${chain_spec} was not deployed by the release train."
             echo "Dispatch 'Publish Deployed Runtime' to publish it."
@@ -265,12 +265,6 @@ jobs:
           elif [ "$tag_rc" -ne 0 ]; then
             exit "$tag_rc"
           fi
-          tag_type=$(jq -er '.object.type' <<<"$tag_json")
-          [ "$tag_type" = commit ] \
-            || { echo "release tag must be a lightweight Git tag, found $tag_type"; exit 1; }
-          release_sha=$(jq -er '.object.sha' <<<"$tag_json")
-          [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]] \
-            || { echo "release tag did not resolve to a Git commit"; exit 1; }
           status=$(gh_api \
             "repos/$GITHUB_REPOSITORY/compare/${release_sha}...main" --jq '.status')
           case "$status" in
@@ -282,11 +276,18 @@ jobs:
           release_needed=true
           release_json=""
           release_published_at=""
-          # M11 + L3: distinguish HTTP 404 (exit 10 from gh_api_optional) from API/network errors; fail closed otherwise.
+          # M6 + M11 + L3: distinguish HTTP 404 (exit 10) from API/network errors, and validate
+          # target_commitish for ALL existing releases (both final and draft/prerelease) during
+          # planning so a mismatched prerelease never moves the protected mainnet mirror.
           rel_rc=0
           release_json=$(gh_api_optional \
             "repos/$GITHUB_REPOSITORY/releases/tags/${release_tag}") || rel_rc=$?
           if [ "$rel_rc" -eq 0 ]; then
+            target_sha=$(jq -er \
+              '.target_commitish | strings | select(test("^[0-9a-f]{40}$"))' \
+              <<<"$release_json")
+            [ "$target_sha" = "$release_sha" ] \
+              || { echo "release target $target_sha does not match tag $release_sha"; exit 1; }
             is_draft=$(jq -er \
               '.draft | if type == "boolean" then tostring else error("draft must be boolean") end' \
               <<<"$release_json")
@@ -296,11 +297,6 @@ jobs:
             if [ "$is_draft" = false ] && [ "$is_prerelease" = false ]; then
               release_needed=false
               release_published_at=$(jq -r '.published_at // .created_at // empty' <<<"$release_json")
-              target_sha=$(jq -er \
-                '.target_commitish | strings | select(test("^[0-9a-f]{40}$"))' \
-                <<<"$release_json")
-              [ "$target_sha" = "$release_sha" ] \
-                || { echo "release target $target_sha does not match tag $release_sha"; exit 1; }
             fi
           elif [ "$rel_rc" -ne 10 ]; then
             echo "::error::GitHub API error looking up release ${release_tag} (exit $rel_rc); failing closed." >&2
@@ -554,28 +550,25 @@ jobs:
             fi
           fi
 
-          # M6 + L2: when release is already final, verify its published wasm/metadata assets
-          # against live mainnet code_hash via shared gh_retry (with timeout) whenever any
-          # downstream publish/announce/tweet job will run (skipping idle cron downloads).
+          # M2 + M6 + L2 + L16: when release is already final, pre-validate advertised release
+          # asset sizes (verify-release-artifact.py --check-release-assets), stream each asset
+          # through bounded gh_download_bounded (enforcing hard per-asset byte caps), and verify
+          # full runtime/call-hash identity against live mainnet code_hash.
           if [ "$verify_finalized_assets" = "true" ]; then
+            assets_meta=$(python3 .github/scripts/verify-release-artifact.py --check-release-assets <<<"$release_json")
             rel_dir=$(mktemp -d)
-            asset_args=()
-            # M1: also download proxy_proxy_blob.hex when present so verify-release-artifact.py revalidates its call hash.
-            for asset_name in subtensor.wasm subtensor-digest.json proxy_proxy_blob.hex pending-release.json deployment.json upgrade-manifest.json; do
-              if jq -e --arg n "$asset_name" '.assets[]? | select(.name == $n)' <<<"$release_json" >/dev/null; then
-                asset_args+=(--pattern "$asset_name")
+            while IFS=$'\t' read -r asset_name asset_id asset_limit; do
+              [ -n "$asset_name" ] || continue
+              if ! gh_download_bounded \
+                  "repos/$GITHUB_REPOSITORY/releases/assets/${asset_id}" \
+                  "$rel_dir/$asset_name" \
+                  "$asset_limit" \
+                  -H "Accept: application/octet-stream"; then
+                rm -rf "$rel_dir"
+                echo "failed to download bounded finalized release asset $asset_name for $release_tag"
+                exit 1
               fi
-            done
-            if [ "${#asset_args[@]}" -eq 0 ]; then
-              rm -rf "$rel_dir"
-              echo "finalized release $release_tag has no runtime verification assets"
-              exit 1
-            fi
-            if ! gh_retry release download "$release_tag" --repo "$GITHUB_REPOSITORY" --clobber "${asset_args[@]}" --dir "$rel_dir"; then
-              rm -rf "$rel_dir"
-              echo "failed to download finalized release assets for $release_tag"
-              exit 1
-            fi
+            done < <(jq -r 'to_entries[] | "\(.key)\t\(.value.id)\t\(.value.limit)"' <<<"$assets_meta")
             python3 .github/scripts/verify-release-artifact.py --release-dir "$rel_dir" \
               --spec "$chain_spec" --commit "$release_sha" --code-hash "$chain_code_hash" >/dev/null
             rm -rf "$rel_dir"
@@ -693,14 +686,8 @@ jobs:
           )
           [ -f wasm/upgrade-manifest.json ] && assets+=(wasm/upgrade-manifest.json)
 
-          tag_json=$(gh_api \
-            "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")
-          tag_type=$(jq -er '.object.type' <<<"$tag_json")
-          [ "$tag_type" = commit ] \
-            || { echo "release tag $tag must be a lightweight Git tag, found $tag_type"; exit 1; }
-          tag_sha=$(jq -er '.object.sha' <<<"$tag_json")
-          [ "$tag_sha" = "$RELEASE_SHA" ] \
-            || { echo "tag $tag points at $tag_sha, expected $RELEASE_SHA"; exit 1; }
+          # L2: reuse shared lightweight Git tag verifier in gh-api-retry.sh.
+          gh_verify_lightweight_tag "$tag" "$RELEASE_SHA" >/dev/null
 
           # The release train published the proposal as a pre-release. Assets
           # are re-uploaded from the exact artifact verified against finalized
@@ -914,6 +901,14 @@ jobs:
       - name: Generate PEP 740 attestations
         uses: astral-sh/attest-action@f589a42a7efb6fe400b4f400de60b4bc90390027 # v0.0.6
 
+      # M18: download, digest verification, and PEP 740 signing can take minutes;
+      # re-verify exact enacted mainnet runtime immediately before publishing to PyPI.
+      - name: Recheck that mainnet still runs this runtime
+        env:
+          EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
+          EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
+        run: .github/scripts/mainnet-finalized-runtime.sh
+
       # --check-url makes a re-run after a partial upload idempotent: files
       # already on the index are skipped instead of failing with a 400
       # duplicate (e.g. the SDK wheel landed but bittensor-core didn't).
@@ -1091,18 +1086,26 @@ jobs:
           TS_PUBLISH_TURN_RESERVE_SECONDS: "360"
         run: .github/scripts/wait-ts-publish-turn.sh
 
-      # M3: if another publisher completed or superseded this release while we waited
-      # for the turn, exit cleanly without selecting artifacts or uploading.
+      # M3 + M4: if another publisher completed or superseded this release while we waited
+      # for the turn, exit cleanly without uploading. Bind the precheck to the rebuilt local
+      # manifest whenever ts-dist/manifest.json is already staged so a concurrent different
+      # build of the same version is never treated as complete.
       - name: Recheck npm completion after acquiring turn
         id: post_turn
         env:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
+          MANIFEST_SHA256: ${{ needs.build-ts-sdk.outputs.manifest_sha256 }}
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
           .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
+          extra_args=()
+          if [ -f ts-dist/manifest.json ] && [ -n "$MANIFEST_SHA256" ]; then
+            extra_args+=(--expected-manifest ts-dist/manifest.json --verified-manifest-sha256 "$MANIFEST_SHA256")
+          fi
           rc=0
-          .github/scripts/gh-api-retry.sh --check-ts-complete "$TS_VERSION" /tmp/release-ts-package.json --deadline "$JOB_DEADLINE" --allow-superseded || rc=$?
+          .github/scripts/gh-api-retry.sh --check-ts-complete "$TS_VERSION" /tmp/release-ts-package.json \
+            --deadline "$JOB_DEADLINE" --allow-superseded "${extra_args[@]}" || rc=$?
           if [ "$rc" -eq 0 ]; then
             echo "@bittensor/sdk $TS_VERSION is already complete or superseded on npm after acquiring turn; skipping upload."
             echo "already_complete=true" >> "$GITHUB_OUTPUT"

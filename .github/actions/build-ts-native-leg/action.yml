@@ -21,6 +21,7 @@ runs:
       shell: bash
       env:
         PLATFORM_ABI: ${{ inputs.platform-abi }}
+        EMIT_BINDINGS: ${{ inputs.emit-bindings }}
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/ts-native-scripts"
@@ -32,6 +33,11 @@ runs:
           "$RUNNER_TEMP/ts-native-scripts/ts-targets.json")
         os_val=$(jq -er '.os[0]' <<<"$meta")
         os_kind=$([ "$os_val" = "darwin" ] && echo "macos" || echo "$os_val")
+        # L6: fail fast when emit-bindings is requested on a Linux leg (only macOS emits JS/d.ts bindings).
+        if [ "$os_kind" = "linux" ] && [ "$EMIT_BINDINGS" = "true" ]; then
+          echo "::error::emit-bindings=true is unsupported on Linux legs (PLATFORM_ABI=$PLATFORM_ABI); only macOS legs emit JS/d.ts bindings." >&2
+          exit 1
+        fi
         pq_prover=$(jq -er '.pqProver | tostring' <<<"$meta")
         # L14: single source of truth for Cargo feature flags across Linux and macOS legs.
         cargo_features="--no-default-features --features ledger"
@@ -117,17 +123,27 @@ runs:
         set -euo pipefail
         addon="ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
         cap_helper="$RUNNER_TEMP/ts-native-scripts/check-pq-prover-disabled.cjs"
+        # M3: capture every SHA-256 into a local under `set -euo pipefail` and validate
+        # `^[0-9a-f]{64}$` before writing to $GITHUB_OUTPUT so checksum errors never emit "".
         if [ "$OS_KIND" = "linux" ]; then
           read -r max_glibc max_glibcxx max_cxxabi <<<"$ELF_FLOORS"
           "$RUNNER_TEMP/ts-native-scripts/verify-ts-native.sh" elf "$addon" "$max_glibc" "$max_glibcxx" "$max_cxxabi" "$PQ_PROVER" "$cap_helper" true
-          echo "sha256=$(sha256sum "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          addon_sha=$(sha256sum "$addon" | awk '{print $1}')
+          [[ "$addon_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::failed to compute valid SHA-256 for $addon" >&2; exit 1; }
+          echo "sha256=$addon_sha" >> "$GITHUB_OUTPUT"
         else
           [ "$MACHO_ARCH" != "x86_64" ] || [ "$(node -p process.arch)" = "x64" ] || { echo "::error::expected x64 Node for darwin-x64 Rosetta test"; exit 1; }
           "$RUNNER_TEMP/ts-native-scripts/verify-ts-native.sh" macho "$addon" "$MACHO_ARCH" "$MACOSX_DEPLOYMENT_TARGET" "$PQ_PROVER" "$cap_helper" true
-          echo "sha256=$(shasum -a 256 "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          addon_sha=$(shasum -a 256 "$addon" | awk '{print $1}')
+          [[ "$addon_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::failed to compute valid SHA-256 for $addon" >&2; exit 1; }
+          echo "sha256=$addon_sha" >> "$GITHUB_OUTPUT"
           if [ "$EMIT_BINDINGS" = "true" ]; then
-            echo "native_cjs_sha256=$(shasum -a 256 ts-bindings-out/native.cjs | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-            echo "native_dts_sha256=$(shasum -a 256 ts-bindings-out/native.generated.d.ts | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+            native_cjs_sha=$(shasum -a 256 ts-bindings-out/native.cjs | awk '{print $1}')
+            native_dts_sha=$(shasum -a 256 ts-bindings-out/native.generated.d.ts | awk '{print $1}')
+            [[ "$native_cjs_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::failed to compute valid SHA-256 for native.cjs" >&2; exit 1; }
+            [[ "$native_dts_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::failed to compute valid SHA-256 for native.generated.d.ts" >&2; exit 1; }
+            echo "native_cjs_sha256=$native_cjs_sha" >> "$GITHUB_OUTPUT"
+            echo "native_dts_sha256=$native_dts_sha" >> "$GITHUB_OUTPUT"
           fi
         fi
 

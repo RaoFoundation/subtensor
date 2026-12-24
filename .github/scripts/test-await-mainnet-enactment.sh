@@ -35,7 +35,7 @@ case "$endpoint" in
       echo 'gh: Not Found (HTTP 404)' >&2
       exit 1
     fi
-    jq -n --arg sha "$MOCK_TAG_SHA" '{object: {type: "commit", sha: $sha}}'
+    jq -n --arg sha "$MOCK_TAG_SHA" --arg t "${MOCK_TAG_TYPE:-commit}" '{object: {type: $t, sha: $sha}}'
     ;;
   */actions/runs/*/jobs*)
     echo jobs >> "$MOCK_GH_CALLS"
@@ -79,6 +79,7 @@ line=$(sed -n "${calls}p" "$MOCK_PROBE_SEQUENCE")
 [ -n "$line" ] || line=$(tail -n 1 "$MOCK_PROBE_SEQUENCE")
 [ "$line" != fail ] || exit 1
 read -r spec hash <<<"$line"
+[ "${MOCK_PROBE_SLEEP:-0}" -gt 0 ] && sleep "$MOCK_PROBE_SLEEP"
 printf 'finalized_head=0x%064d\nspec_version=%s\ncode_hash=%s\n' 1 "$spec" "$hash"
 EOF
 chmod +x "$tmp/probe"
@@ -129,6 +130,8 @@ run_case() {
 defaults() {
   export WAIT_MINUTES=5
   export MOCK_TAG_SHA="$release_sha"
+  export MOCK_TAG_TYPE=commit
+  export MOCK_PROBE_SLEEP=0
   export MOCK_PROPOSE_STATUS=completed
   export MOCK_PROPOSE_CONCLUSION=success
   export MOCK_SUBMIT_CONCLUSION=success
@@ -210,5 +213,21 @@ defaults
 unset WAIT_MINUTES
 run_case default-deadline-keeps-waiting 0 false "492 $other_hash\n492 $other_hash\n494 $other_hash"
 [ "$(cat "$MOCK_PROBE_CALLS")" -eq 3 ] || { echo "FAIL default-deadline-keeps-waiting: expected 3 probes" >&2; exit 1; }
+
+# L8: never succeed with live=true when a slow probe finishes strictly past the configured deadline.
+defaults
+export WAIT_MINUTES=0
+export MOCK_PROBE_SLEEP=2
+run_case live-after-deadline-rejected 1 "" "493 $code_hash"
+grep -q 'after the configured deadline' "$tmp/log-live-after-deadline-rejected" \
+  || { echo "FAIL live-after-deadline-rejected: missing deadline error" >&2; exit 1; }
+
+# L2: annotated (non-commit) tag is rejected by gh_resolve_lightweight_tag and never treated as live.
+defaults
+export WAIT_MINUTES=0
+export MOCK_TAG_TYPE=tag
+run_case annotated-tag-rejected 1 "" "493 $code_hash"
+grep -q 'lightweight Git tag' "$tmp/log-annotated-tag-rejected" \
+  || { echo "FAIL annotated-tag-rejected: missing lightweight tag error" >&2; exit 1; }
 
 echo "all await-mainnet-enactment cases passed"

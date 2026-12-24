@@ -84,6 +84,10 @@ _GH_REJECT_RE = re.compile(
     r'verifying\s+with\s+issuer\s+"[^"]+"|'
     r"failed\s+to\s+choose\s+verifier\s+based\s+on\s+provided\s+bundle\s+issuer|"
     r"failed\s+to\s+get\s+bundle\s+issuer|"
+    r"bundle\s+content\s+could\s+not\s+be\s+parsed|"
+    r"failed\s+to\s+(?:load|parse|decode)\s+(?:the\s+)?(?:attestation|bundle|sigstore\s+bundle)|"
+    r"could\s+not\s+parse\s+(?:the\s+)?(?:attestation|bundle)|"
+    r"malformed\s+(?:attestation|bundle)|"
     r"leaf\s+certificate\s+issuer\s+is\s+not\s+recognized|"
     r"expected\s+\S+\s+to\s+be\b|"
     r"(?:digest|subject|certificate|signature|issuer|signer|source[- ]ref|source[- ]digest|repository|predicate|bundle)\s+"
@@ -91,7 +95,7 @@ _GH_REJECT_RE = re.compile(
     r"policy\s+evaluation\s+failed|verification\s+failed|"
     r"failed\s+to\s+verify(?:\s+the)?\s+(?:attestation|signature|certificate|bundle|digest|provenance)|"
     r"no\s+attestations?\s+(?:found|matched|were\s+verified)|no\s+matching\s+(?:attestation|predicate|subject)|"
-    r"invalid\s+(?:attestation|bundle|signature|certificate|predicate)|"
+    r"invalid\s+(?:attestation|bundle|sigstore\s+bundle|signature|certificate|predicate)|"
     r"untrusted\s+(?:signer|issuer|certificate|root)|"
     r"self-hosted\s+runner(?:s)?\s+(?:are\s+)?(?:not\s+allowed|denied|rejected)",
     re.I,
@@ -176,7 +180,10 @@ def compare_semver(a: str, b: str, *, allow_build: bool = False) -> int:
             continue
         an, bn = isinstance(ai, int), isinstance(bi, int)
         if an and bn:
-            return -1 if ai < bi else 1
+            # L14: match node-semver's `compareIdentifiers` IEEE-754 float64 coercion (`+a`, `+b`)
+            # at large numeric prerelease boundaries (> Number.MAX_SAFE_INTEGER).
+            fa, fb = float(ai), float(bi)
+            return -1 if fa < fb else (1 if fa > fb else 0)
         if an != bn:
             return -1 if an else 1
         return -1 if str(ai) < str(bi) else 1
@@ -250,13 +257,13 @@ def validate_optional_dependencies(opt: Any, platform_packages: tuple[str, ...],
 PLATFORM_PACKAGES, PACKAGES = resolve_packages()
 
 
-def _remaining_timeout(deadline: float | None, cap: int = 30) -> int:
+def _remaining_timeout(deadline: float | None, cap: float = 30.0) -> float:
     if deadline is None:
         return cap
     rem = deadline - time.time()
     if rem <= 0:
         raise RegistryError("job deadline reached")
-    return max(1, min(cap, int(rem)))
+    return min(float(cap), rem)
 
 
 def _run_dist_lib(*args: str, deadline: float | None = None) -> subprocess.CompletedProcess[str]:
@@ -275,7 +282,7 @@ def _run_dist_lib(*args: str, deadline: float | None = None) -> subprocess.Compl
     return res
 
 
-def fetch_json(url: str, *, timeout: int = 30, accept: str = "application/json", deadline: float | None = None) -> dict[str, Any] | None:
+def fetch_json(url: str, *, timeout: float = 30.0, accept: str = "application/json", deadline: float | None = None) -> dict[str, Any] | None:
     eff_timeout = _remaining_timeout(deadline, timeout)
     try:
         return _ARCHIVE.fetch_json(url, timeout=eff_timeout, accept=accept, user_agent="subtensor-ts-release-check/1", opener=_OPENER, deadline=deadline)
@@ -283,7 +290,7 @@ def fetch_json(url: str, *, timeout: int = 30, accept: str = "application/json",
         raise RegistryError(str(err)) from err
 
 
-def fetch_tarball_bytes(url: str, *, timeout: int = 60, deadline: float | None = None) -> bytes | None:
+def fetch_tarball_bytes(url: str, *, timeout: float = 60.0, deadline: float | None = None) -> bytes | None:
     eff_timeout = _remaining_timeout(deadline, timeout)
     try:
         return _ARCHIVE.fetch_bytes(
@@ -370,7 +377,7 @@ def extract_fulcio_env_extensions(cert_b64: str) -> tuple[str | None, str | None
 
 def verify_bundle_with_gh(
     tarball_path: Path, bundle: dict[str, Any], *, repository: str,
-    expected_ref: str, expected_commits: tuple[str, ...] | None, timeout: int = 30,
+    expected_ref: str, expected_commits: tuple[str, ...] | None, timeout: float = 30.0,
 ) -> list[dict[str, Any]] | None:
     """Fail-closed Sigstore Fulcio-chain + Rekor + DSSE authority via `gh attestation verify --format json`."""
     if not shutil.which("gh"):

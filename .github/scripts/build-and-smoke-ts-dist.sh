@@ -25,7 +25,7 @@ tool_installer="$scripts_dir/install-tool.sh"
 "$tool_installer" wasm-pack wasm-bindgen wasm-opt
 export PATH="$HOME/.local/bin:$PATH"
 
-# 3. Verify all cross-job native addon and binding SHA-256 digests from the target catalog (L2).
+# 3. Verify all cross-job native addon and binding SHA-256 digests from the target catalog (M3, L2).
 targets_json=$(node "$scripts_dir/ts-dist-lib.cjs" targets --package-json sdk/bittensor-ts/package.json)
 jq -er --arg d "$native_dir" --argjson t "$targets_json" '
   (
@@ -34,8 +34,10 @@ jq -er --arg d "$native_dir" --argjson t "$targets_json" '
   ) as $map
   | . as $obj
   | $map[]
-  | ($obj[.[0]] // error("missing digest " + .[0])) + "  " + $d + "/" + .[1]
-' <<<"$NATIVE_DIGESTS_JSON" | sha256sum -c -
+  | . as [$key, $file]
+  | ($obj[$key] | if (type == "string" and test("^[0-9a-f]{64}$")) then . else error("missing or invalid sha256 digest " + $key) end)
+  | "\(.)  \($d)/\($file)"
+' <<<"$NATIVE_DIGESTS_JSON" | sha256sum -c --strict -
 
 # 4. Install JS deps and build TypeScript + browser WASM without tokens or install scripts (M10, L10).
 unset GITHUB_TOKEN GH_TOKEN

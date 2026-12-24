@@ -1058,9 +1058,11 @@ jobs:
       - name: Test release tooling
         run: |
           python3 .github/scripts/test_announce_summary.py
+          python3 .github/scripts/test_prepare_sdk_dist.py
           python3 .github/scripts/test_python_release_source.py
           python3 .github/scripts/test_ts_release_scripts.py
           bash .github/scripts/test-release-train-enactment-state.sh
+          bash .github/scripts/test-await-mainnet-enactment.sh
 
       - name: Compare versions with the base
         id: versions

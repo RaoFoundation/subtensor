@@ -65,6 +65,13 @@ def is_target_release_job:
   if $tag == "" then (.name | startswith($rel_pfx + " "))
   else (.name == ($rel_pfx + " " + $tag))
   end;
+def job_release_tag:
+  (.name // "") as $n
+  | if ($n | startswith($rel_pfx + " ")) then
+      ($n | capture("^" + ($rel_pfx | gsub("([.^$*+?()\\[\\]{}|\\\\])"; "\\\\\\1")) + " (?<t>v[0-9]+)$") | .t) // null
+    else
+      ($n | capture("\\((?<t>v[0-9]+)\\)(?:$| / )") | .t) // null
+    end;
 '
 
 if [ "$target_sdk" = "python" ]; then
@@ -222,17 +229,19 @@ while IFS=$'\t' read -r kind run_id state_val run_updated; do
       exit 1
     fi
     jobs_arr=$(gh_list_run_jobs_reconciled "$run_id")
-    # M3: conservatively treat an active peer run whose `check` job succeeded (without any
-    # terminal SDK job recorded yet) as `scheduling` so downstream DAG materialization delay
-    # can never spawn duplicate fallback builds/approvals.
+    # M3 + M8: treat an active peer run whose `check` job succeeded (before downstream
+    # jobs materialize) as `scheduling`, EXCEPT never let a peer run that already owns
+    # jobs tagged for another release (e.g., an older release waiting on approval) or an
+    # unrelated SDK-only run suppress automatic recovery for THIS `$release_tag`.
     verdict=$(jq -r "${jq_common[@]}" --argjson legacy_ok true \
       "${sdk_job_def} . as \$all
        | (any(\$all[]; .name == \$check_job and .status == \"completed\" and .conclusion == \"success\")) as \$check_ok
        | (any(\$all[]; is_target_sdk_job)) as \$has_sdk_job
+       | ((\$tag != \"\") and any(\$all[]; (job_release_tag) as \$jt | \$jt != null and \$jt != \$tag)) as \$has_other_release_job
        | if (\$all | length) == 0 then \"empty\"
          elif any(\$all[]; (.name == \$check_job and .status != \"completed\") or (is_target_release_job and .status != \"completed\") or (is_target_sdk_job and .status != \"completed\")) then \"active\"
          elif any(\$all[]; is_target_sdk_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) then \"failed_in_active_run\"
-         elif \$check_ok and (\$has_sdk_job | not) then \"scheduling\"
+         elif \$check_ok and (\$has_sdk_job | not) and ((\$tag == \"\") or ((\$has_other_release_job | not) and all(\$all[]; .name == \$check_job or is_target_release_job))) then \"scheduling\"
          else \"\" end" <<<"$jobs_arr")
     if [ -n "$verdict" ]; then
       echo "Another watcher run ($run_id, status=$state_val, state=$verdict) already owns or attempted ${label_sdk} recovery; skipping duplicate fallback." >&2

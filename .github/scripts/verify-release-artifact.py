@@ -12,7 +12,12 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from release_archive import SHA_RE, read_bounded as _read_bounded, validate_flat_zip as _validate_flat_zip
+from release_archive import (
+    SHA_RE,
+    open_bounded_zip as _open_bounded_zip,
+    read_bounded as _read_bounded,
+    validate_flat_zip as _validate_flat_zip,
+)
 
 
 HASH_RE = re.compile(r"^(?:0x)?([0-9a-f]{64})$")
@@ -21,6 +26,14 @@ MAX_ARCHIVE_SIZE = 100 * 1024 * 1024
 MAX_JSON_SIZE = 2 * 1024 * 1024
 MAX_WASM_SIZE = 50 * 1024 * 1024
 MAX_CALL_DATA_SIZE = 20 * 1024 * 1024
+ASSET_SIZE_LIMITS: dict[str, int] = {
+    "subtensor.wasm": MAX_WASM_SIZE,
+    "subtensor-digest.json": MAX_JSON_SIZE,
+    "proxy_proxy_blob.hex": MAX_CALL_DATA_SIZE,
+    "pending-release.json": MAX_JSON_SIZE,
+    "deployment.json": MAX_JSON_SIZE,
+    "upgrade-manifest.json": MAX_JSON_SIZE,
+}
 
 
 class ValidationError(ValueError):
@@ -163,6 +176,40 @@ def _validate_expected_args(expected_spec: int, expected_commit: str, expected_c
     return _hash(expected_code_hash, "expected code hash")
 
 
+def validate_release_assets_metadata(release_json: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """L16: pre-validate advertised GitHub release asset sizes before downloading."""
+    assets = release_json.get("assets")
+    if not isinstance(assets, list):
+        raise ValidationError("GitHub release metadata missing assets list")
+    found: dict[str, dict[str, Any]] = {}
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = asset.get("name")
+        if not isinstance(name, str) or name not in ASSET_SIZE_LIMITS:
+            continue
+        if name in found:
+            raise ValidationError(f"GitHub release has duplicate asset {name}")
+        size = asset.get("size")
+        limit = ASSET_SIZE_LIMITS[name]
+        if type(size) is not int or not 0 < size <= limit:
+            raise ValidationError(f"GitHub release asset {name} has invalid advertised size {size!r} (limit {limit})")
+        asset_id = asset.get("id")
+        if type(asset_id) is not int or asset_id <= 0:
+            raise ValidationError(f"GitHub release asset {name} missing positive integer id")
+        found[name] = {"id": asset_id, "size": size, "limit": limit}
+    for required in ("subtensor.wasm", "subtensor-digest.json"):
+        if required not in found:
+            raise ValidationError(f"GitHub release missing required asset {required}")
+    if "pending-release.json" not in found and "deployment.json" not in found:
+        raise ValidationError("GitHub release missing pending-release.json and deployment.json")
+    if "pending-release.json" in found:
+        for req in ("proxy_proxy_blob.hex", "upgrade-manifest.json"):
+            if req not in found:
+                raise ValidationError(f"GitHub release with pending-release.json missing required asset {req}")
+    return found
+
+
 def verify_release_dir(
     release_dir: Path,
     *,
@@ -175,7 +222,7 @@ def verify_release_dir(
 
     def read_file(name: str, limit: int, *, required: bool = True) -> bytes | None:
         path = release_dir / name
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             if required:
                 raise ValidationError(f"release assets missing {name}")
             return None
@@ -190,13 +237,16 @@ def verify_release_dir(
 
     wasm = read_file("subtensor.wasm", MAX_WASM_SIZE)
     assert wasm is not None
-    call_data = read_file("proxy_proxy_blob.hex", MAX_CALL_DATA_SIZE, required=False)
     digest = _object(read_file("subtensor-digest.json", MAX_JSON_SIZE) or b"", "subtensor-digest.json")
     pending_raw = read_file("pending-release.json", MAX_JSON_SIZE, required=False)
     pending = _object(pending_raw, "pending-release.json") if pending_raw is not None else None
+    has_pending = pending is not None
+    # M2: require call blob, manifest, and full call-hash verification whenever pending-release.json
+    # exists, preserving deployment.json-only legacy releases when pending-release.json is absent.
+    call_data = read_file("proxy_proxy_blob.hex", MAX_CALL_DATA_SIZE, required=has_pending)
     deployment_raw = read_file("deployment.json", MAX_JSON_SIZE, required=False)
     deployment = _object(deployment_raw, "deployment.json") if deployment_raw is not None else None
-    manifest_raw = read_file("upgrade-manifest.json", MAX_JSON_SIZE, required=False)
+    manifest_raw = read_file("upgrade-manifest.json", MAX_JSON_SIZE, required=has_pending)
     manifest = _object(manifest_raw, "upgrade-manifest.json") if manifest_raw is not None else None
     return _verify_identity(
         wasm=wasm,
@@ -208,6 +258,7 @@ def verify_release_dir(
         expected_spec=expected_spec,
         expected_commit=expected_commit,
         code_hash=code_hash,
+        require_call_hash=has_pending,
     )
 
 
@@ -222,9 +273,9 @@ def verify_archive(
     code_hash = _validate_expected_args(expected_spec, expected_commit, expected_code_hash)
 
     try:
-        artifact = zipfile.ZipFile(archive)
-    except (OSError, zipfile.BadZipFile) as error:
-        raise ValidationError("artifact is not a readable zip file") from error
+        artifact = _open_bounded_zip(archive, max_archive_bytes=MAX_ARCHIVE_SIZE)
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        raise ValidationError(f"artifact is not a valid bounded zip file: {error}") from error
 
     with artifact:
         try:
@@ -290,6 +341,15 @@ def verify_archive(
 
 
 def main() -> int:
+    if len(sys.argv) == 2 and sys.argv[1] == "--check-release-assets":
+        try:
+            release_obj = _object(sys.stdin.buffer.read(MAX_JSON_SIZE + 1), "release metadata")
+            validated = validate_release_assets_metadata(release_obj)
+        except ValidationError as error:
+            print(f"invalid release assets metadata: {error}", file=sys.stderr)
+            return 1
+        print(json.dumps(validated, sort_keys=True))
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", nargs="?", type=Path)
     parser.add_argument("--release-dir", type=Path, default=None)

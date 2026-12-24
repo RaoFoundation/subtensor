@@ -42,7 +42,11 @@ export function evaluatePolicyPreservingValues<T = unknown>(operation: string, i
 }
 
 /** Lossless language adaptation only; all shared decisions run in Rust. */
-export function evaluatePolicy<T = unknown>(operation: string, input: unknown): T {
+export function evaluatePolicyWith<T = unknown>(
+  evaluator: (operation: string, input: string) => string,
+  operation: string,
+  input: unknown,
+): T {
   const encoded = JSON.stringify(input, function (key, value) {
     const original = key === '' ? input : this[key]
     if (typeof value === 'bigint') return value.toString()
@@ -50,11 +54,15 @@ export function evaluatePolicy<T = unknown>(operation: string, input: unknown): 
     if (typeof value === 'number' && !Number.isFinite(value)) throw new RangeError('policy numbers must be finite')
     return value
   })
-  const response = JSON.parse(policyEvaluate(operation, encoded ?? 'null'))
+  const response = JSON.parse(evaluator(operation, encoded ?? 'null'))
   if (response.version !== 1) throw new Error('incompatible Rust SDK policy version')
   if (response.error) {
     const ErrorClass = response.error.kind === 'type' ? TypeError : response.error.kind === 'range' ? RangeError : Error
     throw new ErrorClass(response.error.message)
   }
   return response.value as T
+}
+
+export function evaluatePolicy<T = unknown>(operation: string, input: unknown): T {
+  return evaluatePolicyWith(policyEvaluate, operation, input)
 }

@@ -54,6 +54,10 @@ on:
         type: string
         default: ""
 
+# M5: least privilege — never inherit caller write permissions (e.g. contents: write).
+permissions:
+  contents: read
+
 jobs:
   linux:
     name: Linux ${{ matrix.target }}
@@ -96,6 +100,8 @@ jobs:
       # a caller names below can be older than install-tool.sh.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.built.outputs.cache-hit != 'true'
+        with:
+          persist-credentials: false
       - name: Install maturin
         id: tools
         if: steps.built.outputs.cache-hit != 'true'
@@ -114,6 +120,7 @@ jobs:
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       # Default features include "ledger". On Linux hidapi uses its pure-Rust
       # hidraw backend (linux-native-basic-udev), which links no libudev and
@@ -238,6 +245,8 @@ jobs:
       # From this workflow's own commit, as in the Linux job.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.built.outputs.cache-hit != 'true'
+        with:
+          persist-credentials: false
       - name: Install uv
         if: steps.built.outputs.cache-hit != 'true'
         run: |
@@ -248,6 +257,7 @@ jobs:
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - name: Build sdist
         if: steps.built.outputs.cache-hit != 'true'
@@ -309,6 +319,8 @@ jobs:
       # From this workflow's own commit, as in the Linux job.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.built.outputs.cache-hit != 'true'
+        with:
+          persist-credentials: false
       - name: Install maturin
         if: steps.built.outputs.cache-hit != 'true'
         run: |
@@ -319,6 +331,7 @@ jobs:
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       # The wheel needs the compiler only, not the other components of
       # rust-toolchain.toml.

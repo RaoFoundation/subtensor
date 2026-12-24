@@ -4,7 +4,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-const ts = require('typescript')
+let ts = null
+try { ts = require('typescript') } catch {}
 const { goldenOpaqueMetadataHex, instantiateWasmBindings } = require('./browser-smoke-lib.cjs')
 
 const root = path.resolve(__dirname, '..')
@@ -23,6 +24,9 @@ function repoRelative(filePath) {
 }
 
 function parse(filePath, hint) {
+  if (!ts) {
+    throw new Error('typescript package is required to run check-native-parity.cjs; run npm ci in sdk/bittensor-ts first')
+  }
   if (!fs.existsSync(filePath)) {
     throw new Error(`missing ${repoRelative(filePath)}; ${hint}`)
   }
@@ -159,10 +163,10 @@ function rustBindingSurface(directory, mode) {
   return surface
 }
 
-// L13: strip Rust line/nested-block comments and string/raw-string literals while preserving
-// newlines so brace tracking, attribute parsing, and `pub fn` scans never mis-parse braces
-// or keywords inside comments, strings, or `#[cfg(test)]` modules.
-function stripRustCommentsAndStrings(source) {
+// L4 + L13: strip Rust line/nested-block comments (and optionally blank string/raw-string/char
+// literals) while preserving newlines so brace tracking, attribute parsing, and `pub fn` scans
+// never mis-parse braces, `//` inside string literals, or `#[cfg(test)]` modules.
+function stripRustCommentsAndStrings(source, { blankStrings = true } = {}) {
   let out = ''
   let i = 0
   while (i < source.length) {
@@ -185,31 +189,34 @@ function stripRustCommentsAndStrings(source) {
       continue
     }
     if ((ch === 'r' || (ch === 'b' && next === 'r')) && (source[i + (ch === 'b' ? 2 : 1)] === '#' || source[i + (ch === 'b' ? 2 : 1)] === '"')) {
+      const start = i
       let j = i + (ch === 'b' ? 2 : 1)
       let hashes = 0
       while (source[j] === '#') { hashes += 1; j += 1 }
       if (source[j] === '"') {
-        out += '""'
         j += 1
         const closing = '"' + '#'.repeat(hashes)
         while (j < source.length && !source.startsWith(closing, j)) {
-          if (source[j] === '\n') out += '\n'
+          if (blankStrings && source[j] === '\n') out += '\n'
           j += 1
         }
-        i = j + closing.length
+        const end = Math.min(source.length, j + closing.length)
+        out += blankStrings ? '""' : source.slice(start, end)
+        i = end
         continue
       }
     }
     if (ch === '"') {
-      out += '""'
+      const start = i
       i += 1
       while (i < source.length) {
         const c = source[i]
         i += 1
-        if (c === '\\' && i < source.length) { if (source[i] === '\n') out += '\n'; i += 1; continue }
-        if (c === '\n') out += '\n'
+        if (c === '\\' && i < source.length) { if (blankStrings && source[i] === '\n') out += '\n'; i += 1; continue }
+        if (blankStrings && c === '\n') out += '\n'
         if (c === '"') break
       }
+      out += blankStrings ? '""' : source.slice(start, i)
       continue
     }
     // Single-quoted char literals like `'{'` or `'\''` (never Rust lifetimes like `'a`).
@@ -217,12 +224,12 @@ function stripRustCommentsAndStrings(source) {
       if (next === '\\' && i + 3 < source.length) {
         const end = source.indexOf("'", i + 2)
         if (end > i && end <= i + 8 && !source.slice(i, end).includes('\n')) {
-          out += "' '"
+          out += blankStrings ? "' '" : source.slice(i, end + 1)
           i = end + 1
           continue
         }
       } else if (next && next !== "'" && next !== '\n' && source[i + 2] === "'") {
-        out += "' '"
+        out += blankStrings ? "' '" : source.slice(i, i + 3)
         i += 3
         continue
       }
@@ -233,27 +240,26 @@ function stripRustCommentsAndStrings(source) {
   return out
 }
 
-function parseRustBindingSource(source, mode, surface) {
-  // Keep raw strings inside attributes (e.g. js_name = "...") while stripping comments/strings for brace tracking.
-  const rawLines = source.split(/\r?\n/)
-  const cleanLines = stripRustCommentsAndStrings(source).split(/\r?\n/)
+// L4: shared Rust line walker unifying attribute accumulation (comment-stripped without naive
+// regexes) and `#[cfg(test)] mod ... { ... }` tracking across binding and core source scans.
+function walkRustNonTestSource(source, onLine) {
+  const cleanLines = stripRustCommentsAndStrings(source, { blankStrings: true }).split(/\r?\n/)
+  const rawNoCommentLines = stripRustCommentsAndStrings(source, { blankStrings: false }).split(/\r?\n/)
   const stack = []
   let pendingAttrs = []
-  let pendingImpl = null
   let pendingTestMod = false
   let attrBuffer = null
 
   for (let lineIndex = 0; lineIndex < cleanLines.length; lineIndex += 1) {
     const cleanLine = cleanLines[lineIndex]
-    const rawLine = rawLines[lineIndex] ?? ''
+    const rawTrim = (rawNoCommentLines[lineIndex] ?? '').trim()
     const line = cleanLine.trim()
-    const rawTrim = rawLine.trim()
 
     if (attrBuffer !== null) {
-      attrBuffer += ' ' + rawTrim.replace(/\/\/.*$/, '').trim()
+      attrBuffer += ' ' + rawTrim
       if (line.includes(']')) {
         const full = attrBuffer.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
-        if (full.startsWith(mode)) pendingAttrs.push(full)
+        pendingAttrs.push(full)
         if (/^cfg\([^)]*\btest\b/.test(full)) pendingTestMod = true
         attrBuffer = null
       }
@@ -262,73 +268,77 @@ function parseRustBindingSource(source, mode, surface) {
     }
 
     if (line.startsWith('#[')) {
-      const noLineComment = rawTrim.replace(/\/\/.*$/, '').trim()
       if (line.includes(']')) {
-        const attr = noLineComment.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
-        if (attr.startsWith(mode)) pendingAttrs.push(attr)
+        const attr = rawTrim.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
+        pendingAttrs.push(attr)
         if (/^cfg\([^)]*\btest\b/.test(attr)) pendingTestMod = true
       } else {
-        attrBuffer = noLineComment
+        attrBuffer = rawTrim
       }
       updateRustStack(cleanLine, stack)
       continue
     }
 
-    const inTestMod = stack.some((frame) => frame.kind === 'test-mod')
     if (pendingTestMod && /^mod\s+[A-Za-z0-9_]+/.test(line) && line.includes('{')) {
       updateRustStack(cleanLine, stack, { kind: 'test-mod' })
       pendingTestMod = false
       pendingAttrs = []
       continue
     }
-    if (inTestMod) {
+    if (stack.some((frame) => frame.kind === 'test-mod')) {
       updateRustStack(cleanLine, stack)
       pendingAttrs = []
       continue
     }
+
+    const pendingFrame = onLine({ cleanLines, lineIndex, cleanLine, line, stack, pendingAttrs }) ?? null
+    if (line.length > 0 && !line.startsWith('#')) {
+      pendingAttrs = []
+      pendingTestMod = false
+    }
+    updateRustStack(cleanLine, stack, pendingFrame)
+  }
+}
+
+function parseRustBindingSource(source, mode, surface) {
+  walkRustNonTestSource(source, ({ cleanLines, lineIndex, line, stack, pendingAttrs }) => {
+    const modeAttrs = pendingAttrs.filter((a) => a.startsWith(mode))
+    let pendingImpl = null
 
     const implStart = line.match(/^impl(?:<[^>]*>)?\s+([A-Za-z0-9_]+)/)
     if (implStart != null && line.includes('{')) {
       pendingImpl = {
         kind: 'impl',
         name: implStart[1],
-        binding: hasBindingAttr(pendingAttrs, mode),
+        binding: hasBindingAttr(modeAttrs, mode),
       }
     }
 
     const classMatch = line.match(/^pub\s+(?:struct|enum)\s+([A-Za-z0-9_]+)/)
-    if (classMatch != null && hasBindingAttr(pendingAttrs, mode) && !hasAttrFlag(pendingAttrs, 'object')) {
+    if (classMatch != null && hasBindingAttr(modeAttrs, mode) && !hasAttrFlag(modeAttrs, 'object')) {
       if (line.startsWith('pub enum ')) surface.values.add(classMatch[1])
       else ensureClass(surface, classMatch[1])
-      pendingAttrs = []
     }
 
     const functionMatch = line.match(/^pub\s+(?:async\s+)?fn\s+([A-Za-z0-9_]+)/)
     const implInfo = currentRustImpl(stack)
     const hasFunctionBinding =
-      hasBindingAttr(pendingAttrs, mode) || (mode === 'wasm_bindgen' && implInfo?.binding)
-    if (functionMatch != null && hasFunctionBinding) {
+      hasBindingAttr(modeAttrs, mode) || (mode === 'wasm_bindgen' && implInfo?.binding)
+    if (functionMatch != null && hasFunctionBinding && !hasAttrFlag(modeAttrs, 'constructor')) {
       const rustName = functionMatch[1]
-      if (!hasAttrFlag(pendingAttrs, 'constructor')) {
-        const name = jsNameFrom(pendingAttrs, rustName, mode)
-        if (implInfo == null) {
-          surface.values.add(name)
-        } else {
-          const classMembers = ensureClass(surface, implInfo.name)
-          const signature = rustFunctionSignature(cleanLines, lineIndex)
-          const isStatic = hasAttrFlag(pendingAttrs, 'factory') || !/\bself\b/.test(signature)
-          ;(isStatic ? classMembers.statics : classMembers.instance).add(name)
-        }
+      const name = jsNameFrom(modeAttrs, rustName, mode)
+      if (implInfo == null) {
+        surface.values.add(name)
+      } else {
+        const classMembers = ensureClass(surface, implInfo.name)
+        const signature = rustFunctionSignature(cleanLines, lineIndex)
+        const isStatic = hasAttrFlag(modeAttrs, 'factory') || !/\bself\b/.test(signature)
+        ;(isStatic ? classMembers.statics : classMembers.instance).add(name)
       }
-      pendingAttrs = []
-    } else if (line.length > 0 && !line.startsWith('#')) {
-      pendingAttrs = []
-      pendingTestMod = false
     }
 
-    updateRustStack(cleanLine, stack, pendingImpl)
-    pendingImpl = null
-  }
+    return pendingImpl
+  })
 }
 
 function currentRustImpl(stack) {
@@ -506,36 +516,17 @@ function rustCorePublicFunctions(directory) {
   const items = []
   for (const filePath of readRustFiles(directory)) {
     const relative = path.relative(directory, filePath).replace(/\\/g, '/')
-    const clean = stripRustCommentsAndStrings(fs.readFileSync(filePath, 'utf8'))
-    const lines = clean.split(/\r?\n/)
-    const stack = []
-    let pendingTestMod = false
-    for (const rawLine of lines) {
-      const line = rawLine.trim()
-      if (/^#\[cfg\([^)]*\btest\b/.test(line)) {
-        pendingTestMod = true
-        updateRustStack(rawLine, stack)
-        continue
+    walkRustNonTestSource(fs.readFileSync(filePath, 'utf8'), ({ cleanLine }) => {
+      const match = cleanLine.match(/^\s*pub\s+(?:async\s+)?fn\s+([A-Za-z0-9_]+)/)
+      if (match) {
+        items.push({
+          key: `${relative}#${match[1]}`,
+          file: relative,
+          rustName: match[1],
+          jsName: snakeToCamel(match[1]),
+        })
       }
-      if (pendingTestMod && /^mod\s+[A-Za-z0-9_]+/.test(line) && line.includes('{')) {
-        updateRustStack(rawLine, stack, { kind: 'test-mod' })
-        pendingTestMod = false
-        continue
-      }
-      if (!stack.some((f) => f.kind === 'test-mod')) {
-        const match = rawLine.match(/^\s*pub\s+(?:async\s+)?fn\s+([A-Za-z0-9_]+)/)
-        if (match) {
-          items.push({
-            key: `${relative}#${match[1]}`,
-            file: relative,
-            rustName: match[1],
-            jsName: snakeToCamel(match[1]),
-          })
-        }
-      }
-      if (line.length > 0 && !line.startsWith('#')) pendingTestMod = false
-      updateRustStack(rawLine, stack)
-    }
+    })
   }
   return items
 }

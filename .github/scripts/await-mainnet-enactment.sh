@@ -73,13 +73,14 @@ finish() {
   exit 0
 }
 
-# Prints the commit vSPEC names, nothing when the tag does not exist, and
-# fails when GitHub cannot say.
+# L2: reuse shared lightweight Git tag verifier in gh-api-retry.sh.
+# Prints the commit vSPEC names, nothing when the tag does not exist (HTTP 404),
+# and fails when GitHub cannot say or the tag is not a lightweight commit tag.
 tag_commit() {
-  local json rc=0
-  if json=$(GH_API_RETRY_ATTEMPTS=1 gh_api_optional "repos/$GITHUB_REPOSITORY/git/ref/tags/v$SPEC"); then
-    jq -er 'select(.object.type == "commit") | .object.sha' <<<"$json"
-    return
+  local sha rc=0
+  if sha=$(GH_API_RETRY_ATTEMPTS=1 gh_resolve_lightweight_tag "v$SPEC"); then
+    printf '%s\n' "$sha"
+    return 0
   else
     rc=$?
   fi
@@ -111,8 +112,19 @@ main_every="${MAIN_EVERY:-30}"
 [[ "$main_every" =~ ^[1-9][0-9]*$ ]] || { echo "MAIN_EVERY must be a positive integer" >&2; exit 2; }
 propose_succeeded=false
 polls=0
+rpc_dl=""
+gh_dl=""
+if [ "$wait_minutes" -gt 0 ]; then
+  rpc_dl="$deadline"
+  gh_dl="$deadline"
+fi
 while :; do
-  if runtime=$("$runtime_probe"); then
+  # L8: never start another poll or return live=true past the configured deadline.
+  if [ "$polls" -gt 0 ] && [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "::error::spec $SPEC is not live on mainnet after $wait_minutes minutes. When it goes live, the scheduled watcher asks for the PyPI and docs approval itself; you can also dispatch watch-mainnet-release.yml (for as long as spec $SPEC is the mainnet runtime) or re-run the failed jobs of this run (within 30 days, when no newer train is running)." >&2
+    exit 1
+  fi
+  if runtime=$(SUBSTRATE_RPC_DEADLINE="$rpc_dl" "$runtime_probe"); then
     chain_spec=$(sed -n 's/^spec_version=//p' <<<"$runtime")
     chain_hash=$(sed -n 's/^code_hash=//p' <<<"$runtime")
     if [[ "$chain_spec" =~ ^[0-9]+$ ]]; then
@@ -122,11 +134,15 @@ while :; do
       if [ "$chain_spec" -eq "$SPEC" ]; then
         # The tag decides whose release this is. A stale train at the live
         # spec (same spec_version, different wasm, no bump) is not an error.
-        if tag=$(tag_commit); then
+        if tag=$(GH_API_DEADLINE="$gh_dl" tag_commit); then
           [ "$tag" = "$RELEASE_SHA" ] \
             || finish false "v$SPEC names ${tag:-no commit}, not $RELEASE_SHA; this train is not the release."
           if [ "$chain_hash" != "$expected_hash" ]; then
             echo "::error::mainnet runs spec $SPEC with code hash $chain_hash, not this train's $expected_hash; refusing to publish." >&2
+            exit 1
+          fi
+          if [ "$(date +%s)" -gt "$deadline" ]; then
+            echo "::error::spec $SPEC became visible only after the configured deadline ($wait_minutes minutes)." >&2
             exit 1
           fi
           finish true "mainnet finalized spec $SPEC ($chain_hash) built from $RELEASE_SHA."
@@ -143,7 +159,7 @@ while :; do
   # Once the proposal job has succeeded it cannot change again in this
   # attempt, so stop spending API calls on it.
   if [ "$propose_succeeded" != true ]; then
-    if state=$(propose_state); then
+    if state=$(GH_API_DEADLINE="$gh_dl" propose_state); then
       read -r job_status job_conclusion submit_conclusion <<<"${state:-- - -}"
       case "$job_status $job_conclusion" in
         "completed success") propose_succeeded=true ;;
@@ -166,7 +182,7 @@ while :; do
   fi
 
   if (( polls % main_every == 0 )) \
-    && newer=$(main_spec) && [[ "$newer" =~ ^[0-9]+$ ]] && [ "$newer" -gt "$SPEC" ]; then
+    && newer=$(GH_API_DEADLINE="$gh_dl" main_spec) && [[ "$newer" =~ ^[0-9]+$ ]] && [ "$newer" -gt "$SPEC" ]; then
     echo "::warning::main now carries spec $newer, so a newer train is queued behind this one and this job stops waiting. If spec $SPEC still goes live on mainnet, the scheduled watcher asks for the PyPI and docs approval itself."
     finish false "stopped waiting for spec $SPEC."
   fi

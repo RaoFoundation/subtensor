@@ -23,6 +23,7 @@ on:
       - ".github/scripts/deploy/sdk-build-requirements.txt"
       - ".github/scripts/install-rust-toolchain.sh"
       - ".github/scripts/install-tool.sh"
+      - ".github/scripts/release_archive.py"
       - ".github/scripts/run-in-manylinux.sh"
       - ".github/scripts/sdk-build-key.py"
       - ".github/scripts/target-source-mtimes.py"
@@ -67,7 +68,7 @@ jobs:
           inputs=$(python3 .github/scripts/sdk-build-key.py wheel)
           workflows=$(
             {
-              cat .github/workflows/build-core-wheels.yml .github/workflows/check-core-wheels.yml .github/scripts/target-source-mtimes.py .github/scripts/run-in-manylinux.sh .github/scripts/install-rust-toolchain.sh
+              cat .github/workflows/build-core-wheels.yml .github/workflows/check-core-wheels.yml .github/scripts/target-source-mtimes.py .github/scripts/run-in-manylinux.sh .github/scripts/install-rust-toolchain.sh .github/scripts/release_archive.py
               jq -r '.targets[] | select(.os[0] == "linux") | "\(.platformArchABI)=\(.manylinuxImage)"' .github/scripts/ts-targets.json | LC_ALL=C sort
             } | sha256sum | cut -c1-16
           )

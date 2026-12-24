@@ -29,6 +29,7 @@ for attempt in $(seq 1 "$attempts"); do
       echo "::error::Job deadline reached before PyPI exposed the complete attested release." >&2
       exit 1
     fi
+    check_cmd+=(--deadline "$deadline")
     if command -v timeout >/dev/null 2>&1; then
       check_cmd=(timeout "$rem" "${check_cmd[@]}")
     fi

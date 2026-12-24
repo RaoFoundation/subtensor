@@ -77,10 +77,13 @@ _gh_exec_with_retry() {
   shift
   local delay="${GH_API_RETRY_DELAY:-2}" max_attempts="${GH_API_RETRY_ATTEMPTS:-3}" dl="${GH_API_DEADLINE:-}"
   local api_timeout out_file="" max_bytes="" endpoint="" sdir=""
+  local extra_gh_args=()
   if [ "$mode" = "download" ]; then
     endpoint="${1:?endpoint required}"
     out_file="${2:?output path required}"
     max_bytes="${3:?max bytes required}"
+    shift 3
+    extra_gh_args=("$@")
     api_timeout="${GH_API_TIMEOUT:-120}"
     sdir=$(_gh_retry_script_dir)
   else
@@ -113,7 +116,9 @@ _gh_exec_with_retry() {
     rc=0
     if [ "$mode" = "download" ]; then
       rm -f "$out_file"
-      local gh_cmd=(gh api "$endpoint")
+      local gh_cmd=(gh api)
+      [ "${#extra_gh_args[@]}" -gt 0 ] && gh_cmd+=("${extra_gh_args[@]}")
+      gh_cmd+=("$endpoint")
       if command -v timeout >/dev/null 2>&1; then
         gh_cmd=(timeout "$eff_timeout" "${gh_cmd[@]}")
       fi
@@ -224,6 +229,44 @@ gh_api_optional() {
   return "$rc"
 }
 
+# L2: resolve and validate a lightweight Git commit tag (exit 0 + prints 40-hex sha | 10 = HTTP 404 | 11 = annotated/invalid tag | other = API error).
+gh_resolve_lightweight_tag() {
+  local tag="${1:?tag required}" json rc=0 obj_type sha
+  : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+  if json=$(gh_api_optional "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"); then
+    :
+  else
+    rc=$?
+    return "$rc"
+  fi
+  obj_type=$(jq -r '.object.type // ""' <<<"$json")
+  if [ "$obj_type" != "commit" ]; then
+    echo "::error::release tag $tag must be a lightweight Git tag pointing to a commit (got type '${obj_type:-missing}')." >&2
+    return 11
+  fi
+  sha=$(jq -r '.object.sha // ""' <<<"$json")
+  if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::error::release tag $tag returned invalid commit sha '${sha:-empty}'." >&2
+    return 11
+  fi
+  printf '%s\n' "$sha"
+}
+
+# L2: verify a lightweight Git tag exists and points to EXPECTED_SHA.
+gh_verify_lightweight_tag() {
+  local tag="${1:?tag required}" expected_sha="${2:?expected sha required}" sha rc=0
+  sha=$(gh_resolve_lightweight_tag "$tag") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    [ "$rc" -eq 10 ] && echo "::error::release tag $tag not found." >&2
+    return "$rc"
+  fi
+  if [ "$sha" != "$expected_sha" ]; then
+    echo "::error::release tag $tag points at $sha, not expected commit $expected_sha." >&2
+    return 12
+  fi
+  printf '%s\n' "$sha"
+}
+
 # L16 + L5: stream `gh api ENDPOINT` directly to OUT_FILE through `release_archive.py stream-cap`
 # using the shared retry/timeout/deadline engine without duplicating the ZIP in a stdout buffer.
 gh_download_bounded() {
@@ -250,7 +293,7 @@ _gh_dedup_runs_ndjson() {
 }
 
 # M1 + M5 + M9: validate each page has numeric `total_count` and array `$field` (`workflow_runs`, `jobs`, or `artifacts`),
-# returning `page_tc raw_count` (never silently accepting malformed JSON).
+# returning `min_tc max_tc raw_count` (never silently accepting malformed JSON or mid-pass total_count drift).
 _gh_validate_collection_pages() {
   local field="$1"
   jq -r --arg f "$field" "${JQ_PAGES} "'
@@ -258,83 +301,60 @@ _gh_validate_collection_pages() {
     | if ($ps | length) == 0 or any($ps[]; type != "object" or (.total_count | type) != "number" or (.[$f] | type) != "array") then
         error("malformed " + $f + " response")
       else
-        "\([$ps[].total_count] | max) \([$ps[][$f][]] | length)"
+        "\([$ps[].total_count] | min) \([$ps[].total_count] | max) \([$ps[][$f][]] | length)"
       end
   '
 }
 
 # H3 + H5 + M1 + M5 + M9: single shared page-reconciliation helper used across workflow_runs,
-# jobs, and artifacts. Prefers a consistent single-attempt snapshot (`cur_distinct >= page_tc`,
-# emitting ONLY that fresh attempt so deleted/moved attempt-1 items can never linger); only
-# merges across retries when `page_tc` did not shrink (`page_tc >= prev_tc`), always keeping
-# the LATEST observation per `.id`.
+# jobs, and artifacts. Requires a SINGLE internally consistent pagination pass (`min_tc == max_tc`
+# and `cur_distinct >= max_tc`) — never unions items across attempts so constant-count item
+# replacement cannot mask an omission or retain stale deleted entries.
 # Returns: 0 = reconciled | 3 = >=1000 saturation | 4 = persistent drift | 124 = deadline | other = API error
 _gh_fetch_reconciled_collection() {
   local ep="$1" field="$2" out_ndjson="$3" label="$4" branch_filter="${5:-}"
-  local attempt raw rc page_tc raw_cnt prev_tc cur_file union_file cur_distinct union_distinct
-  union_file=$(mktemp)
+  local attempt raw rc min_tc page_tc raw_cnt cur_file cur_distinct
   cur_file=$(mktemp)
   page_tc=0
-  prev_tc=0
-  union_distinct=0
+  cur_distinct=0
   for attempt in 1 2 3; do
     rc=0
     raw=$(gh_api --paginate --slurp "$ep") || rc=$?
     if [ "$rc" -ne 0 ]; then
-      rm -f "$union_file" "$cur_file"
+      rm -f "$cur_file"
       return "$rc"
     fi
-    if ! read -r page_tc raw_cnt < <(_gh_validate_collection_pages "$field" <<<"$raw"); then
-      rm -f "$union_file" "$cur_file"
+    if ! read -r min_tc page_tc raw_cnt < <(_gh_validate_collection_pages "$field" <<<"$raw"); then
+      rm -f "$cur_file"
       return 2
     fi
     if [ "$page_tc" -ge 1000 ] || [ "$raw_cnt" -ge 1000 ]; then
-      rm -f "$union_file" "$cur_file"
+      rm -f "$cur_file"
       return 3
     fi
     : >"$cur_file"
     if ! jq -c --arg f "$field" "${JQ_PAGES} pages | .[\$f][]" <<<"$raw" >"$cur_file"; then
-      rm -f "$union_file" "$cur_file"
+      rm -f "$cur_file"
       return 2
     fi
     if ! cur_distinct=$(jq -s 'unique_by(.id) | length' "$cur_file"); then
-      rm -f "$union_file" "$cur_file"
+      rm -f "$cur_file"
       return 2
     fi
-    # M1: if this single attempt is already complete, emit ONLY this fresh snapshot.
-    if [ "$cur_distinct" -ge "$page_tc" ]; then
+    # M1: accept ONLY a single complete, internally consistent snapshot (`min_tc == page_tc`
+    # and `cur_distinct >= page_tc`), emitting ONLY that fresh attempt.
+    if [ "$min_tc" -eq "$page_tc" ] && [ "$cur_distinct" -ge "$page_tc" ]; then
       if [ -n "$branch_filter" ]; then
-        jq -c --arg br "$branch_filter" -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[] | select(.head_branch == $br)' "$cur_file" >>"$out_ndjson" || { rm -f "$union_file" "$cur_file"; return 2; }
+        jq -c --arg br "$branch_filter" -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[] | select(.head_branch == $br)' "$cur_file" >>"$out_ndjson" || { rm -f "$cur_file"; return 2; }
       else
-        jq -c -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[]' "$cur_file" >>"$out_ndjson" || { rm -f "$union_file" "$cur_file"; return 2; }
+        jq -c -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[]' "$cur_file" >>"$out_ndjson" || { rm -f "$cur_file"; return 2; }
       fi
-      rm -f "$union_file" "$cur_file"
-      return 0
-    fi
-    # M1: if total_count shrank (items moved/deleted), reset union so stale attempt-1 items
-    # cannot falsely satisfy the smaller count while a newer item is missing.
-    if [ "$attempt" -gt 1 ] && [ "$page_tc" -lt "$prev_tc" ]; then
-      cp "$cur_file" "$union_file"
-    else
-      cat "$cur_file" >>"$union_file"
-    fi
-    prev_tc="$page_tc"
-    if ! union_distinct=$(jq -s 'unique_by(.id) | length' "$union_file"); then
-      rm -f "$union_file" "$cur_file"
-      return 2
-    fi
-    if [ "$union_distinct" -ge "$page_tc" ]; then
-      if [ -n "$branch_filter" ]; then
-        jq -c --arg br "$branch_filter" -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[] | select(.head_branch == $br)' "$union_file" >>"$out_ndjson" || { rm -f "$union_file" "$cur_file"; return 2; }
-      else
-        jq -c -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[]' "$union_file" >>"$out_ndjson" || { rm -f "$union_file" "$cur_file"; return 2; }
-      fi
-      rm -f "$union_file" "$cur_file"
+      rm -f "$cur_file"
       return 0
     fi
   done
-  echo "::warning::Persistent ${field} pagination drift for ${label} (distinct=${union_distinct}, total_count=${page_tc})." >&2
-  rm -f "$union_file" "$cur_file"
+  echo "::warning::Persistent ${field} pagination drift for ${label} (distinct=${cur_distinct}, total_count=${page_tc})." >&2
+  rm -f "$cur_file"
   return 4
 }
 
@@ -646,6 +666,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   case "${1:-}" in
     --gh-retry) shift; gh_retry "$@" ;;
     --api-optional) shift; gh_api_optional "$@" ;;
+    --resolve-lightweight-tag) shift; gh_resolve_lightweight_tag "$@" ;;
+    --verify-lightweight-tag) shift; gh_verify_lightweight_tag "$@" ;;
     --workflow-run) shift; gh_workflow_run "$@" ;;
     --download-bounded) shift; gh_download_bounded "$@" ;;
     --jq) shift; gh_api_jq "$@" ;;
