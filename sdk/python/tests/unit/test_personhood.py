@@ -5,12 +5,19 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from eth_abi import decode as abi_decode
+from eth_abi import encode as abi_encode
 
 from bittensor import Client
+from bittensor._transport.runtime_api import (
+    decode_runtime_api_result,
+    encode_runtime_api_params,
+)
 from bittensor.balance import Balance
 from bittensor.error_descriptions import DESCRIPTIONS
 from bittensor.error_map import NAME_TO_CODE, ErrorCode
 from bittensor.evm import precompiles
+from bittensor.evm.addresses import pubkey_to_ss58, ss58_to_pubkey
 from bittensor.hashed import descriptor_value
 from bittensor.intents import (
     AttestPersonhood,
@@ -23,6 +30,7 @@ from bittensor.reads import Attestation
 from bittensor.receiving import receiving_address
 from bittensor.result import BittensorError
 from bittensor.sp_core import CRYPTO_HASHED, Keypair
+from tests.conftest import golden_codec
 from tests.harness.fake_substrate import FakeSubstrate
 from tests.harness.samples import ALICE, ALICE_HOT, BOB, BOB_HOT, dev_wallet
 
@@ -357,6 +365,243 @@ class TestPersonhoodReads:
             (BOB, True, PERSON_B),
             (ALICE, False, PERSON_A),
         ]
+
+
+PROVIDER = "0x" + "ab" * 20
+MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
+ETH_CALL = ("EthereumRuntimeRPCApi", "call")
+NOT_LINKED = (True, bytes(32))
+ALICE_ID = ss58_to_pubkey(ALICE)
+BOB_ID = ss58_to_pubkey(BOB)
+
+RETURNED = b"\x00\x01"  # ExitReason::Succeed(Returned)
+STOPPED = b"\x00\x00"  # ExitReason::Succeed(Stopped)
+OUT_OF_GAS = b"\x01\x09"  # ExitReason::Error(OutOfGas)
+REVERTED = b"\x02\x00"  # ExitReason::Revert(Reverted)
+
+
+def _scale_bytes(data: bytes) -> bytes:
+    return golden_codec().encode_compact(len(data)) + data
+
+
+def _evm_result(exit_reason: bytes, output: bytes = b"") -> dict:
+    """The runtime's answer to an EVM call, decoded by the real codec."""
+    used_gas, no_weight_info, no_logs = bytes(64), b"\x00", b"\x00"
+    raw = b"\x00" + exit_reason + _scale_bytes(output) + used_gas + no_weight_info + no_logs
+    return decode_runtime_api_result(golden_codec(), *ETH_CALL, raw)
+
+
+class _ContractChain(FakeSubstrate):
+    """A chain where Multicall3 reaches one provider contract.
+
+    ``answers`` maps a coldkey to the contract's ``(success, returned bytes)``; every
+    other coldkey is not linked. ``asked`` records the coldkeys of each call. The head
+    moves on after every runtime call, so a read that does not pin its block shows.
+    """
+
+    def __init__(self, answers: dict[str, tuple[bool, bytes]]):
+        super().__init__()
+        self.answers = {ss58_to_pubkey(ck): answer for ck, answer in answers.items()}
+        self.asked: list[list[str]] = []
+        self.pinned: list[str] = []
+        self.params: list[list] = []
+        self.returned: list[str] = []
+
+    async def runtime_call(self, api, method, params, block_hash=None):
+        self.pinned.append(block_hash)
+        self.block += 1
+        if (api, method) != ETH_CALL:
+            return await super().runtime_call(api, method, params, block_hash)
+        self.params.append(params)
+        calldata = bytes.fromhex(params[2][2:])
+        assert calldata[:4].hex() == "82ad56cb"  # aggregate3((address,bool,bytes)[])
+        (questions,) = abi_decode(["(address,bool,bytes)[]"], calldata[4:])
+        coldkeys = []
+        for target, allow_failure, question in questions:
+            assert (target, allow_failure) == (PROVIDER, True)
+            assert question[:4].hex() == "7df7a218"  # personOf(bytes32)
+            coldkeys.append("0x" + question[4:].hex())
+        self.asked.append(coldkeys)
+        answers = [self.answers.get(ck, NOT_LINKED) for ck in coldkeys]
+        result = _evm_result(RETURNED, abi_encode(["(bool,bytes)[]"], [answers]))
+        self.returned.append(result["Ok"]["value"])
+        return result
+
+
+class TestPersonhoodContractProvider:
+    def test_attestation_asks_the_contract(self):
+        substrate = _ContractChain({ALICE: (True, bytes.fromhex(PERSON_A[2:]))})
+        # A row under the same coldkey must not be mixed in.
+        substrate.seed(
+            "Personhood",
+            "Attestations",
+            [ALICE, ALICE],
+            {"person_id": PERSON_B, "expires_at": None, "deposit": 1_000_000},
+        )
+        client = Client(substrate=substrate)
+
+        linked = asyncio.run(client.identity.attestation(PROVIDER, ALICE))
+        assert linked == Attestation(
+            attester=PROVIDER,
+            coldkey=ALICE,
+            person_id=PERSON_A,
+            expires_at=None,
+            valid=True,
+            deposit=None,
+        )
+        assert asyncio.run(client.identity.attestation(PROVIDER, BOB)) is None
+        assert substrate.asked == [[ALICE_ID], [BOB_ID]]
+
+    def test_the_call_encodes_to_what_the_runtime_takes(self):
+        substrate = _ContractChain({})
+        asyncio.run(Client(substrate=substrate).identity.attestation(PROVIDER, ALICE))
+        question = bytes.fromhex("7df7a218" + ALICE_ID[2:])
+        calldata = bytes.fromhex("82ad56cb") + abi_encode(
+            ["(address,bool,bytes)[]"], [[(PROVIDER, True, question)]]
+        )
+        expected = [
+            bytes(20),  # from
+            bytes.fromhex(MULTICALL3[2:]),  # to
+            _scale_bytes(calldata),
+            bytes(32),  # value
+            (50_000_000).to_bytes(32, "little"),  # gas limit
+            bytes(3),  # no fees and no nonce
+            bytes(1),  # not an estimate
+            bytes(2),  # no access list and no authorization list
+        ]
+        encoded = encode_runtime_api_params(golden_codec(), *ETH_CALL, substrate.params[0])
+        assert encoded.removeprefix("0x") == b"".join(expected).hex()
+
+    def test_subnet_is_answered_in_one_call(self):
+        substrate = _ContractChain({ALICE: (True, bytes.fromhex(PERSON_A[2:]))})
+        substrate.seed_runtime(
+            "NeuronInfoRuntimeApi",
+            "get_neurons_lite",
+            [
+                _neuron(0, ALICE_HOT, ALICE),
+                _neuron(1, BOB_HOT, ALICE),
+                _neuron(2, CHARLIE, BOB),
+            ],
+        )
+        client = Client(substrate=substrate)
+
+        rows = asyncio.run(client.identity.subnet_personhood(1, PROVIDER))
+        assert [(r["uid"], r["valid"], r["person_id"], r["expires_at"]) for r in rows] == [
+            (0, True, PERSON_A, None),
+            (1, True, PERSON_A, None),
+            (2, False, None, None),
+        ]
+        assert substrate.asked == [[ALICE_ID, BOB_ID]]
+
+    @pytest.mark.parametrize("block", [None, 90])
+    def test_a_long_list_is_split_and_stays_at_one_block(self, block):
+        coldkeys = [pubkey_to_ss58("0x" + f"{i:064x}") for i in range(1, 301)]
+        substrate = _ContractChain({coldkeys[299]: (True, bytes.fromhex(PERSON_A[2:]))})
+        substrate.seed_runtime(
+            "NeuronInfoRuntimeApi",
+            "get_neurons_lite",
+            [_neuron(uid, ALICE_HOT, ck) for uid, ck in enumerate(coldkeys)],
+        )
+        client = Client(substrate=substrate)
+        head = substrate.block
+        rows = asyncio.run(client.identity.subnet_personhood(1, PROVIDER, block=block))
+        assert [len(asked) for asked in substrate.asked] == [256, 44]
+        assert [r["uid"] for r in rows if r["valid"]] == [299]
+        # The neurons and both calls to the contract are read at the same block.
+        assert substrate.pinned == [f"0x{block or head:064x}"] * 3
+
+    @pytest.mark.parametrize(
+        ("person_id", "as_text"),
+        [
+            pytest.param("0x" + "11" * 32, True, id="one-byte-characters"),
+            pytest.param("0x" + "c3a9" * 16, True, id="two-byte-characters"),
+            pytest.param("0x" + "ff" * 32, False, id="not-text"),
+        ],
+    )
+    def test_person_id_survives_both_forms_the_codec_returns(self, person_id: str, as_text: bool):
+        substrate = _ContractChain({ALICE: (True, bytes.fromhex(person_id[2:]))})
+        client = Client(substrate=substrate)
+        linked = asyncio.run(client.identity.attestation(PROVIDER, ALICE))
+        assert substrate.returned[0].startswith("0x") is not as_text
+        assert linked is not None and linked.person_id == person_id
+
+    @pytest.mark.parametrize(
+        "coldkey",
+        [
+            pytest.param(ALICE, id="ss58"),
+            pytest.param(ALICE_ID, id="hex"),
+            pytest.param(bytes.fromhex(ALICE_ID[2:]), id="bytes"),
+        ],
+    )
+    def test_a_coldkey_is_taken_in_every_form_a_row_read_takes(self, coldkey):
+        substrate = _ContractChain({ALICE: (True, bytes.fromhex(PERSON_A[2:]))})
+        client = Client(substrate=substrate)
+        by_ck = asyncio.run(client.identity.attestations_for_coldkeys(PROVIDER, [coldkey]))
+        assert substrate.asked == [[ALICE_ID]]
+        assert by_ck[coldkey].person_id == PERSON_A
+
+    @pytest.mark.parametrize("coldkey", ["0x1234", b"\x01" * 31, "not-an-address"])
+    def test_a_malformed_coldkey_is_refused_before_the_call(self, coldkey):
+        substrate = _ContractChain({})
+        client = Client(substrate=substrate)
+        with pytest.raises(ValueError):
+            asyncio.run(client.identity.attestations_for_coldkeys(PROVIDER, [coldkey]))
+        assert substrate.asked == []
+
+    @pytest.mark.parametrize(
+        "attester",
+        [
+            pytest.param(ALICE_ID, id="hex"),
+            pytest.param(bytes.fromhex(ALICE_ID[2:]), id="bytes"),
+        ],
+    )
+    def test_a_raw_account_id_still_reads_rows(self, attester):
+        substrate = _ContractChain({})
+        row = {"person_id": PERSON_B, "expires_at": None, "deposit": 1_000_000}
+        substrate.seed("Personhood", "Attestations", [attester, BOB], row)
+        substrate.seed_map("Personhood", "Attestations", [((attester, BOB), row)])
+        client = Client(substrate=substrate)
+        single = asyncio.run(client.identity.attestation(attester, BOB))
+        by_ck = asyncio.run(client.identity.attestations_for_coldkeys(attester, [BOB]))
+        listed = asyncio.run(client.identity.attester_attestations(attester))
+        assert single.person_id == by_ck[BOB].person_id == listed[0]["person_id"] == PERSON_B
+        assert substrate.asked == []
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param((False, b""), id="the-contract-reverted"),
+            pytest.param((True, b""), id="no-contract-at-the-address"),
+            pytest.param((True, b"\x01" * 20), id="too-short"),
+            pytest.param((True, b"\x01" * 64), id="too-long"),
+        ],
+    )
+    def test_a_broken_answer_is_an_error_not_an_unlinked_coldkey(self, answer):
+        client = Client(substrate=_ContractChain({BOB: answer}))
+        with pytest.raises(ValueError, match="did not answer personOf"):
+            asyncio.run(client.identity.attestations_for_coldkeys(PROVIDER, [ALICE, BOB]))
+
+    @pytest.mark.parametrize(
+        ("result", "message"),
+        [
+            pytest.param({"Err": "Other"}, "failed", id="the-node-refused"),
+            pytest.param(None, "failed", id="nothing-came-back"),
+            pytest.param(_evm_result(OUT_OF_GAS), "OutOfGas", id="out-of-gas"),
+            pytest.param(_evm_result(REVERTED), "Reverted", id="reverted"),
+            pytest.param(_evm_result(STOPPED), "no Multicall3", id="no-code"),
+        ],
+    )
+    def test_a_failed_call_is_an_error_not_an_unlinked_coldkey(self, result, message):
+        substrate = FakeSubstrate()
+        substrate.seed_runtime(*ETH_CALL, result)
+        client = Client(substrate=substrate)
+        with pytest.raises(ValueError, match=message):
+            asyncio.run(client.identity.attestation(PROVIDER, ALICE))
+
+    def test_listing_a_contract_is_refused(self):
+        client = Client(substrate=FakeSubstrate())
+        with pytest.raises(ValueError, match="is a contract"):
+            asyncio.run(client.identity.attester_attestations(PROVIDER))
 
 
 class TestPersonhoodCatalogAndErrors:
