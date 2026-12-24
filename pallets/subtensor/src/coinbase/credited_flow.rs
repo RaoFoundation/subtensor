@@ -221,7 +221,9 @@ impl<T: Config> Pallet<T> {
             FlowNet::<T>::get(net),
             now.0.saturating_sub(FlowNetLast::<T>::get(net)),
         );
-        let u = aggregate.withheld.saturating_add(aggregate.covers);
+        // A cover only reverses its own opening debit, so it does not mature.
+        // `covers` still counts toward the short open-interest cap.
+        let u = aggregate.withheld;
         (
             n,
             u,
@@ -273,7 +275,8 @@ impl<T: Config> Pallet<T> {
         }
     }
     /// Cash-borrow long repayment: credits `FlowNet` by `min(paid, scaled(decayed_principal,
-    /// FlowCoverCapBps))` ONLY without touching `U`.
+    /// FlowCoverCapBps))` ONLY without touching `U`. Cover credit never exceeds 100% of the
+    /// remaining opening debit (`FlowCoverCapBps` is clamped to `<= 10_000`).
     pub fn flow_borrow_repay(net: NetUid, paid: u64, principal: u64, opened: U64F64) {
         if !FlowNet::<T>::contains_key(net) {
             return;
@@ -282,7 +285,7 @@ impl<T: Config> Pallet<T> {
         let remaining = decay_net(i128::from(principal), now.saturating_sub(opened));
         let credit = paid.min(scaled(
             u64::try_from(remaining).unwrap_or_default(),
-            FlowCoverCapBps::<T>::get(),
+            FlowCoverCapBps::<T>::get().min(10_000),
         ));
         if credit > 0 {
             Self::update_net(net, i128::from(credit));
@@ -320,8 +323,11 @@ impl<T: Config> Pallet<T> {
             FlowPendingCoverBps::<T>::get(),
         )
     }
-    /// Short cover/default: buy-like `+C` to `N` and `+C` to `U.covers` under the
-    /// decayed opening-proceeds cap.
+    /// Short cover/default: credits `+C` to `N` (restoring `R`) and records `+C` in
+    /// `U.covers` under the decayed opening-proceeds cap for the short open-interest
+    /// limit. Cover credit never exceeds 100% of the remaining opening debit
+    /// (`FlowCoverCapBps` is clamped to `<= 10_000`). Covers do not enter reported `U`
+    /// or subtract from `R`.
     pub fn flow_cover(net: NetUid, paid: u64, proceeds: u64, opened: U64F64) {
         if !FlowNet::<T>::contains_key(net) {
             return;
@@ -330,7 +336,8 @@ impl<T: Config> Pallet<T> {
         let remaining = decay_net(i128::from(proceeds), now.0.saturating_sub(opened));
         let credit = paid.min(scaled(
             u64::try_from(remaining).unwrap_or_default(),
-            FlowCoverCapBps::<T>::get(),
+            // Never credit more than what is left of the opening debit.
+            FlowCoverCapBps::<T>::get().min(10_000),
         ));
         Self::flow_in(net, credit.into());
         FlowUnmatured::<T>::mutate(net, |a| {
