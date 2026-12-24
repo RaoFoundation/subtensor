@@ -47,14 +47,29 @@ if [[ -r "${contract_file}" ]] \
   && command -v rustup >/dev/null 2>&1 \
   && command -v cargo >/dev/null 2>&1 \
   && command -v rustc >/dev/null 2>&1; then
-  # M17: reuse shared rust-toolchain.toml reader and installed-toolchain matcher in release_archive.py.
-  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  requested_toolchain="$(python3 "${script_dir}/release_archive.py" rust-toolchain-channel rust-toolchain.toml 2>/dev/null || true)"
-  installed_toolchain=""
-  if [[ -n "${requested_toolchain}" ]]; then
-    installed_toolchain="$(rustup toolchain list 2>/dev/null \
-      | python3 "${script_dir}/release_archive.py" match-rust-toolchain "${requested_toolchain}" 2>/dev/null || true)"
+  requested_toolchain=""
+  requested_toolchain_count=0
+  while IFS= read -r channel; do
+    requested_toolchain="${channel}"
+    requested_toolchain_count=$((requested_toolchain_count + 1))
+  done < <(
+    sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"[:space:]]+)".*$/\1/p' \
+      rust-toolchain.toml
+  )
+  if [[ "${requested_toolchain_count}" -ne 1 ]] \
+    || [[ ! "${requested_toolchain}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+    requested_toolchain=""
   fi
+
+  installed_toolchain=""
+  while IFS= read -r toolchain_line; do
+    candidate="${toolchain_line%% *}"
+    if [[ "${candidate}" == "${requested_toolchain}" \
+      || "${candidate}" == "${requested_toolchain}-"* ]]; then
+      installed_toolchain="${candidate}"
+      break
+    fi
+  done < <(rustup toolchain list 2>/dev/null || true)
 
   if [[ -n "${requested_toolchain}" && -n "${installed_toolchain}" ]]; then
     toolchain_ready=true

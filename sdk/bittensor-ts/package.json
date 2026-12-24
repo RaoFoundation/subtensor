@@ -64,15 +64,14 @@
   "scripts": {
     "build:native": "napi build --manifest-path native/Cargo.toml --output-dir . --platform --release --all-features --js native.cjs --dts native.generated.d.ts",
     "build:bridge": "esbuild scripts/extension-dapp.mjs --bundle --platform=browser --format=esm --minify --outfile=dist/extension-dapp.js",
-    "build:wasm": "wasm-pack build ../bittensor-core-wasm --target bundler --out-dir ../bittensor-ts/dist/wasm --out-name bittensor_core_wasm && node -e \"const fs=require('node:fs');fs.rmSync('dist/wasm/.gitignore',{force:true});fs.writeFileSync('dist/wasm/package.json','{\\\"type\\\":\\\"module\\\"}\\n')\"",
+    "build:wasm": "wasm-pack build ../bittensor-core-wasm --target bundler --out-dir ../bittensor-ts/dist/wasm --out-name bittensor_core_wasm && node -e \"require('node:fs').rmSync('dist/wasm/.gitignore', { force: true })\"",
     "build:ts": "tsc -p tsconfig.json && node scripts/generate-esm.cjs && npm run build:bridge",
     "build": "npm run build:native && npm run check:policy-catalog && npm run build:ts && npm run build:wasm && npm run check:binding-parity",
     "check": "npm run build && npm test",
     "test": "node --test test/*.test.cjs && node scripts/browser-smoke.cjs",
     "test:localnet": "BT_TS_LOCALNET=1 node --test --test-concurrency=1 test/localnet.test.cjs test/workflows-localnet.test.cjs test/release-localnet.test.cjs",
     "clean": "node scripts/clean.cjs",
-    "prepack": "node scripts/check-publish-layout.cjs && npm run build",
-    "prepublishOnly": "node scripts/check-publish-layout.cjs",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:native-parity": "npm run check:binding-parity",
     "check:binding-parity": "node scripts/check-native-parity.cjs",
@@ -106,12 +105,11 @@
   "type": "commonjs",
   "module": "dist/index.mjs",
   "dependencies": {
-    "detect-libc": "2.0.4",
     "ethers": "6.16.0",
-    "ws": "8.23.4"
+    "ws": "8.23.2"
   },
   "overrides": {
-    "ws": "8.23.4"
+    "ws": "8.23.2"
   },
   "browser": "dist/browser.mjs"
 }

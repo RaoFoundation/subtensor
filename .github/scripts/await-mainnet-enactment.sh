@@ -52,16 +52,27 @@ set -euo pipefail
 [ -s "$WASM" ] || { echo "runtime wasm $WASM is missing" >&2; exit 2; }
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-source "$script_dir/substrate-runtime-lib.sh"
-# M18: reuse shared gh-api-retry.sh helpers (reconciled /jobs pagination, bounded timeout, single retry policy).
-source "$script_dir/gh-api-retry.sh"
 wait_minutes="${WAIT_MINUTES:-1200}"
 poll_seconds="${POLL_SECONDS:-20}"
 propose_job="${PROPOSE_JOB:-Propose mainnet upgrade (multisig)}"
 submit_step="${SUBMIT_STEP:-Submit multisig proposal (CI half of deployment multisig)}"
 runtime_probe="${RUNTIME_PROBE:-$script_dir/mainnet-finalized-runtime.sh}"
 
-expected_hash=$(substrate_wasm_code_hash "$WASM") || exit 2
+# A hung GitHub call must fail one poll, not stall the loop past its
+# deadline.
+gh_api() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 60 gh api "$@"
+  else
+    gh api "$@"
+  fi
+}
+
+expected_hash="0x$(python3 -c '
+import hashlib, sys
+with open(sys.argv[1], "rb") as wasm:
+    print(hashlib.blake2b(wasm.read(), digest_size=32).hexdigest())
+' "$WASM")"
 echo "waiting for spec $SPEC with code hash $expected_hash from $RELEASE_SHA"
 
 finish() {
@@ -73,39 +84,42 @@ finish() {
   exit 0
 }
 
-# L2 + M-13: reuse shared lightweight Git tag verifier in gh-api-retry.sh.
-# Prints the commit vSPEC names, nothing when the tag does not exist (HTTP 404),
-# returns 11 on permanent annotated/non-commit tag rejection, and returns 1 on API errors.
+# Prints the commit vSPEC names, nothing when the tag does not exist, and
+# fails when GitHub cannot say.
 tag_commit() {
-  local sha rc=0
-  if sha=$(GH_API_RETRY_ATTEMPTS=1 gh_resolve_lightweight_tag "v$SPEC"); then
-    printf '%s\n' "$sha"
-    return 0
-  else
-    rc=$?
+  local json err
+  err=$(mktemp)
+  if json=$(gh_api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$SPEC" 2>"$err"); then
+    rm -f "$err"
+    jq -er 'select(.object.type == "commit") | .object.sha' <<<"$json"
+    return
   fi
-  [ "$rc" -eq 10 ] && return 0
-  [ "$rc" -eq 11 ] && return 11
+  if grep -q 'HTTP 404' "$err"; then
+    rm -f "$err"
+    return 0
+  fi
+  cat "$err" >&2
+  rm -f "$err"
   return 1
 }
 
 # Prints "<status> <conclusion> <submit-step conclusion>" for the proposal
 # job of this run's latest attempt, or nothing when the job is not listed.
-# M18: uses reconciled `/jobs` pagination via gh_list_run_jobs_reconciled.
+# The step matters because propose-mainnet can fail after the multisig is
+# already on chain (recording, manifest, artifact or pre-release steps), and
+# re-running it then cannot submit the same approval again.
 propose_state() {
-  local jobs_json
-  jobs_json=$(GH_API_RETRY_ATTEMPTS=1 gh_list_run_jobs_reconciled "$GITHUB_RUN_ID") || return 1
-  jq -r --arg name "$propose_job" --arg step "$submit_step" \
-    'first(.[]? | select(.name == $name)
-      | "\(.status) \(.conclusion // "-") \(first(.steps[]? | select(.name == $step) | .conclusion // "-") // "-")")
-     // ""' <<<"$jobs_json"
+  gh_api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+    | jq -r --arg name "$propose_job" --arg step "$submit_step" \
+      'first(.jobs[] | select(.name == $name)
+        | "\(.status) \(.conclusion // "-") \(first(.steps[]? | select(.name == $step) | .conclusion // "-") // "-")")
+       // ""'
 }
 
 main_spec() {
-  # M18 + L-10: reuse single shared spec_version parser in check-release-notes.py.
-  GH_API_RETRY_ATTEMPTS=1 gh_api -H "Accept: application/vnd.github.raw+json" \
+  gh_api -H "Accept: application/vnd.github.raw+json" \
     "repos/$GITHUB_REPOSITORY/contents/runtime/src/lib.rs?ref=main" \
-    | python3 "$script_dir/check-release-notes.py" spec --file -
+    | grep -Eo 'spec_version: *[0-9]+' | head -n 1 | grep -Eo '[0-9]+'
 }
 
 deadline=$(( $(date +%s) + wait_minutes * 60 ))
@@ -113,25 +127,10 @@ main_every="${MAIN_EVERY:-30}"
 [[ "$main_every" =~ ^[1-9][0-9]*$ ]] || { echo "MAIN_EVERY must be a positive integer" >&2; exit 2; }
 propose_succeeded=false
 polls=0
-rpc_dl=""
-gh_dl=""
-if [ "$wait_minutes" -gt 0 ]; then
-  rpc_dl="$deadline"
-  gh_dl="$deadline"
-fi
 while :; do
-  # L8: never start another poll or return live=true past the configured deadline.
-  if [ "$polls" -gt 0 ] && [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "::error::spec $SPEC is not live on mainnet after $wait_minutes minutes. When it goes live, the scheduled watcher asks for the PyPI and docs approval itself; you can also dispatch watch-mainnet-release.yml (for as long as spec $SPEC is the mainnet runtime) or re-run the failed jobs of this run (within 30 days, when no newer train is running)." >&2
-    exit 1
-  fi
-  if runtime=$(SUBSTRATE_RPC_DEADLINE="$rpc_dl" "$runtime_probe"); then
-    chain_spec=""
-    chain_hash=""
-    if substrate_parse_finalized_runtime "$runtime"; then
-      chain_spec="$SUBSTRATE_SPEC_VERSION"
-      chain_hash="$SUBSTRATE_CODE_HASH"
-    fi
+  if runtime=$("$runtime_probe"); then
+    chain_spec=$(sed -n 's/^spec_version=//p' <<<"$runtime")
+    chain_hash=$(sed -n 's/^code_hash=//p' <<<"$runtime")
     if [[ "$chain_spec" =~ ^[0-9]+$ ]]; then
       if [ "$chain_spec" -gt "$SPEC" ]; then
         finish false "mainnet runs spec $chain_spec, past $SPEC; this train has nothing to publish."
@@ -139,23 +138,14 @@ while :; do
       if [ "$chain_spec" -eq "$SPEC" ]; then
         # The tag decides whose release this is. A stale train at the live
         # spec (same spec_version, different wasm, no bump) is not an error.
-        tag_rc=0
-        tag=$(GH_API_DEADLINE="$gh_dl" tag_commit) || tag_rc=$?
-        if [ "$tag_rc" -eq 0 ]; then
+        if tag=$(tag_commit); then
           [ "$tag" = "$RELEASE_SHA" ] \
             || finish false "v$SPEC names ${tag:-no commit}, not $RELEASE_SHA; this train is not the release."
           if [ "$chain_hash" != "$expected_hash" ]; then
             echo "::error::mainnet runs spec $SPEC with code hash $chain_hash, not this train's $expected_hash; refusing to publish." >&2
             exit 1
           fi
-          if [ "$(date +%s)" -gt "$deadline" ]; then
-            echo "::error::spec $SPEC became visible only after the configured deadline ($wait_minutes minutes)." >&2
-            exit 1
-          fi
           finish true "mainnet finalized spec $SPEC ($chain_hash) built from $RELEASE_SHA."
-        elif [ "$tag_rc" -eq 11 ]; then
-          echo "::error::Tag v$SPEC is not a lightweight commit tag; refusing to publish." >&2
-          exit 1
         fi
         echo "could not read tag v$SPEC; retrying." >&2
       fi
@@ -169,7 +159,7 @@ while :; do
   # Once the proposal job has succeeded it cannot change again in this
   # attempt, so stop spending API calls on it.
   if [ "$propose_succeeded" != true ]; then
-    if state=$(GH_API_DEADLINE="$gh_dl" propose_state); then
+    if state=$(propose_state); then
       read -r job_status job_conclusion submit_conclusion <<<"${state:-- - -}"
       case "$job_status $job_conclusion" in
         "completed success") propose_succeeded=true ;;
@@ -192,20 +182,15 @@ while :; do
   fi
 
   if (( polls % main_every == 0 )) \
-    && newer=$(GH_API_DEADLINE="$gh_dl" main_spec) && [[ "$newer" =~ ^[0-9]+$ ]] && [ "$newer" -gt "$SPEC" ]; then
+    && newer=$(main_spec) && [[ "$newer" =~ ^[0-9]+$ ]] && [ "$newer" -gt "$SPEC" ]; then
     echo "::warning::main now carries spec $newer, so a newer train is queued behind this one and this job stops waiting. If spec $SPEC still goes live on mainnet, the scheduled watcher asks for the PyPI and docs approval itself."
     finish false "stopped waiting for spec $SPEC."
   fi
   polls=$((polls + 1))
 
-  now=$(date +%s)
-  if [ "$now" -ge "$deadline" ]; then
+  if [ "$(date +%s)" -ge "$deadline" ]; then
     echo "::error::spec $SPEC is not live on mainnet after $wait_minutes minutes. When it goes live, the scheduled watcher asks for the PyPI and docs approval itself; you can also dispatch watch-mainnet-release.yml (for as long as spec $SPEC is the mainnet runtime) or re-run the failed jobs of this run (within 30 days, when no newer train is running)." >&2
     exit 1
   fi
-  # L-22: clamp poll sleep to remaining deadline budget so we never sleep past WAIT_MINUTES.
-  sleep_sec="$poll_seconds"
-  rem=$(( deadline - now ))
-  [ "$rem" -lt "$sleep_sec" ] && sleep_sec="$rem"
-  [ "$sleep_sec" -gt 0 ] && sleep "$sleep_sec"
+  sleep "$poll_seconds"
 done

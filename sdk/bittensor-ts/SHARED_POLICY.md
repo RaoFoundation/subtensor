@@ -86,11 +86,13 @@ For host-independent policy tests, run
 `cargo test -p bittensor-core --no-default-features --test policy_portable`.
 This exercises the shared corpora without compiling the host-only unit tests.
 
-## Root-claim fee model vectors
+## Approved root-claim expectation corrections
 
-The table below documents the runtime model vectors verified by
-`sdk/python/tests/unit/test_root_claim_fee.py` (deterministic runtime model
-values rather than live-node fee measurements):
+The owner explicitly approved the corrections listed in
+`/tmp/sdk-shared-policy-fee-review.md` with “Approve the listed corrections.”
+The scope is `sdk/python/tests/unit/test_root_claim_fee.py`; it does not authorize
+other fee baselines or changes to the protected admission test. These are runtime
+model vectors, not claims of fresh live-node fee measurements.
 
 | Expectation | Previous | Corrected |
 | --- | ---: | ---: |

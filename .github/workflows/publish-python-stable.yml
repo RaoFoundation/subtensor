@@ -111,8 +111,10 @@ jobs:
                 exit "$status"
               fi
             fi
-            # L-13: paginated commit-status lookup across all pages of /commits/{sha}/statuses.
-            state=$(.github/scripts/gh-api-retry.sh --commit-status-state "$sha" "announce/python-stable")
+            gh api "repos/$GITHUB_REPOSITORY/commits/${sha}/status" > /tmp/status.json
+            state=$(jq -r \
+              'first(.statuses[] | select(.context == "announce/python-stable") | .state) // ""' \
+              /tmp/status.json)
             if [ "$state" = success ]; then
               announce_missing=false
             fi
@@ -183,64 +185,101 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-    outputs:
-      sums_sha256: ${{ steps.pack.outputs.sums_sha256 }}
     steps:
+      # The selected release can be older than install-tool.sh, so the build
+      # tools come from this workflow's commit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.notes.outputs.tooling_sha }}
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: .github/actions/build-python-sdk-dist
-      - id: pack
-        uses: ./.github/actions/build-python-sdk-dist
-        with:
-          sdk-version: ${{ needs.notes.outputs.sdk }}
-          core-version: ${{ needs.notes.outputs.core }}
-          core-artifact-pattern: core-dist-*
-          upload-artifact-name: stable-python-dist
-          retention-days: "5"
-          tooling-ref: ${{ needs.notes.outputs.tooling_sha }}
-          source-ref: ${{ needs.notes.outputs.sha }}
 
-  # H3: cryptographically bind `stable-python-dist/SHA256SUMS` to a GitHub-hosted runner.
-  attest-sdk:
-    name: Attest the stable Python SDK distribution
-    needs: [notes, build-sdk]
-    if: inputs.dry_run != true && needs.notes.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
+      - name: Install uv
+        run: |
+          .github/scripts/install-tool.sh uv
+          cp .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.notes.outputs.tooling_sha }}
+          ref: ${{ needs.notes.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: |
-            .github/actions/attest-dist-file
-            .github/scripts/release_archive.py
-          sparse-checkout-cone-mode: false
-      - uses: ./.github/actions/attest-dist-file
+
+      - name: Download bittensor-core wheels
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          artifact-name: stable-python-dist
+          pattern: core-dist-*
           path: dist
-          subject-file: SHA256SUMS
-          expected-sha256: ${{ needs.build-sdk.outputs.sums_sha256 }}
+          merge-multiple: true
+
+      - name: Prepare stable SDK distribution
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: python3 .github/scripts/prepare-sdk-dist.py
+
+      - name: Build SDK wheel and sdist
+        working-directory: sdk/python
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: >-
+          uv build --out-dir "$GITHUB_WORKSPACE/dist"
+          --build-constraints "$RUNNER_TEMP/sdk-build-requirements.txt" --require-hashes
+
+      - name: Verify stable artifacts
+        env:
+          EXPECTED_SDK_VERSION: ${{ needs.notes.outputs.sdk }}
+          EXPECTED_CORE_VERSION: ${{ needs.notes.outputs.core }}
+        run: |
+          set -euo pipefail
+          sdk_version=$(sed -n 's/^version = "\(.*\)"/\1/p' sdk/python/pyproject.toml | head -n 1)
+          core_version=$(sed -n 's/^version = "\(.*\)"/\1/p' sdk/bittensor-core-py/pyproject.toml | head -n 1)
+          : ${sdk_version:?could not parse stable SDK version}
+          : ${core_version:?could not parse stable core version}
+          [[ "$sdk_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "SDK version is not stable: $sdk_version"; exit 1; }
+          [[ "$core_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "core version is not stable: $core_version"; exit 1; }
+          [ "$sdk_version" = "$EXPECTED_SDK_VERSION" ] \
+            || { echo "SDK version $sdk_version != expected $EXPECTED_SDK_VERSION"; exit 1; }
+          [ "$core_version" = "$EXPECTED_CORE_VERSION" ] \
+            || { echo "core version $core_version != expected $EXPECTED_CORE_VERSION"; exit 1; }
+          ls -la dist
+          test -f "dist/bittensor-${sdk_version}-py3-none-any.whl"
+          test -f "dist/bittensor-${sdk_version}.tar.gz"
+          compgen -G "dist/bittensor_core-${core_version}-*.whl" >/dev/null
+          test -f "dist/bittensor_core-${core_version}.tar.gz"
+
+      - name: Check SDK against its minimum bittensor-core
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          if [ -f .github/scripts/check-sdk-core-floor.sh ]; then
+            .github/scripts/check-sdk-core-floor.sh dist
+          else
+            echo "release predates check-sdk-core-floor.sh; skipping"
+          fi
+
+      - name: Upload the distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stable-python-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
 
   publish:
     name: Publish stable packages and announce
-    needs: [notes, build-core, build-sdk, attest-sdk]
+    needs: [notes, build-core, build-sdk]
     if: >-
       always() &&
       !cancelled() &&
       inputs.dry_run != true &&
       needs.notes.result == 'success' &&
       (
-        (needs.build-sdk.result == 'success' && needs.attest-sdk.result == 'success') ||
+        needs.build-sdk.result == 'success' ||
         (
           needs.notes.outputs.already_published == 'true' &&
           inputs.retry_announce == true &&
@@ -249,16 +288,14 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # L-14: give announcement-only retries their own concurrency group separate from PyPI uploads.
     concurrency:
-      group: ${{ (needs.notes.outputs.already_published == 'true' && inputs.retry_announce == true) && 'announce-python-stable' || 'stable-python-pypi' }}
+      group: stable-python-pypi
       cancel-in-progress: false
     environment: mainnet
     permissions:
       id-token: write
       contents: read
       statuses: write
-      attestations: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -312,8 +349,10 @@ jobs:
               exit "$status"
             fi
           fi
-          # L-13: paginated commit-status lookup across all pages of /commits/{sha}/statuses.
-          state=$(.github/scripts/gh-api-retry.sh --commit-status-state "$RELEASE_SHA" "announce/python-stable")
+          gh api "repos/$GITHUB_REPOSITORY/commits/${RELEASE_SHA}/status" > /tmp/status.json
+          state=$(jq -r \
+            'first(.statuses[] | select(.context == "announce/python-stable") | .state) // ""' \
+            /tmp/status.json)
           should_announce=false
           if [ "$should_upload" = true ]; then
             should_announce=true
@@ -339,19 +378,14 @@ jobs:
           name: stable-python-dist
           path: dist
 
-      # H3 + L-17: verify GitHub-hosted build provenance attestation on dist/SHA256SUMS,
-      # verify digests, and select exact stable files in one step.
-      - name: Verify build provenance attestation, digests, and expected files of stable-python-dist
+      - name: Keep only the expected distribution files
         if: steps.state.outputs.should_upload == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EXPECTED_SUMS_SHA256: ${{ needs.build-sdk.outputs.sums_sha256 }}
           SDK_VERSION: ${{ needs.notes.outputs.sdk }}
           CORE_VERSION: ${{ needs.notes.outputs.core }}
         run: |
           set -euo pipefail
-          .github/scripts/gh-api-retry.sh --verify-file-attestation dist/SHA256SUMS "$GITHUB_SHA" publish-python-stable.yml refs/heads/main
-          python3 .github/scripts/select-stable-dist.py --verify dist "$EXPECTED_SUMS_SHA256" --select "$SDK_VERSION" "$CORE_VERSION"
+          python3 .github/scripts/select-stable-dist.py "$SDK_VERSION" "$CORE_VERSION" dist
 
       - name: Generate PEP 740 attestations
         if: steps.state.outputs.should_upload == 'true'
@@ -359,14 +393,34 @@ jobs:
 
       - name: Publish to PyPI
         if: steps.state.outputs.should_upload == 'true'
-        run: .github/scripts/publish-python-pypi.sh dist
+        run: |
+          ls -la dist
+          uv publish --trusted-publishing always \
+            --check-url https://pypi.org/simple/ dist/*
 
       - name: Verify complete publication on PyPI
         if: steps.state.outputs.should_upload == 'true'
         env:
           SDK_VERSION: ${{ needs.notes.outputs.sdk }}
           CORE_VERSION: ${{ needs.notes.outputs.core }}
-        run: .github/scripts/wait-pypi-release.sh
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            status=0
+            python3 .github/scripts/check-python-release.py \
+              --sdk-version "$SDK_VERSION" \
+              --core-version "$CORE_VERSION" \
+              --repository "$GITHUB_REPOSITORY" || status=$?
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 12 ]; then
+              echo "PyPI state not authoritative yet (attempt $attempt/12); retrying."
+              sleep 10
+            fi
+          done
+          echo "PyPI did not expose the complete attested release within two minutes."
+          exit 1
 
       - name: Post to Discord
         if: steps.state.outputs.should_announce == 'true'

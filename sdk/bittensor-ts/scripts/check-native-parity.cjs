@@ -4,9 +4,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-let ts = null
-try { ts = require('typescript') } catch {}
-const { goldenOpaqueMetadataHex, instantiateWasmBindings } = require('./browser-smoke-lib.cjs')
+const ts = require('typescript')
 
 const root = path.resolve(__dirname, '..')
 const sdkRoot = path.resolve(root, '..')
@@ -24,9 +22,6 @@ function repoRelative(filePath) {
 }
 
 function parse(filePath, hint) {
-  if (!ts) {
-    throw new Error('typescript package is required to run check-native-parity.cjs; run npm ci in sdk/bittensor-ts first')
-  }
   if (!fs.existsSync(filePath)) {
     throw new Error(`missing ${repoRelative(filePath)}; ${hint}`)
   }
@@ -163,378 +158,62 @@ function rustBindingSurface(directory, mode) {
   return surface
 }
 
-// L4 + L13: strip Rust line/nested-block comments (and optionally blank string/raw-string/char
-// literals) while preserving newlines so brace tracking, attribute parsing, and `pub fn` scans
-// never mis-parse braces, `//` inside string literals, or `#[cfg(test)]` modules.
-function stripRustCommentsAndStrings(source, { blankStrings = true } = {}) {
-  let out = ''
-  let i = 0
-  while (i < source.length) {
-    const ch = source[i]
-    const next = source[i + 1]
-    if (ch === '/' && next === '/') {
-      i += 2
-      while (i < source.length && source[i] !== '\n') i += 1
-      continue
-    }
-    if (ch === '/' && next === '*') {
-      let depth = 1
-      i += 2
-      while (i < source.length && depth > 0) {
-        if (source[i] === '/' && source[i + 1] === '*') { depth += 1; i += 2; continue }
-        if (source[i] === '*' && source[i + 1] === '/') { depth -= 1; i += 2; continue }
-        if (source[i] === '\n') out += '\n'
-        i += 1
-      }
-      continue
-    }
-    if ((ch === 'r' || (ch === 'b' && next === 'r')) && (source[i + (ch === 'b' ? 2 : 1)] === '#' || source[i + (ch === 'b' ? 2 : 1)] === '"')) {
-      const start = i
-      let j = i + (ch === 'b' ? 2 : 1)
-      let hashes = 0
-      while (source[j] === '#') { hashes += 1; j += 1 }
-      if (source[j] === '"') {
-        j += 1
-        const closing = '"' + '#'.repeat(hashes)
-        while (j < source.length && !source.startsWith(closing, j)) {
-          if (blankStrings && source[j] === '\n') out += '\n'
-          j += 1
-        }
-        const end = Math.min(source.length, j + closing.length)
-        out += blankStrings ? '""' : source.slice(start, end)
-        i = end
-        continue
-      }
-    }
-    if (ch === '"') {
-      const start = i
-      i += 1
-      while (i < source.length) {
-        const c = source[i]
-        i += 1
-        if (c === '\\' && i < source.length) { if (blankStrings && source[i] === '\n') out += '\n'; i += 1; continue }
-        if (blankStrings && c === '\n') out += '\n'
-        if (c === '"') break
-      }
-      out += blankStrings ? '""' : source.slice(start, i)
-      continue
-    }
-    // L-2: handle char and byte-char literals (`'{'`, `'\''`, `'\\'`, `'\x7f'`, `'\u{10FFFF}'`, `b'\''`)
-    // without confusing Rust lifetimes (`'a`, `'static`).
-    if (ch === "'" || (ch === 'b' && next === "'" && (i === 0 || !/[A-Za-z0-9_]/.test(source[i - 1])))) {
-      const isByte = ch === 'b'
-      const q = isByte ? i + 1 : i
-      const c1 = source[q + 1]
-      let endQuote = -1
-      if (c1 === '\\') {
-        const esc = source[q + 2]
-        if ((esc === 'n' || esc === 'r' || esc === 't' || esc === '\\' || esc === '0' || esc === "'" || esc === '"') && source[q + 3] === "'") {
-          endQuote = q + 3
-        } else if (esc === 'x') {
-          const m = /^\\x[0-9a-fA-F]{2}'/.exec(source.slice(q + 1, q + 6))
-          if (m) endQuote = q + m[0].length
-        } else if (!isByte && esc === 'u' && source[q + 3] === '{') {
-          const m = /^\\u\{[0-9a-fA-F_]{1,12}\}'/.exec(source.slice(q + 1, q + 20))
-          if (m) endQuote = q + m[0].length
-        }
-      } else if (c1 && c1 !== "'" && c1 !== '\\' && c1 !== '\n' && c1 !== '\r') {
-        const cp = source.codePointAt(q + 1)
-        const charLen = cp > 0xffff ? 2 : 1
-        if ((!isByte || cp <= 0x7f) && source[q + 1 + charLen] === "'") {
-          endQuote = q + 1 + charLen
-        }
-      }
-      if (endQuote > q) {
-        out += blankStrings ? (isByte ? "b' '" : "' '") : source.slice(i, endQuote + 1)
-        i = endQuote + 1
-        continue
-      }
-    }
-    out += ch
-    i += 1
-  }
-  return out
-}
-
-// L-11: Evaluate Rust `cfg(...)` boolean predicates in Kleene 3-valued logic under
-// `test = false` (all other predicates UNKNOWN) so `#[cfg(test)]` and `#[cfg(all(test, ...))]`
-// are skipped while `#[cfg(not(test))]`, `#[cfg(any(test, feature = "..."))]`, and
-// `#[cfg(feature = "test")]` are never misclassified as test-only production modules.
-const CFG_TRUE = 1
-const CFG_FALSE = 0
-const CFG_UNKNOWN = -1
-
-function isCfgTestOnly(attr) {
-  const match = /^cfg\s*\(([\s\S]*)\)$/.exec(String(attr ?? '').trim())
-  if (!match) return false
-  const body = match[1]
-  const tokens = []
-  let i = 0
-  while (i < body.length) {
-    const ch = body[i]
-    if (/\s/.test(ch)) { i += 1; continue }
-    if (ch === '(' || ch === ')' || ch === ',' || ch === '=') {
-      tokens.push({ type: ch, value: ch })
-      i += 1
-      continue
-    }
-    if (ch === '"') {
-      let j = i + 1
-      while (j < body.length) {
-        if (body[j] === '\\') { j += 2; continue }
-        if (body[j] === '"') { j += 1; break }
-        j += 1
-      }
-      tokens.push({ type: 'str', value: body.slice(i, j) })
-      i = j
-      continue
-    }
-    if (/[A-Za-z0-9_:]/.test(ch)) {
-      let j = i + 1
-      while (j < body.length && /[A-Za-z0-9_:]/.test(body[j])) j += 1
-      tokens.push({ type: 'ident', value: body.slice(i, j) })
-      i = j
-      continue
-    }
-    return false
-  }
-  let pos = 0
-  function parsePred() {
-    if (pos >= tokens.length || tokens[pos].type !== 'ident') return null
-    const ident = tokens[pos].value
-    pos += 1
-    if (pos < tokens.length && tokens[pos].type === '=') {
-      pos += 1
-      if (pos >= tokens.length || (tokens[pos].type !== 'str' && tokens[pos].type !== 'ident')) return null
-      pos += 1
-      return CFG_UNKNOWN
-    }
-    if (pos < tokens.length && tokens[pos].type === '(') {
-      pos += 1
-      const args = []
-      while (pos < tokens.length && tokens[pos].type !== ')') {
-        const arg = parsePred()
-        if (arg === null) return null
-        args.push(arg)
-        if (pos < tokens.length && tokens[pos].type === ',') {
-          pos += 1
-        } else {
-          break
-        }
-      }
-      if (pos >= tokens.length || tokens[pos].type !== ')') return null
-      pos += 1
-      if (ident === 'not') {
-        if (args.length !== 1) return null
-        if (args[0] === CFG_TRUE) return CFG_FALSE
-        if (args[0] === CFG_FALSE) return CFG_TRUE
-        return CFG_UNKNOWN
-      }
-      if (ident === 'all') {
-        if (args.includes(CFG_FALSE)) return CFG_FALSE
-        if (args.every((v) => v === CFG_TRUE)) return CFG_TRUE
-        return CFG_UNKNOWN
-      }
-      if (ident === 'any') {
-        if (args.includes(CFG_TRUE)) return CFG_TRUE
-        if (args.every((v) => v === CFG_FALSE)) return CFG_FALSE
-        return CFG_UNKNOWN
-      }
-      return CFG_UNKNOWN
-    }
-    return ident === 'test' ? CFG_FALSE : CFG_UNKNOWN
-  }
-  const value = parsePred()
-  if (value === null || pos !== tokens.length) return false
-  return value === CFG_FALSE
-}
-
-// L4 + L-2: shared Rust line walker handling multi-attribute lines, inline `#[...] item`,
-// `#[cfg(test)] pub/pub(...) mod`, standalone `#[cfg(test)] fn/struct/enum/impl/use/const`,
-// and brace-on-next-line items across binding and core source scans.
-function consumeRustAttrText(text, startIdx, initialDepth) {
-  let depth = initialDepth
-  let i = startIdx
-  while (i < text.length) {
-    const ch = text[i]
-    if (ch === '"') {
-      i += 1
-      while (i < text.length) {
-        if (text[i] === '\\') { i += 2; continue }
-        if (text[i] === '"') { i += 1; break }
-        i += 1
-      }
-      continue
-    }
-    if (ch === '[') depth += 1
-    else if (ch === ']') {
-      depth -= 1
-      if (depth === 0) return { closed: true, endIdx: i + 1, depth: 0 }
-    }
-    i += 1
-  }
-  return { closed: false, endIdx: text.length, depth }
-}
-
-const RUST_ITEM_HEAD_RE = /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:default\s+)?(?:unsafe\s+)?(?:async\s+)?(?:const\s+)?(?:extern(?:\s+"[^"]*")?\s+)?(?:mod|fn|struct|enum|union|trait|impl|type|const|static|use|macro_rules!)\b/
-
-function walkRustNonTestSource(source, onLine) {
-  const cleanLines = stripRustCommentsAndStrings(source, { blankStrings: true }).split(/\r?\n/)
-  const rawNoCommentLines = stripRustCommentsAndStrings(source, { blankStrings: false }).split(/\r?\n/)
+function parseRustBindingSource(source, mode, surface) {
+  const lines = source.split(/\r?\n/)
   const stack = []
   let pendingAttrs = []
-  let pendingCfgTest = false
-  let pendingTestBody = false
-  let deferredFrame = null
-  let attrBuffer = null
-  let attrDepth = 0
+  let pendingImpl = null
 
-  for (let lineIndex = 0; lineIndex < cleanLines.length; lineIndex += 1) {
-    let cleanRest = cleanLines[lineIndex]
-    let rawRest = rawNoCommentLines[lineIndex] ?? ''
-
-    // Continue an open multi-line outer attribute `#[...]`.
-    if (attrBuffer !== null) {
-      const res = consumeRustAttrText(rawRest, 0, attrDepth)
-      attrBuffer += ' ' + rawRest.slice(0, res.endIdx).trim()
-      attrDepth = res.depth
-      if (!res.closed) {
-        continue
-      }
-      const full = attrBuffer.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
-      pendingAttrs.push(full)
-      if (isCfgTestOnly(full)) pendingCfgTest = true
-      attrBuffer = null
-      rawRest = rawRest.slice(res.endIdx)
-      const cleanRes = consumeRustAttrText(cleanRest, 0, 1)
-      cleanRest = cleanRes.closed ? cleanRest.slice(cleanRes.endIdx) : ''
-    }
-
-    // Consume zero or more leading `#[...]` outer attributes on this line, preserving any
-    // trailing item declaration on the same line (e.g. `#[cfg(test)] #[allow(dead_code)] pub fn f() {}`).
-    while (true) {
-      const leadRaw = rawRest.trimStart()
-      const leadClean = cleanRest.trimStart()
-      if (!leadClean.startsWith('#[')) break
-      const rawRes = consumeRustAttrText(leadRaw, 1, 0)
-      const cleanRes = consumeRustAttrText(leadClean, 1, 0)
-      if (!rawRes.closed) {
-        attrBuffer = leadRaw
-        attrDepth = rawRes.depth
-        rawRest = ''
-        cleanRest = ''
-        break
-      }
-      const attr = leadRaw.slice(2, rawRes.endIdx - 1).trim()
-      pendingAttrs.push(attr)
-      if (isCfgTestOnly(attr)) pendingCfgTest = true
-      rawRest = leadRaw.slice(rawRes.endIdx)
-      cleanRest = cleanRes.closed ? leadClean.slice(cleanRes.endIdx) : ''
-    }
-
-    if (attrBuffer !== null) continue
-
-    const line = cleanRest.trim()
-    if (line.length === 0) continue
-
-    // Inside an active `#[cfg(test)]` block/module/function/impl.
-    if (stack.some((frame) => frame.kind === 'test-item')) {
-      updateRustStack(cleanRest, stack)
-      pendingAttrs = []
-      pendingCfgTest = false
-      deferredFrame = null
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const rawLine = lines[lineIndex]
+    const line = rawLine.trim()
+    if (line.startsWith('#[')) {
+      const attr = line.replace(/^#\[/, '').replace(/\]\s*$/, '')
+      if (attr.startsWith(mode)) pendingAttrs.push(attr)
+      updateRustStack(rawLine, stack)
       continue
     }
 
-    // Waiting for `{` or `;` of a multi-line `#[cfg(test)]` item header (e.g. brace on next line).
-    if (pendingTestBody) {
-      if (cleanRest.includes('{')) {
-        updateRustStack(cleanRest, stack, { kind: 'test-item' })
-        pendingTestBody = false
-      } else if (cleanRest.includes(';')) {
-        pendingTestBody = false
-      }
-      pendingAttrs = []
-      pendingCfgTest = false
-      deferredFrame = null
-      continue
-    }
-
-    // Start skipping ANY `#[cfg(test)]` item (`mod`, `pub mod`, `pub(crate) mod`, `fn`, `struct`, `impl`, `use`, etc.).
-    if (pendingCfgTest && RUST_ITEM_HEAD_RE.test(line)) {
-      pendingCfgTest = false
-      pendingAttrs = []
-      deferredFrame = null
-      if (cleanRest.includes('{')) {
-        updateRustStack(cleanRest, stack, { kind: 'test-item' })
-      } else if (!cleanRest.includes(';')) {
-        pendingTestBody = true
-      }
-      continue
-    }
-
-    const pendingFrame = onLine({ cleanLines, lineIndex, cleanLine: cleanRest, line, stack, pendingAttrs }) ?? null
-    if (!line.startsWith('#')) {
-      pendingAttrs = []
-      pendingCfgTest = false
-    }
-    if (pendingFrame != null) {
-      if (cleanRest.includes('{')) {
-        updateRustStack(cleanRest, stack, pendingFrame)
-        deferredFrame = null
-      } else if (!cleanRest.includes(';')) {
-        deferredFrame = pendingFrame
-        updateRustStack(cleanRest, stack)
-      }
-    } else if (deferredFrame != null && cleanRest.includes('{')) {
-      updateRustStack(cleanRest, stack, deferredFrame)
-      deferredFrame = null
-    } else {
-      if (cleanRest.includes(';')) deferredFrame = null
-      updateRustStack(cleanRest, stack)
-    }
-  }
-}
-
-function parseRustBindingSource(source, mode, surface) {
-  walkRustNonTestSource(source, ({ cleanLines, lineIndex, line, stack, pendingAttrs }) => {
-    const modeAttrs = pendingAttrs.filter((a) => a.startsWith(mode))
-    let pendingImpl = null
-
-    const implStart = line.match(/^impl(?:<[^>]*>)?\s+([A-Za-z0-9_]+)/)
-    if (implStart != null && !line.includes(';')) {
+    const implStart = line.match(/^impl\s+([A-Za-z0-9_]+)/)
+    if (implStart != null && line.includes('{')) {
       pendingImpl = {
-        kind: 'impl',
         name: implStart[1],
-        binding: hasBindingAttr(modeAttrs, mode),
+        binding: hasBindingAttr(pendingAttrs, mode),
       }
     }
 
     const classMatch = line.match(/^pub\s+(?:struct|enum)\s+([A-Za-z0-9_]+)/)
-    if (classMatch != null && hasBindingAttr(modeAttrs, mode) && !hasAttrFlag(modeAttrs, 'object')) {
+    if (classMatch != null && hasBindingAttr(pendingAttrs, mode) && !hasAttrFlag(pendingAttrs, 'object')) {
       if (line.startsWith('pub enum ')) surface.values.add(classMatch[1])
       else ensureClass(surface, classMatch[1])
+      pendingAttrs = []
     }
 
-    const functionMatch = line.match(/^pub\s+(?:async\s+)?fn\s+([A-Za-z0-9_]+)/)
+    const functionMatch = line.match(/^pub\s+fn\s+([A-Za-z0-9_]+)/)
     const implInfo = currentRustImpl(stack)
     const hasFunctionBinding =
-      hasBindingAttr(modeAttrs, mode) || (mode === 'wasm_bindgen' && implInfo?.binding)
-    if (functionMatch != null && hasFunctionBinding && !hasAttrFlag(modeAttrs, 'constructor')) {
+      hasBindingAttr(pendingAttrs, mode) || (mode === 'wasm_bindgen' && implInfo?.binding)
+    if (functionMatch != null && hasFunctionBinding) {
       const rustName = functionMatch[1]
-      const name = jsNameFrom(modeAttrs, rustName, mode)
-      if (implInfo == null) {
-        surface.values.add(name)
-      } else {
-        const classMembers = ensureClass(surface, implInfo.name)
-        const signature = rustFunctionSignature(cleanLines, lineIndex)
-        const isStatic = hasAttrFlag(modeAttrs, 'factory') || !/\bself\b/.test(signature)
-        ;(isStatic ? classMembers.statics : classMembers.instance).add(name)
+      if (!hasAttrFlag(pendingAttrs, 'constructor')) {
+        const name = jsNameFrom(pendingAttrs, rustName, mode)
+        if (implInfo == null) {
+          surface.values.add(name)
+        } else {
+          const classMembers = ensureClass(surface, implInfo.name)
+          const signature = rustFunctionSignature(lines, lineIndex)
+          const isStatic = hasAttrFlag(pendingAttrs, 'factory') || !/\bself\b/.test(signature)
+          ;(isStatic ? classMembers.statics : classMembers.instance).add(name)
+        }
       }
+      pendingAttrs = []
+    } else if (line.length > 0 && !line.startsWith('#') && !line.startsWith('//')) {
+      pendingAttrs = []
     }
 
-    return pendingImpl
-  })
+    updateRustStack(rawLine, stack, pendingImpl)
+    pendingImpl = null
+  }
 }
 
 function currentRustImpl(stack) {
@@ -544,12 +223,12 @@ function currentRustImpl(stack) {
   return null
 }
 
-function updateRustStack(cleanLine, stack, pendingFrame = null) {
-  for (const char of cleanLine) {
+function updateRustStack(rawLine, stack, pendingImpl = null) {
+  for (const char of rawLine) {
     if (char === '{') {
-      if (pendingFrame != null) stack.push(pendingFrame)
+      if (pendingImpl != null) stack.push({ kind: 'impl', ...pendingImpl })
       else stack.push({ kind: 'block' })
-      pendingFrame = null
+      pendingImpl = null
     } else if (char === '}') {
       stack.pop()
     }
@@ -712,17 +391,15 @@ function rustCorePublicFunctions(directory) {
   const items = []
   for (const filePath of readRustFiles(directory)) {
     const relative = path.relative(directory, filePath).replace(/\\/g, '/')
-    walkRustNonTestSource(fs.readFileSync(filePath, 'utf8'), ({ cleanLine }) => {
-      const match = cleanLine.match(/^\s*pub\s+(?:async\s+)?fn\s+([A-Za-z0-9_]+)/)
-      if (match) {
-        items.push({
-          key: `${relative}#${match[1]}`,
-          file: relative,
-          rustName: match[1],
-          jsName: snakeToCamel(match[1]),
-        })
-      }
-    })
+    const source = fs.readFileSync(filePath, 'utf8')
+    for (const match of source.matchAll(/^\s*pub\s+fn\s+([A-Za-z0-9_]+)/gm)) {
+      items.push({
+        key: `${relative}#${match[1]}`,
+        file: relative,
+        rustName: match[1],
+        jsName: snakeToCamel(match[1]),
+      })
+    }
   }
   return items
 }
@@ -1016,14 +693,31 @@ function compareCoreCoverage(nativeExpected, wasmExpected, browserWrapperExpecte
   return failures
 }
 
-function goldenMetadataBytes(nativeSdk) {
-  const opaque = Buffer.from(
-    goldenOpaqueMetadataHex(path.join(root, '..', 'python', 'tests', 'fixtures', 'golden.json')),
-    'hex',
+function compactLength(buffer, offset) {
+  const first = buffer[offset]
+  const mode = first & 0b11
+  if (mode === 0) return { length: first >> 2, offset: offset + 1 }
+  if (mode === 1) return { length: buffer.readUInt16LE(offset) >> 2, offset: offset + 2 }
+  if (mode === 2) return { length: buffer.readUInt32LE(offset) >>> 2, offset: offset + 4 }
+  const bytes = (first >> 2) + 4
+  let length = 0
+  for (let i = 0; i < bytes; i += 1) {
+    length += buffer[offset + 1 + i] * (256 ** i)
+  }
+  return { length, offset: offset + 1 + bytes }
+}
+
+function goldenMetadataBytes() {
+  const golden = JSON.parse(
+    fs.readFileSync(
+      path.join(root, '..', 'python', 'tests', 'fixtures', 'golden.json'),
+      'utf8',
+    ),
   )
-  const decoded = nativeSdk.decodeOptionalOpaqueMetadata(opaque)
-  if (!decoded || decoded.length === 0) throw new Error('failed to decode golden v15 metadata')
-  return decoded
+  const raw = Buffer.from(golden.metadata.v15_hex.slice(2), 'hex')
+  if (raw[0] !== 1) throw new Error('golden metadata fixture is not an opaque metadata wrapper')
+  const decoded = compactLength(raw, 1)
+  return raw.subarray(decoded.offset, decoded.offset + decoded.length)
 }
 
 function bytesHex(value) {
@@ -1098,7 +792,16 @@ async function loadBrowserWasmModule() {
   const wasmBytes = fs.readFileSync(
     path.join(root, 'dist', 'wasm', 'bittensor_core_wasm_bg.wasm'),
   )
-  return instantiateWasmBindings(wasmBindings, wasmBytes)
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {
+    './bittensor_core_wasm_bg.js': wasmBindings,
+  })
+  wasmBindings.__wbg_set_wasm(instance.exports)
+  if (typeof instance.exports.__wbindgen_start === 'function') {
+    instance.exports.__wbindgen_start()
+  }
+  const module = { ...wasmBindings }
+  delete module.default
+  return module
 }
 
 async function semanticParityFailures() {
@@ -1127,7 +830,7 @@ async function semanticParityFailures() {
     return failures
   }
 
-  const metadata = goldenMetadataBytes(nativeSdk)
+  const metadata = goldenMetadataBytes()
   const specVersion = 419
   const transactionVersion = 1
   const ss58Format = 42
@@ -1441,7 +1144,6 @@ const browserWrapperExpected = allowlistedSurface(
     'encryptMlkem768',
     'encrypt_mlkem768',
     'eraBirth',
-    'evaluatePolicy',
     'generateCommitV2',
     'generateExtrinsicProof',
     'getEncryptedCommitment',
@@ -1450,7 +1152,6 @@ const browserWrapperExpected = allowlistedSurface(
     'metadataDigest',
     'mlkemKdfId',
     'multisigAccountId',
-    'policyEvaluate',
     'publicKeyFromSs58',
     'ready',
     'revealRound',
@@ -1643,18 +1344,7 @@ async function main() {
   )
 }
 
-if (require.main === module) {
-  main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error))
-    process.exit(1)
-  })
-}
-
-module.exports = {
-  isCfgTestOnly,
-  stripRustCommentsAndStrings,
-  parseRustBindingSource,
-  exportedSurface,
-  compareSurface,
-  browserWrapperExpected,
-}
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exit(1)
+})

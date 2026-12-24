@@ -18,11 +18,6 @@ import urllib.request
 from pathlib import Path
 
 import release_notes
-from release_archive import (
-    _RejectRedirectHandler as _NoRedirect,
-    _build_http_only_opener,
-    read_bounded as _read_bounded,
-)
 
 
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
@@ -35,6 +30,11 @@ SYSTEM_PROMPT = (
     "Do not add versions, hashes, dates, times, time zones, places, URLs, "
     "links, commands, code, or mentions. Plain sentences only."
 )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def user_message(summary: str) -> str:
@@ -63,8 +63,8 @@ def build_model_request(summary: str, api_key: str) -> urllib.request.Request:
 
 
 def openai_opener() -> urllib.request.OpenerDirector:
-    # Ignore ambient proxy variables and restrict schemes to http/https. The bearer token stays on this request.
-    return _build_http_only_opener(ignore_proxies=True, redirect_handler=_NoRedirect())
+    # Ignore ambient proxy variables. The bearer token stays on this request.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def _message_content(payload: object) -> str:
@@ -94,13 +94,11 @@ def rewrite_summary(summary: str, *, api_key: str, opener, timeout: float = MODE
     request = build_model_request(summary, api_key)
     try:
         with opener.open(request, timeout=timeout) as response:
-            raw = _read_bounded(response, MODEL_RESPONSE_BYTES, label="model response")
-    except ValueError as exc:
-        if "exceeds" in str(exc):
-            return {"status": "error", "text": "", "reason": "model response is too large"}
+            raw = response.read(MODEL_RESPONSE_BYTES + 1)
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError):
         return {"status": "error", "text": "", "reason": "model request failed"}
-    except (OSError, urllib.error.URLError, TimeoutError):
-        return {"status": "error", "text": "", "reason": "model request failed"}
+    if len(raw) > MODEL_RESPONSE_BYTES:
+        return {"status": "error", "text": "", "reason": "model response is too large"}
     try:
         content = _message_content(json.loads(raw.decode("utf-8")))
     except (UnicodeError, json.JSONDecodeError, TypeError, ValueError):

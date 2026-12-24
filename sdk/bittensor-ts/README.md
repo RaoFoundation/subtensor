@@ -266,31 +266,6 @@ ambiguous failures retain reservations, and `SubmissionUncertainError` can carry
 the extrinsic hash for recovery. The default Node and browser submitters use the
 existing transaction engine and wait for finalization.
 
-## Install
-
-Once the first public release is published to npm (until then, build from a repository checkout below):
-
-```sh
-npm install @bittensor/sdk
-```
-
-Requires **Node.js `>= 22`** (or a modern browser with WebAssembly via `@bittensor/sdk/browser`).
-
-`@bittensor/sdk/browser` can be imported without a native addon (including in plain Node.js or SSR environments with or without `--conditions=browser`, e.g. `npm install --omit=optional @bittensor/sdk`); call `await initBrowser()` before invoking WASM/policy operations.
-
-For browser bundles, configure your bundler to emit `.wasm` assets as served files using ESM output (for example, `format: 'esm'` and `loader: { '.wasm': 'file' }` in esbuild loaded via `<script type="module">`; code-split ESM bundles with `splitting: true` and `chunkNames: 'chunks/[name]-[hash]'` resolve the `.wasm` URL relative to the emitted chunk even under sub-path deployments like `/app/`. Without `format: 'esm'`, esbuild defaults to IIFE and replaces `import.meta` with `{}`, so set an absolute `publicPath` matching your deployment prefix — or pass a custom loader to `initBrowser(...)` — if you emit non-ESM/IIFE bundles), serve the emitted `.wasm` file with `Content-Type: application/wasm`, and allow WebAssembly instantiation and same-origin/RPC fetches in your Content Security Policy (for example, `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<your-rpc-endpoint>`). See [Browser example](#browser-example) for custom loader options.
-
-Supported prebuilt native addon platforms (installed automatically via `optionalDependencies`):
-
-| Package | OS / Arch | Addon build target | Notes |
-| --- | --- | --- | --- |
-| `@bittensor/sdk-linux-x64-gnu` | Linux x86_64 (`glibc`) | `manylinux2014` (`glibc >= 2.17`) | Full features (`ledger`, `pq-prover`); `musl`/Alpine unsupported |
-| `@bittensor/sdk-linux-arm64-gnu` | Linux arm64 (`glibc`) | `manylinux_2_28` (`glibc >= 2.28`) | Full features (`ledger`, `pq-prover`); `musl`/Alpine unsupported |
-| `@bittensor/sdk-darwin-arm64` | macOS Apple Silicon | macOS `>= 11.0` | Full features (`ledger`, `pq-prover`) |
-| `@bittensor/sdk-darwin-x64` | macOS Intel | macOS `>= 11.0` | `ledger` enabled; no local RISC Zero `pq-prover` |
-
-Hosts must also meet official Node.js runtime requirements (for example, official Node.js 22/24 Linux binaries require `glibc >= 2.28`, and Node.js 24 macOS binaries require macOS `>= 13.5`). Windows and Linux `musl` (Alpine) are not currently packaged with prebuilt native addons. On Intel macOS (`darwin-x64`), check `PQ_PROVER_ENABLED` or `pqProverEnabled()` before calling local PQ migration proving functions (`migrateProof`, `proveMnemonicMigration`, `proveLedgerMigration`, `proveEvmMigration`, `proveLedgerMnemonicMigration`, `proveEvmMnemonicMigration`), which otherwise reject with a `CryptoError`.
-
 ## Build locally
 
 A full clone of the `RaoFoundation/subtensor` repository is required: `sdk/bittensor-ts/native`
@@ -304,7 +279,6 @@ Prerequisites:
 - **Pinned Rust toolchain (`1.89` / `rustc 1.89.0`)** from `rust-toolchain.toml`, with the `wasm32-unknown-unknown` target installed for browser WASM builds.
 - **`wasm-pack` `0.13.1`** (`cargo install --locked --version 0.13.1 wasm-pack`). Newer `wasm-pack` releases require `rustc >= 1.91` and fail to build against this repository's pinned `1.89` toolchain.
 - Native build dependencies (on Linux: `build-essential`, `clang`, `pkg-config`, `libssl-dev`, `libudev-dev`, `protobuf-compiler`) plus Chromium/Chrome to run the browser smoke suite in `npm test`.
-- On Intel macOS (`darwin-x64`), Apple clang rejects `risc0-sys` C++ kernels, so build from inside `sdk/bittensor-ts` without `pq-prover` (avoiding `npm run build` and `npm run check`, which pass `--all-features`): `cd sdk/bittensor-ts && npm ci && npx napi build --manifest-path native/Cargo.toml --output-dir . --platform --release --no-default-features --features ledger --js native.cjs --dts native.generated.d.ts && npm run check:policy-catalog && npm run build:ts && npm run build:wasm && npm run check:binding-parity && npm test`.
 
 From the repository root:
 

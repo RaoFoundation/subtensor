@@ -10,7 +10,9 @@ use bittensor_core::keys::{
 };
 use bittensor_core::signers::{MlDsa44PqMigrationSigner, PqMigrationSigner, SlhPqMigrationSigner};
 use codec::Encode;
+#[cfg(feature = "pq-prover")]
 use napi::bindgen_prelude::AsyncTask;
+#[cfg(feature = "pq-prover")]
 use napi::{Env, Task};
 use napi_derive::napi;
 use zeroize::Zeroizing;
@@ -1012,10 +1014,12 @@ pub fn derive_evm_hashed_v1_seed(seed: Buffer, path: Vec<u32>) -> NapiResult<Buf
     Ok(out.as_slice().to_vec().into())
 }
 
+#[cfg(feature = "pq-prover")]
 pub struct ProveMigrationTask {
     work: Option<Box<dyn FnOnce() -> Result<Vec<u8>, bittensor_core::CoreError> + Send>>,
 }
 
+#[cfg(feature = "pq-prover")]
 impl Task for ProveMigrationTask {
     type Output = Vec<u8>;
     type JsValue = Buffer;
@@ -1033,22 +1037,7 @@ impl Task for ProveMigrationTask {
     }
 }
 
-#[cfg(not(feature = "pq-prover"))]
-fn pq_prover_unavailable_task(name: &'static str) -> ProveMigrationTask {
-    ProveMigrationTask {
-        work: Some(Box::new(move || {
-            Err(bittensor_core::CoreError::Crypto(format!(
-                "PQ migration proving ({name}) is unavailable on this platform (built without the pq-prover feature); check pqProverEnabled() before calling."
-            )))
-        })),
-    }
-}
-
-#[cfg(not(feature = "pq-prover"))]
-fn pq_prover_unavailable(name: &'static str) -> NapiResult<AsyncTask<ProveMigrationTask>> {
-    Ok(AsyncTask::new(pq_prover_unavailable_task(name)))
-}
-
+#[cfg(feature = "pq-prover")]
 #[napi(js_name = "migrateProof")]
 pub fn migrate_proof(
     mini_secret: Buffer,
@@ -1057,37 +1046,24 @@ pub fn migrate_proof(
     genesis_hash: Buffer,
     classical_scheme: Option<u8>,
 ) -> NapiResult<AsyncTask<ProveMigrationTask>> {
-    #[cfg(feature = "pq-prover")]
-    {
-        let mini_secret = Zeroizing::new(array::<32>("mini secret", &mini_secret)?);
-        let pq_public = pq_public.to_vec();
-        let genesis = address(&genesis_hash)?;
-        let scheme = classical_scheme.unwrap_or(0);
-        Ok(AsyncTask::new(ProveMigrationTask {
-            work: Some(Box::new(move || {
-                bittensor_core::pq_prover::prove_mini_secret_with_scheme(
-                    &mini_secret,
-                    key_alg,
-                    &pq_public,
-                    genesis,
-                    scheme,
-                )
-            })),
-        }))
-    }
-    #[cfg(not(feature = "pq-prover"))]
-    {
-        let _ = (
-            mini_secret,
-            pq_public,
-            key_alg,
-            genesis_hash,
-            classical_scheme,
-        );
-        pq_prover_unavailable("migrateProof")
-    }
+    let mini_secret = Zeroizing::new(array::<32>("mini secret", &mini_secret)?);
+    let pq_public = pq_public.to_vec();
+    let genesis = address(&genesis_hash)?;
+    let scheme = classical_scheme.unwrap_or(0);
+    Ok(AsyncTask::new(ProveMigrationTask {
+        work: Some(Box::new(move || {
+            bittensor_core::pq_prover::prove_mini_secret_with_scheme(
+                &mini_secret,
+                key_alg,
+                &pq_public,
+                genesis,
+                scheme,
+            )
+        })),
+    }))
 }
 
+#[cfg(feature = "pq-prover")]
 #[napi(js_name = "proveMnemonicMigration")]
 #[allow(clippy::too_many_arguments)]
 pub fn prove_mnemonic_migration(
@@ -1100,40 +1076,23 @@ pub fn prove_mnemonic_migration(
     expected_address: Option<Buffer>,
     classical_scheme: Option<u8>,
 ) -> NapiResult<AsyncTask<ProveMigrationTask>> {
-    #[cfg(feature = "pq-prover")]
-    {
-        let mnemonic = Zeroizing::new(mnemonic);
-        let password = Zeroizing::new(password.unwrap_or_default());
-        let suri_path = suri_path.unwrap_or_default();
-        let expected = expected_address.as_deref().map(address).transpose()?;
-        let pq_public = pq_public.to_vec();
-        let genesis = address(&genesis_hash)?;
-        let scheme = classical_scheme.unwrap_or(0);
-        Ok(AsyncTask::new(ProveMigrationTask {
-            work: Some(Box::new(move || {
-                bittensor_core::pq_prover::prove_substrate_mnemonic_migration(
-                    &mnemonic, &password, &suri_path, expected, key_alg, &pq_public, genesis,
-                    scheme,
-                )
-            })),
-        }))
-    }
-    #[cfg(not(feature = "pq-prover"))]
-    {
-        let _mnemonic = Zeroizing::new(mnemonic);
-        let _password = password.map(Zeroizing::new);
-        let _ = (
-            pq_public,
-            key_alg,
-            genesis_hash,
-            suri_path,
-            expected_address,
-            classical_scheme,
-        );
-        pq_prover_unavailable("proveMnemonicMigration")
-    }
+    let mnemonic = Zeroizing::new(mnemonic);
+    let password = Zeroizing::new(password.unwrap_or_default());
+    let suri_path = suri_path.unwrap_or_default();
+    let expected = expected_address.as_deref().map(address).transpose()?;
+    let pq_public = pq_public.to_vec();
+    let genesis = address(&genesis_hash)?;
+    let scheme = classical_scheme.unwrap_or(0);
+    Ok(AsyncTask::new(ProveMigrationTask {
+        work: Some(Box::new(move || {
+            bittensor_core::pq_prover::prove_substrate_mnemonic_migration(
+                &mnemonic, &password, &suri_path, expected, key_alg, &pq_public, genesis, scheme,
+            )
+        })),
+    }))
 }
 
+#[cfg(feature = "pq-prover")]
 #[napi(js_name = "proveLedgerMigration")]
 pub fn prove_ledger_migration(
     seed: Buffer,
@@ -1143,27 +1102,20 @@ pub fn prove_ledger_migration(
     key_alg: u8,
     genesis_hash: Buffer,
 ) -> NapiResult<AsyncTask<ProveMigrationTask>> {
-    #[cfg(feature = "pq-prover")]
-    {
-        let seed = Zeroizing::new(array::<64>("BIP39 seed", &seed)?);
-        let addr = address(&addr)?;
-        let pq_public = pq_public.to_vec();
-        let genesis = address(&genesis_hash)?;
-        Ok(AsyncTask::new(ProveMigrationTask {
-            work: Some(Box::new(move || {
-                bittensor_core::pq_prover::prove_ledger_migration(
-                    &seed, &path, addr, key_alg, &pq_public, genesis,
-                )
-            })),
-        }))
-    }
-    #[cfg(not(feature = "pq-prover"))]
-    {
-        let _ = (seed, path, addr, pq_public, key_alg, genesis_hash);
-        pq_prover_unavailable("proveLedgerMigration")
-    }
+    let seed = Zeroizing::new(array::<64>("BIP39 seed", &seed)?);
+    let addr = address(&addr)?;
+    let pq_public = pq_public.to_vec();
+    let genesis = address(&genesis_hash)?;
+    Ok(AsyncTask::new(ProveMigrationTask {
+        work: Some(Box::new(move || {
+            bittensor_core::pq_prover::prove_ledger_migration(
+                &seed, &path, addr, key_alg, &pq_public, genesis,
+            )
+        })),
+    }))
 }
 
+#[cfg(feature = "pq-prover")]
 #[napi(js_name = "proveEvmMigration")]
 pub fn prove_evm_migration(
     seed: Buffer,
@@ -1173,27 +1125,20 @@ pub fn prove_evm_migration(
     key_alg: u8,
     genesis_hash: Buffer,
 ) -> NapiResult<AsyncTask<ProveMigrationTask>> {
-    #[cfg(feature = "pq-prover")]
-    {
-        let seed = Zeroizing::new(array::<64>("BIP39 seed", &seed)?);
-        let addr = array::<20>("H160 address", &addr)?;
-        let pq_public = pq_public.to_vec();
-        let genesis = address(&genesis_hash)?;
-        Ok(AsyncTask::new(ProveMigrationTask {
-            work: Some(Box::new(move || {
-                bittensor_core::pq_prover::prove_evm_migration(
-                    &seed, &path, addr, key_alg, &pq_public, genesis,
-                )
-            })),
-        }))
-    }
-    #[cfg(not(feature = "pq-prover"))]
-    {
-        let _ = (seed, path, addr, pq_public, key_alg, genesis_hash);
-        pq_prover_unavailable("proveEvmMigration")
-    }
+    let seed = Zeroizing::new(array::<64>("BIP39 seed", &seed)?);
+    let addr = array::<20>("H160 address", &addr)?;
+    let pq_public = pq_public.to_vec();
+    let genesis = address(&genesis_hash)?;
+    Ok(AsyncTask::new(ProveMigrationTask {
+        work: Some(Box::new(move || {
+            bittensor_core::pq_prover::prove_evm_migration(
+                &seed, &path, addr, key_alg, &pq_public, genesis,
+            )
+        })),
+    }))
 }
 
+#[cfg(feature = "pq-prover")]
 #[napi(js_name = "proveLedgerMnemonicMigration")]
 pub fn prove_ledger_mnemonic_migration(
     mnemonic: String,
@@ -1204,36 +1149,27 @@ pub fn prove_ledger_mnemonic_migration(
     genesis_hash: Buffer,
     passphrase: Option<String>,
 ) -> NapiResult<AsyncTask<ProveMigrationTask>> {
-    #[cfg(feature = "pq-prover")]
-    {
-        let mnemonic = Zeroizing::new(mnemonic);
-        let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
-        let addr = address(&addr)?;
-        let pq_public = pq_public.to_vec();
-        let genesis = address(&genesis_hash)?;
-        Ok(AsyncTask::new(ProveMigrationTask {
-            work: Some(Box::new(move || {
-                bittensor_core::pq_prover::prove_ledger_mnemonic_migration(
-                    &mnemonic,
-                    &passphrase,
-                    &path,
-                    addr,
-                    key_alg,
-                    &pq_public,
-                    genesis,
-                )
-            })),
-        }))
-    }
-    #[cfg(not(feature = "pq-prover"))]
-    {
-        let _mnemonic = Zeroizing::new(mnemonic);
-        let _passphrase = passphrase.map(Zeroizing::new);
-        let _ = (path, addr, pq_public, key_alg, genesis_hash);
-        pq_prover_unavailable("proveLedgerMnemonicMigration")
-    }
+    let mnemonic = Zeroizing::new(mnemonic);
+    let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
+    let addr = address(&addr)?;
+    let pq_public = pq_public.to_vec();
+    let genesis = address(&genesis_hash)?;
+    Ok(AsyncTask::new(ProveMigrationTask {
+        work: Some(Box::new(move || {
+            bittensor_core::pq_prover::prove_ledger_mnemonic_migration(
+                &mnemonic,
+                &passphrase,
+                &path,
+                addr,
+                key_alg,
+                &pq_public,
+                genesis,
+            )
+        })),
+    }))
 }
 
+#[cfg(feature = "pq-prover")]
 #[napi(js_name = "proveEvmMnemonicMigration")]
 pub fn prove_evm_mnemonic_migration(
     mnemonic: String,
@@ -1244,57 +1180,22 @@ pub fn prove_evm_mnemonic_migration(
     genesis_hash: Buffer,
     passphrase: Option<String>,
 ) -> NapiResult<AsyncTask<ProveMigrationTask>> {
-    #[cfg(feature = "pq-prover")]
-    {
-        let mnemonic = Zeroizing::new(mnemonic);
-        let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
-        let addr = array::<20>("H160 address", &addr)?;
-        let pq_public = pq_public.to_vec();
-        let genesis = address(&genesis_hash)?;
-        Ok(AsyncTask::new(ProveMigrationTask {
-            work: Some(Box::new(move || {
-                bittensor_core::pq_prover::prove_evm_mnemonic_migration(
-                    &mnemonic,
-                    &passphrase,
-                    &path,
-                    addr,
-                    key_alg,
-                    &pq_public,
-                    genesis,
-                )
-            })),
-        }))
-    }
-    #[cfg(not(feature = "pq-prover"))]
-    {
-        let _mnemonic = Zeroizing::new(mnemonic);
-        let _passphrase = passphrase.map(Zeroizing::new);
-        let _ = (path, addr, pq_public, key_alg, genesis_hash);
-        pq_prover_unavailable("proveEvmMnemonicMigration")
-    }
-}
-
-#[cfg(all(test, not(feature = "pq-prover")))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unavailable_pq_prover_returns_crypto_error() {
-        let mut task = pq_prover_unavailable_task("migrateProof");
-        match task.compute() {
-            Ok(_) => panic!("stub task must reject when pq-prover is disabled"),
-            Err(err) => {
-                assert!(
-                    err.reason.contains("[BITTENSOR_CORE:CRYPTO]"),
-                    "unexpected error: {}",
-                    err.reason
-                );
-                assert!(
-                    err.reason.contains("migrateProof"),
-                    "expected function name in error: {}",
-                    err.reason
-                );
-            }
-        }
-    }
+    let mnemonic = Zeroizing::new(mnemonic);
+    let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
+    let addr = array::<20>("H160 address", &addr)?;
+    let pq_public = pq_public.to_vec();
+    let genesis = address(&genesis_hash)?;
+    Ok(AsyncTask::new(ProveMigrationTask {
+        work: Some(Box::new(move || {
+            bittensor_core::pq_prover::prove_evm_mnemonic_migration(
+                &mnemonic,
+                &passphrase,
+                &path,
+                addr,
+                key_alg,
+                &pq_public,
+                genesis,
+            )
+        })),
+    }))
 }

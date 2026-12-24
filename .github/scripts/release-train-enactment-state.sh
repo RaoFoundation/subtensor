@@ -1,82 +1,66 @@
 #!/usr/bin/env bash
-# Report whether a release-train run for COMMIT is active or has already
-# reported success publishing stable Python, stable TypeScript, and docs (L3, L9, L11).
+# Report whether a release-train run for COMMIT is still publishing, or has
+# already published, the stable Python packages, stable TypeScript packages,
+# and production docs for its runtime upgrade.
+#
+# Usage: release-train-enactment-state.sh COMMIT
+# Prints:
+#   train_publishes_python=true|false
+#   train_deploys_docs=true|false
+#   train_publishes_ts=true|false
+#
+# true means a release-train job for COMMIT is still waiting or running, or
+# finished its upload/deploy step successfully. watch-mainnet-release.yml uses
+# this to ask for its own `mainnet` approval only when the train will not
+# publish: its jobs stopped for a newer spec, gave up, or failed, or the
+# runtime was deployed outside the train. Any GitHub API failure prints false,
+# which falls back to asking for the approval.
 
 set -uo pipefail
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-source "$script_dir/gh-api-retry.sh"
 
 commit="${1:?commit required}"
-shift
-[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "commit must be a 40-char lowercase hex SHA: $commit" >&2; exit 2; }
-discover_ts_artifacts=false
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --discover-ts-artifacts) discover_ts_artifacts=true; shift ;;
-    *) echo "unknown option: $1" >&2; exit 2 ;;
-  esac
-done
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+python_job="Publish stable Python once mainnet runs this upgrade"
+python_step="Publish to PyPI"
+docs_job="Deploy production docs once mainnet runs this upgrade"
+docs_step="Deploy to Vercel (production)"
+ts_job="Publish stable TypeScript once mainnet runs this upgrade"
+ts_step="Publish to npm"
 
-python=false; docs=false; ts=false
-found_ids=()
-artifact_lookup_err=false
+gh_api() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 60 gh api "$@"
+  else
+    gh api "$@"
+  fi
+}
 
+python=false
+docs=false
+ts=false
+
+# Prints true when the named job is not finished yet, or finished with the
+# named step succeeding.
 handles() {
   jq -r --arg job "$2" --arg step "$3" '
-    [.[]?
-      | select(.name == $job)
-      | (first(.steps[]? | select(.name == $step) | .conclusion) // "") as $sc
-      | ([.steps[]? | .conclusion] | any(. == "failure" or . == "cancelled")) as $any_failed
-      | ((.status != "completed") and ($any_failed | not) and ($sc != "skipped"))
-        or ((.conclusion == "success") and ($sc == "success"))]
+    [.jobs[] | select(.name == $job)
+      | (.status != "completed")
+        or ((first(.steps[]? | select(.name == $step) | .conclusion) // "") == "success")]
     | any' <<<"$1"
 }
 
-# H3 + L19 + L20: single pass over reconciled release-train runs, jobs, and (when
-# `--discover-ts-artifacts`) artifacts per commit. Enactment flags fail-open on API outage
-# so live releases are never stranded, while artifact discovery fails closed via
-# `ts_artifact_lookup_err=true` on any API or pagination reconciliation failure.
-if runs_json=$(gh_list_workflow_runs_for_sha "release-train.yml" "$commit" main); then
-  runs=$(jq -r 'sort_by(.id) | reverse | .[].id' <<<"$runs_json")
+if runs=$(gh_api "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${commit}&per_page=10" \
+    | jq -r '.workflow_runs[] | select(.head_branch == "main") | .id'); then
   for run in $runs; do
-    if ! jobs=$(gh_list_run_jobs_reconciled "$run"); then
-      [ "$discover_ts_artifacts" = "true" ] && artifact_lookup_err=true
-      continue
-    fi
-    [ "$(handles "$jobs" "$TS_TRAIN_PYTHON_PUBLISH_JOB" "$TS_TRAIN_PYTHON_PUBLISH_STEP")" = true ] && python=true
-    [ "$(handles "$jobs" "$TS_TRAIN_DOCS_DEPLOY_JOB" "$TS_TRAIN_DOCS_DEPLOY_STEP")" = true ] && docs=true
-    [ "$(handles "$jobs" "$TS_TRAIN_PUBLISH_JOB" "$TS_PUBLISH_STEP")" = true ] && ts=true
-    if [ "$discover_ts_artifacts" = "true" ] && [ "$artifact_lookup_err" != "true" ]; then
-      attested=$(jq -r --arg attest_job "$TS_TRAIN_ATTEST_JOB" '
-        [.[]? | select(.name == $attest_job and .conclusion == "success")] | any
-      ' <<<"$jobs")
-      if [ "$attested" = "true" ]; then
-        if arts_json=$(gh_list_run_artifacts_reconciled "$run" "stable-ts-dist"); then
-          run_aids=$(jq -r '[.[]? | select(.expired == false)] | sort_by(.id) | reverse | .[].id' <<<"$arts_json")
-          while IFS= read -r aid; do
-            [ -n "$aid" ] && found_ids+=("$aid")
-          done <<< "$run_aids"
-        else
-          artifact_lookup_err=true
-        fi
-      fi
-    fi
+    jobs=$(gh_api "repos/$GITHUB_REPOSITORY/actions/runs/${run}/jobs?filter=latest&per_page=100") || continue
+    [ "$(handles "$jobs" "$python_job" "$python_step")" = true ] && python=true
+    [ "$(handles "$jobs" "$docs_job" "$docs_step")" = true ] && docs=true
+    [ "$(handles "$jobs" "$ts_job" "$ts_step")" = true ] && ts=true
   done
 else
-  echo "could not list reconciled release-train runs for $commit; assuming the train is not publishing" >&2
-  [ "$discover_ts_artifacts" = "true" ] && artifact_lookup_err=true
+  echo "could not list release-train runs for $commit; assuming the train is not publishing" >&2
 fi
 
 echo "train_publishes_python=$python"
 echo "train_deploys_docs=$docs"
 echo "train_publishes_ts=$ts"
-if [ "$discover_ts_artifacts" = "true" ]; then
-  if [ "$artifact_lookup_err" = "true" ]; then
-    echo "ts_artifact_lookup_err=true"
-    echo "ts_artifact_ids="
-  else
-    echo "ts_artifact_lookup_err=false"
-    echo "ts_artifact_ids=$(IFS=,; echo "${found_ids[*]}")"
-  fi
-fi

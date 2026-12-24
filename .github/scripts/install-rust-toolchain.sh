@@ -1,81 +1,8 @@
 #!/usr/bin/env bash
-# Install or select the pinned Rust toolchain from `rust-toolchain.toml`.
-#
-# Modes:
-#   install-rust-toolchain.sh [EXTRA_COMPONENTS]
-#     Installs the full repository toolchain from rust-toolchain.toml plus any
-#     comma-separated extra components.
-#   install-rust-toolchain.sh --minimal [--target TRIPLE] [--no-override] [--print-sysroot] [--toolchain-file FILE]
-#     Installs only the minimal compiler profile for the channel pinned in
-#     rust-toolchain.toml (plus optional target), avoiding heavy components.
-#   install-rust-toolchain.sh --override-only [--toolchain-file FILE]
-#     Sets `rustup override set <channel>` from rust-toolchain.toml without installing.
 
 set -euo pipefail
 
-mode="full"
-target=""
-do_override=true
-print_sysroot=false
-toolchain_file="rust-toolchain.toml"
-extra_components=""
-
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --minimal) mode="minimal"; shift ;;
-    --override-only) mode="override-only"; shift ;;
-    --target) target="${2:?--target requires a value}"; shift 2 ;;
-    --no-override) do_override=false; shift ;;
-    --print-sysroot) print_sysroot=true; shift ;;
-    --toolchain-file) toolchain_file="${2:?--toolchain-file requires a value}"; shift 2 ;;
-    --)
-      shift
-      if [ "$#" -gt 0 ]; then
-        extra_components="$1"
-        shift
-      fi
-      if [ "$#" -gt 0 ]; then
-        echo "unexpected extra arguments after --: $*" >&2
-        exit 2
-      fi
-      break
-      ;;
-    -*) echo "unknown option: $1" >&2; exit 2 ;;
-    *) extra_components="$1"; shift ;;
-  esac
-done
-
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-
-parse_channel() {
-  # M17: delegate exact [toolchain].channel parsing to shared release_archive.py helper.
-  python3 "$script_dir/release_archive.py" rust-toolchain-channel "$toolchain_file"
-}
-
-if [ "$mode" = "override-only" ]; then
-  channel=$(parse_channel)
-  rustup override set "$channel"
-  exit 0
-fi
-
-if [ "$mode" = "minimal" ]; then
-  channel=$(parse_channel)
-  export RUSTUP_AUTO_INSTALL=0
-  install_args=("$channel" --profile minimal --no-self-update)
-  if [ -n "$target" ]; then
-    install_args+=(--target "$target")
-    rustup toolchain install "${install_args[@]}" >&2
-  elif ! rustup toolchain list | python3 "$script_dir/release_archive.py" match-rust-toolchain "$channel" >/dev/null; then
-    rustup toolchain install "${install_args[@]}" >&2
-  fi
-  if [ "$do_override" = true ]; then
-    rustup override set "$channel" >&2
-  fi
-  if [ "$print_sysroot" = true ]; then
-    rustc "+$channel" --print sysroot
-  fi
-  exit 0
-fi
+extra_components="${1:-}"
 
 # With no explicit TOOLCHAIN argument rustup installs the active toolchain,
 # including the channel, profile, components, and targets selected by the

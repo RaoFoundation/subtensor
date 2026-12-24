@@ -48,7 +48,6 @@ on:
       - ".github/actions/sccache-setup/**"
       - ".github/scripts/rust-setup-preflight.sh"
       - ".github/scripts/install-rust-toolchain.sh"
-      - ".github/scripts/release_archive.py"
       - ".github/scripts/sccache-configure.sh"
       - ".github/scripts/sccache-config.py"
       - ".github/scripts/sccache-report.sh"

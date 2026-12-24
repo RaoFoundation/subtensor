@@ -1,18 +1,6 @@
 export { SubmissionUncertainError, SubmissionNotSentError } from './transport'
-import { evaluatePolicyWith, policyEvaluate as defaultPolicyEvaluate } from './policy'
-import { configurePolicyWasm, getPolicyWasm } from './policy-wasm'
-
-// M12: browser entrypoints prefer explicit browser WASM policy when configured via
-// `initBrowser()`, without hijacking ordinary Node SDK `index.ts` native policy evaluation.
-export function policyEvaluate(operation: string, input: string): string {
-  const wasm = getPolicyWasm()
-  if (wasm) return wasm(operation, input)
-  return defaultPolicyEvaluate(operation, input)
-}
-
-export function evaluatePolicy<T = unknown>(operation: string, input: unknown): T {
-  return evaluatePolicyWith(policyEvaluate, operation, input)
-}
+export { evaluatePolicy, policyEvaluate } from './policy'
+import { configurePolicyWasm } from './policy-wasm'
 import type {
   ModuleError,
   ScaleValue,
@@ -21,7 +9,6 @@ import { createHttpAuth } from './http-auth'
 import { createServices } from './services'
 import { createEvmAddressUtilities } from './evm'
 import { createTimelock } from './timelock-workflow'
-import { hexBytes } from './portable'
 import type {
   RustEpochScheduleState,
   RustKeypairKind,
@@ -466,9 +453,7 @@ export type BrowserWasmLoader = () => Promise<BrowserWasmModule>
 
 let configuredLoader: BrowserWasmLoader | undefined
 let defaultBrowserWasmLoader: BrowserWasmLoader | undefined
-let activeLoader: BrowserWasmLoader | undefined
 let wasmPromise: Promise<BrowserWasmModule> | undefined
-let loaderGeneration = 0
 
 const metadataStore = new WeakMap<object, KeypairMetadata>()
 
@@ -487,71 +472,28 @@ function defaultLoader(): Promise<BrowserWasmModule> {
   return defaultBrowserWasmLoader()
 }
 
-// M-4: never clobber an explicit `configureBrowserWasm()` loader or reset when the same
-// default loader is re-registered (e.g. re-evaluating `dist/browser.mjs` with query tags).
 export function setDefaultBrowserWasmLoader(loader: BrowserWasmLoader): void {
-  if (defaultBrowserWasmLoader === loader) return
   defaultBrowserWasmLoader = loader
-  if (configuredLoader != null) return
-  loaderGeneration += 1
   wasmPromise = undefined
-  activeLoader = undefined
-  wasmSync = wasmReady
-  configurePolicyWasm(undefined)
 }
 
 export function configureBrowserWasm(loader: BrowserWasmLoader): void {
   configuredLoader = loader
-  loaderGeneration += 1
   wasmPromise = undefined
-  activeLoader = undefined
-  wasmSync = wasmReady
-  configurePolicyWasm(undefined)
 }
 
 export async function initBrowser(
-  loader?: BrowserWasmLoader,
+  loader: BrowserWasmLoader = configuredLoader ?? defaultLoader,
 ): Promise<BrowserWasmModule> {
-  const effectiveLoader = loader ?? configuredLoader ?? defaultLoader
-  // M-4: when an explicit loader differs from the active loader, reset cached WASM state
-  // so `initBrowser(customLoader)` honors the explicit loader instead of returning stale state.
-  if (loader !== undefined && activeLoader !== undefined && loader !== activeLoader) {
-    loaderGeneration += 1
-    wasmPromise = undefined
-    activeLoader = undefined
-    wasmSync = wasmReady
-    configurePolicyWasm(undefined)
-  }
   if (wasmPromise == null) {
-    const generation = loaderGeneration
-    activeLoader = effectiveLoader
-    wasmPromise = Promise.resolve()
-      .then(() => effectiveLoader())
-      .then(async (module) => {
-        if (typeof module.default === 'function') {
-          await module.default()
-        }
-        // M7: ignore obsolete completions if loader was reconfigured while awaiting.
-        if (generation === loaderGeneration) {
-          wasmSync = () => module
-          // Only bind WASM policy when the loaded module actually provides policyEvaluate
-          // (partial test/custom loaders without policyEvaluate fall back cleanly to native).
-          configurePolicyWasm(
-            typeof module.policyEvaluate === 'function'
-              ? (operation, input) => module.policyEvaluate(operation, input)
-              : undefined,
-          )
-        }
-        return module
-      })
-      .catch((err) => {
-        // M14: never permanently poison wasmPromise on a transient failure; allow retry.
-        if (generation === loaderGeneration) {
-          wasmPromise = undefined
-          activeLoader = undefined
-        }
-        throw err
-      })
+    wasmPromise = loader().then(async (module) => {
+      if (typeof module.default === 'function') {
+        await module.default()
+      }
+      wasmSync = () => module
+      configurePolicyWasm((operation, input) => module.policyEvaluate(operation, input))
+      return module
+    })
   }
   return wasmPromise
 }
@@ -563,7 +505,7 @@ function wasmReady(): BrowserWasmModule {
 let wasmSync: () => BrowserWasmModule = wasmReady
 
 export async function loadBrowser(
-  loader?: BrowserWasmLoader,
+  loader: BrowserWasmLoader = configuredLoader ?? defaultLoader,
 ): Promise<BrowserWasmModule> {
   return initBrowser(loader)
 }
@@ -930,7 +872,7 @@ export class Runtime
           if (raw.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(raw)) {
             throw new TypeError('hex string contains invalid bytes')
           }
-          return hexBytes(raw)
+          return hexToBytes(raw)
         })()
       : toBytes(data, 'data')
     return this.handle.decodeExtrinsic(bytes, strict) as T
@@ -1170,7 +1112,7 @@ export class Keypair
     }
     const publicKey =
       typeof signerPublic === 'string'
-        ? hexBytes(signerPublic)
+        ? hexToBytes(signerPublic)
         : toBytes(signerPublic, 'signerPublic')
     return new Keypair(undefined, publicKey, cryptoType, this.ss58Format).verify(
       message,
@@ -1482,6 +1424,17 @@ export function mlkemKdfId(): Uint8Array {
   return copyBytes(wasmSync().mlkemKdfId())
 }
 
+function hexToBytes(hex: string): Uint8Array {
+  const value = hex.startsWith('0x') ? hex.slice(2) : hex
+  if (value.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(value)) {
+    throw new TypeError('hex string contains invalid bytes')
+  }
+  const bytes = new Uint8Array(value.length / 2)
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16)
+  }
+  return bytes
+}
 export * from './chain-errors'
 export * from './endpoint-health'
 export * from './basket-index'

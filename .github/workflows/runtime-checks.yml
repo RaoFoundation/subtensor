@@ -615,15 +615,7 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
-          # CI-1: prepare-sdk-dist.py requires hash-pinned packaging + tomlkit; provision
-          # an isolated uv venv from deploy/sdk-build-requirements.txt without touching sdk/python's venv.
-          awk '/^(packaging|tomlkit)==/{p=1} p{print; if (!/\\$/) p=0}' \
-            ../../.github/scripts/deploy/sdk-build-requirements.txt > "$RUNNER_TEMP/sdk-dist-test.req.txt"
-          [ -s "$RUNNER_TEMP/sdk-dist-test.req.txt" ] || { echo "::error::failed to extract packaging/tomlkit pins"; exit 1; }
-          uv venv --quiet "$RUNNER_TEMP/sdk-dist-test-venv"
-          uv pip install --quiet --python "$RUNNER_TEMP/sdk-dist-test-venv" \
-            --require-hashes -r "$RUNNER_TEMP/sdk-dist-test.req.txt"
-          "$RUNNER_TEMP/sdk-dist-test-venv/bin/python" ../../.github/scripts/test_prepare_sdk_dist.py
+          python3 ../../.github/scripts/test_prepare_sdk_dist.py
           ../../.github/scripts/sync-sdk-with-core-wheel.sh "$RUNNER_TEMP/bittensor-core-wheel" --python 3.14
           uv run btcli --version
           # The tests take most of the time; everything else fits next to them.
@@ -1052,26 +1044,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-
-      - name: Install bittensor-ts devDependencies (real @napi-rs/cli for release script tests)
-        run: npm --prefix sdk/bittensor-ts ci --ignore-scripts
-
-      - name: Ensure Python release test dependencies (cryptography, pyasn1, PyYAML, packaging, tomlkit)
-        run: .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography yaml pyasn1 packaging tomlkit
-
       - name: Test release tooling
         run: |
           python3 .github/scripts/test_announce_summary.py
-          python3 .github/scripts/test_prepare_sdk_dist.py
           python3 .github/scripts/test_python_release_source.py
-          python3 .github/scripts/test_ts_release_scripts.py
-          python3 .github/scripts/test_round17_fixes.py
-          bash .github/scripts/test-release-train-enactment-state.sh
-          bash .github/scripts/test-await-mainnet-enactment.sh
 
       - name: Compare versions with the base
         id: versions

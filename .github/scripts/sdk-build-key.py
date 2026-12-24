@@ -37,20 +37,11 @@ import hashlib
 import os
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+import tomllib
+from collections import defaultdict
+from collections.abc import Iterable
+from pathlib import PurePosixPath
 from typing import NamedTuple
-
-SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from release_archive import (
-    cargo_lock_closure,
-    cargo_manifest_inputs,
-    cargo_package_manifest,
-    cargo_path_inside,
-    load_toml_text,
-)
 
 SCHEMA = "sdk-build-key/1"
 NON_LIBRARY_DIRS = ("tests", "benches", "examples")
@@ -77,10 +68,7 @@ BUILDS = {
         (
             "sdk/bittensor-core-py/pyproject.toml",
             ".github/workflows/bittensor-core-wheel.yml",
-            ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
-            ".github/scripts/release_archive.py",
-            ".github/actions/rust-setup",
             ".github/scripts/deploy/sdk-build-requirements.txt",
         ),
     ),
@@ -96,9 +84,7 @@ BUILDS = {
             # The policy catalog and binding parity checks compare with these.
             "sdk/python/bittensor/_policy_catalog.py",
             "sdk/python/tests/fixtures/golden.json",
-            ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
-            ".github/scripts/release_archive.py",
             ".github/actions/rust-setup",
             ".github/actions/sccache-setup",
             ".github/workflows/bittensor-ts-e2e.yml",
@@ -110,9 +96,7 @@ BUILDS = {
         (
             # Holds the wasm-pack command.
             "sdk/bittensor-ts/package.json",
-            ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
-            ".github/scripts/release_archive.py",
             ".github/actions/rust-setup",
             ".github/actions/sccache-setup",
             ".github/workflows/bittensor-ts-e2e.yml",
@@ -125,12 +109,91 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
+def lock_closure(lock: dict, roots: Iterable[str]) -> list[dict]:
+    by_name: dict[str, list[dict]] = defaultdict(list)
+    for package in lock["package"]:
+        by_name[package["name"]].append(package)
+
+    def lookup(spec: str) -> dict:
+        # Cargo writes "name", "name version", or "name version (source)";
+        # it omits the source when unambiguous and always for path packages.
+        name, _, rest = spec.partition(" ")
+        version, _, source = rest.partition(" ")
+        candidates = by_name.get(name, [])
+        if version:
+            candidates = [p for p in candidates if p["version"] == version]
+        if source:
+            candidates = [p for p in candidates if p.get("source") == source.strip("()")]
+        elif len(candidates) > 1:
+            candidates = [p for p in candidates if "source" not in p]
+        if len(candidates) != 1:
+            sys.exit(f"Cargo.lock: cannot resolve dependency {spec!r} uniquely")
+        return candidates[0]
+
+    seen: dict[tuple, dict] = {}
+    stack = [lookup(root) for root in roots]
+    while stack:
+        package = stack.pop()
+        ident = (package["name"], package["version"], package.get("source"))
+        if ident in seen:
+            continue
+        seen[ident] = package
+        stack.extend(lookup(dep) for dep in package.get("dependencies", ()))
+    return list(seen.values())
+
+
 def tracked_manifests() -> dict[str, dict]:
     manifests = {}
     for path in git("ls-files", "-z", "--", "Cargo.toml", "*/Cargo.toml").split("\0"):
         if path:
-            manifests[path] = load_toml_text(Path(path).read_text(encoding="utf-8"))
+            with open(path, "rb") as handle:
+                manifests[path] = tomllib.load(handle)
     return manifests
+
+
+def package_manifest(name: str, version: str, manifests: dict[str, dict]) -> str:
+    candidates = [
+        path
+        for path, manifest in manifests.items()
+        if manifest.get("package", {}).get("name") == name
+    ]
+    if len(candidates) > 1:
+        candidates = [
+            path
+            for path in candidates
+            if manifests[path]["package"].get("version", "0.0.0") == version
+        ]
+    if len(candidates) != 1:
+        sys.exit(
+            f"path package {name} {version}: expected one tracked manifest, found {candidates}"
+        )
+    return candidates[0]
+
+
+def inside(path: str, directory: str) -> bool:
+    return directory == "" or path == directory or path.startswith(directory + "/")
+
+
+def manifest_inputs(path: str, manifests: dict[str, dict]) -> set[str]:
+    directory = os.path.dirname(path)
+    inputs = {directory or "."}
+    # Workspace inheritance (`x.workspace = true`) reads an ancestor manifest.
+    parent = PurePosixPath(directory)
+    while parent != PurePosixPath("."):
+        parent = parent.parent
+        candidate = str(parent / "Cargo.toml") if parent != PurePosixPath(".") else "Cargo.toml"
+        if "workspace" in manifests.get(candidate, {}):
+            inputs.add(candidate)
+    manifest = manifests[path]
+    package = manifest.get("package", {})
+    explicit = [package.get("workspace")]
+    explicit.append(package.get("build") if isinstance(package.get("build"), str) else None)
+    explicit.append(manifest.get("lib", {}).get("path"))
+    for relative in filter(None, explicit):
+        target = os.path.normpath(os.path.join(directory, relative))
+        if not inside(target, directory):
+            inputs.add(target)
+    return inputs
 
 
 def main() -> None:
@@ -141,22 +204,17 @@ def main() -> None:
     build = BUILDS[args.build]
 
     os.chdir(git("rev-parse", "--show-toplevel").strip())
-    try:
-        closure = cargo_lock_closure(load_toml_text(Path("Cargo.lock").read_text(encoding="utf-8")), build.packages)
-        manifests = tracked_manifests()
-    except ValueError as err:
-        sys.exit(str(err))
+    with open("Cargo.lock", "rb") as handle:
+        closure = lock_closure(tomllib.load(handle), build.packages)
+    manifests = tracked_manifests()
 
     required = {*COMMON_INPUTS, *build.inputs}
     inputs = set(required)
     excluded: set[str] = set()
     path_packages = [p for p in closure if "source" not in p]
     for package in path_packages:
-        try:
-            manifest = cargo_package_manifest(package["name"], package["version"], manifests)
-        except ValueError as err:
-            sys.exit(str(err))
-        inputs |= cargo_manifest_inputs(manifest, manifests)
+        manifest = package_manifest(package["name"], package["version"], manifests)
+        inputs |= manifest_inputs(manifest, manifests)
         directory = os.path.dirname(manifest)
         if directory:
             excluded |= {f":(exclude){directory}/{name}" for name in NON_LIBRARY_DIRS}
@@ -168,7 +226,7 @@ def main() -> None:
 
     listing = git("ls-files", "-s", "-z", "--", *sorted(inputs), *sorted(excluded))
     tracked = {entry.split("\t", 1)[1] for entry in listing.split("\0") if entry}
-    missing = sorted(p for p in required if not any(cargo_path_inside(path, p) for path in tracked))
+    missing = sorted(p for p in required if not any(inside(path, p) for path in tracked))
     if missing:
         sys.exit(f"required key inputs are not tracked: {missing}")
 

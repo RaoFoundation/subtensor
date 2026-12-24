@@ -55,9 +55,6 @@ def main() -> int:
     versions = subparsers.add_parser("versions")
     versions.add_argument("--root", type=_root, default=Path("."))
 
-    spec = subparsers.add_parser("spec")
-    spec.add_argument("--file", type=_root, default=Path("runtime/src/lib.rs"))
-
     arguments = parser.parse_args()
     try:
         if arguments.command == "runtime":
@@ -90,14 +87,6 @@ def main() -> int:
                     sort_keys=True,
                 )
             )
-            return 0
-        if arguments.command == "spec":
-            if str(arguments.file) == "-":
-                print(release_notes.read_spec(sys.stdin.read()))
-                return 0
-            if not arguments.file.is_file():
-                raise release_notes.NotesError(f"{arguments.file} is missing")
-            print(release_notes.read_spec(arguments.file.read_text(encoding="utf-8")))
             return 0
     except release_notes.NotesError as error:
         print(str(error), file=sys.stderr)

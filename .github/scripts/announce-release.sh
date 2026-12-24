@@ -141,12 +141,13 @@ case "$context" in
     ;;
 esac
 
-# L-13: reuse shared paginated `/commits/{sha}/statuses` lookup across all pages.
-source "$script_dir/gh-api-retry.sh"
-if ! current=$(gh_commit_status_state "$sha" "$context" "${GITHUB_REPOSITORY:-$repo}"); then
+if ! gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/status" >"$workdir/status.json"; then
   echo "could not read commit statuses; not posting." >&2
   exit 1
 fi
+current=$(jq -r --arg context "$context" \
+  'first(.statuses[] | select(.context == $context) | .state) // ""' \
+  "$workdir/status.json")
 if [ "$current" = "success" ]; then
   echo "Commit status $context is already success. Not posting again."
   exit 0
@@ -174,14 +175,18 @@ esac
 
 description="Discord post sent"
 target="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID:-0}"
-# L-9: reuse shared gh_api retry engine already sourced from gh-api-retry.sh.
-if gh_api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${sha}" \
-  -f state=success \
-  -f context="$context" \
-  -f description="$description" \
-  -f target_url="$target" >/dev/null; then
-  echo "Posted to Discord and recorded $context."
-  exit 0
-fi
+attempt=1
+while [ "$attempt" -le 3 ]; do
+  if gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${sha}" \
+    -f state=success \
+    -f context="$context" \
+    -f description="$description" \
+    -f target_url="$target" >/dev/null; then
+    echo "Posted to Discord and recorded $context."
+    exit 0
+  fi
+  attempt=$((attempt + 1))
+  sleep 2
+done
 echo "Discord accepted the post, but the commit status write failed." >&2
 exit 1

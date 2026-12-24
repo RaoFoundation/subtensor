@@ -1,24 +1,7 @@
-import {
-  isInBrowserPolicyScope as bindingIsInBrowserPolicyScope,
-  policyEvaluate as bindingEvaluate,
-  runInBrowserPolicyScope as bindingRunInBrowserPolicyScope,
-  runWithBrowserPolicyScope as bindingRunWithBrowserPolicyScope,
-} from '#bittensor-policy'
+import { policyEvaluate as bindingEvaluate } from '#bittensor-policy'
 
 export function policyEvaluate(operation: string, input: string): string {
   return bindingEvaluate(operation, input)
-}
-
-export function isInBrowserPolicyScope(): boolean {
-  return bindingIsInBrowserPolicyScope()
-}
-
-export function runInBrowserPolicyScope<T>(fn: () => T): T {
-  return bindingRunInBrowserPolicyScope(fn)
-}
-
-export function runWithBrowserPolicyScope<T>(inBrowser: boolean, fn: () => T): T {
-  return bindingRunWithBrowserPolicyScope(inBrowser, fn)
 }
 
 /** Structural policies may rearrange calls without converting their codec values. */
@@ -59,11 +42,7 @@ export function evaluatePolicyPreservingValues<T = unknown>(operation: string, i
 }
 
 /** Lossless language adaptation only; all shared decisions run in Rust. */
-export function evaluatePolicyWith<T = unknown>(
-  evaluator: (operation: string, input: string) => string,
-  operation: string,
-  input: unknown,
-): T {
+export function evaluatePolicy<T = unknown>(operation: string, input: unknown): T {
   const encoded = JSON.stringify(input, function (key, value) {
     const original = key === '' ? input : this[key]
     if (typeof value === 'bigint') return value.toString()
@@ -71,15 +50,11 @@ export function evaluatePolicyWith<T = unknown>(
     if (typeof value === 'number' && !Number.isFinite(value)) throw new RangeError('policy numbers must be finite')
     return value
   })
-  const response = JSON.parse(evaluator(operation, encoded ?? 'null'))
+  const response = JSON.parse(policyEvaluate(operation, encoded ?? 'null'))
   if (response.version !== 1) throw new Error('incompatible Rust SDK policy version')
   if (response.error) {
     const ErrorClass = response.error.kind === 'type' ? TypeError : response.error.kind === 'range' ? RangeError : Error
     throw new ErrorClass(response.error.message)
   }
   return response.value as T
-}
-
-export function evaluatePolicy<T = unknown>(operation: string, input: unknown): T {
-  return evaluatePolicyWith(policyEvaluate, operation, input)
 }

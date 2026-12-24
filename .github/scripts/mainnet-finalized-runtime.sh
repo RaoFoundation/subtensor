@@ -8,17 +8,25 @@
 
 set -euo pipefail
 
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-source "$script_dir/substrate-runtime-lib.sh"
-
 : "${MAINNET_HTTP:?MAINNET_HTTP is required}"
 
-# L7 + L-18: share bounded, strictly validated Substrate finalized-runtime RPC probe & parser.
-probe=$(substrate_finalized_runtime "$MAINNET_HTTP")
-substrate_parse_finalized_runtime "$probe"
-finalized_head="$SUBSTRATE_FINALIZED_HEAD"
-spec_version="$SUBSTRATE_SPEC_VERSION"
-code_hash="$SUBSTRATE_CODE_HASH"
+# Bounded so a stalled connection fails this probe instead of hanging the
+# caller (release-train.yml polls it for up to 20 hours).
+rpc() {
+  jq -cn --arg method "$1" --argjson params "$2" \
+    '{id: 1, jsonrpc: "2.0", method: $method, params: $params}' \
+    | curl -sf --connect-timeout 10 --max-time 30 \
+      -H "Content-Type: application/json" -d @- "$MAINNET_HTTP"
+}
+
+finalized_head=$(rpc chain_getFinalizedHead '[]' | jq -er \
+  '.result | strings | select(test("^0x[0-9a-f]{64}$"))')
+spec_version=$(rpc state_getRuntimeVersion \
+  "$(jq -cn --arg block "$finalized_head" '[$block]')" \
+  | jq -er '.result.specVersion | numbers')
+code_hash=$(rpc state_getStorageHash \
+  "$(jq -cn --arg block "$finalized_head" '["0x3a636f6465", $block]')" \
+  | jq -er '.result | strings | select(test("^0x[0-9a-f]{64}$"))')
 
 if [[ -n "${EXPECTED_SPEC:-}" || -n "${EXPECTED_CODE_HASH:-}" ]]; then
   [[ "$spec_version" == "${EXPECTED_SPEC:?EXPECTED_SPEC is required}" ]] || {

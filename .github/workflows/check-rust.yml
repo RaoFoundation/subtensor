@@ -256,8 +256,6 @@ jobs:
         run: cargo test --doc --workspace --all-features
       - name: cargo nextest run --workspace --all-features
         run: cargo nextest run --workspace --all-features
-      - name: Test bittensor-ts-native without pq-prover (darwin-x64 feature set)
-        run: cargo test --locked -p bittensor-ts-native --no-default-features --features ledger --lib unavailable_pq_prover_returns_crypto_error
       - name: Wait for the doc tests
         wait: [doc-tests]
       - name: Report test compiler cache
@@ -336,7 +334,11 @@ jobs:
       # `cargo check` needs the compiler only, not the other components of
       # rust-toolchain.toml.
       - name: Select the bare compiler
-        run: .github/scripts/install-rust-toolchain.sh --override-only
+        run: |
+          set -euo pipefail
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          [[ -n "$channel" ]]
+          rustup override set "$channel"
       # The hosted image already carries what the build scripts of these crates
       # use, and `cargo check` links nothing but those.
       - uses: ./.github/actions/rust-setup

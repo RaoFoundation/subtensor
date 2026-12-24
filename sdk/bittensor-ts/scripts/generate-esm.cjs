@@ -1,43 +1,35 @@
 'use strict'
 
-const { writeFileSync } = require('node:fs')
-const { join } = require('node:path')
-const ts = require('typescript')
-const { collectModuleExports, wasmInstantiateBodyLines } = require('./browser-smoke-lib.cjs')
+const { readFileSync, writeFileSync } = require('node:fs')
+const { dirname, join, resolve } = require('node:path')
 
 const root = join(__dirname, '..')
 const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
-// M6: emit a tiny static-import wrapper module dynamically imported by `dist/browser.mjs`
-// so `wasmAsset` and `import.meta.url` ALWAYS live in the same bundle chunk under
-// code-splitting (`splitting: true`, `chunkNames: 'chunks/[name]-[hash]'`) and sub-path deploys.
-function writeWasmUrlModule() {
-  const wasmUrlPath = join(root, 'dist', 'wasm-url.mjs')
-  const lines = [
-    "import wasmAsset from './wasm/bittensor_core_wasm_bg.wasm'",
-    '',
-    'export function resolveBittensorCoreWasmUrl() {',
-    "  return typeof wasmAsset === 'string' && typeof import.meta?.url === 'string'",
-    '    ? new URL(wasmAsset, import.meta.url)',
-    '    : wasmAsset',
-    '}',
-    '',
-  ]
-  writeFileSync(wasmUrlPath, lines.join('\n'))
+function collectExports(filePath, seen, names) {
+  const normalized = resolve(filePath)
+  if (seen.has(normalized)) return
+  seen.add(normalized)
+
+  const source = readFileSync(normalized, 'utf8')
+  for (const match of source.matchAll(/\bexports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=/g)) {
+    names.add(match[1])
+  }
+  for (const match of source.matchAll(/Object\.defineProperty\(exports,\s*["']([^"']+)["']/g)) {
+    if (match[1] !== '__esModule') names.add(match[1])
+  }
+  for (const match of source.matchAll(/__exportStar\(require\(["'](.+?)["']\),\s*exports\)/g)) {
+    collectExports(resolve(dirname(normalized), `${match[1]}.js`), seen, names)
+  }
 }
 
-const BROWSER_LIFECYCLE_EXPORTS = new Set([
-  'configureBrowserWasm',
-  'initBrowser',
-  'loadBrowser',
-  'ready',
-  'setDefaultBrowserWasmLoader',
-])
-
 function generate(entry) {
-  const srcPath = join(root, 'src', `${entry}.ts`)
+  const cjsPath = join(root, 'dist', `${entry}.js`)
   const esmPath = join(root, 'dist', `${entry}.mjs`)
-  const names = collectModuleExports(srcPath, ts)
+  const seen = new Set()
+  const names = new Set()
+
+  collectExports(cjsPath, seen, names)
   names.delete('default')
 
   const sorted = [...names].sort()
@@ -49,295 +41,35 @@ function generate(entry) {
 
   const lines = [
     `import * as sdk from './${entry}.js'`,
-    ...(entry === 'browser'
-      ? [
-          "import { isInBrowserPolicyScope as __isInBrowserPolicyScope, runInBrowserPolicyScope as __runInBrowserPolicyScope, runWithBrowserPolicyScope as __runWithBrowserPolicyScope } from './policy.js'",
-        ]
-      : []),
     '',
     ...(entry === 'browser'
       ? [
-          'async function __loadBittensorCoreWasm() {',
+          "async function __loadBittensorCoreWasm() {",
           "  const wasmBindings = await import('./wasm/bittensor_core_wasm_bg.js')",
-          '  let wasmBytes',
-          "  if (typeof process !== 'undefined' && process.versions?.node && typeof globalThis.window === 'undefined') {",
-          "    const fsSpecifier = ['node', 'fs/promises'].join(':')",
-          '    const { readFile } = await import(/* @vite-ignore */ /* webpackIgnore: true */ fsSpecifier)',
-          "    wasmBytes = await readFile(new URL('./wasm/bittensor_core_wasm_bg.wasm', import.meta.url))",
-          '  } else {',
-          "    const { resolveBittensorCoreWasmUrl } = await import('./wasm-url.mjs')",
-          '    const response = await fetch(resolveBittensorCoreWasmUrl())',
-          '    if (!response.ok) throw new Error(`failed to fetch bittensor-core WASM: ${response.status}`)',
-          '    wasmBytes = await response.arrayBuffer()',
-          '  }',
-          ...wasmInstantiateBodyLines('wasmBindings', 'wasmBytes'),
-          '}',
-          'sdk.setDefaultBrowserWasmLoader(__loadBittensorCoreWasm)',
-          '',
-          '// M-6 + M-2 + M-3: in Node/SSR (where `#bittensor-policy` resolves to `./policy-native.js`),',
-          '// keep every browser-exported function, class instance, factory object, Promise, Generator,',
-          '// and AsyncGenerator inside browser WASM policy scope while restoring the caller scope',
-          '// before invoking external user callbacks so Node SDK calls inside callbacks stay isolated.',
-          '// In real browsers this is an immediate no-op (`#bittensor-policy` binds `./policy-wasm.js`).',
-          "const __isNodeSsr = typeof process !== 'undefined' && Boolean(process.versions?.node) && typeof globalThis.window === 'undefined'",
-          'const __rawToProxy = new WeakMap()',
-          'const __proxyToRaw = new WeakMap()',
-          'const __cbProxyToRaw = new WeakMap()',
-          '',
-          'function __isNonWrappableBuiltin(value) {',
-          '  return (',
-          '    ArrayBuffer.isView(value) ||',
-          '    value instanceof ArrayBuffer ||',
-          "    (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer) ||",
-          '    value instanceof Date ||',
-          '    value instanceof RegExp ||',
-          '    value instanceof Error ||',
-          '    value instanceof URL ||',
-          '    value instanceof URLSearchParams ||',
-          '    value instanceof Map ||',
-          '    value instanceof Set ||',
-          '    value instanceof WeakMap ||',
-          '    value instanceof WeakSet',
-          '  )',
-          '}',
-          '',
-          'function __isPlainObject(value) {',
-          '  const proto = Object.getPrototypeOf(value)',
-          '  return proto === Object.prototype || proto === null',
-          '}',
-          '',
-          'function __hasWrappableMember(value, seen = new Set()) {',
-          "  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false",
-          "  if (typeof value === 'function') return true",
-          '  if (__proxyToRaw.has(value) || __isNonWrappableBuiltin(value)) return false',
-          '  if (seen.has(value)) return false',
-          '  seen.add(value)',
-          '  if (value instanceof Promise) return true',
-          '  if (Array.isArray(value)) return value.some((item) => __hasWrappableMember(item, seen))',
-          '  if (!__isPlainObject(value)) return true',
-          '  for (const key of Reflect.ownKeys(value)) {',
-          '    const desc = Object.getOwnPropertyDescriptor(value, key)',
-          '    if (!desc) continue',
-          "    if (typeof desc.get === 'function' || typeof desc.set === 'function') return true",
-          '    if (__hasWrappableMember(desc.value, seen)) return true',
-          '  }',
-          '  return false',
-          '}',
-          '',
-          'function __hasCallableMember(value, seen = new Set()) {',
-          "  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false",
-          '  if (__proxyToRaw.has(value) || __isNonWrappableBuiltin(value) || value instanceof Promise) return false',
-          "  if (typeof value === 'function') return true",
-          '  if (seen.has(value)) return false',
-          '  seen.add(value)',
-          '  if (Array.isArray(value)) return value.some((item) => __hasCallableMember(item, seen))',
-          '  for (const key of Reflect.ownKeys(value)) {',
-          '    const desc = Object.getOwnPropertyDescriptor(value, key)',
-          '    if (!desc) continue',
-          "    if (typeof desc.get === 'function' || typeof desc.set === 'function') return true",
-          '    if (__hasCallableMember(desc.value, seen)) return true',
-          '  }',
-          '  if (!__isPlainObject(value)) {',
-          '    let proto = Object.getPrototypeOf(value)',
-          '    while (proto && proto !== Object.prototype) {',
-          '      for (const key of Reflect.ownKeys(proto)) {',
-          "        if (key === 'constructor') continue",
-          '        const desc = Object.getOwnPropertyDescriptor(proto, key)',
-          "        if (desc && (typeof desc.value === 'function' || typeof desc.get === 'function' || typeof desc.set === 'function')) return true",
-          '      }',
-          '      proto = Object.getPrototypeOf(proto)',
-          '    }',
-          '  }',
-          '  return false',
-          '}',
-          '',
-          'function __wrapCallerArg(value, callerScope, seen = new WeakMap()) {',
-          "  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return value",
-          '  if (__proxyToRaw.has(value)) return __proxyToRaw.get(value)',
-          '  if (__isNonWrappableBuiltin(value) || value instanceof Promise) return value',
-          '  if (!__hasCallableMember(value)) return value',
-          '  if (seen.has(value)) return seen.get(value)',
-          "  if (typeof value === 'function') {",
-          '    const cbProxy = new Proxy(value, {',
-          '      apply(target, thisArg, args) {',
-          '        return __runWithBrowserPolicyScope(callerScope, () => Reflect.apply(target, thisArg, args))',
-          '      },',
-          '      construct(target, args, newTarget) {',
-          '        const actualNewTarget = newTarget === cbProxy ? target : newTarget',
-          '        return __runWithBrowserPolicyScope(callerScope, () => Reflect.construct(target, args, actualNewTarget))',
-          '      },',
-          '    })',
-          '    __cbProxyToRaw.set(cbProxy, value)',
-          '    seen.set(value, cbProxy)',
-          '    return cbProxy',
-          '  }',
-          '  if (Array.isArray(value)) {',
-          '    return value.map((item) => __wrapCallerArg(item, callerScope, seen))',
-          '  }',
-          '  const methodCache = new Map()',
-          '  const objProxy = new Proxy(value, {',
-          '    get(target, prop, receiver) {',
-          '      const desc = Object.getOwnPropertyDescriptor(target, prop)',
-          "      if (desc && !desc.configurable && !desc.writable && 'value' in desc) return desc.value",
-          '      const propValue = __runWithBrowserPolicyScope(callerScope, () => Reflect.get(target, prop, target))',
-          "      if (typeof propValue === 'function') {",
-          '        if (__proxyToRaw.has(propValue)) return propValue',
-          '        let cached = methodCache.get(prop)',
-          '        if (!cached || cached.raw !== propValue) {',
-          '          const wrapped = function (...args) {',
-          '            const self = this === receiver ? target : this',
-          '            return __runWithBrowserPolicyScope(callerScope, () => Reflect.apply(propValue, self, args))',
-          '          }',
-          '          cached = { raw: propValue, wrapped }',
-          '          methodCache.set(prop, cached)',
-          '        }',
-          '        return cached.wrapped',
-          '      }',
-          '      return __wrapCallerArg(propValue, callerScope, seen)',
-          '    },',
-          '  })',
-          '  __cbProxyToRaw.set(objProxy, value)',
-          '  seen.set(value, objProxy)',
-          '  return objProxy',
-          '}',
-          '',
-          'function __wrapResult(value) {',
-          "  if (!__isNodeSsr || value === null || (typeof value !== 'object' && typeof value !== 'function')) return value",
-          '  if (__proxyToRaw.has(value)) return value',
-          '  if (__cbProxyToRaw.has(value)) return __cbProxyToRaw.get(value)',
-          '  if (__isNonWrappableBuiltin(value)) return value',
-          '  if (value instanceof Promise) {',
-          '    return value.then((resolved) => __wrapResult(resolved))',
-          '  }',
-          '  if (Array.isArray(value)) {',
-          '    let changed = false',
-          '    const mapped = value.map((item) => {',
-          '      const wrapped = __wrapResult(item)',
-          '      if (wrapped !== item) changed = true',
-          '      return wrapped',
-          '    })',
-          '    return changed ? mapped : value',
-          '  }',
-          "  if (typeof value === 'function') return __wrapFunction(value)",
-          '  if (__isPlainObject(value) && !__hasWrappableMember(value)) return value',
-          '  return __wrapObject(value)',
-          '}',
-          '',
-          'function __wrapFunction(fn) {',
-          '  const existing = __rawToProxy.get(fn)',
-          '  if (existing) return existing',
-          '  const wrappedMethods = new Map()',
-          '  const proxy = new Proxy(fn, {',
-          '    apply(target, thisArg, args) {',
-          '      const callerScope = __isInBrowserPolicyScope()',
-          '      const self = __proxyToRaw.get(thisArg) ?? thisArg',
-          '      const wrappedArgs = args.map((a) => __wrapCallerArg(a, callerScope))',
-          '      return __wrapResult(__runInBrowserPolicyScope(() => Reflect.apply(target, self, wrappedArgs)))',
-          '    },',
-          '    construct(target, args, newTarget) {',
-          '      const callerScope = __isInBrowserPolicyScope()',
-          '      const actualNewTarget = newTarget === proxy ? target : newTarget',
-          '      const wrappedArgs = args.map((a) => __wrapCallerArg(a, callerScope))',
-          '      return __wrapResult(__runInBrowserPolicyScope(() => Reflect.construct(target, wrappedArgs, actualNewTarget)))',
-          '    },',
-          '    get(target, prop, receiver) {',
-          '      const desc = Object.getOwnPropertyDescriptor(target, prop)',
-          "      if (desc && !desc.configurable && !desc.writable && 'value' in desc) return desc.value",
-          '      const propValue = __runInBrowserPolicyScope(() => Reflect.get(target, prop, target))',
-          '      if (__cbProxyToRaw.has(propValue)) return __cbProxyToRaw.get(propValue)',
-          '      if (',
-          "        typeof propValue === 'function' &&",
-          "        prop !== 'prototype' &&",
-          "        prop !== 'constructor' &&",
-          "        prop !== 'apply' &&",
-          "        prop !== 'call' &&",
-          "        prop !== 'bind'",
-          '      ) {',
-          '        let cached = wrappedMethods.get(prop)',
-          '        if (!cached || cached.raw !== propValue) {',
-          '          const bound = function (...args) {',
-          '            const callerScope = __isInBrowserPolicyScope()',
-          '            const self = this === receiver ? target : (__proxyToRaw.get(this) ?? this)',
-          '            const wrappedArgs = args.map((a) => __wrapCallerArg(a, callerScope))',
-          '            return __wrapResult(__runInBrowserPolicyScope(() => Reflect.apply(propValue, self, wrappedArgs)))',
-          '          }',
-          '          cached = { raw: propValue, wrapped: bound }',
-          '          wrappedMethods.set(prop, cached)',
-          '        }',
-          '        return cached.wrapped',
-          '      }',
-          "      return prop === 'prototype' || prop === 'constructor' ? propValue : __wrapResult(propValue)",
-          '    },',
-          '  })',
-          '  __rawToProxy.set(fn, proxy)',
-          '  __proxyToRaw.set(proxy, fn)',
-          '  return proxy',
-          '}',
-          '',
-          'function __wrapObject(obj) {',
-          '  const existing = __rawToProxy.get(obj)',
-          '  if (existing) return existing',
-          '  const wrappedMethods = new Map()',
-          '  const proxy = new Proxy(obj, {',
-          '    get(target, prop, receiver) {',
-          '      const desc = Object.getOwnPropertyDescriptor(target, prop)',
-          "      if (desc && !desc.configurable && !desc.writable && 'value' in desc) return desc.value",
-          '      const propValue = __runInBrowserPolicyScope(() => Reflect.get(target, prop, target))',
-          '      if (__cbProxyToRaw.has(propValue)) return __cbProxyToRaw.get(propValue)',
-          "      if (typeof propValue === 'function') {",
-          "        if (prop === 'constructor') return propValue",
-          '        let cached = wrappedMethods.get(prop)',
-          '        if (!cached || cached.raw !== propValue) {',
-          '          const bound = function (...args) {',
-          '            const callerScope = __isInBrowserPolicyScope()',
-          '            const self = this === receiver ? target : (__proxyToRaw.get(this) ?? this)',
-          '            const wrappedArgs = args.map((a) => __wrapCallerArg(a, callerScope))',
-          '            return __wrapResult(__runInBrowserPolicyScope(() => Reflect.apply(propValue, self, wrappedArgs)))',
-          '          }',
-          '          cached = { raw: propValue, wrapped: bound }',
-          '          wrappedMethods.set(prop, cached)',
-          '        }',
-          '        return cached.wrapped',
-          '      }',
-          '      return __wrapResult(propValue)',
-          '    },',
-          '    set(target, prop, val) {',
-          '      const callerScope = __isInBrowserPolicyScope()',
-          '      return Reflect.set(target, prop, __wrapCallerArg(val, callerScope), target)',
-          '    },',
-          '  })',
-          '  __rawToProxy.set(obj, proxy)',
-          '  __proxyToRaw.set(proxy, obj)',
-          '  return proxy',
-          '}',
-          '',
-          'function __wrapBrowserExport(value) {',
-          '  if (!__isNodeSsr) return value',
-          '  return __wrapResult(value)',
-          '}',
+          "  const wasmAsset = await import('./wasm/bittensor_core_wasm_bg.wasm')",
+          "  const wasmUrl = wasmAsset.default ?? wasmAsset",
+          "  const response = await fetch(wasmUrl)",
+          "  if (!response.ok) throw new Error(`failed to fetch bittensor-core WASM: ${response.status}`)",
+          "  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {",
+          "    './bittensor_core_wasm_bg.js': wasmBindings,",
+          "  })",
+          "  wasmBindings.__wbg_set_wasm(instance.exports)",
+          "  if (typeof instance.exports.__wbindgen_start === 'function') instance.exports.__wbindgen_start()",
+          "  const module = { ...wasmBindings }",
+          "  delete module.default",
+          "  return module",
+          "}",
+          "sdk.setDefaultBrowserWasmLoader(__loadBittensorCoreWasm)",
           '',
         ]
       : []),
-    ...sorted.map((name) =>
-      entry === 'browser' && !BROWSER_LIFECYCLE_EXPORTS.has(name)
-        ? `export const ${name} = __wrapBrowserExport(sdk.${name})`
-        : `export const ${name} = sdk.${name}`,
-    ),
+    ...sorted.map((name) => `export const ${name} = sdk.${name}`),
     '',
-    ...(entry === 'browser'
-      ? [
-          '// M-2: build default export exclusively from wrapped named exports (never spread unwrapped `...sdk`).',
-          'const __defaultExport = {',
-          ...sorted.map((name) => `  ${name},`),
-          '}',
-          'export default __defaultExport',
-        ]
-      : ['export default sdk']),
+    'export default sdk',
     '',
   ]
   writeFileSync(esmPath, lines.join('\n'))
 }
 
-writeWasmUrlModule()
 generate('index')
 generate('browser')

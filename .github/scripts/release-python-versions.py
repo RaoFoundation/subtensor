@@ -5,15 +5,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
-from release_archive import read_stable_python_versions
+
+SDK_VERSION_RE = re.compile(
+    r'^version = "([0-9]+\.[0-9]+\.[0-9]+)\.dev0"$', re.MULTILINE
+)
+CORE_VERSION_RE = re.compile(r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', re.MULTILINE)
 
 
 def release_versions(sdk_manifest: str, core_manifest: str) -> tuple[str, str]:
-    # L15: reuse shared stable Python version reader/normalizer.
-    return read_stable_python_versions(sdk_manifest, core_manifest)
+    sdk = SDK_VERSION_RE.search(sdk_manifest)
+    if sdk is None:
+        raise ValueError("SDK manifest must declare version X.Y.Z.dev0")
+    core = CORE_VERSION_RE.search(core_manifest)
+    if core is None:
+        raise ValueError("core manifest must declare stable version X.Y.Z")
+    return sdk.group(1), core.group(1)
 
 
 def main() -> int:

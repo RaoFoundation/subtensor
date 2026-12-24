@@ -1,182 +1,221 @@
 #!/usr/bin/env node
 'use strict'
 
-/** Thin npm OIDC Trusted Publishing driver for `@bittensor/sdk` + platform packages. */
+/**
+ * Publish verified `@bittensor/sdk` tarballs to npm via OIDC Trusted Publishing.
+ *
+ * Security and idempotency invariants:
+ *   - Requires npm >= 11.5.1 (minimum CLI version for npm Trusted Publishing).
+ *   - Verifies manifest.json order (4 platform packages first, `@bittensor/sdk`
+ *     last), exact expected version, SHA-256 of every tarball, and tarball
+ *     metadata (no `private: true`, `publishConfig.access === "public"`, zero
+ *     `*.node` binaries inside `@bittensor/sdk`).
+ *   - Checks `npm view <pkg>@<version> version` before each publish, handling
+ *     404 cleanly and skipping already-published packages idempotently.
+ *   - Runs `npm publish <tarball> --access public --provenance` with NO
+ *     `NPM_TOKEN` or `NODE_AUTH_TOKEN` in the child environment.
+ */
 
+const crypto = require('node:crypto')
+const fs = require('node:fs')
 const path = require('node:path')
-const { spawnSync } = require('node:child_process')
-const { parseArgs } = require('node:util')
-const {
-  createIsolatedNpmContext, sha256File, validatePublishArgs, verifyManifestAndTarballs,
-} = require('./ts-dist-lib.cjs')
+const { execFileSync, spawnSync } = require('node:child_process')
 
-const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
+const EXPECTED_ORDER = [
+  '@bittensor/sdk-linux-x64-gnu',
+  '@bittensor/sdk-linux-arm64-gnu',
+  '@bittensor/sdk-darwin-arm64',
+  '@bittensor/sdk-darwin-x64',
+  '@bittensor/sdk',
+]
 
-function parseIntOption(raw, name, min) {
-  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) throw new Error(`Invalid --${name}: ${JSON.stringify(raw)} (expected integer >= ${min})`)
-  const n = Number(raw)
-  if (!Number.isSafeInteger(n) || n < min) throw new Error(`Invalid --${name}: ${raw} (expected integer >= ${min})`)
-  return n
-}
-
-function parseDeadlineOption(raw) {
-  if (raw == null) return null
-  if (typeof raw !== 'string' || !/^\d+(?:\.\d+)?$/.test(raw)) throw new Error(`Invalid --deadline: ${JSON.stringify(raw)}`)
-  const n = Number(raw)
-  if (!Number.isFinite(n) || n <= 0) throw new Error(`Invalid --deadline: ${raw}`)
-  return n
-}
-
-function remainingTimeoutMs(deadline, capMs) {
-  if (deadline == null) return capMs
-  const remMs = Math.floor(deadline * 1000 - Date.now())
-  if (remMs <= 0) throw new Error('Job deadline reached before npm publish completed')
-  return Math.min(capMs, remMs)
-}
-
-function parseCli(argv) {
-  const { values } = parseArgs({
-    args: argv, strict: true, allowPositionals: false,
-    options: {
-      'dist-dir': { type: 'string' }, 'expected-version': { type: 'string' },
-      'expected-manifest-sha256': { type: 'string' }, 'expected-source-commit': { type: 'string' },
-      'expected-commit': { type: 'string', multiple: true }, 'expected-ref': { type: 'string', default: 'refs/heads/main' },
-      'package-json': { type: 'string' }, tag: { type: 'string' },
-      registry: { type: 'string', default: DEFAULT_REGISTRY }, repository: { type: 'string', default: 'RaoFoundation/subtensor' },
-      'repository-id': { type: 'string' }, environment: { type: 'string' },
-      'allowed-workflow': { type: 'string', multiple: true },
-      'npm-bin': { type: 'string', default: 'npm' }, 'python-bin': { type: 'string', default: 'python3' },
-      'conflict-retries': { type: 'string', default: '6' }, 'conflict-retry-ms': { type: 'string', default: '5000' },
-      deadline: { type: 'string' },
-      'dry-run': { type: 'boolean', default: false }, 'allow-old-npm': { type: 'boolean', default: false },
-    },
-  })
-  const expectedVersion = values['expected-version']
-  if (!values['dist-dir'] || !expectedVersion) throw new Error('Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [...]')
-  // L5: propagate --python-bin to ts-dist-lib.cjs helpers before delegating validation.
-  process.env.PYTHON_BIN = values['python-bin']
-  const expectedCommits = values['expected-commit'] ?? []
-  const deadline = parseDeadlineOption(values.deadline)
-  const conflictRetries = parseIntOption(values['conflict-retries'], 'conflict-retries', 1)
-  const conflictRetryMs = parseIntOption(values['conflict-retry-ms'], 'conflict-retry-ms', 0)
-  return {
-    distDir: path.resolve(values['dist-dir']), expectedVersion,
-    expectedManifestSha256: values['expected-manifest-sha256'] ?? null,
-    expectedSourceCommit: values['expected-source-commit'] ?? null,
-    expectedCommits, expectedRef: values['expected-ref'], packageJson: values['package-json'] ?? null,
-    rawTag: values.tag ?? null, rawRegistry: values.registry, repository: values.repository,
-    repositoryId: values['repository-id'] ?? null,
-    rawEnvironment: values.environment ?? null,
-    allowedWorkflows: values['allowed-workflow'] ?? [], npmBin: values['npm-bin'], pythonBin: values['python-bin'],
-    conflictRetries, conflictRetryMs, deadline,
-    dryRun: values['dry-run'], allowOldNpm: values['allow-old-npm'],
+function parseArgs(argv) {
+  const args = {
+    distDir: null,
+    expectedVersion: null,
+    tag: null,
+    npmBin: 'npm',
+    dryRun: false,
+    allowOldNpm: false,
   }
+  for (let i = 0; i < argv.length; i += 1) {
+    switch (argv[i]) {
+      case '--dist-dir':
+        args.distDir = argv[++i]
+        break
+      case '--expected-version':
+        args.expectedVersion = argv[++i]
+        break
+      case '--tag':
+        args.tag = argv[++i]
+        break
+      case '--npm-bin':
+        args.npmBin = argv[++i]
+        break
+      case '--dry-run':
+        args.dryRun = true
+        break
+      case '--allow-old-npm':
+        args.allowOldNpm = true
+        break
+      default:
+        throw new Error(`Unknown argument: ${argv[i]}`)
+    }
+  }
+  if (!args.distDir || !args.expectedVersion) {
+    throw new Error(
+      'Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [--tag TAG] [--dry-run]',
+    )
+  }
+  return args
 }
 
-function readNpmVersion(args, ctx) {
-  const res = spawnSync(args.npmBin, ['--version'], {
-    cwd: ctx.workDir, env: ctx.env, encoding: 'utf8', timeout: remainingTimeoutMs(args.deadline, 30_000),
-  })
-  if (res.error) throw res.error
-  if (res.status !== 0) throw new Error(`npm --version failed (${res.status}): ${(res.stderr || res.stdout || '').trim()}`)
-  const versionText = (res.stdout ?? '').trim()
+function cleanNpmEnv() {
+  const env = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^(?:npm_token|node_auth_token|npm_config_.*_?authtoken)$/i.test(key)) {
+      continue
+    }
+    env[key] = value
+  }
+  return env
+}
+
+function checkNpmVersion(npmBin, env, allowOldNpm) {
+  const versionText = execFileSync(npmBin, ['--version'], { env, encoding: 'utf8' }).trim()
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(versionText)
+  if (!match) {
+    throw new Error(`Could not parse npm version: ${versionText}`)
+  }
+  const [maj, min, pat] = match.slice(1).map(Number)
   console.log(`npm CLI version: ${versionText}`)
-  return versionText
-}
-
-function runPreflight(args, { onlyPackage = null, expectPublished = false } = {}) {
-  const res = spawnSync(args.pythonBin, [
-    path.join(__dirname, 'check-ts-release.py'), '--version', args.expectedVersion,
-    '--registry', args.registry, '--repository', args.repository, '--environment', args.environment,
-    '--expected-ref', args.expectedRef, '--tag', args.tag,
-    '--preflight-manifest', path.join(args.distDir, 'manifest.json'),
-    '--wait-attempts', String(args.conflictRetries),
-    '--wait-interval-seconds', String(args.conflictRetryMs / 1000),
-    ...(args.repositoryId ? ['--repository-id', args.repositoryId] : []),
-    ...(args.packageJson ? ['--package-json', args.packageJson] : []),
-    ...(args.verifiedManifestSha256 ? ['--verified-manifest-sha256', args.verifiedManifestSha256] : []),
-    ...(onlyPackage ? ['--package', onlyPackage] : []),
-    ...(expectPublished ? ['--expect-published'] : []),
-    ...(args.deadline != null ? ['--deadline', String(args.deadline)] : []),
-    ...args.allowedWorkflows.flatMap((w) => ['--workflow', w]),
-    ...(args.isPrerelease ? ['--allow-prerelease'] : []),
-    ...args.expectedCommits.flatMap((c) => ['--expected-commit', c]),
-  ], { encoding: 'utf8', timeout: remainingTimeoutMs(args.deadline, 300_000) })
-  if (res.error) throw res.error
-  if (res.status !== 0) throw new Error(`Preflight failed before npm upload: ${(res.stderr || res.stdout || '').trim()}`)
-  const plan = JSON.parse(res.stdout)
-  if (!Array.isArray(plan.publish) || !Array.isArray(plan.skip)) throw new Error(`Unexpected preflight output: ${res.stdout}`)
-  return plan
-}
-
-const isPublishConflict = (stdout, stderr) => /EPUBLISHCONFLICT|cannot publish over the previously published versions|You cannot publish over/i.test(`${stdout}\n${stderr}`)
-
-async function main() {
-  const args = parseCli(process.argv.slice(2))
-  // L25: read npm version in an isolated no-registry context, then validate ALL publish args
-  // (including npmVersion >= 11.5.1) in ONE single check-ts-release.py call before creating
-  // the registry-pinned npm context.
-  const verCtx = createIsolatedNpmContext(null, { prefix: 'bittensor-ts-npmver-' })
-  let npmVersion
-  try {
-    npmVersion = readNpmVersion(args, verCtx)
-  } finally {
-    verCtx.cleanup()
+  const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)))
+  if (!ok && !allowOldNpm) {
+    throw new Error(
+      `npm >= 11.5.1 is required for npm Trusted Publishing (OIDC); found ${versionText}`,
+    )
   }
-  const validated = validatePublishArgs({
-    version: args.expectedVersion,
-    tag: args.rawTag,
-    registry: args.rawRegistry,
-    environment: args.rawEnvironment,
-    repositoryId: args.repositoryId,
-    expectedManifestSha256: args.expectedManifestSha256,
-    expectedSourceCommit: args.expectedSourceCommit,
-    expectedCommits: args.expectedCommits,
-    npmVersion,
-    allowOldNpm: args.allowOldNpm,
-  })
-  args.tag = validated.tag
-  args.registry = validated.registry
-  args.environment = validated.environment
-  args.isPrerelease = validated.isPrerelease
+}
 
-  const ctx = createIsolatedNpmContext(args.registry)
-  try {
-    const manifest = verifyManifestAndTarballs(args.distDir, {
-      expectedVersion: args.expectedVersion, expectedManifestSha256: args.expectedManifestSha256,
-      expectedSourceCommit: args.expectedSourceCommit, expectLicense: true, packageJson: args.packageJson,
-    })
-    args.verifiedManifestSha256 = sha256File(path.join(args.distDir, 'manifest.json'))
-    const plan = runPreflight(args), byName = new Map(manifest.packages.map((p) => [p.name, p]))
-    for (const skipped of plan.skip) console.log(`skipping ${skipped}@${args.expectedVersion}: already published with matching SHA-512 integrity and provenance`)
-    for (let i = 0; i < plan.publish.length; i += 1) {
-      const pkgName = plan.publish[i]
-      if (i > 0 && runPreflight(args, { onlyPackage: pkgName }).skip.includes(pkgName)) {
-        console.log(`skipping ${pkgName}@${args.expectedVersion}: published concurrently with matching integrity`)
-        continue
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256')
+  hash.update(fs.readFileSync(filePath))
+  return hash.digest('hex')
+}
+
+function verifyDist(distDir, expectedVersion) {
+  const manifestPath = path.join(distDir, 'manifest.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  if (manifest.schema !== 1 || manifest.version !== expectedVersion) {
+    throw new Error(
+      `manifest.json version mismatch: expected ${expectedVersion}, got ${manifest.version}`,
+    )
+  }
+  if (!Array.isArray(manifest.packages)) {
+    throw new Error('manifest.json is missing packages array')
+  }
+  const names = manifest.packages.map((p) => p.name)
+  if (JSON.stringify(names) !== JSON.stringify(EXPECTED_ORDER)) {
+    throw new Error(
+      `manifest.json package order must publish platform packages before @bittensor/sdk; got ${JSON.stringify(names)}`,
+    )
+  }
+
+  for (const entry of manifest.packages) {
+    if (entry.version !== expectedVersion) {
+      throw new Error(`manifest entry ${entry.name} version ${entry.version} != ${expectedVersion}`)
+    }
+    const tarballPath = path.join(distDir, entry.filename)
+    if (path.dirname(tarballPath) !== distDir) {
+      throw new Error(`Invalid filename in manifest: ${entry.filename}`)
+    }
+    const actualSha = sha256File(tarballPath)
+    if (actualSha !== entry.sha256) {
+      throw new Error(`Checksum mismatch for ${entry.filename}: ${actualSha} != ${entry.sha256}`)
+    }
+
+    const entries = execFileSync('tar', ['-tzf', tarballPath], { encoding: 'utf8' })
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+    const pkg = JSON.parse(
+      execFileSync('tar', ['-xOzf', tarballPath, 'package/package.json'], { encoding: 'utf8' }),
+    )
+    if (pkg.name !== entry.name || pkg.version !== expectedVersion) {
+      throw new Error(
+        `Tarball ${entry.filename} metadata ${pkg.name}@${pkg.version} != ${entry.name}@${expectedVersion}`,
+      )
+    }
+    if (pkg.private || pkg.publishConfig?.access !== 'public') {
+      throw new Error(`Tarball ${entry.filename} is not configured for public publish`)
+    }
+    if (entry.name === '@bittensor/sdk') {
+      const strayNode = entries.filter((e) => e.endsWith('.node'))
+      if (strayNode.length > 0) {
+        throw new Error(`Refusing to publish @bittensor/sdk containing .node files: ${strayNode.join(', ')}`)
       }
-      const entry = byName.get(pkgName), spec = `${entry.name}@${entry.version}`
-      console.log(`publishing ${spec} (${entry.filename}) via npm OIDC Trusted Publishing (--tag ${args.tag})`)
-      const pub = spawnSync(args.npmBin, [
-        'publish', path.join(args.distDir, entry.filename), '--access', 'public', '--provenance',
-        '--tag', args.tag, '--registry', args.registry, ...(args.dryRun ? ['--dry-run'] : []),
-      ], { cwd: ctx.workDir, env: ctx.env, encoding: 'utf8', timeout: remainingTimeoutMs(args.deadline, 180_000) })
-      if (pub.stdout) process.stdout.write(pub.stdout)
-      if (pub.stderr) process.stderr.write(pub.stderr)
-      if (pub.error) throw pub.error
-      if (pub.status !== 0) {
-        if (!args.dryRun && isPublishConflict(pub.stdout ?? '', pub.stderr ?? '')) {
-          console.warn(`npm publish reported conflict for ${spec}; verifying remote integrity and provenance`)
-          const recovered = runPreflight(args, { onlyPackage: entry.name, expectPublished: true })
-          if (recovered.skip.includes(entry.name)) {
-            console.log(`skipping ${spec}: concurrently published version matches local integrity and provenance`)
-            continue
-          }
+      for (const platPkg of EXPECTED_ORDER.slice(0, 4)) {
+        if (pkg.optionalDependencies?.[platPkg] !== expectedVersion) {
+          throw new Error(
+            `@bittensor/sdk optionalDependencies[${platPkg}] must equal ${expectedVersion}`,
+          )
         }
-        throw new Error(`npm publish failed for ${spec} (exit ${pub.status})`)
       }
     }
-  } finally { ctx.cleanup() }
+  }
+  return manifest.packages
 }
 
-main().catch((err) => { console.error(err instanceof Error ? err.message : err); process.exitCode = 1 })
+function isAlreadyPublished(npmBin, env, name, version) {
+  const spec = `${name}@${version}`
+  const result = spawnSync(npmBin, ['view', spec, 'version'], {
+    env,
+    encoding: 'utf8',
+  })
+  const stdout = (result.stdout ?? '').trim()
+  const stderr = (result.stderr ?? '').trim()
+  if (result.status === 0) {
+    // Handle both exact version output and empty output (missing version on existing pkg).
+    return stdout === version
+  }
+  if (/\bE404\b|\b404\b|not in this registry|No match found/i.test(`${stdout}\n${stderr}`)) {
+    return false
+  }
+  throw new Error(
+    `npm view ${spec} version failed with status ${result.status}: ${stderr || stdout}`,
+  )
+}
+
+function main() {
+  const args = parseArgs(process.argv.slice(2))
+  const distDir = path.resolve(args.distDir)
+  if (args.expectedVersion.includes('-') && (!args.tag || args.tag === 'latest')) {
+    throw new Error(
+      `Refusing to publish prerelease version ${args.expectedVersion} without an explicit non-latest --tag`,
+    )
+  }
+  const env = cleanNpmEnv()
+
+  checkNpmVersion(args.npmBin, env, args.allowOldNpm)
+  const packages = verifyDist(distDir, args.expectedVersion)
+
+  for (const entry of packages) {
+    const spec = `${entry.name}@${entry.version}`
+    if (isAlreadyPublished(args.npmBin, env, entry.name, entry.version)) {
+      console.log(`skipping ${spec}: already published on npm`)
+      continue
+    }
+    const tarballPath = path.join(distDir, entry.filename)
+    const publishArgs = ['publish', tarballPath, '--access', 'public', '--provenance']
+    if (args.tag) {
+      publishArgs.push('--tag', args.tag)
+    }
+    if (args.dryRun) {
+      publishArgs.push('--dry-run')
+    }
+    console.log(`publishing ${spec} (${entry.filename}) via npm OIDC Trusted Publishing`)
+    execFileSync(args.npmBin, publishArgs, { env, stdio: 'inherit' })
+  }
+}
+
+main()
