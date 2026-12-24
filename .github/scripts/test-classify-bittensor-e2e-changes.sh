@@ -159,7 +159,7 @@ if grep -Fq 'needs.plan.outputs.test_count == '\''112'\''' "$workflow"; then
   echo "the Rust SDK E2E consumer must not duplicate the builder's exact test-count contract" >&2
   exit 1
 fi
-grep -Fq 'TESTS_JSON: ${{ toJSON(matrix.tests) }}' "$workflow"
+grep -Fq 'TESTS_JSON: ${{ toJSON(fromJSON(needs.plan.outputs.shards)[matrix.shard].tests) }}' "$workflow"
 grep -Fq 'BASE_IMAGE_REF: ${{ needs.plan.outputs.base_image_ref }}' "$workflow"
 # The PR image travels as a run artifact, so no job here may write packages.
 grep -Fq 'fetch-run-artifact.sh localnet-image "Build PR localnet image"' "$workflow"
