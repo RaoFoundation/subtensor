@@ -470,7 +470,7 @@ impl PalletCmd {
 						Ok(Ok(b)) => b,
 					};
 				}
-				// Do one loop of DB tracking.
+				// Track the database once per input: every repeat would count the same.
 				{
 					let state = &state_with_tracking;
 					let batch: Vec<BenchmarkBatch> = match Self::exec_state_machine::<
@@ -483,7 +483,7 @@ impl PalletCmd {
 							&mut Default::default(),
 							&executor,
 							"Benchmark_dispatch_benchmark",
-							&params(false, self.repeat),
+							&params(false, 1),
 							&mut Self::build_extensions(executor.clone(), state.recorder()),
 							&runtime_code,
 							CallContext::Offchain,
