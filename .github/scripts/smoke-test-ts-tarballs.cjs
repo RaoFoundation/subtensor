@@ -2,73 +2,57 @@
 'use strict'
 
 /**
- * Clean-tarball smoke test for `@bittensor/sdk` and its matching platform
- * optionalDependency tarball (Node CJS + ESM + `./native`, Chromium WASM for
- * both `@bittensor/sdk` and `@bittensor/sdk/browser` under strict CSP, plus
- * ephemeral local-registry automatic `optionalDependencies` selection).
+ * Clean-consumer smoke test for packed `@bittensor/sdk` tarballs:
+ *  1. Direct isolated install (Node CJS + ESM + unconditional version-mismatch check)
+ *  2. Headless Chromium CSP/WASM check on `@bittensor/sdk` and `@bittensor/sdk/browser`
+ *  3. Ephemeral local npm registry check verifying automatic `optionalDependencies` selection
  */
 
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
-const { execFileSync, spawn, spawnSync } = require('node:child_process')
 const fs = require('node:fs')
 const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
-const { EXPECTED_TARGETS, packDirectory, readTarballFile } = require('./ts-dist-lib.cjs')
+const { execFileSync, spawn } = require('node:child_process')
+const { parseArgs } = require('node:util')
+const { createIsolatedNpmContext, readTarballFile } = require('./ts-dist-lib.cjs')
 
-const VALID_ABIS = new Set(EXPECTED_TARGETS.map((t) => t.platformArchABI))
-
-function parseArgs(argv) {
-  const args = {
-    distDir: null,
-    platformAbi: 'linux-x64-gnu',
-    goldenJson: null,
-    esbuildFrom: null,
-    skipBrowser: false,
-    skipRegistryTest: false,
-    onlyRegistryTest: false,
-    stubExternalDeps: false,
+function parseCli(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      'dist-dir': { type: 'string' },
+      'platform-abi': { type: 'string' },
+      'golden-json': { type: 'string' },
+      'esbuild-from': { type: 'string' },
+      'skip-browser': { type: 'boolean', default: false },
+      'skip-registry-test': { type: 'boolean', default: false },
+      'only-registry-test': { type: 'boolean', default: false },
+      'stub-external-deps': { type: 'boolean', default: false },
+    },
+  })
+  if (!values['dist-dir'] || !values['platform-abi'] || (!values['only-registry-test'] && !values['golden-json'])) {
+    throw new Error('Usage: smoke-test-ts-tarballs.cjs --dist-dir DIR --platform-abi ABI [--golden-json PATH] [--esbuild-from DIR]')
   }
-  for (let i = 0; i < argv.length; i += 1) {
-    switch (argv[i]) {
-      case '--dist-dir': args.distDir = argv[++i]; break
-      case '--platform-abi': args.platformAbi = argv[++i]; break
-      case '--golden-json': args.goldenJson = argv[++i]; break
-      case '--esbuild-from': args.esbuildFrom = argv[++i]; break
-      case '--skip-browser': args.skipBrowser = true; break
-      case '--skip-registry-test': args.skipRegistryTest = true; break
-      case '--only-registry-test': args.onlyRegistryTest = true; break
-      case '--stub-external-deps': args.stubExternalDeps = true; break
-      default: throw new Error(`Unknown argument: ${argv[i]}`)
-    }
-  }
-  if (!args.distDir || (!args.goldenJson && !args.onlyRegistryTest)) {
-    throw new Error('Usage: smoke-test-ts-tarballs.cjs --dist-dir DIR --golden-json FILE [--platform-abi ABI] [--esbuild-from DIR]')
-  }
-  if (!VALID_ABIS.has(args.platformAbi)) throw new Error(`Unsupported --platform-abi: ${args.platformAbi}`)
-  return args
+  return values
 }
 
-function goldenMetadataHex(goldenJsonPath) {
-  const raw = Buffer.from(JSON.parse(fs.readFileSync(goldenJsonPath, 'utf8')).metadata.v15_hex.slice(2), 'hex')
-  assert.equal(raw[0], 1)
-  const first = raw[1]
-  const mode = first & 3
-  let len, off
-  if (mode === 0) { len = first >> 2; off = 2 }
-  else if (mode === 1) { len = raw.readUInt16LE(1) >> 2; off = 3 }
-  else if (mode === 2) { len = raw.readUInt32LE(1) >>> 2; off = 5 }
-  else {
-    const n = (first >> 2) + 4
-    len = 0
-    for (let i = 0; i < n; i += 1) len += raw[2 + i] * 256 ** i
-    off = 2 + n
+function loadBrowserLib(esbuildFrom) {
+  const candidates = [
+    esbuildFrom && path.resolve(esbuildFrom, 'scripts/browser-smoke-lib.cjs'),
+    path.resolve(__dirname, '../../sdk/bittensor-ts/scripts/browser-smoke-lib.cjs'),
+  ].filter(Boolean)
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return require(p)
   }
-  return raw.subarray(off, off + len).toString('hex')
+  throw new Error(`Could not find browser-smoke-lib.cjs in ${candidates.join(', ')}`)
 }
 
 function findNodeFiles(dir) {
+  if (!fs.existsSync(dir)) return []
   const out = []
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, e.name)
@@ -78,236 +62,95 @@ function findNodeFiles(dir) {
   return out
 }
 
-function runCommandAsync(cmd, args, options = {}) {
+function runCommandAsync(command, args, options) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: 'inherit', ...options })
+    const child = spawn(command, args, { ...options, stdio: 'inherit' })
     child.once('error', reject)
-    child.once('exit', (code, sig) => (code === 0 ? resolve() : reject(new Error(`${cmd} exited ${code ?? sig}`))))
-  })
-}
-
-function findChrome() {
-  const candidates = [
-    process.env.CHROME_BIN, process.env.CHROMIUM_BIN,
-    'chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable',
-    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium',
-    '/usr/bin/chromium-browser', '/opt/google/chrome/chrome',
-  ].filter(Boolean)
-  for (const c of candidates) {
-    if (spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0) return c
-  }
-  throw new Error('Chromium is required for the clean-tarball browser smoke test')
-}
-
-function launchChrome(chrome, tmpDir, url) {
-  const profile = path.join(tmpDir, 'chrome-profile')
-  fs.mkdirSync(profile, { recursive: true })
-  const child = spawn(chrome, [
-    '--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
-    '--remote-debugging-port=0', `--user-data-dir=${profile}`, url,
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
-  let stderr = ''
-  const devtools = new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`Chromium DevTools timeout\n${stderr}`)), 15_000)
-    child.once('exit', (c, s) => { clearTimeout(t); reject(new Error(`Chromium exited: ${c ?? s}\n${stderr}`)) })
-    child.stderr.on('data', (chunk) => {
-      stderr += String(chunk)
-      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-      if (m) { clearTimeout(t); resolve(m[1]) }
-    })
-  })
-  return { child, devtools }
-}
-
-function stopChrome(child) {
-  if (!child || child.exitCode != null) return Promise.resolve()
-  return new Promise((resolve) => {
-    let done = false
-    const finish = () => { if (!done) { done = true; clearTimeout(f); clearTimeout(g); resolve() } }
-    child.once('exit', finish)
-    const f = setTimeout(() => { if (child.exitCode == null) child.kill('SIGKILL') }, 2_000)
-    const g = setTimeout(finish, 5_000)
-    child.kill()
-  })
-}
-
-function cdp(wsUrl) {
-  const socket = new WebSocket(wsUrl)
-  let nextId = 1
-  let closedReason = null
-  const pending = new Map()
-  const events = []
-  const rejectAll = (reason) => {
-    if (!closedReason) closedReason = reason
-    for (const e of pending.values()) { clearTimeout(e.timer); e.reject(new Error(reason)) }
-    pending.clear()
-  }
-  const ready = new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('DevTools WebSocket connect timeout')), 15_000)
-    socket.addEventListener('open', () => { clearTimeout(t); resolve() }, { once: true })
-    socket.addEventListener('error', () => { clearTimeout(t); reject(new Error('DevTools WebSocket error')) }, { once: true })
-    socket.addEventListener('close', () => { clearTimeout(t); reject(new Error('DevTools WebSocket closed before open')) }, { once: true })
-  })
-  socket.addEventListener('close', (e) => rejectAll(`DevTools WebSocket closed (${e.code})`))
-  socket.addEventListener('error', () => rejectAll('DevTools WebSocket error'))
-  socket.addEventListener('message', (event) => {
-    const msg = JSON.parse(String(event.data))
-    if (msg.id == null) { events.push(msg); return }
-    const entry = pending.get(msg.id)
-    if (!entry) return
-    pending.delete(msg.id)
-    clearTimeout(entry.timer)
-    if (msg.error) entry.reject(new Error(msg.error.message))
-    else entry.resolve(msg.result)
-  })
-  return {
-    ready,
-    events,
-    send(method, params = {}, timeoutMs = 15_000) {
-      if (closedReason || socket.readyState !== WebSocket.OPEN) {
-        return Promise.reject(new Error(closedReason ?? 'DevTools WebSocket not open'))
-      }
-      const id = nextId++
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP ${method} timed out`)) }, timeoutMs)
-        pending.set(id, { resolve, reject, timer })
-        try { socket.send(JSON.stringify({ id, method, params })) }
-        catch (err) { clearTimeout(timer); pending.delete(id); reject(err) }
-      })
-    },
-    close() {
-      rejectAll('DevTools client closed')
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close()
-    },
-  }
-}
-
-function serve(directory) {
-  const root = path.resolve(directory)
-  const server = http.createServer((req, res) => {
-    const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
-    const filePath = path.resolve(root, pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, ''))
-    const rel = path.relative(root, filePath)
-    if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-      res.writeHead(404); res.end('not found'); return
-    }
-    const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' }
-    res.writeHead(200, {
-      'content-type': types[path.extname(filePath)] ?? 'application/octet-stream',
-      'content-security-policy':
-        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; base-uri 'none'; object-src 'none'",
-    })
-    res.end(fs.readFileSync(filePath))
-  })
-  return new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject)
-      resolve({ server, url: `http://127.0.0.1:${server.address().port}/` })
+    child.once('exit', (code, signal) => {
+      if (code === 0) resolve()
+      else reject(new Error(`${command} ${args.join(' ')} exited with ${code ?? signal}`))
     })
   })
 }
 
-async function runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, specifier, slug) {
-  const entryPath = path.join(consumerDir, `browser-entry-${slug}.mjs`)
-  const outdir = path.join(consumerDir, `browser-site-${slug}`)
+async function runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, browserLib, specifier, label) {
+  const outdir = path.join(consumerDir, `browser-dist-${label}`)
   fs.mkdirSync(outdir, { recursive: true })
+  const entryPath = path.join(consumerDir, `browser-entry-${label}.mjs`)
   fs.writeFileSync(entryPath, `
 import * as sdk from ${JSON.stringify(specifier)}
 const assert = (c, m) => { if (!c) throw new Error(m) }
-const hex = (h) => Uint8Array.from({ length: h.length / 2 }, (_, i) => Number.parseInt(h.slice(i * 2, i * 2 + 2), 16))
-try {
-  const wasm = await sdk.initBrowser()
-  assert(typeof wasm.Runtime === 'function' && sdk.coreVersion().length > 0, 'WASM init failed')
-  assert(typeof globalThis.Buffer === 'undefined', 'unexpected Buffer polyfill')
-  const kp = sdk.Keypair.fromMnemonic('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
-  const msg = new TextEncoder().encode('tarball-browser-smoke')
-  const sig = kp.sign(msg)
-  assert(sig.length === 64 && kp.verify(msg, sig), 'signing failed')
-  assert(sdk.ss58FromPublic(kp.publicKey, 42) === kp.ss58Address, 'SS58 roundtrip failed')
-  const rt = new sdk.Runtime(hex(${JSON.stringify(metadataHex)}), 419, 1, 42)
-  const call = rt.composeCall('System', 'remark', { remark: new Uint8Array([1, 2, 3]) })
-  const dec = rt.decodeCall(call)
-  assert(dec.call_module === 'System' && dec.call_function === 'remark', 'decodeCall failed')
-  window.__RES__ = { ok: true, specifier: ${JSON.stringify(specifier)}, address: kp.ss58Address, callLength: call.length }
-} catch (e) {
-  window.__ERR__ = { message: e instanceof Error ? e.message : String(e), stack: e instanceof Error ? e.stack : '' }
-}
+const hexToBytes = (h) => Uint8Array.from({ length: h.length / 2 }, (_, i) => Number.parseInt(h.slice(i * 2, i * 2 + 2), 16))
+;(async () => {
+  await sdk.initBrowser()
+  const alice = sdk.Keypair.fromUri('//Alice')
+  assert(alice.verify(new TextEncoder().encode('smoke'), alice.sign(new TextEncoder().encode('smoke'))), 'sign/verify')
+  const intent = sdk.IntentCall.transfer(alice.ss58Address, 100n)
+  assert(new sdk.Policy({ maxSpendRao: 100n }).check(intent).length === 0, 'policy allow')
+  assert(new sdk.Policy({ maxSpendRao: 50n }).check(intent).length > 0, 'policy reject')
+  const rt = new sdk.Runtime(hexToBytes(${JSON.stringify(metadataHex)}), 419, 1, 42)
+  const dec = rt.decodeCall(rt.composeCall('System', 'remark', { remark: new Uint8Array([1, 2, 3]) }))
+  assert(dec.call_module === 'System' && dec.call_function === 'remark', 'runtime decode')
+  window.__SDK_BROWSER_RESULT__ = { ok: true, address: alice.ss58Address }
+})().catch((e) => { window.__SDK_BROWSER_ERROR__ = { message: String(e?.message ?? e), stack: String(e?.stack ?? '') } })
 `)
   await esbuild.build({
-    entryPoints: [entryPath], bundle: true, format: 'esm', platform: 'browser', target: ['chrome110'],
-    outdir, entryNames: '[name]', assetNames: 'assets/[name]-[hash]', loader: { '.wasm': 'file' }, logLevel: 'silent',
+    entryPoints: [entryPath],
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    conditions: ['browser', 'import'],
+    loader: { '.wasm': 'file' },
+    publicPath: '/',
+    outfile: path.join(outdir, 'entry.js'),
+    absWorkingDir: consumerDir,
   })
-  fs.writeFileSync(path.join(outdir, 'index.html'), `<!doctype html><meta charset="utf-8"><script type="module" src="/browser-entry-${slug}.js"></script>`)
-  const served = await serve(outdir)
+  fs.writeFileSync(path.join(outdir, 'index.html'), '<!doctype html><meta charset="utf-8"><script type="module" src="/entry.js"></script>')
+  const { server, url } = await browserLib.serveStatic(outdir)
   let chrome, client
   try {
-    chrome = launchChrome(findChrome(), path.join(consumerDir, `chrome-${slug}`), new URL('/index.html', served.url).href)
-    const wsUrl = await chrome.devtools
-    const httpUrl = new URL(wsUrl.replace(/^ws:/, 'http:').replace(/^wss:/, 'https:'))
-    const page = (await (await fetch(`${httpUrl.origin}/json/list`)).json()).find((t) => t.type === 'page')
-    if (!page?.webSocketDebuggerUrl) throw new Error('No Chromium page target found')
-    client = cdp(page.webSocketDebuggerUrl)
+    chrome = browserLib.launchChrome(browserLib.findChrome(), url, path.join(consumerDir, `chrome-${label}`))
+    client = browserLib.cdp(await browserLib.pageWebSocketUrl(await chrome.devtools))
     await client.ready
     await client.send('Runtime.enable')
     await client.send('Page.enable')
-    const deadline = Date.now() + 30_000
-    for (;;) {
-      const val = (await client.send('Runtime.evaluate', { expression: 'window.__RES__ || window.__ERR__ || null', returnByValue: true })).result?.value
-      if (val?.ok) { console.log(`clean-tarball browser smoke (${specifier}) passed:`, val); return }
-      if (val?.message) throw new Error(`Browser smoke (${specifier}) failed: ${val.message}\n${val.stack ?? ''}`)
-      const ex = client.events.find((e) => e.method === 'Runtime.exceptionThrown')
-      if (ex) throw new Error(JSON.stringify(ex.params?.exceptionDetails ?? ex.params))
-      if (Date.now() > deadline) throw new Error(`Browser smoke (${specifier}) timed out`)
-      await new Promise((r) => setTimeout(r, 100))
-    }
+    const result = await browserLib.waitForBrowserResult(client, 30_000)
+    assert.equal(result.ok, true)
+    console.log(`clean-tarball browser smoke (${label}) passed:`, result)
   } finally {
     client?.close()
-    await stopChrome(chrome?.child)
-    served.server.close()
+    await browserLib.stopChrome(chrome?.child)
+    await new Promise((r) => server.close(r))
   }
 }
 
-async function runAutoOptionalDependencyTest(distDir, manifest, platformAbi, stubExternalDeps) {
-  const autoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-auto-optdep-'))
-  const stubDir = path.join(autoDir, 'stubs')
-  const projectDir = path.join(autoDir, 'project')
-  const cacheDir = path.join(autoDir, 'npm-cache')
-  fs.mkdirSync(stubDir, { recursive: true })
-  fs.mkdirSync(projectDir, { recursive: true })
-
+async function withLocalRegistry(distDir, manifest, stubExternalDeps, fn) {
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-local-reg-'))
   const packuments = new Map()
   const tarballs = new Map()
   for (const entry of manifest.packages) {
     const tgzPath = path.join(distDir, entry.filename)
-    const bytes = fs.readFileSync(tgzPath)
+    const pkg = JSON.parse(readTarballFile(tgzPath, 'package/package.json'))
+    let bytes = fs.readFileSync(tgzPath)
+    if (stubExternalDeps && pkg.name === '@bittensor/sdk' && pkg.dependencies) {
+      const stage = path.join(stageDir, 'repack-main')
+      fs.mkdirSync(stage, { recursive: true })
+      execFileSync('tar', ['-xzf', tgzPath, '-C', stage])
+      const pkgDir = path.join(stage, 'package')
+      delete pkg.dependencies
+      delete pkg.overrides
+      fs.writeFileSync(path.join(pkgDir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
+      const out = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', stageDir], { cwd: pkgDir, encoding: 'utf8' }))
+      bytes = fs.readFileSync(path.join(stageDir, out[0].filename))
+    }
     tarballs.set(entry.filename, bytes)
-    packuments.set(entry.name, {
-      pkg: JSON.parse(readTarballFile(tgzPath, 'package/package.json')),
+    packuments.set(pkg.name, {
+      pkg,
+      filename: entry.filename,
       shasum: crypto.createHash('sha1').update(bytes).digest('hex'),
       integrity: `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`,
-      filename: entry.filename,
     })
   }
-  if (stubExternalDeps) {
-    for (const [depName, depVer] of Object.entries(packuments.get('@bittensor/sdk').pkg.dependencies ?? {})) {
-      const dir = path.join(stubDir, `stub-${depName}-${depVer}`)
-      fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(path.join(dir, 'package.json'), `${JSON.stringify({ name: depName, version: depVer, main: 'index.js' })}\n`)
-      fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = {}\n')
-      const tgzPath = packDirectory(dir, stubDir)
-      const bytes = fs.readFileSync(tgzPath)
-      const filename = path.basename(tgzPath)
-      tarballs.set(filename, bytes)
-      packuments.set(depName, {
-        pkg: { name: depName, version: depVer, main: 'index.js' },
-        shasum: crypto.createHash('sha1').update(bytes).digest('hex'),
-        integrity: `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`,
-        filename,
-      })
-    }
-  }
-
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -339,78 +182,91 @@ async function runAutoOptionalDependencyTest(distDir, manifest, platformAbi, stu
       res.writeHead(502); res.end(JSON.stringify({ error: String(e) }))
     }
   })
-
   await new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve() })
   })
+  const regOrigin = `http://127.0.0.1:${server.address().port}`
+  const npmCtx = createIsolatedNpmContext(regOrigin, { prefix: 'bittensor-ts-smoke-npm-' })
   try {
-    const regOrigin = `http://127.0.0.1:${server.address().port}`
-    const userConfig = path.join(autoDir, 'user.npmrc')
-    const globalConfig = path.join(autoDir, 'global.npmrc')
-    fs.writeFileSync(userConfig, `registry=${regOrigin}/\n@bittensor:registry=${regOrigin}/\n`, { mode: 0o600 })
-    fs.writeFileSync(globalConfig, '', { mode: 0o600 })
-    const cleanEnv = { ...process.env }
-    for (const k of Object.keys(cleanEnv)) {
-      if (/^(npm_token|node_auth_token|npm_config_)/i.test(k)) delete cleanEnv[k]
-    }
-    cleanEnv.NPM_CONFIG_REGISTRY = regOrigin
-    cleanEnv.NPM_CONFIG_USERCONFIG = userConfig
-    cleanEnv.NPM_CONFIG_GLOBALCONFIG = globalConfig
-    fs.writeFileSync(path.join(projectDir, 'package.json'), '{"name":"auto-optdep","private":true,"version":"0.0.0"}\n')
-    await runCommandAsync('npm', [
-      'install', '--ignore-scripts', '--no-audit', '--no-fund',
-      '--cache', cacheDir, '--registry', regOrigin, `--@bittensor:registry=${regOrigin}`,
-      `@bittensor/sdk@${manifest.version}`,
-    ], { cwd: projectDir, env: cleanEnv })
-    const scopeDir = path.join(projectDir, 'node_modules', '@bittensor')
-    const installed = fs.readdirSync(scopeDir).sort()
-    assert.deepEqual(installed, ['sdk', `sdk-${platformAbi}`].sort(), `unexpected @bittensor packages: ${JSON.stringify(installed)}`)
-    assert.deepEqual(findNodeFiles(path.join(scopeDir, 'sdk')), [])
-    assert.ok(fs.existsSync(path.join(scopeDir, `sdk-${platformAbi}`, `bittensor_sdk.${platformAbi}.node`)))
-    if (!stubExternalDeps) {
-      const expectPq = platformAbi !== 'darwin-x64'
-      execFileSync(process.execPath, ['-e', `
+    return await fn(regOrigin, npmCtx, path.join(stageDir, 'npm-cache'))
+  } finally {
+    npmCtx.cleanup()
+    await new Promise((r) => server.close(r))
+    fs.rmSync(stageDir, { recursive: true, force: true })
+  }
+}
+
+async function runAutoOptionalDependencyTest(distDir, manifest, platformAbi, stubExternalDeps) {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-auto-optdep-'))
+  try {
+    await withLocalRegistry(distDir, manifest, stubExternalDeps, async (regOrigin, npmCtx, cacheDir) => {
+      fs.writeFileSync(path.join(projectDir, 'package.json'), '{"name":"auto-optdep","private":true,"version":"0.0.0"}\n')
+      await runCommandAsync('npm', [
+        'install', '--ignore-scripts', '--no-audit', '--no-fund',
+        '--cache', cacheDir, '--registry', regOrigin, `--@bittensor:registry=${regOrigin}`,
+        `@bittensor/sdk@${manifest.version}`,
+      ], { cwd: projectDir, env: npmCtx.env })
+      const scopeDir = path.join(projectDir, 'node_modules', '@bittensor')
+      const installed = fs.readdirSync(scopeDir).sort()
+      assert.deepEqual(installed, ['sdk', `sdk-${platformAbi}`].sort(), `unexpected @bittensor packages: ${JSON.stringify(installed)}`)
+      assert.deepEqual(findNodeFiles(path.join(scopeDir, 'sdk')), [])
+      assert.ok(fs.existsSync(path.join(scopeDir, `sdk-${platformAbi}`, `bittensor_sdk.${platformAbi}.node`)))
+      if (!stubExternalDeps) {
+        const expectPq = platformAbi !== 'darwin-x64'
+        const cleanNodeEnv = { ...process.env }
+        delete cleanNodeEnv.NAPI_RS_ENFORCE_VERSION_CHECK
+        execFileSync(process.execPath, ['-e', `
 const assert = require('node:assert/strict')
 const native = require('@bittensor/sdk/native')
 assert.equal(typeof native.bindingVersion(), 'string')
 assert.equal(native.ledgerEnabled(), true)
 assert.equal(native.pqProverEnabled(), ${JSON.stringify(expectPq)})
 console.log('automatic optionalDependency selection passed:', { abi: ${JSON.stringify(platformAbi)}, binding: native.bindingVersion() })
-`], { cwd: projectDir, stdio: 'inherit', env: { ...process.env, NAPI_RS_ENFORCE_VERSION_CHECK: '1' } })
-    } else {
-      console.log('automatic optionalDependency selection (stubbed deps) passed:', { abi: platformAbi, installed })
-    }
+`], { cwd: projectDir, stdio: 'inherit', env: cleanNodeEnv })
+      } else {
+        console.log('automatic optionalDependency selection (stubbed deps) passed:', { abi: platformAbi, installed })
+      }
+    })
   } finally {
-    await new Promise((r) => server.close(r))
-    fs.rmSync(autoDir, { recursive: true, force: true })
+    fs.rmSync(projectDir, { recursive: true, force: true })
   }
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2))
-  const distDir = path.resolve(args.distDir)
+  const args = parseCli(process.argv.slice(2))
+  const distDir = path.resolve(args['dist-dir'])
+  const platformAbi = args['platform-abi']
   const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8'))
-  if (args.onlyRegistryTest) {
-    await runAutoOptionalDependencyTest(distDir, manifest, args.platformAbi, args.stubExternalDeps)
+  if (args['only-registry-test']) {
+    await runAutoOptionalDependencyTest(distDir, manifest, platformAbi, args['stub-external-deps'])
     return
   }
-  const platformEntry = manifest.packages.find((p) => p.platformArchABI === args.platformAbi)
+  const platformEntry = manifest.packages.find((p) => p.platformArchABI === platformAbi)
   const mainEntry = manifest.packages.find((p) => p.name === '@bittensor/sdk')
-  if (!platformEntry || !mainEntry) throw new Error(`manifest.json missing @bittensor/sdk or ${args.platformAbi}`)
+  if (!platformEntry || !mainEntry) throw new Error(`manifest.json missing @bittensor/sdk or ${platformAbi}`)
 
-  const expectPq = args.platformAbi !== 'darwin-x64'
-  const metadataHex = goldenMetadataHex(path.resolve(args.goldenJson))
+  const browserLib = loadBrowserLib(args['esbuild-from'])
+  const expectPq = platformAbi !== 'darwin-x64'
+  const metadataHex = browserLib.goldenMetadataHex(path.resolve(args['golden-json']))
   const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-tarball-smoke-'))
-  try {
-    fs.writeFileSync(path.join(consumerDir, 'package.json'), '{"name":"tarball-smoke","private":true,"version":"0.0.0"}\n')
-    execFileSync('npm', [
-      'install', '--ignore-scripts', '--no-audit', '--no-fund',
-      path.join(distDir, platformEntry.filename), path.join(distDir, mainEntry.filename),
-    ], { cwd: consumerDir, stdio: 'inherit' })
+  const cleanNodeEnv = { ...process.env }
+  delete cleanNodeEnv.NAPI_RS_ENFORCE_VERSION_CHECK
 
+  try {
+    // Install against our isolated local registry so npm never queries live npm for @bittensor/* optionalDeps (L6).
+    await withLocalRegistry(distDir, manifest, args['stub-external-deps'], async (regOrigin, npmCtx, cacheDir) => {
+      fs.writeFileSync(path.join(consumerDir, 'package.json'), '{"name":"tarball-smoke","private":true,"version":"0.0.0"}\n')
+      await runCommandAsync('npm', [
+        'install', '--ignore-scripts', '--no-audit', '--no-fund',
+        '--cache', cacheDir, '--registry', regOrigin, `--@bittensor:registry=${regOrigin}`,
+        path.join(distDir, platformEntry.filename), path.join(distDir, mainEntry.filename),
+      ], { cwd: consumerDir, env: npmCtx.env })
+    })
+
+    const platPkgDir = path.join(consumerDir, 'node_modules', '@bittensor', `sdk-${platformAbi}`)
     assert.deepEqual(findNodeFiles(path.join(consumerDir, 'node_modules', '@bittensor', 'sdk')), [])
-    assert.ok(fs.existsSync(path.join(consumerDir, 'node_modules', '@bittensor', `sdk-${args.platformAbi}`, `bittensor_sdk.${args.platformAbi}.node`)))
+    assert.ok(fs.existsSync(path.join(platPkgDir, `bittensor_sdk.${platformAbi}.node`)))
 
     const cjs = path.join(consumerDir, 'smoke.cjs')
     fs.writeFileSync(cjs, `
@@ -429,17 +285,18 @@ const expectPq = ${JSON.stringify(expectPq)}
   assert.equal(sdk.pqProverEnabled(), expectPq)
   if (!expectPq) {
     const z32 = Buffer.alloc(32), z64 = Buffer.alloc(64), z20 = Buffer.alloc(20)
+    const m = 'abandon '.repeat(11) + 'about'
     const calls = [
       ['migrateProof', [z32, z32, 0, z32]],
-      ['proveMnemonicMigration', ['abandon '.repeat(11) + 'about', z32, 0, z32]],
+      ['proveMnemonicMigration', [m, z32, 0, z32]],
       ['proveLedgerMigration', [z64, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
       ['proveEvmMigration', [z64, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
-      ['proveLedgerMnemonicMigration', ['abandon '.repeat(11) + 'about', [44, 354, 0, 0, 0], z32, z32, 0, z32]],
-      ['proveEvmMnemonicMigration', ['abandon '.repeat(11) + 'about', [44, 60, 0, 0, 0], z20, z32, 0, z32]],
+      ['proveLedgerMnemonicMigration', [m, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
+      ['proveEvmMnemonicMigration', [m, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
     ]
     for (const [fn, fnArgs] of calls) {
       await assert.rejects(() => sdk[fn](...fnArgs), (e) => e instanceof sdk.CryptoError)
-      await assert.rejects(() => native[fn](...fnArgs), /\[BITTENSOR_CORE:CRYPTO\]/)
+      await assert.rejects(() => native[fn](...fnArgs), (e) => String(e?.message ?? e).includes('[BITTENSOR_CORE:CRYPTO]'))
     }
   }
   const alice = sdk.Keypair.fromUri('//Alice')
@@ -457,7 +314,23 @@ const expectPq = ${JSON.stringify(expectPq)}
   console.log('clean-tarball Node CJS smoke passed:', { version: pkg.version, binding: native.bindingVersion(), pqProver: expectPq })
 })().catch((e) => { console.error(e); process.exit(1) })
 `)
-    execFileSync(process.execPath, [cjs], { cwd: consumerDir, stdio: 'inherit', env: { ...process.env, NAPI_RS_ENFORCE_VERSION_CHECK: '1' } })
+    execFileSync(process.execPath, [cjs], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
+
+    // M13: verify unconditional version-mismatch check fails with NAPI_RS_ENFORCE_VERSION_CHECK unset!
+    const platPkgJson = path.join(platPkgDir, 'package.json')
+    const origPlatPkg = fs.readFileSync(platPkgJson, 'utf8')
+    try {
+      const mutated = JSON.parse(origPlatPkg)
+      mutated.version = '99.99.99'
+      fs.writeFileSync(platPkgJson, `${JSON.stringify(mutated, null, 2)}\n`)
+      execFileSync(process.execPath, ['-e', `
+const assert = require('node:assert/strict')
+assert.throws(() => require('@bittensor/sdk/native'), (e) => String(e?.message ?? e).includes('expected ${manifest.version} but got 99.99.99'))
+console.log('unconditional version-mismatch guard passed (NAPI_RS_ENFORCE_VERSION_CHECK unset)')
+`], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
+    } finally {
+      fs.writeFileSync(platPkgJson, origPlatPkg)
+    }
 
     const esm = path.join(consumerDir, 'smoke.mjs')
     fs.writeFileSync(esm, `
@@ -469,19 +342,19 @@ assert.ok(Keypair.fromUri('//Alice').ss58Address.length > 0)
 assert.equal(typeof browser.initBrowser, 'function')
 console.log('clean-tarball Node ESM smoke passed:', { binding: BINDING_VERSION })
 `)
-    execFileSync(process.execPath, [esm], { cwd: consumerDir, stdio: 'inherit', env: { ...process.env, NAPI_RS_ENFORCE_VERSION_CHECK: '1' } })
+    execFileSync(process.execPath, [esm], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
 
-    if (!args.skipBrowser) {
-      const esbuild = require(args.esbuildFrom ? require.resolve('esbuild', { paths: [path.resolve(args.esbuildFrom)] }) : require.resolve('esbuild'))
-      await runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, '@bittensor/sdk', 'main')
-      await runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, '@bittensor/sdk/browser', 'browser-subpath')
+    if (!args['skip-browser']) {
+      const esbuild = require(args['esbuild-from'] ? require.resolve('esbuild', { paths: [path.resolve(args['esbuild-from'])] }) : require.resolve('esbuild'))
+      await runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, browserLib, '@bittensor/sdk', 'main')
+      await runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, browserLib, '@bittensor/sdk/browser', 'browser-subpath')
     }
-    if (!args.skipRegistryTest) {
-      await runAutoOptionalDependencyTest(distDir, manifest, args.platformAbi, args.stubExternalDeps)
+    if (!args['skip-registry-test']) {
+      await runAutoOptionalDependencyTest(distDir, manifest, platformAbi, args['stub-external-deps'])
     }
   } finally {
     fs.rmSync(consumerDir, { recursive: true, force: true })
   }
 }
 
-main().catch((err) => { console.error(err); process.exitCode = 1 })
+main().catch((err) => { console.error(err instanceof Error ? err.message : err); process.exitCode = 1 })

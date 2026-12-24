@@ -1,0 +1,35 @@
+{
+  "repositoryUrl": "git+https://github.com/RaoFoundation/subtensor.git",
+  "targets": [
+    {
+      "triple": "x86_64-unknown-linux-gnu",
+      "platformArchABI": "linux-x64-gnu",
+      "name": "@bittensor/sdk-linux-x64-gnu",
+      "os": ["linux"],
+      "cpu": ["x64"],
+      "libc": ["glibc"]
+    },
+    {
+      "triple": "aarch64-unknown-linux-gnu",
+      "platformArchABI": "linux-arm64-gnu",
+      "name": "@bittensor/sdk-linux-arm64-gnu",
+      "os": ["linux"],
+      "cpu": ["arm64"],
+      "libc": ["glibc"]
+    },
+    {
+      "triple": "aarch64-apple-darwin",
+      "platformArchABI": "darwin-arm64",
+      "name": "@bittensor/sdk-darwin-arm64",
+      "os": ["darwin"],
+      "cpu": ["arm64"]
+    },
+    {
+      "triple": "x86_64-apple-darwin",
+      "platformArchABI": "darwin-x64",
+      "name": "@bittensor/sdk-darwin-x64",
+      "os": ["darwin"],
+      "cpu": ["x64"]
+    }
+  ]
+}

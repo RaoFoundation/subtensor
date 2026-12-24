@@ -183,6 +183,39 @@ jobs:
             echo "native_cjs_sha256=$(shasum -a 256 ts-bindings-out/native.cjs | awk '{print $1}')"
             echo "native_dts_sha256=$(shasum -a 256 ts-bindings-out/native.generated.d.ts | awk '{print $1}')"
           } >> "$GITHUB_OUTPUT"
+      # Exercise the real compiled disabled-prover Rust stubs (M9) natively using warm Cargo deps.
+      - name: Verify disabled-pq-prover native stubs (ledger-only build)
+        working-directory: sdk/bittensor-ts
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/napi build --manifest-path native/Cargo.toml --output-dir "$RUNNER_TEMP/ledger-only" \
+            --platform --release --no-default-features --features ledger --no-js --target aarch64-apple-darwin -- --locked
+          node -e '
+            const assert = require("node:assert/strict")
+            const path = require("node:path")
+            const a = require(path.resolve(process.argv[1]))
+            assert.equal(a.ledgerEnabled(), true)
+            assert.equal(a.pqProverEnabled(), false)
+            const z32 = Buffer.alloc(32), z64 = Buffer.alloc(64), z20 = Buffer.alloc(20)
+            const m = "abandon ".repeat(11) + "about"
+            ;(async () => {
+              for (const [fn, args] of [
+                ["migrateProof", [z32, z32, 0, z32]],
+                ["proveMnemonicMigration", [m, z32, 0, z32]],
+                ["proveLedgerMigration", [z64, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
+                ["proveEvmMigration", [z64, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
+                ["proveLedgerMnemonicMigration", [m, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
+                ["proveEvmMnemonicMigration", [m, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
+              ]) {
+                await assert.rejects(() => a[fn](...args), (e) => String(e?.message ?? e).includes("[BITTENSOR_CORE:CRYPTO]"))
+              }
+              console.log("Verified all 6 real disabled-pq-prover Rust stubs")
+            })().catch((e) => { console.error(e); process.exit(1) })
+          ' "$RUNNER_TEMP/ledger-only/bittensor_sdk.darwin-arm64.node"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ inputs.artifact-prefix }}-darwin-arm64

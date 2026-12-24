@@ -274,7 +274,7 @@ npm install @bittensor/sdk
 
 Requires **Node.js `>= 22`** (or a modern browser with WebAssembly via `@bittensor/sdk/browser`).
 
-For browser bundles, configure your bundler to emit `.wasm` assets as served files (for example, `loader: { '.wasm': 'file' }` in esbuild), serve the emitted `.wasm` file with `Content-Type: application/wasm`, and allow WebAssembly instantiation and same-origin/RPC fetches in your Content Security Policy (for example, `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<your-rpc-endpoint>`). See [Browser example](#browser-example) for custom loader options.
+For browser bundles, configure your bundler to emit `.wasm` assets as served files with an absolute public path for nested routes (for example, `loader: { '.wasm': 'file' }` and `publicPath: '/'` in esbuild; relative emitted URLs also resolve against `import.meta.url`), serve the emitted `.wasm` file with `Content-Type: application/wasm`, and allow WebAssembly instantiation and same-origin/RPC fetches in your Content Security Policy (for example, `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<your-rpc-endpoint>`). See [Browser example](#browser-example) for custom loader options.
 
 Supported prebuilt native addon platforms (installed automatically via `optionalDependencies`):
 
@@ -300,7 +300,7 @@ Prerequisites:
 - **Pinned Rust toolchain (`1.89` / `rustc 1.89.0`)** from `rust-toolchain.toml`, with the `wasm32-unknown-unknown` target installed for browser WASM builds.
 - **`wasm-pack` `0.13.1`** (`cargo install --locked --version 0.13.1 wasm-pack`). Newer `wasm-pack` releases require `rustc >= 1.91` and fail to build against this repository's pinned `1.89` toolchain.
 - Native build dependencies (on Linux: `build-essential`, `clang`, `pkg-config`, `libssl-dev`, `libudev-dev`, `protobuf-compiler`) plus Chromium/Chrome to run the browser smoke suite in `npm test`.
-- On Intel macOS (`darwin-x64`), Apple clang rejects `risc0-sys` C++ kernels, so build the native addon without `pq-prover` (matching `build-ts-native.yml`): `npx --prefix sdk/bittensor-ts napi build --manifest-path sdk/bittensor-ts/native/Cargo.toml --output-dir sdk/bittensor-ts --platform --release --no-default-features --features ledger --js native.cjs --dts native.generated.d.ts`.
+- On Intel macOS (`darwin-x64`), Apple clang rejects `risc0-sys` C++ kernels, so build from inside `sdk/bittensor-ts` without `pq-prover` (avoiding `npm run build`, which passes `--all-features`): `cd sdk/bittensor-ts && npm ci && npx napi build --manifest-path native/Cargo.toml --output-dir . --platform --release --no-default-features --features ledger --js native.cjs --dts native.generated.d.ts && npm run check:policy-catalog && npm run build:ts && npm run build:wasm && npm run check:binding-parity`.
 
 From the repository root:
 

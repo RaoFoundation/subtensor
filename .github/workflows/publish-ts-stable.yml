@@ -170,6 +170,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -197,30 +198,18 @@ jobs:
           name: stable-ts-dist
           path: ts-dist
 
+      - name: Acquire stable npm publish turn
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/wait-ts-publish-turn.sh
+
       - name: Publish to npm
         env:
+          DIST_DIR: ts-dist
           TS_VERSION: ${{ needs.plan.outputs.version }}
           MANIFEST_SHA256: ${{ needs.build-sdk.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ needs.plan.outputs.sha }}
-        run: |
-          node .github/scripts/publish-ts-npm.cjs \
-            --dist-dir ts-dist \
-            --expected-version "$TS_VERSION" \
-            --expected-manifest-sha256 "$MANIFEST_SHA256" \
-            --expected-source-commit "$SOURCE_COMMIT" \
-            --expected-commit "$GITHUB_SHA" \
-            --repository "$GITHUB_REPOSITORY" \
-            --environment mainnet
-
-      - name: Verify complete publication on npm
-        env:
-          TS_VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          python3 .github/scripts/check-ts-release.py \
-            --version "$TS_VERSION" \
-            --repository "$GITHUB_REPOSITORY" \
-            --environment mainnet \
-            --expected-tag latest \
-            --expected-commit "$GITHUB_SHA" \
-            --wait-attempts 12 \
-            --wait-interval-seconds 10
+          EXPECTED_COMMIT: ${{ github.sha }}
+          NPM_ENV: mainnet
+          NPM_TAG: latest
+        run: .github/scripts/publish-and-verify-ts.sh

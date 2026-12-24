@@ -96,7 +96,7 @@ mkdir -p sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
 tar -xzf "${out_dir}/bittensor-sdk-linux-x64-gnu-${TS_VERSION}.tgz" --strip-components=1 \
   -C sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
 test -z "$(find sdk/bittensor-ts -maxdepth 1 -name '*.node')"
-NAPI_RS_ENFORCE_VERSION_CHECK=1 node --test sdk/bittensor-ts/test/*.test.cjs
+node --test sdk/bittensor-ts/test/*.test.cjs
 
 # 8. Re-verify manifest.json and all 5 tarballs immediately before upload.
 actual_manifest_sha256=$(sha256sum "${out_dir}/manifest.json" | awk '{print $1}')

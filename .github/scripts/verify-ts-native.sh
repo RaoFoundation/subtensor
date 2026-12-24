@@ -73,11 +73,14 @@ case "$mode" in
     lipo -info "$addon"
     lipo -archs "$addon" | grep -qx "$expected_arch"
     otool -L "$addon"
-    addon_base=$(basename "$addon")
+    install_name=$(otool -D "$addon" | sed -n '2p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     while IFS= read -r dylib; do
       [ -n "$dylib" ] || continue
+      if [ -n "$install_name" ] && [ "$dylib" = "$install_name" ]; then
+        continue
+      fi
       case "$dylib" in
-        /usr/lib/*|/System/Library/Frameworks/*|"$addon_base"|*"/$addon_base"|@rpath/*|@loader_path/*) ;;
+        /usr/lib/*|/System/Library/Frameworks/*) ;;
         *) echo "::error::unexpected Mach-O dylib linkage '$dylib' in $addon (outside macOS system allowlist)"; exit 1 ;;
       esac
     done < <(otool -L "$addon" | tail -n +2 | awk '{print $1}')

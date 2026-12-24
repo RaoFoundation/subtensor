@@ -1002,13 +1002,25 @@ jobs:
                 --version "$version" \
                 --repository "$GITHUB_REPOSITORY" \
                 --environment mainnet \
-                --expected-tag latest; then
-              echo "::warning::@bittensor/sdk $version and all 4 platform packages are already live on npm (latest), so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
+                --expected-tag latest \
+                --allow-superseded; then
+              echo "::warning::@bittensor/sdk $version is already live or superseded on npm (latest), so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
             else
               status=$?
               [ "$status" -eq 1 ] || exit "$status"
               [ "$ENABLE_NPM_PUBLISH" = "true" ] && needed=true
-              [ "$ENABLE_NPM_RC" = "true" ] && rc_needed=true
+              if [ "$ENABLE_NPM_RC" = "true" ]; then
+                # Never ship an RC on `next` if any package at its stable base version already exists (M5).
+                any_status=0
+                python3 .github/scripts/check-ts-release.py --version "$version" --any-exists || any_status=$?
+                if [ "$any_status" -eq 1 ]; then
+                  rc_needed=true
+                elif [ "$any_status" -eq 0 ]; then
+                  echo "::warning::Stable @bittensor/sdk $version already exists on npm; skipping RC channel."
+                else
+                  exit "$any_status"
+                fi
+              fi
             fi
           fi
           echo "spec $SPEC: @bittensor/sdk $version, needed=$needed, rc_needed=$rc_needed"
@@ -1190,33 +1202,33 @@ jobs:
         with:
           name: rc-ts-dist
           path: rc-ts-dist
+      - name: Recheck that stable base version is still unpublished
+        id: rc_guard
+        env:
+          BASE_VERSION: ${{ needs.stable-ts-plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          status=0
+          python3 .github/scripts/check-ts-release.py --version "$BASE_VERSION" --any-exists || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "::warning::Stable @bittensor/sdk $BASE_VERSION already exists on npm; skipping RC upload."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" -eq 1 ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            exit "$status"
+          fi
       - name: Publish rc to npm
+        if: steps.rc_guard.outputs.skip != 'true'
         env:
-          RC_VERSION: ${{ needs.stable-ts-plan.outputs.version }}-rc.${{ github.run_number }}
-          RC_MANIFEST_SHA256: ${{ needs.relabel-ts-rc.outputs.manifest_sha256 }}
-        run: |
-          node .github/scripts/publish-ts-npm.cjs \
-            --dist-dir rc-ts-dist \
-            --expected-version "$RC_VERSION" \
-            --expected-manifest-sha256 "$RC_MANIFEST_SHA256" \
-            --expected-source-commit "$GITHUB_SHA" \
-            --expected-commit "$GITHUB_SHA" \
-            --tag next \
-            --repository "$GITHUB_REPOSITORY" \
-            --environment testnet
-      - name: Verify complete rc publication on npm
-        env:
-          RC_VERSION: ${{ needs.stable-ts-plan.outputs.version }}-rc.${{ github.run_number }}
-        run: |
-          python3 .github/scripts/check-ts-release.py \
-            --version "$RC_VERSION" \
-            --allow-prerelease \
-            --repository "$GITHUB_REPOSITORY" \
-            --environment testnet \
-            --expected-tag next \
-            --expected-commit "$GITHUB_SHA" \
-            --wait-attempts 12 \
-            --wait-interval-seconds 10
+          DIST_DIR: rc-ts-dist
+          TS_VERSION: ${{ needs.stable-ts-plan.outputs.version }}-rc.${{ github.run_number }}
+          MANIFEST_SHA256: ${{ needs.relabel-ts-rc.outputs.manifest_sha256 }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+          NPM_ENV: testnet
+          NPM_TAG: next
+        run: .github/scripts/publish-and-verify-ts.sh
 
   # ------------------------------------------------------------------
   # Stage 3: mainnet — the human gate, approved once.
@@ -1847,12 +1859,11 @@ jobs:
     # unused for 2 days).
     environment: mainnet
     timeout-minutes: 360
-    # Serialize all stable npm publishers (shared with publish-ts-stable.yml
-    # and watch-mainnet-release.yml) so concurrent runs cannot move `latest`
-    # backward, while keeping the single `mainnet` approval intact.
-    concurrency:
-      group: stable-ts-npm
-      cancel-in-progress: false
+    # No concurrency lock on this job (matching publish-python-on-enactment):
+    # holding stable-ts-npm across the 5.5h wait would block standalone/watcher
+    # publishes, split the single mainnet approval, or drop handoffs on a 3rd
+    # queued run. Instead, `wait-ts-publish-turn.sh` serializes only the short
+    # npm upload phase deterministically across all three stable workflows.
     permissions:
       id-token: write
       contents: read
@@ -1918,8 +1929,9 @@ jobs:
               --version "$version" \
               --repository "$GITHUB_REPOSITORY" \
               --environment mainnet \
-              --expected-tag latest; then
-            echo "@bittensor/sdk $version and all 4 platform packages are already live on npm (latest)."
+              --expected-tag latest \
+              --allow-superseded; then
+            echo "@bittensor/sdk $version is already live or superseded on npm (latest)."
             should_upload=false
           else
             status=$?
@@ -1953,7 +1965,7 @@ jobs:
               "completed skipped")
                 failed_upstream=$(jq -r '
                   [(if type == "array" then .[] else . end) | .jobs[]?
-                    | select(.name | test("^(Plan stable TypeScript release|Build the stable TypeScript SDK distribution|Build bittensor-ts native addons|Linux linux-|macOS darwin-)"))
+                    | select(.name | test("^(Plan stable TypeScript for this runtime|Build the stable TypeScript SDK distribution|Build bittensor-ts native addons|Linux linux-|macOS darwin-)"))
                     | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
                     | "\(.name)=\(.conclusion)"] | join(", ")' <<<"${jobs_json:-[]}")
                 if [ -n "$failed_upstream" ]; then
@@ -2017,35 +2029,24 @@ jobs:
           EXPECTED_CODE_HASH: ${{ steps.wait.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
 
-      # Step name is matched by release-train-enactment-state.sh.
+      - name: Acquire stable npm publish turn
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/wait-ts-publish-turn.sh
+
+      # Step name is matched by release-train-enactment-state.sh and wait-ts-publish-turn.sh.
       - name: Publish to npm
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
+          DIST_DIR: ts-dist
           TS_VERSION: ${{ steps.state.outputs.version }}
           MANIFEST_SHA256: ${{ steps.attest.outputs.manifest_sha256 }}
-        run: |
-          node .github/scripts/publish-ts-npm.cjs \
-            --dist-dir ts-dist \
-            --expected-version "$TS_VERSION" \
-            --expected-manifest-sha256 "$MANIFEST_SHA256" \
-            --expected-source-commit "$GITHUB_SHA" \
-            --expected-commit "$GITHUB_SHA" \
-            --repository "$GITHUB_REPOSITORY" \
-            --environment mainnet
-
-      - name: Verify complete publication on npm
-        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
-        env:
-          TS_VERSION: ${{ steps.state.outputs.version }}
-        run: |
-          python3 .github/scripts/check-ts-release.py \
-            --version "$TS_VERSION" \
-            --repository "$GITHUB_REPOSITORY" \
-            --environment mainnet \
-            --expected-tag latest \
-            --expected-commit "$GITHUB_SHA" \
-            --wait-attempts 12 \
-            --wait-interval-seconds 10
+          SOURCE_COMMIT: ${{ github.sha }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+          NPM_ENV: mainnet
+          NPM_TAG: latest
+        run: .github/scripts/publish-and-verify-ts.sh
 
       - name: Hand the upload to the release watcher
         if: failure() && steps.wait.outputs.live == 'true'
