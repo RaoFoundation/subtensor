@@ -953,6 +953,7 @@ jobs:
   # ------------------------------------------------------------------
   stable-ts-plan:
     name: Plan stable TypeScript for this runtime
+    if: vars.ENABLE_NPM_PUBLISH == 'true' || vars.ENABLE_NPM_RC == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -965,6 +966,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
       - name: Read spec_version
         id: spec
         run: |
@@ -995,7 +998,7 @@ jobs:
             : "${chain:?could not read the mainnet spec_version}"
             if [ "$SPEC" -le "$chain" ]; then
               echo "spec $SPEC is not newer than mainnet's $chain; this train publishes no TypeScript SDK."
-            elif python3 .github/scripts/check-ts-release.py --version "$version"; then
+            elif uv run --quiet --script .github/scripts/check-ts-release.py --version "$version"; then
               echo "::warning::@bittensor/sdk $version and all 4 platform packages are already on npm, so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
             else
               status=$?
@@ -1199,6 +1202,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: rc-ts-dist
@@ -1210,7 +1215,8 @@ jobs:
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir rc-ts-dist \
             --expected-version "$RC_VERSION" \
-            --tag next
+            --tag next \
+            --environment testnet
 
   # ------------------------------------------------------------------
   # Stage 3: mainnet — the human gate, approved once.
@@ -1874,6 +1880,10 @@ jobs:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
 
+      - name: Install uv
+        if: steps.wait.outputs.live == 'true'
+        run: .github/scripts/install-tool.sh uv
+
       - name: Decide whether to upload
         id: state
         if: steps.wait.outputs.live == 'true'
@@ -1885,7 +1895,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
           should_upload=true
-          if python3 .github/scripts/check-ts-release.py --version "$version"; then
+          if uv run --quiet --script .github/scripts/check-ts-release.py --version "$version"; then
             echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
             should_upload=false
           else
@@ -1966,7 +1976,7 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
+            uv run --quiet --script .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi
@@ -1983,8 +1993,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main
-          echo "::error::The stable TypeScript npm upload failed after spec ${{ needs.build.outputs.spec_version }} went live. Dispatched watch-mainnet-release.yml, which asks for one mainnet approval to retry it."
+          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f ts_only=true
+          echo "::error::The stable TypeScript npm upload failed after spec ${{ needs.build.outputs.spec_version }} went live. Dispatched watch-mainnet-release.yml (ts_only=true), which asks for one mainnet approval to retry it."
 
   deploy-docs-on-enactment:
     name: Deploy production docs once mainnet runs this upgrade

@@ -12,9 +12,9 @@
  *     `*.node` binaries inside `@bittensor/sdk`).
  *   - Checks `npm view <pkg>@<version> --json` before each publish, handling
  *     404 cleanly and skipping an already-published package only when its
- *     registry `dist.integrity` matches the local tarball's SHA-512 SRI
- *     (failing closed on missing or mismatched integrity, including on publish
- *     conflict races).
+ *     registry SLSA provenance verifies via `check-ts-release.py` for our
+ *     repository, allowed workflows, and environment (failing closed on
+ *     missing or invalid provenance, including on publish conflict races).
  *   - Runs `npm publish <tarball> --access public --provenance` with NO
  *     `NPM_TOKEN` or `NODE_AUTH_TOKEN` in the child environment.
  */
@@ -38,6 +38,8 @@ function parseArgs(argv) {
     expectedVersion: null,
     tag: null,
     npmBin: 'npm',
+    environment: 'mainnet',
+    checkBin: null,
     dryRun: false,
     allowOldNpm: false,
   }
@@ -55,6 +57,12 @@ function parseArgs(argv) {
       case '--npm-bin':
         args.npmBin = argv[++i]
         break
+      case '--environment':
+        args.environment = argv[++i]
+        break
+      case '--check-bin':
+        args.checkBin = argv[++i]
+        break
       case '--dry-run':
         args.dryRun = true
         break
@@ -67,7 +75,7 @@ function parseArgs(argv) {
   }
   if (!args.distDir || !args.expectedVersion) {
     throw new Error(
-      'Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [--tag TAG] [--dry-run]',
+      'Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [--tag TAG] [--environment ENV] [--dry-run]',
     )
   }
   return args
@@ -104,12 +112,6 @@ function sha256File(filePath) {
   const hash = crypto.createHash('sha256')
   hash.update(fs.readFileSync(filePath))
   return hash.digest('hex')
-}
-
-function sha512Integrity(filePath) {
-  const hash = crypto.createHash('sha512')
-  hash.update(fs.readFileSync(filePath))
-  return `sha512-${hash.digest('base64')}`
 }
 
 function verifyDist(distDir, expectedVersion) {
@@ -190,9 +192,27 @@ function isNotFoundView(stdout, stderr) {
   )
 }
 
-function isAlreadyPublished(npmBin, env, name, version, localIntegrity) {
+function verifyPublishedProvenance(args, env, name, version) {
+  const checkArgs = ['--version', version, '--package', name, '--environment', args.environment]
+  if (version.includes('-')) checkArgs.push('--allow-prerelease')
+  if (env.npm_config_registry) checkArgs.push('--registry', env.npm_config_registry)
+  const bin = args.checkBin || 'uv'
+  const argv = args.checkBin
+    ? checkArgs
+    : ['run', '--quiet', '--script', path.join(__dirname, 'check-ts-release.py'), ...checkArgs]
+  const result = spawnSync(bin, argv, { env, encoding: 'utf8' })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || '').trim()
+    throw new Error(
+      `${name}@${version} is already published on npm but failed provenance verification: ${detail}`,
+    )
+  }
+}
+
+function isAlreadyPublished(args, env, name, version) {
   const spec = `${name}@${version}`
-  const result = spawnSync(npmBin, ['view', spec, '--json'], {
+  const result = spawnSync(args.npmBin, ['view', spec, '--json'], {
     env,
     encoding: 'utf8',
   })
@@ -218,7 +238,7 @@ function isAlreadyPublished(npmBin, env, name, version, localIntegrity) {
     meta = JSON.parse(stdout)
   } catch (error) {
     throw new Error(
-      `npm view ${spec} --json returned non-JSON output while verifying dist.integrity: ${error.message}`,
+      `npm view ${spec} --json returned non-JSON output while checking published package: ${error.message}`,
     )
   }
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
@@ -231,17 +251,7 @@ function isAlreadyPublished(npmBin, env, name, version, localIntegrity) {
       `npm view ${spec} --json returned unexpected package metadata (${meta.name}@${meta.version}); refusing to skip`,
     )
   }
-  const registryIntegrity = meta.dist?.integrity
-  if (typeof registryIntegrity !== 'string' || !registryIntegrity.startsWith('sha512-')) {
-    throw new Error(
-      `${spec} is already published on npm but missing sha512 dist.integrity; refusing to skip`,
-    )
-  }
-  if (registryIntegrity !== localIntegrity) {
-    throw new Error(
-      `${spec} is already published on npm with mismatched dist.integrity (registry=${registryIntegrity}, local=${localIntegrity}); refusing to skip`,
-    )
-  }
+  verifyPublishedProvenance(args, env, name, version)
   return true
 }
 
@@ -261,9 +271,8 @@ function main() {
   for (const entry of packages) {
     const spec = `${entry.name}@${entry.version}`
     const tarballPath = path.join(distDir, entry.filename)
-    const localIntegrity = sha512Integrity(tarballPath)
-    if (isAlreadyPublished(args.npmBin, env, entry.name, entry.version, localIntegrity)) {
-      console.log(`skipping ${spec}: already published on npm with matching dist.integrity`)
+    if (isAlreadyPublished(args, env, entry.name, entry.version)) {
+      console.log(`skipping ${spec}: already published on npm with verified provenance`)
       continue
     }
     const publishArgs = ['publish', tarballPath, '--access', 'public', '--provenance']
@@ -284,14 +293,12 @@ function main() {
       continue
     }
     if (!args.dryRun && PUBLISH_CONFLICT_RE.test(`${pub.stdout ?? ''}\n${pub.stderr ?? ''}`)) {
-      if (isAlreadyPublished(args.npmBin, env, entry.name, entry.version, localIntegrity)) {
-        console.log(
-          `skipping ${spec}: published concurrently with verified matching dist.integrity`,
-        )
+      if (isAlreadyPublished(args, env, entry.name, entry.version)) {
+        console.log(`skipping ${spec}: published concurrently with verified provenance`)
         continue
       }
       throw new Error(
-        `npm publish reported existing version for ${spec}, but registry did not expose matching dist.integrity`,
+        `npm publish reported existing version for ${spec}, but registry did not expose verified provenance`,
       )
     }
     throw new Error(`npm publish failed for ${spec} with status ${pub.status}`)

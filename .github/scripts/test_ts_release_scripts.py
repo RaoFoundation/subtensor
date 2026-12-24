@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,6 +14,8 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+from urllib.parse import quote
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent.parent
@@ -30,35 +34,57 @@ def load_check_ts_release():
 class TsReleaseScriptsTest(unittest.TestCase):
     def test_check_ts_release_complete_and_incomplete(self) -> None:
         mod = load_check_ts_release()
-        present = {
-            f"https://registry.npmjs.org/{pkg.replace('/', '%2F')}/0.1.0": {
-                "name": pkg,
-                "version": "0.1.0",
-            }
-            for pkg in mod.PACKAGES
-        }
-        verified = mod.check_release(version="0.1.0", get_json=present.get)
-        self.assertEqual(len(verified), 5)
 
-        partial = dict(present)
-        partial.pop("https://registry.npmjs.org/@bittensor%2Fsdk/0.1.0")
-        with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(version="0.1.0", get_json=partial.get)
+        def make_fixtures(version: str) -> tuple[dict[str, dict], dict[str, dict]]:
+            docs, stmts = {}, {}
+            for pkg in mod.PACKAGES:
+                digest = hashlib.sha512(f"{pkg}@{version}".encode()).digest()
+                att_url = f"https://registry.npmjs.org/-/npm/v1/attestations/{pkg}@{version}"
+                docs[f"https://registry.npmjs.org/{pkg.replace('/', '%2F')}/{version}"] = {
+                    "name": pkg,
+                    "version": version,
+                    "dist": {"integrity": "sha512-" + base64.b64encode(digest).decode(), "attestations": {"url": att_url}},
+                }
+                docs[att_url] = {"attestations": [{"predicateType": mod.SLSA_PREDICATE_TYPE, "bundle": {"id": pkg}}]}
+                stmts[pkg] = {
+                    "_type": "https://in-toto.io/Statement/v1",
+                    "predicateType": mod.SLSA_PREDICATE_TYPE,
+                    "subject": [{"name": f"pkg:npm/{quote(pkg, safe='/')}@{version}", "digest": {"sha512": digest.hex()}}],
+                    "predicate": {"buildDefinition": {"externalParameters": {"workflow": {
+                        "repository": f"https://github.com/{mod.REPOSITORY}",
+                        "path": ".github/workflows/release-train.yml",
+                    }}}},
+                }
+            return docs, stmts
 
-        with self.assertRaises(ValueError):
-            mod.check_release(version="0.1.0-rc.1", get_json=present.get)
+        docs, stmts = make_fixtures("0.1.0")
+        with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: stmts[b["id"]]):
+            self.assertEqual(len(mod.check_release(version="0.1.0", get_json=docs.get)), 5)
+            partial = {k: v for k, v in docs.items() if k != "https://registry.npmjs.org/@bittensor%2Fsdk/0.1.0"}
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version="0.1.0", get_json=partial.get)
+            no_att = {k: v for k, v in docs.items() if not k.endswith("@bittensor/sdk@0.1.0")}
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version="0.1.0", get_json=no_att.get)
+            with self.assertRaises(ValueError):
+                mod.check_release(version="0.1.0-rc.1", get_json=docs.get)
 
-        rc_present = {
-            f"https://registry.npmjs.org/{pkg.replace('/', '%2F')}/0.1.0-rc.1": {
-                "name": pkg,
-                "version": "0.1.0-rc.1",
-            }
-            for pkg in mod.PACKAGES
-        }
-        verified_rc = mod.check_release(
-            version="0.1.0-rc.1", allow_prerelease=True, get_json=rc_present.get
-        )
-        self.assertEqual(len(verified_rc), 5)
+        bad_digest = json.loads(json.dumps(stmts))
+        bad_digest["@bittensor/sdk"]["subject"][0]["digest"]["sha512"] = "00" * 64
+        with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: bad_digest[b["id"]]):
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version="0.1.0", get_json=docs.get)
+
+        with mock.patch.object(mod, "_verify_dsse", side_effect=mod.IncompleteRelease("bad sig")):
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version="0.1.0", get_json=docs.get)
+
+        rc_docs, rc_stmts = make_fixtures("0.1.0-rc.1")
+        with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: rc_stmts[b["id"]]):
+            self.assertEqual(
+                len(mod.check_release(version="0.1.0-rc.1", allow_prerelease=True, environment="testnet", get_json=rc_docs.get)),
+                5,
+            )
 
     def test_prepare_relabel_and_publish_flow(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,8 +207,19 @@ class TsReleaseScriptsTest(unittest.TestCase):
                 self.assertIn("bindingPackageVersion !== '0.1.0-rc.42'", loader)
 
             # Test publish-ts-npm.cjs with a mock npm binary (verifying version gate,
-            # idempotent skip, token stripping, and platform-first publish order).
+            # provenance-verified idempotent skip, token stripping, and platform-first order).
             log_file = root / "npm-calls.log"
+            check_log = root / "check-calls.log"
+            mock_check = root / "mock-check"
+            mock_check.write_text(
+                f"""#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "{check_log}"
+exit 0
+"""
+            )
+            mock_check.chmod(mock_check.stat().st_mode | stat.S_IXUSR)
+
             mock_npm = root / "mock-npm"
             mock_npm.write_text(
                 f"""#!/usr/bin/env bash
@@ -198,7 +235,7 @@ fi
 echo "$*" >> "{log_file}"
 if [ "$1" = "view" ]; then
   if [ "$2" = "@bittensor/sdk-linux-x64-gnu@0.1.0" ]; then
-    echo "0.1.0"
+    printf '%s\\n' '{{"name":"@bittensor/sdk-linux-x64-gnu","version":"0.1.0"}}'
     exit 0
   fi
   echo "npm error code E404" >&2
@@ -224,6 +261,8 @@ exit 2
                     "0.1.0",
                     "--npm-bin",
                     str(mock_npm),
+                    "--check-bin",
+                    str(mock_check),
                 ],
                 env=old_env,
                 capture_output=True,
@@ -232,8 +271,8 @@ exit 2
             self.assertNotEqual(res_old.returncode, 0)
             self.assertIn("11.5.1", res_old.stderr)
 
-            # npm 11.5.1 succeeds, strips auth tokens, skips already-published linux-x64-gnu,
-            # and publishes the remaining 3 platform packages BEFORE @bittensor/sdk.
+            # npm 11.5.1 succeeds, strips auth tokens, skips already-published linux-x64-gnu
+            # after verifying provenance, and publishes remaining 3 platform packages BEFORE @bittensor/sdk.
             ok_env = dict(
                 os.environ,
                 MOCK_NPM_VERSION="11.5.1",
@@ -250,9 +289,16 @@ exit 2
                     "0.1.0",
                     "--npm-bin",
                     str(mock_npm),
+                    "--check-bin",
+                    str(mock_check),
                 ],
                 env=ok_env,
                 check=True,
+            )
+            check_calls = check_log.read_text().splitlines()
+            self.assertEqual(
+                check_calls,
+                ["--version 0.1.0 --package @bittensor/sdk-linux-x64-gnu --environment mainnet"],
             )
             calls = log_file.read_text().splitlines()
             publish_calls = [c for c in calls if c.startswith("publish ")]

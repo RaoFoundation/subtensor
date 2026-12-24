@@ -33,7 +33,7 @@ on:
       dry_run:
         description: "Build, pack, and smoke-test all 5 tarballs without publishing to npm."
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -54,12 +54,21 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Install uv
+        if: inputs.dry_run != true && vars.ENABLE_NPM_PUBLISH == 'true'
+        run: .github/scripts/install-tool.sh uv
+
       - name: Read package version and check npm
         id: meta
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
         run: |
           set -euo pipefail
+          if [ "$DRY_RUN" != "true" ] && [ "$ENABLE_NPM_PUBLISH" != "true" ]; then
+            echo "ENABLE_NPM_PUBLISH is not 'true'; refusing live publish (use dry_run=true to test)"
+            exit 1
+          fi
           if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "publish-ts-stable only publishes from main (use dry_run=true to test a branch)"
             exit 1
@@ -72,7 +81,7 @@ jobs:
 
           already=false
           if [ "$DRY_RUN" != "true" ]; then
-            if python3 .github/scripts/check-ts-release.py --version "$version"; then
+            if uv run --quiet --script .github/scripts/check-ts-release.py --version "$version"; then
               echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
               already=true
             else
@@ -218,7 +227,7 @@ jobs:
   publish:
     name: Publish stable TypeScript packages to npm
     needs: [plan, build-sdk]
-    if: inputs.dry_run != true && needs.plan.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
+    if: vars.ENABLE_NPM_PUBLISH == 'true' && inputs.dry_run != true && needs.plan.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # One stable npm upload at a time, shared with watch-mainnet-release.yml.
@@ -250,6 +259,9 @@ jobs:
         with:
           node-version: 24
 
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
+
       - name: Download the built distribution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -271,7 +283,7 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
+            uv run --quiet --script .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi

@@ -68,6 +68,10 @@ on:
         description: "Do what a scheduled run does: finalize a live release, without retrying PyPI. The release train sets this."
         type: boolean
         default: false
+      ts_only:
+        description: "Only check and retry stable TypeScript npm publication, skipping release finalization and Python builds."
+        type: boolean
+        default: false
 
 env:
   MAINNET_HTTP: https://entrypoint-finney.opentensor.ai:443
@@ -297,7 +301,7 @@ jobs:
   release:
     name: Cut GitHub release v${{ needs.check.outputs.spec_version }}
     needs: check
-    if: inputs.announce_dry_run != true && needs.check.outputs.release_needed == 'true'
+    if: inputs.announce_dry_run != true && inputs.ts_only != true && needs.check.outputs.release_needed == 'true'
     runs-on: ubuntu-latest
     # Scheduled runs can overlap, so finalize one at a time. A run that finds
     # the release already final reports finalized=false and leaves the
@@ -451,6 +455,7 @@ jobs:
     needs: check
     if: >-
       inputs.announce_dry_run != true &&
+      inputs.ts_only != true &&
       needs.check.outputs.python_needed == 'true' &&
       (
         (github.event_name == 'workflow_dispatch' && inputs.finalize_only != true) ||
@@ -499,6 +504,7 @@ jobs:
       always() &&
       !cancelled() &&
       inputs.announce_dry_run != true &&
+      inputs.ts_only != true &&
       needs.check-python-notes.result == 'success' &&
       needs.check.outputs.python_needed == 'true' &&
       (
@@ -674,14 +680,15 @@ jobs:
       needs.check.result == 'success' &&
       needs.check.outputs.sha != '' &&
       (
-        (needs.release.result == 'success' &&
-         needs.release.outputs.finalized == 'true' &&
-         ((github.event_name == 'workflow_dispatch' && inputs.finalize_only != true) ||
-          needs.check.outputs.train_publishes_ts != 'true')) ||
         (github.event_name == 'workflow_dispatch' &&
          inputs.finalize_only != true &&
-         needs.check.outputs.release_needed == 'false' &&
-         needs.release.result == 'skipped')
+         (needs.release.result == 'success' ||
+          (needs.release.result == 'skipped' &&
+           (inputs.ts_only == true ||
+            needs.check.outputs.release_needed == 'false')))) ||
+        (needs.release.result == 'success' &&
+         needs.release.outputs.finalized == 'true' &&
+         needs.check.outputs.train_publishes_ts != 'true')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -694,6 +701,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
       - name: Fetch the release commit
         env:
           RELEASE_SHA: ${{ needs.check.outputs.sha }}
@@ -718,7 +727,7 @@ jobs:
               [[ "$ts_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
                 || { echo "::error::TS SDK version at $RELEASE_SHA is not stable X.Y.Z: $ts_version"; exit 1; }
               ts_status=0
-              python3 .github/scripts/check-ts-release.py --version "$ts_version" || ts_status=$?
+              uv run --quiet --script .github/scripts/check-ts-release.py --version "$ts_version" || ts_status=$?
               if [ "$ts_status" -eq 0 ]; then
                 echo "Stable TypeScript packages are already complete on npm."
                 ts_needed=false
@@ -919,6 +928,9 @@ jobs:
         with:
           node-version: 24
 
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
+
       - name: Download the built distribution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -940,7 +952,7 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
+            uv run --quiet --script .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi

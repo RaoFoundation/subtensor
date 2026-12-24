@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Targeted unit tests for publish-ts-npm.cjs dist.integrity verification (H-1)."""
+"""Targeted unit tests for publish-ts-npm.cjs already-published provenance verification (H-02)."""
 
 from __future__ import annotations
 
@@ -71,6 +71,13 @@ def write_mock_npm(root: Path, body: str) -> Path:
     return mock
 
 
+def write_mock_check(root: Path, name: str, body: str) -> Path:
+    mock = root / name
+    mock.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body)
+    mock.chmod(mock.stat().st_mode | stat.S_IXUSR)
+    return mock
+
+
 class PublishTsIntegrityTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -78,12 +85,15 @@ class PublishTsIntegrityTest(unittest.TestCase):
         self.dist_dir = self.root / "dist"
         self.entries, self.sris = make_fixture_dist(self.dist_dir)
         self.first = self.entries[0]
+        self.other_sri = "sha512-" + base64.b64encode(b"\xab" * 64).decode("ascii")
+        self.check_ok = write_mock_check(self.root, "check-ok", "exit 0\n")
+        self.check_fail = write_mock_check(self.root, "check-fail", 'echo "bad provenance" >&2\nexit 1\n')
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
     def run_publish(
-        self, npm_bin: str | Path, *extra: str, env: dict[str, str] | None = None
+        self, npm_bin: str | Path, *extra: str, check_bin: str | Path | None = None, env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess:
         return subprocess.run(
             [
@@ -95,6 +105,8 @@ class PublishTsIntegrityTest(unittest.TestCase):
                 "0.1.0",
                 "--npm-bin",
                 str(npm_bin),
+                "--check-bin",
+                str(check_bin or self.check_ok),
                 *extra,
             ],
             env=env,
@@ -102,15 +114,10 @@ class PublishTsIntegrityTest(unittest.TestCase):
             text=True,
         )
 
-    def test_skips_matching_integrity(self) -> None:
+    def test_skips_valid_provenance_when_tarball_differs(self) -> None:
         log = self.root / "calls.log"
-        meta = json.dumps(
-            {
-                "name": self.first["name"],
-                "version": "0.1.0",
-                "dist": {"integrity": self.sris[self.first["name"]]},
-            }
-        )
+        # Different dist.integrity simulates a non-reproducible native .node rebuild.
+        meta = json.dumps({"name": self.first["name"], "version": "0.1.0", "dist": {"integrity": self.other_sri}})
         mock = write_mock_npm(
             self.root,
             f'echo "$*" >> "{log}"\n'
@@ -127,63 +134,28 @@ class PublishTsIntegrityTest(unittest.TestCase):
         self.assertEqual(len(publishes), 4)
         self.assertFalse(any(self.first["filename"] in line for line in publishes))
 
-    def test_fails_closed_on_mismatch_or_missing_integrity(self) -> None:
-        bad_sri = "sha512-" + base64.b64encode(b"\x00" * 64).decode("ascii")
-        cases = (
-            (
-                "mismatch",
-                json.dumps(
-                    {"name": self.first["name"], "version": "0.1.0", "dist": {"integrity": bad_sri}}
-                ),
-                "mismatched dist.integrity",
-            ),
-            (
-                "missing",
-                json.dumps({"name": self.first["name"], "version": "0.1.0", "dist": {}}),
-                "missing sha512 dist.integrity",
-            ),
-            ("bare_version", "0.1.0", "non-JSON"),
-        )
-        for label, payload, expected_err in cases:
+    def test_fails_closed_on_invalid_provenance_or_bad_metadata(self) -> None:
+        valid_meta = json.dumps({"name": self.first["name"], "version": "0.1.0", "dist": {"integrity": self.other_sri}})
+        for label, payload, check_bin, expected_err in (
+            ("invalid_provenance", valid_meta, self.check_fail, "failed provenance verification"),
+            ("bare_version", "0.1.0", self.check_ok, "non-JSON"),
+        ):
             with self.subTest(label=label):
                 mock = write_mock_npm(
                     self.root,
                     f"[ \"$1\" = \"view\" ] && {{ printf '%s\\n' '{payload}'; exit 0; }}\nexit 2\n",
                 )
-                res = self.run_publish(mock)
+                res = self.run_publish(mock, check_bin=check_bin)
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn(expected_err, res.stderr)
 
     def test_publish_conflict_race_and_non_conflict_errors(self) -> None:
         state = self.root / "raced"
-        match_meta = json.dumps(
-            {
-                "name": self.first["name"],
-                "version": "0.1.0",
-                "dist": {"integrity": self.sris[self.first["name"]]},
-            }
-        )
-        bad_meta = json.dumps(
-            {
-                "name": self.first["name"],
-                "version": "0.1.0",
-                "dist": {"integrity": "sha512-" + base64.b64encode(b"\xff" * 64).decode("ascii")},
-            }
-        )
-        for label, view_meta, pub_err, expect_ok in (
-            (
-                "race_match",
-                match_meta,
-                "npm error 403 You cannot publish over the previously published versions: 0.1.0.",
-                True,
-            ),
-            ("race_mismatch", bad_meta, "npm error code EPUBLISHCONFLICT", False),
-            (
-                "auth_403",
-                match_meta,
-                "npm error 403 Forbidden - trusted publisher not configured",
-                False,
-            ),
+        raced_meta = json.dumps({"name": self.first["name"], "version": "0.1.0", "dist": {"integrity": self.other_sri}})
+        for label, check_bin, pub_err, expect_ok in (
+            ("race_valid", self.check_ok, "npm error 403 You cannot publish over the previously published versions: 0.1.0.", True),
+            ("race_invalid", self.check_fail, "npm error code EPUBLISHCONFLICT", False),
+            ("auth_403", self.check_ok, "npm error 403 Forbidden - trusted publisher not configured", False),
         ):
             with self.subTest(label=label):
                 state.unlink(missing_ok=True)
@@ -191,7 +163,7 @@ class PublishTsIntegrityTest(unittest.TestCase):
                     self.root,
                     'if [ "$1" = "view" ]; then\n'
                     f'  if [ "$2" = "{self.first["name"]}@0.1.0" ] && [ -f "{state}" ]; then\n'
-                    f"    printf '%s\\n' '{view_meta}'; exit 0\n"
+                    f"    printf '%s\\n' '{raced_meta}'; exit 0\n"
                     "  fi\n"
                     '  echo "npm error code E404" >&2; exit 1\nfi\n'
                     'if [ "$1" = "publish" ]; then\n'
@@ -200,12 +172,10 @@ class PublishTsIntegrityTest(unittest.TestCase):
                     "  fi\n"
                     "  exit 0\nfi\nexit 2\n",
                 )
-                res = self.run_publish(mock)
+                res = self.run_publish(mock, check_bin=check_bin)
                 if expect_ok:
                     self.assertEqual(res.returncode, 0, res.stderr)
-                    self.assertIn(
-                        "published concurrently with verified matching dist.integrity", res.stdout
-                    )
+                    self.assertIn("published concurrently with verified provenance", res.stdout)
                 else:
                     self.assertNotEqual(res.returncode, 0)
 
@@ -218,10 +188,7 @@ class PublishTsIntegrityTest(unittest.TestCase):
                     "0.1.0": {
                         "name": e["name"],
                         "version": "0.1.0",
-                        "dist": {
-                            "integrity": self.sris[e["name"]],
-                            "tarball": f"http://127.0.0.1/{e['filename']}",
-                        },
+                        "dist": {"integrity": self.other_sri, "tarball": f"http://127.0.0.1/{e['filename']}"},
                     }
                 },
             }
@@ -245,22 +212,13 @@ class PublishTsIntegrityTest(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            env = dict(
-                os.environ,
-                npm_config_registry=f"http://127.0.0.1:{server.server_address[1]}",
-                npm_config_fetch_retries="0",
-            )
+            env = dict(os.environ, npm_config_registry=f"http://127.0.0.1:{server.server_address[1]}", npm_config_fetch_retries="0")
             ok = self.run_publish("npm", "--allow-old-npm", env=env)
             self.assertEqual(ok.returncode, 0, ok.stderr)
-            self.assertEqual(ok.stdout.count("matching dist.integrity"), 5)
+            self.assertEqual(ok.stdout.count("verified provenance"), 5)
 
-            docs[self.first["name"]]["versions"]["0.1.0"]["dist"]["integrity"] = (
-                "sha512-" + base64.b64encode(b"\x11" * 64).decode("ascii")
-            )
-            self.assertNotEqual(self.run_publish("npm", "--allow-old-npm", env=env).returncode, 0)
-
-            del docs[self.first["name"]]["versions"]["0.1.0"]["dist"]["integrity"]
-            self.assertNotEqual(self.run_publish("npm", "--allow-old-npm", env=env).returncode, 0)
+            bad = self.run_publish("npm", "--allow-old-npm", check_bin=self.check_fail, env=env)
+            self.assertNotEqual(bad.returncode, 0)
         finally:
             server.shutdown()
             server.server_close()
