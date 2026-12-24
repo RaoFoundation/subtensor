@@ -82,7 +82,8 @@ jobs:
     env:
       BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-linux-{1}', inputs.built-marker-key, matrix.target) || '' }}
     steps:
-      - name: Look up an earlier build of these inputs
+      - &lookup-built-marker
+        name: Look up an earlier build of these inputs
         id: built
         if: env.BUILT_MARKER != ''
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -102,7 +103,7 @@ jobs:
           ABI: ${{ matrix.abi }}
         run: |
           .github/scripts/install-tool.sh maturin
-          cp .github/scripts/{install-rust-toolchain.sh,run-in-manylinux.sh,ts-targets.json} "$RUNNER_TEMP/"
+          cp .github/scripts/{install-rust-toolchain.sh,run-in-manylinux.sh,ts-targets.json,release_archive.py} "$RUNNER_TEMP/"
           # L10: extract image_hash strictly after @sha256: and validate 16 lowercase hex chars.
           image_ref=$("$RUNNER_TEMP/run-in-manylinux.sh" --print-image "$ABI")
           image_hash=$(sed -nE 's/.*@sha256:([0-9a-f]{16})[0-9a-f]{48}$/\1/p' <<<"$image_ref")
@@ -147,7 +148,7 @@ jobs:
             .cargo-home/registry/index
             .cargo-home/registry/cache
             .cargo-home/git/db
-          key: core-wheel-target-linux-${{ matrix.target }}-${{ steps.tools.outputs.image_hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml', '.github/scripts/run-in-manylinux.sh', '.github/scripts/install-rust-toolchain.sh') }}
+          key: core-wheel-target-linux-${{ matrix.target }}-${{ steps.tools.outputs.image_hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml', '.github/scripts/run-in-manylinux.sh', '.github/scripts/install-rust-toolchain.sh', '.github/scripts/release_archive.py') }}
           restore-keys: |
             core-wheel-target-linux-${{ matrix.target }}-${{ steps.tools.outputs.image_hash }}-
 
@@ -193,11 +194,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Record the build of these inputs
+      - &record-built-marker
+        name: Record the build of these inputs
         if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
         run: mkdir -p .core-wheel-built && printf '%s\n' "$BUILT_MARKER" > .core-wheel-built/key
 
-      - name: Save the build marker
+      - &save-built-marker
+        name: Save the build marker
         if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -230,14 +233,7 @@ jobs:
     env:
       BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-sdist', inputs.built-marker-key) || '' }}
     steps:
-      - name: Look up an earlier build of these inputs
-        id: built
-        if: env.BUILT_MARKER != ''
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .core-wheel-built
-          key: ${{ env.BUILT_MARKER }}
-          lookup-only: true
+      - *lookup-built-marker
 
       # From this workflow's own commit, as in the Linux job.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -291,16 +287,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Record the build of these inputs
-        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
-        run: mkdir -p .core-wheel-built && printf '%s\n' "$BUILT_MARKER" > .core-wheel-built/key
-
-      - name: Save the build marker
-        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .core-wheel-built
-          key: ${{ env.BUILT_MARKER }}
+      - *record-built-marker
+      - *save-built-marker
 
   macos:
     name: macOS ${{ matrix.target }}
@@ -316,14 +304,7 @@ jobs:
     env:
       BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-macos-{1}', inputs.built-marker-key, matrix.target) || '' }}
     steps:
-      - name: Look up an earlier build of these inputs
-        id: built
-        if: env.BUILT_MARKER != ''
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .core-wheel-built
-          key: ${{ env.BUILT_MARKER }}
-          lookup-only: true
+      - *lookup-built-marker
 
       # From this workflow's own commit, as in the Linux job.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -332,7 +313,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         run: |
           .github/scripts/install-tool.sh maturin
-          cp .github/scripts/install-rust-toolchain.sh "$RUNNER_TEMP/"
+          cp .github/scripts/{install-rust-toolchain.sh,release_archive.py} "$RUNNER_TEMP/"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
@@ -362,7 +343,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: core-wheel-target-macos-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml', '.github/scripts/install-rust-toolchain.sh') }}
+          key: core-wheel-target-macos-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml', '.github/scripts/install-rust-toolchain.sh', '.github/scripts/release_archive.py') }}
           restore-keys: |
             core-wheel-target-macos-${{ matrix.target }}-
 
@@ -389,16 +370,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Record the build of these inputs
-        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
-        run: mkdir -p .core-wheel-built && printf '%s\n' "$BUILT_MARKER" > .core-wheel-built/key
-
-      - name: Save the build marker
-        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .core-wheel-built
-          key: ${{ env.BUILT_MARKER }}
+      - *record-built-marker
+      - *save-built-marker
 
       - name: Record the sources of main's build
         if: inputs.cache-build && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.built.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true'

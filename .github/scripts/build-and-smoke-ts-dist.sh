@@ -59,7 +59,13 @@ node "$scripts_dir/smoke-test-ts-tarballs.cjs" \
   --dist-dir "$out_dir" --platform-abi linux-x64-gnu \
   --golden-json sdk/python/tests/fixtures/golden.json --esbuild-from sdk/bittensor-ts
 
-# 7. Run the full Node test suite against the packed optionalDependency layout (bounded extraction, L4).
+# 7. Run the full monorepo Node test suite against the extracted packed files (L4, L7).
+# Note: isolated clean-consumer tarball verification (zero monorepo paths, automatic
+# optionalDependencies resolution, addon-free browser import, and Chromium nested-route
+# CSP/WASM smoke) already ran in step 6 via smoke-test-ts-tarballs.cjs. Here we replace
+# sdk/bittensor-ts/{dist,native.cjs,native.generated.d.ts} with the exact extracted tarball
+# payloads + optionalDependency platform package so `test/*.test.cjs` (which reads monorepo
+# fixtures such as sdk/python/tests/fixtures/golden.json) exercises the packed artifacts too.
 rm -f sdk/bittensor-ts/*.node sdk/bittensor-ts/native.cjs sdk/bittensor-ts/native.generated.d.ts
 rm -rf sdk/bittensor-ts/dist sdk/bittensor-ts/node_modules/@bittensor
 extract_tmp=$(mktemp -d)
@@ -73,6 +79,8 @@ python3 "$scripts_dir/release_archive.py" extract-tar "${out_dir}/${linux_tgz}" 
 mkdir -p sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
 cp -R "$extract_tmp/plat/package/." sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu/
 test -z "$(find sdk/bittensor-ts -maxdepth 1 -name '*.node')"
+# L7: assert the packed optionalDependency native addon resolves cleanly before running unit tests.
+node -e 'const p = require.resolve("@bittensor/sdk-linux-x64-gnu/package.json", { paths: ["sdk/bittensor-ts"] }); if (!p.includes("@bittensor/sdk-linux-x64-gnu")) process.exit(1)'
 node --test sdk/bittensor-ts/test/*.test.cjs
 
 # 8. Re-verify manifest.json and all 5 tarballs via ts-dist-lib.cjs before upload (L8).

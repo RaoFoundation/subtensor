@@ -18,11 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
-from release_archive import (  # noqa: E402
+from release_archive import (
     MAX_ENTRIES,
     MAX_FILENAME_BYTES,
     SHA256_RE,
@@ -32,6 +28,8 @@ from release_archive import (  # noqa: E402
     classify_python_core_wheels,
     fetch_bytes as _shared_fetch_bytes,
     fetch_json as _shared_fetch_json,
+    load_toml_text,
+    normalize_stable_sdk_version,
     python_expected_exact_files,
     read_bounded as _read_bounded,
 )
@@ -321,6 +319,21 @@ CORE_SOURCES = (
     "vendor/w3f-bls/src/",
 )
 CORE_MANIFESTS = ("sdk/bittensor-core/Cargo.toml", "sdk/bittensor-core-py/Cargo.toml")
+# M8: explicit sdist member allowlists so arbitrary unexamined files in published PyPI sdists fail cleanly.
+SDK_SDIST_ALLOWED_EXACT = frozenset({"PKG-INFO", "pyproject.toml", "README.md", "README.rst", "LICENSE", "justfile", ".gitignore"})
+SDK_SDIST_ALLOWED_PREFIXES = ("bittensor/", "completions/", "tests/", "scripts/", "codegen/")
+CORE_SDIST_ALLOWED_EXACT = frozenset({"PKG-INFO", "pyproject.toml", "Cargo.toml", "Cargo.lock", "README.md", "README.rst", "LICENSE"})
+CORE_SDIST_ALLOWED_PREFIXES = ("sdk/bittensor-core/", "sdk/bittensor-core-py/", "primitives/", "support/", "vendor/", "pallets/", "common/")
+
+
+def _sdist_member_allowed(path: str, *, sdk: bool) -> bool:
+    if not path or path.startswith("/") or "\\" in path or "\x00" in path or ".." in path.split("/"):
+        return False
+    if "/" not in path and path.startswith("LICENSE"):
+        return True
+    exact = SDK_SDIST_ALLOWED_EXACT if sdk else CORE_SDIST_ALLOWED_EXACT
+    prefixes = SDK_SDIST_ALLOWED_PREFIXES if sdk else CORE_SDIST_ALLOWED_PREFIXES
+    return path in exact or path.startswith(prefixes)
 
 
 def download_sdist(entry: dict[str, Any]) -> bytes:
@@ -341,8 +354,6 @@ def download_sdist(entry: dict[str, Any]) -> bytes:
 
 
 def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
-    import tomllib
-
     prefix = "sdk/python/" if sdk else ""
     roots = ("bittensor/",) if sdk else CORE_SOURCES
     sources = (
@@ -357,13 +368,15 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
     }
 
     def manifest(data: bytes, path: str) -> dict[str, Any]:
-        value = tomllib.loads(data.decode())
+        value = load_toml_text(data.decode())
         if path.endswith("Cargo.toml"):
             # Maturin can add this metadata to the bindings manifest.
             value["package"].pop("readme", None)
         elif sdk:
-            value["project"]["version"] = value["project"]["version"].removesuffix(
-                ".dev0"
+            # L15: reuse shared stable SDK version normalization when inspecting local `.dev0` manifest.
+            raw_ver = value["project"]["version"]
+            value["project"]["version"] = (
+                normalize_stable_sdk_version(raw_ver) if raw_ver.endswith(".dev0") else raw_ver
             )
             # The stable SDK build strips only the monorepo source override.
             value["tool"].get("uv", {}).pop("sources", None)
@@ -379,7 +392,8 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         published = {}
         published_files = set()
-        # L4: enforce shared member-count, filename-bytes, and aggregate decompressed-size bounds.
+        # L4 + M8: enforce shared member-count, filename-bytes, aggregate decompressed-size,
+        # regular/dir-only entry types, and explicit sdist member allowlists.
         member_count = 0
         filename_bytes = 0
         total_extracted = 0
@@ -388,9 +402,15 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
             filename_bytes += len(member.name.encode("utf-8", errors="surrogateescape"))
             if member_count > MAX_ENTRIES or filename_bytes > MAX_FILENAME_BYTES:
                 raise ApiError("PyPI source distribution exceeds tar entry/filename limits")
-            if not member.isfile() or not member.name.startswith(root):
+            if member.isdir():
                 continue
+            if not member.isfile():
+                return False
+            if not member.name.startswith(root):
+                return False
             path = member.name.removeprefix(root)
+            if not _sdist_member_allowed(path, sdk=sdk):
+                return False
             published_files.add(path)
             if not (path.startswith(roots) or path in manifests):
                 continue

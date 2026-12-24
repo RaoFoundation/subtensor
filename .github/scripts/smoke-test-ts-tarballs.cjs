@@ -143,9 +143,11 @@ async function withLocalRegistry(distDir, manifest, stubExternalDeps, fn) {
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-local-reg-'))
   const packuments = new Map()
   const tarballs = new Map()
+  const tarballPaths = new Map()
   for (const entry of manifest.packages) {
     const tgzPath = path.join(distDir, entry.filename)
     const pkg = JSON.parse(readTarballFile(tgzPath, 'package/package.json'))
+    let effectivePath = tgzPath
     let bytes = fs.readFileSync(tgzPath)
     if (stubExternalDeps && pkg.name === '@bittensor/sdk' && pkg.dependencies) {
       const stage = path.join(stageDir, 'repack-main')
@@ -153,8 +155,10 @@ async function withLocalRegistry(distDir, manifest, stubExternalDeps, fn) {
       const pkgDir = path.join(stage, 'package')
       delete pkg.dependencies
       fs.writeFileSync(path.join(pkgDir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
-      bytes = fs.readFileSync(packDirectory(pkgDir, stageDir))
+      effectivePath = packDirectory(pkgDir, stageDir)
+      bytes = fs.readFileSync(effectivePath)
     }
+    tarballPaths.set(entry.filename, effectivePath)
     tarballs.set(entry.filename, bytes)
     packuments.set(pkg.name, {
       pkg,
@@ -201,7 +205,7 @@ async function withLocalRegistry(distDir, manifest, stubExternalDeps, fn) {
   const regOrigin = `http://127.0.0.1:${server.address().port}`
   const npmCtx = createIsolatedNpmContext(regOrigin, { prefix: 'bittensor-ts-smoke-npm-' })
   try {
-    return await fn(regOrigin, npmCtx, path.join(stageDir, 'npm-cache'))
+    return await fn(regOrigin, npmCtx, path.join(stageDir, 'npm-cache'), tarballPaths)
   } finally {
     npmCtx.cleanup()
     await new Promise((r) => server.close(r))
@@ -209,9 +213,12 @@ async function withLocalRegistry(distDir, manifest, stubExternalDeps, fn) {
   }
 }
 
-async function installFromLocalRegistry(projectDir, distDir, manifest, stubExternalDeps, installArgs, projectName) {
-  await withLocalRegistry(distDir, manifest, stubExternalDeps, async (regOrigin, npmCtx, cacheDir) => {
+async function installFromLocalRegistry(projectDir, distDir, manifest, stubExternalDeps, installArgsOrFn, projectName) {
+  await withLocalRegistry(distDir, manifest, stubExternalDeps, async (regOrigin, npmCtx, cacheDir, tarballPaths) => {
     fs.writeFileSync(path.join(projectDir, 'package.json'), `${JSON.stringify({ name: projectName, private: true, version: '0.0.0' })}\n`)
+    // M14: allow callers to resolve stubbed tarball paths (when `--stub-external-deps` is set)
+    // so full consumer & addon-free browser tests never try to fetch external deps from npmjs.org.
+    const installArgs = typeof installArgsOrFn === 'function' ? installArgsOrFn(tarballPaths) : installArgsOrFn
     await runCommandAsync('npm', [
       'install', '--ignore-scripts', '--no-audit', '--no-fund',
       '--cache', cacheDir, '--registry', regOrigin, `--@bittensor:registry=${regOrigin}`,
@@ -255,7 +262,7 @@ async function runAddonFreeBrowserImportTest(distDir, mainEntry, manifest, stubE
   try {
     await installFromLocalRegistry(
       projectDir, distDir, manifest, stubExternalDeps,
-      ['--omit=optional', path.join(distDir, mainEntry.filename)],
+      (tarballPaths) => ['--omit=optional', tarballPaths.get(mainEntry.filename)],
       'browser-only-smoke',
     )
     assert.deepEqual(findNodeFiles(path.join(projectDir, 'node_modules', '@bittensor')), [])
@@ -329,7 +336,7 @@ async function main() {
   try {
     await installFromLocalRegistry(
       consumerDir, distDir, manifest, args['stub-external-deps'],
-      [path.join(distDir, platformEntry.filename), path.join(distDir, mainEntry.filename)],
+      (tarballPaths) => [tarballPaths.get(platformEntry.filename), tarballPaths.get(mainEntry.filename)],
       'tarball-smoke',
     )
 

@@ -153,40 +153,49 @@ function tarballSlugForName(pkgName) {
   return pkgName.replace(/^@/, '').replace(/\//g, '-')
 }
 
+// L1: commit staged tarballs + manifest.json via a sibling temp directory swap so a
+// mid-write failure never leaves `outDir` holding a mixed/partial distribution.
 function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXPECTED_TARGETS) {
   fs.mkdirSync(outDir, { recursive: true })
   const resolvedStage = fs.realpathSync(stageOutDir)
   const resolvedOut = fs.realpathSync(outDir)
   if (resolvedStage === resolvedOut) throw new Error('Stage directory must differ from output directory')
   const keepNames = new Set([...expectedFilenames, 'manifest.json'])
+  for (const name of keepNames) {
+    if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+      throw new Error(`Invalid staged output filename: ${JSON.stringify(name)}`)
+    }
+    const src = path.join(resolvedStage, name)
+    if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
+      throw new Error(`Missing staged output file: ${name}`)
+    }
+  }
+
+  // Identify stale managed tarballs in `resolvedOut` that should not survive the commit.
+  const staleManaged = new Set(['manifest.json'])
   const priorManifestPath = path.join(resolvedOut, 'manifest.json')
   if (fs.existsSync(priorManifestPath)) {
     try {
       const prior = JSON.parse(fs.readFileSync(priorManifestPath, 'utf8'))
       if (prior?.schema === 1 && Array.isArray(prior.packages)) {
         for (const p of prior.packages) {
-          if (typeof p?.filename === 'string' && !p.filename.includes('/') && !p.filename.includes('\\') && !keepNames.has(p.filename)) {
-            fs.rmSync(path.join(resolvedOut, p.filename), { force: true })
+          if (typeof p?.filename === 'string' && !p.filename.includes('/') && !p.filename.includes('\\')) {
+            staleManaged.add(p.filename)
           }
         }
       }
     } catch {}
   }
-  // L2: reuse shared `isStrictSemver` validator (single source of truth in check-ts-release.py).
   const slugPrefixes = packageSpecsFor(targets).map((s) => `${tarballSlugForName(s.name)}-`)
   for (const name of fs.readdirSync(resolvedOut)) {
-    if (!name.endsWith('.tgz') || keepNames.has(name)) continue
+    if (!name.endsWith('.tgz')) continue
     const stem = name.slice(0, -4)
-    const matchedPrefix = slugPrefixes.find((pfx) => stem.startsWith(pfx) && isStrictSemver(stem.slice(pfx.length)))
-    if (matchedPrefix) fs.rmSync(path.join(resolvedOut, name), { force: true })
-  }
-  for (const name of keepNames) {
-    if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
-      throw new Error(`Invalid staged output filename: ${JSON.stringify(name)}`)
+    if (slugPrefixes.some((pfx) => stem.startsWith(pfx) && isStrictSemver(stem.slice(pfx.length)))) {
+      staleManaged.add(name)
     }
-    const src = path.join(resolvedStage, name)
-    const dst = path.join(resolvedOut, name)
-    fs.rmSync(dst, { force: true })
+  }
+
+  const moveOrCopy = (src, dst) => {
     try {
       fs.renameSync(src, dst)
     } catch (err) {
@@ -197,6 +206,50 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXP
         throw err
       }
     }
+  }
+
+  const parentDir = path.dirname(resolvedOut)
+  const swapDir = fs.mkdtempSync(path.join(parentDir, '.ts-dist-swap-'))
+  const backupDir = path.join(parentDir, `.ts-dist-bak-${process.pid}-${Date.now()}`)
+  try {
+    // Preserve unrelated user files inside `resolvedOut` in the replacement directory.
+    for (const entry of fs.readdirSync(resolvedOut, { withFileTypes: true })) {
+      if (staleManaged.has(entry.name) || keepNames.has(entry.name)) continue
+      fs.cpSync(path.join(resolvedOut, entry.name), path.join(swapDir, entry.name), {
+        recursive: true, verbatimSymlinks: true,
+      })
+    }
+    for (const name of keepNames) {
+      moveOrCopy(path.join(resolvedStage, name), path.join(swapDir, name))
+    }
+    let swapped = false
+    try {
+      fs.renameSync(resolvedOut, backupDir)
+      try {
+        fs.renameSync(swapDir, resolvedOut)
+        swapped = true
+      } catch (err) {
+        try { fs.renameSync(backupDir, resolvedOut) } catch {}
+        throw err
+      } finally {
+        if (swapped) fs.rmSync(backupDir, { recursive: true, force: true })
+      }
+    } catch (err) {
+      if (!err || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EXDEV')) throw err
+      // Fallback when `outDir` cannot be renamed (e.g. mountpoint or cwd): move tarballs
+      // first and move `manifest.json` last after verifying every tarball landed cleanly.
+      for (const name of staleManaged) {
+        if (!keepNames.has(name)) fs.rmSync(path.join(resolvedOut, name), { force: true })
+      }
+      for (const name of expectedFilenames) {
+        fs.rmSync(path.join(resolvedOut, name), { force: true })
+        moveOrCopy(path.join(swapDir, name), path.join(resolvedOut, name))
+      }
+      fs.rmSync(path.join(resolvedOut, 'manifest.json'), { force: true })
+      moveOrCopy(path.join(swapDir, 'manifest.json'), path.join(resolvedOut, 'manifest.json'))
+    }
+  } finally {
+    fs.rmSync(swapDir, { recursive: true, force: true })
   }
 }
 
@@ -242,10 +295,12 @@ function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-// M6: strip JS line/block comments while preserving string/template literals so the
-// production no-TypeScript fallback enforces identical invariants to the AST path.
+// M6 + M15: strip JS line/block comments while preserving string/template literals AND
+// JS regex literals so the production no-TypeScript fallback never misparses `/` inside regexes.
+const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'new', 'yield', 'await'])
 function stripJsComments(source) {
   let out = '', i = 0
+  let canStartRegex = true
   while (i < source.length) {
     const ch = source[i], next = source[i + 1]
     if (ch === "'" || ch === '"' || ch === '`') {
@@ -257,6 +312,7 @@ function stripJsComments(source) {
         if (c === '\\' && i < source.length) { out += source[i]; i += 1; continue }
         if (c === q) break
       }
+      canStartRegex = false
       continue
     }
     if (ch === '/' && next === '/') {
@@ -271,13 +327,47 @@ function stripJsComments(source) {
       out += ' '
       continue
     }
+    if (ch === '/' && canStartRegex) {
+      // Regex literal: preserve characters (including `//` or `/*` inside regex or `[...]`).
+      out += ch; i += 1
+      let inClass = false
+      while (i < source.length) {
+        const c = source[i]
+        out += c; i += 1
+        if (c === '\\' && i < source.length) { out += source[i]; i += 1; continue }
+        if (c === '[') { inClass = true; continue }
+        if (c === ']') { inClass = false; continue }
+        if (c === '/' && !inClass) break
+        if (c === '\n') break
+      }
+      while (i < source.length && /[a-z]/i.test(source[i])) { out += source[i]; i += 1 }
+      canStartRegex = false
+      continue
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let word = ''
+      while (i < source.length && /[A-Za-z0-9_$]/.test(source[i])) { word += source[i]; i += 1 }
+      out += word
+      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+      continue
+    }
+    if (/[0-9]/.test(ch)) {
+      while (i < source.length && /[0-9.a-fA-FxXoObB_n]/.test(source[i])) { out += source[i]; i += 1 }
+      canStartRegex = false
+      continue
+    }
     out += ch; i += 1
+    if (!/\s/.test(ch)) {
+      canStartRegex = '([,;:!?&|=+-*%^~<>{}'.includes(ch)
+    }
   }
   return out
 }
 
-// M6 + L11: unified loader invariant validator with identical checks in both the
-// TypeScript AST path (CI & build steps) and the comment-stripped fallback path (publish jobs).
+// M6 + M15 + L11: unified per-target loader invariant validator across both TypeScript AST
+// mode and the regex-aware comment-stripped fallback. Prevents cross-target bypasses by
+// requiring EVERY require(pkg) to be preceded by its own require(pkg/package.json) AND a
+// `bindingPackageVersion !== version` check strictly between them with no intervening target require.
 function assertLoaderVersionBeforeRequire(source, targets, version, label = 'native.cjs', { useAst = true } = {}) {
   const reqPositions = new Map()
   const verCheckPositions = []
@@ -321,6 +411,11 @@ function assertLoaderVersionBeforeRequire(source, targets, version, label = 'nat
   if (verCheckPositions.length < targets.length) {
     throw new Error(`${label} missing version checks for ${version} (found ${verCheckPositions.length}, expected >= ${targets.length})`)
   }
+  const allTargetReqEvents = []
+  for (const t of targets) {
+    for (const p of reqPositions.get(t.name) ?? []) allTargetReqEvents.push({ pos: p, target: t.name })
+    for (const p of reqPositions.get(`${t.name}/package.json`) ?? []) allTargetReqEvents.push({ pos: p, target: t.name })
+  }
   for (const t of targets) {
     const pkgReqs = reqPositions.get(t.name) ?? []
     const verReqs = reqPositions.get(`${t.name}/package.json`) ?? []
@@ -328,9 +423,14 @@ function assertLoaderVersionBeforeRequire(source, targets, version, label = 'nat
       throw new Error(`${label} missing require('${t.name}') or require('${t.name}/package.json')`)
     }
     for (const pos of pkgReqs) {
-      const hasPriorVerReq = verReqs.some((vp) => vp < pos)
-      const hasPriorVerCheck = verCheckPositions.some((cp) => cp < pos && verReqs.some((vp) => vp < cp))
-      if (!hasPriorVerReq || !hasPriorVerCheck) {
+      // M15: require a dedicated `require(t.name/package.json)` -> `bindingPackageVersion !== version`
+      // -> `require(t.name)` sequence for THIS target with no intervening other-target require.
+      const hasDedicatedGuard = verReqs.some((vp) => (
+        vp < pos
+        && !allTargetReqEvents.some((ev) => ev.target !== t.name && ev.pos > vp && ev.pos < pos)
+        && verCheckPositions.some((cp) => vp < cp && cp < pos)
+      ))
+      if (!hasDedicatedGuard) {
         throw new Error(`${label} must validate ${t.name}/package.json version before requiring ${t.name}`)
       }
     }

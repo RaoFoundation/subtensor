@@ -8,55 +8,19 @@
 
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mode="${1:?mode (elf|macho) required}"
 addon="${2:?addon path required}"
 
-# L5 + L24: strict dotted-version comparator using packaging.version.Version when installed
-# (falling back to numeric tuple zip_longest(fillvalue=0) so 11.0.0 == 11.0).
+# L14: delegate dotted-version & ELF symbol-floor checks to shared release_archive.py.
 check_version_floor() {
-  python3 - "$@" <<'PY'
-import itertools, re, sys
-
-VER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
-try:
-    from packaging.version import Version as _PkgVersion
-except ImportError:
-    _PkgVersion = None
-
-def parse_ver(v: str):
-    if not VER_RE.fullmatch(v):
-        raise SystemExit(f"::error::invalid dotted version: {v!r}")
-    return _PkgVersion(v) if _PkgVersion is not None else tuple(int(x) for x in v.split("."))
-
-def ver_le(a: str, b: str) -> bool:
-    pa, pb = parse_ver(a), parse_ver(b)
-    if _PkgVersion is not None:
-        return pa <= pb
-    for x, y in itertools.zip_longest(pa, pb, fillvalue=0):
-        if x != y:
-            return x < y
-    return True
-
-kind = sys.argv[1]
-if kind == "le":
-    raise SystemExit(0 if ver_le(sys.argv[2], sys.argv[3]) else 1)
-if kind == "max-in-file":
-    label, prefix, limit, required, path, addon = sys.argv[2:8]
-    vers = re.findall(re.escape(prefix) + r"([0-9]+(?:\.[0-9]+)+)", open(path, encoding="utf-8", errors="ignore").read())
-    max_seen = ""
-    for v in vers:
-        if not max_seen or not ver_le(v, max_seen):
-            max_seen = v
-    print(f"Max {label} symbol version in {addon}: {max_seen or 'none'} (limit: {limit})")
-    if required == "true" and not max_seen:
-        print(f"::error::no {prefix}* symbol versions found in objdump -T output for {addon}")
-        raise SystemExit(1)
-    if max_seen and not ver_le(max_seen, limit):
-        print(f"::error::{addon} requires {prefix}{max_seen}, exceeding floor {prefix}{limit}")
-        raise SystemExit(1)
-    raise SystemExit(0)
-raise SystemExit(2)
-PY
+  local kind="${1:?kind required}"
+  shift
+  case "$kind" in
+    le) python3 "$script_dir/release_archive.py" compare-dotted "$@" ;;
+    max-in-file) python3 "$script_dir/release_archive.py" max-symbol-version "$@" ;;
+    *) echo "unknown check_version_floor kind: $kind" >&2; return 2 ;;
+  esac
 }
 
 ls -lh "$addon"
@@ -135,6 +99,12 @@ case "$mode" in
     done < <(tail -n +2 <<<"$otool_L_out" | awk '{print $1}')
     # L13: capture otool -l into a variable before awk so early `exit` never triggers SIGPIPE under pipefail.
     otool_l_out=$(otool -l "$addon")
+    # M16: reject embedded Mach-O LC_RPATH load commands (mirroring Linux ELF DT_RPATH/DT_RUNPATH check).
+    if grep -qE '^[[:space:]]*cmd[[:space:]]+LC_RPATH([[:space:]]|$)' <<<"$otool_l_out"; then
+      echo "::error::$addon contains disallowed Mach-O LC_RPATH load commands"
+      grep -E -A2 'cmd[[:space:]]+LC_RPATH' <<<"$otool_l_out" >&2 || true
+      exit 1
+    fi
     minos=$(awk '
       /cmd LC_BUILD_VERSION/ { in_bv=1; next }
       /cmd LC_VERSION_MIN_MACOSX/ { in_min=1; next }

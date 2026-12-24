@@ -1,13 +1,29 @@
 #!/usr/bin/env bash
 # Fail-closed, complete (interval-bisecting) check for single scheduled
-# watch-mainnet-release TS fallback (H1, H2, M3, M7, L2).
-# Usage: ts-watcher-fallback-state.sh [RELEASE_TAG] [RELEASE_PUBLISHED_AT_ISO]
+# watch-mainnet-release SDK fallback (TS and Python: H1, H2, M3, M4, M5, M7, L2).
+# Usage: ts-watcher-fallback-state.sh [--target ts|python] [RELEASE_TAG] [RELEASE_PUBLISHED_AT_ISO]
 
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/gh-api-retry.sh"
 
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_RUN_ID:?}"
+target_sdk="ts"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --target) target_sdk="${2:?--target requires ts or python}"; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+case "$target_sdk" in
+  ts|python) ;;
+  *) echo "invalid --target: $target_sdk (expected ts or python)" >&2; exit 2 ;;
+esac
+output_key="${target_sdk}_auto_fallback"
+label_sdk=$([ "$target_sdk" = "python" ] && echo "Python" || echo "TypeScript")
+
 release_tag="${1:-}"
 published_at="${2:-}"
 # Backward compatibility: single ISO-timestamp argument means no release_tag.
@@ -16,8 +32,11 @@ if [ -n "$release_tag" ] && [ -z "$published_at" ] && [[ "$release_tag" == *T*Z 
   release_tag=""
 fi
 
-# M7: bound per-pass /jobs queries so an outage never burns >1,000 REST requests/hr.
+# M7 + M4: bound per-pass /jobs queries so an outage never burns >1,000 REST requests/hr,
+# and cap cache at 4096 entries evicting stale other-release entries FIRST so scans of
+# large failed-run histories progress monotonically without cycling.
 max_job_queries="${TS_FALLBACK_MAX_JOB_QUERIES:-40}"
+cache_max_entries="${TS_FALLBACK_CACHE_MAX_ENTRIES:-4096}"
 cache_file="${TS_FALLBACK_CACHE_FILE:-}"
 cache_dir=""
 if [ -n "$cache_file" ]; then
@@ -25,28 +44,22 @@ if [ -n "$cache_file" ]; then
   mkdir -p "$cache_dir"
 fi
 
-# Key TS watcher jobs by release tag `(v<spec>)` so failures from another
-# release never suppress this release's fallback, while still handling legacy
-# untagged job names via `($legacy_ok)` when migrating. Also treat an active
-# `Cut GitHub release <tag>` job as active so finalization never races fallback (M3).
-ts_job_def='
-def is_legacy_ts_job:
-  (.name == $native_pfx) or (.name | startswith($native_pfx + " / "))
-  or (.name == $build_pfx) or (.name == $pub_pfx);
-def is_tagged_ts_job:
-  ($tag != "") and (
-    (.name == ($native_pfx + " (" + $tag + ")"))
-    or (.name | startswith($native_pfx + " (" + $tag + ") / "))
-    or (.name == ($build_pfx + " (" + $tag + ")"))
-    or (.name == ($pub_pfx + " (" + $tag + ")"))
-  );
-def is_any_ts_job:
-  (.name == $native_pfx) or (.name | startswith($native_pfx + " "))
-  or (.name == $build_pfx) or (.name | startswith($build_pfx + " ("))
-  or (.name == $pub_pfx) or (.name | startswith($pub_pfx + " ("));
-def is_target_ts_job:
-  if $tag == "" then is_any_ts_job
-  else (is_tagged_ts_job or ($legacy_ok and is_legacy_ts_job))
+# Key watcher SDK jobs by release tag `(v<spec>)` so failures from another release
+# never suppress this release's fallback, while still handling legacy untagged job names
+# via `($legacy_ok)`. Also treat an active `Cut GitHub release <tag>` job OR an active
+# peer run whose `check` succeeded before downstream jobs materialized (M3) as blocking.
+sdk_job_def='
+def match_prefixes($prefixes):
+  . as $n | any($prefixes[]; . as $p | $n == $p or ($n | startswith($p + " / ")));
+def match_tagged_prefixes($prefixes):
+  . as $n | ($tag != "") and any($prefixes[]; . as $p |
+    $n == ($p + " (" + $tag + ")") or ($n | startswith($p + " (" + $tag + ") / ")));
+def match_any_prefixes($prefixes):
+  . as $n | any($prefixes[]; . as $p |
+    $n == $p or ($n | startswith($p + " ")) or ($n | startswith($p + " (")));
+def is_target_sdk_job:
+  .name | if $tag == "" then match_any_prefixes($sdk_prefixes)
+  else (match_tagged_prefixes($sdk_prefixes) or ($legacy_ok and match_prefixes($sdk_prefixes)))
   end;
 def is_target_release_job:
   if $tag == "" then (.name | startswith($rel_pfx + " "))
@@ -54,17 +67,36 @@ def is_target_release_job:
   end;
 '
 
+if [ "$target_sdk" = "python" ]; then
+  sdk_prefixes_json=$(jq -cn \
+    --arg a "$PY_WATCH_NOTES_JOB_PREFIX" \
+    --arg b "$PY_WATCH_CORE_JOB_PREFIX" \
+    --arg c "$PY_WATCH_BUILD_JOB_PREFIX" \
+    --arg d "$PY_WATCH_PUBLISH_JOB_PREFIX" \
+    '[$a, $b, $c, $d]')
+else
+  sdk_prefixes_json=$(jq -cn \
+    --arg a "$TS_WATCH_NATIVE_JOB_PREFIX" \
+    --arg b "$TS_WATCH_BUILD_JOB_PREFIX" \
+    --arg c "$TS_WATCH_PUBLISH_JOB_PREFIX" \
+    '[$a, $b, $c]')
+fi
+
 jq_common=(
   --arg tag "$release_tag"
   --arg check_job "$TS_WATCH_CHECK_JOB"
   --arg rel_pfx "$TS_WATCH_RELEASE_JOB_PREFIX"
-  --arg native_pfx "$TS_WATCH_NATIVE_JOB_PREFIX"
-  --arg build_pfx "$TS_WATCH_BUILD_JOB_PREFIX"
-  --arg pub_pfx "$TS_WATCH_PUBLISH_JOB_PREFIX"
+  --argjson sdk_prefixes "$sdk_prefixes_json"
 )
 
 # H1 + L2 + L24: reuse `_iso_to_epoch`/`_epoch_to_iso` from gh-api-retry.sh.
-upper_bound="${TS_FALLBACK_UPPER_BOUND_ISO:-$(_epoch_to_iso "$(date +%s)")}"
+pass_now_epoch=$(date +%s)
+upper_bound="${TS_FALLBACK_UPPER_BOUND_ISO:-$(_epoch_to_iso "$pass_now_epoch")}"
+# M4: runs updated strictly before (pass_now - 60s) that were verified clean in this
+# interval-bisected snapshot can be recorded in a compact clean ID window so arbitrarily
+# large failed-run histories advance monotonically without ever cycling on cache eviction.
+clean_before_iso=$(_epoch_to_iso $(( pass_now_epoch - 60 )))
+win_key="${target_sdk}|${release_tag}|${published_at}"
 if [ -n "$published_at" ]; then
   created_floor=$(_epoch_to_iso $(( $(_iso_to_epoch "$published_at") - 48 * 3600 )))
 else
@@ -106,24 +138,79 @@ run_rows=$(jq -rs \
 cache_lookup() {
   local key="$1"
   [ -n "$cache_file" ] && [ -f "$cache_file" ] || return 1
-  jq -er --arg k "$key" 'if type == "object" and has($k) then .[$k] else error("miss") end' "$cache_file" 2>/dev/null
+  jq -er --arg k "$key" 'if type == "object" and has($k) and (.[$k] | type == "string") then .[$k] else error("miss") end' "$cache_file" 2>/dev/null
 }
 
+clean_window_hit() {
+  local rid="$1" rupd="$2"
+  [ -n "$cache_file" ] && [ -f "$cache_file" ] && [ -n "$rupd" ] || return 1
+  jq -e --arg wk "$win_key" --argjson id "$rid" --arg upd "$rupd" '
+    type == "object"
+    and (.__clean_windows | type == "object")
+    and any(.__clean_windows[$wk][]?; .lo <= $id and $id <= .hi and ($upd < .before))
+  ' "$cache_file" >/dev/null 2>&1
+}
+
+# M4: prioritize keeping entries belonging to the active (target_sdk, release_tag) window
+# over stale entries from older releases, while preserving compact __clean_windows ranges.
 cache_store() {
-  local key="$1" val="$2" tmp_c
+  local key="$1" val="$2" tmp_c cur_pfx
   [ -n "$cache_file" ] || return 0
+  cur_pfx="|${target_sdk}|${release_tag}|"
   tmp_c=$(mktemp "${cache_dir}/.fb-cache.XXXXXX")
   if [ -f "$cache_file" ] && jq -e 'type == "object"' "$cache_file" >/dev/null 2>&1; then
-    jq --arg k "$key" --arg v "$val" '.[$k] = $v | to_entries | .[-512:] | from_entries' "$cache_file" >"$tmp_c" \
-      && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
+    jq --arg k "$key" --arg v "$val" --arg pfx "$cur_pfx" --argjson cap "$cache_max_entries" '
+      (.__clean_windows // {}) as $cw
+      | del(.__clean_windows)
+      | .[$k] = $v
+      | (to_entries
+         | if length <= $cap then from_entries
+           else ([.[] | select(.key | contains($pfx) | not)] + [.[] | select(.key | contains($pfx))])[-$cap:] | from_entries
+           end)
+      | if ($cw | length) > 0 then .__clean_windows = $cw else . end
+    ' "$cache_file" >"$tmp_c" && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
   else
     jq -n --arg k "$key" --arg v "$val" '{($k): $v}' >"$tmp_c" \
       && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
   fi
 }
 
+# M4: persist verified clean failed-run ID interval [seg_lo, seg_hi] (strictly before clean_before_iso)
+# so subsequent passes skip already-scanned ranges in O(1) even when entries exceed cache_max_entries.
+clean_window_flush() {
+  local lo="$1" hi="$2" tmp_c
+  [ -n "$cache_file" ] && [ -n "$lo" ] && [ -n "$hi" ] || return 0
+  tmp_c=$(mktemp "${cache_dir}/.fb-cache.XXXXXX")
+  if [ -f "$cache_file" ] && jq -e 'type == "object"' "$cache_file" >/dev/null 2>&1; then
+    jq --arg wk "$win_key" --argjson lo "$lo" --argjson hi "$hi" --arg before "$clean_before_iso" '
+      .__clean_windows = (.__clean_windows // {})
+      | .__clean_windows[$wk] = (
+          ((.__clean_windows[$wk] // []) + [{lo: $lo, hi: $hi, before: $before}])
+          | sort_by(.lo, .hi)
+          | reduce .[] as $w ([];
+              if length == 0 then [$w]
+              elif (.[-1].hi + 1) >= $w.lo then
+                .[-1] = {
+                  lo: .[-1].lo,
+                  hi: (if $w.hi > .[-1].hi then $w.hi else .[-1].hi end),
+                  before: (if .[-1].before < $w.before then .[-1].before else $w.before end)
+                }
+              else . + [$w]
+              end)
+          | .[-32:]
+        )
+    ' "$cache_file" >"$tmp_c" && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
+  else
+    jq -n --arg wk "$win_key" --argjson lo "$lo" --argjson hi "$hi" --arg before "$clean_before_iso" \
+      '{__clean_windows: {($wk): [{lo: $lo, hi: $hi, before: $before}]}}' >"$tmp_c" \
+      && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
+  fi
+}
+
 seen=""
 job_queries=0
+seg_lo=""
+seg_hi=""
 while IFS=$'\t' read -r kind run_id state_val run_updated; do
   [ -n "$run_id" ] || continue
   case " $seen " in *" $run_id "*) continue ;; esac
@@ -135,15 +222,21 @@ while IFS=$'\t' read -r kind run_id state_val run_updated; do
       exit 1
     fi
     jobs_arr=$(gh_list_run_jobs_reconciled "$run_id")
+    # M3: conservatively treat an active peer run whose `check` job succeeded (without any
+    # terminal SDK job recorded yet) as `scheduling` so downstream DAG materialization delay
+    # can never spawn duplicate fallback builds/approvals.
     verdict=$(jq -r "${jq_common[@]}" --argjson legacy_ok true \
-      "${ts_job_def} . as \$all
+      "${sdk_job_def} . as \$all
+       | (any(\$all[]; .name == \$check_job and .status == \"completed\" and .conclusion == \"success\")) as \$check_ok
+       | (any(\$all[]; is_target_sdk_job)) as \$has_sdk_job
        | if (\$all | length) == 0 then \"empty\"
-         elif any(\$all[]; (.name == \$check_job and .status != \"completed\") or (is_target_release_job and .status != \"completed\") or (is_target_ts_job and .status != \"completed\")) then \"active\"
-         elif any(\$all[]; is_target_ts_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) then \"failed_in_active_run\"
+         elif any(\$all[]; (.name == \$check_job and .status != \"completed\") or (is_target_release_job and .status != \"completed\") or (is_target_sdk_job and .status != \"completed\")) then \"active\"
+         elif any(\$all[]; is_target_sdk_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) then \"failed_in_active_run\"
+         elif \$check_ok and (\$has_sdk_job | not) then \"scheduling\"
          else \"\" end" <<<"$jobs_arr")
     if [ -n "$verdict" ]; then
-      echo "Another watcher run ($run_id, status=$state_val, state=$verdict) already owns or attempted TypeScript recovery; skipping duplicate fallback." >&2
-      echo "ts_auto_fallback=false"
+      echo "Another watcher run ($run_id, status=$state_val, state=$verdict) already owns or attempted ${label_sdk} recovery; skipping duplicate fallback." >&2
+      echo "${output_key}=false"
       exit 0
     fi
   else
@@ -151,27 +244,35 @@ while IFS=$'\t' read -r kind run_id state_val run_updated; do
     if [ -z "$published_at" ] || [ -z "$run_updated" ] || [[ ! "$run_updated" < "$published_at" ]]; then
       legacy_ok=true
     fi
-    ckey="${run_id}|${run_updated}|${release_tag}|${legacy_ok}"
-    if cached=$(cache_lookup "$ckey"); then
+    ckey="${run_id}|${run_updated}|${target_sdk}|${release_tag}|${legacy_ok}"
+    if clean_window_hit "$run_id" "$run_updated"; then
+      failed=""
+    elif cached=$(cache_lookup "$ckey"); then
       failed="$cached"
     else
       job_queries=$(( job_queries + 1 ))
       if [ "$job_queries" -gt "$max_job_queries" ]; then
+        clean_window_flush "$seg_lo" "$seg_hi"
         echo "::error::Exceeded max job-list queries ($max_job_queries) while scanning historical failed watcher runs; failing closed." >&2
         exit 1
       fi
       jobs_arr=$(gh_list_run_jobs_reconciled "$run_id")
       failed=$(jq -r "${jq_common[@]}" --argjson legacy_ok "$legacy_ok" \
-        "${ts_job_def} first(.[] | select(is_target_ts_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) | \"\(.name)=\(.conclusion)\") // \"\"" \
+        "${sdk_job_def} first(.[] | select(is_target_sdk_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) | \"\(.name)=\(.conclusion)\") // \"\"" \
         <<<"$jobs_arr")
       cache_store "$ckey" "$failed"
     fi
     if [ -n "$failed" ]; then
-      echo "Prior watcher run $run_id already attempted TypeScript recovery ($failed); dispatch watch-mainnet-release.yml (retry_target=ts) manually to retry." >&2
-      echo "ts_auto_fallback=false"
+      echo "Prior watcher run $run_id already attempted ${label_sdk} recovery ($failed); dispatch watch-mainnet-release.yml (retry_target=${target_sdk}) manually to retry." >&2
+      echo "${output_key}=false"
       exit 0
+    fi
+    if [ -n "$run_updated" ] && [[ "$run_updated" < "$clean_before_iso" ]]; then
+      [ -z "$seg_hi" ] && seg_hi="$run_id"
+      seg_lo="$run_id"
     fi
   fi
 done <<< "$run_rows"
 
-echo "ts_auto_fallback=true"
+clean_window_flush "$seg_lo" "$seg_hi"
+echo "${output_key}=true"

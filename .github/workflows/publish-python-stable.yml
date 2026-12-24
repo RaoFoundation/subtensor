@@ -217,21 +217,18 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          name: stable-python-dist
+          ref: ${{ needs.notes.outputs.tooling_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/actions/attest-dist-file
+      - uses: ./.github/actions/attest-dist-file
+        with:
+          artifact-name: stable-python-dist
           path: dist
-      - name: Verify SHA256SUMS digest before attesting
-        env:
-          EXPECTED_SUMS_SHA256: ${{ needs.build-sdk.outputs.sums_sha256 }}
-        run: |
-          set -euo pipefail
-          actual=$(sha256sum dist/SHA256SUMS | awk '{print $1}')
-          [ "$actual" = "$EXPECTED_SUMS_SHA256" ] \
-            || { echo "::error::dist/SHA256SUMS digest mismatch before attestation"; exit 1; }
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/SHA256SUMS
+          subject-file: SHA256SUMS
+          expected-sha256: ${{ needs.build-sdk.outputs.sums_sha256 }}
 
   publish:
     name: Publish stable packages and announce

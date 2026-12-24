@@ -26,9 +26,15 @@ TS_WATCH_RELEASE_JOB_PREFIX="Cut GitHub release"
 TS_WATCH_NATIVE_JOB_PREFIX="Build bittensor-ts native addons"
 TS_WATCH_BUILD_JOB_PREFIX="Build the stable TypeScript SDK distribution"
 TS_WATCH_PUBLISH_JOB_PREFIX="Publish TypeScript packages to npm"
+PY_WATCH_NOTES_JOB_PREFIX="Check Python release notes"
+PY_WATCH_CORE_JOB_PREFIX="Build bittensor-core wheels"
+PY_WATCH_BUILD_JOB_PREFIX="Build Python SDK distribution (no secrets)"
+PY_WATCH_PUBLISH_JOB_PREFIX="Publish Python packages to PyPI"
 TS_TURN_STEP="Acquire npm publish turn"
 TS_PUBLISH_STEP="Publish to npm"
-TS_TRAIN_UPSTREAM_PREFIXES="^(Plan stable TypeScript for this runtime|Build bittensor-ts native addons|Build the stable TypeScript SDK distribution)($| / )"
+# L22: construct upstream-job regex directly from shared job-name constants.
+TS_TRAIN_UPSTREAM_PREFIXES="^(${TS_TRAIN_PLAN_JOB}|${TS_TRAIN_NATIVE_JOB}|${TS_TRAIN_BUILD_JOB})(\$| / )"
+PY_TRAIN_UPSTREAM_PREFIXES="^(Plan stable Python for this runtime|Build bittensor-core stable wheels|${TS_TRAIN_PYTHON_BUILD_JOB})(\$| / )"
 
 # Flatten gh api --paginate --slurp arrays or single JSON objects identically.
 JQ_PAGES='def pages: if type == "array" then .[] else . end;'
@@ -196,6 +202,28 @@ gh_api() {
   gh_retry api "$@"
 }
 
+# L3: fetch an optional GitHub REST resource distinguishing HTTP 404 (exit 10)
+# from non-404 API/network errors (stderr printed, exit non-zero != 10).
+gh_api_optional() {
+  local err rc=0 out
+  err=$(mktemp)
+  if out=$(gh_api "$@" 2>"$err"); then
+    rm -f "$err"
+    printf '%s\n' "$out"
+    return 0
+  else
+    rc=$?
+  fi
+  if grep -q 'HTTP 404' "$err"; then
+    rm -f "$err"
+    return 10
+  fi
+  cat "$err" >&2
+  rm -f "$err"
+  [ "$rc" -eq 10 ] && rc=1
+  return "$rc"
+}
+
 # L16 + L5: stream `gh api ENDPOINT` directly to OUT_FILE through `release_archive.py stream-cap`
 # using the shared retry/timeout/deadline engine without duplicating the ZIP in a stdout buffer.
 gh_download_bounded() {
@@ -212,15 +240,16 @@ gh_api_jq() {
   jq -r "$@" "${JQ_PAGES} ${filter}" <<<"$raw"
 }
 
-# M1: deduplicate an NDJSON runs temp file into a JSON array while preserving jq's exit code.
+# M1: deduplicate an NDJSON items temp file keeping the LATEST observation per `.id`
+# (never stale attempt-1 state) while preserving jq's exit code.
 _gh_dedup_runs_ndjson() {
   local ndjson="$1" rc=0
-  jq -s 'unique_by(.id)' "$ndjson" || rc=$?
+  jq -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)' "$ndjson" || rc=$?
   rm -f "$ndjson"
   return "$rc"
 }
 
-# M1 + M5 + M9: validate each page has numeric `total_count` and array `$field` (`workflow_runs` or `jobs`),
+# M1 + M5 + M9: validate each page has numeric `total_count` and array `$field` (`workflow_runs`, `jobs`, or `artifacts`),
 # returning `page_tc raw_count` (never silently accepting malformed JSON).
 _gh_validate_collection_pages() {
   local field="$1"
@@ -234,107 +263,157 @@ _gh_validate_collection_pages() {
   '
 }
 
-# H5 + M5: single shared page-reconciliation helper used by BOTH active-status queries
-# and historical interval fetches. Evaluates each attempt's merged union against THAT
-# attempt's own `page_tc` (never latching a stale higher `max_tc` after a run finishes
-# mid-pagination), and fails closed on >=1000 saturation or persistent drift.
+# H3 + H5 + M1 + M5 + M9: single shared page-reconciliation helper used across workflow_runs,
+# jobs, and artifacts. Prefers a consistent single-attempt snapshot (`cur_distinct >= page_tc`,
+# emitting ONLY that fresh attempt so deleted/moved attempt-1 items can never linger); only
+# merges across retries when `page_tc` did not shrink (`page_tc >= prev_tc`), always keeping
+# the LATEST observation per `.id`.
 # Returns: 0 = reconciled | 3 = >=1000 saturation | 4 = persistent drift | 124 = deadline | other = API error
-_gh_fetch_reconciled_runs() {
-  local ep="$1" branch="$2" out_ndjson="$3" label="$4"
-  local attempt raw rc page_tc raw_cnt union_file distinct_cnt
+_gh_fetch_reconciled_collection() {
+  local ep="$1" field="$2" out_ndjson="$3" label="$4" branch_filter="${5:-}"
+  local attempt raw rc page_tc raw_cnt prev_tc cur_file union_file cur_distinct union_distinct
   union_file=$(mktemp)
+  cur_file=$(mktemp)
   page_tc=0
-  distinct_cnt=0
+  prev_tc=0
+  union_distinct=0
   for attempt in 1 2 3; do
     rc=0
     raw=$(gh_api --paginate --slurp "$ep") || rc=$?
     if [ "$rc" -ne 0 ]; then
-      rm -f "$union_file"
+      rm -f "$union_file" "$cur_file"
       return "$rc"
     fi
-    if ! read -r page_tc raw_cnt < <(_gh_validate_collection_pages workflow_runs <<<"$raw"); then
-      rm -f "$union_file"
+    if ! read -r page_tc raw_cnt < <(_gh_validate_collection_pages "$field" <<<"$raw"); then
+      rm -f "$union_file" "$cur_file"
       return 2
     fi
     if [ "$page_tc" -ge 1000 ] || [ "$raw_cnt" -ge 1000 ]; then
-      rm -f "$union_file"
+      rm -f "$union_file" "$cur_file"
       return 3
     fi
-    if ! jq -c "${JQ_PAGES} pages | .workflow_runs[]" <<<"$raw" >>"$union_file"; then
-      rm -f "$union_file"
+    : >"$cur_file"
+    if ! jq -c --arg f "$field" "${JQ_PAGES} pages | .[\$f][]" <<<"$raw" >"$cur_file"; then
+      rm -f "$union_file" "$cur_file"
       return 2
     fi
-    if ! distinct_cnt=$(jq -s 'unique_by(.id) | length' "$union_file"); then
-      rm -f "$union_file"
+    if ! cur_distinct=$(jq -s 'unique_by(.id) | length' "$cur_file"); then
+      rm -f "$union_file" "$cur_file"
       return 2
     fi
-    if [ "$distinct_cnt" -ge "$page_tc" ]; then
-      if ! jq -c --arg br "$branch" -s 'unique_by(.id)[] | select(.head_branch == $br)' "$union_file" >>"$out_ndjson"; then
-        rm -f "$union_file"
-        return 2
+    # M1: if this single attempt is already complete, emit ONLY this fresh snapshot.
+    if [ "$cur_distinct" -ge "$page_tc" ]; then
+      if [ -n "$branch_filter" ]; then
+        jq -c --arg br "$branch_filter" -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[] | select(.head_branch == $br)' "$cur_file" >>"$out_ndjson" || { rm -f "$union_file" "$cur_file"; return 2; }
+      else
+        jq -c -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[]' "$cur_file" >>"$out_ndjson" || { rm -f "$union_file" "$cur_file"; return 2; }
       fi
-      rm -f "$union_file"
+      rm -f "$union_file" "$cur_file"
+      return 0
+    fi
+    # M1: if total_count shrank (items moved/deleted), reset union so stale attempt-1 items
+    # cannot falsely satisfy the smaller count while a newer item is missing.
+    if [ "$attempt" -gt 1 ] && [ "$page_tc" -lt "$prev_tc" ]; then
+      cp "$cur_file" "$union_file"
+    else
+      cat "$cur_file" >>"$union_file"
+    fi
+    prev_tc="$page_tc"
+    if ! union_distinct=$(jq -s 'unique_by(.id) | length' "$union_file"); then
+      rm -f "$union_file" "$cur_file"
+      return 2
+    fi
+    if [ "$union_distinct" -ge "$page_tc" ]; then
+      if [ -n "$branch_filter" ]; then
+        jq -c --arg br "$branch_filter" -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[] | select(.head_branch == $br)' "$union_file" >>"$out_ndjson" || { rm -f "$union_file" "$cur_file"; return 2; }
+      else
+        jq -c -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[]' "$union_file" >>"$out_ndjson" || { rm -f "$union_file" "$cur_file"; return 2; }
+      fi
+      rm -f "$union_file" "$cur_file"
       return 0
     fi
   done
-  echo "::warning::Persistent workflow-run pagination drift for ${label} (distinct=${distinct_cnt}, total_count=${page_tc})." >&2
-  rm -f "$union_file"
+  echo "::warning::Persistent ${field} pagination drift for ${label} (distinct=${union_distinct}, total_count=${page_tc})." >&2
+  rm -f "$union_file" "$cur_file"
   return 4
 }
 
-# M9: paginated `/actions/runs/{id}/jobs` fetcher reconciling `total_count` vs distinct job IDs.
-# Outputs a deduplicated JSON array of jobs; fails closed (exit 2) on saturation or persistent omission.
+_gh_fetch_reconciled_runs() {
+  _gh_fetch_reconciled_collection "$1" workflow_runs "$3" "$4" "$2"
+}
+
+# H3 + M1 + M9: paginated `/actions/runs/{id}/jobs` fetcher reconciling `total_count` vs distinct job IDs.
+# Outputs a deduplicated JSON array of jobs (latest observation per id); fails closed (exit 2) on saturation or omission.
 gh_list_run_jobs_reconciled() {
   local run_id="${1:?run id required}"
   local ep="repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100"
-  local attempt raw rc page_tc raw_cnt union_file distinct_cnt
+  local out_ndjson rc=0
   : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
-  union_file=$(mktemp)
-  page_tc=0
-  distinct_cnt=0
-  for attempt in 1 2 3; do
-    rc=0
-    raw=$(gh_api --paginate --slurp "$ep") || rc=$?
-    if [ "$rc" -ne 0 ]; then
-      rm -f "$union_file"
-      return "$rc"
-    fi
-    if ! read -r page_tc raw_cnt < <(_gh_validate_collection_pages jobs <<<"$raw"); then
-      rm -f "$union_file"
-      return 2
-    fi
-    if [ "$page_tc" -ge 1000 ] || [ "$raw_cnt" -ge 1000 ]; then
-      echo "::error::Job listing for run ${run_id} saturated GitHub REST 1,000-result cap; failing closed." >&2
-      rm -f "$union_file"
-      return 2
-    fi
-    if ! jq -c "${JQ_PAGES} pages | .jobs[]" <<<"$raw" >>"$union_file"; then
-      rm -f "$union_file"
-      return 2
-    fi
-    if ! distinct_cnt=$(jq -s 'unique_by(.id) | length' "$union_file"); then
-      rm -f "$union_file"
-      return 2
-    fi
-    if [ "$distinct_cnt" -ge "$page_tc" ]; then
-      _gh_dedup_runs_ndjson "$union_file"
-      return $?
-    fi
-  done
-  echo "::error::Job listing for run ${run_id} remained incomplete (distinct=${distinct_cnt}, total_count=${page_tc}); failing closed." >&2
-  rm -f "$union_file"
-  return 2
+  out_ndjson=$(mktemp)
+  _gh_fetch_reconciled_collection "$ep" jobs "$out_ndjson" "run ${run_id} jobs" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "::error::Job listing for run ${run_id} saturated GitHub REST 1,000-result cap; failing closed." >&2
+    rm -f "$out_ndjson"
+    return 2
+  elif [ "$rc" -eq 4 ]; then
+    echo "::error::Job listing for run ${run_id} remained incomplete after pagination reconciliation; failing closed." >&2
+    rm -f "$out_ndjson"
+    return 2
+  elif [ "$rc" -ne 0 ]; then
+    rm -f "$out_ndjson"
+    return "$rc"
+  fi
+  _gh_dedup_runs_ndjson "$out_ndjson"
 }
 
-# H1 + M1 + M2 + M5: enumerate all active (non-completed) runs for WORKFLOW on BRANCH by
-# querying active statuses directly. Reconciles pagination drift across retries and
-# fails closed on >=1000 saturation or persistent drift.
+# H3: paginated `/actions/runs/{id}/artifacts` fetcher reconciling `total_count` vs distinct artifact IDs.
+gh_list_run_artifacts_reconciled() {
+  local run_id="${1:?run id required}" name_filter="${2:-}"
+  local ep="repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/artifacts?per_page=100"
+  [ -n "$name_filter" ] && ep="repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/artifacts?name=${name_filter}&per_page=100"
+  local out_ndjson rc=0
+  : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+  out_ndjson=$(mktemp)
+  _gh_fetch_reconciled_collection "$ep" artifacts "$out_ndjson" "run ${run_id} artifacts" || rc=$?
+  if [ "$rc" -eq 3 ] || [ "$rc" -eq 4 ]; then
+    echo "::error::Artifact listing for run ${run_id} could not be reconciled (rc=${rc}); failing closed." >&2
+    rm -f "$out_ndjson"
+    return 2
+  elif [ "$rc" -ne 0 ]; then
+    rm -f "$out_ndjson"
+    return "$rc"
+  fi
+  _gh_dedup_runs_ndjson "$out_ndjson"
+}
+
+# H3: reconciled workflow-run lookup by `head_sha` + `branch`.
+gh_list_workflow_runs_for_sha() {
+  local wf="${1:?workflow required}" sha="${2:?commit sha required}" branch="${3:-main}"
+  local ep="repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?head_sha=${sha}&per_page=100"
+  local out_ndjson rc=0
+  : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+  out_ndjson=$(mktemp)
+  _gh_fetch_reconciled_runs "$ep" "$branch" "$out_ndjson" "${wf} (head_sha=${sha})" || rc=$?
+  if [ "$rc" -eq 3 ] || [ "$rc" -eq 4 ]; then
+    echo "::error::Workflow run listing for ${wf} at ${sha} could not be reconciled (rc=${rc}); failing closed." >&2
+    rm -f "$out_ndjson"
+    return 2
+  elif [ "$rc" -ne 0 ]; then
+    rm -f "$out_ndjson"
+    return "$rc"
+  fi
+  _gh_dedup_runs_ndjson "$out_ndjson"
+}
+
+# H1 + M1 + M2 + M5: enumerate all active (non-completed) runs for WORKFLOW on BRANCH in
+# reverse-transition order (including `action_required` and querying `in_progress` LAST so
+# forward transitions queued -> in_progress are always captured).
 gh_list_active_workflow_runs() {
   local wf="${1:?workflow required}" branch="${2:-main}"
   local st ep rc out_ndjson
   : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
   out_ndjson=$(mktemp)
-  for st in in_progress queued waiting pending requested; do
+  for st in requested pending waiting queued action_required in_progress; do
     ep="repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?branch=${branch}&status=${st}&per_page=100"
     rc=0
     _gh_fetch_reconciled_runs "$ep" "$branch" "$out_ndjson" "${wf} (status=${st})" || rc=$?
@@ -493,11 +572,11 @@ wait_for_run_job() {
         return 1
       fi
     fi
-    jobs_json=$(GH_API_DEADLINE="$poll_deadline" gh_api --paginate --slurp \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") \
+    # H3: use reconciled `/jobs` pagination so missed pages never look like a skipped/missing job.
+    jobs_json=$(GH_API_DEADLINE="$poll_deadline" gh_list_run_jobs_reconciled "$GITHUB_RUN_ID") \
       || jobs_json=""
     state=$(jq -r --arg name "$job_name" \
-      "${JQ_PAGES} first(pages | .jobs[]? | select(.name == \$name) | \"\(.status) \(.conclusion // \"\")\") // \"\"" \
+      'first(.[]? | select(.name == $name) | "\(.status) \(.conclusion // "")") // ""' \
       <<<"${jobs_json:-[]}")
     case "$state" in
       "completed success")
@@ -506,8 +585,8 @@ wait_for_run_job() {
         ;;
       "completed skipped")
         if [ -n "$upstream_re" ]; then
-          failed_upstream=$(jq -r --arg upstream_re "$upstream_re" "${JQ_PAGES} "'
-            [pages | .jobs[]?
+          failed_upstream=$(jq -r --arg upstream_re "$upstream_re" '
+            [.[]?
               | select(.name | test($upstream_re))
               | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
               | "\(.name)=\(.conclusion)"] | join(", ")' <<<"${jobs_json:-[]}")
@@ -566,10 +645,13 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   set -euo pipefail
   case "${1:-}" in
     --gh-retry) shift; gh_retry "$@" ;;
+    --api-optional) shift; gh_api_optional "$@" ;;
     --workflow-run) shift; gh_workflow_run "$@" ;;
     --download-bounded) shift; gh_download_bounded "$@" ;;
     --jq) shift; gh_api_jq "$@" ;;
     --list-run-jobs) shift; gh_list_run_jobs_reconciled "$@" ;;
+    --list-run-artifacts) shift; gh_list_run_artifacts_reconciled "$@" ;;
+    --list-runs-for-sha) shift; gh_list_workflow_runs_for_sha "$@" ;;
     --verify-file-attestation) shift; verify_train_file_attestation "$@" ;;
     --verify-manifest-attestation) shift; verify_train_manifest_attestation "$@" ;;
     --ensure-python-modules) shift; ensure_python_modules "$@" ;;

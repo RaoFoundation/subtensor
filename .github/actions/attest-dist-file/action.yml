@@ -1,0 +1,33 @@
+name: Download, verify digest, and attest distribution manifest
+description: Shared download, SHA-256 verification, and GitHub build provenance attestation for Python SHA256SUMS and TypeScript manifest.json (L18).
+
+inputs:
+  artifact-name:
+    required: true
+  path:
+    required: true
+  subject-file:
+    required: true
+  expected-sha256:
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.path }}
+    - name: Verify subject digest before attesting
+      shell: bash
+      env:
+        SUBJECT_PATH: ${{ inputs.path }}/${{ inputs.subject-file }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+      run: |
+        set -euo pipefail
+        actual=$(sha256sum "$SUBJECT_PATH" | awk '{print $1}')
+        [ "$actual" = "$EXPECTED_SHA256" ] \
+          || { echo "::error::${SUBJECT_PATH} digest mismatch before attestation (expected ${EXPECTED_SHA256}, got ${actual})"; exit 1; }
+    - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-path: ${{ inputs.path }}/${{ inputs.subject-file }}

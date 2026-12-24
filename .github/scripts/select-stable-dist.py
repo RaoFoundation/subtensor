@@ -24,11 +24,7 @@ import re
 import sys
 from pathlib import Path
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
-from release_archive import (  # noqa: E402
+from release_archive import (
     PRERELEASE_VERSION_RE,
     SHA256_RE,
     STABLE_VERSION_RE,

@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
 # Shared Substrate finalized-runtime JSON-RPC probe and streaming Blake2b-256
-# wasm hashing helpers (M14, L7).
+# wasm hashing helpers (M12, M14, L2, L7).
 
 substrate_rpc() {
   local url="${1:?RPC URL required}" method="${2:?method required}" params="${3:?params JSON required}"
+  local max_time=30 conn_timeout=10 rem
+  # L2: clamp curl timeout by optional SUBSTRATE_RPC_DEADLINE (unix epoch seconds).
+  if [ -n "${SUBSTRATE_RPC_DEADLINE:-}" ]; then
+    rem=$(( SUBSTRATE_RPC_DEADLINE - $(date +%s) ))
+    if [ "$rem" -le 0 ]; then
+      return 124
+    fi
+    [ "$rem" -lt "$max_time" ] && max_time="$rem"
+    [ "$rem" -lt "$conn_timeout" ] && conn_timeout="$rem"
+  fi
   jq -cn --arg method "$method" --argjson params "$params" \
     '{id: 1, jsonrpc: "2.0", method: $method, params: $params}' \
-    | curl -sSf --connect-timeout 10 --max-time 30 \
+    | curl -sSf --connect-timeout "$conn_timeout" --max-time "$max_time" \
       -H "Content-Type: application/json" -d @- "$url"
 }
 
 substrate_wasm_code_hash() {
-  local wasm="${1:?wasm path required}"
+  local wasm="${1:?wasm path required}" digest
   [ -s "$wasm" ] || { echo "runtime wasm $wasm is missing" >&2; return 2; }
-  printf '0x%s\n' "$(python3 - "$wasm" <<'PY'
+  # M12: never mask python3 hashing failures behind `printf '0x%s\n' "$(...)"`.
+  digest=$(python3 - "$wasm" <<'PY'
 import hashlib, sys
 h = hashlib.blake2b(digest_size=32)
 with open(sys.argv[1], "rb") as fh:
@@ -21,7 +32,9 @@ with open(sys.argv[1], "rb") as fh:
         h.update(chunk)
 print(h.hexdigest())
 PY
-  )"
+  ) || return 2
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid blake2b digest for $wasm: $digest" >&2; return 2; }
+  printf '0x%s\n' "$digest"
 }
 
 # M14: strictly validate head (^0x[0-9a-fA-F]{64}$), non-negative integer specVersion,

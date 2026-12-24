@@ -8,21 +8,12 @@ import json
 import sys
 from pathlib import Path
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
-from release_archive import STABLE_VERSION_RE, read_pyproject_version  # noqa: E402
+from release_archive import read_stable_python_versions
 
 
 def release_versions(sdk_manifest: str, core_manifest: str) -> tuple[str, str]:
-    sdk_raw = read_pyproject_version(sdk_manifest, "SDK")
-    if not sdk_raw.endswith(".dev0") or STABLE_VERSION_RE.fullmatch(sdk_raw.removesuffix(".dev0")) is None:
-        raise ValueError("SDK manifest must declare version X.Y.Z.dev0")
-    core_raw = read_pyproject_version(core_manifest, "core")
-    if STABLE_VERSION_RE.fullmatch(core_raw) is None:
-        raise ValueError("core manifest must declare stable version X.Y.Z")
-    return sdk_raw.removesuffix(".dev0"), core_raw
+    # L15: reuse shared stable Python version reader/normalizer.
+    return read_stable_python_versions(sdk_manifest, core_manifest)
 
 
 def main() -> int:

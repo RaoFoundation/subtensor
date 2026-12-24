@@ -24,21 +24,36 @@ finalized_runtime() {
   echo "$found $hash"
 }
 
-expected="$spec $(substrate_wasm_code_hash "$wasm")"
+expected_hash=$(substrate_wasm_code_hash "$wasm") || exit 2
+expected="$spec $expected_hash"
 
+# L2: when wait_seconds > 0, bound RPC timeouts by deadline and refuse to succeed after deadline overshoot.
 deadline=$(( $(date +%s) + wait_seconds ))
 runtime=
 last_observed=
 while :; do
-  if runtime=$(finalized_runtime); then
+  probe_rc=0
+  if [ "$wait_seconds" -gt 0 ]; then
+    runtime=$(SUBSTRATE_RPC_DEADLINE="$deadline" finalized_runtime) || probe_rc=$?
+  else
+    runtime=$(finalized_runtime) || probe_rc=$?
+  fi
+  if [ "$probe_rc" -eq 0 ]; then
+    if [ "$wait_seconds" -gt 0 ] && [ "$(date +%s)" -gt "$deadline" ]; then
+      break
+    fi
     last_observed="$runtime"
     if [ "$runtime" = "$expected" ]; then
       echo "$url finalized spec $spec with this wasm."
       exit 0
     fi
   fi
-  [ "$(date +%s)" -lt "$deadline" ] || break
-  sleep "${POLL_SECONDS:-3}"
+  now=$(date +%s)
+  [ "$now" -lt "$deadline" ] || break
+  poll="${POLL_SECONDS:-3}"
+  rem=$(( deadline - now ))
+  [ "$rem" -lt "$poll" ] && poll="$rem"
+  [ "$poll" -gt 0 ] && sleep "$poll"
 done
 # M4: distinguish a positively observed different runtime (exit 1) from RPC/network failure (exit 2).
 if [ -z "$last_observed" ]; then

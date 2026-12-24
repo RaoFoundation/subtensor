@@ -31,20 +31,28 @@ force_ts_retry="${FORCE_TS_RETRY:-false}"
 target_mismatch="${TARGET_MISMATCH:-false}"
 release_needed="${RELEASE_NEEDED:-false}"
 
-# H1: never consume the one-time release promotion on a stale targeted TS-only dispatch,
+# H1 + M6 + L23: compute manual-target booleans ONCE and derive release promotion + scope from them.
+# Never consume release promotion on a stale targeted single-SDK dispatch (python or ts),
 # and whenever this run WILL promote the release (`promote_release=true`), keep BOTH Python
 # and TS in scope so `on_finalize` fallback is never silently dropped for the other SDK.
+python_manual_target=true
+ts_manual_target=true
+if [ "$event_name" = "workflow_dispatch" ]; then
+  [ "$retry_target" = "ts" ] && python_manual_target=false
+  [ "$retry_target" = "python" ] && ts_manual_target=false
+fi
+
 promote_release="$release_needed"
 if [ "$release_needed" = "true" ] && [ "$event_name" = "workflow_dispatch" ] \
-    && [ "$target_mismatch" = "true" ] && [ "$retry_target" = "ts" ]; then
+    && [ "$target_mismatch" = "true" ] && { [ "$retry_target" = "ts" ] || [ "$retry_target" = "python" ]; }; then
   promote_release=false
 fi
 
 python_in_scope=true
 ts_in_scope=true
-if [ "$promote_release" != "true" ] && [ "$event_name" = "workflow_dispatch" ]; then
-  [ "$retry_target" = "ts" ] && python_in_scope=false
-  [ "$retry_target" = "python" ] && ts_in_scope=false
+if [ "$promote_release" != "true" ]; then
+  python_in_scope="$python_manual_target"
+  ts_in_scope="$ts_manual_target"
 fi
 
 if [ "$mode" = "--scope" ]; then
@@ -62,13 +70,13 @@ ts_check_error="${TS_CHECK_ERROR:-false}"
 ts_artifact_id="${TS_ARTIFACT_ID:-}"
 train_publishes_python="${TRAIN_PUBLISHES_PYTHON:-false}"
 train_publishes_ts="${TRAIN_PUBLISHES_TS:-false}"
+python_auto_fallback="${PYTHON_AUTO_FALLBACK:-false}"
 ts_auto_fallback="${TS_AUTO_FALLBACK:-false}"
 
-python_manual_target=true
-ts_manual_target=true
-if [ "$event_name" = "workflow_dispatch" ]; then
-  [ "$retry_target" = "ts" ] && python_manual_target=false
-  [ "$retry_target" = "python" ] && ts_manual_target=false
+python_dispatch_eligible=false
+if [ "$event_name" = "workflow_dispatch" ] && [ "$finalize_only" != "true" ] \
+    && [ "$python_manual_target" = "true" ] && [ "$target_mismatch" != "true" ]; then
+  python_dispatch_eligible=true
 fi
 
 ts_dispatch_eligible=false
@@ -78,12 +86,13 @@ if [ "$event_name" = "workflow_dispatch" ] && [ "$finalize_only" != "true" ] \
   ts_dispatch_eligible=true
 fi
 
-# H1: `retry_target` only scopes manual `now` retries; `on_finalize` still runs for
-# whichever SDK is not actively published by the train when `promote_release=true`.
+# H1 + M5 + M6: `retry_target` only scopes manual `now` retries; `on_finalize` still runs for
+# whichever SDK is not actively published by the train when `promote_release=true`, and
+# scheduled post-finalization runs use bounded `python_auto_fallback` / `ts_auto_fallback`.
 python_trigger=none
 if [ "$announce_dry_run" != "true" ] && [ "$python_in_scope" = "true" ] && [ "$python_needed" = "true" ] \
     && { [ "$promote_release" = "true" ] || [ "$pypi_check_error" != "true" ]; }; then
-  if [ "$event_name" = "workflow_dispatch" ] && [ "$finalize_only" != "true" ] && [ "$python_manual_target" = "true" ]; then
+  if [ "$python_auto_fallback" = "true" ] || [ "$python_dispatch_eligible" = "true" ]; then
     python_trigger=now
   elif [ "$promote_release" = "true" ] && [ "$train_publishes_python" != "true" ]; then
     python_trigger=on_finalize
@@ -119,7 +128,8 @@ fi
 check_exit_code=0
 if [ "$promote_release" = "false" ]; then
   if [ "$event_name" = "schedule" ] && { [ "$pypi_check_error" = "true" ] || [ "$ts_check_error" = "true" ]; }; then
-    if [ "$ts_auto_fallback" = "true" ] && [ "$ts_check_error" != "true" ]; then
+    if { [ "$ts_auto_fallback" = "true" ] && [ "$ts_check_error" != "true" ]; } \
+        || { [ "$python_auto_fallback" = "true" ] && [ "$pypi_check_error" != "true" ]; }; then
       check_exit_code=0
     else
       check_exit_code=2

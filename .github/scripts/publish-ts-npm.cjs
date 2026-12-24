@@ -55,36 +55,25 @@ function parseCli(argv) {
   if (!values['dist-dir'] || !expectedVersion) throw new Error('Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [...]')
   // L5: propagate --python-bin to ts-dist-lib.cjs helpers before delegating validation.
   process.env.PYTHON_BIN = values['python-bin']
-  // L3 + L21 + L22: validate version, tag, registry, environment, repository-id, manifest SHA-256, and commits in one Python call.
   const expectedCommits = values['expected-commit'] ?? []
-  const validated = validatePublishArgs({
-    version: expectedVersion,
-    tag: values.tag ?? null,
-    registry: values.registry,
-    environment: values.environment ?? null,
-    repositoryId: values['repository-id'] ?? null,
-    expectedManifestSha256: values['expected-manifest-sha256'] ?? null,
-    expectedSourceCommit: values['expected-source-commit'] ?? null,
-    expectedCommits,
-  })
+  const deadline = parseDeadlineOption(values.deadline)
+  const conflictRetries = parseIntOption(values['conflict-retries'], 'conflict-retries', 1)
+  const conflictRetryMs = parseIntOption(values['conflict-retry-ms'], 'conflict-retry-ms', 0)
   return {
     distDir: path.resolve(values['dist-dir']), expectedVersion,
-    isPrerelease: validated.isPrerelease,
     expectedManifestSha256: values['expected-manifest-sha256'] ?? null,
     expectedSourceCommit: values['expected-source-commit'] ?? null,
     expectedCommits, expectedRef: values['expected-ref'], packageJson: values['package-json'] ?? null,
-    tag: validated.tag, registry: validated.registry, repository: values.repository,
+    rawTag: values.tag ?? null, rawRegistry: values.registry, repository: values.repository,
     repositoryId: values['repository-id'] ?? null,
-    environment: validated.environment,
+    rawEnvironment: values.environment ?? null,
     allowedWorkflows: values['allowed-workflow'] ?? [], npmBin: values['npm-bin'], pythonBin: values['python-bin'],
-    conflictRetries: parseIntOption(values['conflict-retries'], 'conflict-retries', 1),
-    conflictRetryMs: parseIntOption(values['conflict-retry-ms'], 'conflict-retry-ms', 0),
-    deadline: parseDeadlineOption(values.deadline),
+    conflictRetries, conflictRetryMs, deadline,
     dryRun: values['dry-run'], allowOldNpm: values['allow-old-npm'],
   }
 }
 
-function checkNpmVersion(args, ctx) {
+function readNpmVersion(args, ctx) {
   const res = spawnSync(args.npmBin, ['--version'], {
     cwd: ctx.workDir, env: ctx.env, encoding: 'utf8', timeout: remainingTimeoutMs(args.deadline, 30_000),
   })
@@ -92,10 +81,7 @@ function checkNpmVersion(args, ctx) {
   if (res.status !== 0) throw new Error(`npm --version failed (${res.status}): ${(res.stderr || res.stdout || '').trim()}`)
   const versionText = (res.stdout ?? '').trim()
   console.log(`npm CLI version: ${versionText}`)
-  validatePublishArgs({
-    version: args.expectedVersion, tag: args.tag, registry: args.registry,
-    environment: args.environment, npmVersion: versionText, allowOldNpm: args.allowOldNpm,
-  })
+  return versionText
 }
 
 function runPreflight(args, { onlyPackage = null, expectPublished = false } = {}) {
@@ -127,9 +113,35 @@ const isPublishConflict = (stdout, stderr) => /EPUBLISHCONFLICT|cannot publish o
 
 async function main() {
   const args = parseCli(process.argv.slice(2))
+  // L25: read npm version in an isolated no-registry context, then validate ALL publish args
+  // (including npmVersion >= 11.5.1) in ONE single check-ts-release.py call before creating
+  // the registry-pinned npm context.
+  const verCtx = createIsolatedNpmContext(null, { prefix: 'bittensor-ts-npmver-' })
+  let npmVersion
+  try {
+    npmVersion = readNpmVersion(args, verCtx)
+  } finally {
+    verCtx.cleanup()
+  }
+  const validated = validatePublishArgs({
+    version: args.expectedVersion,
+    tag: args.rawTag,
+    registry: args.rawRegistry,
+    environment: args.rawEnvironment,
+    repositoryId: args.repositoryId,
+    expectedManifestSha256: args.expectedManifestSha256,
+    expectedSourceCommit: args.expectedSourceCommit,
+    expectedCommits: args.expectedCommits,
+    npmVersion,
+    allowOldNpm: args.allowOldNpm,
+  })
+  args.tag = validated.tag
+  args.registry = validated.registry
+  args.environment = validated.environment
+  args.isPrerelease = validated.isPrerelease
+
   const ctx = createIsolatedNpmContext(args.registry)
   try {
-    checkNpmVersion(args, ctx)
     const manifest = verifyManifestAndTarballs(args.distDir, {
       expectedVersion: args.expectedVersion, expectedManifestSha256: args.expectedManifestSha256,
       expectedSourceCommit: args.expectedSourceCommit, expectLicense: true, packageJson: args.packageJson,

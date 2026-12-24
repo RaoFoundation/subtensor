@@ -20,9 +20,17 @@ other_sha=$(printf 'b%.0s' {1..40})
 cat > "$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+slurp=false
+for arg in "$@"; do
+  [ "$arg" = "--slurp" ] && slurp=true
+done
 endpoint="${!#}"
 case "$endpoint" in
   */git/ref/tags/*)
+    if [ "${MOCK_TAG_ERROR:-false}" = true ]; then
+      echo 'gh: Internal Server Error (HTTP 500)' >&2
+      exit 1
+    fi
     if [ -z "$MOCK_TAG_SHA" ]; then
       echo 'gh: Not Found (HTTP 404)' >&2
       exit 1
@@ -31,18 +39,23 @@ case "$endpoint" in
     ;;
   */actions/runs/*/jobs*)
     echo jobs >> "$MOCK_GH_CALLS"
-    jq -n --arg status "$MOCK_PROPOSE_STATUS" --arg conclusion "$MOCK_PROPOSE_CONCLUSION" \
+    out=$(jq -n --arg status "$MOCK_PROPOSE_STATUS" --arg conclusion "$MOCK_PROPOSE_CONCLUSION" \
       --arg submit "$MOCK_SUBMIT_CONCLUSION" \
-      '{jobs: [
-        {name: "Publish stable Python packages once mainnet runs this upgrade", status: "in_progress", conclusion: null, steps: []},
-        {name: "Propose mainnet upgrade (multisig)", status: $status,
+      '{total_count: 2, jobs: [
+        {id: 1, name: "Publish stable Python packages once mainnet runs this upgrade", status: "in_progress", conclusion: null, steps: []},
+        {id: 2, name: "Propose mainnet upgrade (multisig)", status: $status,
          conclusion: (if $conclusion == "" then null else $conclusion end),
          steps: [
            {name: "Reserve immutable release tag", conclusion: "success"},
            {name: "Submit multisig proposal (CI half of deployment multisig)",
             conclusion: (if $submit == "" then null else $submit end)}
          ]}
-      ]}'
+      ]}')
+    if [ "$slurp" = true ]; then
+      jq -s '.' <<<"$out"
+    else
+      printf '%s\n' "$out"
+    fi
     ;;
   */contents/runtime/src/lib.rs*)
     echo main >> "$MOCK_GH_CALLS"

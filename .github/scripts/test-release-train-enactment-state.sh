@@ -54,23 +54,24 @@ export MOCK_DIR="$tmp"
 export GH_API_RETRY_DELAY=0
 commit=$(printf 'a%.0s' {1..40})
 
-job() { # name status conclusion step step_conclusion
-  jq -n --arg name "$1" --arg status "$2" --arg conclusion "$3" --arg step "$4" --arg sc "$5" \
-    '{name: $name, status: $status, conclusion: (if $conclusion == "" then null else $conclusion end),
+job() { # name status conclusion step step_conclusion [id]
+  local jid="${6:-100}"
+  jq -n --argjson id "$jid" --arg name "$1" --arg status "$2" --arg conclusion "$3" --arg step "$4" --arg sc "$5" \
+    '{id: $id, name: $name, status: $status, conclusion: (if $conclusion == "" then null else $conclusion end),
       steps: [{name: $step, conclusion: (if $sc == "" then null else $sc end)}]}'
 }
-python_job() { job "Publish stable Python once mainnet runs this upgrade" "$1" "$2" "Publish to PyPI" "$3"; }
-docs_job() { job "Deploy production docs once mainnet runs this upgrade" "$1" "$2" "Deploy to Vercel (production)" "$3"; }
-ts_job() { job "Publish stable TypeScript once mainnet runs this upgrade" "$1" "$2" "Publish to npm" "$3"; }
+python_job() { job "Publish stable Python once mainnet runs this upgrade" "$1" "$2" "Publish to PyPI" "$3" 101; }
+docs_job() { job "Deploy production docs once mainnet runs this upgrade" "$1" "$2" "Deploy to Vercel (production)" "$3" 102; }
+ts_job() { job "Publish stable TypeScript once mainnet runs this upgrade" "$1" "$2" "Publish to npm" "$3" 103; }
 jobs_file() { # run python-json docs-json [ts-json]
   if [ $# -ge 4 ]; then
-    jq -n --argjson p "$2" --argjson d "$3" --argjson t "$4" '{jobs: [$p, $d, $t]}' > "$tmp/jobs-$1.json"
+    jq -n --argjson p "$2" --argjson d "$3" --argjson t "$4" '{total_count: 3, jobs: [$p, $d, $t]}' > "$tmp/jobs-$1.json"
   else
-    jq -n --argjson p "$2" --argjson d "$3" '{jobs: [$p, $d]}' > "$tmp/jobs-$1.json"
+    jq -n --argjson p "$2" --argjson d "$3" '{total_count: 2, jobs: [$p, $d]}' > "$tmp/jobs-$1.json"
   fi
 }
 runs() {
-  jq -n --args '{workflow_runs: [$ARGS.positional[] | {id: (. | tonumber), head_branch: "main"}]}' "$@" > "$MOCK_RUNS"
+  jq -n --args '{total_count: ($ARGS.positional | length), workflow_runs: [$ARGS.positional[] | {id: (. | tonumber), head_branch: "main"}]}' "$@" > "$MOCK_RUNS"
 }
 
 check() {
@@ -108,13 +109,14 @@ check in-progress-after-publish-step-failed false false false
 jobs_file 11 "$(python_job in_progress "" skipped)" "$(docs_job in_progress "" skipped)" "$(ts_job in_progress "" skipped)"
 check in-progress-publish-step-skipped false false false
 
-# Publish step succeeded, but a later step (e.g. post-publish verify) failed while handoff is running.
-ts_later_fail=$(jq -n '{name: "Publish stable TypeScript once mainnet runs this upgrade", status: "in_progress", conclusion: null, steps: [{name: "Publish to npm", conclusion: "success"}, {name: "Verify complete publication on npm", conclusion: "failure"}]}')
-jobs_file 11 "$(python_job in_progress "" "")" "$(docs_job in_progress "" "")" "$ts_later_fail"
-check in-progress-later-step-failed true true false
+# L10: align step fixtures with exact production step names in release-train.yml:
+# Python has `Verify complete publication on PyPI` after `Publish to PyPI`; TS has `Publish to npm` as its final step.
+py_later_fail=$(jq -n '{id: 101, name: "Publish stable Python once mainnet runs this upgrade", status: "in_progress", conclusion: null, steps: [{name: "Publish to PyPI", conclusion: "success"}, {name: "Verify complete publication on PyPI", conclusion: "failure"}]}')
+jobs_file 11 "$py_later_fail" "$(docs_job in_progress "" "")" "$(ts_job in_progress "" "")"
+check in-progress-later-step-failed false true true
 
-# Earlier step failed before Publish to npm ran while handoff step is running.
-ts_earlier_fail=$(jq -n '{name: "Publish stable TypeScript once mainnet runs this upgrade", status: "in_progress", conclusion: null, steps: [{name: "Verify build provenance attestation of stable-ts-dist", conclusion: "failure"}, {name: "Publish to npm", conclusion: null}]}')
+# Earlier step failed before Publish to npm ran while the job is still wrapping up.
+ts_earlier_fail=$(jq -n '{id: 103, name: "Publish stable TypeScript once mainnet runs this upgrade", status: "in_progress", conclusion: null, steps: [{name: "Verify build provenance attestation of stable-ts-dist", conclusion: "failure"}, {name: "Publish to npm", conclusion: null}]}')
 jobs_file 11 "$(python_job in_progress "" "")" "$(docs_job in_progress "" "")" "$ts_earlier_fail"
 check in-progress-earlier-step-failed true true false
 
@@ -134,13 +136,13 @@ check second-run-waiting true true true
 
 # Paginated API responses (two pages of runs, two pages of jobs).
 {
-  jq -n '{workflow_runs: [{id: 21, head_branch: "main"}]}'
-  jq -n '{workflow_runs: [{id: 22, head_branch: "main"}]}'
+  jq -n '{total_count: 2, workflow_runs: [{id: 21, head_branch: "main"}]}'
+  jq -n '{total_count: 2, workflow_runs: [{id: 22, head_branch: "main"}]}'
 } > "$MOCK_RUNS"
 jobs_file 21 "$(python_job completed failure "")" "$(docs_job completed failure "")"
 {
-  jq -n --argjson p "$(python_job completed success success)" '{jobs: [$p]}'
-  jq -n --argjson d "$(docs_job completed success success)" --argjson t "$(ts_job completed success success)" '{jobs: [$d, $t]}'
+  jq -n --argjson p "$(python_job completed success success)" '{total_count: 3, jobs: [$p]}'
+  jq -n --argjson d "$(docs_job completed success success)" --argjson t "$(ts_job completed success success)" '{total_count: 3, jobs: [$d, $t]}'
 } > "$tmp/jobs-22.json"
 check paginated-runs-and-jobs true true true
 
@@ -151,17 +153,18 @@ export MOCK_RUNS_FAIL=true
 check api-failure-falls-back false false false
 unset MOCK_RUNS_FAIL
 
-# L19: single-pass --discover-ts-artifacts collects non-expired attested stable-ts-dist artifact IDs
-# and fails closed via ts_artifact_lookup_err=true on runs/artifacts API outage.
-attest_job() { job "Attest the stable TypeScript SDK distribution" completed "$1" "Attest" "$1"; }
+# L19 + H3: single-pass --discover-ts-artifacts collects non-expired attested stable-ts-dist artifact IDs
+# via reconciled listings and fails closed via ts_artifact_lookup_err=true on runs/artifacts API outage
+# or persistent pagination drift.
+attest_job() { job "Attest the stable TypeScript SDK distribution" completed "$1" "Attest" "$1" 104; }
 runs 31 32
 jq -n --argjson p "$(python_job completed success success)" --argjson d "$(docs_job completed success success)" \
   --argjson t "$(ts_job completed failure "")" --argjson a "$(attest_job success)" \
-  '{jobs: [$p, $d, $t, $a]}' > "$tmp/jobs-32.json"
+  '{total_count: 4, jobs: [$p, $d, $t, $a]}' > "$tmp/jobs-32.json"
 jq -n --argjson p "$(python_job completed failure "")" --argjson d "$(docs_job completed failure "")" \
   --argjson t "$(ts_job completed failure "")" --argjson a "$(attest_job failure)" \
-  '{jobs: [$p, $d, $t, $a]}' > "$tmp/jobs-31.json"
-jq -n '{artifacts: [{id: 501, expired: false}, {id: 502, expired: true}, {id: 505, expired: false}]}' > "$tmp/artifacts-32.json"
+  '{total_count: 4, jobs: [$p, $d, $t, $a]}' > "$tmp/jobs-31.json"
+jq -n '{total_count: 3, artifacts: [{id: 501, expired: false}, {id: 502, expired: true}, {id: 505, expired: false}]}' > "$tmp/artifacts-32.json"
 
 out_disc=$("$helper" "$commit" --discover-ts-artifacts 2>/dev/null)
 expected_disc=$(printf 'train_publishes_python=true\ntrain_deploys_docs=true\ntrain_publishes_ts=false\nts_artifact_lookup_err=false\nts_artifact_ids=505,501')
@@ -169,6 +172,16 @@ if [ "$out_disc" != "$expected_disc" ]; then
   echo "FAIL discover-ts-artifacts: got"; echo "$out_disc"; exit 1
 fi
 echo "ok discover-ts-artifacts"
+
+# H3: persistent pagination drift (total_count > returned distinct IDs) fails closed.
+jq -n '{total_count: 5, artifacts: [{id: 501, expired: false}]}' > "$tmp/artifacts-32.json"
+out_art_drift=$("$helper" "$commit" --discover-ts-artifacts 2>/dev/null)
+expected_art_drift=$(printf 'train_publishes_python=true\ntrain_deploys_docs=true\ntrain_publishes_ts=false\nts_artifact_lookup_err=true\nts_artifact_ids=')
+if [ "$out_art_drift" != "$expected_art_drift" ]; then
+  echo "FAIL discover-ts-artifacts-pagination-drift: got"; echo "$out_art_drift"; exit 1
+fi
+echo "ok discover-ts-artifacts-pagination-drift"
+jq -n '{total_count: 3, artifacts: [{id: 501, expired: false}, {id: 502, expired: true}, {id: 505, expired: false}]}' > "$tmp/artifacts-32.json"
 
 out_art_err=$(MOCK_ARTIFACTS_FAIL=true "$helper" "$commit" --discover-ts-artifacts 2>/dev/null)
 expected_art_err=$(printf 'train_publishes_python=true\ntrain_deploys_docs=true\ntrain_publishes_ts=false\nts_artifact_lookup_err=true\nts_artifact_ids=')

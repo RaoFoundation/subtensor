@@ -22,8 +22,8 @@ found_ids=()
 artifact_lookup_err=false
 
 handles() {
-  jq -r --arg job "$2" --arg step "$3" "${JQ_PAGES} "'
-    [pages | .jobs[]?
+  jq -r --arg job "$2" --arg step "$3" '
+    [.[]?
       | select(.name == $job)
       | (first(.steps[]? | select(.name == $step) | .conclusion) // "") as $sc
       | ([.steps[]? | .conclusion] | any(. == "failure" or . == "cancelled")) as $any_failed
@@ -32,14 +32,14 @@ handles() {
     | any' <<<"$1"
 }
 
-# L19 + L20: single pass over release-train runs + jobs per commit, returning enactment
-# state (fail-open on API outage so live releases are never stranded) and optionally
-# collecting non-expired attested `stable-ts-dist` artifact IDs (fail-closed via
-# `ts_artifact_lookup_err=true` so watcher never rebuilds over an attested artifact).
-if runs=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${commit}&per_page=100" \
-    '[pages | .workflow_runs[]? | select(.head_branch == "main")] | sort_by(.id) | reverse | .[].id'); then
+# H3 + L19 + L20: single pass over reconciled release-train runs, jobs, and (when
+# `--discover-ts-artifacts`) artifacts per commit. Enactment flags fail-open on API outage
+# so live releases are never stranded, while artifact discovery fails closed via
+# `ts_artifact_lookup_err=true` on any API or pagination reconciliation failure.
+if runs_json=$(gh_list_workflow_runs_for_sha "release-train.yml" "$commit" main); then
+  runs=$(jq -r 'sort_by(.id) | reverse | .[].id' <<<"$runs_json")
   for run in $runs; do
-    if ! jobs=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${run}/jobs?filter=latest&per_page=100"); then
+    if ! jobs=$(gh_list_run_jobs_reconciled "$run"); then
       [ "$discover_ts_artifacts" = "true" ] && artifact_lookup_err=true
       continue
     fi
@@ -47,13 +47,12 @@ if runs=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.ym
     [ "$(handles "$jobs" "$TS_TRAIN_DOCS_DEPLOY_JOB" "$TS_TRAIN_DOCS_DEPLOY_STEP")" = true ] && docs=true
     [ "$(handles "$jobs" "$TS_TRAIN_PUBLISH_JOB" "$TS_PUBLISH_STEP")" = true ] && ts=true
     if [ "$discover_ts_artifacts" = "true" ] && [ "$artifact_lookup_err" != "true" ]; then
-      attested=$(jq -r --arg attest_job "$TS_TRAIN_ATTEST_JOB" "${JQ_PAGES} "'
-        [pages | .jobs[]? | select(.name == $attest_job and .conclusion == "success")] | any
+      attested=$(jq -r --arg attest_job "$TS_TRAIN_ATTEST_JOB" '
+        [.[]? | select(.name == $attest_job and .conclusion == "success")] | any
       ' <<<"$jobs")
       if [ "$attested" = "true" ]; then
-        if run_aids=$(gh_api_jq \
-            "repos/$GITHUB_REPOSITORY/actions/runs/${run}/artifacts?name=stable-ts-dist&per_page=100" \
-            '[pages | .artifacts[]? | select(.expired == false)] | sort_by(.id) | reverse | .[].id'); then
+        if arts_json=$(gh_list_run_artifacts_reconciled "$run" "stable-ts-dist"); then
+          run_aids=$(jq -r '[.[]? | select(.expired == false)] | sort_by(.id) | reverse | .[].id' <<<"$arts_json")
           while IFS= read -r aid; do
             [ -n "$aid" ] && found_ids+=("$aid")
           done <<< "$run_aids"
@@ -64,7 +63,7 @@ if runs=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.ym
     fi
   done
 else
-  echo "could not list release-train runs for $commit; assuming the train is not publishing" >&2
+  echo "could not list reconciled release-train runs for $commit; assuming the train is not publishing" >&2
   [ "$discover_ts_artifacts" = "true" ] && artifact_lookup_err=true
 fi
 

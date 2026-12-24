@@ -17,11 +17,13 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
-from release_archive import SHA256_RE, SHA_RE, STABLE_VERSION_RE as VERSION_RE  # noqa: E402
+from release_archive import (
+    SHA256_RE,
+    SHA_RE,
+    SPEC_VERSION_RE as SPEC_LINE_RE,
+    STABLE_VERSION_RE as VERSION_RE,
+    parse_runtime_spec_version,
+)
 
 
 GRANDFATHER_SPEC = 492
@@ -41,7 +43,6 @@ PUBLIC_PATH_RE = re.compile(r"^/releases/[a-z0-9]+(?:-[a-z0-9]+)*$")
 UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 REVISION_RE = SHA_RE
-SPEC_LINE_RE = re.compile(r"(?m)^\s*spec_version:\s*([0-9]+)\s*,\s*$")
 
 NOTES_KEYS = {
     "kind",
@@ -194,10 +195,12 @@ def read_text(
 
 
 def read_spec(text: str) -> int:
-    matches = SPEC_LINE_RE.findall(text)
-    if len(matches) != 1:
-        _fail(f"expected exactly one spec_version line, found {len(matches)}")
-    return int(matches[0])
+    # M18: delegate to single shared spec_version parser in release_archive.py.
+    try:
+        return parse_runtime_spec_version(text)
+    except ValueError as err:
+        _fail(str(err))
+        raise AssertionError("unreachable") from err
 
 
 def python_versions_from_files(sdk_manifest: Path, core_manifest: Path) -> tuple[str, str]:

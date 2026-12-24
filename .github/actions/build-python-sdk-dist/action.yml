@@ -38,6 +38,7 @@ runs:
         set -euo pipefail
         .github/scripts/install-tool.sh uv
         cp .github/scripts/check-sdk-core-floor.sh \
+           .github/scripts/prepare-sdk-dist.py \
            .github/scripts/select-stable-dist.py \
            .github/scripts/release_archive.py \
            .github/scripts/deploy/sdk-build-requirements.txt \
@@ -62,7 +63,7 @@ runs:
       env:
         GITHUB_TOKEN: ""
         GH_TOKEN: ""
-      run: python3 .github/scripts/prepare-sdk-dist.py
+      run: python3 "$RUNNER_TEMP/prepare-sdk-dist.py"
 
     - name: Build SDK wheel and sdist
       shell: bash

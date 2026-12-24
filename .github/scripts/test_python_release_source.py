@@ -4,12 +4,16 @@ import hashlib
 import io
 import runpy
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 checks = runpy.run_path(Path(__file__).with_name("check-python-release.py"))
 
@@ -165,6 +169,66 @@ class ReleaseSourceTests(unittest.TestCase):
             with patch.dict(checks["source_matches"].__globals__, MAX_SDIST_SIZE=50):
                 with self.assertRaisesRegex(checks["ApiError"], "invalid member"):
                     checks["source_matches"](archive_bytes, "bittensor-1.0.0.tar.gz", sdk=True)
+
+    def test_source_matches_rejects_unexpected_extra_files_and_symlinks(self):
+        # M8: sdist comparison must reject unexamined extra files and symlink members.
+        manifest = b'[project]\nversion = "1.2.3"\n[tool.hatch]\n'
+        source = b"VALUE = 1\n"
+
+        def build_sdist(extra_files=None, symlink_member=None):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+                items = {
+                    "pyproject.toml": manifest,
+                    "PKG-INFO": b"Metadata-Version: 2.1\nName: bittensor\nVersion: 1.2.3\n",
+                    "bittensor/__init__.py": source,
+                }
+                if extra_files:
+                    items.update(extra_files)
+                for path, content in items.items():
+                    entry = tarfile.TarInfo(f"bittensor-1.2.3/{path}")
+                    entry.size = len(content)
+                    archive.addfile(entry, io.BytesIO(content))
+                if symlink_member:
+                    link = tarfile.TarInfo(f"bittensor-1.2.3/{symlink_member}")
+                    link.type = tarfile.SYMTYPE
+                    link.linkname = "pyproject.toml"
+                    archive.addfile(link)
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as root, chdir(root):
+            sdk = Path("sdk/python")
+            (sdk / "bittensor").mkdir(parents=True)
+            (sdk / "pyproject.toml").write_bytes(
+                manifest.replace(b'1.2.3"', b'1.2.3.dev0"')
+            )
+            (sdk / "bittensor/__init__.py").write_bytes(source)
+            subprocess.run(["git", "init", "-q"], check=True)
+            subprocess.run(["git", "add", "sdk"], check=True)
+            self.assertTrue(
+                checks["source_matches"](build_sdist(), "bittensor-1.2.3.tar.gz", sdk=True)
+            )
+            self.assertFalse(
+                checks["source_matches"](
+                    build_sdist(extra_files={"evil.py": b"import os\n"}),
+                    "bittensor-1.2.3.tar.gz",
+                    sdk=True,
+                )
+            )
+            self.assertFalse(
+                checks["source_matches"](
+                    build_sdist(extra_files={"uv.lock": b"version = 1\n"}),
+                    "bittensor-1.2.3.tar.gz",
+                    sdk=True,
+                )
+            )
+            self.assertFalse(
+                checks["source_matches"](
+                    build_sdist(symlink_member="README.md"),
+                    "bittensor-1.2.3.tar.gz",
+                    sdk=True,
+                )
+            )
 
 
 if __name__ == "__main__":

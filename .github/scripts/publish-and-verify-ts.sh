@@ -29,9 +29,15 @@ if [ -n "${JOB_DEADLINE:-}" ]; then
   fi
 fi
 
+# M11: distinguish exit 0 (prerelease), exit 1 (stable), and non-1 error exit codes (fail loudly).
 is_prerelease=false
-if python3 "$scripts_dir/check-ts-release.py" --semver prerelease "$TS_VERSION"; then
+semver_rc=0
+python3 "$scripts_dir/check-ts-release.py" --semver prerelease "$TS_VERSION" || semver_rc=$?
+if [ "$semver_rc" -eq 0 ]; then
   is_prerelease=true
+elif [ "$semver_rc" -ne 1 ]; then
+  echo "::error::check-ts-release.py --semver prerelease failed for TS_VERSION='$TS_VERSION' (exit $semver_rc)." >&2
+  exit "$semver_rc"
 fi
 
 common_check_args=(

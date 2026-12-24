@@ -24,7 +24,7 @@ runs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/ts-native-scripts"
-        cp .github/scripts/{ts-targets.json,install-rust-toolchain.sh,run-in-manylinux.sh,verify-ts-native.sh} \
+        cp .github/scripts/{ts-targets.json,release_archive.py,install-rust-toolchain.sh,run-in-manylinux.sh,verify-ts-native.sh} \
            sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs \
            "$RUNNER_TEMP/ts-native-scripts/"
         meta=$(jq -er --arg abi "$PLATFORM_ABI" \

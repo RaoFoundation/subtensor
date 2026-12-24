@@ -38,6 +38,36 @@ class PrepareSdkDistributionTests(unittest.TestCase):
             self.assertNotIn("[tool.uv.sources]", manifest)
             self.assertFalse((package / "uv.lock").exists())
 
+    def test_rc_version_pins_core_and_removes_monorepo_inputs(self) -> None:
+        # M9: RC sdist preparation reuses prepare-sdk-dist.py instead of raw sed, pinning
+        # exact bittensor-core==<rc>, stripping [tool.uv.sources] and uv.lock, and validating TOML.
+        repository = Path(__file__).resolve().parents[2]
+        script = Path(__file__).with_name("prepare-sdk-dist.py")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "sdk/python"
+            package.mkdir(parents=True)
+            shutil.copy(repository / "sdk/python/pyproject.toml", package / "pyproject.toml")
+            shutil.copy(repository / "sdk/python/uv.lock", package / "uv.lock")
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--sdk-version",
+                    "0.1.2rc99",
+                    "--core-version",
+                    "0.2.3rc99",
+                ],
+                cwd=root,
+                check=True,
+            )
+
+            manifest = (package / "pyproject.toml").read_text()
+            self.assertIn('version = "0.1.2rc99"', manifest)
+            self.assertIn('"bittensor-core==0.2.3rc99"', manifest)
+            self.assertNotIn("[tool.uv.sources]", manifest)
+            self.assertFalse((package / "uv.lock").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

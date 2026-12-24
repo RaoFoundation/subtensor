@@ -1,0 +1,24 @@
+name: Fetch and verify release-train runtime artifact
+description: Shared download and SHA-256 verification of the train's deterministic srtool runtime artifact (L17).
+
+inputs:
+  spec-version:
+    required: true
+  wasm-sha256:
+    required: true
+  path:
+    default: wasm
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      with:
+        name: runtime-${{ inputs.spec-version }}
+        path: ${{ inputs.path }}
+    - name: Check the runtime artifact
+      shell: bash
+      env:
+        WASM_SHA256: ${{ inputs.wasm-sha256 }}
+        RUNTIME_PATH: ${{ inputs.path }}
+      run: .github/scripts/check-train-runtime.sh "$RUNTIME_PATH"

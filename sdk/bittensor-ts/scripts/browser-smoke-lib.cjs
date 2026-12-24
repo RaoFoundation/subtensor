@@ -96,10 +96,56 @@ function collectModuleExports(entryPath, ts) {
     return false
   }
 
-  const names = new Set()
-  for (const sym of checker.getExportsOfModule(moduleSymbol)) {
-    if (hasRuntimeValue(sym)) names.add(sym.getName())
+  // L5: resolve module exports while excluding erased wildcard `export type * from '...'`
+  // declarations (TypeScript's checker.getExportsOfModule includes target value symbols from
+  // `export type *` without marking their declarations as type-only) and never leaking `default`
+  // across `export * from` boundaries.
+  const collectValueExportsFromFile = (sourceFile, out, visitedFiles, isRoot) => {
+    if (!sourceFile || visitedFiles.has(sourceFile.fileName)) return
+    visitedFiles.add(sourceFile.fileName)
+    const modSym = checker.getSymbolAtLocation(sourceFile)
+    if (!modSym) return
+
+    for (const stmt of sourceFile.statements) {
+      if (ts.isExportDeclaration(stmt)) {
+        if (stmt.isTypeOnly) continue
+        if (!stmt.exportClause && stmt.moduleSpecifier) {
+          const targetModSym = checker.getSymbolAtLocation(stmt.moduleSpecifier)
+          const targetDecl = targetModSym?.valueDeclaration ?? targetModSym?.declarations?.[0]
+          if (targetDecl && ts.isSourceFile(targetDecl)) {
+            collectValueExportsFromFile(targetDecl, out, visitedFiles, false)
+          } else if (targetModSym) {
+            for (const sym of checker.getExportsOfModule(targetModSym)) {
+              if (sym.getName() !== 'default' && hasRuntimeValue(sym)) out.add(sym.getName())
+            }
+          }
+        } else if (stmt.exportClause && ts.isNamespaceExport(stmt.exportClause)) {
+          const sym = checker.getSymbolAtLocation(stmt.exportClause.name)
+          const name = sym?.getName()
+          if (sym && (isRoot || name !== 'default') && hasRuntimeValue(sym)) out.add(name)
+        } else if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+          for (const el of stmt.exportClause.elements) {
+            if (el.isTypeOnly) continue
+            const sym = checker.getSymbolAtLocation(el.name)
+            const name = sym?.getName()
+            if (sym && (isRoot || name !== 'default') && hasRuntimeValue(sym)) out.add(name)
+          }
+        }
+      } else if (isRoot && ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
+        out.add('default')
+      }
+    }
+    for (const sym of checker.getExportsOfModule(modSym)) {
+      const name = sym.getName()
+      if (!isRoot && name === 'default') continue
+      const decls = sym.declarations ?? []
+      const definedHere = decls.some((d) => d.getSourceFile?.() === sourceFile)
+      if (definedHere && hasRuntimeValue(sym)) out.add(name)
+    }
   }
+
+  const names = new Set()
+  collectValueExportsFromFile(sf, names, new Set(), true)
   return names
 }
 
@@ -151,13 +197,31 @@ function launchChrome(chrome, url, profileDir) {
   )
   let stderr = ''
   const devtools = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`timed out waiting for Chromium DevTools\n${stderr}`)), 15_000)
-    child.once('exit', (code, signal) => { clearTimeout(timeout); reject(new Error(`Chromium exited before DevTools was ready: ${code ?? signal}\n${stderr}`)) })
-    child.stderr.on('data', (chunk) => {
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timeout)
+      child.off('error', onError)
+      child.off('exit', onExit)
+      child.stderr.off('data', onData)
+    }
+    const finish = (fn, val) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      fn(val)
+    }
+    // L20: handle spawn errors cleanly instead of crashing with an uncaught error event.
+    const onError = (err) => finish(reject, new Error(`failed to launch Chromium (${chrome}): ${err.message}`))
+    const onExit = (code, signal) => finish(reject, new Error(`Chromium exited before DevTools was ready: ${code ?? signal}\n${stderr}`))
+    const onData = (chunk) => {
       stderr += String(chunk)
       const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-      if (m) { clearTimeout(timeout); resolve(m[1]) }
-    })
+      if (m) finish(resolve, m[1])
+    }
+    const timeout = setTimeout(() => finish(reject, new Error(`timed out waiting for Chromium DevTools\n${stderr}`)), 15_000)
+    child.once('error', onError)
+    child.once('exit', onExit)
+    child.stderr.on('data', onData)
   })
   return { child, devtools }
 }
@@ -205,7 +269,13 @@ function cdp(wsUrl, { requestTimeoutMs = 15_000, connectTimeoutMs = 15_000 } = {
   socket.addEventListener('error', () => failAll(new Error('Chromium DevTools WebSocket error')))
   socket.addEventListener('close', (ev) => failAll(new Error(`Chromium DevTools WebSocket closed (${ev.code})`)))
   socket.addEventListener('message', (event) => {
-    const message = JSON.parse(String(event.data))
+    let message
+    try {
+      message = JSON.parse(String(event.data))
+    } catch (err) {
+      failAll(new Error(`Malformed Chromium DevTools JSON frame: ${err.message}`))
+      return
+    }
     if (message.id != null) {
       const entry = pending.get(message.id)
       if (!entry) return
@@ -214,6 +284,8 @@ function cdp(wsUrl, { requestTimeoutMs = 15_000, connectTimeoutMs = 15_000 } = {
       else entry.resolve(message.result)
       return
     }
+    // L20: bound stored CDP event buffer to avoid unbounded memory growth on noisy pages.
+    if (events.length >= 1024) events.shift()
     events.push(message)
   })
   return {
@@ -228,13 +300,18 @@ function cdp(wsUrl, { requestTimeoutMs = 15_000, connectTimeoutMs = 15_000 } = {
         catch (err) { clearTimeout(timer); pending.delete(id); reject(err) }
       })
     },
-    close() { try { socket.close() } catch {} },
+    close() {
+      failAll(new Error('Chromium DevTools client closed'))
+      try { socket.close() } catch {}
+    },
   }
 }
 
 async function pageWebSocketUrl(browserWsUrl) {
   const httpUrl = new URL(browserWsUrl.replace(/^ws:/, 'http:').replace(/^wss:/, 'https:'))
-  const targets = await (await fetch(`${httpUrl.origin}/json/list`, { signal: AbortSignal.timeout(10_000) })).json()
+  const resp = await fetch(`${httpUrl.origin}/json/list`, { signal: AbortSignal.timeout(10_000) })
+  if (!resp.ok) throw new Error(`Chromium DevTools /json/list returned HTTP ${resp.status}`)
+  const targets = await resp.json()
   const page = targets.find((target) => target.type === 'page')
   if (page?.webSocketDebuggerUrl == null) throw new Error(`could not find Chromium page target: ${JSON.stringify(targets)}`)
   return page.webSocketDebuggerUrl

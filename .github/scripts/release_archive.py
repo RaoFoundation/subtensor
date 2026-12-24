@@ -7,10 +7,12 @@ import hashlib
 import http.client
 import io
 import json
+import itertools
 import re
 import stat
 import sys
 import tarfile
+import time
 import zipfile
 from collections.abc import Iterator
 from functools import lru_cache
@@ -29,11 +31,14 @@ MAX_ENTRIES = 10_000
 MAX_FILENAME_BYTES = 1024 * 1024
 DIST_TEXT_RE = re.compile(r"^package/dist/.*\.(?:m?js|d\.ts)$")
 
-# L6: canonical regexes shared across Python release scripts.
+# L6 + M18: canonical regexes shared across Python release scripts.
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 STABLE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 PRERELEASE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?$")
+DOTTED_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+SPEC_VERSION_RE = re.compile(r"(?m)^\s*spec_version:\s*([0-9]+)\s*,\s*$")
+RUST_CHANNEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 
 # M3: strict PEP 600 / manylinux2014 / macosx wheel platform tag allowlists (no substring checks).
 _MANYLINUX_TAG_RE = re.compile(r"^(?:manylinux_(?:[1-9][0-9]*)_(?:0|[1-9][0-9]*)|manylinux2014)_(x86_64|aarch64)$")
@@ -51,12 +56,25 @@ class ApiError(RuntimeError):
     """Registry or HTTP endpoint could not provide authoritative state."""
 
 
+class TargetConfigError(ValueError):
+    """Invalid npm target configuration in package.json or ts-targets.json (L4)."""
+
+
 class _NoRedirectHandler(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
         raise ApiError(f"refusing HTTP {code} redirect from {req.full_url} to {newurl}")
 
 
 _OPENER = build_opener(_NoRedirectHandler())
+
+
+def _remaining_seconds(deadline: float | None, cap: float) -> float:
+    if deadline is None:
+        return cap
+    rem = deadline - time.time()
+    if rem <= 0:
+        raise ApiError("job deadline reached")
+    return max(0.5, min(cap, rem))
 
 
 def fetch_bytes(
@@ -67,12 +85,35 @@ def fetch_bytes(
     timeout: int = 30,
     user_agent: str = "subtensor-release-watcher/1",
     opener: Any = None,
+    deadline: float | None = None,
 ) -> bytes | None:
+    # M13: bound both connection setup AND streaming response-body reads by `deadline`.
+    eff_timeout = _remaining_seconds(deadline, float(timeout))
     request = Request(url, headers={"Accept": accept, "User-Agent": user_agent})
     active_opener = _OPENER if opener is None else opener
     try:
-        with active_opener.open(request, timeout=timeout) as response:
-            data = response.read(max_bytes + 1)
+        with active_opener.open(request, timeout=eff_timeout) as response:
+            buf = io.BytesIO()
+            total = 0
+            raw_sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+            while True:
+                if deadline is not None:
+                    rem = deadline - time.time()
+                    if rem <= 0:
+                        raise ApiError("job deadline reached")
+                    if raw_sock is not None and hasattr(raw_sock, "settimeout"):
+                        try:
+                            raw_sock.settimeout(max(0.5, min(float(timeout), rem)))
+                        except OSError:
+                            pass
+                chunk = response.read(min(CHUNK, max_bytes - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ApiError(f"{url} exceeded the response size limit ({max_bytes} bytes)")
+                buf.write(chunk)
+            data = buf.getvalue()
     except HTTPError as error:
         if error.code == 404:
             return None
@@ -81,8 +122,6 @@ def fetch_bytes(
         raise
     except (OSError, URLError, http.client.HTTPException) as error:
         raise ApiError(f"could not fetch {url}: {error}") from error
-    if len(data) > max_bytes:
-        raise ApiError(f"{url} exceeded the response size limit ({max_bytes} bytes)")
     return data
 
 
@@ -93,6 +132,7 @@ def fetch_json(
     accept: str = "application/json",
     user_agent: str = "subtensor-release-watcher/1",
     opener: Any = None,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
     data = fetch_bytes(
         url,
@@ -101,6 +141,7 @@ def fetch_json(
         timeout=timeout,
         user_agent=user_agent,
         opener=opener,
+        deadline=deadline,
     )
     if data is None:
         return None
@@ -134,6 +175,149 @@ def read_pyproject_version(source: Path | str, label: str = "package") -> str:
     if not isinstance(version, str) or not version:
         raise ValueError(f"could not read [project].version for {label}")
     return version
+
+
+def normalize_stable_sdk_version(raw_version: str) -> str:
+    """L15: normalize a committed `X.Y.Z.dev0` SDK version into its stable `X.Y.Z` release version."""
+    if not raw_version.endswith(".dev0"):
+        raise ValueError("SDK manifest must declare version X.Y.Z.dev0")
+    stable = raw_version.removesuffix(".dev0")
+    if STABLE_VERSION_RE.fullmatch(stable) is None:
+        raise ValueError("SDK manifest must declare version X.Y.Z.dev0")
+    return stable
+
+
+def read_stable_python_versions(sdk_manifest: Path | str, core_manifest: Path | str) -> tuple[str, str]:
+    """L15: single authoritative reader for paired stable (sdk, core) Python versions."""
+    sdk = normalize_stable_sdk_version(read_pyproject_version(sdk_manifest, "SDK"))
+    core = read_pyproject_version(core_manifest, "core")
+    if STABLE_VERSION_RE.fullmatch(core) is None:
+        raise ValueError("core manifest must declare stable version X.Y.Z")
+    return sdk, core
+
+
+def parse_runtime_spec_version(text: str) -> int:
+    """M18: single authoritative parser for `spec_version: N,` in runtime/src/lib.rs."""
+    matches = SPEC_VERSION_RE.findall(text)
+    if len(matches) != 1:
+        raise ValueError(f"expected exactly one spec_version line, found {len(matches)}")
+    return int(matches[0])
+
+
+def read_rust_toolchain_channel(path: Path) -> str:
+    """M17: read and validate [toolchain].channel from rust-toolchain.toml via tomllib/tomli."""
+    data = load_toml_text(path.read_text(encoding="utf-8"))
+    tc = data.get("toolchain")
+    ch = tc.get("channel") if isinstance(tc, dict) else None
+    if not isinstance(ch, str) or not RUST_CHANNEL_RE.fullmatch(ch.strip()):
+        raise ValueError(f"could not parse valid toolchain.channel from {path}")
+    return ch.strip()
+
+
+def match_installed_rust_toolchain(requested: str, toolchain_list_text: str) -> str | None:
+    """M17: match a requested Rust channel against `rustup toolchain list` output."""
+    if not requested or not RUST_CHANNEL_RE.fullmatch(requested):
+        return None
+    for line in toolchain_list_text.splitlines():
+        cand = line.strip().split(" ", 1)[0]
+        if cand == requested or cand.startswith(f"{requested}-"):
+            return cand
+    return None
+
+
+def compare_dotted_versions(a: str, b: str) -> int:
+    """L14: strict dotted numeric version comparator using packaging.version.Version when installed."""
+    for v in (a, b):
+        if DOTTED_VERSION_RE.fullmatch(v) is None:
+            raise ValueError(f"invalid dotted version: {v!r}")
+    try:
+        from packaging.version import Version
+    except ImportError:
+        pa = tuple(int(x) for x in a.split("."))
+        pb = tuple(int(x) for x in b.split("."))
+        for x, y in itertools.zip_longest(pa, pb, fillvalue=0):
+            if x != y:
+                return -1 if x < y else 1
+        return 0
+    va, vb = Version(a), Version(b)
+    return -1 if va < vb else (1 if va > vb else 0)
+
+
+def read_sdk_core_floor(manifest_path: Path) -> tuple[str, str]:
+    """L14: parse [project].version and bittensor-core lower bound via tomllib + packaging when available."""
+    data = load_toml_text(manifest_path.read_text(encoding="utf-8"))
+    project = data.get("project")
+    if not isinstance(project, dict):
+        raise ValueError(f"missing [project] table in {manifest_path}")
+    ver = project.get("version")
+    deps = project.get("dependencies")
+    if not isinstance(ver, str) or not ver:
+        raise ValueError(f"could not parse [project].version from {manifest_path}")
+    if not isinstance(deps, list):
+        raise ValueError(f"missing [project].dependencies in {manifest_path}")
+    try:
+        from packaging.requirements import Requirement
+    except ImportError:
+        Requirement = None  # type: ignore[assignment]
+    for dep in deps:
+        if not isinstance(dep, str):
+            continue
+        if Requirement is not None:
+            req = Requirement(dep)
+            if req.name.lower().replace("_", "-") != "bittensor-core":
+                continue
+            for spec in req.specifier:
+                if spec.operator in (">=", "=="):
+                    return ver, spec.version
+        else:
+            m = re.match(r"^\s*bittensor[-_]core\s*(?:>=|==)\s*([^,;\s]+)", dep, re.I)
+            if m:
+                return ver, m.group(1)
+    raise ValueError(f"could not parse bittensor-core requirement from {manifest_path}")
+
+
+def resolve_min_pypi_core_version(floor: str, dist_dir: Path, *, base_url: str = "https://pypi.org") -> str:
+    """L14: resolve the lowest installable bittensor-core >= floor using release_archive.fetch_json & packaging."""
+    available = {wheel.name.split("-")[1] for wheel in dist_dir.glob("bittensor_core-*.whl") if len(wheel.name.split("-")) >= 2}
+    if floor in available:
+        return floor
+    payload = fetch_json(f"{base_url.rstrip('/')}/pypi/bittensor-core/json", timeout=30)
+    if not isinstance(payload, dict) or not isinstance(payload.get("releases"), dict):
+        raise ApiError(f"could not read PyPI releases to resolve bittensor-core>={floor}")
+    for version, files in payload["releases"].items():
+        if isinstance(files, list) and any(isinstance(f, dict) and not f.get("yanked") for f in files):
+            available.add(version)
+    try:
+        from packaging.version import InvalidVersion, Version
+
+        def parse_v(v: str) -> tuple[Any, bool] | None:
+            try:
+                pv = Version(v)
+                return (pv, pv.is_prerelease)
+            except InvalidVersion:
+                return None
+    except ImportError:
+        pep_re = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?$")
+
+        def parse_v(v: str) -> tuple[Any, bool] | None:
+            m = pep_re.fullmatch(v)
+            if m is None:
+                return None
+            major, minor, patch, rc = m.groups()
+            is_pre = rc is not None
+            return ((int(major), int(minor), int(patch), int(rc) if is_pre else float("inf")), is_pre)
+
+    floor_parsed = parse_v(floor)
+    if floor_parsed is None:
+        return floor
+    floor_key, allow_pre = floor_parsed
+    candidates: list[tuple[Any, str]] = []
+    for version in available:
+        pv = parse_v(version)
+        if pv is not None and pv[0] >= floor_key and (allow_pre or not pv[1]):
+            candidates.append((pv[0], version))
+    candidates.sort()
+    return candidates[0][1] if candidates else floor
 
 
 def core_platform(filename: str, version: str) -> str | None:
@@ -208,18 +392,18 @@ def resolve_ts_targets(package_json: Path | None = None) -> list[dict[str, Any]]
     by_triple = {t["triple"]: t for t in expected}
     triples = json.loads(package_json.read_text(encoding="utf-8")).get("napi", {}).get("targets")
     if not isinstance(triples, list) or not triples:
-        raise ValueError(f"Missing napi.targets in {package_json}")
+        raise TargetConfigError(f"Missing napi.targets in {package_json}")
     seen: set[str] = set()
     for triple in triples:
         target = by_triple.get(triple)
         if target is None:
-            raise ValueError(f"Unknown napi target triple {triple!r} in {package_json}")
+            raise TargetConfigError(f"Unknown napi target triple {triple!r} in {package_json}")
         if triple in seen:
-            raise ValueError(f"Duplicate napi target triple {triple!r} in {package_json}")
+            raise TargetConfigError(f"Duplicate napi target triple {triple!r} in {package_json}")
         seen.add(triple)
     missing = [t["triple"] for t in expected if t["triple"] not in seen]
     if missing:
-        raise ValueError(f"napi.targets in {package_json} is missing expected catalog targets: {', '.join(missing)}")
+        raise TargetConfigError(f"napi.targets in {package_json} is missing expected catalog targets: {', '.join(missing)}")
     # L11: always return targets in canonical catalog order regardless of package.json order.
     return [t for t in expected if t["triple"] in seen]
 
@@ -287,9 +471,11 @@ def inspect_npm_tarball(src: Path, *, check_main_files: bool = False) -> dict[st
     dangling_source_maps: list[str] = []
     with tarfile.open(src, "r:gz") as tf:
         for m, n in _iter_validated_tar(tf, src.name):
-            entries.append(n)
+            # H2: only record regular files in `entries` so directory entries can never
+            # masquerade as required package files in verifyTarball().
             if not m.isreg():
                 continue
+            entries.append(n)
             need_text = n in wanted_text or (check_main_files and DIST_TEXT_RE.match(n) is not None)
             if not need_text:
                 continue
@@ -441,17 +627,27 @@ def validate_flat_zip(
         filename_bytes += len(name.encode("utf-8", errors="surrogateescape"))
         if filename_bytes > max_filename_bytes:
             raise ValueError(f"Zip encoded filename bytes exceed limit ({max_filename_bytes})")
-        if info.is_dir():
-            if allow_dirs:
-                continue
-            raise ValueError(f"Refusing unsafe/duplicate zip entry: {name!r}")
         if (
             stat.S_ISLNK(info.external_attr >> 16)
-            or "/" in name
+            or name.startswith("/")
             or "\\" in name
             or "\x00" in name
-            or name.lower() in ("", ".", "..", *rejected)
         ):
+            raise ValueError(f"Refusing unsafe zip entry: {name!r}")
+        if info.is_dir():
+            # H1: never bypass symlink/path/nesting/name checks for `/`-suffixed directory entries.
+            if not allow_dirs:
+                raise ValueError(f"Refusing unsafe/duplicate zip entry: {name!r}")
+            raw_segs = name.rstrip("/").split("/")
+            if (
+                info.file_size != 0
+                or not raw_segs
+                or len(raw_segs) != 1
+                or raw_segs[0].lower() in ("", ".", "..", *rejected)
+            ):
+                raise ValueError(f"Refusing unsafe zip directory entry: {name!r}")
+            continue
+        if "/" in name or name.lower() in ("", ".", "..", *rejected):
             raise ValueError(f"Refusing unsafe zip entry: {name!r}")
         if name in files:
             raise ValueError(f"Refusing duplicate zip entry: {name!r}")
@@ -570,9 +766,11 @@ def main() -> int:
                         t.chmod(m.mode & 0o777 or 0o644)
         elif cmd == "extract-zip" and len(sys.argv) in (4, 5):
             src, dest = Path(sys.argv[2]), Path(sys.argv[3])
-            strict_ts = len(sys.argv) == 5 and sys.argv[4] == "--strict-ts-dist"
-            if len(sys.argv) == 5 and not strict_ts:
-                raise SystemExit(f"Unknown extract-zip option: {sys.argv[4]!r}")
+            opt = sys.argv[4] if len(sys.argv) == 5 else None
+            strict_ts = opt == "--strict-ts-dist"
+            allow_dirs = opt == "--allow-dirs"
+            if opt is not None and not (strict_ts or allow_dirs):
+                raise SystemExit(f"Unknown extract-zip option: {opt!r}")
             dest.mkdir(parents=True, exist_ok=True)
             root = dest.resolve()
             catalog = load_ts_catalog() if strict_ts else None
@@ -580,7 +778,7 @@ def main() -> int:
             max_tot = (int(catalog["maxDistributionBytes"]) + 1024 * 1024) if catalog else MAX_ZIP_TOTAL
             total = 0
             with zipfile.ZipFile(src) as zf:
-                files = validate_flat_zip(zf, max_member=max_mem, max_total=max_tot, allow_dirs=False, reject_names=(".npmrc",))
+                files = validate_flat_zip(zf, max_member=max_mem, max_total=max_tot, allow_dirs=allow_dirs, reject_names=(".npmrc",))
                 if strict_ts:
                     validate_strict_ts_dist_zip(files)
                 for name, info in files.items():
@@ -592,6 +790,37 @@ def main() -> int:
                         total = copy_bounded(
                             fh, out, max_member=entry_max, max_total=max_tot, total=total, label=f"zip {src.name}:{name}"
                         )
+        elif cmd == "rust-toolchain-channel" and len(sys.argv) == 3:
+            print(read_rust_toolchain_channel(Path(sys.argv[2])))
+        elif cmd == "match-rust-toolchain" and len(sys.argv) == 3:
+            matched = match_installed_rust_toolchain(sys.argv[2], sys.stdin.read())
+            if matched is None:
+                return 1
+            print(matched)
+        elif cmd == "sdk-core-floor" and len(sys.argv) == 3:
+            ver, floor = read_sdk_core_floor(Path(sys.argv[2]))
+            print(f"{ver}\t{floor}")
+        elif cmd == "min-pypi-core" and len(sys.argv) == 4:
+            print(resolve_min_pypi_core_version(sys.argv[2], Path(sys.argv[3])))
+        elif cmd == "compare-dotted" and len(sys.argv) == 4:
+            return 0 if compare_dotted_versions(sys.argv[2], sys.argv[3]) <= 0 else 1
+        elif cmd == "max-symbol-version" and len(sys.argv) == 8:
+            label, prefix, limit, required, sym_path, addon = sys.argv[2:8]
+            vers = re.findall(re.escape(prefix) + r"([0-9]+(?:\.[0-9]+)+)", Path(sym_path).read_text(encoding="utf-8", errors="ignore"))
+            max_seen = ""
+            for v in vers:
+                if not max_seen or compare_dotted_versions(v, max_seen) > 0:
+                    max_seen = v
+            print(f"Max {label} symbol version in {addon}: {max_seen or 'none'} (limit: {limit})")
+            if required == "true" and not max_seen:
+                print(f"::error::no {prefix}* symbol versions found in objdump -T output for {addon}")
+                return 1
+            if max_seen and compare_dotted_versions(max_seen, limit) > 0:
+                print(f"::error::{addon} requires {prefix}{max_seen}, exceeding floor {prefix}{limit}")
+                return 1
+        elif cmd == "parse-spec" and len(sys.argv) == 3:
+            src_text = sys.stdin.read() if sys.argv[2] == "-" else Path(sys.argv[2]).read_text(encoding="utf-8")
+            print(parse_runtime_spec_version(src_text))
         elif cmd == "stream-cap" and len(sys.argv) == 4:
             stream_cap_to_file(sys.stdin.buffer, Path(sys.argv[2]), int(sys.argv[3]), label="artifact zip download")
         elif cmd == "verify-manifest" and len(sys.argv) == 3 and sys.argv[2] == "-":

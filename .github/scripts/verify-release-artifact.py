@@ -12,11 +12,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
-from release_archive import SHA_RE, read_bounded as _read_bounded, validate_flat_zip as _validate_flat_zip  # noqa: E402
+from release_archive import SHA_RE, read_bounded as _read_bounded, validate_flat_zip as _validate_flat_zip
 
 
 HASH_RE = re.compile(r"^(?:0x)?([0-9a-f]{64})$")

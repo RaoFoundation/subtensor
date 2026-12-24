@@ -47,33 +47,14 @@ if [[ -r "${contract_file}" ]] \
   && command -v rustup >/dev/null 2>&1 \
   && command -v cargo >/dev/null 2>&1 \
   && command -v rustc >/dev/null 2>&1; then
-  # L3: read exact [toolchain].channel via tomllib/tomli instead of sed.
-  requested_toolchain="$(python3 - <<'PY' 2>/dev/null || true
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib  # type: ignore[no-redef]
-with open("rust-toolchain.toml", "rb") as fh:
-    data = tomllib.load(fh)
-tc = data.get("toolchain")
-ch = tc.get("channel") if isinstance(tc, dict) else None
-if isinstance(ch, str):
-    print(ch.strip())
-PY
-  )"
-  if [[ ! "${requested_toolchain}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
-    requested_toolchain=""
-  fi
-
+  # M17: reuse shared rust-toolchain.toml reader and installed-toolchain matcher in release_archive.py.
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  requested_toolchain="$(python3 "${script_dir}/release_archive.py" rust-toolchain-channel rust-toolchain.toml 2>/dev/null || true)"
   installed_toolchain=""
-  while IFS= read -r toolchain_line; do
-    candidate="${toolchain_line%% *}"
-    if [[ "${candidate}" == "${requested_toolchain}" \
-      || "${candidate}" == "${requested_toolchain}-"* ]]; then
-      installed_toolchain="${candidate}"
-      break
-    fi
-  done < <(rustup toolchain list 2>/dev/null || true)
+  if [[ -n "${requested_toolchain}" ]]; then
+    installed_toolchain="$(rustup toolchain list 2>/dev/null \
+      | python3 "${script_dir}/release_archive.py" match-rust-toolchain "${requested_toolchain}" 2>/dev/null || true)"
+  fi
 
   if [[ -n "${requested_toolchain}" && -n "${installed_toolchain}" ]]; then
     toolchain_ready=true

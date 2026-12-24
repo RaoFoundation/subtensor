@@ -53,23 +53,15 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/substrate-runtime-lib.sh"
+# M18: reuse shared gh-api-retry.sh helpers (reconciled /jobs pagination, bounded timeout, single retry policy).
+source "$script_dir/gh-api-retry.sh"
 wait_minutes="${WAIT_MINUTES:-1200}"
 poll_seconds="${POLL_SECONDS:-20}"
 propose_job="${PROPOSE_JOB:-Propose mainnet upgrade (multisig)}"
 submit_step="${SUBMIT_STEP:-Submit multisig proposal (CI half of deployment multisig)}"
 runtime_probe="${RUNTIME_PROBE:-$script_dir/mainnet-finalized-runtime.sh}"
 
-# A hung GitHub call must fail one poll, not stall the loop past its
-# deadline.
-gh_api() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 60 gh api "$@"
-  else
-    gh api "$@"
-  fi
-}
-
-expected_hash=$(substrate_wasm_code_hash "$WASM")
+expected_hash=$(substrate_wasm_code_hash "$WASM") || exit 2
 echo "waiting for spec $SPEC with code hash $expected_hash from $RELEASE_SHA"
 
 finish() {
@@ -84,39 +76,34 @@ finish() {
 # Prints the commit vSPEC names, nothing when the tag does not exist, and
 # fails when GitHub cannot say.
 tag_commit() {
-  local json err
-  err=$(mktemp)
-  if json=$(gh_api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$SPEC" 2>"$err"); then
-    rm -f "$err"
+  local json rc=0
+  if json=$(GH_API_RETRY_ATTEMPTS=1 gh_api_optional "repos/$GITHUB_REPOSITORY/git/ref/tags/v$SPEC"); then
     jq -er 'select(.object.type == "commit") | .object.sha' <<<"$json"
     return
+  else
+    rc=$?
   fi
-  if grep -q 'HTTP 404' "$err"; then
-    rm -f "$err"
-    return 0
-  fi
-  cat "$err" >&2
-  rm -f "$err"
+  [ "$rc" -eq 10 ] && return 0
   return 1
 }
 
 # Prints "<status> <conclusion> <submit-step conclusion>" for the proposal
 # job of this run's latest attempt, or nothing when the job is not listed.
-# The step matters because propose-mainnet can fail after the multisig is
-# already on chain (recording, manifest, artifact or pre-release steps), and
-# re-running it then cannot submit the same approval again.
+# M18: uses reconciled `/jobs` pagination via gh_list_run_jobs_reconciled.
 propose_state() {
-  gh_api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-    | jq -r --arg name "$propose_job" --arg step "$submit_step" \
-      'first(.jobs[] | select(.name == $name)
-        | "\(.status) \(.conclusion // "-") \(first(.steps[]? | select(.name == $step) | .conclusion // "-") // "-")")
-       // ""'
+  local jobs_json
+  jobs_json=$(GH_API_RETRY_ATTEMPTS=1 gh_list_run_jobs_reconciled "$GITHUB_RUN_ID") || return 1
+  jq -r --arg name "$propose_job" --arg step "$submit_step" \
+    'first(.[]? | select(.name == $name)
+      | "\(.status) \(.conclusion // "-") \(first(.steps[]? | select(.name == $step) | .conclusion // "-") // "-")")
+     // ""' <<<"$jobs_json"
 }
 
 main_spec() {
-  gh_api -H "Accept: application/vnd.github.raw+json" \
+  # M18: reuse single shared spec_version parser in release_archive.py.
+  GH_API_RETRY_ATTEMPTS=1 gh_api -H "Accept: application/vnd.github.raw+json" \
     "repos/$GITHUB_REPOSITORY/contents/runtime/src/lib.rs?ref=main" \
-    | grep -Eo 'spec_version: *[0-9]+' | head -n 1 | grep -Eo '[0-9]+'
+    | python3 "$script_dir/release_archive.py" parse-spec -
 }
 
 deadline=$(( $(date +%s) + wait_minutes * 60 ))

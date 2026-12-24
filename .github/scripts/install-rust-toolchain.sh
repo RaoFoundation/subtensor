@@ -34,28 +34,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
 parse_channel() {
-  # L3: parse exact [toolchain].channel strictly via tomllib (or tomli on Python < 3.11).
-  python3 - "$toolchain_file" <<'PY'
-import sys
-
-path = sys.argv[1]
-try:
-    import tomllib
-except ModuleNotFoundError:
-    try:
-        import tomli as tomllib  # type: ignore[no-redef]
-    except ModuleNotFoundError as err:
-        sys.exit(f"tomllib/tomli is required to parse {path}: {err}")
-
-with open(path, "rb") as fh:
-    data = tomllib.load(fh)
-tc = data.get("toolchain")
-ch = tc.get("channel") if isinstance(tc, dict) else None
-if not isinstance(ch, str) or not ch.strip():
-    sys.exit(f"could not parse toolchain.channel from {path}")
-print(ch.strip())
-PY
+  # M17: delegate exact [toolchain].channel parsing to shared release_archive.py helper.
+  python3 "$script_dir/release_archive.py" rust-toolchain-channel "$toolchain_file"
 }
 
 if [ "$mode" = "override-only" ]; then
@@ -71,7 +54,7 @@ if [ "$mode" = "minimal" ]; then
   if [ -n "$target" ]; then
     install_args+=(--target "$target")
     rustup toolchain install "${install_args[@]}" >&2
-  elif ! grep -q "^${channel}-" <<< "$(rustup toolchain list)"; then
+  elif ! rustup toolchain list | python3 "$script_dir/release_archive.py" match-rust-toolchain "$channel" >/dev/null; then
     rustup toolchain install "${install_args[@]}" >&2
   fi
   if [ "$do_override" = true ]; then

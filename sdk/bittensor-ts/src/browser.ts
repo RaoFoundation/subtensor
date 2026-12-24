@@ -454,6 +454,7 @@ export type BrowserWasmLoader = () => Promise<BrowserWasmModule>
 let configuredLoader: BrowserWasmLoader | undefined
 let defaultBrowserWasmLoader: BrowserWasmLoader | undefined
 let wasmPromise: Promise<BrowserWasmModule> | undefined
+let loaderGeneration = 0
 
 const metadataStore = new WeakMap<object, KeypairMetadata>()
 
@@ -474,13 +475,17 @@ function defaultLoader(): Promise<BrowserWasmModule> {
 
 export function setDefaultBrowserWasmLoader(loader: BrowserWasmLoader): void {
   defaultBrowserWasmLoader = loader
+  loaderGeneration += 1
   wasmPromise = undefined
+  wasmSync = wasmReady
   configurePolicyWasm(undefined)
 }
 
 export function configureBrowserWasm(loader: BrowserWasmLoader): void {
   configuredLoader = loader
+  loaderGeneration += 1
   wasmPromise = undefined
+  wasmSync = wasmReady
   configurePolicyWasm(undefined)
 }
 
@@ -488,18 +493,22 @@ export async function initBrowser(
   loader: BrowserWasmLoader = configuredLoader ?? defaultLoader,
 ): Promise<BrowserWasmModule> {
   if (wasmPromise == null) {
+    const generation = loaderGeneration
     wasmPromise = loader().then(async (module) => {
       if (typeof module.default === 'function') {
         await module.default()
       }
-      wasmSync = () => module
-      // Only bind WASM policy when the loaded module actually provides policyEvaluate
-      // (partial test/custom loaders without policyEvaluate fall back cleanly to native).
-      configurePolicyWasm(
-        typeof module.policyEvaluate === 'function'
-          ? (operation, input) => module.policyEvaluate(operation, input)
-          : undefined,
-      )
+      // M7: ignore obsolete completions if loader was reconfigured while awaiting.
+      if (generation === loaderGeneration) {
+        wasmSync = () => module
+        // Only bind WASM policy when the loaded module actually provides policyEvaluate
+        // (partial test/custom loaders without policyEvaluate fall back cleanly to native).
+        configurePolicyWasm(
+          typeof module.policyEvaluate === 'function'
+            ? (operation, input) => module.policyEvaluate(operation, input)
+            : undefined,
+        )
+      }
       return module
     })
   }

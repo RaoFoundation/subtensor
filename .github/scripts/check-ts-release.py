@@ -2,14 +2,14 @@
 """Verify @bittensor/sdk releases, preflight npm publishes, and own SemVer/target/tag policy.
 
 Trust boundary:
-  Reuses check-python-release.py's bounded no-redirect HTTPS fetcher; runs
-  `gh attestation verify --bundle --format json` (fail-closed) as cryptographic
+  Reuses release_archive.py's bounded no-redirect HTTPS fetcher (M13 deadline-bounded);
+  runs `gh attestation verify --bundle --format json` (fail-closed) as cryptographic
   authority (Fulcio CA chain, Rekor log, DSSE signature, SHA-512 tarball digest,
   repo, immutable repo ID, ref, runner, signer workflow); reads only Fulcio
   .1.23/.1.24 (omitted from `gh` JSON) via `cryptography.x509` with canonical
   DER decoding.
 
-Exit codes: 0 ok | 1 incomplete/policy mismatch | 2 invalid args or registry/verifier error.
+Exit codes: 0 ok | 1 incomplete/policy mismatch | 2 invalid args/config or registry/verifier error.
 """
 
 from __future__ import annotations
@@ -22,14 +22,13 @@ from typing import Any, NamedTuple
 from urllib.parse import quote, urlsplit
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
 
-import release_archive as _ARCHIVE  # noqa: E402
-from release_archive import (  # noqa: E402
+import release_archive as _ARCHIVE
+from release_archive import (
     SHA256_RE,
     SHA_RE as COMMIT_RE,
     ApiError as _ApiError,
+    TargetConfigError,
     _OPENER,
     digest_file,
     load_ts_catalog,
@@ -65,11 +64,14 @@ MAX_TARBALL_SIZE = int(_TARGET_CATALOG["maxTarballBytes"])
 MAX_DISTRIBUTION_SIZE = int(_TARGET_CATALOG["maxDistributionBytes"])
 MAX_CACHE_ENTRIES = 64
 
-# Anchor HTTP status codes so commit SHAs containing `503`/`429` never trigger transient classification.
-# H2: classify Sigstore verifier bootstrap errors as transient (exit 2) and real `--format json`
-# issuer verification rejections (`Error: verifying with issuer "sigstore.dev"`) as policy rejections (None).
+# M10: split definite infrastructure/transport errors from generic substrings and anchor
+# TUF/TLS/EOF tokens so policy rejection messages containing `tuf`/`tls`/`eof` inside
+# subjects, commits, or reasons are NEVER misclassified as transient RegistryError (exit 2).
 _GH_TRANSIENT_RE = re.compile(
-    r"tuf|trusted root|timeout|timed out|connection|network|dial tcp|no such host|tls|eof|"
+    r"\btuf\s+(?:trusted\s+root|root|metadata|repository|client)\b|trusted root|"
+    r"\b(?:timeout|timed out)\b|connection\s+(?:refused|reset|timed out|closed)|"
+    r"network\s+(?:is\s+unreachable|error|timeout)|dial tcp|no such host|"
+    r"\btls\s+(?:handshake|error|timeout)\b|unexpected\s+eof\b|"
     r"error\s+creating\s+sigstore\s+verifier|no\s+valid\s+sigstore\s+verifiers|"
     r"\bHTTP\s+50[0-9]\b|\bstatus(?:\s+code)?\s+50[0-9]\b|\b50[0-9]\s+(?:Bad Gateway|Service Unavailable|Gateway Timeout|Internal Server Error)\b|"
     r"\bHTTP\s+429\b|\b429\s+Too Many Requests\b|rate limit|unknown flag|not logged in|permission denied",
@@ -135,7 +137,8 @@ def parse_strict_semver(
     pre_list: list[int | str] = []
     if m.group(4):
         for p in m.group(4).split("."):
-            pre_list.append(int(p) if p.isdigit() else p)
+            # L12: ASCII-only digit check matching SemVer 2.0.0 §11.4.1 & node-semver.
+            pre_list.append(int(p) if (p.isascii() and p.isdigit()) else p)
     return nums[0], nums[1], nums[2], tuple(pre_list)
 
 
@@ -275,7 +278,7 @@ def _run_dist_lib(*args: str, deadline: float | None = None) -> subprocess.Compl
 def fetch_json(url: str, *, timeout: int = 30, accept: str = "application/json", deadline: float | None = None) -> dict[str, Any] | None:
     eff_timeout = _remaining_timeout(deadline, timeout)
     try:
-        return _ARCHIVE.fetch_json(url, timeout=eff_timeout, accept=accept, user_agent="subtensor-ts-release-check/1", opener=_OPENER)
+        return _ARCHIVE.fetch_json(url, timeout=eff_timeout, accept=accept, user_agent="subtensor-ts-release-check/1", opener=_OPENER, deadline=deadline)
     except _ApiError as err:
         raise RegistryError(str(err)) from err
 
@@ -285,7 +288,7 @@ def fetch_tarball_bytes(url: str, *, timeout: int = 60, deadline: float | None =
     try:
         return _ARCHIVE.fetch_bytes(
             url, max_bytes=MAX_TARBALL_SIZE, accept="application/octet-stream",
-            timeout=eff_timeout, user_agent="subtensor-ts-release-check/1", opener=_OPENER,
+            timeout=eff_timeout, user_agent="subtensor-ts-release-check/1", opener=_OPENER, deadline=deadline,
         )
     except _ApiError as err:
         raise RegistryError(str(err)) from err
@@ -396,7 +399,9 @@ def verify_bundle_with_gh(
             return parsed
         stderr = (res.stderr or res.stdout or "").strip()
         err_text = "\n".join(line for line in stderr.splitlines() if not _GH_BANNER_LINE_RE.match(line.strip()))
-        if _GH_TRANSIENT_RE.search(stderr) or not _GH_REJECT_RE.search(err_text):
+        # M10: explicit Sigstore/policy rejection lines take precedence over generic words unless
+        # an infrastructure error (TUF/trusted root/HTTP 5xx/rate limit/CLI error) occurred.
+        if _GH_TRANSIENT_RE.search(err_text) or not _GH_REJECT_RE.search(err_text):
             raise RegistryError(f"gh attestation verify could not complete: {stderr}")
         return None
     finally:
@@ -1135,6 +1140,8 @@ def main() -> int:
             if rc == 0 and plan is not None:
                 print(json.dumps(plan))
             return rc
+    except TargetConfigError as err:
+        print(f"invalid npm target configuration: {err}", file=sys.stderr); return 2
     except PendingConflict as err:
         print(f"could not verify npm release: {err}", file=sys.stderr); return 2
     except IncompleteRelease as err:
@@ -1158,6 +1165,8 @@ def main() -> int:
                 deadline=args.deadline, **common,
             )
             print(f"verified {len(verified)} attested npm packages at {verified[0].rsplit('@', 1)[1]}"); return 0
+        except TargetConfigError as err:
+            print(f"invalid npm target configuration: {err}", file=sys.stderr); return 2
         except PendingConflict as err:
             code, msg = 2, f"could not verify npm release: {err}"
         except IncompleteRelease as err:

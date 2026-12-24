@@ -17,34 +17,11 @@
 # wheels are in <dist dir>, with sdk/python/pyproject.toml as built.
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dist=$(realpath "${1:?dist directory required}")
 manifest=sdk/python/pyproject.toml
-# L3: read exact [project].version and [project].dependencies via tomllib/tomli.
-parsed_meta=$(python3 - "$manifest" <<'PY'
-import re, sys
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib  # type: ignore[no-redef]
-with open(sys.argv[1], "rb") as fh:
-    data = tomllib.load(fh)
-project = data.get("project") or {}
-ver = project.get("version")
-deps = project.get("dependencies") or []
-if not isinstance(ver, str) or not ver:
-    sys.exit(f"could not parse [project].version from {sys.argv[1]}")
-floor = None
-for dep in deps:
-    if isinstance(dep, str):
-        m = re.match(r"^\s*bittensor-core\s*(?:>=|==)\s*([^,;\s]+)", dep)
-        if m:
-            floor = m.group(1)
-            break
-if not floor:
-    sys.exit(f"could not parse bittensor-core requirement from {sys.argv[1]}")
-print(f"{ver}\t{floor}")
-PY
-)
+# L14: delegate [project].version and bittensor-core lower-bound parsing to release_archive.py.
+parsed_meta=$(python3 "$script_dir/release_archive.py" sdk-core-floor "$manifest")
 IFS=$'\t' read -r sdk_version floor <<<"$parsed_meta"
 : "${sdk_version:?could not parse the SDK version from $manifest}"
 : "${floor:?could not parse the bittensor-core requirement from $manifest}"
@@ -101,57 +78,9 @@ echo "== minimum: bittensor ${sdk_version} with bittensor-core==${floor}"
 # A declared floor that was never published (its stable release was skipped)
 # cannot be installed by anyone, so the real minimum is the lowest version at
 # or above it that exists in dist/ or on PyPI.
-minimum=$(python3 - "$floor" "$dist" <<'EOF'
-import json
-import re
-import sys
-import urllib.request
-from pathlib import Path
-
-floor, dist = sys.argv[1], Path(sys.argv[2])
-VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?")
-
-
-def key(version):
-    match = VERSION.fullmatch(version)
-    if match is None:
-        return None
-    major, minor, patch, rc = match.groups()
-    return (int(major), int(minor), int(patch), int(rc) if rc else float("inf"))
-
-
-available = {
-    wheel.name.split("-")[1]
-    for wheel in dist.glob("bittensor_core-*.whl")
-}
-if floor in available:
-    print(floor)
-    raise SystemExit(0)
-# Only PyPI can say whether an older supported version exists, so fail
-# closed instead of testing a newer local wheel when it cannot answer.
-try:
-    with urllib.request.urlopen("https://pypi.org/pypi/bittensor-core/json", timeout=30) as response:
-        releases = json.load(response)["releases"]
-except Exception as error:
-    raise SystemExit(f"could not read PyPI releases to resolve bittensor-core>={floor}: {error}")
-available |= {
-    version
-    for version, files in releases.items()
-    if any(not file.get("yanked") for file in files)
-}
-
-floor_key = key(floor)
-allow_rc = floor_key is not None and floor_key[3] != float("inf")
-candidates = sorted(
-    (key(version), version)
-    for version in available
-    if key(version) is not None
-    and key(version) >= floor_key
-    and (allow_rc or key(version)[3] == float("inf"))
-) if floor_key is not None else []
-print(candidates[0][1] if candidates and floor not in available else floor)
-EOF
-)
+# L14: resolve lowest installable bittensor-core >= floor via shared release_archive.py
+# (bounded no-redirect HTTPS fetch + packaging.version.Version when installed).
+minimum=$(python3 "$script_dir/release_archive.py" min-pypi-core "$floor" "$dist")
 if [ "$minimum" != "$floor" ]; then
   echo "bittensor-core ${floor} was never published; checking the lowest installable version ${minimum}"
 fi
