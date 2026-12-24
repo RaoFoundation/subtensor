@@ -532,3 +532,14 @@ test('swap_coldkey falls back to SubtensorModule.KeySwapCost on spec-600 nodes, 
   )
   assert.equal(rpcFallbackCalls, 0)
 })
+
+test('a Balance of TAO or alpha does not pass for tUSD', () => {
+  const { tusdUnits, isTusdField } = require('../dist/rails.js')
+  assert.throws(() => tusdUnits(Balance.fromTao(1)), /not a Balance/)
+  assert.throws(() => tusdUnits(Balance.fromAlpha(1, 3)), /not a Balance/)
+  assert.equal(tusdUnits('1.5'), 1_500_000_000n)
+  assert.ok(isTusdField('swap_pool', 'amount', { sell: 'tusd' }))
+  assert.ok(!isTusdField('swap_pool', 'amount', { sell: 'tao' }))
+  assert.ok(isTusdField('bridge_out', 'amount', { pay_with: 'TUSD' }))
+  assert.ok(isTusdField('transfer_tusd', 'amount_tusd', {}))
+})

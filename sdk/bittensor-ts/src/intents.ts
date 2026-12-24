@@ -2,7 +2,7 @@ import { POLICY_CATALOG } from './policy-catalog'
 import { Balance, RAO_PER_TAO, UnitMismatchError } from './balance'
 import { evaluatePolicy, evaluatePolicyPreservingValues } from './policy'
 import { betaAmount, gammaAmount, normalizeGammaArguments, prepareGammaIntent } from './gamma'
-import { normalizeRailsArguments, prepareRailsIntent } from './rails'
+import { isTusdField, normalizeRailsArguments, prepareRailsIntent } from './rails'
 import { normalizeLendingArguments, prepareLendingIntent } from './lending'
 import { missingMetadataFeature } from './reads/base'
 import { prepareOrderIntent } from './limit-orders'
@@ -189,6 +189,10 @@ export class Intent {
     for (const key of tool.input_schema.required ?? []) if (normalized[key] == null) throw new TypeError(`${op}: missing ${key}`)
     for (const [key, value] of Object.entries(normalized)) {
       if (value == null) continue
+      if (tool.money_fields.includes(key) && isTusdField(op, key, normalized)) {
+        if (value instanceof Balance) throw new UnitMismatchError(`${op}: ${key} is tUSD, not a Balance of TAO or alpha`)
+        continue
+      }
       if (tool.money_fields.includes(key)) {
         normalized[key] =
           op === 'redeem_basket' && key === 'shares'

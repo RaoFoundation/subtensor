@@ -558,6 +558,18 @@ pub mod pallet {
             if !may_pause {
                 <T as Config>::AdminOrigin::ensure_origin(origin)?;
             }
+            if enabled && !Enabled::<T>::get() && Self::has_liquidity() {
+                // The price stood still while nobody could trade: it says nothing of the
+                // market since. The average starts again from now, and there is none for
+                // `TwapPeriod`.
+                Self::accrue_price();
+                Accumulator::<T>::mutate(|accumulator| {
+                    let now = Self::now();
+                    accumulator.updated_at = now;
+                    accumulator.reference = (now, accumulator.cumulative);
+                    accumulator.checkpoint = (now, accumulator.cumulative);
+                });
+            }
             Enabled::<T>::put(enabled);
             Self::deposit_event(Event::EnabledSet { enabled });
             Ok(())

@@ -154,12 +154,22 @@ def _units(app_ctx: AppContext, text: str, decimals: int, flag: str) -> int:
     except InvalidOperation:
         app_ctx.output.error(f"invalid value for `{flag}`: {text!r} is not a number")
         raise typer.Exit(2)
+    if not units.is_finite():
+        app_ctx.output.error(f"invalid value for `{flag}`: {text!r} is not a number")
+        raise typer.Exit(2)
     if units <= 0 or units != units.to_integral_value():
         app_ctx.output.error(
             f"invalid value for `{flag}`: above 0, with at most {decimals} decimals"
         )
         raise typer.Exit(2)
     return int(units)
+
+
+def _min_out(quote: int, rate_tolerance: float) -> int:
+    """The least an order accepts: the quote less the tolerance, in exact integers. A
+    float would lose the low digits of a large quote."""
+    keep = 1_000_000 - round(Decimal(str(rate_tolerance)) * 1_000_000)
+    return quote * int(keep) // 1_000_000
 
 
 def _destination(
@@ -223,8 +233,15 @@ def _quote(app_ctx: AppContext, bridge: int, source, amount: int, destination) -
     return int(quote["Ok"])
 
 
-def _sent(app_ctx: AppContext, spoke: rails.Spoke, rpc: evm_rpc.EvmRpc, result: Optional[dict]):
-    """Reports the order a transaction sent, and how to follow it."""
+def _sent(
+    app_ctx: AppContext,
+    spoke: rails.Spoke,
+    rpc: evm_rpc.EvmRpc,
+    result: Optional[dict],
+    approval: Optional[dict] = None,
+):
+    """Reports the order a transaction sent, and how to follow it: in JSON, the one
+    object of the command, with the approval that came before it, if any."""
     if result is None:
         return
     receipt = _run_evm(app_ctx, lambda: rpc.call("eth_getTransactionReceipt", [result["tx_hash"]]))
@@ -239,7 +256,12 @@ def _sent(app_ctx: AppContext, spoke: rails.Spoke, rpc: evm_rpc.EvmRpc, result: 
             "order": nonce,
             "follow it": f"btcli bridge status --bridge {spoke.bridge} --order {nonce}",
         },
-        {"bridge": spoke.bridge, "order": nonce, "tx_hash": result["tx_hash"]},
+        {
+            "bridge": spoke.bridge,
+            "order": nonce,
+            "tx_hash": result["tx_hash"],
+            **({"approval_tx_hash": approval["tx_hash"]} if approval else {}),
+        },
     )
 
 
@@ -321,7 +343,7 @@ def deposit(
     _require_order_slot(app_ctx, rpc, spoke)
     _require_deposit_fits(app_ctx, rpc, spoke, dollars, destination)
     quote = _quote(app_ctx, spoke.bridge, "Stable", dollars, destination)
-    min_out = int(quote * (1 - rate_tolerance))
+    min_out = _min_out(quote, rate_tolerance)
 
     held = _run_evm(
         app_ctx,
@@ -354,14 +376,16 @@ def deposit(
             {"quote": quote, "min_out": min_out, "needs_approval": True},
         )
         return
+    approval = None
     if allowance < units:
-        _submit_evm_tx(
+        approval = _submit_evm_tx(
             app_ctx,
             key,
             coin.address,
             data=rails.encode_approve(spoke.vault, units),
             summary=f"approve the vault to take {amount} {coin.symbol}",
             rpc_url=spoke.rpc_url,
+            report=False,
         )
     result = _submit_evm_tx(
         app_ctx,
@@ -376,8 +400,9 @@ def deposit(
             "receive": f"~{tusd_from_units(quote)}",
             "minimum": tusd_from_units(min_out),
         },
+        report=False,
     )
-    _sent(app_ctx, spoke, rpc, result)
+    _sent(app_ctx, spoke, rpc, result, approval)
 
 
 @app.command("sell")
@@ -477,9 +502,18 @@ def sell(
         basket=receive_basket,
         payout_coin=payout_coin,
     )
+    held = _run_evm(
+        app_ctx,
+        lambda: rails.decode_uint(
+            rpc.eth_call({"to": contract, "data": rails.encode_balance_of(owner)})
+        ),
+    )
+    if held < units:
+        app_ctx.output.error(f"{owner} holds {held} units of the token, not {units}")
+        raise typer.Exit(1)
     _require_order_slot(app_ctx, rpc, spoke)
     quote = _quote(app_ctx, spoke.bridge, source, units, destination)
-    min_out = int(quote * (1 - rate_tolerance))
+    min_out = _min_out(quote, rate_tolerance)
     result = _submit_evm_tx(
         app_ctx,
         key,
@@ -493,6 +527,7 @@ def sell(
             "receive": f"~{tusd_from_units(quote)}",
             "minimum": tusd_from_units(min_out),
         },
+        report=False,
     )
     _sent(app_ctx, spoke, rpc, result)
 
@@ -918,6 +953,7 @@ def claim(
             data=rails.encode_claim(owner, number),
             summary=f"collect ${owed / scale} that the vault owes {owner} in {name}",
             rpc_url=spoke.rpc_url,
+            report=False,
         )
         if result is not None:
             hashes.append(result["tx_hash"])
@@ -964,6 +1000,7 @@ def payout(
             data=rails.encode_set_payout_token(coin.address),
             summary=f"be paid in {coin.symbol} on {spoke.name}",
             rpc_url=spoke.rpc_url,
+            report=False,
         )
         if result is None:
             return

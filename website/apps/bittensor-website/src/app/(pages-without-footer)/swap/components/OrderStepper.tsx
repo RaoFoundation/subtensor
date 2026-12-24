@@ -158,7 +158,7 @@ export function OrderStepper({
         )}
         {!done && order.steps.payoutTx === 'active' && (
           <p className={styles.note}>
-            Base recorded a credit. Any USDC the vault has not released yet stays claimable —
+            Base recorded a credit. Any stablecoin the vault has not released yet stays claimable —
             use Collect from the vault. {orderLabel(order.supportId)}
           </p>
         )}

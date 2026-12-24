@@ -624,7 +624,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
             answer.asset === ASSET_STABLE
               ? answer.refund
                 ? 'Refund credit on Base'
-                : 'USDC credit on Base'
+                : 'Stablecoin credit on Base'
               : answer.refund
                 ? 'Refund token mint on Base'
                 : 'Token mint on Base',
@@ -670,10 +670,15 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           return;
         }
 
-        // Only USDC credits can leave vault debt. Token assets mint directly.
+        // Only USDC credits can leave vault debt. Token assets mint directly. What this
+        // order still waits for is what its own payment deferred, while the recipient is
+        // owed that much: other debts of the recipient are not this order's.
         // Always check owed for the Credited recipient — never the currently connected wallet.
-        const remaining =
-          answer.asset === ASSET_STABLE ? await stableOwed(rails, answer.to) : ZERO;
+        const owedNow =
+          answer.asset === ASSET_STABLE && answer.deferred > ZERO
+            ? await stableOwed(rails, answer.to)
+            : ZERO;
+        const remaining = owedNow < answer.deferred ? owedNow : answer.deferred;
         if (cancelled) return;
 
         if (answer.asset === ASSET_STABLE && remaining > ZERO) {
@@ -702,7 +707,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 },
                 payoutTx: {
                   ...creditLink,
-                  label: `${creditLink.label} to ${answer.to.slice(0, 6)}…${answer.to.slice(-4)} — ${formatAmount(remaining, STABLE_DECIMALS, 2)} USDC still claimable`,
+                  label: `${creditLink.label} to ${answer.to.slice(0, 6)}…${answer.to.slice(-4)} — $${formatAmount(remaining, STABLE_DECIMALS, 2)} still claimable, in the coin you chose`,
                 },
               },
             };
@@ -796,6 +801,15 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
 
   const available = effectiveSide === 'buy' ? stable : holding ? holding.balance : null;
   const exceeds = trade !== null && available !== null && trade.amountWallet > available;
+  // A least amount is in what the order receives: a switch of side, kind or asset makes
+  // it a number of something else, and it is cleared.
+  const receiving = `${effectiveSide}:${mode}:${trade?.receiveUnit ?? ''}`;
+  const lastReceiving = useRef(receiving);
+  useEffect(() => {
+    if (lastReceiving.current === receiving) return;
+    lastReceiving.current = receiving;
+    setMinimumText('');
+  }, [receiving]);
   const typedMinimum = minimumText.trim() === '' ? null : parseAmount(minimumText, 9);
   const badMinimum = minimumText.trim() !== '' && typedMinimum === null;
   const ready = Boolean(mode === 'credits' ? service : mode === 'tusd' ? tusdAccount : token);

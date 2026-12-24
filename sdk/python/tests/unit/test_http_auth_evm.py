@@ -210,6 +210,8 @@ def test_headers_of_another_shape_are_refused():
         {"X-Bittensor-Scheme": "sr25519"},
         {"X-Bittensor-Nonce": "soon"},
         {"X-Bittensor-Nonce": "-1"},
+        # Past Python's limit on the digits of an int: refused, not a crash.
+        {"X-Bittensor-Nonce": "9" * 4_301},
         {"X-Bittensor-Signature": "0xzz"},
         # A request is a hotkey's or a payer's, not both.
         {"X-Bittensor-Hotkey": RECEIVER},
@@ -388,3 +390,20 @@ def test_a_wrapper_that_does_not_decode_is_refused():
     elsewhere = "0x00000000000000000000000000000000000ca110"
     verify(wallet_headers(wrapped(b"\x02" * 65)), eth_call=chain, multicall3=elsewhere)
     assert chain.asked[0][1]["to"] == elsewhere
+
+
+def test_a_key_with_whitespace_is_malformed():
+    from bittensor import http_auth_evm as evm
+
+    with pytest.raises(ValueError):
+        evm.credit_key(8453, "0x" + "ab " * 13 + "a")
+    assert evm.credit_key(8453, "0x" + "AB" * 20) == "evm:8453:0x" + "ab" * 20
+
+
+def test_a_replay_is_refused_before_the_chain_is_asked():
+    from bittensor.http_auth import InMemoryNonceStore
+
+    store = InMemoryNonceStore()
+    assert not store.seen("evm:8453:0x" + "ab" * 20, 7)
+    assert store.check_and_store("evm:8453:0x" + "ab" * 20, 7)
+    assert store.seen("evm:8453:0x" + "ab" * 20, 7)

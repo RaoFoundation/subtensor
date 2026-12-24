@@ -511,13 +511,19 @@ fn what_the_stake_earns_enters_the_index_over_one_basket_period() {
         pass_blocks(BASKET_PERIOD / 2);
         assert_eq!(rate_now(), rate(205 * TAO, 200 * TAO));
         // A harvest in between locks what it stakes with what is still locked. The index
-        // does not move by a harvest.
+        // does not move by a harvest, but for rounding against the holders.
         accrue_root(BETA, V3, 2 * TAO);
         harvest(V3);
-        assert_eq!(rate_now(), rate(205 * TAO, 200 * TAO));
+        let before = rate(205 * TAO, 200 * TAO);
+        assert!(rate_now() <= before && before - rate_now() < before / 100_000_000);
+        let basket = Baskets::<Test>::get(BETA).unwrap();
+        assert!(Rails::basket_locked(&basket).abs_diff(7 * TAO) <= 1);
+        // The merged lock ends after what is left of both, weighted: 5 TAO with half a
+        // period left and 2 TAO with a whole one. The old part is not held for longer.
+        let left = BASKET_PERIOD - (System::block_number() as u32 - basket.locked_at);
         assert_eq!(
-            Baskets::<Test>::get(BETA).unwrap().locked,
-            TaoBalance::from(7 * TAO)
+            left,
+            (5 * BASKET_PERIOD / 2 + 2 * BASKET_PERIOD).div_ceil(7)
         );
         pass_blocks(BASKET_PERIOD);
         assert_eq!(rate_now(), rate(212 * TAO, 200 * TAO));
@@ -2102,6 +2108,7 @@ fn the_plans_move_exactly_what_they_are_given_within_the_caps() {
             for (slot, leg) in slots.iter().zip(&legs) {
                 assert!(slot.stake + leg <= slot.ceiling(total + tao).max(slot.stake));
                 assert!(!slot.weight.is_zero() || *leg == 0);
+                assert!(*leg == 0 || *leg >= MIN_ROOT_STAKE || *leg == tao);
             }
         }
 
@@ -2153,6 +2160,12 @@ fn the_plans_at_their_edges() {
     assert_eq!(plan_redemption(&[3, 4], 7, 5), Some(vec![3, 4]));
     // No room at all.
     assert_eq!(plan_purchase(&[slot(0, 100, 100, 9)], 10, 5), None);
+    // A rest that only a validator without a leg has room for, and too little for it to
+    // stake: the purchase cannot be staked.
+    assert_eq!(
+        plan_purchase(&[slot(0, 50, 100, 10), slot(0, 50, 100, 3)], 13, 5),
+        None
+    );
     // A sale of less than the least stake unstakes the least stake where the most is
     // staked, or all that is there.
     assert_eq!(plan_redemption(&[10, 20], 3, 5), Some(vec![0, 5]));

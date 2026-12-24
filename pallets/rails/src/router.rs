@@ -462,7 +462,19 @@ impl<T: Config> Pallet<T> {
                 beneficiary,
             } => {
                 let tao = Self::as_tao(funds)?;
-                let gamma = Self::buy_credits(bridge, tao, *netuid, service, *beneficiary, order)?;
+                // Dollars that bought the TAO in the pool: at what the hub paid a TAO.
+                let paid = match funds {
+                    Funds::Tusd(tusd) => multiply_by_rational_with_rounding(
+                        u128::from(tusd.to_u64()),
+                        u128::from(pallet_liquidity_book::PRICE_SCALE),
+                        u128::from(tao.to_u64().max(1)),
+                        Rounding::Down,
+                    )
+                    .and_then(|price| u64::try_from(price).ok()),
+                    Funds::Tao(_) => None,
+                };
+                let gamma =
+                    Self::buy_credits(bridge, tao, paid, *netuid, service, *beneficiary, order)?;
                 ensure!(gamma.to_u64() >= min_out, Error::<T>::SlippageExceeded);
                 gamma.to_u64()
             }
@@ -488,6 +500,7 @@ impl<T: Config> Pallet<T> {
     fn buy_credits(
         bridge: BridgeId,
         tao: TaoBalance,
+        paid: Option<u64>,
         netuid: NetUid,
         service: &T::AccountId,
         beneficiary: H160,
@@ -503,9 +516,11 @@ impl<T: Config> Pallet<T> {
         };
         // The hub bought this TAO in the pool. It counts for no more dollars than the
         // pool's price over time, so that a pool pushed cheap for a moment cannot turn a
-        // dollar into more than a dollar of credit.
-        let price_cap =
+        // dollar into more than a dollar of credit. Nor for more than the hub paid a TAO,
+        // `paid`, when dollars bought it: a pool cheap at the swap is cheap for it too.
+        let twap =
             pallet_liquidity_book::Pallet::<T>::twap_price().ok_or(Error::<T>::TwapUnavailable)?;
+        let price_cap = paid.map_or(twap, |paid| twap.min(paid));
         // The subnet's vault pays: staking keeps the existential deposit in the account
         // that pays, and the hub account must end empty.
         let vault = Self::alpha_vault();

@@ -1,10 +1,17 @@
-import { Balance } from './balance'
+import { Balance, UnitMismatchError } from './balance'
 import { chainErrorFromDispatch } from './chain-errors'
 import { gammaFromUnits, gammaUnits } from './gamma'
 import type { IntentContext, IntentDescriptor, IntentReader, IntentSpend } from './intents'
 
-/** tUSD is the chain's dollar: like gamma, 9 decimals, and not a Balance unit. */
-export function tusdUnits(value: number | string | Balance): bigint { return value instanceof Balance ? value.rao : gammaUnits(value) }
+/**
+ * tUSD is the chain's dollar: like gamma, 9 decimals, and not a Balance unit. A Balance is
+ * TAO or a subnet's alpha: it is refused, so that no amount of another unit passes for
+ * dollars.
+ */
+export function tusdUnits(value: number | string | Balance): bigint {
+  if (value instanceof Balance) throw new UnitMismatchError('tUSD is not a Balance: give the dollars as a number or a string')
+  return gammaUnits(value)
+}
 /** The chain's tUSD units as an exact decimal string, the inverse of {@link tusdUnits}. */
 export function tusdFromUnits(value: bigint | number | string): string { return gammaFromUnits(value) }
 
@@ -17,8 +24,12 @@ function choice(value: unknown, label: string, allowed: readonly string[]): stri
   if (!allowed.includes(asset)) throw new RangeError(`${label} is one of ${allowed.join(', ')}; got ${JSON.stringify(value)}.`)
   return asset
 }
-function positive(value: unknown, label: string): bigint {
-  const units = value instanceof Balance ? value.rao : tusdUnits(value as number | string)
+/** An amount above 0, of TAO if `tao`, else of tUSD. A Balance counts only as TAO. */
+function positive(value: unknown, label: string, tao = false): bigint {
+  if (value instanceof Balance && (!tao || value.netuid !== 0)) {
+    throw new UnitMismatchError(`${label}: ${tao ? 'a TAO amount, not alpha' : 'a tUSD amount is not a Balance'}`)
+  }
+  const units = value instanceof Balance ? value.rao : gammaUnits(value as number | string)
   if (units <= 0n) throw new RangeError(`${label}: the amount must be above 0`)
   return units
 }
@@ -31,12 +42,25 @@ const VIRTUAL_SHARES = 1_000_000n
 const tusdText = (units: bigint) => `${tusdFromUnits(units)} tUSD`
 const integerOf = (value: unknown): bigint => value == null ? 0n : BigInt(value as bigint | number | string)
 
+/**
+ * Whether `key` of the rails intent `op` is an amount of tUSD. Such an amount is not
+ * made a Balance, which is TAO or alpha: {@link normalizeRailsArguments} reads it as
+ * dollars, and refuses a Balance.
+ */
+export function isTusdField(op: string, key: string, args: Record<string, any>): boolean {
+  if (key === 'amount_tusd') return true
+  if (key !== 'amount') return false
+  if (op === 'swap_pool') return String(args.sell ?? '').trim().toLowerCase() === TUSD
+  if (op === 'bridge_out') return String(args.pay_with ?? '').trim().toLowerCase() === TUSD
+  return false
+}
+
 /** Validate the arguments of the rails intents before any RPC calls. */
 export function normalizeRailsArguments(op: string, args: Record<string, any>): void {
   if (op === 'transfer_tusd') positive(args.amount_tusd, op)
-  if (op === 'swap_pool') { args.sell = choice(args.sell, 'sell', [TUSD, TAO]); positive(args.amount, op) }
+  if (op === 'swap_pool') { args.sell = choice(args.sell, 'sell', [TUSD, TAO]); positive(args.amount, op, args.sell === TAO) }
   if (op === 'add_pool_liquidity') {
-    positive(args.amount_tao, op); positive(args.amount_tusd, op)
+    positive(args.amount_tao, op, true); positive(args.amount_tusd, op)
     const bins = Number(args.bins)
     if (!Number.isInteger(bins) || bins < 1 || bins > 32) throw new RangeError(`bins is from 1 to 32; got ${JSON.stringify(args.bins)}.`)
   }
@@ -51,7 +75,7 @@ export function normalizeRailsArguments(op: string, args: Record<string, any>): 
   if (op === 'bridge_out') {
     args.pay_with = choice(args.pay_with, 'pay_with', [TUSD, TAO])
     args.receive = choice(args.receive, 'receive', [STABLE, TAO, ALPHA, BASKET])
-    positive(args.amount, op)
+    positive(args.amount, op, args.pay_with === TAO)
     if ((args.receive === ALPHA) !== (args.netuid != null)) throw new TypeError('bridge_out: give netuid with receive=alpha, and only then')
     if ((args.receive === BASKET) !== (args.basket != null)) throw new TypeError('bridge_out: give basket with receive=basket, and only then')
     const address = String(args.to_address).trim()
@@ -109,7 +133,7 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
       break
     }
     case 'swap_pool': {
-      const amount = positive(args.amount, op), sellsTao = args.sell === TAO
+      const sellsTao = args.sell === TAO, amount = positive(args.amount, op, sellsTao)
       const quote = await runtime('LiquidityBookApi', sellsTao ? 'quote_tao_for_tusd' : 'quote_tusd_for_tao', [amount])
       if (quote == null) throw new Error('the pool cannot make this swap: it is empty, or pays nothing')
       const received = integerOf(quote), minimum = less(received, args.rate_tolerance)
@@ -120,7 +144,7 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
       break
     }
     case 'add_pool_liquidity': {
-      const tao = positive(args.amount_tao, op), tusd = positive(args.amount_tusd, op), n = Number(args.bins)
+      const tao = positive(args.amount_tao, op, true), tusd = positive(args.amount_tusd, op), n = Number(args.bins)
       const active = Number(integerOf(await query('LiquidityBook', 'ActiveId')))
       if (!active) throw new Error('the pool is empty: its first deposit opens it, and root makes it')
       const share = (total: bigint, i: number) => total / BigInt(n) + (BigInt(i) < total % BigInt(n) ? 1n : 0n)
@@ -151,7 +175,7 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
       break
     }
     case 'bridge_out': {
-      const amount = positive(args.amount, op), paysTao = args.pay_with === TAO
+      const paysTao = args.pay_with === TAO, amount = positive(args.amount, op, paysTao)
       const to = args.to_address
       const destination = args.receive === STABLE ? { Stable: { to, coin: Number(args.coin ?? 0) } }
         : args.receive === TAO ? { Tao: { to } }

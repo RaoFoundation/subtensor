@@ -236,8 +236,9 @@ impl<T: Config> Pallet<T> {
         let (staked, idle) = Self::tao_holdings();
         let earned = staked.saturating_add(idle).saturating_sub(before);
         if earned != 0 {
-            let locked = Self::tao_locked().saturating_add(earned);
-            TaoLocked::<T>::put((TaoBalance::from(locked), Self::now()));
+            let (locked, started) =
+                Self::merged_lock(Self::tao_locked(), TaoLocked::<T>::get().1, earned);
+            TaoLocked::<T>::put((TaoBalance::from(locked), started));
         }
         TaoHarvestedAt::<T>::put(Self::now());
         Self::report_tao_totals();
@@ -274,7 +275,17 @@ impl<T: Config> Pallet<T> {
         if remaining.any_lt(needed.saturating_add(check)) {
             return check;
         }
-        match Self::do_harvest_tao() {
+        // A harvest that fails part way leaves nothing behind.
+        let harvest = frame_support::storage::with_transaction(|| {
+            let harvest = Self::do_harvest_tao();
+            if harvest.is_ok() {
+                sp_runtime::TransactionOutcome::Commit(Ok(harvest))
+            } else {
+                sp_runtime::TransactionOutcome::Rollback(Ok(harvest))
+            }
+        })
+        .unwrap_or_else(|error: DispatchError| Err((error, Weight::zero())));
+        match harvest {
             Ok(_) => needed.saturating_add(check),
             Err((_, used)) => {
                 // Try again in a period: a claim that fails keeps failing for a while.

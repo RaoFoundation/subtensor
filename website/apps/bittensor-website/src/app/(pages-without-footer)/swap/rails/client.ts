@@ -84,6 +84,11 @@ export type Answer = {
   asset: number;
   /** An AML oracle lists the recipient: the portal froze the credit and paid nothing. */
   frozen: boolean;
+  /**
+   * What of this payment the vault did not pay at once (`PaymentDeferred` in the same
+   * transaction), in the stablecoin's 6 decimals. Zero: it was paid in full.
+   */
+  deferred: bigint;
 };
 
 export type Rails = {
@@ -560,13 +565,24 @@ export async function findAnswer(
       if (parsed?.args.answersOrder) {
         // The portal logs `Frozen` in the same transaction when it pays nothing.
         const receipt = await rails.spoke.getTransactionReceipt(log.transactionHash);
-        const frozen = (receipt?.logs ?? []).some((entry) => {
-          if (entry.address.toLowerCase() !== log.address.toLowerCase()) return false;
+        let frozen = false;
+        // What of this payment the vault could not pay at once: the portal owes it.
+        let deferred = ZERO;
+        for (const entry of receipt?.logs ?? []) {
+          if (entry.address.toLowerCase() !== log.address.toLowerCase()) continue;
           const event = PORTAL.parseLog({topics: [...entry.topics], data: entry.data});
-          return event?.name === 'Frozen' && event.args.nonce === parsed.args.nonce;
-        });
+          if (event?.name === 'Frozen' && event.args.nonce === parsed.args.nonce) frozen = true;
+          if (
+            event?.name === 'PaymentDeferred' &&
+            String(event.args.to).toLowerCase() === String(parsed.args.to).toLowerCase()
+          ) {
+            deferred += BigInt(event.args.amount);
+          }
+        }
         return {
           frozen,
+          // The portal counts in dollars with 9 decimals, as `stableOwed` reads it.
+          deferred: deferred / STABLE_SCALE,
           amount: parsed.args.amount,
           refund: parsed.args.refund,
           hash: log.transactionHash,

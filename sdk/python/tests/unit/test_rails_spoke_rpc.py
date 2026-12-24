@@ -33,3 +33,17 @@ def test_the_manifests_chain_passes(monkeypatch):
     app_ctx = SimpleNamespace(output=_Output())
     assert isinstance(bridge._spoke_rpc(app_ctx, _spoke()), bridge.evm_rpc.EvmRpc)
     assert app_ctx.output.errors == []
+
+
+def test_amounts_that_are_not_finite_are_refused():
+    app_ctx = SimpleNamespace(output=_Output())
+    for text in ("NaN", "Infinity", "-Infinity", "sNaN"):
+        with pytest.raises(typer.Exit):
+            bridge._units(app_ctx, text, 6, "--amount")
+    assert bridge._units(app_ctx, "1.5", 6, "--amount") == 1_500_000
+
+
+def test_the_least_accepted_is_exact_for_large_quotes():
+    quote = 123_456_789_012_345_678_901
+    assert bridge._min_out(quote, 0.05) == quote * 950_000 // 1_000_000
+    assert bridge._min_out(quote, 0.0) == quote

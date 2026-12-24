@@ -14,7 +14,7 @@
 //! purchases stop ([`Pallet::takes_purchases`]).
 
 use alloc::vec::Vec;
-use frame_support::{pallet_prelude::*, weights::Weight};
+use frame_support::{pallet_prelude::*, storage::with_storage_layer, weights::Weight};
 use sp_core::H160;
 use subtensor_runtime_common::{
     AlphaBalance, NetUid, Token, TusdBalance,
@@ -354,7 +354,8 @@ impl<T: Config> Pallet<T> {
             if !Self::has_live_market(subnet) && Self::qualifies(subnet, &rules) {
                 let alpha = T::Staking::pool_reserves(subnet).1;
                 let cap = AlphaBalance::from(rules.cap_share.mul_floor(alpha.to_u64()));
-                if Self::do_open_market(subnet, cap, true).is_ok() {
+                // An opening that fails part way leaves nothing behind.
+                if with_storage_layer(|| Self::do_open_market(subnet, cap, true)).is_ok() {
                     used = used.saturating_add(open);
                 }
             }
@@ -408,7 +409,9 @@ impl<T: Config> Pallet<T> {
         match Tokens::<T>::get(bridge, asset) {
             None if !list => false,
             None => match Self::alpha_token_address(bridge, netuid) {
-                Some(address) => Self::do_list_market(netuid, bridge, address).is_ok(),
+                Some(address) => {
+                    with_storage_layer(|| Self::do_list_market(netuid, bridge, address)).is_ok()
+                }
                 None => false,
             },
             Some(_) if !rename => false,

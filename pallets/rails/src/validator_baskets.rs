@@ -25,7 +25,7 @@
 //! tokens.
 
 use alloc::{string::ToString, vec, vec::Vec};
-use frame_support::{BoundedVec, ensure, weights::Weight};
+use frame_support::{BoundedVec, ensure, storage::with_storage_layer, weights::Weight};
 use sp_core::{Get, H160};
 use sp_runtime::{DispatchResult, Permill};
 use subtensor_runtime_common::{
@@ -471,7 +471,8 @@ impl<T: Config> Pallet<T> {
                         unfinished = true;
                         break;
                     }
-                    if Self::do_list_basket(basket, bridge, address).is_ok() {
+                    if with_storage_layer(|| Self::do_list_basket(basket, bridge, address)).is_ok()
+                    {
                         used = used.saturating_add(list_weight);
                         messages = messages.saturating_sub(1);
                     }

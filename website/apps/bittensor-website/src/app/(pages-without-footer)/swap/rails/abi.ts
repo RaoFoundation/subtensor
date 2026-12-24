@@ -62,6 +62,7 @@ export const PORTAL_ABI = [
   `event OrderSent(uint64 indexed nonce, address indexed payer, uint8 source, uint16 sourceNetuid, uint64 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline)`,
   'event Credited(uint64 indexed nonce, address indexed to, uint8 asset, uint16 netuid, uint64 amount, bool answersOrder, uint64 indexed order, bool refund)',
   'event Frozen(uint64 indexed nonce, address indexed to, uint8 asset, uint16 netuid, uint64 amount)',
+  'event PaymentDeferred(address indexed to, uint16 coin, uint256 amount)',
 ];
 
 /*

@@ -231,8 +231,12 @@ def _submit_evm_tx(
     summary: str,
     rpc_url: Optional[str] = None,
     preview_fields: Optional[dict[str, Any]] = None,
+    report: bool = True,
 ) -> Optional[dict]:
     """Prepare, preview, confirm, sign, and submit one EVM transaction.
+
+    With ``report=False`` the JSON output has no object of its own for the
+    transaction: the caller reports it in the one object of its command.
 
     ``to=None`` is contract creation. ``preview_fields`` are extra
     human-oriented rows (decoded arguments, caller role) shown with the
@@ -309,7 +313,8 @@ def _submit_evm_tx(
         app_ctx.output.error("transaction reverted", note=json.dumps(rendered))
         raise typer.Exit(1)
     if app_ctx.output.json_mode:
-        app_ctx.output.detail(summary, rendered)
+        if report:
+            app_ctx.output.detail(summary, rendered)
     else:
         app_ctx.output.message(f"[green]✓ {summary}[/green]")
         app_ctx.output.result_fields(rendered)

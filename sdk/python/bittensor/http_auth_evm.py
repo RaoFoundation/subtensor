@@ -140,9 +140,10 @@ def credit_key(chain_id: int, address: str) -> str:
     if isinstance(chain_id, bool) or not isinstance(chain_id, int) or chain_id < 0:
         raise ValueError("the chain id is a non-negative integer")
     raw = address.removeprefix("0x").removeprefix("0X")
-    if len(raw) != 40:
+    # `bytes.fromhex` skips whitespace: only 40 hex digits make an address.
+    if len(raw) != 40 or not all(c in "0123456789abcdefABCDEF" for c in raw):
         raise ValueError("an address is 20 bytes")
-    return f"evm:{chain_id}:0x{bytes.fromhex(raw).hex()}"
+    return f"evm:{chain_id}:0x{raw.lower()}"
 
 
 def parse_credit_key(payer: str) -> tuple[int, str]:
@@ -419,7 +420,14 @@ def verify(
     except ValueError as error:
         raise MalformedAuth(f"{HEADER_PAYER}: {error}") from None
     raw_nonce = lowered.get(HEADER_NONCE.lower())
-    if raw_nonce is None or not raw_nonce.isascii() or not raw_nonce.isdigit():
+    # A nanosecond time has 19 digits until the year 2286. A longer one is refused
+    # before Python's limit on the digits of an int is reached.
+    if (
+        raw_nonce is None
+        or not raw_nonce.isascii()
+        or not raw_nonce.isdigit()
+        or len(raw_nonce) > 20
+    ):
         raise MalformedAuth(f"{HEADER_NONCE} is not a decimal integer")
     nonce = int(raw_nonce)
     raw_signature = lowered.get(HEADER_SIGNATURE.lower())
@@ -442,6 +450,13 @@ def verify(
     if nonce - now > allowed_skew * 1e9:
         raise StaleRequest(f"nonce is more than {allowed_skew:g}s in the future")
 
+    store = nonce_store if nonce_store is not None else _default_nonce_store
+    # A replay is refused before the chain is asked: it costs the service no call. The
+    # store is written only once the signature verifies, below.
+    seen = getattr(store, "seen", None)
+    if seen is not None and seen(payer, nonce):
+        raise ReplayedRequest("this nonce was already accepted from this payer")
+
     payload = build_payload(
         method=method, path=path, body=body, nonce_ns=nonce, payer=payer, receiver_ss58=receiver
     )
@@ -457,7 +472,6 @@ def verify(
     if signer is None:
         raise BadSignature("signature does not verify against the claimed payer")
 
-    store = nonce_store if nonce_store is not None else _default_nonce_store
     retention = getattr(store, "retention", None)
     if retention is not None and max_age + allowed_skew > retention:
         raise ValueError(

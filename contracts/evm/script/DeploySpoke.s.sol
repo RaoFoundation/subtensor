@@ -20,6 +20,7 @@ import {MockStable} from "../src/mocks/MockStable.sol";
 import {MockUsds} from "../src/mocks/MockUsds.sol";
 import {IWardMintable, UsdsFaucet} from "../src/mocks/UsdsFaucet.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
+import {BasketToken} from "../src/tokens/BasketToken.sol";
 
 interface IWards {
     function rely(address usr) external;
@@ -57,6 +58,8 @@ interface ITimelock {
 /// - `CEILING_ESCROW`, `CEILING_MESSAGE`, `CEILING_CHAIN_HOURLY`, `CEILING_NETUID_HOURLY`,
 ///   `CEILING_BASKET_HOURLY`: the portal's hard ceiling, in whole dollars.
 /// - `NAME_PREFIX`, `SYMBOL_PREFIX`: the deployment's label (see `Portal.Label`).
+/// - `PUBLIC_NETWORK`: `true` holds a network other than Base and Ethereum to the rules of a
+///   public one: no mocks, every stablecoin and the PSM set.
 /// - `USDS_FAUCET`: on a test network, `true` deploys a faucet of 1,000 USDS an hour per
 ///   address and makes it a ward of USDS. The deployer must be a ward.
 /// - `OUTPUT`: where to write the addresses, under `deployments/`. It also holds
@@ -76,7 +79,8 @@ contract DeploySpoke is Script {
     bool private _mainnet;
 
     function run() external {
-        _mainnet = block.chainid == 8453 || block.chainid == 1;
+        // Base, Ethereum, and any network that the operator calls public.
+        _mainnet = block.chainid == 8453 || block.chainid == 1 || vm.envOr("PUBLIC_NETWORK", false);
         if (_mainnet) _checkOwner();
         // `PRIVATE_KEY` signs, if it is set: a key never needs to be on a command line.
         uint256 key = vm.envOr("PRIVATE_KEY", uint256(0));
@@ -106,6 +110,7 @@ contract DeploySpoke is Script {
         string memory json = "spoke";
         if (faucet != address(0)) vm.serializeAddress(json, "usdsFaucet", faucet);
         vm.serializeBytes32(json, "alphaTokenCode", keccak256(type(AlphaToken).creationCode));
+        vm.serializeBytes32(json, "basketTokenCode", keccak256(type(BasketToken).creationCode));
         vm.serializeAddress(json, "usdc", assets.usdc);
         vm.serializeAddress(json, "usds", assets.usds);
         vm.serializeAddress(json, "susds", assets.susds);
@@ -170,7 +175,14 @@ contract DeploySpoke is Script {
         assets.usds = vm.envOr("USDS", address(0));
         assets.susds = vm.envOr("SUSDS", address(0));
         assets.psm = vm.envOr("PSM", address(0));
-        if (assets.psm != address(0)) return assets;
+        if (assets.psm != address(0)) {
+            require(
+                assets.usdc != address(0) && assets.usds != address(0)
+                    && assets.susds != address(0),
+                "with PSM set, set USDC, USDS and SUSDS too"
+            );
+            return assets;
+        }
         require(!_mainnet, "set USDC, USDS, SUSDS and PSM on a public network");
         bool ownUsds = assets.usds == address(0);
         if (assets.usdc == address(0)) assets.usdc = address(new MockStable());

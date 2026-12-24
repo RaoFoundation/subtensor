@@ -1200,21 +1200,14 @@ fn a_deposit_that_cannot_become_credit_is_undone_and_refunded() {
         set_cap(u64::MAX / 4);
 
         // The guardian stopped the pool.
+        let accumulator = pallet_liquidity_book::Accumulator::<Test>::get();
         assert_ok!(Pool::set_enabled(RuntimeOrigin::signed(GUARDIAN), false));
         refused(
             deposit(),
             pallet_liquidity_book::Error::<Test>::PoolDisabled,
         );
+        // Enabled again, the pool's price over time starts anew: it is not established.
         assert_ok!(Pool::set_enabled(RuntimeOrigin::root(), true));
-
-        // The pool's price over time is not established.
-        let accumulator = pallet_liquidity_book::Accumulator::<Test>::get();
-        pallet_liquidity_book::Accumulator::<Test>::mutate(|accumulator| {
-            let now = System::block_number() as u32;
-            accumulator.updated_at = now;
-            accumulator.reference = (now, accumulator.cumulative);
-            accumulator.checkpoint = (now, accumulator.cumulative);
-        });
         refused(deposit(), Error::<Test>::TwapUnavailable);
         pallet_liquidity_book::Accumulator::<Test>::put(accumulator);
 

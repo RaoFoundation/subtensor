@@ -635,6 +635,7 @@ fn a_deposit_that_cannot_become_credit_changes_nothing_and_is_refunded() {
             RuntimeOrigin::root(),
             Some(guardian.clone())
         ));
+        let accumulator = pallet_liquidity_book::Accumulator::<Runtime>::get();
         assert_ok!(LiquidityBook::set_enabled(
             RuntimeOrigin::signed(guardian),
             false
@@ -644,7 +645,11 @@ fn a_deposit_that_cannot_become_credit_changes_nothing_and_is_refunded() {
             order(7, 100 * UNIT, credits()),
             pallet_liquidity_book::Error::<Runtime>::PoolDisabled.into(),
         );
+        // Enabled again, the pool's price over time starts anew: no credit is priced
+        // until it is established. The test goes on with the history it had.
         assert_ok!(LiquidityBook::set_enabled(RuntimeOrigin::root(), true));
+        assert_eq!(LiquidityBook::twap_price(), None);
+        pallet_liquidity_book::Accumulator::<Runtime>::put(accumulator);
 
         // Gamma is switched off on the subnet.
         pallet_subtensor::SubnetGammaEnabled::<Runtime>::insert(NetUid::from(NETUID), false);

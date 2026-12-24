@@ -240,6 +240,11 @@ pub fn plan_purchase(slots: &[Slot], tao: u64, min_leg: u64) -> Option<Vec<u64>>
     for (index, slot) in &order {
         if let Some(entry) = legs.get_mut(*index) {
             let more = left.min(room(slot, *entry));
+            // A validator without a leg yet takes no less than the least stake: root
+            // stakes no less at once.
+            if *entry == 0 && more < min_leg {
+                continue;
+            }
             *entry = entry.saturating_add(more);
             left = left.saturating_sub(more);
         }
@@ -393,6 +398,38 @@ impl<T: Config> Pallet<T> {
             Error::<T>::BasketImpaired
         );
         Ok(())
+    }
+
+    /// A lock of `still`, which started at `started`, and a new one of `earned`, as one:
+    /// what it holds at its start and when it started. A new harvest does not hold back
+    /// what earlier harvests let in already: the merged lock ends after what is left of
+    /// the two periods, weighted by what each holds, so harvests often or seldom release
+    /// the yield as fast on the whole. It holds `still + earned` now, so the index does
+    /// not move by the harvest.
+    pub(crate) fn merged_lock(still: u64, started: u32, earned: u64) -> (u64, u32) {
+        let period = T::BasketPeriod::get().max(1);
+        let now = Self::now();
+        let left_old = period.saturating_sub(now.saturating_sub(started));
+        let total = u128::from(still).saturating_add(u128::from(earned));
+        if total == 0 {
+            return (0, now);
+        }
+        let left = u128::from(still)
+            .saturating_mul(u128::from(left_old))
+            .saturating_add(u128::from(earned).saturating_mul(u128::from(period)))
+            .saturating_add(total.saturating_sub(1))
+            .checked_div(total)
+            .and_then(|left| u32::try_from(left).ok())
+            .unwrap_or(period)
+            .clamp(1, period);
+        // What the lock holds at its start, so that `total` is left now; rounded up.
+        let locked = total
+            .saturating_mul(u128::from(period))
+            .saturating_add(u128::from(left).saturating_sub(1))
+            .checked_div(u128::from(left))
+            .and_then(|locked| u64::try_from(locked).ok())
+            .unwrap_or(u64::MAX);
+        (locked, now.saturating_sub(period.saturating_sub(left)))
     }
 
     /// The part of the basket's harvests that the shares do not divide yet: what was
@@ -802,8 +839,10 @@ impl<T: Config> Pallet<T> {
         .map_err(|error| (error, used))?;
         let earned = after.assets().saturating_sub(before);
         if earned != 0 {
-            record.locked = Self::basket_locked(record).saturating_add(earned).into();
-            record.locked_at = Self::now();
+            let (locked, started) =
+                Self::merged_lock(Self::basket_locked(record), record.locked_at, earned);
+            record.locked = locked.into();
+            record.locked_at = started;
         }
         record.booked = after.staked.into();
         Ok((earned, used))

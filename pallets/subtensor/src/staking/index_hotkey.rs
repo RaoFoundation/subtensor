@@ -246,7 +246,8 @@ impl<T: Config> Pallet<T> {
     /// hotkeys gives there now, if the hotkey is open.
     pub fn refresh_tao_index(netuid: NetUid) {
         let hotkey = Self::tao_hotkey();
-        if !Owner::<T>::contains_key(&hotkey) {
+        // Only an index that the hub opened: an owner alone is not one.
+        if !TaoIndexOpen::<T>::get() || !Owner::<T>::contains_key(&hotkey) {
             return;
         }
         let mut current = ChildKeys::<T>::get(&hotkey, netuid);
