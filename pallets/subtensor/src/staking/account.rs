@@ -8,10 +8,11 @@ impl<T: Config> Pallet<T> {
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
     ) -> DispatchResult {
-        // Ensure the hotkey is not already associated with a coldkey
-        Self::create_account_if_non_existent(coldkey, hotkey)?;
-
-        Ok(())
+        if let Ok(owner) = Owner::<T>::try_get(hotkey) {
+            ensure!(owner == *coldkey, Error::<T>::NonAssociatedColdKey);
+            return Ok(());
+        }
+        Self::create_account_if_non_existent(coldkey, hotkey)
     }
 
     pub fn do_disassociate_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) -> DispatchResult {
