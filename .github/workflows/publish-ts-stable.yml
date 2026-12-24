@@ -73,15 +73,15 @@ jobs:
             echo "publish-ts-stable only publishes from main (use dry_run=true to test a branch)"
             exit 1
           fi
-          is_private=$(jq -r '.private // false' sdk/bittensor-ts/package.json)
-          [ "$is_private" != "true" ] || { echo "sdk/bittensor-ts/package.json has private=true"; exit 1; }
+          access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
+          [ "$access" = "public" ] || { echo "sdk/bittensor-ts/package.json must declare publishConfig.access=public"; exit 1; }
           version=$(jq -er '.version' sdk/bittensor-ts/package.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
 
           already=false
           if [ "$DRY_RUN" != "true" ]; then
-            if uv run --quiet --script .github/scripts/check-ts-release.py --version "$version"; then
+            if uv run --quiet --locked --script .github/scripts/check-ts-release.py --version "$version"; then
               echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
               already=true
             else
@@ -178,6 +178,7 @@ jobs:
       - name: Stage and pack all 5 npm tarballs
         env:
           TS_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
           GITHUB_TOKEN: ""
           GH_TOKEN: ""
         run: |
@@ -186,7 +187,8 @@ jobs:
             --native-dir ts-native-artifacts \
             --out-dir ts-dist \
             --license LICENSE \
-            --version "$TS_VERSION"
+            --version "$TS_VERSION" \
+            --commit "$RELEASE_SHA"
 
       - name: Smoke-test clean consumer tarball install (Node + browser)
         env:
@@ -271,19 +273,25 @@ jobs:
       - name: Publish to npm
         env:
           TS_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION"
+            --expected-version "$TS_VERSION" \
+            --expected-commit "$RELEASE_SHA"
 
       - name: Verify complete publication on npm
         env:
           TS_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            uv run --quiet --script .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
+            env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
+              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
+              --version "$TS_VERSION" \
+              --expected-commit "$RELEASE_SHA" || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi

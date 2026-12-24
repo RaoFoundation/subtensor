@@ -106,6 +106,8 @@ jobs:
         id: compare
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TS_ONLY: ${{ inputs.ts_only }}
+          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
         run: |
           set -euo pipefail
 
@@ -219,55 +221,60 @@ jobs:
               || { echo "protected mainnet mirror $mainnet_sha does not match release commit $release_sha"; exit 1; }
           fi
 
-          # Derive the exact stable Python versions from the immutable tag,
-          # never from the moving default branch or mutable release metadata.
-          gh api -H "Accept: application/vnd.github.raw+json" \
-            "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
-            > /tmp/release-sdk-pyproject.toml
-          gh api -H "Accept: application/vnd.github.raw+json" \
-            "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
-            > /tmp/release-core-pyproject.toml
-          versions=$(python3 .github/scripts/release-python-versions.py \
-            /tmp/release-sdk-pyproject.toml /tmp/release-core-pyproject.toml)
-          sdk_version=$(jq -er '.sdk' <<<"$versions")
-          core_version=$(jq -er '.core' <<<"$versions")
-          echo "sdk_version=$sdk_version" >> "$GITHUB_OUTPUT"
-          echo "core_version=$core_version" >> "$GITHUB_OUTPUT"
-
-          if [ "$release_needed" = true ]; then
-            # The exact artifact is needed only until its bytes have been
-            # verified and attached to the final release.
-            artifact_id=$(.github/scripts/resolve-release-artifact.sh \
-              "$chain_spec" "$release_sha" "$chain_code_hash")
-            : ${artifact_id:?no artifact matches the immutable tag and finalized runtime}
-            echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
-            # The release train may already have published. Finalizing never
-            # waits on PyPI: an unreadable PyPI counts as incomplete.
-            python_status=0
-            python3 .github/scripts/check-python-release.py \
-              --sdk-version "$sdk_version" \
-              --core-version "$core_version" \
-              --repository "$GITHUB_REPOSITORY" || python_status=$?
-            if [ "$python_status" -eq 0 ]; then
-              echo "Stable Python packages are already complete on PyPI."
-              python_needed=false
-            else
-              python_needed=true
-            fi
-          elif python3 .github/scripts/check-python-release.py \
-              --sdk-version "$sdk_version" \
-              --core-version "$core_version" \
-              --repository "$GITHUB_REPOSITORY"; then
-            echo "Stable Python packages are complete on PyPI."
+          if [ "${INPUT_TS_ONLY:-false}" = true ]; then
+            echo "ts_only=true; skipping Python manifest and PyPI checks."
             python_needed=false
           else
-            python_status=$?
-            if [ "$python_status" -eq 1 ]; then
-              echo "Stable Python publication is incomplete; dispatch this workflow to retry it."
-              python_needed=true
+            # Derive the exact stable Python versions from the immutable tag,
+            # never from the moving default branch or mutable release metadata.
+            gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
+              > /tmp/release-sdk-pyproject.toml
+            gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
+              > /tmp/release-core-pyproject.toml
+            versions=$(python3 .github/scripts/release-python-versions.py \
+              /tmp/release-sdk-pyproject.toml /tmp/release-core-pyproject.toml)
+            sdk_version=$(jq -er '.sdk' <<<"$versions")
+            core_version=$(jq -er '.core' <<<"$versions")
+            echo "sdk_version=$sdk_version" >> "$GITHUB_OUTPUT"
+            echo "core_version=$core_version" >> "$GITHUB_OUTPUT"
+
+            if [ "$release_needed" = true ]; then
+              # The exact artifact is needed only until its bytes have been
+              # verified and attached to the final release.
+              artifact_id=$(.github/scripts/resolve-release-artifact.sh \
+                "$chain_spec" "$release_sha" "$chain_code_hash")
+              : ${artifact_id:?no artifact matches the immutable tag and finalized runtime}
+              echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+              # The release train may already have published. Finalizing never
+              # waits on PyPI: an unreadable PyPI counts as incomplete.
+              python_status=0
+              python3 .github/scripts/check-python-release.py \
+                --sdk-version "$sdk_version" \
+                --core-version "$core_version" \
+                --repository "$GITHUB_REPOSITORY" || python_status=$?
+              if [ "$python_status" -eq 0 ]; then
+                echo "Stable Python packages are already complete on PyPI."
+                python_needed=false
+              else
+                python_needed=true
+              fi
+            elif python3 .github/scripts/check-python-release.py \
+                --sdk-version "$sdk_version" \
+                --core-version "$core_version" \
+                --repository "$GITHUB_REPOSITORY"; then
+              echo "Stable Python packages are complete on PyPI."
+              python_needed=false
             else
-              echo "PyPI could not provide authoritative release state."
-              exit "$python_status"
+              python_status=$?
+              if [ "$python_status" -eq 1 ]; then
+                echo "Stable Python publication is incomplete; dispatch this workflow to retry it."
+                python_needed=true
+              else
+                echo "PyPI could not provide authoritative release state."
+                exit "$python_status"
+              fi
             fi
           fi
 
@@ -282,7 +289,7 @@ jobs:
           train_publishes_python=false
           train_publishes_ts=false
           train_deploys_docs=false
-          if [ "$release_needed" = true ]; then
+          if [ "$release_needed" = true ] || [ "${ENABLE_NPM_PUBLISH:-}" = true ]; then
             train_state=$(.github/scripts/release-train-enactment-state.sh "$release_sha")
             train_publishes_python=$(sed -n 's/^train_publishes_python=//p' <<<"$train_state")
             train_publishes_ts=$(sed -n 's/^train_publishes_ts=//p' <<<"$train_state")
@@ -682,18 +689,23 @@ jobs:
       (
         (github.event_name == 'workflow_dispatch' &&
          inputs.finalize_only != true &&
-         (needs.release.result == 'success' ||
+         ((needs.release.result == 'success' &&
+           needs.release.outputs.finalized == 'true') ||
           (needs.release.result == 'skipped' &&
            (inputs.ts_only == true ||
             needs.check.outputs.release_needed == 'false')))) ||
-        (needs.release.result == 'success' &&
-         needs.release.outputs.finalized == 'true' &&
-         needs.check.outputs.train_publishes_ts != 'true')
+        (github.event_name != 'workflow_dispatch' &&
+         needs.check.outputs.train_publishes_ts != 'true' &&
+         ((needs.release.result == 'success' &&
+           needs.release.outputs.finalized == 'true') ||
+          (needs.release.result == 'skipped' &&
+           needs.check.outputs.release_needed == 'false')))
       )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
     outputs:
       ts_needed: ${{ steps.check.outputs.ts_needed }}
       ts_version: ${{ steps.check.outputs.ts_version }}
@@ -711,6 +723,9 @@ jobs:
         id: check
         env:
           RELEASE_SHA: ${{ needs.check.outputs.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           ts_needed=false
@@ -719,15 +734,17 @@ jobs:
             echo "Release commit $RELEASE_SHA has no sdk/bittensor-ts/package.json; skipping npm publish."
           else
             git show "${RELEASE_SHA}:sdk/bittensor-ts/package.json" > /tmp/release-ts-package.json
-            ts_private=$(jq -r '.private // false' /tmp/release-ts-package.json)
-            if [ "$ts_private" = "true" ]; then
-              echo "Release commit $RELEASE_SHA has private sdk/bittensor-ts; skipping npm publish."
+            ts_access=$(jq -r '.publishConfig.access // ""' /tmp/release-ts-package.json)
+            if [ "$ts_access" != "public" ]; then
+              echo "Release commit $RELEASE_SHA sdk/bittensor-ts does not declare publishConfig.access=public; skipping npm publish."
             else
               ts_version=$(jq -er '.version' /tmp/release-ts-package.json)
               [[ "$ts_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
                 || { echo "::error::TS SDK version at $RELEASE_SHA is not stable X.Y.Z: $ts_version"; exit 1; }
               ts_status=0
-              uv run --quiet --script .github/scripts/check-ts-release.py --version "$ts_version" || ts_status=$?
+              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
+                --version "$ts_version" \
+                --expected-commit "$RELEASE_SHA" || ts_status=$?
               if [ "$ts_status" -eq 0 ]; then
                 echo "Stable TypeScript packages are already complete on npm."
                 ts_needed=false
@@ -739,6 +756,22 @@ jobs:
                 exit "$ts_status"
               fi
             fi
+          fi
+          # On scheduled runs, avoid stacking duplicate builds while another
+          # watcher run is already building or waiting on mainnet approval.
+          if [ "$ts_needed" = true ] && [ "$EVENT_NAME" = schedule ]; then
+            other_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/watch-mainnet-release.yml/runs?per_page=10" \
+              | jq -r --argjson me "$CURRENT_RUN_ID" \
+                '.workflow_runs[] | select(.id != $me and (.status == "queued" or .status == "in_progress" or .status == "waiting")) | .id') || other_runs=""
+            for run_id in $other_runs; do
+              active_ts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
+                | jq -r '[.jobs[] | select(.status != "completed" and (.name == "Build the stable TypeScript SDK distribution" or .name == "Publish TypeScript packages to npm" or (.name | startswith("Build bittensor-ts native addons"))))] | length') || active_ts=0
+              if [ "${active_ts:-0}" -gt 0 ]; then
+                echo "Another watch-mainnet-release run ($run_id) is already building or publishing TypeScript; skipping duplicate scheduled build."
+                ts_needed=false
+                break
+              fi
+            done
           fi
           {
             echo "ts_needed=$ts_needed"
@@ -773,16 +806,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Keep this workflow's scripts and install WASM tools
+      - name: Keep this workflow's scripts before checking out the release commit
         run: |
           set -euo pipefail
-          cp .github/scripts/prepare-ts-dist.cjs .github/scripts/smoke-test-ts-tarballs.cjs "$RUNNER_TEMP/"
-          .github/scripts/install-tool.sh wasm-pack wasm-bindgen wasm-opt
+          cp .github/scripts/install-tool.sh .github/scripts/prepare-ts-dist.cjs .github/scripts/smoke-test-ts-tarballs.cjs "$RUNNER_TEMP/"
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
+
+      - name: Install WASM tools matching the release commit's Cargo.lock
+        run: |
+          "$RUNNER_TEMP/install-tool.sh" wasm-pack wasm-bindgen wasm-opt
 
       - name: Verify preinstalled browser
         run: |
@@ -839,6 +875,7 @@ jobs:
       - name: Stage and pack all 5 npm tarballs
         env:
           TS_VERSION: ${{ needs.check-ts.outputs.ts_version }}
+          RELEASE_SHA: ${{ needs.check.outputs.sha }}
           GITHUB_TOKEN: ""
           GH_TOKEN: ""
         run: |
@@ -847,7 +884,8 @@ jobs:
             --native-dir ts-native-artifacts \
             --out-dir ts-dist \
             --license LICENSE \
-            --version "$TS_VERSION"
+            --version "$TS_VERSION" \
+            --commit "$RELEASE_SHA"
 
       - name: Smoke-test clean consumer tarball install (Node + browser)
         env:
@@ -940,19 +978,25 @@ jobs:
       - name: Publish to npm
         env:
           TS_VERSION: ${{ needs.check-ts.outputs.ts_version }}
+          RELEASE_SHA: ${{ needs.check.outputs.sha }}
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION"
+            --expected-version "$TS_VERSION" \
+            --expected-commit "$RELEASE_SHA"
 
       - name: Verify complete publication on npm
         env:
           TS_VERSION: ${{ needs.check-ts.outputs.ts_version }}
+          RELEASE_SHA: ${{ needs.check.outputs.sha }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            uv run --quiet --script .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
+            env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
+              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
+              --version "$TS_VERSION" \
+              --expected-commit "$RELEASE_SHA" || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi

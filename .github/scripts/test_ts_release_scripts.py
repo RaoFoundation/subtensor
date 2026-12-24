@@ -35,25 +35,49 @@ class TsReleaseScriptsTest(unittest.TestCase):
     def test_check_ts_release_complete_and_incomplete(self) -> None:
         mod = load_check_ts_release()
 
-        def make_fixtures(version: str) -> tuple[dict[str, dict], dict[str, dict]]:
+        commit_a = "a" * 40
+        commit_b = "b" * 40
+
+        def make_fixtures(
+            version: str,
+            *,
+            commit: str = commit_a,
+            workflow_path: str = ".github/workflows/release-train.yml",
+            include_git_head: bool = True,
+        ) -> tuple[dict[str, dict], dict[str, dict]]:
             docs, stmts = {}, {}
             for pkg in mod.PACKAGES:
                 digest = hashlib.sha512(f"{pkg}@{version}".encode()).digest()
                 att_url = f"https://registry.npmjs.org/-/npm/v1/attestations/{pkg}@{version}"
-                docs[f"https://registry.npmjs.org/{pkg.replace('/', '%2F')}/{version}"] = {
+                meta = {
                     "name": pkg,
                     "version": version,
                     "dist": {"integrity": "sha512-" + base64.b64encode(digest).decode(), "attestations": {"url": att_url}},
                 }
+                if include_git_head:
+                    meta["gitHead"] = commit
+                docs[f"https://registry.npmjs.org/{pkg.replace('/', '%2F')}/{version}"] = meta
                 docs[att_url] = {"attestations": [{"predicateType": mod.SLSA_PREDICATE_TYPE, "bundle": {"id": pkg}}]}
                 stmts[pkg] = {
                     "_type": "https://in-toto.io/Statement/v1",
                     "predicateType": mod.SLSA_PREDICATE_TYPE,
                     "subject": [{"name": f"pkg:npm/{quote(pkg, safe='/')}@{version}", "digest": {"sha512": digest.hex()}}],
-                    "predicate": {"buildDefinition": {"externalParameters": {"workflow": {
-                        "repository": f"https://github.com/{mod.REPOSITORY}",
-                        "path": ".github/workflows/release-train.yml",
-                    }}}},
+                    "predicate": {
+                        "buildDefinition": {
+                            "externalParameters": {
+                                "workflow": {
+                                    "repository": f"https://github.com/{mod.REPOSITORY}",
+                                    "path": workflow_path,
+                                }
+                            },
+                            "resolvedDependencies": [
+                                {
+                                    "uri": f"git+https://github.com/{mod.REPOSITORY}@refs/heads/main",
+                                    "digest": {"gitCommit": commit},
+                                }
+                            ],
+                        }
+                    },
                 }
             return docs, stmts
 
@@ -82,9 +106,51 @@ class TsReleaseScriptsTest(unittest.TestCase):
         rc_docs, rc_stmts = make_fixtures("0.1.0-rc.1")
         with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: rc_stmts[b["id"]]):
             self.assertEqual(
-                len(mod.check_release(version="0.1.0-rc.1", allow_prerelease=True, environment="testnet", get_json=rc_docs.get)),
+                len(mod.check_release(version="0.1.0-rc.1", allow_prerelease=True, environment="testnet", expected_commit=commit_a, get_json=rc_docs.get)),
                 5,
             )
+
+        # H1: Mixed commits across the 5 packages must fail closed.
+        mixed_stmts = json.loads(json.dumps(stmts))
+        mixed_docs = json.loads(json.dumps(docs))
+        mixed_stmts["@bittensor/sdk"]["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"] = commit_b
+        mixed_docs["https://registry.npmjs.org/@bittensor%2Fsdk/0.1.0"]["gitHead"] = commit_b
+        with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: mixed_stmts[b["id"]]):
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version="0.1.0", get_json=mixed_docs.get)
+
+        # H1: Wrong expected_commit must fail closed; matching expected_commit passes.
+        with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: stmts[b["id"]]):
+            self.assertEqual(len(mod.check_release(version="0.1.0", expected_commit=commit_a, get_json=docs.get)), 5)
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version="0.1.0", expected_commit=commit_b, get_json=docs.get)
+            with self.assertRaises(ValueError):
+                mod.check_release(version="0.1.0", expected_commit="not-a-sha", get_json=docs.get)
+
+        # H1: Watcher (running on main=commit_b) resuming release-train (commit_a) succeeds when gitHead=commit_a.
+        hybrid_stmts = json.loads(json.dumps(stmts))
+        hybrid_stmts["@bittensor/sdk"]["predicate"]["buildDefinition"]["externalParameters"]["workflow"]["path"] = ".github/workflows/watch-mainnet-release.yml"
+        hybrid_stmts["@bittensor/sdk"]["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"] = commit_b
+        with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: hybrid_stmts[b["id"]]):
+            self.assertEqual(len(mod.check_release(version="0.1.0", expected_commit=commit_a, get_json=docs.get)), 5)
+
+        # H1: Watcher provenance without package gitHead must fail closed.
+        no_head_docs, no_head_stmts = make_fixtures(
+            "0.1.0",
+            commit=commit_b,
+            workflow_path=".github/workflows/watch-mainnet-release.yml",
+            include_git_head=False,
+        )
+        with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: no_head_stmts[b["id"]]):
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version="0.1.0", get_json=no_head_docs.get)
+
+        # F-05: Cross-origin dist.attestations.url must fail closed.
+        evil_docs = json.loads(json.dumps(docs))
+        evil_docs["https://registry.npmjs.org/@bittensor%2Fsdk/0.1.0"]["dist"]["attestations"]["url"] = "https://evil.example/att"
+        with mock.patch.object(mod, "_verify_dsse", side_effect=lambda b, *_: stmts[b["id"]]):
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version="0.1.0", get_json=evil_docs.get)
 
     def test_prepare_relabel_and_publish_flow(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -308,6 +374,72 @@ exit 2
             self.assertIn("bittensor-sdk-darwin-x64-0.1.0.tgz --access public --provenance", publish_calls[2])
             self.assertIn("bittensor-sdk-0.1.0.tgz --access public --provenance", publish_calls[3])
 
+
+    def test_source_package_json_keeps_private_and_node_glob(self) -> None:
+        pkg = json.loads((REPO_ROOT / "sdk" / "bittensor-ts" / "package.json").read_text())
+        self.assertTrue(pkg.get("private"))
+        self.assertEqual(pkg.get("publishConfig", {}).get("access"), "public")
+        self.assertIn("*.node", pkg.get("files", []))
+
+    def test_relabel_fails_when_native_loader_version_marker_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            in_dir = root / "in"
+            out_dir = root / "out"
+            in_dir.mkdir()
+            entries = []
+            for name in (
+                "@bittensor/sdk-linux-x64-gnu",
+                "@bittensor/sdk-linux-arm64-gnu",
+                "@bittensor/sdk-darwin-arm64",
+                "@bittensor/sdk-darwin-x64",
+                "@bittensor/sdk",
+            ):
+                slug = name.lstrip("@").replace("/", "-")
+                filename = f"{slug}-0.1.0.tgz"
+                pkg_json = {"name": name, "version": "0.1.0", "publishConfig": {"access": "public"}}
+                if name == "@bittensor/sdk":
+                    pkg_json["optionalDependencies"] = {
+                        "@bittensor/sdk-linux-x64-gnu": "0.1.0",
+                        "@bittensor/sdk-linux-arm64-gnu": "0.1.0",
+                        "@bittensor/sdk-darwin-arm64": "0.1.0",
+                        "@bittensor/sdk-darwin-x64": "0.1.0",
+                    }
+                tgz = in_dir / filename
+                with tarfile.open(tgz, "w:gz") as tf:
+                    raw = json.dumps(pkg_json).encode()
+                    info = tarfile.TarInfo("package/package.json")
+                    info.size = len(raw)
+                    tf.addfile(info, __import__("io").BytesIO(raw))
+                    if name == "@bittensor/sdk":
+                        loader = b"// no version guard here\nmodule.exports = {}\n"
+                        linfo = tarfile.TarInfo("package/native.cjs")
+                        linfo.size = len(loader)
+                        tf.addfile(linfo, __import__("io").BytesIO(loader))
+                entries.append(
+                    {
+                        "name": name,
+                        "version": "0.1.0",
+                        "platformArchABI": None if name == "@bittensor/sdk" else name.removeprefix("@bittensor/sdk-"),
+                        "filename": filename,
+                        "sha256": hashlib.sha256(tgz.read_bytes()).hexdigest(),
+                    }
+                )
+            (in_dir / "manifest.json").write_text(json.dumps({"schema": 1, "version": "0.1.0", "packages": entries}))
+            res = subprocess.run(
+                ["node", str(SCRIPTS_DIR / "relabel-ts-dist.cjs"), "--in-dir", str(in_dir), "--out-dir", str(out_dir), "--version", "0.1.0-rc.1"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("did not contain expected version guard tokens", res.stderr)
+
+    def test_watcher_workflow_invariants(self) -> None:
+        wf = (REPO_ROOT / ".github" / "workflows" / "watch-mainnet-release.yml").read_text()
+        self.assertIn('if [ "${INPUT_TS_ONLY:-false}" = true ]; then', wf)
+        self.assertIn("needs.check.outputs.release_needed == 'false'", wf)
+        self.assertIn('"$RUNNER_TEMP/install-tool.sh" wasm-pack wasm-bindgen wasm-opt', wf)
+        self.assertIn("--locked --script .github/scripts/check-ts-release.py", wf)
 
 if __name__ == "__main__":
     unittest.main()

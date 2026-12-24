@@ -23,6 +23,7 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
 const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/
+const COMMIT_SHA_RE = /^[0-9a-fA-F]{40}$/
 
 const EXPECTED_TARGETS = [
   {
@@ -78,6 +79,7 @@ function parseArgs(argv) {
     outDir: null,
     version: null,
     license: null,
+    commit: null,
     fallbackNpmDirs: false,
   }
   for (let i = 0; i < argv.length; i += 1) {
@@ -98,6 +100,9 @@ function parseArgs(argv) {
       case '--license':
         args.license = argv[++i]
         break
+      case '--commit':
+        args.commit = argv[++i]
+        break
       case '--fallback-npm-dirs':
         args.fallbackNpmDirs = true
         break
@@ -107,7 +112,7 @@ function parseArgs(argv) {
   }
   if (!args.sdkDir || !args.nativeDir || !args.outDir) {
     throw new Error(
-      'Usage: prepare-ts-dist.cjs --sdk-dir DIR --native-dir DIR --out-dir DIR [--version VER] [--license FILE]',
+      'Usage: prepare-ts-dist.cjs --sdk-dir DIR --native-dir DIR --out-dir DIR [--version VER] [--license FILE] [--commit SHA]',
     )
   }
   return args
@@ -303,9 +308,14 @@ function verifyMainTarball(tarballPath, packageName, version, expectedOptionalDe
 function updateNativeLoaderVersion(loaderPath, fromVersion, toVersion) {
   if (fromVersion === toVersion) return
   const source = fs.readFileSync(loaderPath, 'utf8')
+  const checkToken = `bindingPackageVersion !== '${fromVersion}'`
+  const msgToken = `expected ${fromVersion} but got`
+  if (!source.includes(checkToken) || !source.includes(msgToken)) {
+    throw new Error(`native.cjs did not contain expected version guard tokens for ${fromVersion}`)
+  }
   const updated = source
-    .replaceAll(`bindingPackageVersion !== '${fromVersion}'`, `bindingPackageVersion !== '${toVersion}'`)
-    .replaceAll(`expected ${fromVersion} but got`, `expected ${toVersion} but got`)
+    .replaceAll(checkToken, `bindingPackageVersion !== '${toVersion}'`)
+    .replaceAll(msgToken, `expected ${toVersion} but got`)
   fs.writeFileSync(loaderPath, updated)
 }
 
@@ -318,8 +328,9 @@ function main() {
 
   const rootPkgPath = path.join(sdkDir, 'package.json')
   const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'))
-  if (rootPkg.private) {
-    throw new Error(`${rootPkgPath} has "private": true; refusing to pack for npm`)
+  const commit = args.commit ? args.commit.toLowerCase() : null
+  if (commit !== null && !COMMIT_SHA_RE.test(commit)) {
+    throw new Error(`Invalid --commit SHA (expected 40-hex): ${args.commit}`)
   }
   if (rootPkg.publishConfig?.access !== 'public') {
     throw new Error(`${rootPkgPath} must declare publishConfig.access = "public"`)
@@ -381,7 +392,14 @@ function main() {
 
   try {
     const stagedRootPkg = structuredClone(rootPkg)
+    delete stagedRootPkg.private
+    if (Array.isArray(stagedRootPkg.files)) {
+      stagedRootPkg.files = stagedRootPkg.files.filter((entry) => !String(entry).endsWith('.node'))
+    }
     stagedRootPkg.version = version
+    if (commit) {
+      stagedRootPkg.gitHead = commit
+    }
 
     // Stage root package files cleanly (never copying any stray *.node files).
     fs.writeFileSync(
@@ -409,6 +427,12 @@ function main() {
       const platformPkgName = `${packageName}-${target.platformArchABI}`
       optionalDependencies[platformPkgName] = version
       const platformDir = path.join(npmDir, target.platformArchABI)
+      if (commit) {
+        const platPkgPath = path.join(platformDir, 'package.json')
+        const platPkg = JSON.parse(fs.readFileSync(platPkgPath, 'utf8'))
+        platPkg.gitHead = commit
+        fs.writeFileSync(platPkgPath, `${JSON.stringify(platPkg, null, 2)}\n`)
+      }
       const binaryFile = `${binaryName}.${target.platformArchABI}.node`
       fs.copyFileSync(path.join(nativeDir, binaryFile), path.join(platformDir, binaryFile))
       if (licensePath) {
@@ -453,6 +477,7 @@ function main() {
     const manifest = {
       schema: 1,
       version,
+      ...(commit ? { commit } : {}),
       packages: manifestEntries,
     }
     fs.writeFileSync(

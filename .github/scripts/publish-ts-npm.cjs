@@ -24,6 +24,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync, spawnSync } = require('node:child_process')
 
+const COMMIT_SHA_RE = /^[0-9a-fA-F]{40}$/
+
 const EXPECTED_ORDER = [
   '@bittensor/sdk-linux-x64-gnu',
   '@bittensor/sdk-linux-arm64-gnu',
@@ -36,10 +38,12 @@ function parseArgs(argv) {
   const args = {
     distDir: null,
     expectedVersion: null,
+    expectedCommit: null,
     tag: null,
     npmBin: 'npm',
     environment: 'mainnet',
     checkBin: null,
+    conflictRetryDelayMs: 2000,
     dryRun: false,
     allowOldNpm: false,
   }
@@ -50,6 +54,12 @@ function parseArgs(argv) {
         break
       case '--expected-version':
         args.expectedVersion = argv[++i]
+        break
+      case '--expected-commit':
+        args.expectedCommit = argv[++i]
+        break
+      case '--conflict-retry-delay-ms':
+        args.conflictRetryDelayMs = Number(argv[++i])
         break
       case '--tag':
         args.tag = argv[++i]
@@ -75,8 +85,17 @@ function parseArgs(argv) {
   }
   if (!args.distDir || !args.expectedVersion) {
     throw new Error(
-      'Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [--tag TAG] [--environment ENV] [--dry-run]',
+      'Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [--expected-commit SHA] [--tag TAG] [--environment ENV] [--dry-run]',
     )
+  }
+  if (args.expectedCommit !== null) {
+    if (!COMMIT_SHA_RE.test(args.expectedCommit)) {
+      throw new Error(`Invalid --expected-commit SHA (expected 40-hex): ${args.expectedCommit}`)
+    }
+    args.expectedCommit = args.expectedCommit.toLowerCase()
+  }
+  if (!Number.isFinite(args.conflictRetryDelayMs) || args.conflictRetryDelayMs < 0) {
+    throw new Error(`Invalid --conflict-retry-delay-ms: ${args.conflictRetryDelayMs}`)
   }
   return args
 }
@@ -90,6 +109,22 @@ function cleanNpmEnv() {
     env[key] = value
   }
   return env
+}
+
+function cleanCheckEnv(baseEnv) {
+  const env = {}
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (/^(?:actions_id_token_request_(?:url|token)|npm_token|node_auth_token|npm_config_.*_?authtoken|github_token|gh_token)$/i.test(key)) {
+      continue
+    }
+    env[key] = value
+  }
+  return env
+}
+
+function sleepSync(ms) {
+  if (ms <= 0) return
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
 function checkNpmVersion(npmBin, env, allowOldNpm) {
@@ -114,7 +149,7 @@ function sha256File(filePath) {
   return hash.digest('hex')
 }
 
-function verifyDist(distDir, expectedVersion) {
+function verifyDist(distDir, expectedVersion, expectedCommit) {
   const manifestPath = path.join(distDir, 'manifest.json')
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
   if (manifest.schema !== 1 || manifest.version !== expectedVersion) {
@@ -122,6 +157,16 @@ function verifyDist(distDir, expectedVersion) {
       `manifest.json version mismatch: expected ${expectedVersion}, got ${manifest.version}`,
     )
   }
+  const manifestCommit = manifest.commit ? String(manifest.commit).toLowerCase() : null
+  if (manifestCommit !== null && !COMMIT_SHA_RE.test(manifestCommit)) {
+    throw new Error(`Invalid commit in manifest.json: ${manifest.commit}`)
+  }
+  if (expectedCommit !== null && manifestCommit !== null && manifestCommit !== expectedCommit) {
+    throw new Error(
+      `manifest.json commit mismatch: expected ${expectedCommit}, got ${manifestCommit}`,
+    )
+  }
+  const resolvedCommit = expectedCommit ?? manifestCommit
   if (!Array.isArray(manifest.packages)) {
     throw new Error('manifest.json is missing packages array')
   }
@@ -160,6 +205,11 @@ function verifyDist(distDir, expectedVersion) {
     if (pkg.private || pkg.publishConfig?.access !== 'public') {
       throw new Error(`Tarball ${entry.filename} is not configured for public publish`)
     }
+    if (resolvedCommit !== null && String(pkg.gitHead ?? '').toLowerCase() !== resolvedCommit) {
+      throw new Error(
+        `Tarball ${entry.filename} gitHead (${pkg.gitHead}) does not match expected commit ${resolvedCommit}`,
+      )
+    }
     if (entry.name === '@bittensor/sdk') {
       const strayNode = entries.filter((e) => e.endsWith('.node'))
       if (strayNode.length > 0) {
@@ -174,7 +224,7 @@ function verifyDist(distDir, expectedVersion) {
       }
     }
   }
-  return manifest.packages
+  return { packages: manifest.packages, commit: resolvedCommit }
 }
 
 const PUBLISH_CONFLICT_RE =
@@ -192,15 +242,16 @@ function isNotFoundView(stdout, stderr) {
   )
 }
 
-function verifyPublishedProvenance(args, env, name, version) {
+function verifyPublishedProvenance(args, env, name, version, expectedCommit) {
   const checkArgs = ['--version', version, '--package', name, '--environment', args.environment]
   if (version.includes('-')) checkArgs.push('--allow-prerelease')
+  if (expectedCommit) checkArgs.push('--expected-commit', expectedCommit)
   if (env.npm_config_registry) checkArgs.push('--registry', env.npm_config_registry)
   const bin = args.checkBin || 'uv'
   const argv = args.checkBin
     ? checkArgs
-    : ['run', '--quiet', '--script', path.join(__dirname, 'check-ts-release.py'), ...checkArgs]
-  const result = spawnSync(bin, argv, { env, encoding: 'utf8' })
+    : ['run', '--quiet', '--locked', '--script', path.join(__dirname, 'check-ts-release.py'), ...checkArgs]
+  const result = spawnSync(bin, argv, { env: cleanCheckEnv(env), encoding: 'utf8' })
   if (result.error) throw result.error
   if (result.status !== 0) {
     const detail = (result.stderr || result.stdout || '').trim()
@@ -210,7 +261,7 @@ function verifyPublishedProvenance(args, env, name, version) {
   }
 }
 
-function isAlreadyPublished(args, env, name, version) {
+function isAlreadyPublished(args, env, name, version, expectedCommit) {
   const spec = `${name}@${version}`
   const result = spawnSync(args.npmBin, ['view', spec, '--json'], {
     env,
@@ -251,7 +302,12 @@ function isAlreadyPublished(args, env, name, version) {
       `npm view ${spec} --json returned unexpected package metadata (${meta.name}@${meta.version}); refusing to skip`,
     )
   }
-  verifyPublishedProvenance(args, env, name, version)
+  if (expectedCommit && String(meta.gitHead ?? '').toLowerCase() !== expectedCommit) {
+    throw new Error(
+      `${spec} is already published on npm from commit ${meta.gitHead ?? 'unknown'}, which does not match expected commit ${expectedCommit}`,
+    )
+  }
+  verifyPublishedProvenance(args, env, name, version, expectedCommit)
   return true
 }
 
@@ -266,12 +322,12 @@ function main() {
   const env = cleanNpmEnv()
 
   checkNpmVersion(args.npmBin, env, args.allowOldNpm)
-  const packages = verifyDist(distDir, args.expectedVersion)
+  const { packages, commit } = verifyDist(distDir, args.expectedVersion, args.expectedCommit)
 
   for (const entry of packages) {
     const spec = `${entry.name}@${entry.version}`
     const tarballPath = path.join(distDir, entry.filename)
-    if (isAlreadyPublished(args, env, entry.name, entry.version)) {
+    if (isAlreadyPublished(args, env, entry.name, entry.version, commit)) {
       console.log(`skipping ${spec}: already published on npm with verified provenance`)
       continue
     }
@@ -293,12 +349,29 @@ function main() {
       continue
     }
     if (!args.dryRun && PUBLISH_CONFLICT_RE.test(`${pub.stdout ?? ''}\n${pub.stderr ?? ''}`)) {
-      if (isAlreadyPublished(args, env, entry.name, entry.version)) {
+      const maxAttempts = 4
+      let recovered = false
+      let lastErr = null
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          if (isAlreadyPublished(args, env, entry.name, entry.version, commit)) {
+            recovered = true
+            break
+          }
+        } catch (err) {
+          lastErr = err
+        }
+        if (attempt < maxAttempts) {
+          sleepSync(args.conflictRetryDelayMs * attempt)
+        }
+      }
+      if (recovered) {
         console.log(`skipping ${spec}: published concurrently with verified provenance`)
         continue
       }
+      const detail = lastErr ? `: ${lastErr.message}` : ''
       throw new Error(
-        `npm publish reported existing version for ${spec}, but registry did not expose verified provenance`,
+        `npm publish reported existing version for ${spec}, but registry did not expose verified provenance${detail}`,
       )
     }
     throw new Error(`npm publish failed for ${spec} with status ${pub.status}`)

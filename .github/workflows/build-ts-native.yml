@@ -51,11 +51,15 @@ jobs:
             runner: ubuntu-latest
             image: quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
             max_glibc: "2.17"
+            max_glibcxx: "3.4.19"
+            max_cxxabi: "1.3.7"
           - target: aarch64-unknown-linux-gnu
             platform_abi: linux-arm64-gnu
             runner: ubuntu-24.04-arm
             image: quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
             max_glibc: "2.28"
+            max_glibcxx: "3.4.25"
+            max_cxxabi: "1.3.11"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -118,10 +122,12 @@ jobs:
                 "ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
             '
 
-      - name: Verify ELF linkage and glibc floor
+      - name: Verify ELF linkage and manylinux symbol floors
         env:
           PLATFORM_ABI: ${{ matrix.platform_abi }}
           MAX_GLIBC: ${{ matrix.max_glibc }}
+          MAX_GLIBCXX: ${{ matrix.max_glibcxx }}
+          MAX_CXXABI: ${{ matrix.max_cxxabi }}
         run: |
           set -euo pipefail
           addon="ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
@@ -132,12 +138,18 @@ jobs:
             echo "::error::unexpected external libssl/libcrypto/libudev linkage in $addon"
             exit 1
           fi
-          max_seen=$(objdump -T "$addon" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -n 1 || true)
-          echo "Max GLIBC symbol version in $addon: ${max_seen:-none} (limit: $MAX_GLIBC)"
-          if [ -n "$max_seen" ] && [ "$(printf '%s\n%s\n' "$MAX_GLIBC" "$max_seen" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]; then
-            echo "::error::$addon requires GLIBC_$max_seen, exceeding manylinux floor GLIBC_$MAX_GLIBC"
-            exit 1
-          fi
+          check_sym_floor() {
+            local prefix="$1" limit="$2" max_seen
+            max_seen=$(objdump -T "$addon" | grep -oE "${prefix}_[0-9]+(\.[0-9]+)+" | sed "s/${prefix}_//" | sort -V | tail -n 1 || true)
+            echo "Max ${prefix} symbol version in $addon: ${max_seen:-none} (limit: $limit)"
+            if [ -n "$max_seen" ] && [ "$(printf '%s\n%s\n' "$limit" "$max_seen" | sort -V | tail -n 1)" != "$limit" ]; then
+              echo "::error::$addon requires ${prefix}_$max_seen, exceeding manylinux floor ${prefix}_$limit"
+              exit 1
+            fi
+          }
+          check_sym_floor GLIBC "$MAX_GLIBC"
+          check_sym_floor GLIBCXX "$MAX_GLIBCXX"
+          check_sym_floor CXXABI "$MAX_CXXABI"
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

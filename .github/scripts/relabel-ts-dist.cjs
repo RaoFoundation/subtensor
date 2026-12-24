@@ -14,6 +14,7 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
 const PRERELEASE_RE = /^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$/
+const COMMIT_SHA_RE = /^[0-9a-fA-F]{40}$/
 const EXPECTED_ORDER = [
   '@bittensor/sdk-linux-x64-gnu',
   '@bittensor/sdk-linux-arm64-gnu',
@@ -67,6 +68,10 @@ function main() {
   if (JSON.stringify(names) !== JSON.stringify(EXPECTED_ORDER)) {
     throw new Error(`Unexpected manifest package order: ${JSON.stringify(names)}`)
   }
+  const commit = inputManifest.commit ?? null
+  if (commit !== null && (typeof commit !== 'string' || !COMMIT_SHA_RE.test(commit))) {
+    throw new Error(`Invalid commit in input manifest.json: ${commit}`)
+  }
   const baseVersion = inputManifest.version
   if (!args.version.startsWith(`${baseVersion}-`)) {
     throw new Error(`RC version ${args.version} does not match stable base version ${baseVersion}`)
@@ -91,6 +96,9 @@ function main() {
       if (pkg.name !== entry.name || pkg.version !== baseVersion) {
         throw new Error(`Unexpected package metadata in ${entry.filename}: ${pkg.name}@${pkg.version}`)
       }
+      if (commit !== null && String(pkg.gitHead ?? '').toLowerCase() !== commit.toLowerCase()) {
+        throw new Error(`Package ${entry.filename} gitHead (${pkg.gitHead}) != manifest commit (${commit})`)
+      }
       pkg.version = args.version
       if (entry.name === '@bittensor/sdk') {
         if (!pkg.optionalDependencies || typeof pkg.optionalDependencies !== 'object') {
@@ -106,11 +114,16 @@ function main() {
         }
         const loaderPath = path.join(pkgDir, 'native.cjs')
         const loader = fs.readFileSync(loaderPath, 'utf8')
+        const checkToken = `bindingPackageVersion !== '${baseVersion}'`
+        const msgToken = `expected ${baseVersion} but got`
+        if (!loader.includes(checkToken) || !loader.includes(msgToken)) {
+          throw new Error(`native.cjs did not contain expected version guard tokens for ${baseVersion}`)
+        }
         fs.writeFileSync(
           loaderPath,
           loader
-            .replaceAll(`bindingPackageVersion !== '${baseVersion}'`, `bindingPackageVersion !== '${args.version}'`)
-            .replaceAll(`expected ${baseVersion} but got`, `expected ${args.version} but got`),
+            .replaceAll(checkToken, `bindingPackageVersion !== '${args.version}'`)
+            .replaceAll(msgToken, `expected ${args.version} but got`),
         )
       }
       fs.writeFileSync(pkgJsonPath, `${JSON.stringify(pkg, null, 2)}\n`)
@@ -135,7 +148,7 @@ function main() {
 
     fs.writeFileSync(
       path.join(outDir, 'manifest.json'),
-      `${JSON.stringify({ schema: 1, version: args.version, packages: outPackages }, null, 2)}\n`,
+      `${JSON.stringify({ schema: 1, version: args.version, ...(commit ? { commit: commit.toLowerCase() } : {}), packages: outPackages }, null, 2)}\n`,
     )
   } finally {
     fs.rmSync(stageRoot, { recursive: true, force: true })

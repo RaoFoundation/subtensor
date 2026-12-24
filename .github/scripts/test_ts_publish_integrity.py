@@ -225,5 +225,105 @@ class PublishTsIntegrityTest(unittest.TestCase):
             thread.join(timeout=5)
 
 
+    def test_strips_oidc_and_token_env_for_provenance_checker(self) -> None:
+        leaked = self.root / "env-check.txt"
+        inspector = write_mock_check(
+            self.root,
+            "inspect-env",
+            f'printf "%s|%s|%s|%s\\n" "${{ACTIONS_ID_TOKEN_REQUEST_URL:-}}" "${{ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}}" "${{NPM_TOKEN:-}}" "${{GITHUB_TOKEN:-}}" > "{leaked}"\nexit 0\n',
+        )
+        meta = json.dumps({"name": self.first["name"], "version": "0.1.0"})
+        mock_npm = write_mock_npm(
+            self.root,
+            f'if [ "$1" = "view" ] && [ "$2" = "{self.first["name"]}@0.1.0" ]; then\n'
+            f"  printf '%s\\n' '{meta}'; exit 0\n"
+            'elif [ "$1" = "view" ]; then\n'
+            '  echo "npm error code E404" >&2; exit 1\n'
+            'elif [ "$1" = "publish" ]; then\n'
+            '  exit 0\nfi\nexit 2\n',
+        )
+        env = dict(
+            os.environ,
+            ACTIONS_ID_TOKEN_REQUEST_URL="https://oidc.example/token",
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN="secret-oidc-token",
+            NPM_TOKEN="secret-npm-token",
+            GITHUB_TOKEN="secret-gh-token",
+        )
+        res = self.run_publish(mock_npm, check_bin=inspector, env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(leaked.read_text().strip(), "|||")
+
+    def test_conflict_race_retries_with_backoff_until_provenance_visible(self) -> None:
+        counter = self.root / "view-count"
+        raced_meta = json.dumps({"name": self.first["name"], "version": "0.1.0"})
+        mock_npm = write_mock_npm(
+            self.root,
+            'if [ "$1" = "view" ]; then\n'
+            f'  if [ "$2" = "{self.first["name"]}@0.1.0" ] && [ -f "{counter}" ]; then\n'
+            f'    n=$(cat "{counter}")\n'
+            f'    echo $((n + 1)) > "{counter}"\n'
+            '    if [ "$n" -ge 2 ]; then\n'
+            f"      printf '%s\\n' '{raced_meta}'; exit 0\n"
+            '    fi\n'
+            '  fi\n'
+            '  echo "npm error code E404" >&2; exit 1\nfi\n'
+            'if [ "$1" = "publish" ]; then\n'
+            f'  if [[ "$2" == *"{self.first["filename"]}" ]]; then\n'
+            f'    echo 0 > "{counter}"; echo "npm error code EPUBLISHCONFLICT" >&2; exit 1\n'
+            '  fi\n'
+            '  exit 0\nfi\nexit 2\n',
+        )
+        res = self.run_publish(mock_npm, "--conflict-retry-delay-ms", "1")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("published concurrently with verified provenance", res.stdout)
+
+    def test_rejects_mismatched_git_head_on_expected_commit(self) -> None:
+        commit_a = "a" * 40
+        commit_b = "b" * 40
+        dist2 = self.root / "dist-commit"
+        dist2.mkdir()
+        entries = []
+        for name in PACKAGES:
+            slug = name.lstrip("@").replace("/", "-")
+            filename = f"{slug}-0.1.0.tgz"
+            pkg_json: dict = {"name": name, "version": "0.1.0", "gitHead": commit_a, "publishConfig": {"access": "public"}}
+            if name == "@bittensor/sdk":
+                pkg_json["optionalDependencies"] = {p: "0.1.0" for p in PACKAGES[:-1]}
+            raw = json.dumps(pkg_json).encode()
+            tgz = dist2 / filename
+            with tarfile.open(tgz, "w:gz") as tf:
+                info = tarfile.TarInfo("package/package.json")
+                info.size = len(raw)
+                tf.addfile(info, io.BytesIO(raw))
+            entries.append({"name": name, "version": "0.1.0", "filename": filename, "sha256": hashlib.sha256(tgz.read_bytes()).hexdigest()})
+        (dist2 / "manifest.json").write_text(json.dumps({"schema": 1, "version": "0.1.0", "commit": commit_a, "packages": entries}))
+        wrong_meta = json.dumps({"name": PACKAGES[0], "version": "0.1.0", "gitHead": commit_b})
+        mock_npm = write_mock_npm(
+            self.root,
+            f'if [ "$1" = "view" ] && [ "$2" = "{PACKAGES[0]}@0.1.0" ]; then\n'
+            f"  printf '%s\\n' '{wrong_meta}'; exit 0\n"
+            'fi\necho "npm error code E404" >&2; exit 1\n',
+        )
+        res = subprocess.run(
+            [
+                "node",
+                str(SCRIPTS_DIR / "publish-ts-npm.cjs"),
+                "--dist-dir",
+                str(dist2),
+                "--expected-version",
+                "0.1.0",
+                "--expected-commit",
+                commit_a,
+                "--npm-bin",
+                str(mock_npm),
+                "--check-bin",
+                str(self.check_ok),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("does not match expected commit", res.stderr)
+
 if __name__ == "__main__":
     unittest.main()

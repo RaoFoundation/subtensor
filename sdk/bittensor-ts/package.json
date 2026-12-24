@@ -1,6 +1,7 @@
 {
   "name": "@bittensor/sdk",
   "version": "0.1.0",
+  "private": true,
   "description": "bittensor-ts: the TypeScript SDK backed by the monorepo's bittensor-core Rust SDK",
   "license": "Apache-2.0",
   "publishConfig": {
@@ -55,6 +56,7 @@
     "!dist/**/*.map",
     "native.cjs",
     "native.generated.d.ts",
+    "*.node",
     "README.md",
     "SHARED_POLICY.md"
   ],

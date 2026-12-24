@@ -1048,6 +1048,9 @@ jobs:
         run: |
           python3 .github/scripts/test_announce_summary.py
           python3 .github/scripts/test_python_release_source.py
+          python3 .github/scripts/test_ts_release_scripts.py
+          python3 .github/scripts/test_ts_publish_integrity.py
+          bash .github/scripts/test-release-train-enactment-state.sh
 
       - name: Compare versions with the base
         id: versions

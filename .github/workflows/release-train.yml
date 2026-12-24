@@ -983,13 +983,13 @@ jobs:
         run: |
           set -euo pipefail
           version=$(jq -er '.version' sdk/bittensor-ts/package.json)
-          is_private=$(jq -r '.private // false' sdk/bittensor-ts/package.json)
+          access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
           needed=false
           rc_needed=false
           if [ "$ENABLE_NPM_PUBLISH" != "true" ] && [ "$ENABLE_NPM_RC" != "true" ]; then
             echo "ENABLE_NPM_PUBLISH and ENABLE_NPM_RC are not 'true'; skipping npm TS SDK build."
-          elif [ "$is_private" = "true" ]; then
-            echo "::warning::sdk/bittensor-ts/package.json is private; skipping npm TS SDK build."
+          elif [ "$access" != "public" ]; then
+            echo "::warning::sdk/bittensor-ts/package.json does not declare publishConfig.access=public; skipping npm TS SDK build."
           else
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
               || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
@@ -998,7 +998,7 @@ jobs:
             : "${chain:?could not read the mainnet spec_version}"
             if [ "$SPEC" -le "$chain" ]; then
               echo "spec $SPEC is not newer than mainnet's $chain; this train publishes no TypeScript SDK."
-            elif uv run --quiet --script .github/scripts/check-ts-release.py --version "$version"; then
+            elif uv run --quiet --locked --script .github/scripts/check-ts-release.py --version "$version"; then
               echo "::warning::@bittensor/sdk $version and all 4 platform packages are already on npm, so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
             else
               status=$?
@@ -1102,7 +1102,8 @@ jobs:
             --native-dir ts-native-artifacts \
             --out-dir ts-dist \
             --license LICENSE \
-            --version "$TS_VERSION"
+            --version "$TS_VERSION" \
+            --commit "$GITHUB_SHA"
 
       - name: Smoke-test clean consumer tarball install (Node + browser)
         env:
@@ -1215,8 +1216,32 @@ jobs:
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir rc-ts-dist \
             --expected-version "$RC_VERSION" \
+            --expected-commit "$GITHUB_SHA" \
             --tag next \
             --environment testnet
+      - name: Verify complete rc publication on npm
+        env:
+          RC_VERSION: ${{ needs.stable-ts-plan.outputs.version }}-rc.${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            status=0
+            env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
+              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
+              --version "$RC_VERSION" \
+              --allow-prerelease \
+              --environment testnet \
+              --expected-commit "$GITHUB_SHA" || status=$?
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 12 ]; then
+              echo "npm registry does not expose all 5 rc packages yet (attempt $attempt/12); retrying."
+              sleep 10
+            fi
+          done
+          echo "npm did not expose all 5 rc packages at $RC_VERSION within two minutes."
+          exit 1
 
   # ------------------------------------------------------------------
   # Stage 3: mainnet — the human gate, approved once.
@@ -1889,13 +1914,16 @@ jobs:
         if: steps.wait.outputs.live == 'true'
         run: |
           set -euo pipefail
-          is_private=$(jq -r '.private // false' sdk/bittensor-ts/package.json)
-          [ "$is_private" != "true" ] || { echo "sdk/bittensor-ts/package.json is private"; exit 1; }
+          access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
+          [ "$access" = "public" ] || { echo "sdk/bittensor-ts/package.json must declare publishConfig.access=public"; exit 1; }
           version=$(jq -er '.version' sdk/bittensor-ts/package.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
           should_upload=true
-          if uv run --quiet --script .github/scripts/check-ts-release.py --version "$version"; then
+          if env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
+              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
+              --version "$version" \
+              --expected-commit "$GITHUB_SHA"; then
             echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
             should_upload=false
           else
@@ -1966,7 +1994,8 @@ jobs:
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION"
+            --expected-version "$TS_VERSION" \
+            --expected-commit "$GITHUB_SHA"
 
       - name: Verify complete publication on npm
         if: steps.state.outputs.should_upload == 'true'
@@ -1976,7 +2005,10 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            uv run --quiet --script .github/scripts/check-ts-release.py --version "$TS_VERSION" || status=$?
+            env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
+              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
+              --version "$TS_VERSION" \
+              --expected-commit "$GITHUB_SHA" || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi
