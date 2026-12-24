@@ -130,6 +130,9 @@ def tusd_amount(value: Money, *, allow_all: bool = False) -> str:
         raise BittensorError(
             f"tUSD amount must be non-negative with at most 9 decimals, got {value!r}."
         )
+    # The chain keeps tUSD in 64 bits: a larger amount would wrap or fail far from here.
+    if units > 2**64 - 1:
+        raise BittensorError(f"tUSD amount is above what the chain can hold, got {value!r}.")
     return format(amount.normalize(), "f")
 
 

@@ -636,4 +636,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (39, 57): ErrorInfo('Rails', 'SetChangePending', 'A change of the validator set to the portal is not delivered yet: the portal would not know the heir.'),
     (39, 58): ErrorInfo('Rails', 'AlreadyRetired', 'The epochs to retire are not above the ones retired before.'),
     (39, 59): ErrorInfo('Rails', 'InvalidAuthority', "A bridge validator's key is the zero address, or is in the set twice."),
+    (39, 60): ErrorInfo('Rails', 'TooManyTaoBridges', 'Canonical TAO is registered on as many bridges as the hub reports its totals to ([`crate::types::MAX_TAO_BRIDGES`]).'),
 }

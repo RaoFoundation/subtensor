@@ -813,6 +813,17 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
     setMinimumText('');
   }, [receiving]);
   const typedMinimum = minimumText.trim() === '' ? null : parseAmount(minimumText, 9);
+  // The minimum that the review showed: a quote refreshed on the review screen does not
+  // change what the transaction carries without the person seeing it.
+  const [reviewedMinimum, setReviewedMinimum] = useState<bigint | null>(null);
+  const liveMinimum =
+    quote.state === 'ready'
+      ? (typedMinimum ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS))
+      : null;
+  useEffect(() => {
+    if (screen !== 'review') setReviewedMinimum(null);
+    else if (reviewedMinimum === null && liveMinimum !== null) setReviewedMinimum(liveMinimum);
+  }, [screen, liveMinimum, reviewedMinimum]);
   const badMinimum = minimumText.trim() !== '' && typedMinimum === null;
   const ready = Boolean(mode === 'credits' ? service : mode === 'tusd' ? tusdAccount : token);
   // A market that takes sales only can still be sold, not bought.
@@ -867,7 +878,20 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
 
   const submit = async () => {
     if (!trade || quote.state !== 'ready') return;
-    const minOut = typedMinimum ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS);
+    const minOut =
+      reviewedMinimum ?? typedMinimum ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS);
+    // A minimum of nothing protects nothing: the person sets one, or the quote gives one.
+    if (minOut <= BigInt(0)) {
+      setAppError(
+        toAppError(
+          Object.assign(new Error('The minimum to receive is zero: set a minimum first.'), {
+            code: 'ZERO_MINIMUM',
+          }),
+        ),
+      );
+      setScreen('form');
+      return;
+    }
     const payLabel = `${formatAmount(trade.amountWallet, effectiveSide === 'buy' ? STABLE_DECIMALS : 9)} ${trade.payUnit}`;
     const receiveLabel = `about ${formatUnits9(quote.amountOut, trade.receiveDigits)} ${trade.receiveUnit}`;
 
@@ -1032,7 +1056,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           ),
           payUnit: trade.payUnit,
           receiveOut: quote.amountOut,
-          receiveMin: typedMinimum ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS),
+          receiveMin:
+            reviewedMinimum ?? typedMinimum ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS),
           receiveUnit: trade.receiveUnit,
           receiveDigits: trade.receiveDigits,
           route: trade.route,

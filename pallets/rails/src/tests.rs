@@ -620,6 +620,34 @@ fn a_lower_threshold_releases_an_order_that_waits() {
     });
 }
 
+/// The hub reports the totals of sTAO to at most `MAX_TAO_BRIDGES` bridges, so it lists
+/// the token on no more.
+#[test]
+fn stao_is_registered_on_no_more_bridges_than_the_totals_reach() {
+    new_test_ext().execute_with(|| {
+        crate::Tokens::<Test>::remove(BASE, SpokeAsset::Tao);
+        let info = crate::TokenInfo {
+            address: wallet(),
+            name: Default::default(),
+            symbol: Default::default(),
+        };
+        for bridge in 0..crate::MAX_TAO_BRIDGES {
+            crate::Tokens::<Test>::insert(1_000 + bridge, SpokeAsset::Tao, info.clone());
+        }
+        assert_noop!(
+            Rails::register_token(RuntimeOrigin::root(), BASE, SpokeAsset::Tao, wallet()),
+            Error::<Test>::TooManyTaoBridges
+        );
+        crate::Tokens::<Test>::remove(1_000, SpokeAsset::Tao);
+        assert_ok!(Rails::register_token(
+            RuntimeOrigin::root(),
+            BASE,
+            SpokeAsset::Tao,
+            wallet()
+        ));
+    });
+}
+
 /// A skipped order leaves nothing behind: its votes, voters and bodies go with it.
 #[test]
 fn a_skipped_order_leaves_no_votes_behind() {
@@ -662,6 +690,17 @@ fn the_last_validator_cannot_be_removed() {
         assert_noop!(
             Rails::remove_bridge_authority(RuntimeOrigin::root(), validator(0)),
             Error::<Test>::LastAuthority
+        );
+    });
+}
+
+/// No set of validators gives way to an empty one: the portals would refuse its change.
+#[test]
+fn a_set_does_not_give_way_to_an_empty_one() {
+    new_test_ext().execute_with(|| {
+        assert_noop!(
+            Rails::change_authorities(Default::default(), 0),
+            Error::<Test>::InvalidThreshold
         );
     });
 }

@@ -507,7 +507,9 @@ impl IntentCall {
             || operation == "AdminUtils.sudo_set_subnet_gamma_emission_whitelisted"
                 && matches!(field(&params, "whitelisted")?, Value::Bool(false))
             || function == "swap_hotkey" && matches!(field(&params, "netuid")?, Value::Null);
-        let global = scope.is_empty() && !all;
+        // An exit leaves the chain whatever subnet it names: a subnet allowlist alone does
+        // not allow it.
+        let global = (scope.is_empty() || operation == "Rails.bridge_out") && !all;
         let constructor = if global {
             Self::trusted_global
         } else {
@@ -992,6 +994,33 @@ mod tests {
         assert_eq!(policy.check(&call, None).len(), 2);
         assert!(!call.security.raw);
         assert!(IntentCall::operation("Balances.force_transfer", record(&[])).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_exit_to_an_alpha_token_is_global() -> Result<(), CoreError> {
+        let call = IntentCall::operation(
+            "Rails.bridge_out",
+            record(&[
+                ("bridge", Value::Int(1)),
+                ("source", Value::str("Tusd")),
+                ("amount", Value::Int(500)),
+                (
+                    "destination",
+                    record(&[(
+                        "Alpha",
+                        record(&[("netuid", Value::Int(7)), ("to", Value::str("0x00"))]),
+                    )]),
+                ),
+                ("min_out", Value::Int(1)),
+            ]),
+        )?;
+        assert!(call.security.global);
+        let policy = Policy {
+            allowed_netuids: Some([7].into_iter().collect()),
+            ..Default::default()
+        };
+        assert!(!policy.check(&call, None).is_empty());
         Ok(())
     }
 

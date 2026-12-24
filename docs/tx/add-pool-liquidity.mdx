@@ -18,7 +18,7 @@ must be worth at least $10 (`MIN_BIN_VALUE`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L505-L515) |
+| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L506-L516) |
 
 ## Parameters
 
@@ -71,7 +71,7 @@ result = sub.execute_tool("add_pool_liquidity", {...}, wallet)
 
 ## On-chain implementation
 
-`LiquidityBook.add_liquidity` — [`pallets/liquidity-book/src/lib.rs#L507`](/code/pallets/liquidity-book/src/lib.rs#L505-L515):
+`LiquidityBook.add_liquidity` — [`pallets/liquidity-book/src/lib.rs#L508`](/code/pallets/liquidity-book/src/lib.rs#L506-L516):
 
 ```rust
 #[pallet::call_index(0)]
@@ -87,6 +87,6 @@ pub fn add_liquidity(
 }
 ```
 
-Delegates to [`do_add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L832).
+Delegates to [`do_add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L833).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

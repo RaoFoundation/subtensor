@@ -694,7 +694,7 @@ class LiquidityBook:
     RecentFlow = Item('LiquidityBook', 'RecentFlow', 'Flow')
     Accumulator = Item('LiquidityBook', 'Accumulator', 'PriceAccumulator')
     OracleGuard = Item('LiquidityBook', 'OracleGuard', 'Permill')
-    DepositedInBlock = Item('LiquidityBook', 'DepositedInBlock', '(u32, u64, u64)')
+    CapReserves = Item('LiquidityBook', 'CapReserves', '(u32, u64, u64)')
 
 class Rails:
     Guardian = Item('Rails', 'Guardian', 'AccountId32')
@@ -759,6 +759,7 @@ class Rails:
     EarlyMarketBlocks = Item('Rails', 'EarlyMarketBlocks', 'u64')
     EarlyNetuidLimits = Item('Rails', 'EarlyNetuidLimits', '(u64, Option<TusdBalance>)')
     MarketWalk = Item('Rails', 'MarketWalk', 'u16')
+    TokenRenamedAt = Item('Rails', 'TokenRenamedAt', 'u32')
     AlphaTokenCode = Item('Rails', 'AlphaTokenCode', 'H256')
     BasketRulesOf = Item('Rails', 'BasketRulesOf', 'BasketRules')
     ValidatorBaskets = Item('Rails', 'ValidatorBaskets', 'u16')

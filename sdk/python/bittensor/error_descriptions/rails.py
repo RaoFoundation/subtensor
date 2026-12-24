@@ -307,6 +307,10 @@ DESCRIPTIONS: dict[str, str] = {
     "InvalidAuthority": (
         "A bridge validator's key is the zero address, or is in the set twice. Nothing changed."
     ),
+    "TooManyTaoBridges": (
+        "sTAO is registered on as many bridges as the hub reports its totals to "
+        "(MAX_TAO_BRIDGES): another bridge would hold a token whose rate never moves."
+    ),
     "TooFarFromPrice": (
         "The bin is further from the pool's price than a deposit may be: a quarter of the "
         "pool's list of bins. Deposit nearer the price."

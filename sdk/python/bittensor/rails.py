@@ -331,6 +331,11 @@ def encode_owed(to: str) -> str:
     return _call("owed(address)", ["address"], [to_checksum_address(to)])
 
 
+def encode_is_sanctioned(account: str) -> str:
+    """``Portal.isSanctioned``: whether the portal's AML oracle lists ``account``."""
+    return _call("isSanctioned(address)", ["address"], [to_checksum_address(account)])
+
+
 def encode_owed_in(to: str, coin: int) -> str:
     """``Portal.owedIn``: what of it is owed in coin number ``coin``: 0 for the coin that
     ``to`` chose at the vault, 1.. for the vault's coins."""

@@ -595,6 +595,44 @@ fn a_deposit_in_the_block_of_a_swap_does_not_raise_its_cap() {
     });
 }
 
+/// A deposit taken out again in its own block leaves the caps as they were: the deposit
+/// does not count, and neither does it count against the liquidity that stood before.
+#[test]
+fn a_deposit_withdrawn_in_its_block_does_not_lower_the_cap() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        assert_ok!(Pool::set_swap_caps(
+            RuntimeOrigin::root(),
+            crate::SwapCaps {
+                per_swap: Permill::from_percent(10),
+                per_window: Permill::one(),
+                window: 300,
+            }
+        ));
+        fund(BOB);
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(active + 1, 100 * UNIT, 0)]),
+            active,
+            0
+        ));
+        let shares = crate::Positions::<Test>::get(BOB, active + 1);
+        assert_ok!(Pool::remove_liquidity(
+            RuntimeOrigin::signed(BOB),
+            vec![(active + 1, shares)].try_into().unwrap(),
+            TaoBalance::from(0),
+            TusdBalance::from(0)
+        ));
+        // 12,000 tUSD of reach stood before the block: a swap of 1,000 fits its cap.
+        assert_ok!(Pool::do_swap_tusd_for_tao(
+            &BOB,
+            (1_000 * UNIT).into(),
+            TaoBalance::from(0)
+        ));
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
 #[test]
 fn tusd_dust_neither_holds_a_withdrawal_nor_the_pool() {
     new_test_ext().execute_with(|| {

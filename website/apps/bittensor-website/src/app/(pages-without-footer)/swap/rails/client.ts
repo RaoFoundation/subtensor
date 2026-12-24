@@ -463,8 +463,14 @@ export async function quote(
 }
 
 /** The order that a transaction sent, from its receipt. */
-function orderOf(logs: readonly {topics: readonly string[]; data: string}[]): bigint {
+function orderOf(
+  logs: readonly {address: string; topics: readonly string[]; data: string}[],
+  portal: string,
+): bigint {
   for (const log of logs) {
+    // Only the portal's own event: a token or another contract of the transaction could
+    // log an event of the same shape.
+    if (log.address.toLowerCase() !== portal.toLowerCase()) continue;
     const parsed = PORTAL.parseLog({topics: [...log.topics], data: log.data});
     if (parsed?.name === 'OrderSent') return parsed.args.nonce as bigint;
   }
@@ -518,7 +524,11 @@ export async function deposit(
     deadline(ttlSeconds),
   );
   const receipt = await sent.wait();
-  return {nonce: orderOf(receipt.logs), hash: receipt.hash, block: receipt.blockNumber};
+  return {
+    nonce: orderOf(receipt.logs, rails.config.contracts!.portal),
+    hash: receipt.hash,
+    block: receipt.blockNumber,
+  };
 }
 
 /** Burns `amount` of a canonical token and orders `target`. */
@@ -534,7 +544,11 @@ export async function sell(
   const contract = new Contract(token.address, TOKEN_ABI, signer);
   const sent = await contract.sell(amount, destinationOf(target), minOut, deadline(ttlSeconds));
   const receipt = await sent.wait();
-  return {nonce: orderOf(receipt.logs), hash: receipt.hash, block: receipt.blockNumber};
+  return {
+    nonce: orderOf(receipt.logs, rails.config.contracts!.portal),
+    hash: receipt.hash,
+    block: receipt.blockNumber,
+  };
 }
 
 /** What the hub did with order `nonce`, and what the order delivered if it settled. */
@@ -568,19 +582,29 @@ export async function findAnswer(
         // The portal logs `Frozen` in the same transaction when it pays nothing.
         const receipt = await rails.spoke.getTransactionReceipt(log.transactionHash);
         let frozen = false;
-        // What of this payment the vault could not pay at once: the portal owes it.
-        let deferred = ZERO;
+        // What of this payment the vault did not pay at once: the portal owes it. A vault
+        // that is stopped or out of its release limit pays nothing or a part, and the
+        // portal logs no `PaymentDeferred` then: what was not paid is the credit less what
+        // `StablePaid` says reached the recipient in the same transaction.
+        let paid = ZERO;
+        const recipient = String(parsed.args.to).toLowerCase();
         for (const entry of receipt?.logs ?? []) {
           if (entry.address.toLowerCase() !== log.address.toLowerCase()) continue;
           const event = PORTAL.parseLog({topics: [...entry.topics], data: entry.data});
-          if (event?.name === 'Frozen' && event.args.nonce === parsed.args.nonce) frozen = true;
+          // A recipient listed after the answer arrived is frozen with nonce zero.
           if (
-            event?.name === 'PaymentDeferred' &&
-            String(event.args.to).toLowerCase() === String(parsed.args.to).toLowerCase()
+            event?.name === 'Frozen' &&
+            (event.args.nonce === parsed.args.nonce ||
+              (BigInt(event.args.nonce) === ZERO && String(event.args.to).toLowerCase() === recipient))
           ) {
-            deferred += BigInt(event.args.amount);
+            frozen = true;
+          }
+          if (event?.name === 'StablePaid' && String(event.args.to).toLowerCase() === recipient) {
+            paid += BigInt(event.args.amount);
           }
         }
+        const credited = BigInt(parsed.args.amount);
+        const deferred = frozen || paid >= credited ? ZERO : credited - paid;
         return {
           frozen,
           // The portal counts in dollars with 9 decimals, as `stableOwed` reads it.

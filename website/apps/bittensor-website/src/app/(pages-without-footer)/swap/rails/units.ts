@@ -20,7 +20,11 @@ export const RATE_SCALE = TEN ** BigInt(18);
 
 /** Parses what a person typed into units of `decimals`, or `null` if it is not an amount. */
 export function parseAmount(text: string, decimals: number): bigint | null {
-  const trimmed = text.trim().replace(/,/g, '');
+  const typed = text.trim();
+  // A comma only groups thousands: "1,5" is not 15, whatever a keyboard of another
+  // country means by it, so it is no amount.
+  if (typed.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(typed)) return null;
+  const trimmed = typed.replace(/,/g, '');
   if (!/^\d*\.?\d*$/.test(trimmed) || trimmed === '' || trimmed === '.') return null;
   const [whole, fraction = ''] = trimmed.split('.');
   if (fraction.length > decimals) return null;

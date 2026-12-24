@@ -546,6 +546,7 @@
     "TooManyReserves",
     "TooManySignatories",
     "TooManyStakingHotkeys",
+    "TooManyTaoBridges",
     "TooManyTopics",
     "TooManyUIDsPerMechanism",
     "TooManyUnrevealedCommits",

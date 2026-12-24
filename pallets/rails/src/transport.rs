@@ -627,6 +627,12 @@ impl<T: Config> Pallet<T> {
         );
         let threshold = if validators.is_empty() { 0 } else { threshold };
         let had_set = !BridgeAuthorities::<T>::get().is_empty();
+        // The portals take no empty set: its change would wait in the queue for good, and
+        // every message behind it with it.
+        ensure!(
+            !had_set || !validators.is_empty(),
+            Error::<T>::InvalidThreshold
+        );
         let epoch = AuthorityEpoch::<T>::get().saturating_add(1);
         if had_set {
             // Every bridge to another chain: a portal that is not started yet must know

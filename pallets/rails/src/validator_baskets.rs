@@ -304,15 +304,23 @@ impl<T: Config> Pallet<T> {
         let Some(mut record) = Baskets::<T>::get(basket) else {
             return;
         };
-        let mut moved = false;
-        for constituent in record.validators.iter_mut() {
-            if &constituent.validator == old {
-                constituent.validator = new.clone();
-                moved = true;
-            }
-        }
-        if !moved {
+        let Some(from) = record.validators.iter().position(|c| &c.validator == old) else {
             return;
+        };
+        if let Some(to) = record.validators.iter().position(|c| &c.validator == new) {
+            // The basket already has the new hotkey: the swap merged the two stakes into
+            // one, so the two places merge too, or the stake would count twice.
+            let gone = record.validators.remove(from);
+            let to = if from < to { to.saturating_sub(1) } else { to };
+            if let Some(kept) = record.validators.get_mut(to) {
+                kept.weight =
+                    sp_runtime::traits::Saturating::saturating_add(kept.weight, gone.weight);
+                kept.max_share =
+                    sp_runtime::traits::Saturating::saturating_add(kept.max_share, gone.max_share);
+                kept.max_stake = kept.max_stake.saturating_add(gone.max_stake);
+            }
+        } else if let Some(constituent) = record.validators.get_mut(from) {
+            constituent.validator = new.clone();
         }
         Baskets::<T>::insert(basket, record);
         if ValidatorBaskets::<T>::get(old) == Some(basket) {

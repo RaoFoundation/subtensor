@@ -14,7 +14,7 @@ plan's `preview` holds the quote as `receive` and `minimum`.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.swap_tusd_for_tao`](/code/pallets/liquidity-book/src/lib.rs#L532-L541), [`LiquidityBook.swap_tao_for_tusd`](/code/pallets/liquidity-book/src/lib.rs#L544-L553) |
+| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.swap_tusd_for_tao`](/code/pallets/liquidity-book/src/lib.rs#L533-L542), [`LiquidityBook.swap_tao_for_tusd`](/code/pallets/liquidity-book/src/lib.rs#L545-L554) |
 
 ## Parameters
 
@@ -67,7 +67,7 @@ result = sub.execute_tool("swap_pool", {...}, wallet)
 
 ## On-chain implementation
 
-`LiquidityBook.swap_tusd_for_tao` — [`pallets/liquidity-book/src/lib.rs#L534`](/code/pallets/liquidity-book/src/lib.rs#L532-L541):
+`LiquidityBook.swap_tusd_for_tao` — [`pallets/liquidity-book/src/lib.rs#L535`](/code/pallets/liquidity-book/src/lib.rs#L533-L542):
 
 ```rust
 #[pallet::call_index(2)]
@@ -82,9 +82,9 @@ pub fn swap_tusd_for_tao(
 }
 ```
 
-Delegates to [`do_swap_tusd_for_tao`](/code/pallets/liquidity-book/src/lib.rs#L1179).
+Delegates to [`do_swap_tusd_for_tao`](/code/pallets/liquidity-book/src/lib.rs#L1185).
 
-`LiquidityBook.swap_tao_for_tusd` — [`pallets/liquidity-book/src/lib.rs#L546`](/code/pallets/liquidity-book/src/lib.rs#L544-L553):
+`LiquidityBook.swap_tao_for_tusd` — [`pallets/liquidity-book/src/lib.rs#L547`](/code/pallets/liquidity-book/src/lib.rs#L545-L554):
 
 ```rust
 #[pallet::call_index(3)]
@@ -99,6 +99,6 @@ pub fn swap_tao_for_tusd(
 }
 ```
 
-Delegates to [`do_swap_tao_for_tusd`](/code/pallets/liquidity-book/src/lib.rs#L1196).
+Delegates to [`do_swap_tao_for_tusd`](/code/pallets/liquidity-book/src/lib.rs#L1202).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

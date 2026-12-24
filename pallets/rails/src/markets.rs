@@ -21,11 +21,14 @@ use subtensor_runtime_common::{
     rails::{BridgeId, OriginChain, RailsStaking, SubnetStatus},
 };
 
+/// The fewest blocks between two renames of a market's token on one bridge: a day.
+pub const RENAME_INTERVAL: u32 = 7_200;
+
 use crate::{
     AlphaTokenCode, Config, CurrentMarket, DissolvedPot, EarlyMarketBlocks, EarlyNetuidLimits,
     Error, Event, Market, MarketBlocklist, MarketRules, MarketRulesOf, MarketStatus, MarketSubnet,
-    MarketView, MarketWalk, Markets, Message, NetuidLimits, NextMarketId, Pallet, SpokeAsset,
-    TokenInfo, Tokens, weights::WeightInfo,
+    MarketView, MarketWalk, Markets, Message, NextMarketId, Pallet, SpokeAsset, TokenInfo,
+    TokenRenamedAt, Tokens, weights::WeightInfo,
 };
 
 /// The most netuids that one block looks at.
@@ -211,22 +214,7 @@ impl<T: Config> Pallet<T> {
             if set_for != generation {
                 continue;
             }
-            NetuidLimits::<T>::set(chain, id, hourly);
-            let version = Self::next_limits_version(chain);
-            Self::deposit_event(Event::BridgeNetuidLimitSet {
-                chain,
-                netuid: id,
-                hourly,
-                version,
-            });
-            Self::tell_portals(
-                chain,
-                Message::NetuidLimit {
-                    version,
-                    netuid: id,
-                    hourly,
-                },
-            );
+            Self::put_netuid_limit(chain, id, hourly);
         }
     }
 
@@ -396,9 +384,18 @@ impl<T: Config> Pallet<T> {
         match Tokens::<T>::get(bridge, SpokeAsset::Alpha(netuid)) {
             None => list && AlphaTokenCode::<T>::contains_key(bridge),
             Some(token) => {
-                rename && Self::token_identity(Self::market_subnet(netuid)).0 != token.name
+                rename
+                    && Self::may_rename(bridge, netuid)
+                    && Self::token_identity(Self::market_subnet(netuid)).0 != token.name
             }
         }
+    }
+
+    /// Whether the hub may rename the token of the market `netuid` on `bridge` now: at most
+    /// once a [`RENAME_INTERVAL`].
+    fn may_rename(bridge: BridgeId, netuid: NetUid) -> bool {
+        TokenRenamedAt::<T>::get(bridge, netuid)
+            .is_none_or(|at| Self::now().saturating_sub(at) >= RENAME_INTERVAL)
     }
 
     /// Lists the market of `netuid` on `bridge` if it is not listed there and `list`
@@ -414,7 +411,7 @@ impl<T: Config> Pallet<T> {
                 }
                 None => false,
             },
-            Some(_) if !rename => false,
+            Some(_) if !rename || !Self::may_rename(bridge, netuid) => false,
             Some(mut token) => {
                 let (name, _) = Self::token_identity(Self::market_subnet(netuid));
                 if name == token.name {
@@ -433,6 +430,7 @@ impl<T: Config> Pallet<T> {
                 }
                 token.name = name.clone();
                 Tokens::<T>::insert(bridge, asset, token);
+                TokenRenamedAt::<T>::insert(bridge, netuid, Self::now());
                 Self::deposit_event(Event::TokenRenamed {
                     bridge,
                     netuid,

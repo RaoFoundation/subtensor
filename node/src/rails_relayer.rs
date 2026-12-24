@@ -251,6 +251,9 @@ async fn relay(
         }
     };
     let (mut tip, mut max_fee) = spoke.fees().await?;
+    // A transaction that the RPC says was dropped, kept in case it was not: some RPCs give
+    // the latest nonce for `pending`, and then the transaction still waits in a pool.
+    let mut seemed_dropped = None;
     if let Some((stalled, _, _)) = state.stalled {
         if spoke.nonce_at(signer.address, "latest").await? > stalled {
             // The stalled transaction, or one that replaced it, was mined.
@@ -263,6 +266,7 @@ async fn relay(
                 target: "rails-relayer",
                 "the transaction at nonce {stalled} was dropped; sending anew at the chain's fees"
             );
+            seemed_dropped = state.stalled;
             state.stalled = None;
             state.nonce = Some(stalled);
         }
@@ -298,7 +302,17 @@ async fn relay(
     };
     let raw = signer.sign(&tx)?;
     log::info!(target: "rails-relayer", "message {} (0x{}): relaying", message.nonce, hex::encode(id));
-    let hash = spoke.send_raw(&raw).await?;
+    let hash = match spoke.send_raw(&raw).await {
+        Ok(hash) => hash,
+        Err(error) => {
+            // The node refused a new transaction at that nonce: the old one still waits
+            // (an underpriced replacement). The next round outbids it.
+            if seemed_dropped.is_some() {
+                state.stalled = seemed_dropped;
+            }
+            return Err(error);
+        }
+    };
     state.nonce = Some(next.saturating_add(1));
     if let Some(entry) = state.seen.get_mut(&id) {
         entry.1 = true;
@@ -330,6 +344,9 @@ async fn relay(
             if let Some(entry) = state.seen.get_mut(&id) {
                 entry.1 = false;
             }
+            // The round stops here: a later message would take the same nonce and push
+            // this delivery out. The next round replaces it, or sees it mined.
+            return Err(format!("{hash} not mined yet"));
         }
     }
     Ok(())

@@ -677,7 +677,7 @@ export const storage = Object.freeze({
     RecentFlow: ["LiquidityBook", "RecentFlow"] as const,
     Accumulator: ["LiquidityBook", "Accumulator"] as const,
     OracleGuard: ["LiquidityBook", "OracleGuard"] as const,
-    DepositedInBlock: ["LiquidityBook", "DepositedInBlock"] as const,
+    CapReserves: ["LiquidityBook", "CapReserves"] as const,
   }),
   Rails: Object.freeze({
     Guardian: ["Rails", "Guardian"] as const,
@@ -742,6 +742,7 @@ export const storage = Object.freeze({
     EarlyMarketBlocks: ["Rails", "EarlyMarketBlocks"] as const,
     EarlyNetuidLimits: ["Rails", "EarlyNetuidLimits"] as const,
     MarketWalk: ["Rails", "MarketWalk"] as const,
+    TokenRenamedAt: ["Rails", "TokenRenamedAt"] as const,
     AlphaTokenCode: ["Rails", "AlphaTokenCode"] as const,
     BasketRulesOf: ["Rails", "BasketRulesOf"] as const,
     ValidatorBaskets: ["Rails", "ValidatorBaskets"] as const,

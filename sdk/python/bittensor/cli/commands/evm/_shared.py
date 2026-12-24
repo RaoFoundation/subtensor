@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Optional
 
@@ -232,11 +233,16 @@ def _submit_evm_tx(
     rpc_url: Optional[str] = None,
     preview_fields: Optional[dict[str, Any]] = None,
     report: bool = True,
+    fee_unit: Optional[str] = None,
 ) -> Optional[dict]:
     """Prepare, preview, confirm, sign, and submit one EVM transaction.
 
     With ``report=False`` the JSON output has no object of its own for the
-    transaction: the caller reports it in the one object of its command.
+    transaction, in a dry run too: the caller reports it in the one object of its
+    command.
+
+    ``fee_unit`` names the coin that pays the gas on another chain (``ETH`` on a
+    spoke); without it the gas is paid in TAO on Bittensor's EVM.
 
     ``to=None`` is contract creation. ``preview_fields`` are extra
     human-oriented rows (decoded arguments, caller role) shown with the
@@ -269,6 +275,11 @@ def _submit_evm_tx(
     data = preview.data
     if isinstance(data, str) and len(data) > 80:
         data = f"{data[:80]}… (+{len(data) - 80} chars)"
+    fee_text = (
+        f"{format(Decimal(preview.gas * preview.gas_price_wei) / Decimal(10**18), 'f')} {fee_unit}"
+        if fee_unit
+        else str(preview.max_fee)
+    )
     context_rows: list[tuple] = [("summary", summary), ("from", preview.sender)]
     context_rows.append(("to", preview.to or "(contract creation)"))
     if preview.value_wei:
@@ -282,7 +293,7 @@ def _submit_evm_tx(
         (
             "Fees",
             [
-                ("max fee", str(preview.max_fee)),
+                ("max fee", fee_text),
                 ("gas", str(preview.gas)),
             ],
         ),
@@ -299,11 +310,18 @@ def _submit_evm_tx(
     ]
     if app_ctx.dry_run:
         app_ctx.output.transaction_card(stages)
-        app_ctx.output.detail("evm transaction preview", preview.to_dict())
+        if report or not app_ctx.output.json_mode:
+            shown = preview.to_dict()
+            if fee_unit:
+                # The gas of another chain is not TAO.
+                shown.pop("max_fee_tao", None)
+                shown.pop("value_tao", None)
+                shown["max_fee"] = fee_text
+            app_ctx.output.detail("evm transaction preview", shown)
         return None
     app_ctx.show_review(
         stages,
-        question=f"{summary} (max fee {preview.max_fee})",
+        question=f"{summary} (max fee {fee_text})",
         confirm_facts=[("signing as", info.address)],
     )
     account = _unlock(app_ctx, key)

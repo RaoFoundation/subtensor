@@ -387,6 +387,7 @@ def deposit(
             data=rails.encode_approve(spoke.vault, 0),
             summary=f"reset the vault's allowance of {coin.symbol}",
             rpc_url=spoke.rpc_url,
+            fee_unit="ETH",
             report=False,
         )
     if allowance < units:
@@ -397,6 +398,7 @@ def deposit(
             data=rails.encode_approve(spoke.vault, units),
             summary=f"approve the vault to take {amount} {coin.symbol}",
             rpc_url=spoke.rpc_url,
+            fee_unit="ETH",
             report=False,
         )
     result = _submit_evm_tx(
@@ -408,6 +410,7 @@ def deposit(
         ),
         summary=f"deposit {amount} {coin.symbol} for {receive}",
         rpc_url=spoke.rpc_url,
+        fee_unit="ETH",
         preview_fields={
             "receive": f"~{tusd_from_units(quote)}",
             "minimum": tusd_from_units(min_out),
@@ -535,6 +538,7 @@ def sell(
         ),
         summary=f"sell {amount} of {kind} for {receive}",
         rpc_url=spoke.rpc_url,
+        fee_unit="ETH",
         preview_fields={
             "receive": f"~{tusd_from_units(quote)}",
             "minimum": tusd_from_units(min_out),
@@ -963,6 +967,26 @@ def claim(
     # 0 is the coin that the address chose at the vault; 1.. the vault's coins.
     numbers = [0, *(coin.number for coin in spoke.coins)]
     before = {number: owed_in(number) for number in numbers}
+    # A claim for a listed address pays nothing: the portal freezes the debt, and only its
+    # owner can release it. Its debt leaves `owedIn` then, so it must not read as paid.
+    listed = _run_evm(
+        app_ctx,
+        lambda: rails.decode_uint(
+            rpc.eth_call({"to": spoke.portal, "data": rails.encode_is_sanctioned(owner)})
+        ),
+    )
+    if listed and any(before.values()):
+        app_ctx.output.detail(
+            None,
+            {
+                "address": owner,
+                "paid": "$0",
+                "frozen": f"${sum(before.values()) / scale}: an AML oracle lists the address; "
+                "a claim would freeze it, and only the portal's owner can release it",
+            },
+            {"address": owner, "paid": 0, "frozen": sum(before.values()), "tx_hashes": []},
+        )
+        return
     hashes = []
     for number, owed in before.items():
         if owed == 0:
@@ -975,6 +999,7 @@ def claim(
             data=rails.encode_claim(owner, number),
             summary=f"collect ${owed / scale} that the vault owes {owner} in {name}",
             rpc_url=spoke.rpc_url,
+            fee_unit="ETH",
             report=False,
         )
         if result is not None:
@@ -1022,6 +1047,7 @@ def payout(
             data=rails.encode_set_payout_token(coin.address),
             summary=f"be paid in {coin.symbol} on {spoke.name}",
             rpc_url=spoke.rpc_url,
+            fee_unit="ETH",
             report=False,
         )
         if result is None:

@@ -330,6 +330,32 @@ fn a_token_takes_the_new_name_of_its_subnet() {
     });
 }
 
+/// A subnet that changes its name again within a day waits for its token's next rename:
+/// each rename is a message that the relayer pays for.
+#[test]
+fn a_token_is_renamed_at_most_once_a_day() {
+    new_test_ext().execute_with(|| {
+        automatic();
+        add_subnet(5, "");
+        walk_around();
+        add_subnet(5, "Echo");
+        walk_around();
+        add_subnet(5, "Echo Labs");
+        walk_around();
+        let name = |at| {
+            Tokens::<Test>::get(at, SpokeAsset::Alpha(netuid(5)))
+                .unwrap()
+                .name
+        };
+        assert_eq!(name(BASE).to_vec(), b"Echo".to_vec());
+        System::set_block_number(
+            System::block_number() + u64::from(crate::markets::RENAME_INTERVAL),
+        );
+        walk_around();
+        assert_eq!(name(BASE).to_vec(), b"Echo Labs".to_vec());
+    });
+}
+
 #[test]
 fn a_rename_is_queued_once() {
     new_test_ext().execute_with(|| {

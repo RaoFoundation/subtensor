@@ -34,8 +34,13 @@ function positive(value: unknown, label: string, tao = false): bigint {
   return units
 }
 function less(amount: bigint, tolerance: number): bigint {
-  const keep = BigInt(Math.floor((1 - Number(tolerance)) * 1e12))
-  return amount * keep / 1_000_000_000_000n
+  // In whole trillionths, with the tolerance rounded up: a float of `1 - tolerance` can
+  // land above the true value and raise the minimum past what the caller allowed.
+  const [whole, fraction = ''] = Number(tolerance).toFixed(15).split('.')
+  const tolerance15 = BigInt(whole) * 10n ** 15n + BigInt(fraction.padEnd(15, '0'))
+  const tolerance12 = (tolerance15 + 999n) / 1000n
+  const keep = 1_000_000_000_000n - tolerance12
+  return keep <= 0n ? 0n : amount * keep / 1_000_000_000_000n
 }
 /** The virtual shares of every bin of the pool. */
 export const VIRTUAL_SHARES = 1_000_000n
@@ -163,7 +168,8 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
       else await holds(context.coldkey, tusd)
       // The chain refuses a bin worth less than $10; TAO above the price counts at the
       // market's price, which the planner does not read: the tUSD side is checked here.
-      if (tusd && tusd / BigInt(n) < MIN_BIN_VALUE) plan.violations.push(`each tUSD bin would hold ${tusdText(tusd / BigInt(n))}: a bin needs $10`)
+      // A top-up of a position that is worth $10 already is fine: a warning, not a block.
+      if (tusd && tusd / BigInt(n) < MIN_BIN_VALUE) plan.warnings.push(`each tUSD bin gets ${tusdText(tusd / BigInt(n))}: the chain refuses it unless the position in the bin is worth $10 with it`)
       break
     }
     case 'remove_pool_liquidity': {

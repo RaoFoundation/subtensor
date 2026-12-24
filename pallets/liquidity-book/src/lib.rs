@@ -405,11 +405,12 @@ pub mod pallet {
     #[pallet::storage]
     pub type OracleGuard<T> = StorageValue<_, Permill, OptionQuery>;
 
-    /// ITEM --> (block, tao, tusd) | What deposits put into the pool in that block. The
-    /// swap caps leave it out of the reserves that they follow: a deposit and a swap in one
-    /// block cannot raise the caps for the swap.
+    /// ITEM --> (block, tao, tusd) | The reserves that a swap reached in that block before
+    /// the first deposit, withdrawal or swap of the block changed them. The swap caps follow
+    /// the lower of these and the reserves now: a deposit and a swap in one block cannot
+    /// raise the caps for the swap, and a withdrawal lowers them at once.
     #[pallet::storage]
-    pub type DepositedInBlock<T> = StorageValue<_, (u32, u64, u64), ValueQuery>;
+    pub type CapReserves<T> = StorageValue<_, (u32, u64, u64), ValueQuery>;
 
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
@@ -896,16 +897,6 @@ impl<T: Config> Pallet<T> {
         if cost.tusd != 0 {
             pallet_tusd::Pallet::<T>::do_transfer(payer, &pool, cost.tusd.into())?;
         }
-        let now = Self::now();
-        DepositedInBlock::<T>::mutate(|(block, tao, tusd)| {
-            if *block != now {
-                *block = now;
-                *tao = 0;
-                *tusd = 0;
-            }
-            *tao = tao.saturating_add(cost.tao);
-            *tusd = tusd.saturating_add(cost.tusd);
-        });
         Ok(())
     }
 
@@ -913,34 +904,37 @@ impl<T: Config> Pallet<T> {
     /// deposit: below it the account would be reaped and the reserve lost to dust removal.
     /// A payment that would take it below keeps the difference, at most the existential
     /// deposit, so only the pool's last payments can be short by it.
-    fn pay_tao(to: &T::AccountId, amount: u64) -> DispatchResult {
+    /// Returns what reached `to`.
+    fn pay_tao(to: &T::AccountId, amount: u64) -> Result<u64, DispatchError> {
         if amount == 0 {
-            return Ok(());
+            return Ok(0);
         }
         let pool = Self::account_id();
         let keep = <T as Config>::Currency::minimum_balance().to_u64();
         let free = <T as Config>::Currency::balance(&pool).to_u64();
         let paid = amount.min(free.saturating_sub(keep));
         if paid == 0 {
-            return Ok(());
+            return Ok(0);
         }
         <T as Config>::Currency::transfer(&pool, to, paid.into(), Preservation::Preserve)?;
-        Ok(())
+        Ok(paid)
     }
 
     /// Pays `amount` tUSD of the pool to `to`. The pool may keep less than the tUSD
     /// minimum. A payment that would leave `to` below that minimum stays in the pool: at
     /// most a cent, so that a withdrawal of a TAO-heavy position never fails on it.
-    fn pay_tusd(to: &T::AccountId, amount: u64, keep_dust: bool) -> DispatchResult {
+    /// Returns what reached `to`.
+    fn pay_tusd(to: &T::AccountId, amount: u64, keep_dust: bool) -> Result<u64, DispatchError> {
         if amount == 0 {
-            return Ok(());
+            return Ok(0);
         }
         let held = pallet_tusd::Pallet::<T>::balance(to).to_u64();
         let least = <T as pallet_tusd::Config>::MinBalance::get().to_u64();
         if keep_dust && held.saturating_add(amount) < least {
-            return Ok(());
+            return Ok(0);
         }
-        pallet_tusd::Pallet::<T>::do_transfer_from_reserve(&Self::account_id(), to, amount.into())
+        pallet_tusd::Pallet::<T>::do_transfer_from_reserve(&Self::account_id(), to, amount.into())?;
+        Ok(amount)
     }
 
     /// The price that values a position in bin `id`: the lower of the bin's own and the
@@ -963,6 +957,7 @@ impl<T: Config> Pallet<T> {
         deposit: &BinDeposit,
         active: u32,
     ) -> Result<Reserves, DispatchError> {
+        Self::note_cap_reserves();
         let offered = Reserves {
             tao: deposit.tao.to_u64(),
             tusd: deposit.tusd.to_u64(),
@@ -1167,8 +1162,14 @@ impl<T: Config> Pallet<T> {
                 Error::<T>::SlippageExceeded
             );
             Self::sub_reserves(paid);
-            Self::pay_tao(to, paid.tao)?;
-            Self::pay_tusd(to, paid.tusd, true)?;
+            // The minimums hold for what arrives: the pool keeps its existential deposit,
+            // and tUSD dust below the account minimum stays in the pool.
+            let tao = Self::pay_tao(to, paid.tao)?;
+            let tusd = Self::pay_tusd(to, paid.tusd, true)?;
+            ensure!(
+                tao >= min_tao.to_u64() && tusd >= min_tusd.to_u64(),
+                Error::<T>::SlippageExceeded
+            );
             if !Self::has_liquidity() {
                 ActiveId::<T>::kill();
             }
@@ -1237,14 +1238,19 @@ impl<T: Config> Pallet<T> {
         // take the price far from it, whatever the price was before.
         Self::ensure_price_near_oracle(math::to_public(Self::price_of(active)?))?;
 
-        with_storage_layer(|| {
+        let delivered = with_storage_layer(|| {
             Self::consume_flow(side, reserves, caps, amount_in)?;
             Self::accrue_price();
             let pool = Self::account_id();
+            let mut delivered = quote.amount_out;
             match side {
                 Side::TusdIn => {
                     pallet_tusd::Pallet::<T>::do_transfer(who, &pool, amount_in.into())?;
-                    Self::pay_tao(who, quote.amount_out)?;
+                    // What arrives must meet the minimum: the pool keeps its existential
+                    // deposit.
+                    let paid = Self::pay_tao(who, quote.amount_out)?;
+                    ensure!(paid >= min_out, Error::<T>::SlippageExceeded);
+                    delivered = paid;
                     Self::add_reserves(Reserves {
                         tao: 0,
                         tusd: amount_in,
@@ -1277,21 +1283,38 @@ impl<T: Config> Pallet<T> {
             }
             ActiveId::<T>::put(active);
             Volatility::<T>::put(volatility);
-            Ok::<(), DispatchError>(())
+            Ok::<u64, DispatchError>(delivered)
         })?;
+        // The caller credits what arrived, not the quote: the pool keeps its existential
+        // deposit.
+        let mut quote = quote;
+        quote.amount_out = delivered;
         Ok((quote, active))
     }
 
-    /// The reserves that a swap reaches, less what deposits put into the pool in this
-    /// block: the caps follow liquidity that stood before the block.
-    fn reserves_for_caps() -> Reserves {
-        let mut reserves = Self::reachable_reserves();
-        let (block, tao, tusd) = DepositedInBlock::<T>::get();
-        if block == Self::now() {
-            reserves.tao = reserves.tao.saturating_sub(tao);
-            reserves.tusd = reserves.tusd.saturating_sub(tusd);
+    /// Keeps the reserves that a swap reaches as they stood before the first deposit of
+    /// this block ([`CapReserves`]). Called before every deposit into a bin.
+    fn note_cap_reserves() {
+        let now = Self::now();
+        if CapReserves::<T>::get().0 != now {
+            let reserves = Self::reachable_reserves();
+            CapReserves::<T>::put((now, reserves.tao, reserves.tusd));
         }
-        reserves
+    }
+
+    /// The reserves that the swap caps follow: those that a swap reaches now, and no more
+    /// than it reached before this block's first deposit. A deposit in the block does not
+    /// raise the caps; a withdrawal or a swap lowers them at once.
+    fn reserves_for_caps() -> Reserves {
+        let now = Self::reachable_reserves();
+        let (block, tao, tusd) = CapReserves::<T>::get();
+        if block != Self::now() {
+            return now;
+        }
+        Reserves {
+            tao: tao.min(now.tao),
+            tusd: tusd.min(now.tusd),
+        }
     }
 
     /// What the reserve that a swap on `side` pays out of is worth in what it pays in.

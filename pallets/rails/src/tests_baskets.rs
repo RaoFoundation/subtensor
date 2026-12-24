@@ -2183,6 +2183,23 @@ fn the_plans_at_their_edges() {
     assert!(plan_rebalance(&near, 5).is_empty());
 }
 
+/// A hotkey swap onto a validator that the basket already has merges the two places:
+/// one stake, so one constituent, with the weights and bounds of both.
+#[test]
+fn a_hotkey_swap_onto_a_constituent_merges_the_two() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        Rails::on_root_hotkey_swap(&Rails::basket_account(BETA), &V1, &V2);
+        let validators = Baskets::<Test>::get(BETA).unwrap().validators;
+        assert_eq!(validators.len(), 3);
+        assert!(validators.iter().all(|c| c.validator != V1));
+        let merged = validators.iter().find(|c| c.validator == V2).unwrap();
+        assert_eq!(merged.weight, Permill::from_percent(70));
+        assert_eq!(merged.max_share, Permill::from_percent(100));
+        assert_eq!(merged.max_stake, TaoBalance::from(2_000 * TAO));
+    });
+}
+
 /// A hotkey swap onto a validator that has a basket of its own leaves that basket its
 /// validator, and a blocked validator with no basket stays blocked under its new hotkey.
 #[test]

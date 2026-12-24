@@ -643,6 +643,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidAuthority": _C.INVALID_ARGUMENT,
     "NoProtocolShares": _C.NOT_FOUND,
     "TooFarFromPrice": _C.INVALID_ARGUMENT,
+    "TooManyTaoBridges": _C.LIMIT_EXCEEDED,
     # ── Lending ─────────────────────────────────────────────────────────
     "ShortingDisabled": _C.DISABLED,
     "LongingDisabled": _C.DISABLED,

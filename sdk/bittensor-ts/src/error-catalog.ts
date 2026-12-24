@@ -575,6 +575,7 @@ export const CHAIN_ERROR_CODES = {
   "InvalidAuthority": "invalid_argument",
   "NoProtocolShares": "not_found",
   "TooFarFromPrice": "invalid_argument",
+  "TooManyTaoBridges": "limit_exceeded",
   "ShortingDisabled": "disabled",
   "LongingDisabled": "disabled",
   "DissolutionInProgress": "disabled",
@@ -5144,6 +5145,13 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "Rails",
     "name": "InvalidAuthority",
     "docs": "A bridge validator's key is the zero address, or is in the set twice."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 60,
+    "pallet": "Rails",
+    "name": "TooManyTaoBridges",
+    "docs": "Canonical TAO is registered on as many bridges as the hub reports its totals to ([`crate::types::MAX_TAO_BRIDGES`])."
   }
 ] as const
 

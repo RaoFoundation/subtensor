@@ -293,17 +293,28 @@ class AddPoolLiquidity(Intent):
             return ["the pool is disabled"]
         if tusd_units(self.amount_tusd) > held:
             return [f"the account holds {_tusd_text(held)}"]
-        # The chain refuses a bin worth less than $10, at the lower of its price and the
-        # market's: TAO above the price is worth the market's price.
+        return []
+
+    async def warnings(self, substrate, signer_address: str) -> list[str]:
+        # The chain refuses a position worth less than $10 in a bin, at the lower of its
+        # price and the market's. A top-up of a position that is worth that already is
+        # fine, so a small part per bin is a warning, not a block.
+        notes = list(await super().warnings(substrate, signer_address))
         tusd_bin = tusd_units(self.amount_tusd) // self.bins
         if 0 < tusd_bin < MIN_BIN_VALUE:
-            return [f"each tUSD bin would hold {_tusd_text(tusd_bin)}: a bin needs $10"]
+            notes.append(
+                f"each tUSD bin gets {_tusd_text(tusd_bin)}: the chain refuses it unless "
+                "the position in the bin is worth $10 with it"
+            )
         price = await substrate.runtime_call(*LiquidityBookApi.spot_price, [])
         tao_bin = self.amount_tao.rao // self.bins
         worth = tao_bin * int(price) // 10**9 if price is not None else None
         if worth is not None and tao_bin and worth < MIN_BIN_VALUE:
-            return [f"each TAO bin would be worth {_tusd_text(worth)}: a bin needs $10"]
-        return []
+            notes.append(
+                f"each TAO bin gets {_tusd_text(worth)} of TAO: the chain refuses it unless "
+                "the position in the bin is worth $10 with it"
+            )
+        return notes
 
     def summary(self) -> str:
         return (

@@ -774,6 +774,14 @@ pub mod pallet {
     #[pallet::storage]
     pub type MarketWalk<T> = StorageValue<_, u16, ValueQuery>;
 
+    /// DMAP ( bridge, netuid ) --> block | When the hub last renamed the token of the
+    /// market on the bridge. A subnet may change its name as often as it likes; the hub
+    /// renames the token at most once a [`markets::RENAME_INTERVAL`], since each rename is
+    /// a message that takes a place in the queue and that the relayer pays to deliver.
+    #[pallet::storage]
+    pub type TokenRenamedAt<T> =
+        StorageDoubleMap<_, Twox64Concat, BridgeId, Twox64Concat, NetUid, u32, OptionQuery>;
+
     /// MAP ( bridge ) --> hash | The keccak hash of the creation code of the alpha token
     /// that the portal of the bridge creates: with the portal's address it gives where
     /// each token will be. The hub lists no market on a bridge by itself without it.
@@ -1198,6 +1206,9 @@ pub mod pallet {
         AlreadyRetired,
         /// A bridge validator's key is the zero address, or is in the set twice.
         InvalidAuthority,
+        /// Canonical TAO is registered on as many bridges as the hub reports its totals to
+        /// ([`crate::types::MAX_TAO_BRIDGES`]).
+        TooManyTaoBridges,
     }
 
     #[pallet::hooks]
@@ -1352,6 +1363,17 @@ pub mod pallet {
                 name: TokenName::truncate_from(name.to_vec()),
                 symbol: TokenSymbol::truncate_from(symbol.to_vec()),
             };
+            // The hub reports the totals of sTAO to at most `MAX_TAO_BRIDGES` bridges: a
+            // bridge past them would hold a token whose rate never moves.
+            if asset == SpokeAsset::Tao && !Tokens::<T>::contains_key(bridge, asset) {
+                let listed = Tokens::<T>::iter_keys()
+                    .filter(|(_, listed)| *listed == SpokeAsset::Tao)
+                    .count();
+                ensure!(
+                    listed < crate::types::MAX_TAO_BRIDGES as usize,
+                    Error::<T>::TooManyTaoBridges
+                );
+            }
             let token = match (asset, stable) {
                 (SpokeAsset::Tao, _) => named(b"Staked TAO", b"sTAO"),
                 (SpokeAsset::Stable, StableAsset::Usdc) => named(b"USD Coin", b"USDC"),
@@ -1562,24 +1584,12 @@ pub mod pallet {
                 return Ok(());
             }
             // A netuid registered again has a market of another id: the rate is for the
-            // market of the subnet that lives at the netuid now.
-            let netuid = Self::market_of(netuid);
-            NetuidLimits::<T>::set(chain, netuid, hourly);
-            let version = Self::next_limits_version(chain);
-            Self::deposit_event(Event::BridgeNetuidLimitSet {
-                chain,
-                netuid,
-                hourly,
-                version,
-            });
-            Self::tell_portals(
-                chain,
-                Message::NetuidLimit {
-                    version,
-                    netuid,
-                    hourly,
-                },
-            );
+            // market of the subnet that lives at the netuid now. A portal counts credits
+            // under the netuid, so for a netuid registered again it applies the old
+            // market's rate to them: the hub keeps that rate for the old market's holders,
+            // who sell out of it, and the portal needs a market id for credits to tell the
+            // two apart.
+            Self::put_netuid_limit(chain, Self::market_of(netuid), hourly);
             Ok(())
         }
 
@@ -2803,6 +2813,30 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The number of this block.
+    /// Sets the hourly rate of `netuid` on `chain` and tells the chain's portals.
+    pub(crate) fn put_netuid_limit(
+        chain: OriginChain,
+        netuid: NetUid,
+        hourly: Option<TusdBalance>,
+    ) {
+        NetuidLimits::<T>::set(chain, netuid, hourly);
+        let version = Self::next_limits_version(chain);
+        Self::deposit_event(Event::BridgeNetuidLimitSet {
+            chain,
+            netuid,
+            hourly,
+            version,
+        });
+        Self::tell_portals(
+            chain,
+            Message::NetuidLimit {
+                version,
+                netuid,
+                hourly,
+            },
+        );
+    }
+
     fn now() -> u32 {
         frame_system::Pallet::<T>::block_number()
             .try_into()
