@@ -71,13 +71,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Both images were quay.io's `latest` in December 2026.
+          # Pinned manylinux digests live solely in .github/scripts/ts-targets.json (L22).
           - target: x86_64
+            abi: linux-x64-gnu
             runner: ${{ fromJSON(inputs.linux-x86_64-runner) }}
-            image: quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
           - target: aarch64
+            abi: linux-arm64-gnu
             runner: ubuntu-24.04-arm
-            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
             manylinux: --manylinux 2_28
     env:
       BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-linux-{1}', inputs.built-marker-key, matrix.target) || '' }}
@@ -99,7 +99,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         run: |
           .github/scripts/install-tool.sh maturin
-          cp .github/scripts/run-in-manylinux.sh "$RUNNER_TEMP/"
+          cp .github/scripts/{install-rust-toolchain.sh,run-in-manylinux.sh,ts-targets.json} "$RUNNER_TEMP/"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
@@ -120,8 +120,10 @@ jobs:
       - name: Start pulling the build image
         if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
         env:
-          IMAGE: ${{ matrix.image }}
-        run: nohup docker pull --quiet "$IMAGE" > "$RUNNER_TEMP/image-pull.log" 2>&1 &
+          ABI: ${{ matrix.abi }}
+        run: |
+          image=$(jq -er --arg abi "$ABI" '.targets[] | select(.platformArchABI == $abi) | .manylinuxImage' "$RUNNER_TEMP/ts-targets.json")
+          nohup docker pull --quiet "$image" > "$RUNNER_TEMP/image-pull.log" 2>&1 &
 
       # Manylinux builds run inside an isolated container without R2 sccache
       # access; PR checks (cache-build) start from the crates main has built.
@@ -152,14 +154,14 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         working-directory: sdk/bittensor-core-py
         env:
-          IMAGE: ${{ matrix.image }}
+          ABI: ${{ matrix.abi }}
           BUILD_ARGS: --target ${{ matrix.target }}-unknown-linux-gnu ${{ matrix.manylinux }}
           CACHE_BUILD: ${{ inputs.cache-build }}
           CARGO_INCREMENTAL: ${{ inputs.cache-build && '1' || '0' }}
           # Published wheels keep the default host tool build.
           CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         run: |
-          "$RUNNER_TEMP/run-in-manylinux.sh" "$IMAGE" \
+          "$RUNNER_TEMP/run-in-manylinux.sh" "$ABI" \
             --volume "$(readlink -f "$HOME/.local/bin/maturin"):/usr/local/bin/maturin:ro" \
             --env BUILD_ARGS --env CACHE_BUILD --env CARGO_INCREMENTAL \
             --env CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL \
@@ -320,7 +322,9 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
       - name: Install maturin
         if: steps.built.outputs.cache-hit != 'true'
-        run: .github/scripts/install-tool.sh maturin
+        run: |
+          .github/scripts/install-tool.sh maturin
+          cp .github/scripts/install-rust-toolchain.sh "$RUNNER_TEMP/"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
@@ -333,12 +337,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         env:
           TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
-          [[ -n "$channel" ]]
-          rustup toolchain install "$channel" --profile minimal --no-self-update --target "$TARGET"
-          rustup override set "$channel"
+        run: '"$RUNNER_TEMP/install-rust-toolchain.sh" --minimal --target "$TARGET"'
 
       # Apple clang rejects risc0-sys's C++ when targeting x86_64, so the
       # Intel wheel ships without the RISC Zero prover (default `pq-prover`

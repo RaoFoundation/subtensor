@@ -336,11 +336,7 @@ jobs:
       # `cargo check` needs the compiler only, not the other components of
       # rust-toolchain.toml.
       - name: Select the bare compiler
-        run: |
-          set -euo pipefail
-          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
-          [[ -n "$channel" ]]
-          rustup override set "$channel"
+        run: .github/scripts/install-rust-toolchain.sh --override-only
       # The hosted image already carries what the build scripts of these crates
       # use, and `cargo check` links nothing but those.
       - uses: ./.github/actions/rust-setup

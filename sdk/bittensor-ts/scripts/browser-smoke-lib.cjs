@@ -1,8 +1,10 @@
 'use strict'
 
 /**
- * Shared Chromium/CDP/CSP static server and golden-metadata fixture helpers used
- * by `sdk/bittensor-ts/scripts/browser-smoke.cjs` and `.github/scripts/smoke-test-ts-tarballs.cjs`.
+ * Shared Chromium/CDP/CSP static server, WASM loader, TypeScript AST export
+ * collector, and golden-metadata fixture helpers used by
+ * `sdk/bittensor-ts/scripts/{browser-smoke,generate-esm,check-native-parity}.cjs`
+ * and `.github/scripts/smoke-test-ts-tarballs.cjs`.
  */
 
 const { spawn, spawnSync } = require('node:child_process')
@@ -12,6 +14,133 @@ const path = require('node:path')
 
 function goldenOpaqueMetadataHex(goldenJsonPath) {
   return JSON.parse(fs.readFileSync(goldenJsonPath, 'utf8')).metadata.v15_hex.slice(2)
+}
+
+const HEX_TO_BYTES_SOURCE = `function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return out
+}`
+
+async function instantiateWasmBindings(wasmBindings, wasmBytes) {
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {
+    './bittensor_core_wasm_bg.js': wasmBindings,
+  })
+  wasmBindings.__wbg_set_wasm(instance.exports)
+  if (typeof instance.exports.__wbindgen_start === 'function') {
+    instance.exports.__wbindgen_start()
+  }
+  const module = { ...wasmBindings }
+  delete module.default
+  return module
+}
+
+function wasmInstantiateBodyLines(bindingsIdent = 'wasmBindings', bytesExpr = 'await response.arrayBuffer()') {
+  return [
+    `  const { instance } = await WebAssembly.instantiate(${bytesExpr}, {`,
+    `    './bittensor_core_wasm_bg.js': ${bindingsIdent},`,
+    '  })',
+    `  ${bindingsIdent}.__wbg_set_wasm(instance.exports)`,
+    "  if (typeof instance.exports.__wbindgen_start === 'function') instance.exports.__wbindgen_start()",
+    `  const module = { ...${bindingsIdent} }`,
+    '  delete module.default',
+    '  return module',
+  ]
+}
+
+// L20: single TypeScript compiler AST export collector for both `.ts` sources
+// and compiled CJS `.js` entry files (`generate-esm.cjs`, `test_ts_release_scripts.py`).
+function collectModuleExports(entryPath, ts) {
+  const visited = new Set()
+  const names = new Set()
+  const hasExport = (node) =>
+    (ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined)?.some(
+      (m) => m.kind === ts.SyntaxKind.ExportKeyword,
+    ) ?? false
+
+  function visitFile(filePath) {
+    const resolved = path.resolve(filePath)
+    if (visited.has(resolved) || !fs.existsSync(resolved)) return
+    visited.add(resolved)
+    const isJs = resolved.endsWith('.js') || resolved.endsWith('.cjs')
+    const sf = ts.createSourceFile(
+      resolved,
+      fs.readFileSync(resolved, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+      isJs ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+    )
+
+    if (!isJs) {
+      for (const st of sf.statements) {
+        if (ts.isExportDeclaration(st)) {
+          if (st.isTypeOnly) continue
+          if (st.exportClause && ts.isNamedExports(st.exportClause)) {
+            for (const el of st.exportClause.elements) if (!el.isTypeOnly) names.add(el.name.text)
+          } else if (!st.exportClause && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier)) {
+            const base = path.resolve(path.dirname(resolved), st.moduleSpecifier.text)
+            visitFile(fs.existsSync(`${base}.ts`) ? `${base}.ts` : path.join(base, 'index.ts'))
+          }
+        } else if (hasExport(st)) {
+          if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name) {
+            names.add(st.name.text)
+          } else if (ts.isVariableStatement(st)) {
+            for (const decl of st.declarationList.declarations) {
+              if (ts.isIdentifier(decl.name)) names.add(decl.name.text)
+            }
+          }
+        }
+      }
+      return
+    }
+
+    const walkJs = (node) => {
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(node.left) &&
+        ts.isIdentifier(node.left.expression) &&
+        node.left.expression.text === 'exports'
+      ) {
+        names.add(node.left.name.text)
+      } else if (ts.isCallExpression(node)) {
+        const expr = node.expression
+        if (
+          ts.isPropertyAccessExpression(expr) &&
+          ts.isIdentifier(expr.expression) &&
+          expr.expression.text === 'Object' &&
+          expr.name.text === 'defineProperty' &&
+          node.arguments.length >= 2 &&
+          ts.isIdentifier(node.arguments[0]) &&
+          node.arguments[0].text === 'exports' &&
+          ts.isStringLiteral(node.arguments[1]) &&
+          node.arguments[1].text !== '__esModule'
+        ) {
+          names.add(node.arguments[1].text)
+        } else if (
+          ts.isIdentifier(expr) &&
+          expr.text === '__exportStar' &&
+          node.arguments.length >= 2 &&
+          ts.isCallExpression(node.arguments[0]) &&
+          ts.isIdentifier(node.arguments[0].expression) &&
+          node.arguments[0].expression.text === 'require' &&
+          node.arguments[0].arguments.length === 1 &&
+          ts.isStringLiteral(node.arguments[0].arguments[0]) &&
+          ts.isIdentifier(node.arguments[1]) &&
+          node.arguments[1].text === 'exports'
+        ) {
+          const rel = node.arguments[0].arguments[0].text
+          const target = path.resolve(path.dirname(resolved), rel.endsWith('.js') ? rel : `${rel}.js`)
+          visitFile(target)
+        }
+      }
+      ts.forEachChild(node, walkJs)
+    }
+    walkJs(sf)
+  }
+
+  visitFile(entryPath)
+  return names
 }
 
 function serveStatic(directory, { extraConnectSrc = '' } = {}) {
@@ -24,7 +153,13 @@ function serveStatic(directory, { extraConnectSrc = '' } = {}) {
       response.writeHead(404); response.end('not found'); return
     }
     const ext = path.extname(filePath)
-    const contentType = ext === '.html' ? 'text/html; charset=utf-8' : ext === '.js' ? 'text/javascript; charset=utf-8' : ext === '.wasm' ? 'application/wasm' : 'application/octet-stream'
+    const contentType = ext === '.html'
+      ? 'text/html; charset=utf-8'
+      : ext === '.js' || ext === '.mjs'
+        ? 'text/javascript; charset=utf-8'
+        : ext === '.wasm'
+          ? 'application/wasm'
+          : 'application/octet-stream'
     response.writeHead(200, {
       'content-type': contentType,
       'content-security-policy': `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src ${connectSrc}; base-uri 'none'; object-src 'none'`,
@@ -79,7 +214,7 @@ function stopChrome(child) {
   })
 }
 
-function cdp(wsUrl, { requestTimeoutMs = 15_000 } = {}) {
+function cdp(wsUrl, { requestTimeoutMs = 15_000, connectTimeoutMs = 15_000 } = {}) {
   const socket = new WebSocket(wsUrl), pending = new Map(), events = []
   let nextId = 1, closedErr = null
   const failAll = (err) => {
@@ -88,9 +223,24 @@ function cdp(wsUrl, { requestTimeoutMs = 15_000 } = {}) {
     for (const { reject, timer } of pending.values()) { clearTimeout(timer); reject(err) }
     pending.clear()
   }
+  // L27: reject `ready` on error, premature close, or connect deadline.
   const ready = new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true })
-    socket.addEventListener('error', () => reject(new Error('failed to connect to Chromium DevTools')), { once: true })
+    let settled = false
+    const done = (fn, val) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn(val)
+    }
+    const timer = setTimeout(() => {
+      const err = new Error(`timed out connecting to Chromium DevTools after ${connectTimeoutMs}ms`)
+      failAll(err)
+      try { socket.close() } catch {}
+      done(reject, err)
+    }, connectTimeoutMs)
+    socket.addEventListener('open', () => done(resolve), { once: true })
+    socket.addEventListener('error', () => done(reject, new Error('failed to connect to Chromium DevTools')), { once: true })
+    socket.addEventListener('close', (ev) => done(reject, new Error(`Chromium DevTools WebSocket closed before open (${ev.code})`)), { once: true })
   })
   socket.addEventListener('error', () => failAll(new Error('Chromium DevTools WebSocket error')))
   socket.addEventListener('close', (ev) => failAll(new Error(`Chromium DevTools WebSocket closed (${ev.code})`)))
@@ -165,6 +315,7 @@ async function runBrowserSmokePage(chromePath, url, profileDir, { timeoutMs = 30
 }
 
 module.exports = {
-  cdp, findChrome, goldenOpaqueMetadataHex, launchChrome,
-  pageWebSocketUrl, runBrowserSmokePage, serveStatic, stopChrome, waitForBrowserResult, withChromeSession,
+  HEX_TO_BYTES_SOURCE, cdp, collectModuleExports, findChrome, goldenOpaqueMetadataHex,
+  instantiateWasmBindings, launchChrome, pageWebSocketUrl, runBrowserSmokePage, serveStatic,
+  stopChrome, waitForBrowserResult, wasmInstantiateBodyLines, withChromeSession,
 }

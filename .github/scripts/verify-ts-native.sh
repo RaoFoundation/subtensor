@@ -3,38 +3,53 @@
 # native addon loadability for `@bittensor/sdk` native `.node` binaries.
 #
 # Usage:
-#   verify-ts-native.sh elf   ADDON MAX_GLIBC MAX_GLIBCXX MAX_CXXABI [LOAD_IN_NODE(true|false)]
-#   verify-ts-native.sh macho ADDON EXPECTED_ARCH MAX_MINOS EXPECT_PQ(true|false) [PQ_DISABLED_HELPER] [LOAD_IN_NODE(true|false)]
+#   verify-ts-native.sh elf   ADDON MAX_GLIBC MAX_GLIBCXX MAX_CXXABI [LOAD_IN_NODE(true|false)] [CAPABILITY_HELPER]
+#   verify-ts-native.sh macho ADDON EXPECTED_ARCH MAX_MINOS EXPECT_PQ(true|false) [CAPABILITY_HELPER] [LOAD_IN_NODE(true|false)]
 
 set -euo pipefail
 
 mode="${1:?mode (elf|macho) required}"
 addon="${2:?addon path required}"
 
+# L2: numeric dotted-version comparison treating trailing `.0` components as equal (11.0.0 == 11.0).
+version_le() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+def parts(v: str) -> list[int]:
+    return [int(x) for x in v.split(".")]
+a, b = parts(sys.argv[1]), parts(sys.argv[2])
+n = max(len(a), len(b))
+a.extend([0] * (n - len(a)))
+b.extend([0] * (n - len(b)))
+raise SystemExit(0 if a <= b else 1)
+PY
+}
+
 check_max_version() {
   local label="$1" prefix="$2" limit="$3" required="$4" file="$5"
   local max_seen
-  max_seen=$(grep -oE "${prefix}[0-9]+(\.[0-9]+)+" "$file" | sed "s/${prefix}//" | sort -V | tail -n 1 || true)
+  max_seen=$(python3 - "$prefix" "$file" <<'PY'
+import re, sys
+prefix, path = sys.argv[1], sys.argv[2]
+vers = re.findall(re.escape(prefix) + r"([0-9]+(?:\.[0-9]+)+)", open(path, encoding="utf-8", errors="ignore").read())
+if vers:
+    def key(v: str) -> list[int]:
+        p = [int(x) for x in v.split(".")]
+        while len(p) > 1 and p[-1] == 0:
+            p.pop()
+        return p
+    print(max(vers, key=key))
+PY
+  )
   echo "Max ${label} symbol version in $addon: ${max_seen:-none} (limit: $limit)"
   if [ "$required" = "true" ] && [ -z "$max_seen" ]; then
     echo "::error::no ${prefix}* symbol versions found in objdump -T output for $addon"
     exit 1
   fi
-  if [ -n "$max_seen" ] && [ "$(printf '%s\n%s\n' "$limit" "$max_seen" | sort -V | tail -n 1)" != "$limit" ]; then
+  if [ -n "$max_seen" ] && ! version_le "$max_seen" "$limit"; then
     echo "::error::$addon requires ${prefix}${max_seen}, exceeding floor ${prefix}${limit}"
     exit 1
   fi
-}
-
-load_enabled_addon() {
-  node -e '
-    const path = require("node:path");
-    const addon = require(path.resolve(process.argv[1]));
-    if (typeof addon.bindingVersion !== "function" || typeof addon.bindingVersion() !== "string") throw new Error("missing bindingVersion");
-    if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
-    if (!addon.pqProverEnabled()) throw new Error("expected pqProverEnabled() === true");
-    console.log("Loaded", process.argv[1], "arch=", process.arch, "bindingVersion=", addon.bindingVersion());
-  ' "$1"
 }
 
 ls -lh "$addon"
@@ -45,6 +60,7 @@ case "$mode" in
     max_glibcxx="${4:?MAX_GLIBCXX required}"
     max_cxxabi="${5:?MAX_CXXABI required}"
     load_in_node="${6:-true}"
+    cap_helper="${7:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
     file "$addon"
     ldd "$addon"
 
@@ -74,7 +90,7 @@ case "$mode" in
     check_max_version "GLIBCXX" "GLIBCXX_" "$max_glibcxx" "false" "$dynsym"
     check_max_version "CXXABI" "CXXABI_" "$max_cxxabi" "false" "$dynsym"
     if [ "$load_in_node" = "true" ]; then
-      load_enabled_addon "$addon"
+      node "$cap_helper" "$addon" true
     fi
     ;;
 
@@ -82,7 +98,7 @@ case "$mode" in
     expected_arch="${3:?EXPECTED_ARCH required}"
     max_minos="${4:?MAX_MINOS required}"
     expect_pq="${5:-true}"
-    pq_helper="${6:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
+    cap_helper="${6:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
     load_in_node="${7:-true}"
     file "$addon" | grep -q "Mach-O"
     lipo -info "$addon"
@@ -106,7 +122,7 @@ case "$mode" in
     ')
     echo "Mach-O minimum macOS version (minos) for $addon: ${minos:-none} (limit: $max_minos)"
     [ -n "$minos" ] || { echo "::error::could not parse Mach-O LC_BUILD_VERSION minos from $addon"; exit 1; }
-    if [ "$(printf '%s\n%s\n' "$max_minos" "$minos" | sort -V | tail -n 1)" != "$max_minos" ]; then
+    if ! version_le "$minos" "$max_minos"; then
       echo "::error::$addon requires macOS $minos, exceeding deployment target $max_minos"
       exit 1
     fi
@@ -115,11 +131,7 @@ case "$mode" in
       exit 1
     fi
     if [ "$load_in_node" = "true" ]; then
-      if [ "$expect_pq" = "true" ]; then
-        load_enabled_addon "$addon"
-      else
-        node "$pq_helper" "$addon"
-      fi
+      node "$cap_helper" "$addon" "$expect_pq"
     fi
     ;;
 

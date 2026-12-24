@@ -13,6 +13,15 @@ const {
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
 const TAG_RE = /^[A-Za-z0-9._-]+$/
+// L8: npm refuses dist-tags that parse as valid SemVer versions or major/minor ranges (e.g. `v1.4`, `1.2.3`).
+const SEMVER_LIKE_TAG_RE = /^v?\d+(?:\.\d+){0,2}(?:[-+].*)?$/i
+
+function parseIntOption(raw, name, min) {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) throw new Error(`Invalid --${name}: ${JSON.stringify(raw)} (expected integer >= ${min})`)
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n) || n < min) throw new Error(`Invalid --${name}: ${raw} (expected integer >= ${min})`)
+  return n
+}
 
 function parseCli(argv) {
   const { values } = parseArgs({
@@ -34,9 +43,11 @@ function parseCli(argv) {
   if (!isStrictSemver(expectedVersion)) throw new Error(`--expected-version must be valid SemVer 2.0.0 (got ${expectedVersion})`)
   const isPrerelease = isPrereleaseSemver(expectedVersion)
   const tag = isPrerelease ? values.tag : (values.tag ?? 'latest')
-  if (!tag || !TAG_RE.test(tag) || (isPrerelease && tag === 'latest')) throw new Error(`Invalid or disallowed --tag ${JSON.stringify(tag)} for ${expectedVersion}`)
-  if (values['expected-manifest-sha256'] != null && !SHA256_RE.test(values['expected-manifest-sha256'])) throw new Error(`Invalid --expected-manifest-sha256`)
-  if (values['expected-source-commit'] != null && !COMMIT_RE.test(values['expected-source-commit'])) throw new Error(`Invalid --expected-source-commit`)
+  if (!tag || !TAG_RE.test(tag) || SEMVER_LIKE_TAG_RE.test(tag) || (isPrerelease && tag === 'latest')) {
+    throw new Error(`Invalid or disallowed --tag ${JSON.stringify(tag)} for ${expectedVersion}`)
+  }
+  if (values['expected-manifest-sha256'] != null && !SHA256_RE.test(values['expected-manifest-sha256'])) throw new Error('Invalid --expected-manifest-sha256')
+  if (values['expected-source-commit'] != null && !COMMIT_RE.test(values['expected-source-commit'])) throw new Error('Invalid --expected-source-commit')
   const expectedCommits = values['expected-commit'] ?? []
   for (const c of expectedCommits) if (!COMMIT_RE.test(c)) throw new Error(`Invalid --expected-commit: ${c}`)
   const parsedReg = new URL(values.registry)
@@ -51,7 +62,8 @@ function parseCli(argv) {
     tag, registry: values.registry.replace(/\/+$/, ''), repository: values.repository,
     environment: values.environment ?? (isPrerelease ? 'testnet' : 'mainnet'),
     allowedWorkflows: values['allowed-workflow'] ?? [], npmBin: values['npm-bin'], pythonBin: values['python-bin'],
-    conflictRetries: Number(values['conflict-retries']), conflictRetryMs: Number(values['conflict-retry-ms']),
+    conflictRetries: parseIntOption(values['conflict-retries'], 'conflict-retries', 1),
+    conflictRetryMs: parseIntOption(values['conflict-retry-ms'], 'conflict-retry-ms', 0),
     dryRun: values['dry-run'], allowOldNpm: values['allow-old-npm'],
   }
 }
@@ -85,33 +97,36 @@ function runCheckScript(args, extraArgs) {
 }
 
 async function preflightPackages(args, onlyPackage = null) {
-  const attempts = Math.max(1, args.conflictRetries)
-  const extra = [
-    '--preflight-manifest', path.join(args.distDir, 'manifest.json'),
-    '--allow-pending',
-    ...(onlyPackage ? ['--package', onlyPackage] : []),
-  ]
+  const attempts = args.conflictRetries
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    // M6: disable --allow-pending on the final attempt so permanent dist-tag mismatch surfaces `npm dist-tag add ...`.
+    const extra = [
+      '--preflight-manifest', path.join(args.distDir, 'manifest.json'),
+      ...(attempt < attempts ? ['--allow-pending'] : []),
+      ...(onlyPackage ? ['--package', onlyPackage] : []),
+    ]
     const res = runCheckScript(args, extra)
     if (res.status !== 0) throw new Error(`Preflight failed before npm upload: ${(res.stderr || res.stdout || '').trim()}`)
     const plan = JSON.parse(res.stdout)
     if (!Array.isArray(plan.publish) || !Array.isArray(plan.skip)) throw new Error(`Unexpected preflight output: ${res.stdout}`)
     const pending = Array.isArray(plan.pending) ? plan.pending : []
     if (pending.length === 0) return plan
-    if (attempt < attempts) {
-      console.warn(`npm publication metadata/attestations still pending for ${pending.join(', ')} (attempt ${attempt}/${attempts}); waiting...`)
-      await new Promise((r) => setTimeout(r, args.conflictRetryMs))
-      continue
-    }
-    throw new Error(`Preflight failed before npm upload: metadata/attestations still pending for ${pending.join(', ')} after ${attempts} attempts`)
+    console.warn(`npm publication metadata/attestations still pending for ${pending.join(', ')} (attempt ${attempt}/${attempts}); waiting...`)
+    await new Promise((r) => setTimeout(r, args.conflictRetryMs))
   }
+  throw new Error('Preflight failed before npm upload: exhausted pending retry attempts')
 }
 
 const isPublishConflict = (stdout, stderr) => /EPUBLISHCONFLICT|cannot publish over the previously published versions|You cannot publish over/i.test(`${stdout}\n${stderr}`)
 
 async function verifyConflictWithBackoff(args, pkgName) {
   for (let attempt = 1; attempt <= args.conflictRetries; attempt += 1) {
-    const res = runCheckScript(args, ['--preflight-manifest', path.join(args.distDir, 'manifest.json'), '--package', pkgName, '--allow-pending'])
+    const extra = [
+      '--preflight-manifest', path.join(args.distDir, 'manifest.json'),
+      '--package', pkgName,
+      ...(attempt < args.conflictRetries ? ['--allow-pending'] : []),
+    ]
+    const res = runCheckScript(args, extra)
     if (res.status === 0) { if (JSON.parse(res.stdout).skip.includes(pkgName)) return true }
     else if (res.status === 1) throw new Error((res.stderr || res.stdout || '').trim())
     if (attempt < args.conflictRetries) await new Promise((r) => setTimeout(r, args.conflictRetryMs))

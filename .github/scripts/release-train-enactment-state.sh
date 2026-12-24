@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Report whether a release-train run for COMMIT is still publishing, or has
-# already published, stable Python, stable TypeScript, and production docs.
+# Report whether a release-train run for COMMIT is active or has already
+# reported success publishing stable Python, stable TypeScript, and docs (L3, L9, L11).
 
 set -uo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -10,13 +10,12 @@ commit="${1:?commit required}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 python_job="Publish stable Python once mainnet runs this upgrade"; python_step="Publish to PyPI"
 docs_job="Deploy production docs once mainnet runs this upgrade"; docs_step="Deploy to Vercel (production)"
-ts_job="Publish stable TypeScript once mainnet runs this upgrade"; ts_step="Publish to npm"
 
 python=false; docs=false; ts=false
 
 handles() {
-  jq -r --arg job "$2" --arg step "$3" '
-    [(if type == "array" then .[] else . end) | .jobs[]?
+  jq -r --arg job "$2" --arg step "$3" "${JQ_PAGES} "'
+    [pages | .jobs[]?
       | select(.name == $job)
       | (first(.steps[]? | select(.name == $step) | .conclusion) // "") as $sc
       | ([.steps[]? | .conclusion] | any(. == "failure" or . == "cancelled")) as $any_failed
@@ -33,7 +32,7 @@ if runs=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.ym
     jobs=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${run}/jobs?filter=latest&per_page=100") || continue
     [ "$(handles "$jobs" "$python_job" "$python_step")" = true ] && python=true
     [ "$(handles "$jobs" "$docs_job" "$docs_step")" = true ] && docs=true
-    [ "$(handles "$jobs" "$ts_job" "$ts_step")" = true ] && ts=true
+    [ "$(handles "$jobs" "$TS_TRAIN_PUBLISH_JOB" "$TS_PUBLISH_STEP")" = true ] && ts=true
   done
 else
   echo "could not list release-train runs for $commit; assuming the train is not publishing" >&2

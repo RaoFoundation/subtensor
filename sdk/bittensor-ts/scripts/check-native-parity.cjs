@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const ts = require('typescript')
-const { goldenOpaqueMetadataHex } = require('./browser-smoke-lib.cjs')
+const { goldenOpaqueMetadataHex, instantiateWasmBindings } = require('./browser-smoke-lib.cjs')
 
 const root = path.resolve(__dirname, '..')
 const sdkRoot = path.resolve(root, '..')
@@ -776,16 +776,7 @@ async function loadBrowserWasmModule() {
   const wasmBytes = fs.readFileSync(
     path.join(root, 'dist', 'wasm', 'bittensor_core_wasm_bg.wasm'),
   )
-  const { instance } = await WebAssembly.instantiate(wasmBytes, {
-    './bittensor_core_wasm_bg.js': wasmBindings,
-  })
-  wasmBindings.__wbg_set_wasm(instance.exports)
-  if (typeof instance.exports.__wbindgen_start === 'function') {
-    instance.exports.__wbindgen_start()
-  }
-  const module = { ...wasmBindings }
-  delete module.default
-  return module
+  return instantiateWasmBindings(wasmBindings, wasmBytes)
 }
 
 async function semanticParityFailures() {

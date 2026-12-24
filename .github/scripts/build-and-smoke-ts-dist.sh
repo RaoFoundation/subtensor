@@ -16,13 +16,10 @@ chrome_bin=$(node -e 'const path = require("node:path"); console.log(require(pat
 "$chrome_bin" --version
 export CHROME_BIN="$chrome_bin"
 
-# 2. Install Rust wasm32 target + pinned wasm tools.
+# 2. Install Rust wasm32 target + pinned wasm tools (L12).
 # Prefer the checked-out commit's own install-tool.sh so its pinned wasm-bindgen
 # version table matches that commit's Cargo.lock (M8); fall back to preserved copy.
-channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
-[[ -n "$channel" ]]
-rustup toolchain install "$channel" --profile minimal --no-self-update --target wasm32-unknown-unknown
-rustup override set "$channel"
+"$scripts_dir/install-rust-toolchain.sh" --minimal --target wasm32-unknown-unknown
 tool_installer="$scripts_dir/install-tool.sh"
 [ -x .github/scripts/install-tool.sh ] && tool_installer=".github/scripts/install-tool.sh"
 "$tool_installer" wasm-pack wasm-bindgen wasm-opt

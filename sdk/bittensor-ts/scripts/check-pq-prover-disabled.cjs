@@ -2,8 +2,8 @@
 'use strict'
 
 /**
- * Shared verifier for disabled PQ-prover builds (darwin-x64 / ledger-only).
- * Used by verify-ts-native.sh, smoke-test-ts-tarballs.cjs, and pq-prover-disabled.test.cjs.
+ * Shared verifier for native addon capabilities (enabled and disabled PQ-prover builds).
+ * Used by verify-ts-native.sh, smoke-test-ts-tarballs.cjs, and pq-prover-disabled.test.cjs (L25).
  */
 
 const assert = require('node:assert/strict')
@@ -24,12 +24,18 @@ function disabledProverCases() {
   ]
 }
 
-async function assertPqProverDisabled({ native, sdk = null, CryptoError = sdk?.CryptoError, nativeCalls = null } = {}) {
+async function assertNativeCapabilities({
+  native, expectPq = false, sdk = null, CryptoError = sdk?.CryptoError, nativeCalls = null,
+} = {}) {
   assert.equal(typeof native.bindingVersion(), 'string')
   assert.equal(native.ledgerEnabled(), true)
-  assert.equal(native.pqProverEnabled(), false)
+  assert.equal(native.pqProverEnabled(), expectPq)
   if (sdk) {
-    assert.equal(sdk.PQ_PROVER_ENABLED, false)
+    assert.equal(sdk.PQ_PROVER_ENABLED, expectPq)
+    if (typeof sdk.pqProverEnabled === 'function') assert.equal(sdk.pqProverEnabled(), expectPq)
+  }
+  if (expectPq) return
+  if (sdk) {
     for (const [fn, args] of disabledProverCases()) {
       const before = nativeCalls ? nativeCalls.length : 0
       await assert.rejects(() => sdk[fn](...args), (err) => err instanceof CryptoError)
@@ -41,16 +47,19 @@ async function assertPqProverDisabled({ native, sdk = null, CryptoError = sdk?.C
   }
 }
 
+const assertPqProverDisabled = (opts = {}) => assertNativeCapabilities({ ...opts, expectPq: false })
+
 if (require.main === module) {
   const addonPath = process.argv[2]
-  if (!addonPath) {
-    console.error('Usage: check-pq-prover-disabled.cjs <addon-path>')
+  const expectPq = process.argv[3] === 'true'
+  if (!addonPath || (process.argv[3] !== undefined && process.argv[3] !== 'true' && process.argv[3] !== 'false')) {
+    console.error('Usage: check-pq-prover-disabled.cjs <addon-path> [expectPq(true|false)]')
     process.exit(2)
   }
   const addon = require(path.resolve(addonPath))
-  assertPqProverDisabled({ native: addon })
-    .then(() => console.log('Verified all 6 disabled-pq-prover native stubs in', addonPath, 'bindingVersion=', addon.bindingVersion()))
+  assertNativeCapabilities({ native: addon, expectPq })
+    .then(() => console.log('Verified native capabilities in', addonPath, 'arch=', process.arch, 'pqProver=', expectPq, 'bindingVersion=', addon.bindingVersion()))
     .catch((err) => { console.error(err); process.exit(1) })
 }
 
-module.exports = { assertPqProverDisabled, disabledProverCases }
+module.exports = { assertNativeCapabilities, assertPqProverDisabled, disabledProverCases }

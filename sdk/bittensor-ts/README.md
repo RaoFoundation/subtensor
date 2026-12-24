@@ -276,7 +276,7 @@ npm install @bittensor/sdk
 
 Requires **Node.js `>= 22`** (or a modern browser with WebAssembly via `@bittensor/sdk/browser`).
 
-For browser bundles, configure your bundler to emit `.wasm` assets as served files (for example, `loader: { '.wasm': 'file' }` in esbuild; emitted relative asset URLs resolve against `import.meta.url`, so nested routes work without forcing an absolute `publicPath`, or set `publicPath: '/'` if you prefer root-relative URLs), serve the emitted `.wasm` file with `Content-Type: application/wasm`, and allow WebAssembly instantiation and same-origin/RPC fetches in your Content Security Policy (for example, `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<your-rpc-endpoint>`). See [Browser example](#browser-example) for custom loader options.
+For browser bundles, configure your bundler to emit `.wasm` assets as served files using ESM output (for example, `format: 'esm'` and `loader: { '.wasm': 'file' }` in esbuild loaded via `<script type="module">`; without `format: 'esm'`, esbuild defaults to IIFE and replaces `import.meta` with `{}`, so set an absolute `publicPath: '/'` if you emit non-ESM/IIFE bundles), serve the emitted `.wasm` file with `Content-Type: application/wasm`, and allow WebAssembly instantiation and same-origin/RPC fetches in your Content Security Policy (for example, `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<your-rpc-endpoint>`). See [Browser example](#browser-example) for custom loader options.
 
 Supported prebuilt native addon platforms (installed automatically via `optionalDependencies`):
 

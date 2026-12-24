@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import io
 import json
 import re
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
@@ -50,25 +51,61 @@ class IncompleteRelease(RuntimeError):
     """One or more required, correctly attested files are not yet on PyPI."""
 
 
-def fetch_json(url: str, *, timeout: int = 30) -> dict[str, Any] | None:
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        raise ApiError(f"refusing HTTP {code} redirect from {req.full_url} to {newurl}")
+
+
+_OPENER = build_opener(_NoRedirectHandler())
+
+
+def fetch_bytes(
+    url: str,
+    *,
+    max_bytes: int = MAX_RESPONSE_SIZE,
+    accept: str = "application/octet-stream",
+    timeout: int = 30,
+    user_agent: str = "subtensor-release-watcher/1",
+) -> bytes | None:
     request = Request(
         url,
         headers={
-            "Accept": "application/json",
-            "User-Agent": "subtensor-release-watcher/1",
+            "Accept": accept,
+            "User-Agent": user_agent,
         },
     )
     try:
-        with urlopen(request, timeout=timeout) as response:
-            data = response.read(MAX_RESPONSE_SIZE + 1)
+        with _OPENER.open(request, timeout=timeout) as response:
+            data = response.read(max_bytes + 1)
     except HTTPError as error:
         if error.code == 404:
             return None
         raise ApiError(f"{url} returned HTTP {error.code}") from error
-    except (OSError, URLError) as error:
+    except ApiError:
+        raise
+    except (OSError, URLError, http.client.HTTPException) as error:
         raise ApiError(f"could not fetch {url}: {error}") from error
-    if len(data) > MAX_RESPONSE_SIZE:
-        raise ApiError(f"{url} exceeded the response size limit")
+    if len(data) > max_bytes:
+        raise ApiError(f"{url} exceeded the response size limit ({max_bytes} bytes)")
+    return data
+
+
+def fetch_json(
+    url: str,
+    *,
+    timeout: int = 30,
+    accept: str = "application/json",
+    user_agent: str = "subtensor-release-watcher/1",
+) -> dict[str, Any] | None:
+    data = fetch_bytes(
+        url,
+        max_bytes=MAX_RESPONSE_SIZE,
+        accept=accept,
+        timeout=timeout,
+        user_agent=user_agent,
+    )
+    if data is None:
+        return None
     try:
         value = json.loads(data)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:

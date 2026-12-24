@@ -61,10 +61,11 @@ name: Release Train
 # executes the multisig and the finalized runtime is this train's exact wasm
 # under the immutable v<spec> tag (await-mainnet-enactment.sh). They stop
 # without publishing when mainnet moves past this spec or main carries a
-# newer one; self-hosted Python/docs jobs fail after 20 hours, while
-# GitHub-hosted `publish-ts-on-enactment` stays within the 6-hour runner cap
-# (330m enactment wait + bounded 345m total budget, handing off to the watcher
-# if an upgrade lands later or build/publish exhausts the remaining budget).
+# newer one; all three enactment jobs (`publish-python-on-enactment`,
+# `publish-ts-on-enactment`, `deploy-docs-on-enactment`) run on GitHub-hosted
+# `ubuntu-latest` with `timeout-minutes: 360` (330m enactment wait). When an
+# upgrade lands later or `publish-ts-on-enactment` exhausts its 345m shared
+# job budget, watch-mainnet-release.yml takes over cleanly.
 #
 # A late upgrade never makes publishing impossible. When the runtime goes
 # live and these jobs are no longer on it (they gave up, stopped for a newer
@@ -974,8 +975,7 @@ jobs:
       - name: Read spec_version
         id: spec
         run: |
-          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
-          : "${spec:?could not parse spec_version}"
+          spec=$(node .github/scripts/ts-dist-lib.cjs spec-version runtime/src/lib.rs)
           echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
       - name: Decide whether this runtime ships new TypeScript npm packages
         id: plan
@@ -985,17 +985,18 @@ jobs:
           ENABLE_NPM_RC: ${{ vars.ENABLE_NPM_RC }}
         run: |
           set -euo pipefail
-          version=$(jq -er '.version' sdk/bittensor-ts/package.json)
-          is_private=$(jq -r '.private // false' sdk/bittensor-ts/package.json)
+          enable_npm_publish=$(printf '%s' "${ENABLE_NPM_PUBLISH:-}" | tr '[:upper:]' '[:lower:]')
+          enable_npm_rc=$(printf '%s' "${ENABLE_NPM_RC:-}" | tr '[:upper:]' '[:lower:]')
+          pkg_info=$(node .github/scripts/ts-dist-lib.cjs inspect-package sdk/bittensor-ts/package.json --allow-private)
+          is_private=$(jq -er '.private | tostring' <<<"$pkg_info")
+          version=$(jq -r '.version' <<<"$pkg_info")
           needed=false
           rc_needed=false
-          if [ "$ENABLE_NPM_PUBLISH" != "true" ] && [ "$ENABLE_NPM_RC" != "true" ]; then
+          if [ "$enable_npm_publish" != "true" ] && [ "$enable_npm_rc" != "true" ]; then
             echo "ENABLE_NPM_PUBLISH and ENABLE_NPM_RC are not 'true'; skipping npm TS SDK build."
           elif [ "$is_private" = "true" ]; then
             echo "::warning::sdk/bittensor-ts/package.json is private; skipping npm TS SDK build."
           else
-            node .github/scripts/ts-dist-lib.cjs semver stable "$version" \
-              || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
             runtime=$(.github/scripts/mainnet-finalized-runtime.sh)
             chain=$(sed -n 's/^spec_version=//p' <<<"$runtime")
             : "${chain:?could not read the mainnet spec_version}"
@@ -1012,8 +1013,8 @@ jobs:
             else
               status=$?
               [ "$status" -eq 1 ] || exit "$status"
-              [ "$ENABLE_NPM_PUBLISH" = "true" ] && needed=true
-              if [ "$ENABLE_NPM_RC" = "true" ]; then
+              [ "$enable_npm_publish" = "true" ] && needed=true
+              if [ "$enable_npm_rc" = "true" ]; then
                 # Never ship an RC on `next` if any package already exists at this base version
                 # or already has a strictly newer stable version on `latest` (M1).
                 rc_status=0
@@ -1916,7 +1917,8 @@ jobs:
         if: steps.wait.outputs.live == 'true'
         run: |
           set -euo pipefail
-          is_private=$(jq -r '.private // false' sdk/bittensor-ts/package.json)
+          pkg_info=$(node .github/scripts/ts-dist-lib.cjs inspect-package sdk/bittensor-ts/package.json --allow-private)
+          is_private=$(jq -er '.private | tostring' <<<"$pkg_info")
           if [ "$is_private" = "true" ]; then
             echo "::warning::sdk/bittensor-ts/package.json is private; skipping npm upload."
             {
@@ -1925,9 +1927,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          version=$(jq -er '.version' sdk/bittensor-ts/package.json)
-          node .github/scripts/ts-dist-lib.cjs semver stable "$version" \
-            || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
+          version=$(jq -er '.version' <<<"$pkg_info")
           should_upload=true
           if python3 .github/scripts/check-ts-release.py \
               --version "$version" \
@@ -1956,11 +1956,12 @@ jobs:
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
+          source .github/scripts/gh-api-retry.sh
           for attempt in $(seq 1 150); do
-            jobs_json=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") \
+            jobs_json=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") \
               || jobs_json=""
             state=$(jq -r --arg name "$BUILD_JOB" \
-              'first((if type == "array" then .[] else . end) | .jobs[]? | select(.name == $name) | "\(.status) \(.conclusion // "")") // ""' \
+              "${JQ_PAGES} first(pages | .jobs[]? | select(.name == \$name) | \"\(.status) \(.conclusion // \"\")\") // \"\"" \
               <<<"${jobs_json:-[]}")
             case "$state" in
               "completed success")
@@ -1969,8 +1970,8 @@ jobs:
                 exit 0
                 ;;
               "completed skipped")
-                failed_upstream=$(jq -r '
-                  [(if type == "array" then .[] else . end) | .jobs[]?
+                failed_upstream=$(jq -r "${JQ_PAGES} "'
+                  [pages | .jobs[]?
                     | select(.name | test("^(Plan stable TypeScript for this runtime|Build the stable TypeScript SDK distribution|Build bittensor-ts native addons|Linux linux-|macOS darwin-)"))
                     | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
                     | "\(.name)=\(.conclusion)"] | join(", ")' <<<"${jobs_json:-[]}")
@@ -2040,7 +2041,8 @@ jobs:
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
-          rem=$(( JOB_DEADLINE - $(date +%s) - 5 * 60 ))
+          # M7: reserve 10m before job_deadline (25m before 360m hard timeout) for upload + verification + handoff.
+          rem=$(( JOB_DEADLINE - $(date +%s) - 10 * 60 ))
           [ "$rem" -gt 0 ] || {
             echo "::error::Insufficient job budget remaining before deadline to wait for npm publish turn."
             exit 1
@@ -2057,6 +2059,8 @@ jobs:
         run: .github/scripts/mainnet-finalized-runtime.sh
 
       # Step name is matched by release-train-enactment-state.sh and wait-ts-publish-turn.sh.
+      # Omit EXPECTED_COMMIT so identical bytes published by watcher recovery from another
+      # main commit are skipped cleanly (M3); SOURCE_COMMIT still binds manifest.json to github.sha.
       - name: Publish to npm
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
@@ -2064,8 +2068,8 @@ jobs:
           TS_VERSION: ${{ steps.state.outputs.version }}
           MANIFEST_SHA256: ${{ steps.attest.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ github.sha }}
-          EXPECTED_COMMIT: ${{ github.sha }}
           PACKAGE_JSON: sdk/bittensor-ts/package.json
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
           NPM_ENV: mainnet
           NPM_TAG: latest
         run: .github/scripts/publish-and-verify-ts.sh

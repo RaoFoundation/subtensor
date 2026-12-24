@@ -8,10 +8,12 @@ const path = require('node:path')
 const esbuild = require('esbuild')
 const { pythonCatalogSnapshot } = require('../test/python-catalog-snapshot.cjs')
 const {
+  HEX_TO_BYTES_SOURCE,
   findChrome: findChromeShared,
   goldenOpaqueMetadataHex: goldenOpaqueMetadataHexFromPath,
   runBrowserSmokePage,
   serveStatic,
+  wasmInstantiateBodyLines,
   withChromeSession,
 } = require('./browser-smoke-lib.cjs')
 
@@ -54,23 +56,12 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
-function hexToBytes(hex) {
-  const out = new Uint8Array(hex.length / 2)
-  for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
-  return out
-}
+${HEX_TO_BYTES_SOURCE}
 
 ${useCustomLoader ? `async function loadWasm() {
   const response = await fetch(wasmUrl)
   if (!response.ok) throw new Error('failed to fetch WASM: ' + response.status)
-  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {
-    './bittensor_core_wasm_bg.js': wasmBindings,
-  })
-  wasmBindings.__wbg_set_wasm(instance.exports)
-  instance.exports.__wbindgen_start()
-  const module = { ...wasmBindings }
-  delete module.default
-  return module
+${wasmInstantiateBodyLines('wasmBindings', 'await response.arrayBuffer()').join('\n')}
 }` : ''}
 
 try {

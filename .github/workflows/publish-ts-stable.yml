@@ -58,11 +58,7 @@ jobs:
             echo "publish-ts-stable only publishes from main (use dry_run=true to test a branch)"
             exit 1
           fi
-          is_private=$(jq -r '.private // false' sdk/bittensor-ts/package.json)
-          [ "$is_private" != "true" ] || { echo "sdk/bittensor-ts/package.json has private=true"; exit 1; }
-          version=$(jq -er '.version' sdk/bittensor-ts/package.json)
-          node .github/scripts/ts-dist-lib.cjs semver stable "$version" \
-            || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
+          version=$(node .github/scripts/ts-dist-lib.cjs inspect-package sdk/bittensor-ts/package.json | jq -er '.version')
 
           already=false
           if [ "$DRY_RUN" != "true" ]; then
@@ -163,13 +159,16 @@ jobs:
           TS_PUBLISH_JOB_NAME: Publish stable TypeScript packages to npm
         run: .github/scripts/wait-ts-publish-turn.sh
 
+      # Omit EXPECTED_COMMIT so already-published packages with identical bytes
+      # from another main commit are skipped cleanly (M3, L4). If an earlier commit
+      # partially published different bytes at this version, re-run that earlier
+      # run's `publish` job (within 30 days) or bump sdk/bittensor-ts/package.json.
       - name: Publish to npm
         env:
           DIST_DIR: ts-dist
           TS_VERSION: ${{ needs.plan.outputs.version }}
           MANIFEST_SHA256: ${{ needs.build-sdk.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ needs.plan.outputs.sha }}
-          EXPECTED_COMMIT: ${{ github.sha }}
           PACKAGE_JSON: sdk/bittensor-ts/package.json
           NPM_ENV: mainnet
           NPM_TAG: latest

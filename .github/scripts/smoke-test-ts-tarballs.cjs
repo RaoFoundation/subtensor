@@ -81,11 +81,12 @@ function runCommandAsync(command, args, options) {
   })
 }
 
-function buildBrowserSmokeEntry(specifier, opaqueMetadataHex) {
+function buildBrowserSmokeEntry(specifier, opaqueMetadataHex, hexToBytesSource = null) {
+  const hexHelper = hexToBytesSource ?? require(resolveSdkScript(null, 'browser-smoke-lib.cjs')).HEX_TO_BYTES_SOURCE
   return `
 import * as sdk from ${JSON.stringify(specifier)}
 const assert = (c, m) => { if (!c) throw new Error(m) }
-const hexToBytes = (h) => Uint8Array.from({ length: h.length / 2 }, (_, i) => Number.parseInt(h.slice(i * 2, i * 2 + 2), 16))
+${hexHelper}
 ;(async () => {
   await sdk.initBrowser()
   assert(typeof sdk.coreVersion() === 'string' && sdk.coreVersion().length > 0, 'coreVersion')
@@ -108,7 +109,7 @@ async function runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbui
   const nestedDir = path.join(outdir, 'nested', 'route')
   fs.mkdirSync(nestedDir, { recursive: true })
   const entryPath = path.join(consumerDir, `browser-entry-${label}.mjs`)
-  fs.writeFileSync(entryPath, buildBrowserSmokeEntry(specifier, opaqueMetadataHex))
+  fs.writeFileSync(entryPath, buildBrowserSmokeEntry(specifier, opaqueMetadataHex, browserLib.HEX_TO_BYTES_SOURCE))
   await esbuild.build({
     entryPoints: [entryPath],
     bundle: true,
@@ -210,37 +211,40 @@ async function withLocalRegistry(distDir, manifest, stubExternalDeps, fn) {
   }
 }
 
-async function runAutoOptionalDependencyTest(distDir, manifest, platformAbi, stubExternalDeps) {
+async function installFromLocalRegistry(projectDir, distDir, manifest, stubExternalDeps, installArgs, projectName) {
+  await withLocalRegistry(distDir, manifest, stubExternalDeps, async (regOrigin, npmCtx, cacheDir) => {
+    fs.writeFileSync(path.join(projectDir, 'package.json'), `${JSON.stringify({ name: projectName, private: true, version: '0.0.0' })}\n`)
+    await runCommandAsync('npm', [
+      'install', '--ignore-scripts', '--no-audit', '--no-fund',
+      '--cache', cacheDir, '--registry', regOrigin, `--@bittensor:registry=${regOrigin}`,
+      ...installArgs,
+    ], { cwd: projectDir, env: npmCtx.env })
+  })
+}
+
+async function runAutoOptionalDependencyTest(distDir, manifest, platformAbi, stubExternalDeps, capHelper) {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-auto-optdep-'))
   try {
-    await withLocalRegistry(distDir, manifest, stubExternalDeps, async (regOrigin, npmCtx, cacheDir) => {
-      fs.writeFileSync(path.join(projectDir, 'package.json'), '{"name":"auto-optdep","private":true,"version":"0.0.0"}\n')
-      await runCommandAsync('npm', [
-        'install', '--ignore-scripts', '--no-audit', '--no-fund',
-        '--cache', cacheDir, '--registry', regOrigin, `--@bittensor:registry=${regOrigin}`,
-        `@bittensor/sdk@${manifest.version}`,
-      ], { cwd: projectDir, env: npmCtx.env })
-      const scopeDir = path.join(projectDir, 'node_modules', '@bittensor')
-      const installed = fs.readdirSync(scopeDir).sort()
-      assert.deepEqual(installed, ['sdk', `sdk-${platformAbi}`].sort(), `unexpected @bittensor packages: ${JSON.stringify(installed)}`)
-      assert.deepEqual(findNodeFiles(path.join(scopeDir, 'sdk')), [])
-      assert.ok(fs.existsSync(path.join(scopeDir, `sdk-${platformAbi}`, `bittensor_sdk.${platformAbi}.node`)))
-      if (!stubExternalDeps) {
-        const expectPq = platformAbi !== 'darwin-x64'
-        const cleanNodeEnv = { ...process.env }
-        delete cleanNodeEnv.NAPI_RS_ENFORCE_VERSION_CHECK
-        execFileSync(process.execPath, ['-e', `
-const assert = require('node:assert/strict')
+    await installFromLocalRegistry(projectDir, distDir, manifest, stubExternalDeps, [`@bittensor/sdk@${manifest.version}`], 'auto-optdep')
+    const scopeDir = path.join(projectDir, 'node_modules', '@bittensor')
+    const installed = fs.readdirSync(scopeDir).sort()
+    assert.deepEqual(installed, ['sdk', `sdk-${platformAbi}`].sort(), `unexpected @bittensor packages: ${JSON.stringify(installed)}`)
+    assert.deepEqual(findNodeFiles(path.join(scopeDir, 'sdk')), [])
+    assert.ok(fs.existsSync(path.join(scopeDir, `sdk-${platformAbi}`, `bittensor_sdk.${platformAbi}.node`)))
+    if (!stubExternalDeps) {
+      const expectPq = platformAbi !== 'darwin-x64'
+      const cleanNodeEnv = { ...process.env }
+      delete cleanNodeEnv.NAPI_RS_ENFORCE_VERSION_CHECK
+      execFileSync(process.execPath, ['-e', `
 const native = require('@bittensor/sdk/native')
-assert.equal(typeof native.bindingVersion(), 'string')
-assert.equal(native.ledgerEnabled(), true)
-assert.equal(native.pqProverEnabled(), ${JSON.stringify(expectPq)})
-console.log('automatic optionalDependency selection passed:', { abi: ${JSON.stringify(platformAbi)}, binding: native.bindingVersion() })
+const { assertNativeCapabilities } = require(${JSON.stringify(capHelper)})
+assertNativeCapabilities({ native, expectPq: ${JSON.stringify(expectPq)} })
+  .then(() => console.log('automatic optionalDependency selection passed:', { abi: ${JSON.stringify(platformAbi)}, binding: native.bindingVersion() }))
+  .catch((e) => { console.error(e); process.exit(1) })
 `], { cwd: projectDir, stdio: 'inherit', env: cleanNodeEnv })
-      } else {
-        console.log('automatic optionalDependency selection (stubbed deps) passed:', { abi: platformAbi, installed })
-      }
-    })
+    } else {
+      console.log('automatic optionalDependency selection (stubbed deps) passed:', { abi: platformAbi, installed })
+    }
   } finally {
     fs.rmSync(projectDir, { recursive: true, force: true })
   }
@@ -273,8 +277,9 @@ async function main() {
   const distDir = path.resolve(args['dist-dir'])
   const platformAbi = args['platform-abi']
   const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8'))
+  const capHelper = resolveSdkScript(args['esbuild-from'], 'check-pq-prover-disabled.cjs')
   if (args['only-registry-test']) {
-    await runAutoOptionalDependencyTest(distDir, manifest, platformAbi, args['stub-external-deps'])
+    await runAutoOptionalDependencyTest(distDir, manifest, platformAbi, args['stub-external-deps'], capHelper)
     return
   }
   const platformEntry = manifest.packages.find((p) => p.platformArchABI === platformAbi)
@@ -282,7 +287,6 @@ async function main() {
   if (!platformEntry || !mainEntry) throw new Error(`manifest.json missing @bittensor/sdk or ${platformAbi}`)
 
   const browserLib = require(resolveSdkScript(args['esbuild-from'], 'browser-smoke-lib.cjs'))
-  const pqDisabledHelper = resolveSdkScript(args['esbuild-from'], 'check-pq-prover-disabled.cjs')
   const expectPq = platformAbi !== 'darwin-x64'
   const opaqueMetadataHex = browserLib.goldenOpaqueMetadataHex(path.resolve(args['golden-json']))
   const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-tarball-smoke-'))
@@ -290,14 +294,11 @@ async function main() {
   delete cleanNodeEnv.NAPI_RS_ENFORCE_VERSION_CHECK
 
   try {
-    await withLocalRegistry(distDir, manifest, args['stub-external-deps'], async (regOrigin, npmCtx, cacheDir) => {
-      fs.writeFileSync(path.join(consumerDir, 'package.json'), '{"name":"tarball-smoke","private":true,"version":"0.0.0"}\n')
-      await runCommandAsync('npm', [
-        'install', '--ignore-scripts', '--no-audit', '--no-fund',
-        '--cache', cacheDir, '--registry', regOrigin, `--@bittensor:registry=${regOrigin}`,
-        path.join(distDir, platformEntry.filename), path.join(distDir, mainEntry.filename),
-      ], { cwd: consumerDir, env: npmCtx.env })
-    })
+    await installFromLocalRegistry(
+      consumerDir, distDir, manifest, args['stub-external-deps'],
+      [path.join(distDir, platformEntry.filename), path.join(distDir, mainEntry.filename)],
+      'tarball-smoke',
+    )
 
     const platPkgDir = path.join(consumerDir, 'node_modules', '@bittensor', `sdk-${platformAbi}`)
     assert.deepEqual(findNodeFiles(path.join(consumerDir, 'node_modules', '@bittensor', 'sdk')), [])
@@ -309,17 +310,12 @@ const assert = require('node:assert/strict')
 const sdk = require('@bittensor/sdk')
 const native = require('@bittensor/sdk/native')
 const pkg = require('@bittensor/sdk/package.json')
-const { assertPqProverDisabled } = require(${JSON.stringify(pqDisabledHelper)})
+const { assertNativeCapabilities } = require(${JSON.stringify(capHelper)})
 const expectPq = ${JSON.stringify(expectPq)}
 ;(async () => {
   assert.equal(pkg.name, '@bittensor/sdk')
   assert.equal(pkg.version, ${JSON.stringify(manifest.version)})
-  assert.equal(typeof native.bindingVersion(), 'string')
-  assert.equal(native.ledgerEnabled(), true)
-  assert.equal(native.pqProverEnabled(), expectPq)
-  assert.equal(sdk.PQ_PROVER_ENABLED, expectPq)
-  assert.equal(sdk.pqProverEnabled(), expectPq)
-  if (!expectPq) await assertPqProverDisabled({ native, sdk })
+  await assertNativeCapabilities({ native, sdk, expectPq })
   const alice = sdk.Keypair.fromUri('//Alice')
   const msg = Buffer.from('tarball-node-smoke')
   assert.equal(alice.verify(msg, alice.sign(msg)), true)
@@ -359,7 +355,7 @@ console.log('clean-tarball Node ESM smoke passed:', { binding: BINDING_VERSION }
       await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk/browser', 'browser-subpath')
     }
     if (!args['skip-registry-test']) {
-      await runAutoOptionalDependencyTest(distDir, manifest, platformAbi, args['stub-external-deps'])
+      await runAutoOptionalDependencyTest(distDir, manifest, platformAbi, args['stub-external-deps'], capHelper)
     }
   } finally {
     fs.rmSync(consumerDir, { recursive: true, force: true })

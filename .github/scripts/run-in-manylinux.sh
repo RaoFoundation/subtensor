@@ -3,12 +3,21 @@
 # build-core-wheels.yml and build-ts-native.yml.
 #
 # Usage:
-#   run-in-manylinux.sh IMAGE [extra docker run args ...] -- <bash -c script>
+#   run-in-manylinux.sh <IMAGE|PLATFORM_ABI> [extra docker run args ...] -- <bash -c script>
 
 set -euo pipefail
 
-image="${1:?container image digest required}"
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+image_or_abi="${1:?container image digest or platform ABI required}"
 shift
+if [[ "$image_or_abi" != */* ]]; then
+  image=$(jq -er --arg abi "$image_or_abi" \
+    '.targets[] | select(.platformArchABI == $abi) | .manylinuxImage' \
+    "$script_dir/ts-targets.json")
+else
+  image="$image_or_abi"
+fi
+
 docker_args=()
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--" ]; then
@@ -20,13 +29,9 @@ while [ "$#" -gt 0 ]; do
 done
 container_script="${1:?container script required}"
 
-channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' "$GITHUB_WORKSPACE/rust-toolchain.toml")
-[[ -n "$channel" ]]
-# Otherwise the next command installs every component of rust-toolchain.toml.
-export RUSTUP_AUTO_INSTALL=0
-grep -q "^$channel-" <<< "$(rustup toolchain list)" \
-  || rustup toolchain install "$channel" --profile minimal --no-self-update
-toolchain=$(rustc "+$channel" --print sysroot)
+toolchain=$("$script_dir/install-rust-toolchain.sh" \
+  --minimal --no-override --print-sysroot \
+  --toolchain-file "$GITHUB_WORKSPACE/rust-toolchain.toml")
 
 # openssl-src needs Perl modules omitted from manylinux images; install only
 # when OpenSSL compiles, skipping EPEL whose metadata is slow.

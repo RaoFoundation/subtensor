@@ -5,12 +5,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import sys
 import zipfile
 from pathlib import Path
 from typing import Any
+
+_ARCHIVE_SPEC = importlib.util.spec_from_file_location("ts_archive", Path(__file__).with_name("ts-archive.py"))
+assert _ARCHIVE_SPEC and _ARCHIVE_SPEC.loader
+_ARCHIVE_MOD = importlib.util.module_from_spec(_ARCHIVE_SPEC)
+_ARCHIVE_SPEC.loader.exec_module(_ARCHIVE_MOD)
+_read_bounded = _ARCHIVE_MOD.read_bounded
 
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -101,23 +108,31 @@ def verify_archive(
         if missing:
             raise ValidationError(f"artifact is missing: {', '.join(missing)}")
 
+        def read_member(info: zipfile.ZipInfo, limit: int) -> bytes:
+            try:
+                with artifact.open(info, "r") as fh:
+                    return _read_bounded(fh, limit, label=info.filename)
+            except ValueError as error:
+                raise ValidationError(str(error)) from error
+
         wasm_info = files["subtensor.wasm"]
         if not 0 < wasm_info.file_size <= MAX_WASM_SIZE:
             raise ValidationError("subtensor.wasm has an invalid size")
-        wasm = artifact.read(wasm_info)
+        wasm = read_member(wasm_info, MAX_WASM_SIZE)
 
         call_data_info = files["proxy_proxy_blob.hex"]
         if not 0 < call_data_info.file_size <= MAX_CALL_DATA_SIZE:
             raise ValidationError("proxy_proxy_blob.hex has an invalid size")
+        _ = read_member(call_data_info, MAX_CALL_DATA_SIZE)
 
         pending = _object(
-            artifact.read(files["pending-release.json"]), "pending-release.json"
+            read_member(files["pending-release.json"], MAX_JSON_SIZE), "pending-release.json"
         )
         digest = _object(
-            artifact.read(files["subtensor-digest.json"]), "subtensor-digest.json"
+            read_member(files["subtensor-digest.json"], MAX_JSON_SIZE), "subtensor-digest.json"
         )
         manifest = _object(
-            artifact.read(files["upgrade-manifest.json"]), "upgrade-manifest.json"
+            read_member(files["upgrade-manifest.json"], MAX_JSON_SIZE), "upgrade-manifest.json"
         )
 
     _require_equal(

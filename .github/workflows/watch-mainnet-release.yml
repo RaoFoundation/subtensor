@@ -139,8 +139,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          local_spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
-          : ${local_spec:?could not parse spec_version from runtime/src/lib.rs}
+          local_spec=$(node .github/scripts/ts-dist-lib.cjs spec-version runtime/src/lib.rs)
 
           runtime=$(.github/scripts/mainnet-finalized-runtime.sh)
           finalized_head=$(sed -n 's/^finalized_head=//p' <<<"$runtime")
@@ -313,26 +312,25 @@ jobs:
           fi
 
           # Derive the TypeScript SDK version and target matrix from the immutable release commit
-          # (skipped on Python-only retries once already final, L5).
+          # (skipped on Python-only retries once already final, L5; case-insensitive var check, L6).
+          enable_npm_publish=$(printf '%s' "${ENABLE_NPM_PUBLISH:-}" | tr '[:upper:]' '[:lower:]')
           ts_version=""
           ts_needed=false
           ts_check_error=false
           ts_artifact_id=""
           ts_artifact_ids=""
-          if [ "$ENABLE_NPM_PUBLISH" = "true" ] && { [ "$RETRY_TARGET" != "python" ] || [ "$release_needed" = true ]; }; then
-            if gh api -H "Accept: application/vnd.github.raw+json" \
+          if [ "$enable_npm_publish" = "true" ] && { [ "$RETRY_TARGET" != "python" ] || [ "$release_needed" = true ]; }; then
+            if .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
                 "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-ts/package.json?ref=${release_sha}" \
                 > /tmp/release-ts-package.json 2>/tmp/release-ts-package.err; then
-              if ! ts_private=$(jq -r '.private // false' /tmp/release-ts-package.json 2>/dev/null); then
-                echo "::error::sdk/bittensor-ts/package.json at $release_sha is invalid JSON; failing closed for TypeScript."
+              if ! pkg_info=$(node .github/scripts/ts-dist-lib.cjs inspect-package /tmp/release-ts-package.json --allow-private 2>/tmp/release-ts-inspect.err); then
+                cat /tmp/release-ts-inspect.err >&2
+                echo "::error::sdk/bittensor-ts/package.json at $release_sha failed inspection; failing closed for TypeScript."
                 ts_check_error=true
-              elif [ "$ts_private" != "true" ]; then
-                if ! ts_version=$(jq -er '.version // empty' /tmp/release-ts-package.json 2>/dev/null) \
-                    || ! node .github/scripts/ts-dist-lib.cjs semver stable "$ts_version"; then
-                  echo "::error::TS SDK version at $release_sha is missing or not stable X.Y.Z (${ts_version:-empty}); failing closed for TypeScript."
-                  ts_version=""
-                  ts_check_error=true
-                else
+              else
+                ts_private=$(jq -er '.private | tostring' <<<"$pkg_info")
+                if [ "$ts_private" != "true" ]; then
+                  ts_version=$(jq -er '.version' <<<"$pkg_info")
                   echo "ts_version=$ts_version" >> "$GITHUB_OUTPUT"
                   ts_status=0
                   python3 .github/scripts/check-ts-release.py \
@@ -354,9 +352,9 @@ jobs:
                     # Mirror PyPI (H3): during finalization, an unreadable npm counts as incomplete so automatic fallback is never lost.
                     [ "$release_needed" = true ] && ts_needed=true
                   fi
+                else
+                  echo "Release commit $release_sha has private sdk/bittensor-ts; skipping npm check."
                 fi
-              else
-                echo "Release commit $release_sha has private sdk/bittensor-ts; skipping npm check."
               fi
             elif grep -q 'HTTP 404' /tmp/release-ts-package.err; then
               echo "Release commit $release_sha predates sdk/bittensor-ts; skipping npm check."
@@ -398,8 +396,9 @@ jobs:
               artifact_lookup_err=true
             fi
             if [ "$artifact_lookup_err" = "true" ]; then
-              echo "::error::GitHub API error while discovering reusable release-train stable-ts-dist artifacts for $release_sha; failing closed to avoid rebuilding over an attested artifact." >&2
+              echo "::error::GitHub API error while discovering reusable release-train stable-ts-dist artifacts for $release_sha; failing closed to avoid rebuilding over an attested artifact (M1)." >&2
               ts_check_error=true
+              ts_needed=false
               ts_artifact_id=""
               ts_artifact_ids=""
             elif [ "${#found_ids[@]}" -gt 0 ]; then
@@ -420,10 +419,10 @@ jobs:
             echo "release train publishing stable Python: $train_publishes_python; TypeScript: $train_publishes_ts; deploying docs: $train_deploys_docs"
           fi
 
-          # M1: fail-closed, paginated check for single automatic TS fallback (ignoring Python-only retries and prior failed/rejected attempts).
+          # M1 + M4: fail-closed, paginated check for single automatic TS fallback keyed on release_tag.
           ts_auto_fallback=false
           if [ "$EVENT_NAME" = "schedule" ] && [ "$release_needed" = "false" ] && [ "$ts_needed" = "true" ] && [ "$train_publishes_ts" != "true" ]; then
-            if fb_out=$(.github/scripts/ts-watcher-fallback-state.sh "$release_published_at"); then
+            if fb_out=$(.github/scripts/ts-watcher-fallback-state.sh "$release_tag" "$release_published_at"); then
               ts_auto_fallback=$(sed -n 's/^ts_auto_fallback=//p' <<<"$fb_out")
               [ "$ts_auto_fallback" = "true" ] || ts_auto_fallback=false
             else
@@ -439,12 +438,12 @@ jobs:
             ts_dispatch_eligible=true
           fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ]; then
-            if [ "$ENABLE_NPM_PUBLISH" != "true" ]; then
+            if [ "$enable_npm_publish" != "true" ]; then
               echo "::notice::TypeScript npm publish skipped: repository variable ENABLE_NPM_PUBLISH is not 'true'."
             elif [ "$ts_needed" != "true" ] && [ "$ts_check_error" != "true" ]; then
               echo "::notice::TypeScript npm publish skipped: @bittensor/sdk ${ts_version:-"(private/unavailable)"} is already complete on npm or not publishable at $release_sha."
             elif [ "$ts_needed" = "true" ] && [ "$ts_dispatch_eligible" != "true" ]; then
-              echo "::notice::TypeScript npm publish skipped: an active release-train enactment job is still handling TypeScript (train_publishes_ts=true). Re-run with force_ts_retry=true to override."
+              echo "::notice::TypeScript npm publish skipped: a release-train enactment job is active or already reported success for this commit (train_publishes_ts=true). Re-run with force_ts_retry=true to override."
             fi
           fi
 
@@ -487,8 +486,8 @@ jobs:
               [ "$pypi_check_error" = "true" ] && [ "$RETRY_TARGET" != "ts" ] && pypi_err_rel=true
               [ "$ts_check_error" = "true" ] && [ "$RETRY_TARGET" != "python" ] && ts_err_rel=true
               if [ "$RETRY_ANNOUNCE" = "true" ] || [ "$ANNOUNCE_DRY_RUN" = "true" ] || [ "$TWEET" = "true" ] \
-                  || { [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "ts" ] && [ "$python_needed" = "true" ]; } \
-                  || { [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ] && [ "$ts_needed" = "true" ]; }; then
+                  || { [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "ts" ] && [ "$python_needed" = "true" ] && [ "$pypi_check_error" != "true" ]; } \
+                  || { [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ] && [ "$ts_needed" = "true" ] && [ "$ts_check_error" != "true" ]; }; then
                 has_work=true
               fi
               if { [ "$pypi_err_rel" = "true" ] || [ "$ts_err_rel" = "true" ]; } && [ "$has_work" = "false" ]; then
@@ -871,7 +870,7 @@ jobs:
   # release-train run when available (skipping native/WASM rebuilds); otherwise
   # rebuilds from `needs.check.outputs.sha` with full SHA-256 digest pinning.
   build-ts-native:
-    name: Build bittensor-ts native addons
+    name: Build bittensor-ts native addons (v${{ needs.check.outputs.spec_version }})
     needs: [check, release]
     if: >-
       always() && !cancelled() &&
@@ -893,7 +892,7 @@ jobs:
       artifact-prefix: ts-native
 
   build-ts-sdk:
-    name: Build the stable TypeScript SDK distribution
+    name: Build the stable TypeScript SDK distribution (v${{ needs.check.outputs.spec_version }})
     needs: [check, build-ts-native]
     if: ${{ !cancelled() && vars.ENABLE_NPM_PUBLISH == 'true' && needs.build-ts-native.result == 'success' }}
     runs-on: ubuntu-latest
@@ -927,7 +926,7 @@ jobs:
           native-digests: ${{ toJSON(needs.build-ts-native.outputs) }}
 
   publish-ts:
-    name: Publish TypeScript packages to npm
+    name: Publish TypeScript packages to npm (v${{ needs.check.outputs.spec_version }})
     needs: [check, release, build-ts-sdk]
     if: >-
       always() && !cancelled() &&
@@ -989,7 +988,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_SHA: ${{ needs.check.outputs.sha }}
         run: |
-          gh api -H "Accept: application/vnd.github.raw+json" \
+          .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
             "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-ts/package.json?ref=${RELEASE_SHA}" \
             > /tmp/release-ts-package.json
 
@@ -1021,7 +1020,7 @@ jobs:
       - name: Acquire npm publish turn
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TS_PUBLISH_JOB_NAME: Publish TypeScript packages to npm
+          TS_PUBLISH_JOB_NAME: Publish TypeScript packages to npm (v${{ needs.check.outputs.spec_version }})
         run: .github/scripts/wait-ts-publish-turn.sh
 
       # M2: recheck exact mainnet runtime AFTER acquiring the publish turn, right before uploading.
