@@ -116,11 +116,14 @@ where
     let Some(signer) = Signer::load(keystore) else {
         return;
     };
-    let spoke = match Spoke::new(&config, signer.address).await {
-        Ok(spoke) => spoke,
-        Err(error) => {
-            log::error!(target: "rails-relayer", "the spoke chain's RPC does not answer: {error}");
-            return;
+    // An RPC that does not answer at start is asked again: the relayer does not stop.
+    let spoke = loop {
+        match Spoke::new(&config, signer.address).await {
+            Ok(spoke) => break spoke,
+            Err(error) => {
+                log::error!(target: "rails-relayer", "the spoke chain's RPC does not answer: {error}; trying again in a minute");
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
         }
     };
     log::info!(
@@ -248,12 +251,21 @@ async fn relay(
         }
     };
     let (mut tip, mut max_fee) = spoke.fees().await?;
-    if let Some((stalled, _, _)) = state.stalled
-        && spoke.nonce_at(signer.address, "latest").await? > stalled
-    {
-        // The stalled transaction, or one that replaced it, was mined.
-        state.stalled = None;
-        state.nonce = None;
+    if let Some((stalled, _, _)) = state.stalled {
+        if spoke.nonce_at(signer.address, "latest").await? > stalled {
+            // The stalled transaction, or one that replaced it, was mined.
+            state.stalled = None;
+            state.nonce = None;
+        } else if spoke.nonce_at(signer.address, "pending").await? <= stalled {
+            // Nothing waits at that nonce: the node dropped the transaction. A new one
+            // goes at the chain's fees, with no replacement to outbid.
+            log::info!(
+                target: "rails-relayer",
+                "the transaction at nonce {stalled} was dropped; sending anew at the chain's fees"
+            );
+            state.stalled = None;
+            state.nonce = Some(stalled);
+        }
     }
     let next = match (state.stalled, state.nonce) {
         (Some((stalled, old_tip, old_fee)), _) => {
@@ -291,6 +303,9 @@ async fn relay(
     if let Some(entry) = state.seen.get_mut(&id) {
         entry.1 = true;
     }
+    // Noted before the receipt is asked for: if the RPC fails meanwhile, the relayer
+    // still knows the transaction waits at this nonce, and replaces it or sees it mined.
+    state.stalled = Some((next, tip, max_fee));
     match spoke.receipt(&hash).await? {
         Some(true) => {
             state.backing_off = false;
@@ -614,9 +629,15 @@ impl Spoke {
             .ok_or("a deadline beyond the clock")?;
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(RECEIPT_POLL).await;
-            let receipt = self
-                .call("eth_getTransactionReceipt", json!([hash]))
-                .await?;
+            // An error of the RPC while the transaction waits is asked again: it says
+            // nothing of the transaction.
+            let receipt = match self.call("eth_getTransactionReceipt", json!([hash])).await {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    log::debug!(target: "rails-relayer", "the receipt of {hash}: {error}");
+                    continue;
+                }
+            };
             if let Some(status) = receipt.get("status") {
                 return Ok(Some(quantity(status)? == 1));
             }

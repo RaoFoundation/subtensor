@@ -200,7 +200,7 @@ contract PortalTest is Fixture {
         address proxy = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 2);
         address[] memory validators = new address[](1);
         validators[0] = makeAddr("v0");
-        RailsIsm ism = new RailsIsm(proxy, 1, 1, validators);
+        RailsIsm ism = new RailsIsm(proxy, bytes32(0), 1, 1, validators);
         Portal implementation = new Portal();
         born = Portal(
             payable(address(

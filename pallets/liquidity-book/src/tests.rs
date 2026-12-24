@@ -100,6 +100,8 @@ fn open(bins: u32, per_bin: u64) -> u32 {
         0
     ));
     assert_ok!(Pallet::<Test>::do_try_state());
+    // The swap caps follow liquidity that stood before the block.
+    System::set_block_number(System::block_number() + 1);
     active
 }
 
@@ -280,6 +282,7 @@ fn a_swap_beyond_the_last_bin_fails() {
             active,
             0
         ));
+        System::set_block_number(System::block_number() + 1);
         assert_noop!(
             Pool::do_swap_tusd_for_tao(&BOB, (8_100 * UNIT).into(), TaoBalance::from(0)),
             Error::<Test>::NoLiquidity
@@ -461,6 +464,172 @@ fn a_position_that_stays_is_worth_the_least_of_a_bin() {
             TusdBalance::from(0)
         ));
         assert!(!BinIds::<Test>::get().contains(&far));
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
+#[test]
+fn tao_far_above_the_price_is_worth_the_markets_price() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        fund(BOB);
+        let far = active + 400;
+        // A few rao in a far bin would be worth more than $10 at the bin's own price.
+        assert_noop!(
+            Pool::add_liquidity(
+                RuntimeOrigin::signed(BOB),
+                deposits(&[(far, 2, 0)]),
+                active,
+                0
+            ),
+            Error::<Test>::AmountTooLow
+        );
+        // At the market's $400, 0.02 TAO is $8 and 0.03 TAO is $12.
+        assert_noop!(
+            Pool::add_liquidity(
+                RuntimeOrigin::signed(BOB),
+                deposits(&[(far, UNIT / 50, 0)]),
+                active,
+                0
+            ),
+            Error::<Test>::AmountTooLow
+        );
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(far, 3 * UNIT / 100, 0)]),
+            active,
+            0
+        ));
+        // Exactly $10 of tUSD is enough: rounding does not refuse it.
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(active - 20, 0, 10 * UNIT)]),
+            active,
+            0
+        ));
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
+#[test]
+fn the_pool_account_keeps_the_existential_deposit() {
+    new_test_ext().execute_with(|| {
+        fund(ALICE);
+        enable();
+        let active = oracle_bin();
+        let before = Balances::free_balance(ALICE);
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(ALICE),
+            deposits(&[(active + 1, 10 * UNIT, 0)]),
+            active,
+            0
+        ));
+        let held = Positions::<Test>::get(ALICE, active + 1);
+        assert_ok!(Pool::remove_liquidity(
+            RuntimeOrigin::signed(ALICE),
+            vec![(active + 1, held)].try_into().unwrap(),
+            TaoBalance::from(0),
+            TusdBalance::from(0)
+        ));
+        // The last withdrawal leaves the existential deposit: the account is not reaped.
+        let pool = Pallet::<Test>::account_id();
+        assert_eq!(
+            Balances::free_balance(pool),
+            TaoBalance::from(EXISTENTIAL_DEPOSIT)
+        );
+        assert_eq!(
+            Balances::free_balance(ALICE),
+            before - TaoBalance::from(EXISTENTIAL_DEPOSIT)
+        );
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
+#[test]
+fn a_deposit_in_the_block_of_a_swap_does_not_raise_its_cap() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        assert_ok!(Pool::set_swap_caps(
+            RuntimeOrigin::root(),
+            crate::SwapCaps {
+                per_swap: Permill::from_percent(10),
+                per_window: Permill::one(),
+                window: 300,
+            }
+        ));
+        fund(BOB);
+        // 12,000 tUSD of reach: one swap takes at most 1,200. A deposit of 100 TAO would
+        // raise that to 5,200 if it counted in its own block.
+        assert_ok!(Pool::add_liquidity(
+            RuntimeOrigin::signed(BOB),
+            deposits(&[(active + 1, 100 * UNIT, 0)]),
+            active,
+            0
+        ));
+        assert_noop!(
+            Pool::do_swap_tusd_for_tao(&BOB, (2_000 * UNIT).into(), TaoBalance::from(0)),
+            Error::<Test>::SwapTooLarge
+        );
+        System::set_block_number(System::block_number() + 1);
+        assert_ok!(Pool::do_swap_tusd_for_tao(
+            &BOB,
+            (2_000 * UNIT).into(),
+            TaoBalance::from(0)
+        ));
+        assert_ok!(Pallet::<Test>::do_try_state());
+    });
+}
+
+#[test]
+fn tusd_dust_neither_holds_a_withdrawal_nor_the_pool() {
+    new_test_ext().execute_with(|| {
+        fund(ALICE);
+        let pool = Pallet::<Test>::account_id();
+        assert_ok!(Tusd::mint(BRIDGE, &pool, TusdBalance::from(15_000_000)));
+        // Below the minimum for an account that holds none: it stays in the pool.
+        let nobody = 77;
+        assert_ok!(Pallet::<Test>::pay_tusd(&nobody, 5_000_000, true));
+        assert_eq!(Tusd::balance(&nobody), TusdBalance::from(0));
+        // The pool may keep less than the minimum.
+        assert_ok!(Pallet::<Test>::pay_tusd(&ALICE, 10_000_000, true));
+        assert_eq!(Tusd::balance(&pool), TusdBalance::from(5_000_000));
+    });
+}
+
+#[test]
+fn root_takes_the_protocols_liquidity_out_of_its_bins() {
+    new_test_ext().execute_with(|| {
+        let active = open(3, 10 * UNIT);
+        assert_ok!(Pallet::<Test>::add_protocol_tusd(
+            &ALICE,
+            TusdBalance::from(1_000 * UNIT)
+        ));
+        let bins: BoundedVec<u32, MaxBinsPerCall> =
+            vec![active - 1, active - 10].try_into().unwrap();
+        let treasury = 33;
+        assert_noop!(
+            Pool::remove_protocol_liquidity(RuntimeOrigin::signed(ALICE), bins.clone(), treasury),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
+            Pool::remove_protocol_liquidity(
+                RuntimeOrigin::root(),
+                vec![active + 1].try_into().unwrap(),
+                treasury
+            ),
+            Error::<Test>::NoProtocolShares
+        );
+        assert_ok!(Pool::remove_protocol_liquidity(
+            RuntimeOrigin::root(),
+            bins,
+            treasury
+        ));
+        let protocol = Pallet::<Test>::protocol_account();
+        assert_eq!(Positions::<Test>::get(protocol, active - 10), 0);
+        assert!(!BinIds::<Test>::get().contains(&(active - 10)));
+        // Two of the ten parts of 1,000 tUSD, less rounding.
+        let got = u64::from(Tusd::balance(&treasury));
+        assert!(got > 199 * UNIT && got <= 200 * UNIT);
         assert_ok!(Pallet::<Test>::do_try_state());
     });
 }

@@ -2456,6 +2456,23 @@ fn a_netuid_registered_again_gets_a_market_of_its_own() {
         pay_out_dissolved(CHUTES, 8 * UNIT);
         set_subnet_status(CHUTES, SubnetStatus::Live { generation: 2 });
         keep_vault_alive(CHUTES);
+        // Before the new subnet's market opens, the admin blocks it and gives it a rate:
+        // they wait for its market, and the old market keeps its own.
+        assert_ok!(Rails::set_market_blocked(
+            RuntimeOrigin::root(),
+            netuid(CHUTES),
+            true
+        ));
+        assert_ok!(Rails::set_bridge_netuid_limit(
+            RuntimeOrigin::root(),
+            BASE_CHAIN,
+            netuid(CHUTES),
+            Some(TusdBalance::from(7 * UNIT))
+        ));
+        assert!(!crate::MarketBlocklist::<Test>::contains_key(netuid(
+            CHUTES
+        )));
+        assert!(crate::NetuidLimits::<Test>::get(BASE_CHAIN, netuid(CHUTES)).is_none());
 
         // The new subnet's market has an id that no netuid takes, and its own token.
         let new = netuid(u16::MAX);
@@ -2475,6 +2492,24 @@ fn a_netuid_registered_again_gets_a_market_of_its_own() {
         );
         assert_eq!(Rails::market_of(netuid(CHUTES)), new);
         assert_eq!(Rails::market_subnet(new), netuid(CHUTES));
+        // It opened with what the admin set early.
+        assert!(crate::MarketBlocklist::<Test>::contains_key(new));
+        assert_eq!(
+            crate::NetuidLimits::<Test>::get(BASE_CHAIN, new),
+            Some(TusdBalance::from(7 * UNIT))
+        );
+        assert!(crate::EarlyMarketBlocks::<Test>::get(netuid(CHUTES)).is_none());
+        assert_ok!(Rails::set_market_blocked(
+            RuntimeOrigin::root(),
+            netuid(CHUTES),
+            false
+        ));
+        assert_ok!(Rails::set_bridge_netuid_limit(
+            RuntimeOrigin::root(),
+            BASE_CHAIN,
+            netuid(CHUTES),
+            None
+        ));
         assert_eq!(crate::NextMarketId::<Test>::get(), u16::MAX - 1);
         assert_noop!(
             Rails::open_market(RuntimeOrigin::root(), netuid(CHUTES), UNIT.into()),
@@ -3263,6 +3298,9 @@ fn a_full_queue_still_takes_a_change_of_the_validator_set() {
             outbox().last().unwrap().message,
             Message::ValidatorSet { .. }
         ));
+        // It takes a place of its own: none that an order slot was promised.
+        assert_eq!(Rails::queue_used(BASE), u64::from(before));
+        assert_eq!(crate::PendingSetChanges::<Test>::get(BASE), 1);
         Rails::do_try_state().unwrap();
     });
 }
@@ -3340,6 +3378,7 @@ fn retired_epochs_have_their_messages_signed_by_the_heir() {
             validator(0),
             validator(1)
         ));
+        let change = NextMessage::<Test>::get(BASE) - 1;
         assert_eq!(Outbox::<Test>::get(BASE, old).unwrap().epoch, 1);
         // The heir is a set that the hub has, from `below` to the one in force.
         assert_noop!(
@@ -3350,14 +3389,92 @@ fn retired_epochs_have_their_messages_signed_by_the_heir() {
             Rails::retire_epochs(RuntimeOrigin::signed(ALICE), BASE, 2, 2),
             sp_runtime::DispatchError::BadOrigin
         );
+        // The change to the heir's set is signed by the old set and not delivered yet:
+        // the portal does not know the heir.
+        assert_noop!(
+            Rails::retire_epochs(RuntimeOrigin::root(), BASE, 2, 2),
+            Error::<Test>::SetChangePending
+        );
+        assert_ok!(sign_message(0, BASE, change));
+        assert_ok!(attest(
+            1,
+            Attestation::Delivered {
+                bridge: BASE,
+                nonce: change
+            }
+        ));
         assert_ok!(Rails::retire_epochs(RuntimeOrigin::root(), BASE, 2, 2));
         // The old message waits for the heir's signatures: the old key signs it no more.
+        // It keeps its epoch, as the portal does.
         let record = Outbox::<Test>::get(BASE, old).unwrap();
-        assert_eq!(record.epoch, 2);
+        assert_eq!(record.epoch, 1);
+        assert_eq!(Rails::signing_epoch(BASE, 1), 2);
         assert!(crate::Signatures::<Test>::get(BASE, old).is_empty());
         assert!(sign_message(0, BASE, old).is_err());
+        // A retirement goes above the last one.
+        assert_noop!(
+            Rails::retire_epochs(RuntimeOrigin::root(), BASE, 2, 2),
+            Error::<Test>::AlreadyRetired
+        );
+        // A later set retires the heir too: the old message goes to the newest heir, as
+        // the portal's `RailsIsm` sends it, and not to the heir before.
+        assert_ok!(Rails::add_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(2)
+        ));
+        let second = NextMessage::<Test>::get(BASE) - 1;
+        assert_ok!(sign_message(1, BASE, second));
+        // Two of two attest the delivery now.
+        for index in [1, 2] {
+            assert_ok!(attest(
+                index,
+                Attestation::Delivered {
+                    bridge: BASE,
+                    nonce: second
+                }
+            ));
+        }
+        assert_ok!(Rails::retire_epochs(RuntimeOrigin::root(), BASE, 3, 3));
+        assert_eq!(Rails::signing_epoch(BASE, 1), 3);
+        assert_eq!(Rails::signing_epoch(BASE, 2), 3);
+        assert_eq!(Rails::signing_epoch(BASE, 3), 3);
+        assert!(sign_message(0, BASE, old).is_err());
         assert_ok!(sign_message(1, BASE, old));
+        assert_ok!(sign_message(2, BASE, old));
         assert_invariants();
+    });
+}
+
+#[test]
+fn a_validator_that_left_keeps_its_post_quantum_key_while_its_messages_wait() {
+    new_test_ext().execute_with(|| {
+        use crate::AttestationPolicy as Policy;
+        for index in [0u8, 1] {
+            assert_ok!(Rails::set_pq_key(
+                RuntimeOrigin::root(),
+                validator(index),
+                Some(Box::new(pq_key(index)))
+            ));
+        }
+        // A message of epoch 1 waits; validator 0 leaves the set.
+        settled(
+            SpokeAsset::Stable,
+            400 * UNIT,
+            Destination::Tao { to: wallet() },
+        );
+        assert_ok!(Rails::replace_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(0),
+            validator(1)
+        ));
+        assert_ok!(Rails::set_attestation_policy(
+            RuntimeOrigin::root(),
+            Policy::Hybrid
+        ));
+        assert_noop!(
+            Rails::set_pq_key(RuntimeOrigin::root(), validator(0), None),
+            Error::<Test>::PqKeyMissing
+        );
     });
 }
 
@@ -3387,10 +3504,24 @@ fn post_quantum_signing_waits_for_the_messages_of_validators_that_left() {
             Rails::set_attestation_policy(RuntimeOrigin::root(), Policy::Hybrid),
             Error::<Test>::PqKeyMissing
         );
-        // The heir signs the old messages: the policy can change.
-        assert_ok!(Rails::retire_epochs(RuntimeOrigin::root(), BASE, 2, 2));
-        assert_ok!(Rails::retire_epochs(RuntimeOrigin::root(), ETHEREUM, 2, 2));
-        assert_eq!(Outbox::<Test>::get(BASE, old).unwrap().epoch, 2);
+        // The heir signs the old messages once the portals have the change: the policy
+        // can change.
+        for bridge in [BASE, ETHEREUM] {
+            let change = NextMessage::<Test>::get(bridge) - 1;
+            assert_ok!(sign_message(0, bridge, change));
+            assert_ok!(attest(
+                1,
+                Attestation::Delivered {
+                    bridge,
+                    nonce: change
+                }
+            ));
+            assert_ok!(Rails::retire_epochs(RuntimeOrigin::root(), bridge, 2, 2));
+        }
+        assert_eq!(
+            Rails::signing_epoch(BASE, Outbox::<Test>::get(BASE, old).unwrap().epoch),
+            2
+        );
         assert_ok!(Rails::set_attestation_policy(
             RuntimeOrigin::root(),
             Policy::Hybrid

@@ -1184,6 +1184,13 @@ impl<T: Config> Pallet<T> {
             }
         }
 
+        // 3.2.3 Whatever follows the root slot, such as a block of the validator's basket,
+        // moves with it, whatever stake moves.
+        if netuid.is_root() {
+            T::Lending::on_root_slot_swap(old_hotkey, new_hotkey);
+            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 2));
+        }
+
         // 3.3 Swap Prometheus.
         // Prometheus( netuid, hotkey ) -> prometheus -- the prometheus data that a hotkey has in the network.
         if is_network_member

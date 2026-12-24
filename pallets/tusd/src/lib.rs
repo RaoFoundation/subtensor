@@ -22,7 +22,8 @@
 //! 1. [`TotalIssuance`] equals the sum of [`Balances`].
 //! 2. [`TotalIssuance`] equals the sum of [`BridgeOutstanding`].
 //! 3. A mint never takes `BridgeOutstanding(b)` above `Bridges(b).mint_cap`.
-//! 4. An account holds nothing, or at least [`Config::MinBalance`].
+//! 4. An account holds nothing, or at least [`Config::MinBalance`]; a pallet's reserve that
+//!    pays out with [`Pallet::do_transfer_from_reserve`] may hold less.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -336,8 +337,28 @@ impl<T: Config> Pallet<T> {
         to: &T::AccountId,
         amount: TusdBalance,
     ) -> DispatchResult {
+        Self::transfer_from(from, to, amount, false)
+    }
+
+    /// Moves `amount` out of a reserve that a pallet keeps, such as a pool's: `from` may be
+    /// left with less than [`Config::MinBalance`], so that the last withdrawals out of the
+    /// reserve never fail on what rounding leaves in it.
+    pub fn do_transfer_from_reserve(
+        from: &T::AccountId,
+        to: &T::AccountId,
+        amount: TusdBalance,
+    ) -> DispatchResult {
+        Self::transfer_from(from, to, amount, true)
+    }
+
+    fn transfer_from(
+        from: &T::AccountId,
+        to: &T::AccountId,
+        amount: TusdBalance,
+        reserve: bool,
+    ) -> DispatchResult {
         with_storage_layer(|| {
-            Self::debit(from, amount)?;
+            Self::debit(from, amount, reserve)?;
             Self::credit(to, amount)
         })?;
         Self::deposit_event(Event::Transferred {
@@ -397,7 +418,7 @@ impl<T: Config> Pallet<T> {
                 .ok_or(Error::<T>::RedeemExceedsOutstanding)?;
             BridgeOutstanding::<T>::insert(bridge, TusdBalance::from(outstanding));
             TotalIssuance::<T>::mutate(|issuance| *issuance = issuance.saturating_sub(amount));
-            Self::debit(from, amount)
+            Self::debit(from, amount, false)
         })?;
         Self::deposit_event(Event::Burned {
             bridge,
@@ -446,7 +467,8 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    fn debit(who: &T::AccountId, amount: TusdBalance) -> DispatchResult {
+    /// Takes `amount` from `who`. A `reserve` may keep less than the minimum.
+    fn debit(who: &T::AccountId, amount: TusdBalance, reserve: bool) -> DispatchResult {
         if amount.is_zero() {
             return Ok(());
         }
@@ -457,7 +479,7 @@ impl<T: Config> Pallet<T> {
                 .checked_sub(amount.to_u64())
                 .ok_or(Error::<T>::InsufficientBalance)?;
             ensure!(
-                next == 0 || next >= T::MinBalance::get().to_u64(),
+                reserve || next == 0 || next >= T::MinBalance::get().to_u64(),
                 Error::<T>::BelowMinimumBalance
             );
             *balance = (next != 0).then(|| next.into());

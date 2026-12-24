@@ -5,18 +5,24 @@ import {
     IInterchainSecurityModule
 } from "../vendor/hyperlane/interfaces/IInterchainSecurityModule.sol";
 import {
-    AbstractMessageIdMultisigIsm
-} from "../vendor/hyperlane/isms/multisig/AbstractMessageIdMultisigIsm.sol";
+    MessageIdMultisigIsmMetadata
+} from "../vendor/hyperlane/isms/libs/MessageIdMultisigIsmMetadata.sol";
 import {AbstractMultisigIsm} from "../vendor/hyperlane/isms/multisig/AbstractMultisigIsm.sol";
+import {CheckpointLib} from "../vendor/hyperlane/libs/CheckpointLib.sol";
 import {Message} from "../vendor/hyperlane/libs/Message.sol";
 
 /// @title The security module that verifies the hub's messages to one portal.
 /// @notice A multisig of the hub's bridge validators, built on Hyperlane's
-/// `AbstractMessageIdMultisigIsm` (vendor/hyperlane): Hyperlane's code verifies that the
-/// threshold of the validators signed the checkpoint of the message (the origin, the hub's
-/// merkle tree, its root and index, and the message's id), with the signatures in the order
-/// of the validators. This contract only says which validators and threshold sign a
-/// message (`validatorsAndThreshold`).
+/// `AbstractMultisigIsm` (vendor/hyperlane): Hyperlane's code verifies that the threshold
+/// of the validators signed the checkpoint of the message (the origin, the hub's merkle
+/// tree, its root and index, and the message's id), with the signatures in the order of
+/// the validators. This contract says which validators and threshold sign a message
+/// (`validatorsAndThreshold`), and builds the checkpoint as Hyperlane's message-id multisig
+/// does, with one difference: the hub's merkle tree is fixed (`hook`).
+///
+/// The hub's tree is named after the hub's genesis block (`Rails.hook_id`). So a checkpoint
+/// that the same validator keys sign for another network, a test network or a clone of
+/// the hub, names another tree, and this module refuses it.
 ///
 /// The set is not fixed. The hub changes it with a message that the set before the
 /// change signs; the portal hands that message's set here (`setValidators`). Messages
@@ -36,8 +42,9 @@ interface IOwned {
     function owner() external view returns (address);
 }
 
-contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
+contract RailsIsm is AbstractMultisigIsm {
     using Message for bytes;
+    using MessageIdMultisigIsmMetadata for bytes;
 
     /// @notice Hyperlane's type of a message-id multisig module.
     uint8 public constant MESSAGE_ID_MULTISIG =
@@ -53,6 +60,9 @@ contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
 
     /// @notice The portal: the only caller of `setValidators`.
     address public immutable portal;
+    /// @notice The hub's merkle tree, as its checkpoints name it: the `hook_id` of the
+    /// hub's network (the `RailsApi.hub_identity` runtime API).
+    bytes32 public immutable hook;
     /// @notice The sets, the oldest first.
     ValidatorSet[] private _sets;
 
@@ -73,10 +83,47 @@ contract RailsIsm is AbstractMessageIdMultisigIsm, AbstractMultisigIsm {
     error NonceMismatch(uint32 header, uint256 body);
     error OnlyOwner();
     error InvalidRetirement(uint32 below, uint32 heir);
+    /// @notice The checkpoint names another merkle tree than the hub's: it was signed for
+    /// another network.
+    error WrongHook(bytes32 hook);
 
-    constructor(address portal_, uint32 epoch, uint32 threshold, address[] memory validators) {
+    constructor(
+        address portal_,
+        bytes32 hook_,
+        uint32 epoch,
+        uint32 threshold,
+        address[] memory validators
+    ) {
         portal = portal_;
+        hook = hook_;
         _push(0, epoch, threshold, validators);
+    }
+
+    /// @dev The checkpoint of Hyperlane's message-id multisig, of the hub's tree only.
+    function digest(bytes calldata metadata, bytes calldata message)
+        internal
+        view
+        override
+        returns (bytes32)
+    {
+        bytes32 named = metadata.originMerkleTreeHook();
+        if (named != hook) revert WrongHook(named);
+        return CheckpointLib.digest(
+            message.origin(), named, metadata.root(), metadata.index(), message.id()
+        );
+    }
+
+    function signatureAt(bytes calldata metadata, uint256 index)
+        internal
+        pure
+        override
+        returns (bytes calldata)
+    {
+        return metadata.signatureAt(index);
+    }
+
+    function signatureCount(bytes calldata metadata) public pure override returns (uint256) {
+        return metadata.signatureCount();
     }
 
     /// @notice Hyperlane asks what kind of module this is.

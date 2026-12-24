@@ -285,9 +285,9 @@ impl<T: Config> Pallet<T> {
     /// The subnet whose token or credits `destination` buys, if it buys either.
     fn subnet_of(destination: &Destination<T::AccountId>) -> Option<NetUid> {
         match destination {
-            Destination::Alpha { netuid, .. } | Destination::Credits { netuid, .. } => {
-                Some(*netuid)
-            }
+            Destination::Alpha { netuid, .. } => Some(*netuid),
+            // Credits name the subnet, a token its market: the limits are the market's.
+            Destination::Credits { netuid, .. } => Some(Self::market_of(*netuid)),
             Destination::Stable { .. }
             | Destination::Tao { .. }
             | Destination::NativeTusd { .. }

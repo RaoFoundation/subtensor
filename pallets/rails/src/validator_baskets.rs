@@ -297,10 +297,7 @@ impl<T: Config> Pallet<T> {
     /// then (`BasketImpaired`), and a blocked validator would leave the blocklist with a
     /// new hotkey.
     pub fn on_root_hotkey_swap(account: &T::AccountId, old: &T::AccountId, new: &T::AccountId) {
-        // A blocked validator stays blocked under its new hotkey, with a basket or not.
-        if BasketBlocklist::<T>::take(old).is_some() {
-            BasketBlocklist::<T>::insert(new, ());
-        }
+        Self::on_root_slot_swap(old, new);
         let Some(basket) = Self::basket_of_account(account) else {
             return;
         };
@@ -333,6 +330,14 @@ impl<T: Config> Pallet<T> {
             from: old.clone(),
             to: new.clone(),
         });
+    }
+
+    /// The root slot of `old` moved to `new`: a blocked validator stays blocked under its
+    /// new hotkey, with a basket or not, and whether its stake moved or stayed.
+    pub fn on_root_slot_swap(old: &T::AccountId, new: &T::AccountId) {
+        if BasketBlocklist::<T>::take(old).is_some() {
+            BasketBlocklist::<T>::insert(new, ());
+        }
     }
 
     /// The basket whose account `account` is, if it is one.

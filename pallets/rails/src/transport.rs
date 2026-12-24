@@ -61,8 +61,8 @@ use crate::{
     AuthorityEpoch, AuthoritySet, AuthoritySets, BridgeAuthorities, BridgeThreshold, Config,
     Deliveries, Error, Event, MAX_AUTHORITIES, MAX_BASKET_VALIDATORS, MLDSA65_SIGNATURE_LEN,
     MerkleTree, Message, NextOrder, Order, OrderBodies, OrderLimit, OrderVoters, OrderVotes,
-    Outbound, Outbox, Outcome, Pallet, Paused, Pending, PqKey, PqKeys, ReadyOrders, Signatures,
-    WeightInfo, baskets, transport, wire,
+    Outbound, Outbox, Outcome, Pallet, Paused, Pending, PendingSetChanges, PqKey, PqKeys,
+    ReadyOrders, RetiredEpochs, Signatures, WeightInfo, baskets, transport, wire,
 };
 
 /// The key type of the bridge keys in a node's keystore.
@@ -268,9 +268,14 @@ impl<T: Config> Pallet<T> {
         <T as Config>::PalletId::get().into_sub_account_truncating(*b"hok/")
     }
 
-    /// The tree's identifier in a checkpoint.
+    /// The tree's identifier in a checkpoint. It names the hub's genesis block, so that the
+    /// checkpoints of a test network or a clone of the hub name another tree: a portal's
+    /// `RailsIsm` takes the checkpoints of its own hub's tree only, even where the same
+    /// validator keys sign for both.
     pub fn hook_id() -> H256 {
-        account_word(&Self::hook_account())
+        let mut named = Self::genesis_hash().as_bytes().to_vec();
+        named.extend_from_slice(account_word(&Self::hook_account()).as_bytes());
+        H256(sp_io::hashing::keccak_256(&named))
     }
 
     /// The weight that an attestation declares: one that completes an order, which the
@@ -317,6 +322,21 @@ impl<T: Config> Pallet<T> {
     /// The set of bridge validators of `epoch`.
     pub fn authority_set(epoch: u32) -> AuthoritySet {
         AuthoritySets::<T>::get(epoch).unwrap_or_default()
+    }
+
+    /// The epoch whose set signs a message of `epoch` to the portal of `bridge`: its own,
+    /// or the heir's once `retire_epochs` retired it. The portal's `RailsIsm` decides the
+    /// same way.
+    pub fn signing_epoch(bridge: BridgeId, epoch: u32) -> u32 {
+        match RetiredEpochs::<T>::get(bridge) {
+            Some((below, heir)) if epoch < below => heir,
+            _ => epoch,
+        }
+    }
+
+    /// The set that signs a message of `epoch` to the portal of `bridge`.
+    pub fn signing_set(bridge: BridgeId, epoch: u32) -> AuthoritySet {
+        Self::authority_set(Self::signing_epoch(bridge, epoch))
     }
 
     /// The hash of the hub's genesis block, which every attestation names.
@@ -408,7 +428,7 @@ impl<T: Config> Pallet<T> {
             } => {
                 let record = Outbox::<T>::get(bridge, nonce).ok_or(InvalidTransaction::Stale)?;
                 ensure!(record.queued_at <= Self::now(), InvalidTransaction::Future);
-                let set = Self::authority_set(record.epoch);
+                let set = Self::signing_set(*bridge, record.epoch);
                 let position = position_in(&set)?;
                 let signatures = Signatures::<T>::get(bridge, nonce);
                 ensure!(
@@ -431,7 +451,7 @@ impl<T: Config> Pallet<T> {
             }
             Attestation::Delivered { bridge, nonce } => {
                 let record = Outbox::<T>::get(bridge, nonce).ok_or(InvalidTransaction::Stale)?;
-                let set = Self::authority_set(record.epoch);
+                let set = Self::signing_set(*bridge, record.epoch);
                 ensure!(
                     Signatures::<T>::get(bridge, nonce).len() as u32 >= set.threshold,
                     InvalidTransaction::Future
@@ -649,7 +669,11 @@ impl<T: Config> Pallet<T> {
 
     /// Takes delivered message `nonce` of `bridge` out of the queue.
     fn finish_delivery(bridge: BridgeId, nonce: u64) {
-        Outbox::<T>::remove(bridge, nonce);
+        if Outbox::<T>::take(bridge, nonce)
+            .is_some_and(|record| matches!(record.message, Message::ValidatorSet { .. }))
+        {
+            PendingSetChanges::<T>::mutate(bridge, |count| *count = count.saturating_sub(1));
+        }
         Signatures::<T>::remove(bridge, nonce);
         Deliveries::<T>::remove(bridge, nonce);
         Pending::<T>::mutate(bridge, |pending| *pending = pending.saturating_sub(1));
@@ -719,7 +743,7 @@ impl<T: Config> Pallet<T> {
         };
         let mut ready = Vec::new();
         for (nonce, record) in Outbox::<T>::iter_prefix(bridge) {
-            let set = Self::authority_set(record.epoch);
+            let set = Self::signing_set(bridge, record.epoch);
             let mut signatures = Signatures::<T>::get(bridge, nonce).into_inner();
             if (signatures.len() as u32) < set.threshold || set.threshold == 0 {
                 continue;

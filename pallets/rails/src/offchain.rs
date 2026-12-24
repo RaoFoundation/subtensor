@@ -109,7 +109,18 @@ pub fn run<T: Config>(_block: BlockNumberFor<T>) {
         sign_messages::<T>(key);
         if current.validators.contains(&key.address) {
             watch_portals::<T>(key);
+        } else {
+            forget_cursors::<T>(key);
         }
+    }
+}
+
+/// Forgets where a key that is not in the set read each portal. Its votes were dropped
+/// when it left: if it returns, it reads again from [`BACKFILL`] blocks back and votes on
+/// the orders that still wait.
+fn forget_cursors<T: Config>(key: &LocalKey) {
+    for bridge in pallet_tusd::Bridges::<T>::iter_keys() {
+        StorageValueRef::persistent(&cursor_key(bridge, &key.address)).clear();
     }
 }
 
@@ -175,7 +186,7 @@ fn sign_messages<T: Config>(key: &LocalKey) {
             log::debug!(target: "rails", "message {nonce} of bridge {bridge} is not final yet");
             continue;
         }
-        let set = Pallet::<T>::authority_set(record.epoch);
+        let set = Pallet::<T>::signing_set(bridge, record.epoch);
         let Some(position) = set
             .validators
             .iter()
@@ -317,7 +328,7 @@ fn attest_deliveries<T: Config>(key: &LocalKey, bridge: BridgeId, rpc: &Rpc, saf
         return;
     };
     for (nonce, record) in Outbox::<T>::iter_prefix(bridge) {
-        let set = Pallet::<T>::authority_set(record.epoch);
+        let set = Pallet::<T>::signing_set(bridge, record.epoch);
         if (Signatures::<T>::get(bridge, nonce).len() as u32) < set.threshold {
             continue;
         }

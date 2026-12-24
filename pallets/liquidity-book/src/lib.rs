@@ -78,6 +78,11 @@ pub const PROTOCOL_BINS: u32 = 10;
 /// swap that crosses them; a bin of dust would cost others that for nothing.
 pub const MIN_BIN_VALUE: u128 = 10_000_000_000;
 
+/// What rounding may take off a position of [`MIN_BIN_VALUE`]: a tenth of a cent. The
+/// virtual shares and the rounding down of a redemption leave a deposit of exactly the
+/// least a little below it.
+const ROUNDING_SLACK: u128 = 1_000_000;
+
 #[freeze_struct("d39872e81ac42c56")]
 #[derive(
     Clone,
@@ -400,6 +405,12 @@ pub mod pallet {
     #[pallet::storage]
     pub type OracleGuard<T> = StorageValue<_, Permill, OptionQuery>;
 
+    /// ITEM --> (block, tao, tusd) | What deposits put into the pool in that block. The
+    /// swap caps leave it out of the reserves that they follow: a deposit and a swap in one
+    /// block cannot raise the caps for the swap.
+    #[pallet::storage]
+    pub type DepositedInBlock<T> = StorageValue<_, (u32, u64, u64), ValueQuery>;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -470,6 +481,8 @@ pub mod pallet {
         InvalidFees,
         InvalidCaps,
         Overflow,
+        /// The protocol holds no shares in the bin.
+        NoProtocolShares,
     }
 
     #[pallet::hooks]
@@ -586,6 +599,27 @@ pub mod pallet {
             OracleGuard::<T>::set(guard);
             Self::deposit_event(Event::OracleGuardSet { guard });
             Ok(())
+        }
+
+        /// Redeems every share that the protocol holds in `bins` and pays what they redeem
+        /// to `to`. The protocol's liquidity has no key: without this call its bins would
+        /// hold places of the pool's list for good once the price leaves them.
+        #[pallet::call_index(8)]
+        #[pallet::weight(<T as Config>::WeightInfo::remove_liquidity(bins.len() as u32))]
+        pub fn remove_protocol_liquidity(
+            origin: OriginFor<T>,
+            bins: BoundedVec<u32, T::MaxBinsPerCall>,
+            to: T::AccountId,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let owner = Self::protocol_account();
+            let mut redeemed = alloc::vec::Vec::with_capacity(bins.len());
+            for id in bins {
+                let shares = Positions::<T>::get(&owner, id);
+                ensure!(shares != 0, Error::<T>::NoProtocolShares);
+                redeemed.push((id, shares));
+            }
+            Self::remove_for(&owner, &to, &redeemed, 0.into(), 0.into())
         }
     }
 }
@@ -817,20 +851,97 @@ impl<T: Config> Pallet<T> {
                     ..Default::default()
                 });
             }
+            let mut cost = Reserves::default();
             for deposit in bins {
-                Self::deposit_into(who, who, deposit, active)?;
+                cost = Self::sum(cost, Self::deposit_into(who, deposit, active)?)?;
             }
-            Ok::<(), DispatchError>(())
+            Self::take(who, cost)
         })
     }
 
-    /// Takes `deposit` from `payer` into its bin, for shares of `owner`.
+    fn sum(a: Reserves, b: Reserves) -> Result<Reserves, DispatchError> {
+        Ok(Reserves {
+            tao: a.tao.checked_add(b.tao).ok_or(Error::<T>::Overflow)?,
+            tusd: a.tusd.checked_add(b.tusd).ok_or(Error::<T>::Overflow)?,
+        })
+    }
+
+    /// Takes `cost` from `payer` into the pool account, all of a deposit's bins at once: a
+    /// payer who puts in all its tUSD is not left below the tUSD minimum between bins.
+    fn take(payer: &T::AccountId, cost: Reserves) -> DispatchResult {
+        let pool = Self::account_id();
+        if cost.tao != 0 {
+            <T as Config>::Currency::transfer(
+                payer,
+                &pool,
+                cost.tao.into(),
+                Preservation::Expendable,
+            )?;
+        }
+        if cost.tusd != 0 {
+            pallet_tusd::Pallet::<T>::do_transfer(payer, &pool, cost.tusd.into())?;
+        }
+        let now = Self::now();
+        DepositedInBlock::<T>::mutate(|(block, tao, tusd)| {
+            if *block != now {
+                *block = now;
+                *tao = 0;
+                *tusd = 0;
+            }
+            *tao = tao.saturating_add(cost.tao);
+            *tusd = tusd.saturating_add(cost.tusd);
+        });
+        Ok(())
+    }
+
+    /// Pays `amount` TAO of the pool to `to`. The pool account keeps the existential
+    /// deposit: below it the account would be reaped and the reserve lost to dust removal.
+    /// A payment that would take it below keeps the difference, at most the existential
+    /// deposit, so only the pool's last payments can be short by it.
+    fn pay_tao(to: &T::AccountId, amount: u64) -> DispatchResult {
+        if amount == 0 {
+            return Ok(());
+        }
+        let pool = Self::account_id();
+        let keep = <T as Config>::Currency::minimum_balance().to_u64();
+        let free = <T as Config>::Currency::balance(&pool).to_u64();
+        let paid = amount.min(free.saturating_sub(keep));
+        if paid == 0 {
+            return Ok(());
+        }
+        <T as Config>::Currency::transfer(&pool, to, paid.into(), Preservation::Preserve)?;
+        Ok(())
+    }
+
+    /// Pays `amount` tUSD of the pool to `to`. The pool may keep less than the tUSD
+    /// minimum. A payment that would leave `to` below that minimum stays in the pool: at
+    /// most a cent, so that a withdrawal of a TAO-heavy position never fails on it.
+    fn pay_tusd(to: &T::AccountId, amount: u64, keep_dust: bool) -> DispatchResult {
+        if amount == 0 {
+            return Ok(());
+        }
+        let held = pallet_tusd::Pallet::<T>::balance(to).to_u64();
+        let least = <T as pallet_tusd::Config>::MinBalance::get().to_u64();
+        if keep_dust && held.saturating_add(amount) < least {
+            return Ok(());
+        }
+        pallet_tusd::Pallet::<T>::do_transfer_from_reserve(&Self::account_id(), to, amount.into())
+    }
+
+    /// The price that values a position in bin `id`: the lower of the bin's own and the
+    /// active bin's. TAO far above the price is worth the market's price, not the bin's:
+    /// else a few rao in a far bin would count as the least of a position.
+    fn value_price(id: u32, active: u32) -> Result<u128, Error<T>> {
+        Ok(Self::price_of(id)?.min(Self::price_of(active)?))
+    }
+
+    /// Puts `deposit` into its bin, for shares of `owner`, and returns what it costs. The
+    /// caller takes the cost from the payer ([`Pallet::take`]).
     fn deposit_into(
-        payer: &T::AccountId,
         owner: &T::AccountId,
         deposit: &BinDeposit,
         active: u32,
-    ) -> DispatchResult {
+    ) -> Result<Reserves, DispatchError> {
         let offered = Reserves {
             tao: deposit.tao.to_u64(),
             tusd: deposit.tusd.to_u64(),
@@ -864,22 +975,12 @@ impl<T: Config> Pallet<T> {
                     .ok_or(Error::<T>::Overflow)?,
             };
             let total = bin.shares.checked_add(shares).ok_or(Error::<T>::Overflow)?;
+            let worth = Self::value_price(deposit.id, active)?;
             ensure!(
-                Self::position_value(after, total, held, price)? >= MIN_BIN_VALUE,
+                Self::position_value(after, total, held, worth)?.saturating_add(ROUNDING_SLACK)
+                    >= MIN_BIN_VALUE,
                 Error::<T>::AmountTooLow
             );
-        }
-        let pool = Self::account_id();
-        if cost.tao != 0 {
-            <T as Config>::Currency::transfer(
-                payer,
-                &pool,
-                cost.tao.into(),
-                Preservation::Expendable,
-            )?;
-        }
-        if cost.tusd != 0 {
-            pallet_tusd::Pallet::<T>::do_transfer(payer, &pool, cost.tusd.into())?;
         }
         if bin.shares == 0 {
             BinIds::<T>::try_mutate(|ids| {
@@ -906,7 +1007,7 @@ impl<T: Config> Pallet<T> {
             tusd: cost.tusd.into(),
             shares,
         });
-        Ok(())
+        Ok(cost)
     }
 
     /// Puts `amount` tUSD of `from` into the [`PROTOCOL_BINS`] bins below the price, in equal
@@ -934,9 +1035,15 @@ impl<T: Config> Pallet<T> {
                     tao: TaoBalance::from(0),
                     tusd: tusd.into(),
                 };
-                Self::deposit_into(from, &owner, &deposit, active)?;
+                Self::deposit_into(&owner, &deposit, active)?;
             }
-            Ok::<(), DispatchError>(())
+            Self::take(
+                from,
+                Reserves {
+                    tao: 0,
+                    tusd: total,
+                },
+            )
         })
     }
 
@@ -959,10 +1066,21 @@ impl<T: Config> Pallet<T> {
         min_tao: TaoBalance,
         min_tusd: TusdBalance,
     ) -> DispatchResult {
+        Self::remove_for(who, who, bins, min_tao, min_tusd)
+    }
+
+    /// Redeems `bins` of the shares of `who` and pays what they redeem to `to`.
+    fn remove_for(
+        who: &T::AccountId,
+        to: &T::AccountId,
+        bins: &[(u32, u128)],
+        min_tao: TaoBalance,
+        min_tusd: TusdBalance,
+    ) -> DispatchResult {
         ensure!(!bins.is_empty(), Error::<T>::AmountTooLow);
         with_storage_layer(|| {
             Self::accrue_price();
-            let pool = Self::account_id();
+            let active = ActiveId::<T>::get();
             let mut paid = Reserves::default();
             for (id, shares) in bins {
                 let held = Positions::<T>::get(who, id);
@@ -992,9 +1110,10 @@ impl<T: Config> Pallet<T> {
                 // A position that stays is worth the least that a deposit makes: else a
                 // deposit and a burn of all but a share would hold the bin's place for dust.
                 if rest != 0 && bin.shares != 0 && *who != Self::protocol_account() {
-                    let price = Self::price_of(*id)?;
+                    let worth = Self::value_price(*id, active)?;
                     ensure!(
-                        Self::position_value(bin.reserves(), bin.shares, rest, price)?
+                        Self::position_value(bin.reserves(), bin.shares, rest, worth)?
+                            .saturating_add(ROUNDING_SLACK)
                             >= MIN_BIN_VALUE,
                         Error::<T>::AmountTooLow
                     );
@@ -1019,17 +1138,8 @@ impl<T: Config> Pallet<T> {
                 Error::<T>::SlippageExceeded
             );
             Self::sub_reserves(paid);
-            if paid.tao != 0 {
-                <T as Config>::Currency::transfer(
-                    &pool,
-                    who,
-                    paid.tao.into(),
-                    Preservation::Expendable,
-                )?;
-            }
-            if paid.tusd != 0 {
-                pallet_tusd::Pallet::<T>::do_transfer(&pool, who, paid.tusd.into())?;
-            }
+            Self::pay_tao(to, paid.tao)?;
+            Self::pay_tusd(to, paid.tusd, true)?;
             if !Self::has_liquidity() {
                 ActiveId::<T>::kill();
             }
@@ -1081,7 +1191,7 @@ impl<T: Config> Pallet<T> {
         Self::ensure_near_oracle()?;
         // The caps follow what a swap can reach. Liquidity in bins that no swap reaches
         // would let a provider raise the caps with a deposit it takes back right after.
-        let reserves = Self::reachable_reserves();
+        let reserves = Self::reserves_for_caps();
         let caps = Caps::<T>::get();
         ensure!(
             amount_in
@@ -1105,12 +1215,7 @@ impl<T: Config> Pallet<T> {
             match side {
                 Side::TusdIn => {
                     pallet_tusd::Pallet::<T>::do_transfer(who, &pool, amount_in.into())?;
-                    <T as Config>::Currency::transfer(
-                        &pool,
-                        who,
-                        quote.amount_out.into(),
-                        Preservation::Expendable,
-                    )?;
+                    Self::pay_tao(who, quote.amount_out)?;
                     Self::add_reserves(Reserves {
                         tao: 0,
                         tusd: amount_in,
@@ -1127,7 +1232,7 @@ impl<T: Config> Pallet<T> {
                         amount_in.into(),
                         Preservation::Expendable,
                     )?;
-                    pallet_tusd::Pallet::<T>::do_transfer(&pool, who, quote.amount_out.into())?;
+                    Self::pay_tusd(who, quote.amount_out, false)?;
                     Self::add_reserves(Reserves {
                         tao: amount_in,
                         tusd: 0,
@@ -1146,6 +1251,18 @@ impl<T: Config> Pallet<T> {
             Ok::<(), DispatchError>(())
         })?;
         Ok((quote, active))
+    }
+
+    /// The reserves that a swap reaches, less what deposits put into the pool in this
+    /// block: the caps follow liquidity that stood before the block.
+    fn reserves_for_caps() -> Reserves {
+        let mut reserves = Self::reachable_reserves();
+        let (block, tao, tusd) = DepositedInBlock::<T>::get();
+        if block == Self::now() {
+            reserves.tao = reserves.tao.saturating_sub(tao);
+            reserves.tusd = reserves.tusd.saturating_sub(tusd);
+        }
+        reserves
     }
 
     /// What the reserve that a swap on `side` pays out of is worth in what it pays in.
@@ -1207,7 +1324,9 @@ impl<T: Config> Pallet<T> {
                 Side::TusdIn => &mut flow.tusd_in,
                 Side::TaoIn => &mut flow.tao_in,
             };
-            *window = window.retargeted(now, limit, caps.window);
+            // Given back at the slower of the old and the new rate: a deposit that raises
+            // the limit does not refill what was used before it.
+            *window = window.under_new_terms(now, limit, caps.window);
             ensure!(
                 window.try_consume(now, amount_in),
                 Error::<T>::SwapRateLimited
@@ -1312,9 +1431,11 @@ impl<T: Config> Pallet<T> {
         )?;
         ActiveId::<T>::put(active);
         Accumulator::<T>::put(PriceAccumulator::default());
+        let mut cost = Reserves::default();
         for deposit in &deposits {
-            Self::deposit_into(provider, provider, deposit, active)?;
+            cost = Self::sum(cost, Self::deposit_into(provider, deposit, active)?)?;
         }
+        Self::take(provider, cost)?;
         frame_system::Pallet::<T>::set_block_number(T::TwapPeriod::get().saturating_mul(3).into());
         Ok(())
     }

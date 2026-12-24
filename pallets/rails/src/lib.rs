@@ -439,6 +439,18 @@ pub mod pallet {
     #[pallet::storage]
     pub type AuthoritySets<T> = StorageMap<_, Twox64Concat, u32, AuthoritySet, OptionQuery>;
 
+    /// MAP ( bridge ) --> count | The changes of the validator set among the messages of
+    /// the bridge that wait. They take places beyond the queue's size, so that no order
+    /// slot loses the place promised to its answer.
+    #[pallet::storage]
+    pub type PendingSetChanges<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
+
+    /// MAP ( bridge ) --> (below, heir) | The epochs that `retire_epochs` retired for the
+    /// portal of the bridge: a message of an epoch below `below` is signed by the set of
+    /// `heir`. The portal's `RailsIsm` keeps the same pair.
+    #[pallet::storage]
+    pub type RetiredEpochs<T> = StorageMap<_, Twox64Concat, BridgeId, (u32, u32), OptionQuery>;
+
     /// DMAP ( bridge, nonce ) --> validators | Who attested an order of the bridge.
     #[pallet::storage]
     pub type OrderVoters<T> =
@@ -737,6 +749,26 @@ pub mod pallet {
     /// their holders can still sell.
     #[pallet::storage]
     pub type MarketBlocklist<T> = StorageMap<_, Twox64Concat, NetUid, (), OptionQuery>;
+
+    /// MAP ( netuid ) --> generation | A block that the admin set for the subnet that
+    /// lives at a netuid registered again, before its market opened: the market of a new
+    /// id that it gets opens blocked.
+    #[pallet::storage]
+    pub type EarlyMarketBlocks<T> = StorageMap<_, Twox64Concat, NetUid, u64, OptionQuery>;
+
+    /// DMAP ( netuid, chain ) --> (generation, hourly) | As [`EarlyMarketBlocks`], for the
+    /// hourly rate of the chain's deposits into the subnet: it is the market's rate once
+    /// the market opens, and the portals hear of it then.
+    #[pallet::storage]
+    pub type EarlyNetuidLimits<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        NetUid,
+        Twox64Concat,
+        OriginChain,
+        (u64, Option<TusdBalance>),
+        OptionQuery,
+    >;
 
     /// The netuid that the walk of the markets looks at next.
     #[pallet::storage]
@@ -1159,6 +1191,11 @@ pub mod pallet {
         PqKeyMissing,
         /// No market id is left for a netuid registered again.
         NoMarketId,
+        /// A change of the validator set to the portal is not delivered yet: the portal
+        /// would not know the heir.
+        SetChangePending,
+        /// The epochs to retire are not above the ones retired before.
+        AlreadyRetired,
     }
 
     #[pallet::hooks]
@@ -1508,6 +1545,18 @@ pub mod pallet {
             hourly: Option<TusdBalance>,
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            // A subnet registered again whose market has not opened yet: the rate is its
+            // market's once it opens.
+            if let Some(generation) = Self::awaited_market(netuid) {
+                EarlyNetuidLimits::<T>::insert(netuid, chain, (generation, hourly));
+                Self::deposit_event(Event::BridgeNetuidLimitSet {
+                    chain,
+                    netuid,
+                    hourly,
+                    version: LimitsVersion::<T>::get(chain),
+                });
+                return Ok(());
+            }
             // A netuid registered again has a market of another id: the rate is for the
             // market of the subnet that lives at the netuid now.
             let netuid = Self::market_of(netuid);
@@ -1789,7 +1838,13 @@ pub mod pallet {
         /// from then the old keys sign nothing that the portal takes. The heir is a set of
         /// an epoch from `below` to the one in force.
         #[pallet::call_index(52)]
-        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities())]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_authorities().saturating_add(
+            // It reads every message that waits and may drop the signatures of each.
+            T::DbWeight::get().reads_writes(
+                u64::from(T::MaxOutbox::get()).saturating_mul(2),
+                u64::from(T::MaxOutbox::get()).saturating_mul(2),
+            )
+        ))]
         pub fn retire_epochs(
             origin: OriginFor<T>,
             bridge: BridgeId,
@@ -1804,16 +1859,29 @@ pub mod pallet {
                     && AuthoritySets::<T>::contains_key(heir),
                 Error::<T>::InvalidThreshold
             );
+            // As the portal's `RailsIsm.retire`: each retirement goes above the last one.
+            ensure!(
+                RetiredEpochs::<T>::get(bridge).is_none_or(|(before, _)| below > before),
+                Error::<T>::AlreadyRetired
+            );
+            // The change to the heir's set is itself signed by an older set: until the
+            // portal has it, the portal does not know the heir, and would refuse every
+            // message that the heir signs.
+            ensure!(
+                !Outbox::<T>::iter_prefix_values(bridge)
+                    .any(|record| matches!(record.message, Message::ValidatorSet { .. })),
+                Error::<T>::SetChangePending
+            );
+            // A record keeps the epoch it was queued in, as the portal knows it; the
+            // signing set follows from the retirement ([`Pallet::signing_epoch`]).
             let retired: Vec<u64> = Outbox::<T>::iter_prefix(bridge)
-                .filter(|(_, record)| record.epoch < below)
+                .filter(|(_, record)| {
+                    record.epoch < below && Self::signing_epoch(bridge, record.epoch) != heir
+                })
                 .map(|(nonce, _)| nonce)
                 .collect();
+            RetiredEpochs::<T>::insert(bridge, (below, heir));
             for nonce in &retired {
-                Outbox::<T>::mutate(bridge, nonce, |record| {
-                    if let Some(record) = record {
-                        record.epoch = heir;
-                    }
-                });
                 Signatures::<T>::remove(bridge, nonce);
             }
             Self::deposit_event(Event::EpochsRetired {
@@ -1854,9 +1922,16 @@ pub mod pallet {
             match key {
                 Some(key) => PqKeys::<T>::insert(validator, *key),
                 None => {
+                    // A validator that left still signs the messages of its sets that
+                    // wait: without its key they would wait for good.
                     ensure!(
                         AttestationPolicyOf::<T>::get() == AttestationPolicy::SecpOnly
-                            || !BridgeAuthorities::<T>::get().contains(&validator),
+                            || (!BridgeAuthorities::<T>::get().contains(&validator)
+                                && !Outbox::<T>::iter().any(|(bridge, _, record)| {
+                                    Self::signing_set(bridge, record.epoch)
+                                        .validators
+                                        .contains(&validator)
+                                })),
                         Error::<T>::PqKeyMissing
                     );
                     PqKeys::<T>::remove(validator);
@@ -1885,8 +1960,8 @@ pub mod pallet {
                 // A message that waits is signed by the set of its epoch, which may hold
                 // validators that left: each needs a key too, or the message would wait
                 // for good. `retire_epochs` has such messages signed by a later set.
-                let mut epochs: Vec<u32> = Outbox::<T>::iter_values()
-                    .map(|record| record.epoch)
+                let mut epochs: Vec<u32> = Outbox::<T>::iter()
+                    .map(|(bridge, _, record)| Self::signing_epoch(bridge, record.epoch))
                     .collect();
                 epochs.sort_unstable();
                 epochs.dedup();
@@ -2041,6 +2116,17 @@ pub mod pallet {
             blocked: bool,
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            // A subnet registered again whose market has not opened yet: its market opens
+            // blocked.
+            if let Some(generation) = Self::awaited_market(netuid) {
+                if blocked {
+                    EarlyMarketBlocks::<T>::insert(netuid, generation);
+                } else {
+                    EarlyMarketBlocks::<T>::remove(netuid);
+                }
+                Self::deposit_event(Event::MarketBlocked { netuid, blocked });
+                return Ok(());
+            }
             // The market of the subnet that lives at the netuid now: a netuid registered
             // again has a market of another id. An id above every netuid is its own.
             let netuid = Self::market_of(netuid);
@@ -2441,6 +2527,7 @@ impl<T: Config> Pallet<T> {
                 .count() as u64;
             ensure!(
                 pending == u64::from(Pending::<T>::get(bridge))
+                    && set_changes == u64::from(PendingSetChanges::<T>::get(bridge))
                     && pending.saturating_add(Self::order_slots(bridge))
                         <= u64::from(T::MaxOutbox::get()).saturating_add(set_changes),
                 "a bridge's queue is out of bounds, or differs from the count of it"
@@ -2601,6 +2688,9 @@ impl<T: Config> Pallet<T> {
         let leaf = tree.count.saturating_sub(1);
         let root = tree.root();
         Tree::<T>::put(tree);
+        if matches!(message, Message::ValidatorSet { .. }) {
+            PendingSetChanges::<T>::mutate(bridge, |count| *count = count.saturating_add(1));
+        }
         Outbox::<T>::insert(
             bridge,
             nonce,
@@ -2628,12 +2718,19 @@ impl<T: Config> Pallet<T> {
     /// When the queue is full, the bridge takes no order until delivered messages free
     /// their places.
     pub(crate) fn ensure_room(bridge: BridgeId) -> DispatchResult {
-        let places = u64::from(Pending::<T>::get(bridge)).saturating_add(Self::order_slots(bridge));
+        let places = Self::queue_used(bridge).saturating_add(Self::order_slots(bridge));
         ensure!(
             places < u64::from(T::MaxOutbox::get()),
             Error::<T>::OutboxFull
         );
         Ok(())
+    }
+
+    /// The places of the queue of `bridge` that messages take: the changes of the
+    /// validator set take places of their own ([`PendingSetChanges`]).
+    pub(crate) fn queue_used(bridge: BridgeId) -> u64 {
+        u64::from(Pending::<T>::get(bridge))
+            .saturating_sub(u64::from(PendingSetChanges::<T>::get(bridge)))
     }
 
     /// Takes order `nonce` of `bridge`, the next one. An order below the bridge's order
@@ -2682,7 +2779,7 @@ impl<T: Config> Pallet<T> {
         let out = Self::order_slots(bridge);
         let missing = u64::from(MaxOrderSlots::<T>::get(bridge)).saturating_sub(out);
         let places = u64::from(T::MaxOutbox::get())
-            .saturating_sub(u64::from(Pending::<T>::get(bridge)))
+            .saturating_sub(Self::queue_used(bridge))
             .saturating_sub(out)
             // One place stays free for the message that brings the limit.
             .saturating_sub(1);

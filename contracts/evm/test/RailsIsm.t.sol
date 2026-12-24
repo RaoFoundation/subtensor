@@ -19,7 +19,7 @@ contract RailsIsmTest is Test {
         for (uint256 i = 0; i < 3; ++i) {
             validators.push(vm.addr(keys[i]));
         }
-        ism = new RailsIsm(portal, 1, 2, validators);
+        ism = new RailsIsm(portal, HOOK, 1, 2, validators);
     }
 
     function message(uint32 nonce) internal view returns (bytes memory) {
@@ -52,19 +52,28 @@ contract RailsIsmTest is Test {
         view
         returns (bytes memory metadata)
     {
+        return signedFor(HOOK, body, signers);
+    }
+
+    /// Signed as the validators would sign it for the hub whose tree is `hook`.
+    function signedFor(bytes32 hook, bytes memory body, uint256[] memory signers)
+        internal
+        view
+        returns (bytes memory metadata)
+    {
         bytes32 root = keccak256("root");
         uint32 index = 7;
         bytes32 digest = MessageHashUtils.toEthSignedMessageHash(
             keccak256(
                 abi.encodePacked(
-                    keccak256(abi.encodePacked(HUB_DOMAIN, HOOK, "HYPERLANE")),
+                    keccak256(abi.encodePacked(HUB_DOMAIN, hook, "HYPERLANE")),
                     root,
                     index,
                     keccak256(body)
                 )
             )
         );
-        metadata = abi.encodePacked(HOOK, root, index);
+        metadata = abi.encodePacked(hook, root, index);
         for (uint256 i = 0; i < signers.length; ++i) {
             (uint8 v, bytes32 r, bytes32 s) = vm.sign(signers[i], digest);
             metadata = abi.encodePacked(metadata, r, s, v);
@@ -81,6 +90,15 @@ contract RailsIsmTest is Test {
         bytes memory body = message(0);
         assertTrue(ism.verify(signed(body, pick(0, 2)), body));
         assertTrue(ism.verify(signed(body, pick(1, 2)), body));
+    }
+
+    function test_ACheckpointOfAnotherNetworkIsRefused() public {
+        // The same keys sign for a test network, whose hub names another tree.
+        bytes32 testnet = bytes32(uint256(0x7E57));
+        bytes memory body = message(0);
+        bytes memory metadata = signedFor(testnet, body, pick(0, 2));
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.WrongHook.selector, testnet));
+        ism.verify(metadata, body);
     }
 
     function test_TooFewOrOutOfOrderSignaturesFail() public {

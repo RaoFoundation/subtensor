@@ -17,14 +17,15 @@ use alloc::vec::Vec;
 use frame_support::{pallet_prelude::*, weights::Weight};
 use sp_core::H160;
 use subtensor_runtime_common::{
-    AlphaBalance, NetUid, Token,
+    AlphaBalance, NetUid, Token, TusdBalance,
     rails::{BridgeId, OriginChain, RailsStaking, SubnetStatus},
 };
 
 use crate::{
-    AlphaTokenCode, Config, CurrentMarket, DissolvedPot, Error, Event, Market, MarketBlocklist,
-    MarketRules, MarketRulesOf, MarketStatus, MarketSubnet, MarketView, MarketWalk, Markets,
-    Message, NextMarketId, Pallet, Pending, SpokeAsset, TokenInfo, Tokens, weights::WeightInfo,
+    AlphaTokenCode, Config, CurrentMarket, DissolvedPot, EarlyMarketBlocks, EarlyNetuidLimits,
+    Error, Event, Market, MarketBlocklist, MarketRules, MarketRulesOf, MarketStatus, MarketSubnet,
+    MarketView, MarketWalk, Markets, Message, NetuidLimits, NextMarketId, Pallet, SpokeAsset,
+    TokenInfo, Tokens, weights::WeightInfo,
 };
 
 /// The most netuids that one block looks at.
@@ -42,6 +43,18 @@ impl<T: Config> Pallet<T> {
         CurrentMarket::<T>::get(netuid).unwrap_or(netuid)
     }
 
+    /// The generation of the subnet that lives at `netuid` now, if its market is still to
+    /// open under a new id: the netuid was registered again and the market there is the
+    /// old subnet's.
+    pub fn awaited_market(netuid: NetUid) -> Option<u64> {
+        let SubnetStatus::Live { generation } = T::Staking::subnet_status(netuid) else {
+            return None;
+        };
+        Markets::<T>::get(Self::market_of(netuid))
+            .is_some_and(|market| market.generation != generation)
+            .then_some(generation)
+    }
+
     /// Whether the subnet that lives at `netuid` now has a market.
     pub fn has_live_market(netuid: NetUid) -> bool {
         let SubnetStatus::Live { generation } = T::Staking::subnet_status(netuid) else {
@@ -56,8 +69,10 @@ impl<T: Config> Pallet<T> {
     /// the subnet that lives at it; a subnet registered again at the netuid starts free.
     pub fn qualifies(netuid: NetUid, rules: &MarketRules) -> bool {
         let market = Self::market_of(netuid);
-        let blocked = MarketBlocklist::<T>::contains_key(market)
-            && (!Markets::<T>::contains_key(market) || Self::has_live_market(netuid));
+        let blocked = (MarketBlocklist::<T>::contains_key(market)
+            && (!Markets::<T>::contains_key(market) || Self::has_live_market(netuid)))
+            || Self::awaited_market(netuid)
+                .is_some_and(|generation| EarlyMarketBlocks::<T>::get(netuid) == Some(generation));
         if netuid.is_root() || blocked {
             return false;
         }
@@ -171,12 +186,48 @@ impl<T: Config> Pallet<T> {
                 MarketSubnet::<T>::insert(id, netuid);
                 CurrentMarket::<T>::insert(netuid, id);
                 Self::insert_market(netuid, id, generation, cap, automatic);
+                Self::apply_early_rules(netuid, id, generation);
                 return Ok(());
             }
         };
         T::Staking::open_index(netuid, &Self::alpha_vault())?;
         Self::insert_market(netuid, id, generation, cap, automatic);
         Ok(())
+    }
+
+    /// Gives the market `id` of the subnet at `netuid` the block and the rates that the
+    /// admin set before it opened.
+    fn apply_early_rules(netuid: NetUid, id: NetUid, generation: u64) {
+        if EarlyMarketBlocks::<T>::take(netuid) == Some(generation) {
+            MarketBlocklist::<T>::insert(id, ());
+            Self::deposit_event(Event::MarketBlocked {
+                netuid: id,
+                blocked: true,
+            });
+        }
+        let early: Vec<(OriginChain, (u64, Option<TusdBalance>))> =
+            EarlyNetuidLimits::<T>::drain_prefix(netuid).collect();
+        for (chain, (set_for, hourly)) in early {
+            if set_for != generation {
+                continue;
+            }
+            NetuidLimits::<T>::set(chain, id, hourly);
+            let version = Self::next_limits_version(chain);
+            Self::deposit_event(Event::BridgeNetuidLimitSet {
+                chain,
+                netuid: id,
+                hourly,
+                version,
+            });
+            Self::tell_portals(
+                chain,
+                Message::NetuidLimit {
+                    version,
+                    netuid: id,
+                    hourly,
+                },
+            );
+        }
     }
 
     fn insert_market(
@@ -242,7 +293,7 @@ impl<T: Config> Pallet<T> {
     /// Whether the queue of `bridge` has room for one more message of the markets: room
     /// stays for every order slot that is out and for the message that grants more.
     pub(crate) fn has_room(bridge: BridgeId) -> bool {
-        let used = u64::from(Pending::<T>::get(bridge)).saturating_add(Self::order_slots(bridge));
+        let used = Self::queue_used(bridge).saturating_add(Self::order_slots(bridge));
         u64::from(T::MaxOutbox::get()) > used.saturating_add(1)
     }
 

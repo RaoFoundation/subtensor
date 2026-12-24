@@ -39,6 +39,9 @@ interface ITimelock {
 /// - `HUB_DOMAIN`: the Hyperlane domain of Bittensor (the hub's `HubDomain`).
 /// - `HUB`: the hub's sender in its messages, 32 bytes (the `RailsApi.hub_identity`
 ///   runtime API).
+/// - `HOOK`: the hub's merkle tree, 32 bytes, the third value of `RailsApi.hub_identity`.
+///   It names the hub's genesis: the security module takes no checkpoint of another
+///   network.
 /// - `VALIDATORS`, `THRESHOLD`, `EPOCH`: the hub's bridge validators now, comma separated
 ///   in their order, how many must sign, and their epoch.
 /// - `OWNER`: owns the portal and the vault: a timelock on a public network. On Base and
@@ -90,6 +93,7 @@ contract DeploySpoke is Script {
         Vault vault = _vault(assets, proxy);
         RailsIsm ism = new RailsIsm(
             proxy,
+            vm.envBytes32("HOOK"),
             uint32(vm.envUint("EPOCH")),
             uint32(vm.envUint("THRESHOLD")),
             vm.envAddress("VALIDATORS", ",")

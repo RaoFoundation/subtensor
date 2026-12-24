@@ -585,6 +585,14 @@ impl pallet_subtensor::LendingInterface<AccountId> for RuntimeLending {
         pallet_rails::Pallet::<Runtime>::on_root_hotkey_swap(coldkey, old_hotkey, new_hotkey);
     }
 
+    fn on_root_slot_swap(old_hotkey: &AccountId, new_hotkey: &AccountId) {
+        <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_root_slot_swap(
+            old_hotkey, new_hotkey,
+        );
+        // A blocked validator stays blocked under its new hotkey, however it swaps.
+        pallet_rails::Pallet::<Runtime>::on_root_slot_swap(old_hotkey, new_hotkey);
+    }
+
     fn on_lock_change(coldkey: &AccountId, netuid: NetUid, hotkey: &AccountId) {
         <Lending as pallet_subtensor::LendingInterface<AccountId>>::on_lock_change(
             coldkey, netuid, hotkey,

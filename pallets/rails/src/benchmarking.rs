@@ -204,6 +204,7 @@ fn flush<T: Config>(_relayer: &T::AccountId) -> Result<(), BenchmarkError> {
         Outbox::<T>::remove(BRIDGE, nonce);
         Pending::<T>::mutate(BRIDGE, |pending| *pending = pending.saturating_sub(1));
     }
+    crate::PendingSetChanges::<T>::remove(BRIDGE);
     Ok(())
 }
 
