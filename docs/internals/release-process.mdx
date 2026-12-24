@@ -14,11 +14,12 @@ executes.
 ```
 push to main
   ├─ Main CI green? (warning only)
+  ├─ build the signing tool (no secrets), used by every deploy
   ├─ srtool rebuild (GitHub-hosted) ── srtool verification (advisory comparison)
+  ├─ plan stable Python ── build stable wheels + SDK (no credentials)
   └─ srtool build (once per train)
-       ├─ deploy devnet ───── smoke-check devnet
-       │    └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
-       └─ plan stable Python ── build stable wheels + SDK (no credentials)
+       └─ deploy devnet ───── smoke-check devnet
+            └─ deploy testnet ── smoke-check testnet ── publish SDK rc to PyPI
 
 one `mainnet` approval starts three jobs together:
   ├─ propose mainnet upgrade (multisig)
@@ -31,7 +32,9 @@ one `mainnet` approval starts three jobs together:
 The train builds the runtime with [srtool](https://github.com/paritytech/srtool)
 — a pinned Docker build environment that makes the wasm **byte-reproducible**.
 The artifact (`subtensor.wasm` + digest) is uploaded once and reused by every
-deploy job; promotion never rebuilds. Anyone can verify the hash independently
+deploy job; promotion never rebuilds. The build job also hands over the wasm's
+sha256 as a job output, and every job that uses the artifact stops unless it
+matches. Anyone can verify the hash independently
 by running `scripts/srtool/build-srtool-image.sh` followed by
 `scripts/srtool/run-srtool.sh` locally (see
 [Repository scripts](/docs/internals/scripts)).
@@ -46,6 +49,16 @@ green before approving mainnet. A manual dispatch can skip it with
 `skip_srtool_verification`. `publish-deployed-runtime.yml` runs the same
 advisory check: it compares its own build with the artifact that workflow
 publishes and with the code mainnet finalized.
+
+### The signing tool
+
+The deploys to devnet and testnet and the mainnet proposal are signed with this
+commit's Python SDK. One job without secrets compiles it alongside the srtool
+build, because compiling runs build code from hundreds of packages. The jobs
+that hold a key compile nothing. They install the two finished wheels, whose
+sha256 hashes the build job hands over as job outputs, and every other package
+as a wheel with the hash in `sdk/python/uv.lock`. A missing or different hash
+stops the job before the key is used.
 
 ### Main CI green?
 
@@ -108,23 +121,27 @@ Human approval lives in GitHub **environment settings**, not workflow code:
 
 | Stage | Environment | Gate |
 |-------|-------------|------|
-| devnet | `devnet` | none — deploys automatically, then runs the devnet smoke suite |
-| testnet | `testnet` | environment reviewers (one-click approval), then smoke suite; the SDK release candidate to PyPI asks for its own `testnet` approval |
+| devnet | `devnet` | none — deploys automatically, then checks the live chain |
+| testnet | `testnet` | environment reviewers (one-click approval), then the same check; the SDK release candidate to PyPI asks for its own `testnet` approval |
 | mainnet | `mainnet` | environment reviewers **plus** the multisig ceremony below; the one approval also starts the stable PyPI and production docs jobs, which publish once the upgrade executes |
 | release | `mainnet-release` | none — the executed multisig is the approval; see [the release watcher](#the-release-watcher) |
 
 Deploys to devnet and testnet are direct `setCode` transactions via the CI
-deploy key. After the on-chain `spec_version` is verified, the train moves the
-corresponding network mirror branch. That branch push triggers both Docker
+deploy key. The deploy script gets five minutes; whether the deploy worked is
+then read from the chain, whose finalized runtime must be exactly this wasm.
+After that, the train moves the corresponding network mirror branch. A re-run
+moves it too when the upgrade went live after the first attempt had given up. That branch push triggers both Docker
 publishers from the exact deployed commit, updating the matching `:devnet` or
 `:testnet` tag in `ghcr.io/raofoundation/subtensor` and
 `ghcr.io/raofoundation/subtensor-localnet`. It does not move either package's
-`:latest` tag. The smoke suite then validates the live network while the
-independent image builds run.
+`:latest` tag. While the independent image builds run, the smoke check waits for
+a finalized block that the new runtime built and for another one after it. A
+chain that stops at the upgrade therefore fails the check.
 
 ### The mainnet multisig ceremony
 
 CI never upgrades mainnet directly. Before any on-chain action, the train
+checks that its key, multisig proxy and balance allow the proposal, and
 reserves the immutable `v<spec_version>` tag at the exact source commit. Its
 final job then submits a **multisig proposal**: the CI key is one half of a
 2-of-2 deployment multisig that holds a `SudoUncheckedSetCode` proxy on the
@@ -138,8 +155,9 @@ running your runtime with a public endpoint
 
 ## The release watcher
 
-`watch-mainnet-release.yml` polls mainnet every 10 minutes. When an upgrade
-executes, it resolves the release-train artifact whose commit matches the
+The release train starts `watch-mainnet-release.yml` as soon as it sees its
+upgrade live on mainnet. As a fallback, the watcher also polls mainnet every 10
+minutes. When an upgrade executes, it resolves the release-train artifact whose commit matches the
 immutable tag and whose runtime hash matches the finalized on-chain `:code`.
 The triumvirate's signatures already approved that exact runtime, so the
 watcher publishes the release without waiting for anyone:
@@ -153,8 +171,8 @@ watcher publishes the release without waiting for anyone:
 
 This job runs in the `mainnet-release` environment, which admits only `main`,
 has no reviewers, and holds only the mirror deploy key. It rechecks the
-finalized runtime before touching the mirror and never rewrites a final
-release.
+finalized runtime, and that mainnet keeps finalizing blocks which this runtime
+built, before touching the mirror. It never rewrites a final release.
 
 ### Stable Python and docs: one approval
 
@@ -169,17 +187,19 @@ starts all three:
    PEP 740 provenance attestations)
 4. **Production website/docs** to Vercel
 
-Each job waits inside the approved job, polling finalized mainnet every two
-minutes, until the runtime is this train's exact wasm (spec and `:code` hash)
-and the immutable `v<spec_version>` tag names this train's commit. Then it
-publishes. The wheels and SDK are built earlier in the train, beside the
-devnet/testnet stages, in jobs with no environment and no id-token, and that
-build is not a dependency of the proposal: a Python failure never blocks or
-re-runs `propose-mainnet`.
+Each job waits inside the approved job, polling finalized mainnet every 20
+seconds, until the runtime is this train's exact wasm (spec and `:code` hash)
+and the immutable `v<spec_version>` tag names this train's commit. Once mainnet
+has finalized two more blocks that this runtime built, it publishes. The wheels and SDK are built from the start of the train, in jobs
+with no environment and no id-token, and that build is not a dependency of the
+proposal: a Python failure never blocks or re-runs `propose-mainnet`.
+
+The docs job builds the site before it waits, so only the upload is left once
+the upgrade is live.
 
 | What happens | Result |
 |---|---|
-| Upgrade executes | publish, usually within two minutes of finality |
+| Upgrade executes | publish, usually within a minute of finality |
 | Mainnet moves past this spec, or `main` carries a newer spec | stop without publishing (a newer train is queued); if this spec still goes live, the watcher falls back (below) |
 | `propose-mainnet` fails before submitting the multisig | the waiting jobs fail too |
 | `propose-mainnet` fails after submitting the multisig | keep waiting; do not re-run `propose-mainnet` (its on-chain approval already exists) |
@@ -225,6 +245,10 @@ newer `spec_version`.
 This ordering means the release always reflects what is *actually running on
 mainnet*, not what was merged.
 
+The release candidate needs no second build. The train takes the stable
+`bittensor-core` files, whose compiled code would be byte-identical, and changes
+only the version in their metadata.
+
 PyPI is the terminal state for stable Python publication. Completeness
 requires the SDK wheel and source distribution plus the full `bittensor-core`
 Linux and macOS wheel matrix and source distribution. Every file must carry a
@@ -251,8 +275,15 @@ commit is still the mirror head and carries that release tag. Production
 `:latest` moves only with it, so `:latest` is always the node running on
 mainnet. Every merge to `main` publishes the moving `:main` tag, so
 developers can prepare against merged features before they reach mainnet.
-Localnet `:latest` remains an alias for its `:main` image. To republish the
-current mainnet images, dispatch `docker.yml` with `tag=mainnet` and
+Localnet `:latest` remains an alias for its `:main` image.
+
+The images built by a push to `main` also get the tag `:sha-<commit>` and signed
+provenance. The mirror branches move to commits `main` has already built, so
+their runs only add their tags to that image. They reuse it only if its
+provenance proves that a push run of the same workflow on `main` built it from
+this commit, and build it otherwise. The mainnet run first waits for a
+build of its commit that is still running. A manual run always builds: to
+republish the current mainnet images, dispatch `docker.yml` with `tag=mainnet` and
 `docker-localnet.yml` with `branch-or-tag=mainnet`.
 
 ## Hotfixes

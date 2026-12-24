@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(dead_code))]
 
+mod buffer;
 mod digest;
 mod errors;
 mod intents;
@@ -18,10 +19,11 @@ mod values;
 
 use bittensor_core::codec::value::u256_decimal;
 use bittensor_core::codec::Value;
-use napi::bindgen_prelude::{BigInt, Buffer};
+use napi::bindgen_prelude::BigInt;
 use napi_derive::napi;
 use serde_json::Value as JsonValue;
 
+use crate::buffer::Buffer;
 use crate::errors::{invalid_arg, NapiResult};
 use crate::values::{
     from_descriptor, from_wire, to_descriptor, to_js_safe_corpus_json, to_wire, WIRE_TAG,

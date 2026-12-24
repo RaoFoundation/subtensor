@@ -5,6 +5,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 resolver="$script_dir/resolve-node-image.sh"
 image=ghcr.io/raofoundation/subtensor
+export SOURCE_SHA=0123456789abcdef0123456789abcdef01234567
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -19,6 +20,7 @@ run_case() {
   GITHUB_REPOSITORY=RaoFoundation/subtensor \
     INPUT_TAG="$input_tag" \
     RELEASE_TAG="$release_tag" \
+    MAIN_PUSH="${6:-false}" \
     "$resolver" "$output"
 
   grep -qxF "tags=$expected_tags" "$output" || {
@@ -37,6 +39,7 @@ expect_failure() {
   if GITHUB_REPOSITORY=RaoFoundation/subtensor \
       INPUT_TAG="$input_tag" \
       RELEASE_TAG="$release_tag" \
+      MAIN_PUSH="${4:-false}" \
       "$resolver" "$tmp/$name" >/dev/null 2>&1; then
     echo "$name: unexpectedly succeeded" >&2
     exit 1
@@ -44,7 +47,9 @@ expect_failure() {
 }
 
 # Merged but undeployed code never becomes :latest.
-run_case main main "" "$image:main" false
+run_case main main "" "$image:main,$image:sha-$SOURCE_SHA" false true
+# Only main's own push run writes the tag by which its image is reused.
+run_case manual-main main "" "$image:main" false
 run_case testnet testnet "" "$image:testnet" false
 run_case feature feature/example "" "$image:feature-example" false
 run_case manual-release v470 "" "$image:v470" false
@@ -54,5 +59,6 @@ run_case mainnet mainnet v470 "$image:mainnet,$image:v470,$image:latest" true
 expect_failure mainnet-without-release mainnet ""
 expect_failure mainnet-malformed-release mainnet "470"
 expect_failure release-tag-off-mainnet main v470
+expect_failure unknown-origin main "" maybe
 
 echo "node image tag policy checks passed"

@@ -68,6 +68,8 @@ BUILDS = {
         (
             "sdk/bittensor-core-py/pyproject.toml",
             ".github/workflows/bittensor-core-wheel.yml",
+            ".github/scripts/install-tool.sh",
+            ".github/scripts/deploy/sdk-build-requirements.txt",
         ),
     ),
     "ts-package": Build(
@@ -82,6 +84,7 @@ BUILDS = {
             # The policy catalog and binding parity checks compare with these.
             "sdk/python/bittensor/_policy_catalog.py",
             "sdk/python/tests/fixtures/golden.json",
+            ".github/scripts/install-tool.sh",
             ".github/actions/rust-setup",
             ".github/actions/sccache-setup",
             ".github/workflows/bittensor-ts-e2e.yml",
@@ -93,6 +96,7 @@ BUILDS = {
         (
             # Holds the wasm-pack command.
             "sdk/bittensor-ts/package.json",
+            ".github/scripts/install-tool.sh",
             ".github/actions/rust-setup",
             ".github/actions/sccache-setup",
             ".github/workflows/bittensor-ts-e2e.yml",

@@ -1,9 +1,9 @@
 //! Thin forwarding bindings for EVM/PQ account derivation and H160 binding.
 
 use bittensor_core::keys::{self, EvmPqDerivation};
-use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 
+use crate::buffer::Buffer;
 use crate::errors::{invalid_arg, CoreResultExt, NapiResult};
 use crate::pq_migration::NativePqMigrationKeypair;
 

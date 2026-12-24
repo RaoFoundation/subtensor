@@ -3,10 +3,11 @@
 use std::sync::{Arc, Mutex};
 
 use bittensor_core::pow::{self, GpuDevice, GpuMiner};
-use napi::bindgen_prelude::{AsyncTask, BigInt, Buffer};
+use napi::bindgen_prelude::{AsyncTask, BigInt};
 use napi::{Env, Task};
 use napi_derive::napi;
 
+use crate::buffer::Buffer;
 use crate::errors::{invalid_arg, NapiResult};
 
 #[napi(object)]

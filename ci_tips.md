@@ -192,7 +192,8 @@ uv run --no-sync ruff check . --fix
 uv run --no-sync ruff format .
 ```
 
-CI `SDK offline checks` also runs (from `sdk/python`). CI installs the
+CI `SDK offline checks` also runs (from `sdk/python`). Two `SDK offline tests`
+jobs share the pytest run; the first one does everything else. CI installs the
 run's prebuilt bittensor-core wheel instead of compiling it, so it sets
 `UV_NO_SYNC=1`; locally, `uv sync` builds the extension from source:
 

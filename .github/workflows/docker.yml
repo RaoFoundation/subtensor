@@ -7,6 +7,9 @@ name: Publish Docker Image
 # :v<spec_version> release tag and :latest. :latest is therefore always the
 # code running on mainnet. Dispatch with tag=mainnet to republish the current
 # mainnet release.
+#
+# The network branches move to commits main has already built, so their pushes
+# only add tags to that image when it exists.
 
 on:
   push:
@@ -37,18 +40,24 @@ jobs:
     outputs:
       sha: ${{ steps.source.outputs.sha }}
       tags: ${{ steps.tags.outputs.tags }}
+      image: ${{ steps.tags.outputs.image }}
       mainnet_release: ${{ steps.tags.outputs.mainnet_release }}
+      published: ${{ steps.published.outputs.published }}
+    permissions:
+      contents: read
+      actions: read # wait for another build of this commit
+      attestations: read # who built the published image
     steps:
       # Publication policy belongs to the workflow revision, not the selected
       # source: a manual run may build an older ref whose copy of these
       # scripts predates the current policy.
       - name: Check out publication tooling
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.workflow_sha }}
 
       - name: Check out source revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # Push events carry the immutable promoted commit. Manual
           # dispatches may override it with a branch or tag.
@@ -70,11 +79,65 @@ jobs:
         id: tags
         env:
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: ./.github/scripts/resolve-node-image.sh
+
+      # A network branch moves to a commit that main already published, or is
+      # publishing right now. Only mainnet waits for such a build. A manual run
+      # always builds.
+      - name: Look for the image already published from this commit
+        id: published
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.tags.outputs.image }}
+          SHA: ${{ steps.source.outputs.sha }}
+          WORKFLOW: docker.yml
+          WAIT: ${{ github.ref == 'refs/heads/mainnet' }}
+        run: ./.github/scripts/find-published-image.sh
+
+  # The same image under this branch's tags; nothing is built.
+  retag:
+    name: tag the image already published from this commit
+    needs: setup
+    if: needs.setup.outputs.published != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A newer mainnet release may have moved the mirror in the meantime.
+      - name: Verify current mainnet revision
+        if: needs.setup.outputs.mainnet_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT_SHA: ${{ needs.setup.outputs.sha }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/mainnet" --jq '.object.sha')
+          [ "$BUILT_SHA" = "$current" ] || {
+            echo "Refusing to move :mainnet and :latest to stale revision $BUILT_SHA; the mainnet mirror is now $current" >&2
+            exit 1
+          }
+
+      - name: Tag the published image
+        env:
+          SOURCE: ${{ needs.setup.outputs.image }}@${{ needs.setup.outputs.published }}
+          TAGS: ${{ needs.setup.outputs.tags }}
+        run: |
+          set -euo pipefail
+          IFS=, read -ra tags <<<"$TAGS"
+          docker buildx imagetools create "${tags[@]/#/--tag=}" "$SOURCE"
 
   binary:
     name: production binary (${{ matrix.platform.arch }})
     needs: setup
+    if: needs.setup.outputs.published == ''
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 90
     strategy:
@@ -88,7 +151,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
             runner: ci-docker-heavy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
@@ -97,7 +160,7 @@ jobs:
           arch: ${{ matrix.platform.arch }}
           target: ${{ matrix.platform.target }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: production-node-${{ matrix.platform.arch }}
           path: build/ci_target/${{ matrix.platform.arch }}/node-subtensor
@@ -113,24 +176,28 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: production-node-${{ matrix.arch }}
           path: build/ci_target/${{ matrix.arch }}
 
       - name: Set up QEMU
         if: matrix.arch == 'arm64'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          image: tonistiigi/binfmt:latest@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Build image without publishing
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile.prebuilt
@@ -151,31 +218,37 @@ jobs:
     needs: [setup, binary, image]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
       - name: Download AMD64 production binary
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: production-node-amd64
           path: build/ci_target/amd64
 
       - name: Download ARM64 production binary
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: production-node-arm64
           path: build/ci_target/arm64
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          image: tonistiigi/binfmt:latest@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Login to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -196,10 +269,29 @@ jobs:
           }
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile.prebuilt
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ needs.setup.outputs.tags }}
+          labels: org.opencontainers.image.revision=${{ needs.setup.outputs.sha }}
+
+  # Signs that this run published this image, so that a network branch may use it
+  # later. If this fails, the network branches build their own.
+  provenance:
+    name: sign the image's provenance
+    needs: [setup, publish]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.setup.outputs.image }}
+          subject-digest: ${{ needs.publish.outputs.digest }}

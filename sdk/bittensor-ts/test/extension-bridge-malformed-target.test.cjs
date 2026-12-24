@@ -8,6 +8,8 @@ async function probe(upgrade) {
   const assert = require('node:assert/strict')
   const net = require('node:net')
   const { BridgeServer, BridgeClient } = require('./dist/extension-bridge')
+  // The clock stands still: a server or client that waits for a timer never gets on.
+  require('./test/manual-clock.cjs').manualClock(require('node:test'))
   const server = new BridgeServer({ port: 0 })
   await server.start()
   const url = new URL(server.httpUrl)
@@ -31,19 +33,22 @@ async function probe(upgrade) {
     try { assert.equal((await client.request('bridge.status')).browser_connected, false) }
     finally { await client.close() }
   } finally { await server.stop() }
+  const { user, system } = process.cpuUsage()
+  assert.ok(user + system < 5_000_000, 'the probe and its loading may use 5 s of CPU')
 }
 
 for (const upgrade of [false, true]) {
   // PROTECTED_REGRESSION: an unauthenticated malformed request must not terminate the wallet bridge host; changes require explicit human approval.
   test(`malformed ${upgrade ? 'upgrade' : 'HTTP'} target is rejected and the bridge remains usable`, async t => {
-    const source = `(${probe.toString()})(${upgrade}).catch(error => { console.error(error); process.exitCode = 1 })`
+    // Fails unless the probe gets to its end: waiting for the clock does not keep the child alive.
+    const source = `process.exitCode = 1; (${probe.toString()})(${upgrade}).then(() => { process.exitCode = 0 }, console.error)`
     const child = spawn(process.execPath, ['-e', source], { cwd: require('node:path').resolve(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] })
     t.after(() => { if (child.exitCode == null) child.kill() })
     let output = ''
     child.stdout.on('data', chunk => { output += chunk })
     child.stderr.on('data', chunk => { output += chunk })
     const code = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { child.kill(); reject(new Error('bridge child timed out')) }, 5000)
+      const timer = setTimeout(() => { child.kill(); reject(new Error('bridge child timed out')) }, 20_000)
       child.once('error', error => { clearTimeout(timer); reject(error) })
       child.once('exit', code => { clearTimeout(timer); resolve(code) })
     })

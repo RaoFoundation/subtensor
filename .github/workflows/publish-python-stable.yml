@@ -63,7 +63,7 @@ jobs:
       already_published: ${{ steps.meta.outputs.already_published }}
       announce_missing: ${{ steps.meta.outputs.announce_missing }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -147,7 +147,7 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -186,26 +186,27 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      # The selected release can be older than install-tool.sh, so the build
+      # tools come from this workflow's commit.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.notes.outputs.tooling_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install uv
+        run: |
+          .github/scripts/install-tool.sh uv
+          cp .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.notes.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install uv 0.11.28
-        run: |
-          set -euo pipefail
-          [ "$(uname -m)" = x86_64 ] || { echo "this job only installs the pinned x86_64 uv"; exit 1; }
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
       - name: Download bittensor-core wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: core-dist-*
           path: dist
@@ -222,7 +223,9 @@ jobs:
         env:
           GITHUB_TOKEN: ""
           GH_TOKEN: ""
-        run: uv build --out-dir "$GITHUB_WORKSPACE/dist"
+        run: >-
+          uv build --out-dir "$GITHUB_WORKSPACE/dist"
+          --build-constraints "$RUNNER_TEMP/sdk-build-requirements.txt" --require-hashes
 
       - name: Verify stable artifacts
         env:
@@ -260,7 +263,7 @@ jobs:
           fi
 
       - name: Upload the distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stable-python-dist
           path: dist/
@@ -294,7 +297,7 @@ jobs:
       contents: read
       statuses: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.notes.outputs.tooling_sha }}
           fetch-depth: 1
@@ -364,22 +367,13 @@ jobs:
             echo "should_announce=$should_announce"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Install uv 0.11.28
+      - name: Install uv
         if: steps.state.outputs.should_upload == 'true'
-        run: |
-          set -euo pipefail
-          [ "$(uname -m)" = x86_64 ] || { echo "this job only installs the pinned x86_64 uv"; exit 1; }
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: .github/scripts/install-tool.sh uv
 
       - name: Download the built distribution
         if: steps.state.outputs.should_upload == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: stable-python-dist
           path: dist

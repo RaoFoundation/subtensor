@@ -93,7 +93,9 @@ fi
 # Rust Toolchain
 
 echo "[+] Installing Rust toolchain..."
-curl https://sh.rustup.rs -sSf | sh -s -- -y
+# CI runners have rustup already. This installer, whose hash is not checked, is
+# for other machines.
+command -v rustup >/dev/null || curl https://sh.rustup.rs -sSf | sh -s -- -y
 
 # Activate rust in shell
 source "$HOME/.cargo/env" || export PATH="$HOME/.cargo/bin:$PATH"

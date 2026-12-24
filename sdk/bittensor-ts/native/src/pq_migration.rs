@@ -10,11 +10,12 @@ use bittensor_core::keys::{
 };
 use bittensor_core::signers::{MlDsa44PqMigrationSigner, PqMigrationSigner, SlhPqMigrationSigner};
 use codec::Encode;
-use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::bindgen_prelude::AsyncTask;
 use napi::{Env, Task};
 use napi_derive::napi;
 use zeroize::Zeroizing;
 
+use crate::buffer::Buffer;
 use crate::errors::{invalid_arg, CoreResultExt, NapiResult};
 
 fn array<const N: usize>(name: &str, bytes: &[u8]) -> NapiResult<[u8; N]> {

@@ -1,11 +1,12 @@
 use bittensor_core::keyfiles;
 use bittensor_core::keys::{self, Keypair, CRYPTO_ED25519, CRYPTO_SR25519, DEFAULT_SS58_FORMAT};
-use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::bindgen_prelude::AsyncTask;
 use napi::{Env, Task};
 use napi_derive::napi;
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
+use crate::buffer::Buffer;
 use crate::errors::{invalid_arg, CoreResultExt, NapiResult};
 
 #[napi]

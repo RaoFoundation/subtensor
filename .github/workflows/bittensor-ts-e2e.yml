@@ -228,9 +228,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
+        run: .github/scripts/install-tool.sh pnpm
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -344,25 +342,10 @@ jobs:
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
-      - name: Install wasm-pack
+      # wasm-pack would download the other two itself and checks no hash.
+      - name: Install wasm-pack, wasm-bindgen and wasm-opt
         if: steps.package.outputs.cache-hit != 'true'
-        run: |
-          contract=/etc/fireactions-runner-image/image-contract.env
-          system_bin=/usr/local/bin/wasm-pack
-          if [[ -r "$contract" ]] && \
-              grep -Fxq 'WASM_PACK_VERSION=0.13.1' "$contract" && \
-              [[ -x "$system_bin" ]] && \
-              "$system_bin" --version 2>/dev/null | grep -Fq 'wasm-pack 0.13.1'; then
-            install -D -m 0755 "$system_bin" "$RUNNER_TEMP/wasm-pack/bin/wasm-pack"
-          else
-            cargo install --locked --version 0.13.1 --root "$RUNNER_TEMP/wasm-pack" --force wasm-pack
-          fi
-          echo "$RUNNER_TEMP/wasm-pack/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/wasm-pack/bin/wasm-pack" --version
-
-      - name: Install wasm-bindgen and wasm-opt
-        if: steps.package.outputs.cache-hit != 'true'
-        run: .github/scripts/install-wasm-tools.sh --optimizer
+        run: .github/scripts/install-tool.sh wasm-pack wasm-bindgen wasm-opt
 
       # Keyed by its sources: pull requests compile the crate differently from
       # main, so a key over the compiled wasm never matched main's bundle.
@@ -506,7 +489,7 @@ jobs:
   # which the build and the E2E shards use.
   test-bittensor-ts-node:
     name: bittensor-ts package test (Node ${{ matrix.node }})
-    runs-on: ci-light
+    runs-on: ci-standard
     needs: [changes, build-bittensor-ts]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 15

@@ -20,7 +20,10 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "vendor/**"
+      - ".github/scripts/deploy/sdk-build-requirements.txt"
+      - ".github/scripts/install-tool.sh"
       - ".github/scripts/sdk-build-key.py"
+      - ".github/scripts/target-source-mtimes.py"
       - ".github/workflows/build-core-wheels.yml"
       - ".github/workflows/check-core-wheels.yml"
   push:
@@ -32,13 +35,17 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "vendor/**"
+      - ".github/scripts/deploy/sdk-build-requirements.txt"
+      - ".github/scripts/install-tool.sh"
       - ".github/scripts/sdk-build-key.py"
+      - ".github/scripts/target-source-mtimes.py"
       - ".github/workflows/build-core-wheels.yml"
       - ".github/workflows/check-core-wheels.yml"
 
 concurrency:
   group: check-core-wheels-${{ github.ref }}
-  cancel-in-progress: true
+  # Main's runs also build what pull requests start from.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -51,16 +58,23 @@ jobs:
     outputs:
       marker: ${{ steps.key.outputs.marker }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # The key needs the git index and these files only.
+          sparse-checkout: |
+            Cargo.toml
+            Cargo.lock
+            rust-toolchain.toml
+            .github
+          sparse-checkout-cone-mode: false
 
       - name: Compute the wheel input key
         id: key
         run: |
           set -euo pipefail
           inputs=$(python3 .github/scripts/sdk-build-key.py wheel)
-          workflows=$(cat .github/workflows/build-core-wheels.yml .github/workflows/check-core-wheels.yml | sha256sum | cut -c1-16)
+          workflows=$(cat .github/workflows/build-core-wheels.yml .github/workflows/check-core-wheels.yml .github/scripts/target-source-mtimes.py | sha256sum | cut -c1-16)
           echo "marker=core-wheel-built-v1-${inputs#bittensor-core-wheel-v1-}-$workflows" >> "$GITHUB_OUTPUT"
 
   wheels:

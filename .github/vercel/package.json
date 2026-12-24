@@ -1,0 +1,9 @@
+{
+  "name": "subtensor-vercel-cli",
+  "private": true,
+  "version": "1.0.0",
+  "description": "The Vercel CLI of the website deploys, with the hash of every package it installs",
+  "dependencies": {
+    "vercel": "69.8.0"
+  }
+}

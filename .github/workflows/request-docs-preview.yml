@@ -36,7 +36,7 @@ jobs:
       !github.event.pull_request.head.repo.fork &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.VERCEL_DOCS_PREVIEW_PROJECT_ID != ''
-    runs-on: ubuntu-24.04
+    runs-on: ci-standard
     env:
       DOCS_DOMAIN: ${{ vars.DOCS_DOMAIN || 'bittensor.com' }}
       VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
@@ -58,23 +58,18 @@ jobs:
             --production-project-id "${VERCEL_PRODUCTION_PROJECT_ID}" \
             --docs-domain "${DOCS_DOMAIN}"
 
-      - name: Enable corepack (Yarn 4)
-        run: corepack enable
-
+      # No caches here: loading and saving them takes as long as they save.
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: .github/docs-preview-vercel/package-lock.json
 
-      - name: Cache Yarn 4 packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.yarn/berry/cache
-          key: docs-yarn-${{ runner.os }}-${{ hashFiles('website/yarn.lock') }}
-          restore-keys: |
-            docs-yarn-${{ runner.os }}-
+      # Not corepack, which would download the same file.
+      - name: Use the Yarn in the repository
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          ln -s "$GITHUB_WORKSPACE"/website/.yarn/releases/yarn-4.3.1.cjs "$HOME/.local/bin/yarn"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install locked Vercel CLI (no secrets)
         run: |
@@ -84,7 +79,6 @@ jobs:
           # keep critical advisories blocking while preserving the audit report.
           npm audit --audit-level=critical --omit=dev --prefix .github/docs-preview-vercel
           test -x .github/docs-preview-vercel/node_modules/.bin/vercel
-
 
       - name: Assemble Vercel prebuilt output (no deploy token)
         run: |
@@ -106,8 +100,10 @@ jobs:
           case "${PR_NUMBER}" in
             ''|*[!0-9]*) echo "invalid PR number" >&2; exit 1 ;;
           esac
+          # Thousands of pages share four functions; pack each function once.
           python3 .github/scripts/docs_preview_bundle.py \
             seal \
+            --preserve-function-aliases \
             "${GITHUB_WORKSPACE}" \
             "${GITHUB_WORKSPACE}/docs-preview-sealed.tgz"
           printf '%s\n' "${PR_NUMBER}" > docs-preview-pr-number.txt

@@ -8,9 +8,10 @@ name: Release Train
 #     ├─ build wasm once (srtool)
 #     │    └─ deploy devnet ── smoke-check devnet
 #     │         └─ deploy testnet ── smoke-check testnet ── publish SDK rc
+#     ├─ build the signing tool for every deploy (no secrets)
 #     ├─ rebuild wasm on a GitHub-hosted runner at the same time
 #     │    └─ srtool verification (advisory, compares the two builds)
-#     └─ (after the srtool build) plan stable Python ── build stable dist
+#     └─ plan stable Python ── build stable dist
 #
 #   one `mainnet` approval starts three jobs together:
 #     ├─ propose mainnet upgrade (CI half of the deployment multisig)
@@ -29,7 +30,7 @@ name: Release Train
 #
 # Properties:
 #   - the runtime is built exactly once per train; promotion is a setCode
-#     extrinsic + a smoke suite, not a rebuild
+#     extrinsic + a live check of the chain, not a rebuild
 #   - srtool verification independently rebuilds the commit on a
 #     GitHub-hosted runner, with the srtool image built from source, and
 #     fails if the wasm differs; it is an advisory canary that blocks
@@ -161,6 +162,7 @@ jobs:
       contents: read
     outputs:
       spec_version: ${{ steps.spec.outputs.spec_version }}
+      wasm_sha256: ${{ steps.collect.outputs.wasm_sha256 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -186,11 +188,16 @@ jobs:
           # actual CARGO_HOME (/home/builder/cargo) without replacing the
           # image's cargo/rustc binaries or exposing any host config.toml.
           mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
+          # srtool also compiles the runtime for the host, and nobody uses that
+          # copy. The RUSTFLAGS line leaves it unoptimized, which saves a minute.
+          # It does not reach the wasm; the rebuild below runs without it, so
+          # srtool verification proves that on every train.
           docker run --rm --user root --platform=linux/amd64 \
             -e PACKAGE=node-subtensor-runtime \
             -e BUILD_OPTS="--features=metadata-hash" \
             -e PROFILE=production \
             -e CONST_RANDOM_SEED=subtensor-runtime \
+            -e CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C opt-level=0" \
             -v "$HOME/.cargo/registry":/home/builder/cargo/registry \
             -v "$HOME/.cargo/git":/home/builder/cargo/git \
             -v "$(pwd)":/build \
@@ -200,14 +207,18 @@ jobs:
               tail -n 1 /build/runtime/node-subtensor/srtool-output.log > /build/runtime/node-subtensor/subtensor-digest.json"
 
       - name: Collect artifact
+        id: collect
         run: |
           mkdir -p wasm
           wasm_path=$(find runtime -name 'node_subtensor_runtime.compact.compressed.wasm' -path '*srtool*' | head -n 1)
           : "${wasm_path:?srtool wasm not found}"
           cp -v "$wasm_path" wasm/subtensor.wasm
           cp -v runtime/subtensor-digest.json wasm/subtensor-digest.json
+          # A job output, so no other job of the run can replace it. Every job
+          # that uses the artifact compares it with this hash.
+          echo "wasm_sha256=$(sha256sum wasm/subtensor.wasm | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-${{ steps.spec.outputs.spec_version }}
           path: wasm/
@@ -297,12 +308,14 @@ jobs:
       - name: Compare with the train's runtime
         env:
           TRAIN_SPEC: ${{ needs.build.outputs.spec_version }}
+          built: ${{ needs.build.outputs.wasm_sha256 }}
           SPEC: ${{ needs.srtool-rebuild.outputs.spec_version }}
           verified: ${{ needs.srtool-rebuild.outputs.wasm_sha256 }}
           verified_digest: ${{ needs.srtool-rebuild.outputs.digest_sha256 }}
         run: |
           set -euo pipefail
           : "${verified:?the rebuild reported no hash}" "${verified_digest:?the rebuild reported no digest}"
+          : "${built:?the train build reported no hash}"
           train=$(sha256sum train-wasm/subtensor.wasm | cut -d ' ' -f 1)
           {
             echo "srtool verification (spec_version $SPEC): \`subtensor.wasm\` sha256"
@@ -311,6 +324,10 @@ jobs:
             echo "- GitHub-hosted build: \`$verified\`"
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
+          if [ "$train" != "$built" ]; then
+            echo "::error::the artifact has sha256 $train, but the train build reported $built"
+            status=1
+          fi
           if [ "$SPEC" != "$TRAIN_SPEC" ]; then
             echo "::error::spec_version differs: train build $TRAIN_SPEC, GitHub-hosted build $SPEC"
             status=1
@@ -328,21 +345,58 @@ jobs:
           [ "$status" -eq 0 ] && echo "train build and GitHub-hosted build are identical: $verified"
           exit "$status"
 
+  # The Python SDK that signs the devnet, testnet and mainnet transactions,
+  # built once, alongside the runtime. Compiling it runs build code of hundreds
+  # of packages, so this job has no environment and no secrets, and the jobs
+  # that hold a key only install the two finished wheels. The hashes are
+  # outputs of this job, which no other job of the run can replace.
+  signing-tool:
+    name: Build the signing tool (no secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      core_sha256: ${{ steps.build.outputs.core_sha256 }}
+      sdk_sha256: ${{ steps.build.outputs.sdk_sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build the wheels
+        id: build
+        run: |
+          set -euo pipefail
+          .github/scripts/build-signing-tool.sh signing-tool | tee -a "$GITHUB_OUTPUT"
+
+      # Kept as long as a run can be re-run.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signing-tool
+          path: signing-tool/
+          if-no-files-found: error
+          retention-days: 30
+
   # ------------------------------------------------------------------
   # Stage 1: devnet — automatic.
   # ------------------------------------------------------------------
   deploy-devnet:
     name: Deploy devnet
-    needs: build
+    needs: [build, signing-tool]
     runs-on: ubuntu-latest
     environment: devnet # no required reviewers → automatic
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
 
       # Guard: skip (successfully) if the chain already runs >= this spec.
       # This is what makes queued/stale trains no-op instead of failing.
@@ -351,37 +405,33 @@ jobs:
         env:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://dev.chain.opentensor.ai" | jq -r '.result.specVersion')
-          : "${chain:?could not fetch devnet spec_version}"
+          chain=$(.github/scripts/chain-spec-version.sh https://dev.chain.opentensor.ai)
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           else
             echo "devnet already on $chain; skipping."
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            # An upgrade that went live after the first attempt gave up still has
+            # to move the mirror branch.
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$SPEC" -eq "$chain" ] \
+                && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
+                  https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
+              echo "move_mirror=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
-      # Install without the deploy seed in scope, so dependency build code
-      # cannot read the sudo-capable chain key.
-      # The deploy only needs signing and call encoding; skip bittensor-core's
-      # default RISC Zero prover, which alone takes ~16 min to compile uncached.
-      # pyo3/extension-module is listed because CLI features replace the
-      # pyproject [tool.maturin] features.
-      - name: Install Python SDK
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.guard.outputs.should_deploy == 'true'
+        with:
+          name: signing-tool
+          path: signing-tool
+      # Installs hash-checked wheels only; nothing is compiled next to the key.
+      - name: Install the signing tool
         if: steps.guard.outputs.should_deploy == 'true'
         env:
-          MATURIN_PEP517_ARGS: --no-default-features --features ledger,pyo3/extension-module
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
+          CORE_SHA256: ${{ needs.signing-tool.outputs.core_sha256 }}
+          SDK_SHA256: ${{ needs.signing-tool.outputs.sdk_sha256 }}
+        run: .github/scripts/install-signing-tool.sh signing-tool
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
@@ -391,16 +441,19 @@ jobs:
           # stored in the devnet environment.
           DEPLOY_SEED: ${{ secrets.DEVNET_DEPLOY_SEED }}
         run: |
-          "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" deploy-wasm-pq.py ${{ env.DEVNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
+          # A finished upgrade is what counts, and the next step reads it from the
+          # chain. Waiting for the confirmation has hung for up to an hour before,
+          # so it is cut off after five minutes (a deploy normally takes one).
+          status=0
+          PYTHONUNBUFFERED=1 timeout --kill-after=10 300 "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" \
+            deploy-wasm-pq.py ${{ env.DEVNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm" || status=$?
+          [ "$status" -eq 0 ] || echo "::warning::the deploy script ended with status $status (124: cut off after five minutes); the next step decides from the chain."
 
-      - name: Verify on-chain spec_version
+      - name: Verify the runtime on chain
         if: steps.guard.outputs.should_deploy == 'true'
-        run: |
-          sleep 30
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://dev.chain.opentensor.ai" | jq -r '.result.specVersion')
-          [ "$chain" = "${{ needs.build.outputs.spec_version }}" ] || { echo "devnet still on $chain"; exit 1; }
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/await-chain-runtime.sh https://dev.chain.opentensor.ai "$SPEC" wasm/subtensor.wasm
 
       # Mirror: the devnet branch always points at the code now running on
       # devnet. Its push event publishes both regular and localnet :devnet
@@ -408,7 +461,7 @@ jobs:
       # mirror deploy key may update it, so the push goes over SSH. Force push
       # because deploys are not fast-forwards of the previous mirror.
       - name: Point devnet branch at deployed commit
-        if: steps.guard.outputs.should_deploy == 'true'
+        if: steps.guard.outputs.should_deploy == 'true' || steps.guard.outputs.move_mirror == 'true'
         env:
           MIRROR_DEPLOY_KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
         run: |
@@ -421,76 +474,74 @@ jobs:
 
   check-devnet:
     name: Smoke-check devnet
-    needs: deploy-devnet
+    needs: [build, deploy-devnet]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          node-version-file: ts-tests/.nvmrc
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
-      - name: Run devnet smoke suite
-        working-directory: ts-tests
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm moonwall test smoke_devnet
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check that devnet finalizes blocks built by this runtime
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh https://dev.chain.opentensor.ai "$SPEC"
 
   # ------------------------------------------------------------------
   # Stage 2: testnet — automatic once devnet is green.
   # ------------------------------------------------------------------
   deploy-testnet:
     name: Deploy testnet
-    needs: [build, check-devnet]
+    needs: [build, signing-tool, check-devnet]
     runs-on: ubuntu-latest
     # Gate is configured on the environment: required reviewers = one-click
     # promotion; no reviewers = automatic after devnet checks.
     environment: testnet
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
       - name: Check whether an upgrade is needed
         id: guard
         env:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://test.finney.opentensor.ai" | jq -r '.result.specVersion')
-          : "${chain:?could not fetch testnet spec_version}"
+          chain=$(.github/scripts/chain-spec-version.sh https://test.finney.opentensor.ai)
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           else
             echo "testnet already on $chain; skipping."
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            # An upgrade that went live after the first attempt gave up still has
+            # to move the mirror branch.
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$SPEC" -eq "$chain" ] \
+                && WAIT_SECONDS=30 .github/scripts/await-chain-runtime.sh \
+                  https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm; then
+              echo "move_mirror=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
-      # Install without the deploy seed in scope, so dependency build code
-      # cannot read the sudo-capable chain key.
-      # The deploy only needs signing and call encoding; skip bittensor-core's
-      # default RISC Zero prover, which alone takes ~16 min to compile uncached.
-      # pyo3/extension-module is listed because CLI features replace the
-      # pyproject [tool.maturin] features.
-      - name: Install Python SDK
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.guard.outputs.should_deploy == 'true'
+        with:
+          name: signing-tool
+          path: signing-tool
+      # Installs hash-checked wheels only; nothing is compiled next to the key.
+      - name: Install the signing tool
         if: steps.guard.outputs.should_deploy == 'true'
         env:
-          MATURIN_PEP517_ARGS: --no-default-features --features ledger,pyo3/extension-module
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
+          CORE_SHA256: ${{ needs.signing-tool.outputs.core_sha256 }}
+          SDK_SHA256: ${{ needs.signing-tool.outputs.sdk_sha256 }}
+        run: .github/scripts/install-signing-tool.sh signing-tool
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
@@ -500,19 +551,22 @@ jobs:
           # mnemonic once migrated, stored in the testnet environment.
           DEPLOY_SEED: ${{ secrets.TESTNET_DEPLOY_SEED }}
         run: |
-          "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" deploy-wasm-pq.py --js-output ${{ env.TESTNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
+          # A finished upgrade is what counts, and the next step reads it from the
+          # chain. Waiting for the confirmation has hung for up to an hour before,
+          # so it is cut off after five minutes (a deploy normally takes one).
+          status=0
+          PYTHONUNBUFFERED=1 timeout --kill-after=10 300 "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" \
+            deploy-wasm-pq.py --js-output ${{ env.TESTNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm" || status=$?
+          [ "$status" -eq 0 ] || echo "::warning::the deploy script ended with status $status (124: cut off after five minutes); the next step decides from the chain."
 
-      - name: Verify on-chain spec_version
+      - name: Verify the runtime on chain
         if: steps.guard.outputs.should_deploy == 'true'
-        run: |
-          sleep 30
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://test.finney.opentensor.ai" | jq -r '.result.specVersion')
-          [ "$chain" = "${{ needs.build.outputs.spec_version }}" ] || { echo "testnet still on $chain"; exit 1; }
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/await-chain-runtime.sh https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm
 
       - name: Point testnet branch at deployed commit
-        if: steps.guard.outputs.should_deploy == 'true'
+        if: steps.guard.outputs.should_deploy == 'true' || steps.guard.outputs.move_mirror == 'true'
         env:
           MIRROR_DEPLOY_KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
         run: |
@@ -525,41 +579,42 @@ jobs:
 
   check-testnet:
     name: Smoke-check testnet
-    needs: deploy-testnet
+    needs: [build, deploy-testnet]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          node-version-file: ts-tests/.nvmrc
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 10
-      - name: Run testnet smoke suite
-        working-directory: ts-tests
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm moonwall test smoke_testnet
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check that testnet finalizes blocks built by this runtime
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh https://test.finney.opentensor.ai "$SPEC"
 
   # Notes are required only when this build would propose a new mainnet spec.
-  # A missing file stops the tag, the multisig, and the pre-release.
+  # A missing file stops the tag, the multisig, and the pre-release. Runs at the
+  # start of the train, so a missing file is known before anyone approves.
   check-runtime-notes:
     name: Check runtime release notes
-    needs: [build, check-testnet]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Read spec_version
+        id: spec
+        run: |
+          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
+          : "${spec:?could not parse spec_version}"
+          echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
       - name: Require notes before a mainnet proposal
         env:
-          SPEC: ${{ needs.build.outputs.spec_version }}
+          SPEC: ${{ steps.spec.outputs.spec_version }}
         run: |
           set -euo pipefail
-          chain=$(curl -sf --connect-timeout 10 --max-time 30 \
-            -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://entrypoint-finney.opentensor.ai" | jq -er '.result.specVersion')
+          chain=$(.github/scripts/chain-spec-version.sh https://entrypoint-finney.opentensor.ai)
           echo "built spec $SPEC; mainnet spec $chain"
           if [ "$SPEC" -gt "$chain" ]; then
             python3 .github/scripts/check-release-notes.py runtime --spec "$SPEC"
@@ -570,8 +625,8 @@ jobs:
   # SDK rc channel rides the train: publish after testnet is green
   # (replaces the publish-sdk-rc job in deploy-testnet.yml).
   #
-  # Both packages get the same rcN suffix, computed once here so the wheel
-  # matrix and the publish job stamp identical versions. The rc SDK pins
+  # Both packages get the same rcN suffix, computed once here so the
+  # core wheels and the SDK get identical versions. The rc SDK pins
   # bittensor-core exactly (==<rc>): an rc pre-release can never win version
   # resolution against a published final (0.1.1rcN < 0.1.1), so a floor
   # constraint would silently resolve to the previous stable build.
@@ -627,7 +682,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Require notes for the stable versions behind this rc
         env:
           SDK_VERSION: ${{ needs.stable-python-plan.outputs.sdk }}
@@ -636,27 +691,49 @@ jobs:
           python3 .github/scripts/check-release-notes.py python \
             --sdk "$SDK_VERSION" --core "$CORE_VERSION"
 
-  build-core-rc:
-    name: Build bittensor-core rc wheels
-    needs: rc-versions
-    uses: ./.github/workflows/build-core-wheels.yml
-    with:
-      version: ${{ needs.rc-versions.outputs.core }}
+  # The stable wheels come from the same commit, and an rc build has the same
+  # compiled code byte for byte. So only the version in the metadata changes.
+  relabel-core-rc:
+    name: Label the stable bittensor-core wheels as the rc
+    needs: [rc-versions, stable-python-plan, build-core-stable]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: core-stable-dist-*
+          path: stable
+          merge-multiple: true
+      - name: Change the version in the package metadata
+        env:
+          STABLE: ${{ needs.stable-python-plan.outputs.core }}
+          RC: ${{ needs.rc-versions.outputs.core }}
+        run: python3 .github/scripts/relabel-core-dist.py "$STABLE" "$RC" stable rc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: core-rc-dist
+          path: rc/
+          if-no-files-found: error
+          retention-days: 30
 
   publish-sdk-rc:
     name: Publish SDK rc to PyPI
-    needs: [rc-versions, build-core-rc, check-python-notes]
+    needs: [rc-versions, relabel-core-rc, check-python-notes]
     runs-on: ubuntu-latest
     environment: testnet
     permissions:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: .github/scripts/install-tool.sh uv
       - name: Set rc versions and pin native packages
         run: |
           sdk_version="${{ needs.rc-versions.outputs.sdk }}"
@@ -667,14 +744,15 @@ jobs:
             || { echo "failed to pin bittensor-core in sdk/python/pyproject.toml"; exit 1; }
           echo "Publishing bittensor-core ${core_version} and bittensor ${sdk_version} to PyPI"
       - name: Download bittensor-core wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: core-dist-*
+          name: core-rc-dist
           path: dist
-          merge-multiple: true
       - name: Build SDK wheel and sdist
         working-directory: sdk/python
-        run: uv build --out-dir ../../dist
+        run: >-
+          uv build --out-dir ../../dist
+          --build-constraints ../../.github/scripts/deploy/sdk-build-requirements.txt --require-hashes
       # The pinned rc core must export every native helper sp_core needs,
       # both installed fresh and as an upgrade over an older published core.
       - name: Check SDK against its minimum bittensor-core
@@ -696,15 +774,15 @@ jobs:
 
   # ------------------------------------------------------------------
   # Stable Python for this runtime, built before the mainnet gate.
-  # Runs beside devnet/testnet, in jobs with no environment and no
-  # id-token, so code from this commit never runs where it could mint a
-  # PyPI token. publish-python-on-enactment uploads the result once mainnet
-  # runs this train's wasm. None of these jobs is a dependency of
-  # propose-mainnet: a Python failure never blocks or re-runs the proposal.
+  # Starts with the train and waits for no other job: the wheels take longer
+  # than the srtool build. These jobs have no environment and no id-token, so
+  # code from this commit never runs where it could mint a PyPI token.
+  # publish-python-on-enactment uploads the result once mainnet runs this
+  # train's wasm. None of these jobs is a dependency of propose-mainnet: a
+  # Python failure never blocks or re-runs the proposal.
   # ------------------------------------------------------------------
   stable-python-plan:
     name: Plan stable Python for this runtime
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -714,13 +792,19 @@ jobs:
       sdk: ${{ steps.plan.outputs.sdk }}
       core: ${{ steps.plan.outputs.core }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Read spec_version
+        id: spec
+        run: |
+          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
+          : "${spec:?could not parse spec_version}"
+          echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
       - name: Decide whether this runtime ships new stable packages
         id: plan
         env:
-          SPEC: ${{ needs.build.outputs.spec_version }}
+          SPEC: ${{ steps.spec.outputs.spec_version }}
         run: |
           set -euo pipefail
           versions=$(python3 .github/scripts/release-python-versions.py \
@@ -764,7 +848,6 @@ jobs:
     if: needs.stable-python-plan.outputs.needed == 'true'
     uses: ./.github/workflows/build-core-wheels.yml
     with:
-      # build-core-rc already uploads core-dist-* in this run.
       artifact-prefix: core-stable-dist
 
   # publish-python-on-enactment looks this job up by name.
@@ -776,24 +859,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - name: Install uv 0.11.28
-        run: |
-          set -euo pipefail
-          [ "$(uname -m)" = x86_64 ] || { echo "this job only installs the pinned x86_64 uv"; exit 1; }
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
 
       - name: Download bittensor-core wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: core-stable-dist-*
           path: dist
@@ -810,7 +884,9 @@ jobs:
         env:
           GITHUB_TOKEN: ""
           GH_TOKEN: ""
-        run: uv build --out-dir "$GITHUB_WORKSPACE/dist"
+        run: >-
+          uv build --out-dir "$GITHUB_WORKSPACE/dist"
+          --build-constraints ../../.github/scripts/deploy/sdk-build-requirements.txt --require-hashes
 
       - name: Verify stable artifacts
         env:
@@ -845,7 +921,7 @@ jobs:
       # The publish job may start up to 20 hours later, once mainnet runs this
       # wasm, or on a re-run within GitHub's 30-day re-run window.
       - name: Upload the distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stable-python-dist
           path: dist/
@@ -863,7 +939,7 @@ jobs:
   # ------------------------------------------------------------------
   propose-mainnet:
     name: Propose mainnet upgrade (multisig)
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, signing-tool, check-testnet, check-runtime-notes]
     runs-on: ubuntu-latest
     environment: mainnet
     timeout-minutes: 30
@@ -872,46 +948,43 @@ jobs:
     outputs:
       should_propose: ${{ steps.guard.outputs.should_propose }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github
+            sdk/python
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
       - name: Check whether an upgrade is needed
         id: guard
         env:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
-          chain=$(curl -sf -H "Content-Type: application/json" \
-            -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-            "https://entrypoint-finney.opentensor.ai" | jq -r '.result.specVersion')
-          : "${chain:?could not fetch mainnet spec_version}"
+          chain=$(.github/scripts/chain-spec-version.sh https://entrypoint-finney.opentensor.ai)
           if [ "$SPEC" -gt "$chain" ]; then
             echo "should_propose=true" >> "$GITHUB_OUTPUT"
           else
             echo "mainnet already on $chain; skipping."
             echo "should_propose=false" >> "$GITHUB_OUTPUT"
           fi
-      # Install without the deploy seed in scope, so dependency build code
-      # cannot read the CI proposal signing key.
-      # The proposal only needs signing and call encoding; skip bittensor-core's
-      # default RISC Zero prover, which alone takes ~16 min to compile uncached.
-      # pyo3/extension-module is listed because CLI features replace the
-      # pyproject [tool.maturin] features.
-      - name: Install Python SDK
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.guard.outputs.should_propose == 'true'
+        with:
+          name: signing-tool
+          path: signing-tool
+      # Installs hash-checked wheels only; nothing is compiled next to the key.
+      - name: Install the signing tool
         if: steps.guard.outputs.should_propose == 'true'
         env:
-          MATURIN_PEP517_ARGS: --no-default-features --features ledger,pyo3/extension-module
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
+          CORE_SHA256: ${{ needs.signing-tool.outputs.core_sha256 }}
+          SDK_SHA256: ${{ needs.signing-tool.outputs.sdk_sha256 }}
+        run: .github/scripts/install-signing-tool.sh signing-tool
 
       - name: Verify Finney EVM association cap (spec 426 migration)
         if: steps.guard.outputs.should_propose == 'true'
@@ -938,6 +1011,17 @@ jobs:
         if: steps.guard.outputs.should_propose == 'true'
         working-directory: .github/scripts/deploy
         run: npm ci --ignore-scripts
+
+      # A key that cannot propose must stop the job before the release tag is
+      # reserved. Submits nothing.
+      - name: Check the CI key
+        if: steps.guard.outputs.should_propose == 'true'
+        working-directory: .github/scripts/deploy
+        env:
+          CI_SEED: ${{ secrets.MAINNET_CI_SEED }}
+          MAINNET_CI_ADDRESS: ${{ vars.MAINNET_CI_ADDRESS }}
+        run: |
+          "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" propose-upgrade-multisig.py --check ${{ env.MAINNET_WS }}
 
       # Reserve the release identity before any on-chain side effect. Tag
       # rules make v<spec> immutable; a retry from the same commit is safe,
@@ -1051,7 +1135,7 @@ jobs:
 
       - name: Upload runtime + call data artifacts
         if: steps.guard.outputs.should_propose == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mainnet-upgrade-${{ needs.build.outputs.spec_version }}
           path: |
@@ -1206,11 +1290,15 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
       - name: Read release facts
         id: facts
         run: |
@@ -1257,7 +1345,7 @@ jobs:
   # ------------------------------------------------------------------
   publish-python-on-enactment:
     name: Publish stable Python once mainnet runs this upgrade
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, signing-tool, check-testnet, check-runtime-notes]
     runs-on: ubuntu-latest
     # PyPI trusted publishing (OIDC). `bittensor` and bittensor-core need a
     # trusted-publisher row for release-train.yml on the mainnet environment.
@@ -1281,13 +1369,17 @@ jobs:
       sdk: ${{ steps.state.outputs.sdk }}
       core: ${{ steps.state.outputs.core }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
 
       - name: Wait until mainnet runs this runtime
         id: wait
@@ -1298,6 +1390,21 @@ jobs:
           WAIT_MINUTES: "330"
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/await-mainnet-enactment.sh
+
+      - name: Check that mainnet finalizes blocks built by this runtime
+        if: steps.wait.outputs.live == 'true'
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
+
+      # Its schedule would notice the upgrade up to ten minutes later, or more.
+      - name: Start the release watcher
+        if: steps.wait.outputs.live == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f finalize_only=true \
+            || echo "::warning::could not start the release watcher; its next scheduled run finalizes the release."
 
       - name: Decide whether to upload
         id: state
@@ -1355,22 +1462,13 @@ jobs:
           echo "::error::$BUILD_JOB did not finish within 150 minutes."
           exit 1
 
-      - name: Install uv 0.11.28
+      - name: Install uv
         if: steps.state.outputs.should_upload == 'true'
-        run: |
-          set -euo pipefail
-          [ "$(uname -m)" = x86_64 ] || { echo "this job only installs the pinned x86_64 uv"; exit 1; }
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
-          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
-            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
-          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
-          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: .github/scripts/install-tool.sh uv
 
       - name: Download the built distribution
         if: steps.state.outputs.should_upload == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: stable-python-dist
           path: dist
@@ -1441,7 +1539,7 @@ jobs:
 
   deploy-docs-on-enactment:
     name: Deploy production docs once mainnet runs this upgrade
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, signing-tool, check-testnet, check-runtime-notes]
     runs-on: ubuntu-latest
     # The production Vercel credentials live in the mainnet environment.
     # watch-mainnet-release / deploy-docs.yml handle deploys past the 5.5h wait.
@@ -1451,13 +1549,43 @@ jobs:
       contents: read
       actions: read # read this run's jobs while waiting
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
+
+      # Built while the signatures are still missing, so only the upload is left
+      # once the upgrade is live. The build reads this commit, not the chain.
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Enable corepack (yarn 4)
+        run: corepack enable
+
+      - name: Install the locked Vercel CLI
+        run: |
+          npm ci --ignore-scripts --prefix .github/vercel
+          echo "$GITHUB_WORKSPACE/.github/vercel/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Build production docs
+        # Repo root, not website/: the Vercel root directory is resolved
+        # against the cwd (see deploy-docs.yml).
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_DOCS_PROJECT_ID }}
+        run: |
+          vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
+          vercel build --prod --token "$VERCEL_TOKEN"
 
       - name: Wait until mainnet runs this runtime
         id: wait
@@ -1469,36 +1597,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/await-mainnet-enactment.sh
 
-      - name: Set up Node.js
-        if: steps.wait.outputs.live == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Enable corepack (yarn 4)
-        if: steps.wait.outputs.live == 'true'
-        run: corepack enable
-
-      - name: Build production docs
-        if: steps.wait.outputs.live == 'true'
-        # Repo root, not website/: the Vercel root directory is resolved
-        # against the cwd (see deploy-docs.yml).
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_DOCS_PROJECT_ID }}
-        run: |
-          npx --yes vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
-          npx --yes vercel build --prod --token "$VERCEL_TOKEN"
-
-      # The build can take a while; never promote docs for a runtime mainnet
-      # replaced in the meantime.
-      - name: Recheck that mainnet still runs this runtime
+      - name: Check that mainnet finalizes blocks built by this runtime
         if: steps.wait.outputs.live == 'true'
         env:
-          EXPECTED_SPEC: ${{ needs.build.outputs.spec_version }}
-          EXPECTED_CODE_HASH: ${{ steps.wait.outputs.code_hash }}
-        run: .github/scripts/mainnet-finalized-runtime.sh
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
 
       - name: Deploy to Vercel (production)
         if: steps.wait.outputs.live == 'true'
@@ -1509,7 +1612,7 @@ jobs:
         run: |
           # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
           # upload limit (the generated docs tree alone is >30k files).
-          npx --yes vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+          vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
 
   # Separate from the upload so a Discord failure never re-runs it.
   # mainnet-release has no reviewers, so this does not ask for an approval.
@@ -1530,7 +1633,7 @@ jobs:
             echo "Discord announcements only run from main"
             exit 1
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Find Python release notes
         id: facts
         env:
