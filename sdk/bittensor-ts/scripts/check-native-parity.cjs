@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const ts = require('typescript')
-const { goldenMetadataHex } = require('./browser-smoke-lib.cjs')
+const { goldenOpaqueMetadataHex } = require('./browser-smoke-lib.cjs')
 
 const root = path.resolve(__dirname, '..')
 const sdkRoot = path.resolve(root, '..')
@@ -694,11 +694,14 @@ function compareCoreCoverage(nativeExpected, wasmExpected, browserWrapperExpecte
   return failures
 }
 
-function goldenMetadataBytes() {
-  return Buffer.from(
-    goldenMetadataHex(path.join(root, '..', 'python', 'tests', 'fixtures', 'golden.json')),
+function goldenMetadataBytes(nativeSdk) {
+  const opaque = Buffer.from(
+    goldenOpaqueMetadataHex(path.join(root, '..', 'python', 'tests', 'fixtures', 'golden.json')),
     'hex',
   )
+  const decoded = nativeSdk.decodeOptionalOpaqueMetadata(opaque)
+  if (!decoded || decoded.length === 0) throw new Error('failed to decode golden v15 metadata')
+  return decoded
 }
 
 function bytesHex(value) {
@@ -811,7 +814,7 @@ async function semanticParityFailures() {
     return failures
   }
 
-  const metadata = goldenMetadataBytes()
+  const metadata = goldenMetadataBytes(nativeSdk)
   const specVersion = 419
   const transactionVersion = 1
   const ss58Format = 42

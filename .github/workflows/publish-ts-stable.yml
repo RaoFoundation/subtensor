@@ -72,6 +72,7 @@ jobs:
                 --repository "$GITHUB_REPOSITORY" \
                 --environment mainnet \
                 --expected-tag latest \
+                --package-json sdk/bittensor-ts/package.json \
                 --reject-older; then
               echo "@bittensor/sdk $version and all 4 platform packages are already live on npm (latest)."
               already=true
@@ -126,9 +127,8 @@ jobs:
     if: inputs.dry_run != true && needs.plan.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    concurrency:
-      group: stable-ts-npm
-      cancel-in-progress: false
+    # No shared stable-ts-npm concurrency group (which has only 1 pending slot
+    # and drops a 3rd queued run); wait-ts-publish-turn.sh serializes uploads.
     environment: mainnet
     permissions:
       id-token: write
@@ -170,6 +170,7 @@ jobs:
           MANIFEST_SHA256: ${{ needs.build-sdk.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ needs.plan.outputs.sha }}
           EXPECTED_COMMIT: ${{ github.sha }}
+          PACKAGE_JSON: sdk/bittensor-ts/package.json
           NPM_ENV: mainnet
           NPM_TAG: latest
         run: .github/scripts/publish-and-verify-ts.sh

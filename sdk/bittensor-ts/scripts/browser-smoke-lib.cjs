@@ -1,32 +1,17 @@
 'use strict'
 
 /**
- * Shared Chromium/CDP/CSP static server and SCALE golden-metadata helpers used
+ * Shared Chromium/CDP/CSP static server and golden-metadata fixture helpers used
  * by `sdk/bittensor-ts/scripts/browser-smoke.cjs` and `.github/scripts/smoke-test-ts-tarballs.cjs`.
  */
 
-const assert = require('node:assert/strict')
 const { spawn, spawnSync } = require('node:child_process')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
 
-function compactLength(buffer, offset) {
-  const first = buffer[offset], mode = first & 0b11
-  if (mode === 0) return { length: first >> 2, offset: offset + 1 }
-  if (mode === 1) return { length: buffer.readUInt16LE(offset) >> 2, offset: offset + 2 }
-  if (mode === 2) return { length: buffer.readUInt32LE(offset) >>> 2, offset: offset + 4 }
-  const bytes = (first >> 2) + 4
-  let length = 0
-  for (let i = 0; i < bytes; i += 1) length += buffer[offset + 1 + i] * 256 ** i
-  return { length, offset: offset + 1 + bytes }
-}
-
-function goldenMetadataHex(goldenJsonPath) {
-  const raw = Buffer.from(JSON.parse(fs.readFileSync(goldenJsonPath, 'utf8')).metadata.v15_hex.slice(2), 'hex')
-  assert.equal(raw[0], 1)
-  const decoded = compactLength(raw, 1)
-  return raw.subarray(decoded.offset, decoded.offset + decoded.length).toString('hex')
+function goldenOpaqueMetadataHex(goldenJsonPath) {
+  return JSON.parse(fs.readFileSync(goldenJsonPath, 'utf8')).metadata.v15_hex.slice(2)
 }
 
 function serveStatic(directory, { extraConnectSrc = '' } = {}) {
@@ -180,6 +165,6 @@ async function runBrowserSmokePage(chromePath, url, profileDir, { timeoutMs = 30
 }
 
 module.exports = {
-  cdp, compactLength, findChrome, goldenMetadataHex, launchChrome,
+  cdp, findChrome, goldenOpaqueMetadataHex, launchChrome,
   pageWebSocketUrl, runBrowserSmokePage, serveStatic, stopChrome, waitForBrowserResult, withChromeSession,
 }

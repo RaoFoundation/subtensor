@@ -12,7 +12,7 @@ const path = require('node:path')
 const { parseArgs } = require('node:util')
 const {
   SHA256_RE,
-  cleanOutDir,
+  commitStagedFiles,
   extractSafeTarball,
   hardenNativeLoader,
   isPrereleaseSemver,
@@ -49,6 +49,10 @@ function main() {
   const targets = resolveTargets(values['package-json'] ?? null)
   const inDir = path.resolve(values['in-dir'])
   const outDir = path.resolve(values['out-dir'])
+  fs.mkdirSync(outDir, { recursive: true })
+  if (fs.existsSync(inDir) && fs.realpathSync(inDir) === fs.realpathSync(outDir)) {
+    throw new Error(`--in-dir and --out-dir must be distinct directories (${inDir})`)
+  }
   const inputManifest = verifyManifestAndTarballs(inDir, {
     expectedManifestSha256: values['expected-manifest-sha256'],
     expectLicense: true,
@@ -63,8 +67,9 @@ function main() {
   }
 
   const specs = packageSpecsFor(targets)
-  cleanOutDir(outDir)
   const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-relabel-'))
+  const stageOutDir = path.join(stageRoot, 'out')
+  fs.mkdirSync(stageOutDir, { recursive: true })
   try {
     const outPackages = []
     for (let i = 0; i < inputManifest.packages.length; i += 1) {
@@ -81,16 +86,17 @@ function main() {
         hardenNativeLoader(path.join(pkgDir, 'native.cjs'), baseVersion, values.version, targets)
       }
       fs.writeFileSync(pkgJsonPath, `${JSON.stringify(pkg, null, 2)}\n`)
-      const rec = packAndRecord(pkgDir, outDir, spec, values.version, { expectLicense: true, targets })
+      const rec = packAndRecord(pkgDir, stageOutDir, spec, values.version, { expectLicense: true, targets })
       outPackages.push(rec)
       console.log(`relabeled ${entry.name} ${baseVersion} -> ${values.version} (${rec.filename})`)
     }
-    writeManifest(outDir, {
+    writeManifest(stageOutDir, {
       version: values.version,
       sourceCommit: inputManifest.sourceCommit,
       workflowCommit: inputManifest.workflowCommit,
       packages: outPackages,
     })
+    commitStagedFiles(stageOutDir, outDir, outPackages.map((e) => e.filename))
   } finally {
     fs.rmSync(stageRoot, { recursive: true, force: true })
   }

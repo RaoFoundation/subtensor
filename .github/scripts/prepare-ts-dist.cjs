@@ -15,7 +15,7 @@ const {
   COMMIT_RE,
   REQUIRED_MAIN_FILES,
   assertStrictPublishConfig,
-  cleanOutDir,
+  commitStagedFiles,
   hardenNativeLoader,
   isStrictSemver,
   packAndRecord,
@@ -86,17 +86,19 @@ function main() {
   }
   if (licensePath) requireNonEmptyFile(licensePath, 'LICENSE')
 
-  cleanOutDir(outDir)
   const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-stage-'))
   const stageDir = path.join(workRoot, 'root')
   const npmDir = path.join(workRoot, 'npm')
+  const stageOutDir = path.join(workRoot, 'out')
   fs.mkdirSync(stageDir, { recursive: true })
+  fs.mkdirSync(stageOutDir, { recursive: true })
 
   try {
     const stagedRootPkg = structuredClone(rootPkg)
     stagedRootPkg.version = version
-    // Root-only npm `overrides` are ignored by downstream consumers; strip from published metadata (L11).
+    // Root-only npm `overrides` and monorepo build/guard `scripts` do not belong in published metadata (L15).
     delete stagedRootPkg.overrides
+    delete stagedRootPkg.scripts
     fs.writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`)
     fs.cpSync(path.join(sdkDir, 'dist'), path.join(stageDir, 'dist'), { recursive: true })
     stripSourceMapComments(path.join(stageDir, 'dist'))
@@ -122,21 +124,22 @@ function main() {
       const bin = `bittensor_sdk.${target.platformArchABI}.node`
       fs.copyFileSync(path.join(nativeDir, bin), path.join(platformDir, bin))
       if (licensePath) fs.copyFileSync(licensePath, path.join(platformDir, 'LICENSE'))
-      manifestEntries.push(packAndRecord(platformDir, outDir, target, version, packOpts))
+      manifestEntries.push(packAndRecord(platformDir, stageOutDir, target, version, packOpts))
     }
 
     stagedRootPkg.optionalDependencies = optionalDependencies
     fs.writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`)
     manifestEntries.push(
-      packAndRecord(stageDir, outDir, { name: '@bittensor/sdk', platformArchABI: null }, version, packOpts),
+      packAndRecord(stageDir, stageOutDir, { name: '@bittensor/sdk', platformArchABI: null }, version, packOpts),
     )
 
-    writeManifest(outDir, {
+    writeManifest(stageOutDir, {
       version,
       sourceCommit: values['source-commit'],
       workflowCommit: values['workflow-commit'],
       packages: manifestEntries,
     })
+    commitStagedFiles(stageOutDir, outDir, manifestEntries.map((e) => e.filename))
     for (const e of manifestEntries) {
       console.log(`packed ${e.name}@${e.version} -> ${e.filename} (${(e.bytes / 1048576).toFixed(2)} MiB)`)
     }

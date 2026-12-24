@@ -23,13 +23,10 @@ WORKFLOW_SPECS=(
 my_started=""
 my_job_id=""
 while true; do
-  jobs=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100") \
+  info=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100" \
+    'first(pages | .jobs[]? | select(.name == $job and .status == "in_progress") | (first(.steps[]? | select(.name == $turn) | .started_at) // "") as $ts | select($ts != "") | "\($ts)\t\(.id)") // ""' \
+    --arg job "$TS_PUBLISH_JOB_NAME" --arg turn "$TURN_STEP") \
     || { echo "::error::GitHub API error resolving own publish turn; failing closed." >&2; exit 1; }
-  info=$(jq -r --arg job "$TS_PUBLISH_JOB_NAME" --arg turn "$TURN_STEP" '
-    first((if type == "array" then .[] else . end) | .jobs[]?
-      | select(.name == $job and .status == "in_progress")
-      | (first(.steps[]? | select(.name == $turn) | .started_at) // "") as $ts
-      | select($ts != "") | "\($ts)\t\(.id)") // ""' <<<"$jobs")
   if [ -n "$info" ]; then
     IFS=$'\t' read -r my_started my_job_id <<<"$info"
     break
@@ -40,25 +37,34 @@ done
 
 # Returns: 0 = blocker printed | 1 = definitively clear | 2 = API/parse error (fail-closed)
 find_blocker() {
-  local spec wf jobs_filter raw run_ids run_id jobs_json blocker
+  local spec wf jobs_filter st ids run_id seen blocker
   for spec in "${WORKFLOW_SPECS[@]}"; do
     wf="${spec%%|*}"; jobs_filter="${spec#*|}"
-    raw=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?status=in_progress&per_page=100") || return 2
-    run_ids=$(jq -r '(if type == "array" then .[] else . end) | .workflow_runs[]? | select(.head_branch == "main") | .id' <<<"$raw") || return 2
-    for run_id in $run_ids; do
-      jobs_json=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100") || return 2
-      blocker=$(jq -r \
-        --argjson names "$jobs_filter" --arg turn "$TURN_STEP" --arg pub "$PUBLISH_STEP" \
-        --arg my_ts "$my_started" --argjson my_run "$GITHUB_RUN_ID" --argjson my_jid "$my_job_id" --argjson other_run "$run_id" '
-        [(if type == "array" then .[] else . end) | .jobs[]?
-          | select((.name as $n | $names | index($n) != null) and .status == "in_progress")
-          | select(($other_run != $my_run) or (.id != $my_jid))
-          | (first(.steps[]? | select(.name == $turn) | .started_at) // "") as $ts
-          | (first(.steps[]? | select(.name == $pub) | .status) // "") as $ps
-          | select($ts != "" and $ps != "completed")
-          | select(($ps == "in_progress") or ($ts < $my_ts) or ($ts == $my_ts and ($other_run < $my_run or ($other_run == $my_run and .id < $my_jid))))
-          | "\($other_run)#\(.id)"] | first // ""' <<<"$jobs_json") || return 2
-      [ -z "$blocker" ] || { printf '%s (%s)\n' "$wf" "$blocker"; return 0; }
+    seen=""
+    # H2: multi-job runs (e.g. release-train running publish-ts-rc while propose-mainnet awaits mainnet)
+    # report top-level status=waiting, so scan both in_progress and waiting runs.
+    for st in in_progress waiting; do
+      ids=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?status=${st}&per_page=100" \
+        'pages | .workflow_runs[]? | select(.head_branch == "main") | .id') || return 2
+      for run_id in $ids; do
+        case " $seen " in *" $run_id "*) continue ;; esac
+        seen="$seen $run_id"
+        blocker=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
+          '[pages | .jobs[]?
+            | select((.name as $n | $names | index($n) != null) and .status == "in_progress")
+            | select(($other_run != $my_run) or (.id != $my_jid))
+            | (first(.steps[]? | select(.name == $turn) | .started_at) // "") as $ts
+            | (first(.steps[]? | select(.name == $pub) | .status) // "") as $ps
+            | select($ts != "" and $ps != "completed")
+            | select(($ps == "in_progress") or ($ts < $my_ts) or ($ts == $my_ts and ($other_run < $my_run or ($other_run == $my_run and .id < $my_jid))))
+            | "\($other_run)#\(.id)"] | first // ""' \
+          --argjson names "$jobs_filter" --arg turn "$TURN_STEP" --arg pub "$PUBLISH_STEP" \
+          --arg my_ts "$my_started" --argjson my_run "$GITHUB_RUN_ID" --argjson my_jid "$my_job_id" --argjson other_run "$run_id") || return 2
+        if [ -n "$blocker" ]; then
+          printf '%s (%s)\n' "$wf" "$blocker"
+          return 0
+        fi
+      done
     done
   done
   return 1
@@ -67,13 +73,21 @@ find_blocker() {
 settled=false
 while true; do
   rc=0; blocker=$(find_blocker) || rc=$?
-  [ "$rc" -lt 2 ] || { echo "::error::GitHub API error while checking concurrent npm publishers; failing closed." >&2; exit 1; }
+  if [ "$rc" -ge 2 ]; then
+    echo "::error::GitHub API error while checking concurrent npm publishers; failing closed." >&2
+    exit 1
+  fi
   if [ "$rc" -eq 1 ]; then
-    [ "$settled" = true ] || [ "$settle_sec" -le 0 ] && exit 0
+    if [ "$settled" = true ] || [ "$settle_sec" -le 0 ]; then
+      exit 0
+    fi
     settled=true; sleep "$settle_sec"; continue
   fi
   settled=false
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::Timed out waiting for concurrent npm publisher ($blocker) to finish." >&2; exit 1; }
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "::error::Timed out waiting for concurrent npm publisher ($blocker) to finish." >&2
+    exit 1
+  fi
   echo "Waiting for concurrent npm publisher ($blocker) before uploading..."
   sleep "$poll_sec"
 done

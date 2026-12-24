@@ -65,6 +65,10 @@ function compareSemver(a, b) {
   if (!isStrictSemver(a) || !isStrictSemver(b)) throw new Error(`Cannot compare non-SemVer versions: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`)
   return loadSemver().compare(a, b)
 }
+function isSemverGte(actual, minimum) {
+  if (!isStrictSemver(actual) || !isStrictSemver(minimum)) return false
+  return loadSemver().gte(actual, minimum)
+}
 
 function collectErrorText(err) {
   const seen = new Set(), parts = []
@@ -89,11 +93,19 @@ function resolveTargets(pkgJsonPath = null) {
   if (!pkgJsonPath) return EXPECTED_TARGETS
   const triples = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')).napi?.targets
   if (!Array.isArray(triples) || triples.length === 0) throw new Error(`Missing napi.targets in ${pkgJsonPath}`)
-  return triples.map((triple) => {
+  const seen = new Set()
+  const resolved = triples.map((triple) => {
     const target = TARGETS_BY_TRIPLE[triple]
     if (!target) throw new Error(`Unknown napi target triple ${JSON.stringify(triple)} in ${pkgJsonPath}`)
+    if (seen.has(triple)) throw new Error(`Duplicate napi target triple ${JSON.stringify(triple)} in ${pkgJsonPath}`)
+    seen.add(triple)
     return target
   })
+  const missing = EXPECTED_TARGETS.map((t) => t.triple).filter((triple) => !seen.has(triple))
+  if (missing.length > 0) {
+    throw new Error(`napi.targets in ${pkgJsonPath} is missing expected catalog targets: ${missing.join(', ')}`)
+  }
+  return resolved
 }
 
 const packageSpecsFor = (targets = EXPECTED_TARGETS) => [...targets, { name: '@bittensor/sdk', platformArchABI: null }]
@@ -102,10 +114,28 @@ function assertArraysEqual(actual, expected, label) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
 }
 
-function cleanOutDir(outDir) {
+function commitStagedFiles(stageOutDir, outDir, expectedFilenames) {
   fs.mkdirSync(outDir, { recursive: true })
-  for (const name of fs.readdirSync(outDir)) {
-    if (name === 'manifest.json' || name.endsWith('.tgz')) fs.rmSync(path.join(outDir, name), { force: true })
+  const resolvedStage = fs.realpathSync(stageOutDir)
+  const resolvedOut = fs.realpathSync(outDir)
+  if (resolvedStage === resolvedOut) throw new Error('Stage directory must differ from output directory')
+  for (const name of new Set([...expectedFilenames, 'manifest.json'])) {
+    if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+      throw new Error(`Invalid staged output filename: ${JSON.stringify(name)}`)
+    }
+    const src = path.join(resolvedStage, name)
+    const dst = path.join(resolvedOut, name)
+    fs.rmSync(dst, { force: true })
+    try {
+      fs.renameSync(src, dst)
+    } catch (err) {
+      if (err && err.code === 'EXDEV') {
+        fs.copyFileSync(src, dst)
+        fs.rmSync(src, { force: true })
+      } else {
+        throw err
+      }
+    }
   }
 }
 
@@ -274,8 +304,15 @@ function runCli(argv) {
     const [op, a, b] = rest
     if (op === 'stable') process.exit(isStableSemver(a) ? 0 : 1)
     if (op === 'valid') process.exit(isStrictSemver(a) ? 0 : 1)
+    if (op === 'prerelease') process.exit(isPrereleaseSemver(a) ? 0 : 1)
     if (op === 'compare') { console.log(compareSemver(a, b)); return }
+    if (op === 'gte') process.exit(isSemverGte(a, b) ? 0 : 1)
     throw new Error(`Unknown semver op: ${op}`)
+  }
+  if (cmd === 'sha256') {
+    if (rest.length !== 1 || !rest[0]) throw new Error('Usage: ts-dist-lib.cjs sha256 <file>')
+    console.log(sha256File(rest[0]))
+    return
   }
   if (cmd === 'targets') {
     const idx = rest.indexOf('--package-json')
@@ -299,7 +336,7 @@ function runCli(argv) {
     })))
     return
   }
-  throw new Error('Usage: ts-dist-lib.cjs <semver|targets|verify-manifest> ...')
+  throw new Error('Usage: ts-dist-lib.cjs <semver|sha256|targets|verify-manifest> ...')
 }
 
 if (require.main === module) {
@@ -309,8 +346,8 @@ if (require.main === module) {
 
 module.exports = {
   COMMIT_RE, EXPECTED_REPOSITORY_URL, EXPECTED_TARGETS, REQUIRED_MAIN_FILES, SHA256_RE,
-  assertArraysEqual, assertSafeTarball, assertStrictPublishConfig, cleanOutDir, collectErrorText,
+  assertArraysEqual, assertSafeTarball, assertStrictPublishConfig, collectErrorText, commitStagedFiles,
   compareSemver, createIsolatedNpmContext, extractSafeTarball, hardenNativeLoader, isPrereleaseSemver,
-  isStableSemver, isStrictSemver, packAndRecord, packDirectory, packageSpecsFor, readTarballFile,
+  isSemverGte, isStableSemver, isStrictSemver, packAndRecord, packDirectory, packageSpecsFor, readTarballFile,
   resolveTargets, sha256File, stripSourceMapComments, verifyManifestAndTarballs, verifyTarball, writeManifest,
 }

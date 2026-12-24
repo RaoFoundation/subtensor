@@ -268,13 +268,15 @@ existing transaction engine and wait for finalization.
 
 ## Install
 
+Once the first public release is published to npm (until then, build from a repository checkout below):
+
 ```sh
 npm install @bittensor/sdk
 ```
 
 Requires **Node.js `>= 22`** (or a modern browser with WebAssembly via `@bittensor/sdk/browser`).
 
-For browser bundles, configure your bundler to emit `.wasm` assets as served files with an absolute public path for nested routes (for example, `loader: { '.wasm': 'file' }` and `publicPath: '/'` in esbuild; relative emitted URLs also resolve against `import.meta.url`), serve the emitted `.wasm` file with `Content-Type: application/wasm`, and allow WebAssembly instantiation and same-origin/RPC fetches in your Content Security Policy (for example, `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<your-rpc-endpoint>`). See [Browser example](#browser-example) for custom loader options.
+For browser bundles, configure your bundler to emit `.wasm` assets as served files (for example, `loader: { '.wasm': 'file' }` in esbuild; emitted relative asset URLs resolve against `import.meta.url`, so nested routes work without forcing an absolute `publicPath`, or set `publicPath: '/'` if you prefer root-relative URLs), serve the emitted `.wasm` file with `Content-Type: application/wasm`, and allow WebAssembly instantiation and same-origin/RPC fetches in your Content Security Policy (for example, `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<your-rpc-endpoint>`). See [Browser example](#browser-example) for custom loader options.
 
 Supported prebuilt native addon platforms (installed automatically via `optionalDependencies`):
 

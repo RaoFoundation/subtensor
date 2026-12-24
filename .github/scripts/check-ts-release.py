@@ -24,6 +24,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 DIST_LIB_JS = Path(__file__).resolve().with_name("ts-dist-lib.cjs")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 STABLE_PUBLISHER_WORKFLOWS = ("release-train.yml", "watch-mainnet-release.yml", "publish-ts-stable.yml")
 RC_PUBLISHER_WORKFLOWS = ("release-train.yml",)
 STATEMENT_TYPE, SLSA_PREDICATE = "https://in-toto.io/Statement/v1", "https://slsa.dev/provenance/v1"
@@ -86,6 +87,14 @@ def is_valid_semver(version: str, *, stable_only: bool = False) -> bool:
 
 
 @lru_cache(maxsize=256)
+def is_prerelease_semver(version: str) -> bool:
+    res = _run_dist_lib("semver", "prerelease", version, check=False)
+    if res.returncode in (0, 1):
+        return res.returncode == 0
+    raise RegistryError((res.stderr or res.stdout or f"semver prerelease check failed ({res.returncode})").strip())
+
+
+@lru_cache(maxsize=256)
 def compare_semver(a: str, b: str) -> int:
     return int(_run_dist_lib("semver", "compare", a, b).stdout.strip())
 
@@ -135,6 +144,20 @@ def fetch_tarball_bytes(url: str) -> bytes | None:
 
 def _fetch_packument(get_json: Callable[..., dict[str, Any] | None], url: str) -> dict[str, Any] | None:
     return fetch_json(url, accept="application/vnd.npm.install-v1+json") if get_json is fetch_json else get_json(url)
+
+
+def encode_canonical_der_utf8(text: str) -> bytes:
+    raw = text.encode("utf-8")
+    ln = len(raw)
+    if ln < 0x80:
+        hdr = bytes([0x0C, ln])
+    elif ln < 0x100:
+        hdr = bytes([0x0C, 0x81, ln])
+    elif ln < 0x10000:
+        hdr = bytes([0x0C, 0x82]) + ln.to_bytes(2, "big")
+    else:
+        raise ValueError("DER UTF8String exceeds 65535 bytes")
+    return hdr + raw
 
 
 def _decode_canonical_der_utf8(raw: bytes) -> str:
@@ -372,7 +395,7 @@ def _build_policy(
     parts = urlsplit(base)
     if not parts.netloc or (parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost"))):
         raise ValueError(f"invalid or non-HTTPS npm registry URL: {registry!r}")
-    env = environment or ("testnet" if "-" in version else "mainnet")
+    env = environment or ("testnet" if is_prerelease_semver(version) else "mainnet")
     wfs = workflows or (RC_PUBLISHER_WORKFLOWS if env == "testnet" else STABLE_PUBLISHER_WORKFLOWS)
     plats, all_pkgs = (platform_packages_override, (*platform_packages_override, "@bittensor/sdk")) if platform_packages_override is not None else resolve_packages(package_json)
     return Policy(base, repository, wfs, env, expected_ref, commits, plats), all_pkgs
@@ -385,6 +408,26 @@ def any_package_exists(
     pol, _ = _build_policy(version, allow_prerelease=False, repository="RaoFoundation/subtensor", environment="mainnet", workflows=None, expected_ref="refs/heads/main", expected_commit=None, registry=registry, package_json=None)
     enc_ver = quote(version, safe="")
     return [f"{p}@{version}" for p in packages if get_json(f"{pol.base}/{quote(p, safe='@')}/{enc_ver}") is not None]
+
+
+def check_rc_eligible(
+    *, version: str, registry: str = "https://registry.npmjs.org",
+    package_json: Path | None = None, get_json: Callable[..., dict[str, Any] | None] = fetch_json,
+) -> tuple[bool, str]:
+    pol, all_pkgs = _build_policy(
+        version, allow_prerelease=False, repository="RaoFoundation/subtensor", environment="mainnet",
+        workflows=None, expected_ref="refs/heads/main", expected_commit=None,
+        registry=registry, package_json=package_json,
+    )
+    for pkg in all_pkgs:
+        tags = _extract_dist_tags(_fetch_packument(get_json, f"{pol.base}/{quote(pkg, safe='@')}"), pkg)
+        latest = tags.get("latest") if isinstance(tags, dict) else None
+        if isinstance(latest, str) and is_valid_semver(latest, stable_only=True) and compare_semver(latest, version) > 0:
+            return False, f"npm {pkg} dist-tag 'latest' is already {latest}, newer than base version {version}"
+    found = any_package_exists(version=version, registry=registry, packages=all_pkgs, get_json=get_json)
+    if found:
+        return False, f"found existing npm packages at base version {version}: {', '.join(found)}"
+    return True, f"RC eligible for base version {version}"
 
 
 def check_release(
@@ -404,23 +447,28 @@ def check_release(
         registry=registry, package_json=package_json, platform_packages_override=platform_packages_override,
     )
     if (allow_superseded or reject_older) and expected_tag == "latest" and is_valid_semver(version, stable_only=True):
-        tags = _extract_dist_tags(_fetch_packument(get_json, f"{policy.base}/{quote('@bittensor/sdk', safe='@')}"), "@bittensor/sdk")
-        latest = tags.get("latest") if isinstance(tags, dict) else None
-        if isinstance(latest, str) and is_valid_semver(latest, stable_only=True) and compare_semver(latest, version) > 0:
-            if reject_older:
-                raise RegistryError(f"npm @bittensor/sdk dist-tag 'latest' is already {latest}, newer than target {version}")
-            newer_meta = get_json(f"{policy.base}/{quote('@bittensor/sdk', safe='@')}/{quote(latest, safe='')}")
-            newer_opt = newer_meta.get("optionalDependencies") if isinstance(newer_meta, dict) else None
-            if isinstance(newer_opt, dict) and newer_opt and all(isinstance(k, str) and k.startswith("@bittensor/sdk-") and v == latest for k, v in newer_opt.items()):
-                try:
-                    return check_release(
-                        version=latest, repository=repository, environment=policy.environment, workflows=policy.workflows,
-                        expected_ref=expected_ref, expected_tag="latest", registry=registry,
-                        platform_packages_override=tuple(sorted(newer_opt)),
-                        get_json=get_json, get_bytes=get_bytes, verify_bundle=verify_bundle,
-                    )
-                except IncompleteRelease:
-                    pass
+        if reject_older:
+            for pkg in all_pkgs:
+                tags = _extract_dist_tags(_fetch_packument(get_json, f"{policy.base}/{quote(pkg, safe='@')}"), pkg)
+                latest = tags.get("latest") if isinstance(tags, dict) else None
+                if isinstance(latest, str) and is_valid_semver(latest, stable_only=True) and compare_semver(latest, version) > 0:
+                    raise RegistryError(f"npm {pkg} dist-tag 'latest' is already {latest}, newer than target {version}")
+        if allow_superseded:
+            tags = _extract_dist_tags(_fetch_packument(get_json, f"{policy.base}/{quote('@bittensor/sdk', safe='@')}"), "@bittensor/sdk")
+            latest = tags.get("latest") if isinstance(tags, dict) else None
+            if isinstance(latest, str) and is_valid_semver(latest, stable_only=True) and compare_semver(latest, version) > 0:
+                newer_meta = get_json(f"{policy.base}/{quote('@bittensor/sdk', safe='@')}/{quote(latest, safe='')}")
+                newer_opt = newer_meta.get("optionalDependencies") if isinstance(newer_meta, dict) else None
+                if isinstance(newer_opt, dict) and newer_opt and all(isinstance(k, str) and k.startswith("@bittensor/sdk-") and v == latest for k, v in newer_opt.items()):
+                    try:
+                        return check_release(
+                            version=latest, repository=repository, environment=policy.environment, workflows=policy.workflows,
+                            expected_ref=expected_ref, expected_tag="latest", registry=registry,
+                            platform_packages_override=tuple(sorted(newer_opt)),
+                            get_json=get_json, get_bytes=get_bytes, verify_bundle=verify_bundle,
+                        )
+                    except IncompleteRelease:
+                        pass
 
     missing, checked, enc_ver = [], [], quote(version, safe="")
     for pkg in all_pkgs:
@@ -446,23 +494,64 @@ def check_release(
     return [f"{pkg}@{version}" for pkg, *_ in checked]
 
 
+def _load_preflight_manifest(
+    manifest_path: Path, *, version: str, all_pkgs: tuple[str, ...],
+    package_json: Path | None, verified_manifest_sha256: str | None,
+) -> dict[str, Any]:
+    dist_dir = manifest_path.resolve().parent
+    if verified_manifest_sha256 is None:
+        v_args = ["verify-manifest", "--dist-dir", str(dist_dir), "--expected-version", version, *(["--package-json", str(package_json)] if package_json else [])]
+        return json.loads(_run_dist_lib(*v_args).stdout)
+    if not SHA256_RE.fullmatch(verified_manifest_sha256):
+        raise ValueError(f"invalid --verified-manifest-sha256: {verified_manifest_sha256!r}")
+    raw = manifest_path.read_bytes()
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != verified_manifest_sha256:
+        raise ValueError(f"manifest.json SHA-256 mismatch: expected {verified_manifest_sha256}, got {actual}")
+    try:
+        manifest = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise ValueError(f"invalid manifest.json: {err}") from err
+    if not isinstance(manifest, dict) or manifest.get("schema") != 1 or manifest.get("version") != version or not isinstance(manifest.get("packages"), list):
+        raise ValueError("Invalid manifest.json schema or version")
+    entries = manifest["packages"]
+    if tuple(e.get("name") for e in entries if isinstance(e, dict)) != all_pkgs:
+        raise ValueError("manifest.json package list mismatch")
+    for entry in entries:
+        fn = entry.get("filename")
+        sha = entry.get("sha256")
+        if not isinstance(fn, str) or not fn or "/" in fn or "\\" in fn or fn in (".", ".."):
+            raise ValueError(f"Invalid filename in manifest: {fn!r}")
+        if not isinstance(sha, str) or not SHA256_RE.fullmatch(sha):
+            raise ValueError(f"Invalid sha256 in manifest for {entry.get('name')}: {sha!r}")
+        tgz_path = dist_dir / fn
+        if tgz_path.parent != dist_dir or tgz_path.is_symlink() or not tgz_path.is_file():
+            raise ValueError(f"Invalid or non-regular tarball path in manifest: {fn!r}")
+        if isinstance(entry.get("bytes"), int) and tgz_path.stat().st_size != entry["bytes"]:
+            raise ValueError(f"Size mismatch for {fn}: manifest={entry['bytes']}, actual={tgz_path.stat().st_size}")
+    return manifest
+
+
 def preflight_manifest(
     *, manifest_path: Path, version: str, tag: str, allow_prerelease: bool = False,
     repository: str = "RaoFoundation/subtensor", environment: str | None = None,
     workflows: tuple[str, ...] | None = None, expected_ref: str = "refs/heads/main",
     expected_commit: str | tuple[str, ...] | None = None, only_package: str | None = None,
-    allow_pending: bool = False, registry: str = "https://registry.npmjs.org", package_json: Path | None = None,
+    allow_pending: bool = False, verified_manifest_sha256: str | None = None,
+    registry: str = "https://registry.npmjs.org", package_json: Path | None = None,
     get_json: Callable[..., dict[str, Any] | None] = fetch_json,
     verify_bundle: Callable[..., list[dict[str, Any]] | None] = verify_bundle_with_gh,
 ) -> dict[str, list[str]]:
-    policy, _ = _build_policy(
+    policy, all_pkgs = _build_policy(
         version, allow_prerelease=allow_prerelease, repository=repository, environment=environment,
         workflows=workflows, expected_ref=expected_ref, expected_commit=expected_commit,
         registry=registry, package_json=package_json,
     )
     dist_dir = manifest_path.resolve().parent
-    v_args = ["verify-manifest", "--dist-dir", str(dist_dir), "--expected-version", version, *(["--package-json", str(package_json)] if package_json else [])]
-    manifest = json.loads(_run_dist_lib(*v_args).stdout)
+    manifest = _load_preflight_manifest(
+        manifest_path, version=version, all_pkgs=all_pkgs,
+        package_json=package_json, verified_manifest_sha256=verified_manifest_sha256,
+    )
     enc_ver, publish, skip, pending = quote(version, safe=""), [], [], []
     for entry in manifest["packages"]:
         pkg = entry["name"]
@@ -476,7 +565,10 @@ def preflight_manifest(
         meta = get_json(f"{policy.base}/{enc_pkg}/{enc_ver}")
         if meta is None:
             publish.append(pkg); continue
-        local_sri = "sha512-" + base64.b64encode(hashlib.sha512(tgz_path.read_bytes()).digest()).decode("ascii")
+        tgz_bytes = tgz_path.read_bytes()
+        if verified_manifest_sha256 is not None and hashlib.sha256(tgz_bytes).hexdigest() != entry["sha256"]:
+            raise ValueError(f"Checksum mismatch for {entry['filename']}")
+        local_sri = "sha512-" + base64.b64encode(hashlib.sha512(tgz_bytes).digest()).decode("ascii")
         try:
             sha512_hex, tarball, att_url = _check_metadata_lightweight(policy, package=pkg, version=version, metadata=meta, expected_sri=local_sri, allow_pending=allow_pending)
             att_doc = get_json(att_url)
@@ -499,9 +591,9 @@ def preflight_manifest(
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     defaults = {"--repository": "RaoFoundation/subtensor", "--expected-ref": "refs/heads/main", "--tag": "latest", "--registry": "https://registry.npmjs.org"}
-    for flag in ("--version", "--repository", "--environment", "--expected-ref", "--expected-tag", "--package-json", "--preflight-manifest", "--match-published-dir", "--package", "--tag", "--registry"):
+    for flag in ("--version", "--repository", "--environment", "--expected-ref", "--expected-tag", "--package-json", "--preflight-manifest", "--match-published-dir", "--verified-manifest-sha256", "--package", "--tag", "--registry"):
         p.add_argument(flag, required=(flag == "--version"), default=defaults.get(flag))
-    for flag in ("--allow-prerelease", "--allow-superseded", "--reject-older", "--any-exists", "--allow-pending"):
+    for flag in ("--allow-prerelease", "--allow-superseded", "--reject-older", "--any-exists", "--rc-eligible", "--allow-pending"):
         p.add_argument(flag, action="store_true")
     p.add_argument("--workflow", action="append", default=None)
     p.add_argument("--expected-commit", action="append", default=None)
@@ -517,6 +609,10 @@ def main() -> int:
         registry=args.registry, package_json=Path(args.package_json) if args.package_json else None,
     )
     try:
+        if args.rc_eligible:
+            eligible, reason = check_rc_eligible(version=args.version, registry=args.registry, package_json=common["package_json"])
+            print(reason, file=sys.stdout if eligible else sys.stderr)
+            return 0 if eligible else 1
         if args.any_exists:
             _, all_pkgs = resolve_packages(common["package_json"])
             found = any_package_exists(version=args.version, registry=args.registry, packages=all_pkgs)
@@ -524,10 +620,31 @@ def main() -> int:
                 print(f"found existing npm packages: {', '.join(found)}"); return 0
             return 1
         if args.match_published_dir:
-            preflight_manifest(manifest_path=Path(args.match_published_dir) / "manifest.json", tag=args.tag, allow_pending=True, **common)
-            return 0
+            mpath = Path(args.match_published_dir) / "manifest.json"
+            verified_sha = args.verified_manifest_sha256
+            for attempt in range(1, args.wait_attempts + 1):
+                plan = preflight_manifest(
+                    manifest_path=mpath, tag=args.tag, allow_pending=True,
+                    verified_manifest_sha256=verified_sha, **common,
+                )
+                pending = plan.get("pending") or []
+                if not pending:
+                    return 0
+                if verified_sha is None:
+                    verified_sha = hashlib.sha256(mpath.read_bytes()).hexdigest()
+                msg = f"npm publication metadata/attestations still pending for: {', '.join(pending)}"
+                if attempt < args.wait_attempts:
+                    print(f"{msg} (attempt {attempt}/{args.wait_attempts}); retrying.", file=sys.stderr)
+                    time.sleep(args.wait_interval_seconds)
+                else:
+                    print(f"could not verify npm release: {msg}", file=sys.stderr)
+                    return 2
         if args.preflight_manifest:
-            print(json.dumps(preflight_manifest(manifest_path=Path(args.preflight_manifest), tag=args.tag, only_package=args.package, allow_pending=args.allow_pending, **common)))
+            print(json.dumps(preflight_manifest(
+                manifest_path=Path(args.preflight_manifest), tag=args.tag,
+                only_package=args.package, allow_pending=args.allow_pending,
+                verified_manifest_sha256=args.verified_manifest_sha256, **common,
+            )))
             return 0
     except IncompleteRelease as err:
         print(f"npm release incomplete: {err}", file=sys.stderr); return 1

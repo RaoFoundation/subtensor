@@ -64,12 +64,15 @@ runs:
           rustup toolchain install "$channel" --profile minimal --no-self-update --target "$TARGET"
           rustup override set "$channel"
           (
+            unset GITHUB_TOKEN GH_TOKEN
             cd sdk/bittensor-ts
-            npm ci
+            npm ci --ignore-scripts
+            cargo metadata --locked --manifest-path native/Cargo.toml --format-version 1 >/dev/null
             args=(--manifest-path native/Cargo.toml --output-dir . --platform --release --target "$TARGET")
             [ "$PQ_PROVER" = "true" ] && args+=(--all-features) || args+=(--no-default-features --features ledger)
             [ "$EMIT_BINDINGS" = "true" ] && args+=(--js native.cjs --dts native.generated.d.ts) || args+=(--no-js)
             ./node_modules/.bin/napi build "${args[@]}" -- --locked
+            git diff --exit-code -- ../../Cargo.lock
             cp "bittensor_sdk.${PLATFORM_ABI}.node" "$GITHUB_WORKSPACE/ts-native-out/"
             if [ "$EMIT_BINDINGS" = "true" ]; then
               mkdir -p "$GITHUB_WORKSPACE/ts-bindings-out"

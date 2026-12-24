@@ -262,19 +262,23 @@ jobs:
               || { echo "protected mainnet mirror $mainnet_sha does not match release commit $release_sha"; exit 1; }
           fi
 
-          # Always derive sdk_version/core_version from the immutable release tag
-          # (needed by announcement previews/retries even on retry_target=ts, M8),
-          # while skipping the PyPI query on TS-only retries when already final.
-          gh api -H "Accept: application/vnd.github.raw+json" \
-            "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
-            > /tmp/release-sdk-pyproject.toml
-          gh api -H "Accept: application/vnd.github.raw+json" \
-            "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
-            > /tmp/release-core-pyproject.toml
-          versions=$(python3 .github/scripts/release-python-versions.py \
-            /tmp/release-sdk-pyproject.toml /tmp/release-core-pyproject.toml)
-          sdk_version=$(jq -er '.sdk' <<<"$versions")
-          core_version=$(jq -er '.core' <<<"$versions")
+          # Derive Python sdk_version/core_version from the immutable release tag
+          # whenever Python publishing, release finalization, or announcements/tweets need them;
+          # skip on pure TS-only retries once already final (L1).
+          sdk_version=""
+          core_version=""
+          if [ "$release_needed" = true ] || [ "$RETRY_TARGET" != "ts" ] || [ "$RETRY_ANNOUNCE" = "true" ] || [ "$ANNOUNCE_DRY_RUN" = "true" ] || [ "$TWEET" = "true" ]; then
+            gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
+              > /tmp/release-sdk-pyproject.toml
+            gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
+              > /tmp/release-core-pyproject.toml
+            versions=$(python3 .github/scripts/release-python-versions.py \
+              /tmp/release-sdk-pyproject.toml /tmp/release-core-pyproject.toml)
+            sdk_version=$(jq -er '.sdk' <<<"$versions")
+            core_version=$(jq -er '.core' <<<"$versions")
+          fi
           echo "sdk_version=$sdk_version" >> "$GITHUB_OUTPUT"
           echo "core_version=$core_version" >> "$GITHUB_OUTPUT"
 
@@ -365,21 +369,40 @@ jobs:
 
           # Collect all non-expired attested `stable-ts-dist` artifact IDs (newest first)
           # so publish-ts can select the exact build whose SHA-512 matches any already-published packages.
+          # Fail closed on GitHub API errors instead of falling through to a fresh rebuild (M3).
           if [ "$ts_needed" = "true" ] && [ "$REBUILD_TS" != "true" ]; then
             found_ids=()
-            if train_runs=$(.github/scripts/gh-api-retry.sh --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${release_sha}&per_page=100" 2>/dev/null \
-                | jq -r '[(if type == "array" then .[] else . end) | .workflow_runs[]? | select(.head_branch == "main")] | sort_by(.id) | reverse | .[].id'); then
+            artifact_lookup_err=false
+            if train_runs=$(.github/scripts/gh-api-retry.sh --jq \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${release_sha}&per_page=100" \
+                '[pages | .workflow_runs[]? | select(.head_branch == "main")] | sort_by(.id) | reverse | .[].id'); then
               for run_id in $train_runs; do
-                attested=$(.github/scripts/gh-api-retry.sh --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" 2>/dev/null \
-                  | jq -r 'first((if type == "array" then .[] else . end) | .jobs[]? | select(.name == "Attest the stable TypeScript SDK distribution" and .conclusion == "success") | .id) // ""') || attested=""
+                if ! attested=$(.github/scripts/gh-api-retry.sh --jq \
+                    "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
+                    'first(pages | .jobs[]? | select(.name == "Attest the stable TypeScript SDK distribution" and .conclusion == "success") | .id) // ""'); then
+                  artifact_lookup_err=true
+                  break
+                fi
                 [ -n "$attested" ] || continue
+                if ! run_aids=$(.github/scripts/gh-api-retry.sh --jq \
+                    "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/artifacts?name=stable-ts-dist&per_page=100" \
+                    '[pages | .artifacts[]? | select(.expired == false)] | sort_by(.id) | reverse | .[].id'); then
+                  artifact_lookup_err=true
+                  break
+                fi
                 while IFS= read -r aid; do
                   [ -n "$aid" ] && found_ids+=("$aid")
-                done < <(.github/scripts/gh-api-retry.sh "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/artifacts?name=stable-ts-dist" 2>/dev/null \
-                  | jq -r '[.artifacts[]? | select(.expired == false)] | sort_by(.id) | reverse | .[].id')
+                done <<< "$run_aids"
               done
+            else
+              artifact_lookup_err=true
             fi
-            if [ "${#found_ids[@]}" -gt 0 ]; then
+            if [ "$artifact_lookup_err" = "true" ]; then
+              echo "::error::GitHub API error while discovering reusable release-train stable-ts-dist artifacts for $release_sha; failing closed to avoid rebuilding over an attested artifact." >&2
+              ts_check_error=true
+              ts_artifact_id=""
+              ts_artifact_ids=""
+            elif [ "${#found_ids[@]}" -gt 0 ]; then
               ts_artifact_id="${found_ids[0]}"
               ts_artifact_ids=$(IFS=,; echo "${found_ids[*]}")
               echo "Found ${#found_ids[@]} reusable attested release-train stable-ts-dist artifact(s): $ts_artifact_ids"
@@ -414,6 +437,15 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ] \
               && { [ "$train_publishes_ts" != "true" ] || [ "$FORCE_TS_RETRY" = "true" ]; }; then
             ts_dispatch_eligible=true
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ]; then
+            if [ "$ENABLE_NPM_PUBLISH" != "true" ]; then
+              echo "::notice::TypeScript npm publish skipped: repository variable ENABLE_NPM_PUBLISH is not 'true'."
+            elif [ "$ts_needed" != "true" ] && [ "$ts_check_error" != "true" ]; then
+              echo "::notice::TypeScript npm publish skipped: @bittensor/sdk ${ts_version:-"(private/unavailable)"} is already complete on npm or not publishable at $release_sha."
+            elif [ "$ts_needed" = "true" ] && [ "$ts_dispatch_eligible" != "true" ]; then
+              echo "::notice::TypeScript npm publish skipped: an active release-train enactment job is still handling TypeScript (train_publishes_ts=true). Re-run with force_ts_retry=true to override."
+            fi
           fi
 
           {
@@ -919,9 +951,8 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    concurrency:
-      group: stable-ts-npm
-      cancel-in-progress: false
+    # No shared stable-ts-npm concurrency group (which has only 1 pending slot
+    # and drops a 3rd queued run); wait-ts-publish-turn.sh serializes uploads.
     # npm Trusted Publishing (OIDC). All 5 packages (`@bittensor/sdk` and its 4
     # platform packages) need a one-time `0.0.0-placeholder.0` publish (`--tag
     # placeholder`) plus a trusted-publisher row for watch-mainnet-release.yml

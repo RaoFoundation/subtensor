@@ -57,11 +57,14 @@ name: Release Train
 # together. The stable Python dist is built beside devnet/testnet, in jobs
 # with no environment and no id-token, and is not a dependency of the
 # proposal, so a Python failure neither blocks nor re-runs propose-mainnet.
-# The two publishing jobs wait inside the approved job until the triumvirate
+# The publishing jobs wait inside the approved job until the triumvirate
 # executes the multisig and the finalized runtime is this train's exact wasm
 # under the immutable v<spec> tag (await-mainnet-enactment.sh). They stop
 # without publishing when mainnet moves past this spec or main carries a
-# newer one, and fail after 20 hours so a stuck release is visible.
+# newer one; self-hosted Python/docs jobs fail after 20 hours, while
+# GitHub-hosted `publish-ts-on-enactment` stays within the 6-hour runner cap
+# (330m enactment wait + bounded 345m total budget, handing off to the watcher
+# if an upgrade lands later or build/publish exhausts the remaining budget).
 #
 # A late upgrade never makes publishing impossible. When the runtime goes
 # live and these jobs are no longer on it (they gave up, stopped for a newer
@@ -1003,6 +1006,7 @@ jobs:
                 --repository "$GITHUB_REPOSITORY" \
                 --environment mainnet \
                 --expected-tag latest \
+                --package-json sdk/bittensor-ts/package.json \
                 --allow-superseded; then
               echo "::warning::@bittensor/sdk $version is already live or superseded on npm (latest), so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
             else
@@ -1010,15 +1014,19 @@ jobs:
               [ "$status" -eq 1 ] || exit "$status"
               [ "$ENABLE_NPM_PUBLISH" = "true" ] && needed=true
               if [ "$ENABLE_NPM_RC" = "true" ]; then
-                # Never ship an RC on `next` if any package at its stable base version already exists (M5).
-                any_status=0
-                python3 .github/scripts/check-ts-release.py --version "$version" --any-exists || any_status=$?
-                if [ "$any_status" -eq 1 ]; then
+                # Never ship an RC on `next` if any package already exists at this base version
+                # or already has a strictly newer stable version on `latest` (M1).
+                rc_status=0
+                python3 .github/scripts/check-ts-release.py \
+                  --version "$version" \
+                  --package-json sdk/bittensor-ts/package.json \
+                  --rc-eligible || rc_status=$?
+                if [ "$rc_status" -eq 0 ]; then
                   rc_needed=true
-                elif [ "$any_status" -eq 0 ]; then
-                  echo "::warning::Stable @bittensor/sdk $version already exists on npm; skipping RC channel."
+                elif [ "$rc_status" -eq 1 ]; then
+                  echo "::warning::Skipping npm RC channel for @bittensor/sdk $version (base version exists or a newer stable version is already on latest)."
                 else
-                  exit "$any_status"
+                  exit "$rc_status"
                 fi
               fi
             fi
@@ -1158,7 +1166,7 @@ jobs:
       group: testnet-ts-npm
       cancel-in-progress: false
     environment: testnet
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       id-token: write
       contents: read
@@ -1183,26 +1191,29 @@ jobs:
         with:
           name: rc-ts-dist
           path: rc-ts-dist
-      # M7: coordinate with stable publishers before checking --any-exists so a
-      # stable upload of the same base version cannot race RC writes.
+      # M7: coordinate with stable publishers before checking --rc-eligible so a
+      # stable upload cannot race RC writes.
       - name: Acquire npm publish turn
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TS_PUBLISH_JOB_NAME: Publish TypeScript SDK rc to npm
         run: .github/scripts/wait-ts-publish-turn.sh
-      - name: Recheck that stable base version is still unpublished
+      - name: Recheck that base version is still RC-eligible
         id: rc_guard
         env:
           BASE_VERSION: ${{ needs.stable-ts-plan.outputs.version }}
         run: |
           set -euo pipefail
           status=0
-          python3 .github/scripts/check-ts-release.py --version "$BASE_VERSION" --package-json sdk/bittensor-ts/package.json --any-exists || status=$?
+          python3 .github/scripts/check-ts-release.py \
+            --version "$BASE_VERSION" \
+            --package-json sdk/bittensor-ts/package.json \
+            --rc-eligible || status=$?
           if [ "$status" -eq 0 ]; then
-            echo "::warning::Stable @bittensor/sdk $BASE_VERSION already exists on npm; skipping RC upload."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          elif [ "$status" -eq 1 ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [ "$status" -eq 1 ]; then
+            echo "::warning::Skipping npm RC upload for @bittensor/sdk $BASE_VERSION (base version exists or a newer stable version is already on latest)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             exit "$status"
           fi
@@ -1861,12 +1872,16 @@ jobs:
       # if the upload fails after the upgrade is live.
       actions: write
     steps:
-      - name: Require the main branch
+      - name: Require the main branch and record job budget
+        id: budget
         run: |
+          set -euo pipefail
           [ "$GITHUB_REF" = "refs/heads/main" ] || {
             echo "publish-ts-on-enactment only publishes from main"
             exit 1
           }
+          # Leave a 15-minute margin before timeout-minutes: 360 so watcher handoff always runs (M7).
+          echo "job_deadline=$(( $(date +%s) + 345 * 60 ))" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -1919,6 +1934,7 @@ jobs:
               --repository "$GITHUB_REPOSITORY" \
               --environment mainnet \
               --expected-tag latest \
+              --package-json sdk/bittensor-ts/package.json \
               --allow-superseded; then
             echo "@bittensor/sdk $version is already live or superseded on npm (latest)."
             should_upload=false
@@ -1937,6 +1953,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUILD_JOB: Attest the stable TypeScript SDK distribution
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 150); do
@@ -1971,7 +1988,12 @@ jobs:
                 exit 1
                 ;;
             esac
-            echo "$BUILD_JOB is '${state:-not listed}'; waiting ($attempt/150)."
+            remaining=$(( JOB_DEADLINE - $(date +%s) ))
+            if [ "$remaining" -le $((15 * 60)) ]; then
+              echo "::error::$BUILD_JOB is still '${state:-not listed}' with only ${remaining}s left before job deadline; failing cleanly so the watcher retry handoff dispatches."
+              exit 1
+            fi
+            echo "$BUILD_JOB is '${state:-not listed}'; waiting ($attempt/150, ${remaining}s left before deadline)."
             sleep 60
           done
           echo "::error::$BUILD_JOB did not finish within 150 minutes."
@@ -2015,7 +2037,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TS_PUBLISH_JOB_NAME: Publish stable TypeScript once mainnet runs this upgrade
-        run: .github/scripts/wait-ts-publish-turn.sh
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
+        run: |
+          set -euo pipefail
+          rem=$(( JOB_DEADLINE - $(date +%s) - 5 * 60 ))
+          [ "$rem" -gt 0 ] || {
+            echo "::error::Insufficient job budget remaining before deadline to wait for npm publish turn."
+            exit 1
+          }
+          [ "$rem" -gt 900 ] && rem=900
+          TS_PUBLISH_TURN_TIMEOUT_SECONDS="$rem" .github/scripts/wait-ts-publish-turn.sh
 
       # M2: recheck exact mainnet runtime AFTER acquiring the publish turn, right before uploading.
       - name: Recheck that mainnet still runs this runtime
@@ -2034,6 +2065,7 @@ jobs:
           MANIFEST_SHA256: ${{ steps.attest.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ github.sha }}
           EXPECTED_COMMIT: ${{ github.sha }}
+          PACKAGE_JSON: sdk/bittensor-ts/package.json
           NPM_ENV: mainnet
           NPM_TAG: latest
         run: .github/scripts/publish-and-verify-ts.sh

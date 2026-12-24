@@ -24,13 +24,19 @@ function disabledProverCases() {
   ]
 }
 
-async function assertPqProverDisabled({ native, sdk = null, CryptoError = sdk?.CryptoError } = {}) {
+async function assertPqProverDisabled({ native, sdk = null, CryptoError = sdk?.CryptoError, nativeCalls = null } = {}) {
   assert.equal(typeof native.bindingVersion(), 'string')
   assert.equal(native.ledgerEnabled(), true)
   assert.equal(native.pqProverEnabled(), false)
-  if (sdk) assert.equal(sdk.PQ_PROVER_ENABLED, false)
+  if (sdk) {
+    assert.equal(sdk.PQ_PROVER_ENABLED, false)
+    for (const [fn, args] of disabledProverCases()) {
+      const before = nativeCalls ? nativeCalls.length : 0
+      await assert.rejects(() => sdk[fn](...args), (err) => err instanceof CryptoError)
+      if (nativeCalls) assert.equal(nativeCalls.length, before, `JS wrapper ${fn} should reject without calling native.${fn}`)
+    }
+  }
   for (const [fn, args] of disabledProverCases()) {
-    if (sdk) await assert.rejects(() => sdk[fn](...args), (err) => err instanceof CryptoError)
     await assert.rejects(() => native[fn](...args), (err) => String(err?.message ?? err).includes('[BITTENSOR_CORE:CRYPTO]'))
   }
 }

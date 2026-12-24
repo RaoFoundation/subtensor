@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process')
 const { parseArgs } = require('node:util')
 const {
   COMMIT_RE, SHA256_RE, createIsolatedNpmContext, isPrereleaseSemver,
-  isStrictSemver, resolveTargets, verifyManifestAndTarballs,
+  isSemverGte, isStrictSemver, resolveTargets, sha256File, verifyManifestAndTarballs,
 } = require('./ts-dist-lib.cjs')
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
@@ -60,11 +60,10 @@ function checkNpmVersion(npmBin, ctx, allowOldNpm) {
   const res = spawnSync(npmBin, ['--version'], { cwd: ctx.workDir, env: ctx.env, encoding: 'utf8' })
   if (res.error) throw res.error
   if (res.status !== 0) throw new Error(`npm --version failed (${res.status}): ${(res.stderr || res.stdout || '').trim()}`)
-  const versionText = (res.stdout ?? '').trim(), match = /^(\d+)\.(\d+)\.(\d+)/.exec(versionText)
-  if (!match) throw new Error(`Could not parse npm version: ${versionText}`)
-  const [maj, min, pat] = match.slice(1).map(Number)
+  const versionText = (res.stdout ?? '').trim()
+  if (!isStrictSemver(versionText)) throw new Error(`Could not parse npm version as SemVer 2.0.0: ${versionText}`)
   console.log(`npm CLI version: ${versionText}`)
-  if (!(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)))) && !allowOldNpm) {
+  if (!isSemverGte(versionText, '11.5.1') && !allowOldNpm) {
     throw new Error(`npm >= 11.5.1 is required for npm Trusted Publishing (OIDC); found ${versionText}`)
   }
 }
@@ -75,6 +74,7 @@ function runCheckScript(args, extraArgs) {
     '--registry', args.registry, '--repository', args.repository, '--environment', args.environment,
     '--expected-ref', args.expectedRef, '--tag', args.tag,
     ...(args.packageJson ? ['--package-json', args.packageJson] : []),
+    ...(args.verifiedManifestSha256 ? ['--verified-manifest-sha256', args.verifiedManifestSha256] : []),
     ...args.allowedWorkflows.flatMap((w) => ['--workflow', w]),
     ...(isPrereleaseSemver(args.expectedVersion) ? ['--allow-prerelease'] : []),
     ...args.expectedCommits.flatMap((c) => ['--expected-commit', c]),
@@ -84,12 +84,27 @@ function runCheckScript(args, extraArgs) {
   return res
 }
 
-function preflightPackages(args, onlyPackage = null) {
-  const res = runCheckScript(args, ['--preflight-manifest', path.join(args.distDir, 'manifest.json'), ...(onlyPackage ? ['--package', onlyPackage] : [])])
-  if (res.status !== 0) throw new Error(`Preflight failed before npm upload: ${(res.stderr || res.stdout || '').trim()}`)
-  const plan = JSON.parse(res.stdout)
-  if (!Array.isArray(plan.publish) || !Array.isArray(plan.skip)) throw new Error(`Unexpected preflight output: ${res.stdout}`)
-  return plan
+async function preflightPackages(args, onlyPackage = null) {
+  const attempts = Math.max(1, args.conflictRetries)
+  const extra = [
+    '--preflight-manifest', path.join(args.distDir, 'manifest.json'),
+    '--allow-pending',
+    ...(onlyPackage ? ['--package', onlyPackage] : []),
+  ]
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const res = runCheckScript(args, extra)
+    if (res.status !== 0) throw new Error(`Preflight failed before npm upload: ${(res.stderr || res.stdout || '').trim()}`)
+    const plan = JSON.parse(res.stdout)
+    if (!Array.isArray(plan.publish) || !Array.isArray(plan.skip)) throw new Error(`Unexpected preflight output: ${res.stdout}`)
+    const pending = Array.isArray(plan.pending) ? plan.pending : []
+    if (pending.length === 0) return plan
+    if (attempt < attempts) {
+      console.warn(`npm publication metadata/attestations still pending for ${pending.join(', ')} (attempt ${attempt}/${attempts}); waiting...`)
+      await new Promise((r) => setTimeout(r, args.conflictRetryMs))
+      continue
+    }
+    throw new Error(`Preflight failed before npm upload: metadata/attestations still pending for ${pending.join(', ')} after ${attempts} attempts`)
+  }
 }
 
 const isPublishConflict = (stdout, stderr) => /EPUBLISHCONFLICT|cannot publish over the previously published versions|You cannot publish over/i.test(`${stdout}\n${stderr}`)
@@ -113,11 +128,12 @@ async function main() {
       expectedVersion: args.expectedVersion, expectedManifestSha256: args.expectedManifestSha256,
       expectedSourceCommit: args.expectedSourceCommit, expectLicense: true, targets: resolveTargets(args.packageJson),
     })
-    const plan = preflightPackages(args), byName = new Map(manifest.packages.map((p) => [p.name, p]))
+    args.verifiedManifestSha256 = sha256File(path.join(args.distDir, 'manifest.json'))
+    const plan = await preflightPackages(args), byName = new Map(manifest.packages.map((p) => [p.name, p]))
     for (const skipped of plan.skip) console.log(`skipping ${skipped}@${args.expectedVersion}: already published with matching SHA-512 integrity and provenance`)
     for (let i = 0; i < plan.publish.length; i += 1) {
       const pkgName = plan.publish[i]
-      if (i > 0 && preflightPackages(args, pkgName).skip.includes(pkgName)) {
+      if (i > 0 && (await preflightPackages(args, pkgName)).skip.includes(pkgName)) {
         console.log(`skipping ${pkgName}@${args.expectedVersion}: published concurrently with matching integrity`)
         continue
       }

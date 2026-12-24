@@ -9,7 +9,7 @@ const esbuild = require('esbuild')
 const { pythonCatalogSnapshot } = require('../test/python-catalog-snapshot.cjs')
 const {
   findChrome: findChromeShared,
-  goldenMetadataHex: goldenMetadataHexFromPath,
+  goldenOpaqueMetadataHex: goldenOpaqueMetadataHexFromPath,
   runBrowserSmokePage,
   serveStatic,
   withChromeSession,
@@ -27,8 +27,8 @@ if (configuredLiveEndpoint) {
 }
 const isCi = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true'
 
-function goldenMetadataHex() {
-  return goldenMetadataHexFromPath(path.join(root, '..', 'python', 'tests', 'fixtures', 'golden.json'))
+function goldenOpaqueMetadataHex() {
+  return goldenOpaqueMetadataHexFromPath(path.join(root, '..', 'python', 'tests', 'fixtures', 'golden.json'))
 }
 
 function modulePath(filePath) {
@@ -36,14 +36,14 @@ function modulePath(filePath) {
   return relative.startsWith('.') ? relative : `./${relative}`
 }
 
-function browserEntry(metadataHex, mode, expectedCatalogs) {
+function browserEntry(opaqueMetadataHex, mode, expectedCatalogs) {
   const useCustomLoader = mode === 'custom'
   return `
 import * as sdk from ${JSON.stringify(mode === 'package' ? '@bittensor/sdk' : modulePath(path.join(root, 'dist', 'browser.mjs')))}
 ${useCustomLoader ? `import * as wasmBindings from ${JSON.stringify(modulePath(path.join(root, 'dist', 'wasm', 'bittensor_core_wasm_bg.js')))}
 import wasmUrl from ${JSON.stringify(modulePath(path.join(root, 'dist', 'wasm', 'bittensor_core_wasm_bg.wasm')))}` : ''}
 
-const metadataHex = ${JSON.stringify(metadataHex)}
+const opaqueMetadataHex = ${JSON.stringify(opaqueMetadataHex)}
 const mnemonic = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 const mode = ${JSON.stringify(mode)}
 const useCustomLoader = ${JSON.stringify(useCustomLoader)}
@@ -108,7 +108,8 @@ try {
     }
   }
 
-  const metadata = hexToBytes(metadataHex)
+  const metadata = sdk.decodeOptionalOpaqueMetadata(hexToBytes(opaqueMetadataHex))
+  assert(metadata instanceof Uint8Array && metadata.length > 0, 'decoded golden metadata')
   const runtime = new sdk.Runtime(metadata, 419, 1, 42)
   assert(runtime.specVersion === 419, 'runtime spec version')
   assert(runtime.transactionVersion === 1, 'runtime transaction version')
@@ -553,7 +554,7 @@ try {
 }
 
 async function bundleBrowserEntry() {
-  const metadataHex = goldenMetadataHex()
+  const opaqueMetadataHex = goldenOpaqueMetadataHex()
   const snapshot = pythonCatalogSnapshot()
   const expectedCatalogs = { reads: snapshot.reads, intents: snapshot.intents }
   const customEntry = path.join(tmp, 'custom-entry.js')
@@ -562,9 +563,9 @@ async function bundleBrowserEntry() {
   const scope = path.join(tmp, 'node_modules', '@bittensor')
   fs.mkdirSync(scope, { recursive: true })
   fs.symlinkSync(root, path.join(scope, 'sdk'), 'dir')
-  fs.writeFileSync(customEntry, browserEntry(metadataHex, 'custom', expectedCatalogs))
-  fs.writeFileSync(defaultEntry, browserEntry(metadataHex, 'default', expectedCatalogs))
-  fs.writeFileSync(packageEntry, browserEntry(metadataHex, 'package', expectedCatalogs))
+  fs.writeFileSync(customEntry, browserEntry(opaqueMetadataHex, 'custom', expectedCatalogs))
+  fs.writeFileSync(defaultEntry, browserEntry(opaqueMetadataHex, 'default', expectedCatalogs))
+  fs.writeFileSync(packageEntry, browserEntry(opaqueMetadataHex, 'package', expectedCatalogs))
   const outdir = path.join(tmp, 'site')
   fs.mkdirSync(outdir, { recursive: true })
   await esbuild.build({

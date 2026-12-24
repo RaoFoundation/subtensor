@@ -22,6 +22,7 @@ on:
       - "vendor/**"
       - ".github/scripts/deploy/sdk-build-requirements.txt"
       - ".github/scripts/install-tool.sh"
+      - ".github/scripts/run-in-manylinux.sh"
       - ".github/scripts/sdk-build-key.py"
       - ".github/scripts/target-source-mtimes.py"
       - ".github/workflows/build-core-wheels.yml"
@@ -37,6 +38,7 @@ on:
       - "vendor/**"
       - ".github/scripts/deploy/sdk-build-requirements.txt"
       - ".github/scripts/install-tool.sh"
+      - ".github/scripts/run-in-manylinux.sh"
       - ".github/scripts/sdk-build-key.py"
       - ".github/scripts/target-source-mtimes.py"
       - ".github/workflows/build-core-wheels.yml"
@@ -74,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           inputs=$(python3 .github/scripts/sdk-build-key.py wheel)
-          workflows=$(cat .github/workflows/build-core-wheels.yml .github/workflows/check-core-wheels.yml .github/scripts/target-source-mtimes.py | sha256sum | cut -c1-16)
+          workflows=$(cat .github/workflows/build-core-wheels.yml .github/workflows/check-core-wheels.yml .github/scripts/run-in-manylinux.sh .github/scripts/target-source-mtimes.py | sha256sum | cut -c1-16)
           echo "marker=core-wheel-built-v1-${inputs#bittensor-core-wheel-v1-}-$workflows" >> "$GITHUB_OUTPUT"
 
   wheels:

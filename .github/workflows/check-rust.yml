@@ -256,6 +256,8 @@ jobs:
         run: cargo test --doc --workspace --all-features
       - name: cargo nextest run --workspace --all-features
         run: cargo nextest run --workspace --all-features
+      - name: Test bittensor-ts-native without pq-prover (darwin-x64 feature set)
+        run: cargo test --locked -p bittensor-ts-native --no-default-features --features ledger --lib unavailable_pq_prover_returns_crypto_error
       - name: Wait for the doc tests
         wait: [doc-tests]
       - name: Report test compiler cache

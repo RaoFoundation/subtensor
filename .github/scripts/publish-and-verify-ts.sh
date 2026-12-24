@@ -26,7 +26,9 @@ verify_args=(
   --wait-attempts 12
   --wait-interval-seconds 10
 )
-[[ "$TS_VERSION" == *-* ]] && verify_args+=(--allow-prerelease)
+if node "$scripts_dir/ts-dist-lib.cjs" semver prerelease "$TS_VERSION"; then
+  verify_args+=(--allow-prerelease)
+fi
 if [ -n "${EXPECTED_COMMIT:-}" ]; then
   pub_args+=(--expected-commit "$EXPECTED_COMMIT")
   verify_args+=(--expected-commit "$EXPECTED_COMMIT")

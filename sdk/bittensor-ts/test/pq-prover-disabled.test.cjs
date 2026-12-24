@@ -1,5 +1,6 @@
 'use strict'
 
+const assert = require('node:assert/strict')
 const test = require('node:test')
 const { assertPqProverDisabled } = require('../scripts/check-pq-prover-disabled.cjs')
 
@@ -16,7 +17,9 @@ test('pq-migration wrappers and native stubs reject cleanly when pqProverEnabled
     delete require.cache[key]
   }
 
+  const nativeCalls = []
   const stubReject = (name) => async () => {
+    nativeCalls.push(name)
     throw new Error(`[BITTENSOR_CORE:CRYPTO] PQ migration proving (${name}) is unavailable on this platform`)
   }
   const fakeNative = {
@@ -34,7 +37,8 @@ test('pq-migration wrappers and native stubs reject cleanly when pqProverEnabled
   try {
     const { CryptoError } = require(errorsPath)
     const pq = require(pqPath)
-    await assertPqProverDisabled({ native: fakeNative, sdk: pq, CryptoError })
+    await assertPqProverDisabled({ native: fakeNative, sdk: pq, CryptoError, nativeCalls })
+    assert.equal(nativeCalls.length, 6)
   } finally {
     for (const [key, entry] of saved.entries()) {
       if (entry) require.cache[key] = entry

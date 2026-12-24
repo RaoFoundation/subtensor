@@ -49,9 +49,9 @@ function parseCli(argv) {
 
 function resolveSdkScript(esbuildFrom, scriptName) {
   const candidates = [
+    path.resolve(__dirname, scriptName),
     esbuildFrom && path.resolve(esbuildFrom, 'scripts', scriptName),
     path.resolve(__dirname, '../../sdk/bittensor-ts/scripts', scriptName),
-    path.resolve(__dirname, scriptName),
   ].filter(Boolean)
   for (const p of candidates) {
     if (fs.existsSync(p)) return p
@@ -81,7 +81,7 @@ function runCommandAsync(command, args, options) {
   })
 }
 
-function buildBrowserSmokeEntry(specifier, metadataHex) {
+function buildBrowserSmokeEntry(specifier, opaqueMetadataHex) {
   return `
 import * as sdk from ${JSON.stringify(specifier)}
 const assert = (c, m) => { if (!c) throw new Error(m) }
@@ -93,7 +93,9 @@ const hexToBytes = (h) => Uint8Array.from({ length: h.length / 2 }, (_, i) => Nu
   assert(alice.verify(new TextEncoder().encode('smoke'), alice.sign(new TextEncoder().encode('smoke'))), 'sign/verify')
   assert(sdk.evaluatePolicy('protected.delay', { raw: '30s', block_time: 12 }) === 2, 'evaluatePolicy 30s')
   assert(sdk.evaluatePolicy('protected.delay', { raw: '42s', block_time: 12 }) === 4, 'evaluatePolicy 42s')
-  const rt = new sdk.Runtime(hexToBytes(${JSON.stringify(metadataHex)}), 419, 1, 42)
+  const metaBytes = sdk.decodeOptionalOpaqueMetadata(hexToBytes(${JSON.stringify(opaqueMetadataHex)}))
+  assert(metaBytes instanceof Uint8Array && metaBytes.length > 0, 'decodeOptionalOpaqueMetadata')
+  const rt = new sdk.Runtime(metaBytes, 419, 1, 42)
   const dec = rt.decodeCall(rt.composeCall('System', 'remark', { remark: new Uint8Array([1, 2, 3]) }))
   assert(dec.call_module === 'System' && dec.call_function === 'remark', 'runtime decode')
   window.__SDK_BROWSER_RESULT__ = { ok: true, address: alice.ss58Address }
@@ -101,12 +103,12 @@ const hexToBytes = (h) => Uint8Array.from({ length: h.length / 2 }, (_, i) => Nu
 `
 }
 
-async function runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, browserLib, specifier, label) {
+async function runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, specifier, label) {
   const outdir = path.join(consumerDir, `browser-dist-${label}`)
   const nestedDir = path.join(outdir, 'nested', 'route')
   fs.mkdirSync(nestedDir, { recursive: true })
   const entryPath = path.join(consumerDir, `browser-entry-${label}.mjs`)
-  fs.writeFileSync(entryPath, buildBrowserSmokeEntry(specifier, metadataHex))
+  fs.writeFileSync(entryPath, buildBrowserSmokeEntry(specifier, opaqueMetadataHex))
   await esbuild.build({
     entryPoints: [entryPath],
     bundle: true,
@@ -282,7 +284,7 @@ async function main() {
   const browserLib = require(resolveSdkScript(args['esbuild-from'], 'browser-smoke-lib.cjs'))
   const pqDisabledHelper = resolveSdkScript(args['esbuild-from'], 'check-pq-prover-disabled.cjs')
   const expectPq = platformAbi !== 'darwin-x64'
-  const metadataHex = browserLib.goldenMetadataHex(path.resolve(args['golden-json']))
+  const opaqueMetadataHex = browserLib.goldenOpaqueMetadataHex(path.resolve(args['golden-json']))
   const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-tarball-smoke-'))
   const cleanNodeEnv = { ...process.env }
   delete cleanNodeEnv.NAPI_RS_ENFORCE_VERSION_CHECK
@@ -326,7 +328,9 @@ const expectPq = ${JSON.stringify(expectPq)}
   const intent = sdk.IntentCall.transfer(alice.ss58Address, 100n)
   assert.deepEqual(new sdk.Policy({ maxSpendRao: 100n }).check(intent), [])
   assert.notDeepEqual(new sdk.Policy({ maxSpendRao: 50n }).check(intent), [])
-  const rt = new sdk.Runtime(Buffer.from(${JSON.stringify(metadataHex)}, 'hex'), 419, 1, 42)
+  const metaBytes = sdk.decodeOptionalOpaqueMetadata(Buffer.from(${JSON.stringify(opaqueMetadataHex)}, 'hex'))
+  assert.ok(metaBytes && metaBytes.length > 0)
+  const rt = new sdk.Runtime(metaBytes, 419, 1, 42)
   const dec = rt.decodeCall(rt.composeCall('System', 'remark', { remark: Buffer.from('ok') }))
   assert.equal(dec.call_module, 'System')
   assert.equal(dec.call_function, 'remark')
@@ -351,8 +355,8 @@ console.log('clean-tarball Node ESM smoke passed:', { binding: BINDING_VERSION }
 
     if (!args['skip-browser']) {
       const esbuild = require(args['esbuild-from'] ? require.resolve('esbuild', { paths: [path.resolve(args['esbuild-from'])] }) : require.resolve('esbuild'))
-      await runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, browserLib, '@bittensor/sdk', 'main')
-      await runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, browserLib, '@bittensor/sdk/browser', 'browser-subpath')
+      await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk', 'main')
+      await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk/browser', 'browser-subpath')
     }
     if (!args['skip-registry-test']) {
       await runAutoOptionalDependencyTest(distDir, manifest, platformAbi, args['stub-external-deps'])

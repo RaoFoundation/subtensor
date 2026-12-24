@@ -69,6 +69,7 @@ BUILDS = {
             "sdk/bittensor-core-py/pyproject.toml",
             ".github/workflows/bittensor-core-wheel.yml",
             ".github/scripts/install-tool.sh",
+            ".github/scripts/run-in-manylinux.sh",
             ".github/scripts/deploy/sdk-build-requirements.txt",
         ),
     ),

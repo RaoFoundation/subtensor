@@ -73,7 +73,9 @@ case "$mode" in
     check_max_version "GLIBC" "GLIBC_" "$max_glibc" "true" "$dynsym"
     check_max_version "GLIBCXX" "GLIBCXX_" "$max_glibcxx" "false" "$dynsym"
     check_max_version "CXXABI" "CXXABI_" "$max_cxxabi" "false" "$dynsym"
-    [ "$load_in_node" = "true" ] && load_enabled_addon "$addon"
+    if [ "$load_in_node" = "true" ]; then
+      load_enabled_addon "$addon"
+    fi
     ;;
 
   macho)
