@@ -326,14 +326,19 @@ class Identity(_ReadNamespace):
 
         Pins the read to a single block so `valid` reflects inclusive expiry
         (`expires_at is None or expires_at >= block`) at the exact block read.
+        With the `0x` address of a provider contract, asks its `personOf` at that
+        block instead of reading a row.
         """
 
     async def attestations_for_coldkeys(self, attester_ss58: str, coldkey_ss58s: list[str], *, block: Optional[int] = None) -> dict[str, Optional[Attestation]]:
-        """Personhood attestations for many coldkeys under one attester in one batched RPC.
+        """Personhood attestations for many coldkeys under one attester, batched at one block.
 
         Intended for validators that already hold `metagraph.coldkeys`: deduplicates
         the coldkey list, pins one block, and fetches every row in a single
         `query_batch` round-trip without re-fetching the subnet metagraph.
+        With the `0x` address of a provider contract, asks its `personOf` for the
+        same coldkeys at that block, up to 256 in one call, and raises if it does not
+        answer.
         """
 
     async def attester_attestations(self, attester_ss58: str, *, block: Optional[int] = None) -> list[dict]:
@@ -341,7 +346,8 @@ class Identity(_ReadNamespace):
 
         Scans `Personhood.Attestations` under the `attester_ss58` prefix at a
         pinned block so operators and auditors can inspect active attestations and
-        spot expired rows holding reclaimable deposits.
+        spot expired rows holding reclaimable deposits. A provider contract has no
+        rows to list, so its `0x` address is refused.
         """
 
     async def channel_commitment(self, netuid: int, mechid: int = 0, channel: int = 0, hotkey_ss58: Optional[str] = None, *, block: Optional[int] = None) -> Optional[ChannelCommitment]:
@@ -387,12 +393,15 @@ class Identity(_ReadNamespace):
         """The revealed (timelock-decrypted) commitment for a hotkey on a subnet, or None."""
 
     async def subnet_personhood(self, netuid: int, attester_ss58: str, *, block: Optional[int] = None) -> list[dict]:
-        """Personhood attestations for every neuron on a subnet in one batched storage RPC.
+        """Personhood attestations for every neuron on a subnet, batched at one block.
 
         Reads the subnet's neurons and fetches `Personhood.Attestations` for all
         distinct coldkeys in a single block-pinned `query_batch` round-trip. Each
         returned row carries `uid`, `hotkey`, `coldkey`, `valid`,
         `person_id` (`None` when unattested), and `expires_at`.
+        With the `0x` address of a provider contract, asks its `personOf` for the
+        same coldkeys at that block instead, up to 256 in one call. `expires_at` is
+        then always `None`, because the contract applies its own end dates.
         """
 
 class Leasing(_ReadNamespace):
