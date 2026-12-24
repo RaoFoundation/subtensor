@@ -193,11 +193,16 @@ fn gamma_burn_and_short_proceeds_are_immediate() {
             SubtensorModule::lending_buy_and_burn_deposited(n, proceeds, gamma::TAO.into(), true)
                 .unwrap();
         SubtensorModule::flow_cover(n, u64::from(fill), u64::from(proceeds), opened);
+        let credit = i128::from(u64::from(fill.min(proceeds)));
+        assert_eq!(FlowNet::<Test>::get(n), after_short + credit);
+        // Covers restore R immediately and do not enter reported U.
+        assert_eq!(mass(n), 0.0);
         assert_eq!(
-            FlowNet::<Test>::get(n),
-            after_short + i128::from(u64::from(fill.min(proceeds)))
+            SubtensorModule::credited_flow(n).2,
+            I96F32::from_num(after_short + credit)
         );
-        assert_eq!(mass(n), u64::from(fill) as f64);
+        System::set_block_number(System::block_number() + 1);
+        assert!(SubtensorModule::pending_short_covers(n) > 0);
     });
 }
 
@@ -739,8 +744,27 @@ fn registration_burn_and_cover_scales_are_independent() {
         assert_eq!(mass(net), 0.0);
         FlowCoverCapBps::<Test>::put(2500);
         SubtensorModule::flow_cover(net, 1000, 800, SubtensorModule::flow_clock());
-        assert_eq!(mass(net), 200.0);
-        assert_eq!(SubtensorModule::credited_flow(net).2, before.2);
+        // Cover scales to 25% of the remaining debit (200), restores R, and does not enter U.
+        assert_eq!(mass(net), 0.0);
+        assert_eq!(
+            SubtensorModule::credited_flow(net).2,
+            before.2 + I96F32::from_num(200)
+        );
+        System::set_block_number(System::block_number() + 1);
+        // One block of aging can round the pending cover by a rao.
+        let pending = SubtensorModule::pending_short_covers(net);
+        assert!(
+            (199..=200).contains(&pending),
+            "pending cover mass={pending}"
+        );
+        // Values above 10_000 bps still cannot credit more than 100% of the remaining debit.
+        FlowCoverCapBps::<Test>::put(20_000);
+        let mid = SubtensorModule::credited_flow(net);
+        SubtensorModule::flow_cover(net, 500, 100, SubtensorModule::flow_clock());
+        assert_eq!(
+            SubtensorModule::credited_flow(net).2,
+            mid.2 + I96F32::from_num(100)
+        );
     });
 }
 
@@ -1059,6 +1083,12 @@ fn gamma_emission_conversion_and_mint_with_stake_leave_no_withdrawable_stake() {
         UnconvertedGammaEmission::<Test>::insert(src, target, AlphaBalance::from(gamma::TAO));
         SubtensorModule::start_flow();
         FlowBurnBonusBps::<Test>::put(5_000);
+        // Seed pending inflows on the source: emission conversion must lower R without
+        // retiring U.withheld (emission alpha was never flow_buy-funded).
+        SubtensorModule::flow_buy(src, gamma::TAO.into());
+        let (_, u_before, r_before) = SubtensorModule::credited_flow(src);
+        assert_eq!(r_before, I96F32::default());
+        assert!(u_before > U64F64::default());
 
         let stake_before = SubtensorModule::total_coldkey_alpha_on_subnet(&owner, target);
         assert_ok!(SubtensorModule::mint_gamma_emission_share(src, target));
@@ -1067,11 +1097,20 @@ fn gamma_emission_conversion_and_mint_with_stake_leave_no_withdrawable_stake() {
             SubtensorModule::total_coldkey_alpha_on_subnet(&owner, target),
             stake_before
         );
-        assert!(SubtensorModule::credited_flow(src).0 < 0);
+        let (src_n, src_u, src_r) = SubtensorModule::credited_flow(src);
+        assert!(src_n < i128::from(gamma::TAO));
+        // Block-author fee settlement may retire a tiny LIFO slice of U; the sale
+        // principal itself must not.
+        assert!(src_u.to_num::<f64>() > u_before.to_num::<f64>() * 0.99);
+        assert!(src_r < I96F32::default());
         let (target_n, target_u, _) = SubtensorModule::credited_flow(target);
         assert!(target_n > 0);
         assert_eq!(target_u, U64F64::default());
         assert!(GammaDeposits::<Test>::get(target, hotkey).is_some());
+
+        // Clear leftover seeded U so the stake-mint half still starts from a clean mass.
+        SubtensorModule::flow_sell(src, src_u.saturating_to_num::<u64>().into());
+        assert_eq!(mass(src), 0.0);
 
         // Minting gamma with stake retires U via burn_alpha, leaves zero stake, and adds no second principal.
         let a = U256::from(3);
@@ -1108,6 +1147,69 @@ fn gamma_emission_conversion_and_mint_with_stake_leave_no_withdrawable_stake() {
             moved_gamma
         ));
         assert_eq!(SubtensorModule::credited_flow(src), after);
+    });
+}
+
+// PROTECTED_REGRESSION: circular emission-funded gamma cannot mint credited flow from
+// pending inflows; changes require explicit human approval.
+#[test]
+fn circular_gamma_emission_cannot_mint_credited_flow_from_pending_inflows() {
+    use subtensor_swap_interface::SwapHandler;
+    new_test_ext(1).execute_with(|| {
+        let a = gamma::gamma_subnet();
+        let b = gamma::gamma_subnet();
+        // Deep pools keep sequential A→B then B→A price impact negligible.
+        let deep_rao = 100_000 * gamma::TAO;
+        for net in [a, b] {
+            setup_reserves(
+                net,
+                TaoBalance::from(deep_rao),
+                AlphaBalance::from(deep_rao),
+            );
+            let spot = <Test as Config>::SwapInterface::current_alpha_price(net);
+            SubnetFastMovingPrice::<Test>::insert(net, spot);
+            SubnetGammaEmissionWhitelisted::<Test>::insert(net, true);
+            let owner = SubnetOwner::<Test>::get(net);
+            let hotkey = SubnetOwnerHotkey::<Test>::get(net);
+            assert_ok!(SubtensorModule::create_account_if_non_existent(
+                &owner, &hotkey
+            ));
+        }
+        // Enough emission alpha that each sale realizes about 100 TAO of proceeds.
+        let pending = 100 * gamma::TAO;
+        let sell = AlphaBalance::from(pending);
+        UnconvertedGammaEmission::<Test>::insert(a, b, sell);
+        UnconvertedGammaEmission::<Test>::insert(b, a, sell);
+        SubtensorModule::start_flow();
+        // Both subnets have 100 TAO of pending inflows. Under the old flow_out source
+        // debit, circular gamma conversion left each with about +100 credited flow.
+        SubtensorModule::flow_buy(a, pending.into());
+        SubtensorModule::flow_buy(b, pending.into());
+        assert_eq!(SubtensorModule::credited_flow(a).2, I96F32::default());
+        assert_eq!(SubtensorModule::credited_flow(b).2, I96F32::default());
+        let u_a = SubtensorModule::credited_flow(a).1;
+        let u_b = SubtensorModule::credited_flow(b).1;
+
+        assert_ok!(SubtensorModule::mint_gamma_emission_share(a, b));
+        assert_ok!(SubtensorModule::mint_gamma_emission_share(b, a));
+
+        let (n_a, after_u_a, r_a) = SubtensorModule::credited_flow(a);
+        let (n_b, after_u_b, r_b) = SubtensorModule::credited_flow(b);
+        // Pending inflows stay (aside from tiny author-fee LIFO). Credited flow nets
+        // near zero — never a free +pending mint from circular gamma.
+        assert!(after_u_a.to_num::<f64>() > u_a.to_num::<f64>() * 0.99);
+        assert!(after_u_b.to_num::<f64>() > u_b.to_num::<f64>() * 0.99);
+        let ra = r_a.to_num::<i128>();
+        let rb = r_b.to_num::<i128>();
+        let fee_band = pending as i128 / 100; // 1 TAO on a 100 TAO round trip
+        assert!(
+            ra.abs() <= fee_band,
+            "subnet A circular gamma moved R to {ra} (N={n_a}); old bug was ~+{pending}"
+        );
+        assert!(
+            rb.abs() <= fee_band,
+            "subnet B circular gamma moved R to {rb} (N={n_b}); old bug was ~+{pending}"
+        );
     });
 }
 
