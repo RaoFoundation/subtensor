@@ -278,39 +278,54 @@ jobs:
           # removal cleanly (older commits stay ts_needed=false).
           ts_version=""
           ts_needed=false
-          if [ "$ENABLE_NPM_PUBLISH" = "true" ] && gh api -H "Accept: application/vnd.github.raw+json" \
+          if [ "$ENABLE_NPM_PUBLISH" = "true" ]; then
+            ts_pkg_status=0
+            gh api -H "Accept: application/vnd.github.raw+json" \
               "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-ts/package.json?ref=${release_sha}" \
-              > /tmp/release-ts-package.json 2>/dev/null; then
-            ts_pub_access=$(jq -r '.publishConfig.access // ""' /tmp/release-ts-package.json)
-            if [ "$ts_pub_access" = "public" ]; then
-              ts_version=$(jq -er '.version' /tmp/release-ts-package.json)
-              [[ "$ts_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-                || { echo "TS SDK version at $release_sha is not stable X.Y.Z: $ts_version"; exit 1; }
-              echo "ts_version=$ts_version" >> "$GITHUB_OUTPUT"
-              if [ "$release_needed" = true ]; then
-                ts_status=0
-                python3 .github/scripts/check-ts-release.py --version "$ts_version" --repository "$GITHUB_REPOSITORY" || ts_status=$?
-                if [ "$ts_status" -eq 0 ]; then
-                  echo "Stable TypeScript packages are already complete on npm."
-                  ts_needed=false
-                else
-                  ts_needed=true
-                fi
-              elif python3 .github/scripts/check-ts-release.py --version "$ts_version" --repository "$GITHUB_REPOSITORY"; then
-                echo "Stable TypeScript packages are complete on npm."
-                ts_needed=false
+              > /tmp/release-ts-package.json 2> /tmp/release-ts-package.err || ts_pkg_status=$?
+            if [ "$ts_pkg_status" -ne 0 ]; then
+              if grep -q 'HTTP 404' /tmp/release-ts-package.err; then
+                echo "Release commit $release_sha predates sdk/bittensor-ts/package.json; skipping npm check."
+              elif [ "$release_needed" = false ] && [ "$python_needed" = true ]; then
+                echo "::warning::Could not read sdk/bittensor-ts/package.json at $release_sha; continuing so Python retry is not blocked."
               else
-                ts_status=$?
-                if [ "$ts_status" -eq 1 ]; then
-                  echo "Stable TypeScript npm publication is incomplete; dispatch this workflow to retry it."
-                  ts_needed=true
-                else
-                  echo "npm registry could not provide authoritative release state."
-                  exit "$ts_status"
-                fi
+                cat /tmp/release-ts-package.err >&2
+                exit 1
               fi
             else
-              echo "Release commit $release_sha does not declare publishConfig.access=public; skipping npm check."
+              ts_pub_access=$(jq -r '.publishConfig.access // ""' /tmp/release-ts-package.json)
+              if [ "$ts_pub_access" = "public" ]; then
+                ts_version=$(jq -er '.version' /tmp/release-ts-package.json)
+                [[ "$ts_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+                  || { echo "TS SDK version at $release_sha is not stable X.Y.Z: $ts_version"; exit 1; }
+                echo "ts_version=$ts_version" >> "$GITHUB_OUTPUT"
+                if [ "$release_needed" = true ]; then
+                  ts_status=0
+                  python3 .github/scripts/check-ts-release.py --version "$ts_version" --repository "$GITHUB_REPOSITORY" || ts_status=$?
+                  if [ "$ts_status" -eq 0 ]; then
+                    echo "Stable TypeScript packages are already complete on npm."
+                    ts_needed=false
+                  else
+                    ts_needed=true
+                  fi
+                elif python3 .github/scripts/check-ts-release.py --version "$ts_version" --repository "$GITHUB_REPOSITORY"; then
+                  echo "Stable TypeScript packages are complete on npm."
+                  ts_needed=false
+                else
+                  ts_status=$?
+                  if [ "$ts_status" -eq 1 ]; then
+                    echo "Stable TypeScript npm publication is incomplete; dispatch this workflow to retry it."
+                    ts_needed=true
+                  elif [ "$python_needed" = true ]; then
+                    echo "::warning::npm registry could not provide authoritative release state; continuing so Python retry is not blocked."
+                  else
+                    echo "npm registry could not provide authoritative release state."
+                    exit "$ts_status"
+                  fi
+                fi
+              else
+                echo "Release commit $release_sha does not declare publishConfig.access=public; skipping npm check."
+              fi
             fi
           fi
 
@@ -903,21 +918,41 @@ jobs:
         with:
           node-version: 24
 
+      - name: Decide whether to upload
+        id: state
+        env:
+          TS_VERSION: ${{ needs.check.outputs.ts_version }}
+        run: |
+          set -euo pipefail
+          should_upload=true
+          if python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" --repository "$GITHUB_REPOSITORY"; then
+            echo "@bittensor/sdk $TS_VERSION and all 4 platform packages are already on npm."
+            should_upload=false
+          else
+            status=$?
+            [ "$status" -eq 1 ] || exit "$status"
+          fi
+          echo "should_upload=$should_upload" >> "$GITHUB_OUTPUT"
+
       - name: Download the built distribution
+        if: steps.state.outputs.should_upload == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ts-dist
           path: ts-dist
 
       - name: Publish to npm
+        if: steps.state.outputs.should_upload == 'true'
         env:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION"
+            --expected-version "$TS_VERSION" \
+            --repository "$GITHUB_REPOSITORY"
 
       - name: Verify complete publication on npm
+        if: steps.state.outputs.should_upload == 'true'
         env:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
         run: |

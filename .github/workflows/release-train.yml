@@ -1210,7 +1210,9 @@ jobs:
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir rc-ts-dist \
             --expected-version "$RC_VERSION" \
-            --tag next
+            --tag next \
+            --repository "$GITHUB_REPOSITORY" \
+            --environment testnet
 
   # ------------------------------------------------------------------
   # Stage 3: mainnet — the human gate, approved once.
@@ -1956,7 +1958,8 @@ jobs:
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION"
+            --expected-version "$TS_VERSION" \
+            --repository "$GITHUB_REPOSITORY"
 
       - name: Verify complete publication on npm
         if: steps.state.outputs.should_upload == 'true'

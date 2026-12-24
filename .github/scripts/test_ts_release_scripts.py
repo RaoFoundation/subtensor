@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from functools import lru_cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,28 @@ def _load_check_ts_release():
     return module
 
 
+@lru_cache(maxsize=4)
+def _make_cert_b64(environment: str) -> str:
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Path(tmp) / "ext.cnf"
+        cfg.write_text(
+            "[req]\ndistinguished_name=dn\nx509_extensions=ext\n"
+            "[dn]\nCN=test\n"
+            f"[ext]\n1.3.6.1.4.1.57264.1.23=ASN1:UTF8String:{environment}\n"
+        )
+        der = subprocess.check_output(
+            [
+                "openssl", "req", "-x509", "-newkey", "ec",
+                "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                "-nodes", "-keyout", str(Path(tmp) / "k.pem"),
+                "-subj", "/CN=test", "-days", "1",
+                "-config", str(cfg), "-outform", "DER",
+            ],
+            stderr=subprocess.DEVNULL,
+        )
+        return base64.b64encode(der).decode("ascii")
+
+
 def _make_npm_responses(
     packages: tuple[str, ...],
     version: str,
@@ -39,8 +62,10 @@ def _make_npm_responses(
     repository: str = "RaoFoundation/subtensor",
     workflow: str = "release-train.yml",
     ref: str = "refs/heads/main",
+    environment: str = "mainnet",
     tamper_digest: bool = False,
 ) -> dict[str, dict]:
+    cert_b64 = _make_cert_b64(environment)
     responses: dict[str, dict] = {}
     for pkg in packages:
         raw_digest = hashlib.sha512(f"{pkg}@{version}".encode()).digest()
@@ -79,7 +104,10 @@ def _make_npm_responses(
             "attestations": [
                 {
                     "predicateType": "https://slsa.dev/provenance/v1",
-                    "bundle": {"dsseEnvelope": {"payload": payload}},
+                    "bundle": {
+                        "verificationMaterial": {"certificate": {"rawBytes": cert_b64}},
+                        "dsseEnvelope": {"payload": payload},
+                    },
                 }
             ]
         }
@@ -92,6 +120,11 @@ class TestTsReleaseScripts(unittest.TestCase):
         present = _make_npm_responses(mod.PACKAGES, "0.1.0")
         verified = mod.check_release(version="0.1.0", get_json=present.get)
         self.assertEqual(len(verified), 5)
+
+        single = mod.check_release(
+            version="0.1.0", packages=("@bittensor/sdk",), get_json=present.get
+        )
+        self.assertEqual(single, ["@bittensor/sdk@0.1.0"])
 
         partial = dict(present)
         partial.pop("https://registry.npmjs.org/@bittensor%2Fsdk/0.1.0")
@@ -119,12 +152,19 @@ class TestTsReleaseScripts(unittest.TestCase):
         with self.assertRaises(mod.IncompleteRelease):
             mod.check_release(version="0.1.0", get_json=wrong_ref.get)
 
+        wrong_env = _make_npm_responses(mod.PACKAGES, "0.1.0", environment="testnet")
+        with self.assertRaises(mod.IncompleteRelease):
+            mod.check_release(version="0.1.0", get_json=wrong_env.get)
+
         with self.assertRaises(ValueError):
             mod.check_release(version="0.1.0-rc.1", get_json=present.get)
 
-        rc_present = _make_npm_responses(mod.PACKAGES, "0.1.0-rc.1")
+        rc_present = _make_npm_responses(mod.PACKAGES, "0.1.0-rc.1", environment="testnet")
         verified_rc = mod.check_release(
-            version="0.1.0-rc.1", allow_prerelease=True, get_json=rc_present.get
+            version="0.1.0-rc.1",
+            environment="testnet",
+            allow_prerelease=True,
+            get_json=rc_present.get,
         )
         self.assertEqual(len(verified_rc), 5)
 

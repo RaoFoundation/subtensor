@@ -34,6 +34,8 @@ function parseArgs(argv) {
     distDir: null,
     expectedVersion: null,
     tag: null,
+    repository: null,
+    environment: 'mainnet',
     npmBin: 'npm',
     dryRun: false,
     allowOldNpm: false,
@@ -48,6 +50,12 @@ function parseArgs(argv) {
         break
       case '--tag':
         args.tag = argv[++i]
+        break
+      case '--repository':
+        args.repository = argv[++i]
+        break
+      case '--environment':
+        args.environment = argv[++i]
         break
       case '--npm-bin':
         args.npmBin = argv[++i]
@@ -227,9 +235,27 @@ function main() {
     if (remoteIntegrity !== null) {
       const localIntegrity = sha512SriFile(tarballPath)
       if (remoteIntegrity !== localIntegrity) {
-        throw new Error(
-          `Refusing to skip ${spec}: published dist.integrity (${remoteIntegrity}) != local tarball (${localIntegrity})`,
-        )
+        if (!args.repository) {
+          throw new Error(
+            `Refusing to skip ${spec}: published dist.integrity (${remoteIntegrity}) != local tarball (${localIntegrity})`,
+          )
+        }
+        const checkArgs = [
+          path.join(__dirname, 'check-ts-release.py'),
+          '--version', entry.version,
+          '--package', entry.name,
+          '--repository', args.repository,
+          '--environment', args.environment,
+        ]
+        if (entry.version.includes('-')) checkArgs.push('--allow-prerelease')
+        const att = spawnSync('python3', checkArgs, { encoding: 'utf8' })
+        if (att.status !== 0) {
+          throw new Error(
+            `Refusing to skip ${spec}: published dist.integrity (${remoteIntegrity}) != local tarball (${localIntegrity}) and attestation check failed: ${(att.stderr || att.stdout || '').trim()}`,
+          )
+        }
+        console.log(`skipping ${spec}: already published on npm with valid trusted-publisher attestation`)
+        continue
       }
       console.log(`skipping ${spec}: already published on npm with matching dist.integrity`)
       continue

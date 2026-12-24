@@ -58,8 +58,13 @@ jobs:
         id: meta
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
         run: |
           set -euo pipefail
+          if [ "$DRY_RUN" != "true" ] && [ "$ENABLE_NPM_PUBLISH" != "true" ]; then
+            echo "ENABLE_NPM_PUBLISH is not true; set dry_run=true to test without publishing"
+            exit 1
+          fi
           if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "publish-ts-stable only publishes from main (use dry_run=true to test a branch)"
             exit 1
@@ -250,21 +255,41 @@ jobs:
         with:
           node-version: 24
 
+      - name: Decide whether to upload
+        id: state
+        env:
+          TS_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          should_upload=true
+          if python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" --repository "$GITHUB_REPOSITORY"; then
+            echo "@bittensor/sdk $TS_VERSION and all 4 platform packages are already on npm."
+            should_upload=false
+          else
+            status=$?
+            [ "$status" -eq 1 ] || exit "$status"
+          fi
+          echo "should_upload=$should_upload" >> "$GITHUB_OUTPUT"
+
       - name: Download the built distribution
+        if: steps.state.outputs.should_upload == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: stable-ts-dist
           path: ts-dist
 
       - name: Publish to npm
+        if: steps.state.outputs.should_upload == 'true'
         env:
           TS_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION"
+            --expected-version "$TS_VERSION" \
+            --repository "$GITHUB_REPOSITORY"
 
       - name: Verify complete publication on npm
+        if: steps.state.outputs.should_upload == 'true'
         env:
           TS_VERSION: ${{ needs.plan.outputs.version }}
         run: |

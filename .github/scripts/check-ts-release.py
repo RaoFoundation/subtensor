@@ -2,7 +2,7 @@
 """Check whether the complete, attested @bittensor/sdk release exists on npm.
 
 Exit codes (matching check-python-release.py):
-  0  all 5 packages exist at the requested version with matching provenance
+  0  all required packages exist at the requested version with matching provenance
   1  one or more packages are missing or lack matching trusted-publisher attestation
   2  invalid version or registry/network error
 """
@@ -15,6 +15,7 @@ import binascii
 import http.client
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -41,6 +42,7 @@ PUBLISHER_WORKFLOWS = (
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 SLSA_PREDICATE = "https://slsa.dev/provenance/v1"
 GH_BUILD_TYPE = "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1"
+FULCIO_ENV_OID = "1.3.6.1.4.1.57264.1.23"
 MAX_RESPONSE_SIZE = 10 * 1024 * 1024
 
 
@@ -92,6 +94,54 @@ def _sha512_hex_from_integrity(integrity: Any) -> str | None:
     return raw.hex()
 
 
+def _extract_cert_environment(bundle: dict[str, Any]) -> str | None:
+    vm = bundle.get("verificationMaterial")
+    if not isinstance(vm, dict):
+        return None
+    cert_b64 = None
+    cert = vm.get("certificate")
+    if isinstance(cert, dict) and isinstance(cert.get("rawBytes"), str):
+        cert_b64 = cert["rawBytes"]
+    else:
+        chain = vm.get("x509CertificateChain")
+        certs = chain.get("certificates") if isinstance(chain, dict) else None
+        if isinstance(certs, list) and certs and isinstance(certs[0], dict):
+            raw = certs[0].get("rawBytes")
+            if isinstance(raw, str):
+                cert_b64 = raw
+    if not cert_b64:
+        return None
+    try:
+        der = base64.b64decode(cert_b64, validate=True)
+        out = subprocess.check_output(
+            ["openssl", "asn1parse", "-inform", "DER"],
+            input=der,
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8", errors="strict")
+    except (ValueError, binascii.Error, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    lines = out.splitlines()
+    for idx, line in enumerate(lines):
+        if f":{FULCIO_ENV_OID}" not in line or idx + 1 >= len(lines):
+            continue
+        next_line = lines[idx + 1]
+        if "[HEX DUMP]:" not in next_line:
+            continue
+        hex_val = next_line.split("[HEX DUMP]:", 1)[1].strip()
+        try:
+            inner = subprocess.check_output(
+                ["openssl", "asn1parse", "-inform", "DER"],
+                input=bytes.fromhex(hex_val),
+                stderr=subprocess.DEVNULL,
+            ).decode("utf-8", errors="strict")
+        except (ValueError, subprocess.SubprocessError, UnicodeDecodeError):
+            return None
+        match = re.search(r"UTF8STRING\s+:(.*)", inner)
+        if match:
+            return match.group(1)
+    return None
+
+
 def _matching_provenance_attestation(
     attestations_doc: dict[str, Any],
     *,
@@ -101,6 +151,7 @@ def _matching_provenance_attestation(
     repository: str,
     workflows: tuple[str, ...],
     ref: str,
+    environment: str,
 ) -> bool:
     attestations = attestations_doc.get("attestations")
     if not isinstance(attestations, list):
@@ -111,8 +162,13 @@ def _matching_provenance_attestation(
     for entry in attestations:
         if not isinstance(entry, dict) or entry.get("predicateType") != SLSA_PREDICATE:
             continue
+        bundle = entry.get("bundle")
+        if not isinstance(bundle, dict):
+            continue
+        if _extract_cert_environment(bundle) != environment:
+            continue
         try:
-            encoded = entry["bundle"]["dsseEnvelope"]["payload"]
+            encoded = bundle["dsseEnvelope"]["payload"]
             statement = json.loads(base64.b64decode(encoded, validate=True))
         except (
             KeyError,
@@ -163,6 +219,8 @@ def check_release(
     repository: str = "RaoFoundation/subtensor",
     workflows: tuple[str, ...] = PUBLISHER_WORKFLOWS,
     ref: str = "refs/heads/main",
+    environment: str = "mainnet",
+    packages: tuple[str, ...] = PACKAGES,
     allow_prerelease: bool = False,
     registry: str = "https://registry.npmjs.org",
     get_json: Callable[[str], dict[str, Any] | None] = fetch_json,
@@ -175,7 +233,7 @@ def check_release(
     base = registry.rstrip("/")
     missing: list[str] = []
     verified: list[str] = []
-    for package in PACKAGES:
+    for package in packages:
         encoded_pkg = quote(package, safe="@")
         encoded_ver = quote(version, safe="")
         url = f"{base}/{encoded_pkg}/{encoded_ver}"
@@ -204,6 +262,7 @@ def check_release(
             repository=repository,
             workflows=workflows,
             ref=ref,
+            environment=environment,
         ):
             raise IncompleteRelease(
                 f"{package}@{version} has no matching trusted-publisher attestation"
@@ -223,6 +282,8 @@ def main() -> int:
     parser.add_argument("--repository", default="RaoFoundation/subtensor")
     parser.add_argument("--workflow", action="append", dest="workflows")
     parser.add_argument("--ref", default="refs/heads/main")
+    parser.add_argument("--environment", default="mainnet")
+    parser.add_argument("--package", action="append", dest="packages")
     parser.add_argument(
         "--allow-prerelease",
         action="store_true",
@@ -231,12 +292,15 @@ def main() -> int:
     parser.add_argument("--registry", default="https://registry.npmjs.org")
     args = parser.parse_args()
     workflows = tuple(args.workflows) if args.workflows else PUBLISHER_WORKFLOWS
+    packages = tuple(args.packages) if args.packages else PACKAGES
     try:
         verified = check_release(
             version=args.version,
             repository=args.repository,
             workflows=workflows,
             ref=args.ref,
+            environment=args.environment,
+            packages=packages,
             allow_prerelease=args.allow_prerelease,
             registry=args.registry,
         )
