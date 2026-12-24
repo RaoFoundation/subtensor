@@ -23,6 +23,15 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v603',
+    date: 'Proposed',
+    title: 'Stake-gated off-chain account messaging',
+    summary:
+      'Adds on-chain messaging space configuration, ProxyType::Messaging delegation, MessagingRuntimeApi, an opt-in node statement store with gossip and Negentropy sync, and Python/TypeScript SDK support. ' +
+      'Raises the runtime spec from 602 to 603 and pairs Python SDK 11.3.18 / bittensor-core 0.1.25.',
+    href: '/releases/v603-upgrade',
+  },
+  {
     tag: 'v602',
     date: 'Proposed',
     title: 'Direct basket redemption and runtime fixes',
