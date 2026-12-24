@@ -492,6 +492,7 @@ where
                 )
                 .map_err(|error| ServiceError::Application(error.into()))?,
             );
+            let statement_peers = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
             if let Some(gossip_rx) = store.take_gossip_rx() {
                 task_manager.spawn_handle().spawn(
                     "network-statement-gossip",
@@ -501,6 +502,7 @@ where
                         sync_service.clone(),
                         store.clone(),
                         gossip_rx,
+                        statement_peers.clone(),
                     ),
                 );
             }
@@ -513,6 +515,7 @@ where
                     network.clone(),
                     sync_service.clone(),
                     sync_inbound,
+                    statement_peers,
                 ),
             );
             let sync_maint = sync_service.clone();

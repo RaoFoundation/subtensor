@@ -437,8 +437,6 @@ pub mod pallet {
     pub const MESSAGING_BUDGET_PER_TAO: u64 = 256 * 1024;
     /// Maximum per-account storage budget (64 MiB, reached at 256 TAO).
     pub const MESSAGING_BUDGET_CAP: u64 = 64 * 1024 * 1024;
-    /// Minimum storage budget for an account meeting `MESSAGING_MIN_STAKE` (256 KiB).
-    pub const MESSAGING_BUDGET_FLOOR: u64 = 256 * 1024;
     /// Storage budget floor for a registered neuron on any active subnet (1 MiB).
     pub const MESSAGING_BUDGET_NEURON: u64 = 1024 * 1024;
     /// Maximum number of channels per public messaging space.

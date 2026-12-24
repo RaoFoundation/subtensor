@@ -3,7 +3,7 @@ title: Statement store and node RPC
 description: Running the statement store, gossip, Negentropy sync, and JSON-RPC on node-subtensor.
 ---
 
-The statement store is an opt-in subsystem in `node-subtensor`. See [Account messaging protocol](/docs/messaging/protocol) for the wire format, on-chain authority, and encryption rules.
+The statement store is an opt-in subsystem in `node-subtensor` (disabled by default; run it on RPC/relay nodes rather than block-producing validators). See [Account messaging protocol](/docs/messaging/protocol) for the wire format, on-chain authority, and encryption rules.
 
 ## CLI flags
 
@@ -11,7 +11,7 @@ The statement store is an opt-in subsystem in `node-subtensor`. See [Account mes
 | --- | --- | --- |
 | `--enable-statement-store` | `false` | Enables the statement store, gossip, sync, and `statement_*` RPC methods. |
 | `--statement-archive` | `false` | Retains expired statements and removal tombstones past 30 days. |
-| `--statement-max-gib <GIB>` | `16` | Maximum disk cap on non-archive full nodes. |
+| `--statement-max-gib <GIB>` | `16` | Maximum logical statement bytes on non-archive full nodes (~3–4× physical disk with DB indexes). |
 
 ## Storage and admission
 
@@ -24,15 +24,15 @@ Admission evaluates each statement in order:
 3. Finalized `messaging_can_sign(author, signer)` check (`author == signer`, or zero-delay `ProxyType::Messaging` proxy).
 4. Space, channel, `PostRule`, moderator, ban, and removal checks at the finalized block.
 5. Under the store's writer lock: re-check duplicate, disk horizon (strictly above local horizon on non-archive nodes), ban/removal, replaceable slot (`(time, hash)` strictly greater), and per-author or `1 MiB` per-space moderation budget tail trim.
-6. Per-quota token bucket (`capacity = budget + 64 KiB + 256 B`, `refill = max(1 KiB/s, budget / 86_400)` bytes/s) charged on admitted statements across all ingress sources, followed by atomic commit.
+6. Per-quota token bucket (`capacity = budget + 64 KiB + 256 B`, `refill = budget / 86_400` bytes/s for accounts and `1 MiB / 3_600` bytes/s for per-space moderation) charged on admitted statements across all ingress sources, followed by atomic commit on a dedicated writer thread (reserving half the queue for local RPC submits).
 7. Global disk cap enforcement on non-archive nodes by evicting oldest `(time, hash)` entries and advancing the disk horizon.
 
 A background sweep runs every 30 seconds (paused during major block sync) against the finalized block to expire aged statements (or age archive bytes out of active quotas), incrementally sweep up to 256 authors per tick directly from quota-index metadata (removing statements from revoked messaging proxies, dissolved spaces, removed channels, departed moderators, or accounts failing `PostRule`), and trim accounts whose stake budget decreased.
 
 ## Gossip and sync
 
-- **Live gossip** runs over `/<genesis>/statement/1` in [`node/src/statement_gossip.rs`](/code/node/src/statement_gossip.rs), with a 65,536-hash per-peer known ring, a `32 MiB` / `4,096`-statement pending queue cap, a 256 statements/s per-peer limiter (burst 1,024), and immediate propagation on local admission in chunks of at most 256 statements. `malformed` statements penalize peer reputation; `unauthorized` keeps the per-statement cost; `known` and other `refused` outcomes refund it.
-- **Set reconciliation** runs Negentropy over `/<genesis>/statements-sync/1` ([`node/src/statement_sync.rs`](/code/node/src/statement_sync.rs)) using inclusive millisecond `(time_ms, hash)` bounds, clamped to any local disk horizon. Each reconciliation request enforces a 65,536-entry snapshot cap during index iteration (~2.5 MiB max per request) and returns `RangeTooLarge` when exceeded; initiators subdivide oversized or stalled ranges (by timestamp midpoint, then 256-bit hash midpoint for dense same-millisecond bursts, capped at 256 splits per slice). Nodes run an initial catch-up pass in 6-hour slices across rotating peers with a 30-second per-range budget, counting only newly admitted statements toward progress, then a 60-second recent-hour pass plus one rolling 6-hour slice per minute across the active window. Both gossip and sync pause during major block sync.
+- **Live gossip** runs over `/<genesis>/statement/1` in [`node/src/statement_gossip.rs`](/code/node/src/statement_gossip.rs), with an 8,192-hash per-peer known ring, a `32 MiB` / `2,048`-statement pending queue cap, a 256 statements/s per-peer limiter (burst 1,024), and per-peer bounded outbound queues (8 chunks of up to `128 KiB` each, 2-second async send timeout, disconnecting slow peers). `malformed` statements penalize peer reputation; `unauthorized` keeps the per-statement cost; `known` and other `refused` outcomes refund it.
+- **Set reconciliation** runs Negentropy over `/<genesis>/statements-sync/1` ([`node/src/statement_sync.rs`](/code/node/src/statement_sync.rs)) only against peers with an active `/statement/1` substream, using inclusive millisecond `(time_ms, hash)` bounds clamped to any local disk horizon and per-peer inbound rate/byte budgets. Each reconciliation request enforces a 65,536-entry snapshot cap during index iteration (~2.5 MiB max per request) and returns `RangeTooLarge` when exceeded; initiators subdivide oversized or stalled ranges (by timestamp midpoint, then 256-bit hash midpoint for dense same-millisecond bursts, capped at 256 splits per slice). Nodes run an initial catch-up pass in 6-hour slices across rotating peers with a 30-second per-range budget, counting only newly admitted statements toward progress, then a 60-second recent-hour pass plus one rolling 6-hour slice per minute across the active window. Both gossip and sync pause during major block sync.
 
 ## JSON-RPC
 

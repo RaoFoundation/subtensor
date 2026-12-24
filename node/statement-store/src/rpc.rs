@@ -1,6 +1,6 @@
 //! JSON-RPC API (`statement_submit`, `statement_read`, `statement_subscribe`, `statement_status`).
 
-use crate::{MAX_FILTER_IDS, MAX_FILTER_SCOPES, ReadPage, StatementStatus, Store};
+use crate::{ReadPage, StatementStatus, Store};
 use jsonrpsee::{
     ConnectionId, PendingSubscriptionSink, SubscriptionMessage,
     core::{RpcResult, SubscriptionResult, async_trait},
@@ -9,10 +9,7 @@ use jsonrpsee::{
 };
 use parking_lot::Mutex;
 use sp_core::Bytes;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 use subtensor_statement::{Filter, HexBytes32, StatementSource, SubmitResult};
 use tokio::sync::Semaphore;
 
@@ -122,32 +119,6 @@ impl Drop for SubGuard {
     }
 }
 
-fn filter_key_count(filter: &Filter) -> Result<usize, crate::Error> {
-    match filter {
-        Filter::Scopes { scopes, .. } => {
-            if scopes.is_empty() || scopes.len() > MAX_FILTER_SCOPES {
-                return Err(crate::Error::InvalidFilter(
-                    "scopes must contain 1..=512 entries",
-                ));
-            }
-            let unique: HashSet<_> = scopes.iter().copied().collect();
-            Ok(unique.len())
-        }
-        Filter::Authors { authors, .. } => {
-            if authors.is_empty() || authors.len() > MAX_FILTER_IDS {
-                return Err(crate::Error::InvalidFilter(
-                    "authors must contain 1..=128 entries",
-                ));
-            }
-            let unique: HashSet<_> = authors.iter().map(|h| h.0).collect();
-            Ok(unique.len())
-        }
-        Filter::Ids { .. } => Err(crate::Error::InvalidFilter(
-            "statement_subscribe requires a Scopes or Authors filter",
-        )),
-    }
-}
-
 fn limit_error(msg: &'static str) -> ErrorObjectOwned {
     ErrorObjectOwned::owned(ERR_SUBSCRIPTION_LIMIT, msg, None::<()>)
 }
@@ -194,6 +165,7 @@ fn map_store_error(err: crate::Error) -> ErrorObjectOwned {
             ErrorObjectOwned::owned(ErrorCode::InvalidParams.code(), m, None::<()>)
         }
         crate::Error::Db(m) => internal_error(m),
+        crate::Error::Chain => internal_error("chain state query failed"),
     }
 }
 
@@ -204,10 +176,10 @@ fn internal_error(msg: impl Into<String>) -> ErrorObjectOwned {
 #[async_trait]
 impl StatementApiServer for StatementRpc {
     async fn submit(&self, statement: Bytes) -> RpcResult<SubmitResult> {
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || store.submit_bytes(statement.0, StatementSource::Local))
-            .await
-            .map_err(|e| internal_error(format!("submit worker failed: {e}")))
+        Ok(self
+            .store
+            .submit_bytes_async(statement.0, StatementSource::Local)
+            .await)
     }
 
     async fn read(&self, filter: Filter) -> RpcResult<ReadPage> {
@@ -238,7 +210,7 @@ impl StatementApiServer for StatementRpc {
         pending: PendingSubscriptionSink,
         filter: Filter,
     ) -> SubscriptionResult {
-        let key_count = match filter_key_count(&filter) {
+        let key_count = match Store::validate_subscribe_filter(&filter) {
             Ok(n) => n,
             Err(err) => {
                 pending.reject(map_store_error(err)).await;

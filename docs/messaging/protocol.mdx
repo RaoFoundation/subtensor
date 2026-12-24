@@ -22,7 +22,7 @@ Accounts that keep their coldkey offline (or use hashed/multisig/post-quantum ac
 - `None` is the general space, configured by `Root`. Its `owner` is `None` (unmoderated by default unless `Root` configures explicit moderators), and its space ID is `H("samp/space", g)`.
 - `Some(netuid)` (`netuid != 0`) is a subnet space, owned by the lease beneficiary when leased and otherwise by `SubnetOwner(netuid)`. Its space ID is `H("samp/space", g, netuid, RegisteredSubnetCounter(netuid))`.
 
-Before `set_messaging_space` is called, a live space has one default channel: `(0, "general", PostRule::Staked)`. `set_messaging_space(netuid, config)` configures up to 32 channels (strictly ascending `u16` IDs, 1..=32 bytes of printable UTF-8 names) and up to 16 unique extra moderators. Dissolving a subnet removes its space. Coldkey swaps and all-subnet hotkey swaps (`keep_stake == false`) rewrite the old account to the new account in space moderator lists.
+Before `set_messaging_space` is called, a live space has one default channel: `(0, "general", PostRule::Staked)`. `set_messaging_space(netuid, config)` configures up to 32 channels (strictly ascending `u16` IDs, 1..=32 bytes of printable UTF-8 names) and up to 16 unique extra moderators. Dissolving a subnet removes its space.
 
 Each channel carries a `PostRule`:
 
@@ -41,8 +41,8 @@ Subnet spaces evaluate rules against that subnet; the general space evaluates ac
 `MessagingRuntimeApi` is queried at the finalized block:
 
 - `messaging_spaces()` returns all live spaces (`netuid`, `id`, `owner`, `channels`, `moderators`).
-- `messaging_can_sign(author, signer)` returns `true` if `author == signer` or `signer` is a zero-delay `ProxyType::Messaging` proxy of `author`.
-- `messaging_budget(account)` returns `0` when the account has neither at least `0.1 TAO` staked nor a registered neuron, and otherwise `max(stake_bytes, neuron_floor, floor).min(64 MiB)` with `256 KiB / TAO`, a `256 KiB` floor, and a `1 MiB` floor for registered neurons.
+- `messaging_can_sign(author, signer)` returns `true` when `pallet_pq_keys::is_ec_allowed(signer)` holds and either `author == signer` or `signer` is a zero-delay `ProxyType::Messaging` proxy of `author`.
+- `messaging_budget(account)` returns `0` when the account has neither at least `0.1 TAO` staked nor a registered neuron, and otherwise `max(stake_bytes, neuron_floor).min(64 MiB)` with `256 KiB / TAO` and a `1 MiB` floor for registered neurons (bounding stake valuation to at most 256 `(hotkey, netuid)` reads).
 - `messaging_can_post(account, netuid, channel_id)` evaluates the channel's `PostRule`.
 
 ## Statements
@@ -127,7 +127,7 @@ Higher-level client features build on `Scope::Public` and `Scope::Private` witho
 - **Edits and deletes:** Client-side author edits and deletes use `kind: "edit"` (replacement `text`) and `kind: "delete"` with `meta.target` set to the target statement hash, applied when the verified `author` matches the target's `author` in the same scope (latest `(time, hash)` wins; L2 delete is client-side only and does not purge bytes from nodes).
 - **Reactions:** Clients encode `{"_samp": 1, "kind": "reaction", "text": "👍", "meta": {"target": "0x<statement hash>"}}` where `text` is a single emoji, and withdraw it by sending the same payload with `"off": true` in `meta`. Reactions are posted in the same scope as their target (so the channel's `PostRule` applies), and for each verified `(author, target, emoji)` in that scope the latest `(time, hash)` wins, making multi-device duplicates idempotent and withdrawals independent of the original hash.
 - **Mentions and `@everyone`:** Mentioning an account embeds `@` followed directly by its full SS58 address (prefix `42`) in message text, referring to the account (`author`) rather than a delegate `signer` or proxy; clients render a display name in its place. In a public space message, the literal `@everyone` addresses everyone in that space only when the verified `author` is the space's on-chain owner or a listed moderator; from any other author, and in DMs and private groups, it is plain text.
-- **Replaceable records:** Slotted `Scope::Private` statements (`channel = H("samp/slot", name)`) back public account profiles (`topic = H("samp/profile", g, author)`, slot `"profile"`), moderator-verified channel pins (`topic = H("samp/space-meta", g, space)`, slot `"pin:<channel_id>"`), and self-encrypted cross-device state such as synced group keys (`topic = H("samp/self", g, signer)`, slot `"groups"`, encrypted with `DmEnvelope` to `signer` using AAD `"samp/self-rec" || g || author || signer || topic || slot`, requiring `stmt.signer == signer`).
+- **Replaceable records:** Slotted `Scope::Private` statements (`channel = H("samp/slot", name)`) store replaceable per-author records (such as profiles or channel pins) where only the latest `(time, hash)` per `(author, topic, slot)` is retained.
 
 ## Parameters
 
@@ -138,7 +138,7 @@ Higher-level client features build on `Scope::Public` and `Scope::Private` witho
 | `MAX_MESSAGE_SIZE` / `MAX_RECORD_SIZE` | 16 KiB / 64 KiB (+256 B overhead) |
 | `MESSAGING_MIN_STAKE` | 0.1 TAO |
 | `MESSAGING_BUDGET_PER_TAO` / `MESSAGING_BUDGET_CAP` | 256 KiB / 64 MiB |
-| `MESSAGING_BUDGET_FLOOR` / `MESSAGING_BUDGET_NEURON` | 256 KiB / 1 MiB |
+| `MESSAGING_BUDGET_NEURON` | 1 MiB |
 | `SPACE_MOD_BUDGET` | 1 MiB per space |
 | `DEFAULT_MAX_STORE_BYTES` | 16 GiB |
 | `MAX_CHANNELS` / `MAX_MODERATORS` | 32 / 16 |

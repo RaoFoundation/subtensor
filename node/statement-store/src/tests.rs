@@ -32,6 +32,7 @@ struct MockChain {
     proxies: Mutex<HashMap<AccountId, HashSet<[u8; 32]>>>,
     budgets: Mutex<HashMap<AccountId, u64>>,
     can_post: Mutex<HashSet<(AccountId, SpaceId, u16)>>,
+    fail_chain: Mutex<bool>,
 }
 
 impl MockChain {
@@ -43,6 +44,7 @@ impl MockChain {
             proxies: Mutex::new(HashMap::new()),
             budgets: Mutex::new(HashMap::new()),
             can_post: Mutex::new(HashSet::new()),
+            fail_chain: Mutex::new(false),
         }
     }
 
@@ -92,6 +94,9 @@ impl Chain for MockChain {
         author: &AccountId,
         signer: &AccountId,
     ) -> Result<bool, ChainError> {
+        if *self.fail_chain.lock() {
+            return Err(ChainError);
+        }
         if author == signer {
             return Ok(true);
         }
@@ -1253,4 +1258,81 @@ fn filter_authors_public_only_live_follow_and_status() {
         store.submit_bytes_at(ed_stmt.encode(), StatementSource::Local, now + 12),
         SubmitResult::New
     );
+
+    // Chain runtime errors surface as InternalError rather than Unauthorized.
+    *chain.fail_chain.lock() = true;
+    let err_stmt = make_stmt(
+        &chain.genesis,
+        &p1,
+        a1,
+        Scope::Public {
+            space: space1,
+            channel_id: 0,
+        },
+        None,
+        now + 13,
+        b"\x01chain-err".to_vec(),
+    );
+    assert_eq!(
+        store.submit_bytes_at(err_stmt, StatementSource::Local, now + 13),
+        SubmitResult::InternalError
+    );
+    *chain.fail_chain.lock() = false;
+}
+
+#[test]
+fn read_scan_cap_sets_truncated_on_empty_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Arc::new(MockChain::new());
+    let pair = sr25519::Pair::from_seed(&[77; 32]);
+    let author = pair.public().0;
+    let other_author = [0x88; 32];
+    let space = [0x55; 32];
+    chain.register_account(author, pair.public().0, 128 * 1024 * 1024);
+    chain.add_space(space, &[0], &[]);
+    chain.allow_post(author, space, 0);
+
+    let store = Store::open(dir.path(), Config::default(), chain.clone()).unwrap();
+    let now = 1_800_000_000_000u64;
+    // Insert > MAX_SCAN_ENTRIES statements by `author` so scanning for `other_author` hits
+    // the scan cap with zero matching statements and still returns `truncated: true`.
+    let total = crate::MAX_SCAN_ENTRIES as u64 + 5;
+    for i in 0..total {
+        let raw = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            Scope::Public {
+                space,
+                channel_id: 0,
+            },
+            None,
+            now + i,
+            i.to_le_bytes().to_vec(),
+        );
+        assert_eq!(
+            store.submit_bytes_at(raw, StatementSource::Sync, now + i),
+            SubmitResult::New
+        );
+    }
+
+    // Use a large authors filter (> MAX_ACCEL_AUTHORS) so the scan goes through COL_BY_SCOPE.
+    let mut filter_authors: Vec<HexBytes32> =
+        (0..20u8).map(|k| HexBytes32([0x90 + k; 32])).collect();
+    filter_authors[0] = HexBytes32(other_author);
+    let page = store
+        .read(&Filter::Scopes {
+            scopes: vec![Scope::Public {
+                space,
+                channel_id: 0,
+            }],
+            authors: Some(filter_authors),
+            since: None,
+            before: None,
+            limit: Some(10),
+        })
+        .unwrap();
+    assert!(page.statements.is_empty());
+    assert!(page.truncated);
+    assert!(page.next_cursor.is_some());
 }

@@ -12,7 +12,7 @@ use sp_consensus::SyncOracle;
 use sp_core::H256;
 use sp_runtime::traits::Block as BlockT;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -33,6 +33,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RANGE_DURATION: Duration = Duration::from_secs(30);
 const RECENT_SYNC_SPAN_MS: u64 = 3600 * 1000;
 const MAX_CONCURRENT_INBOUND: usize = 4;
+const INBOUND_PEER_WINDOW: Duration = Duration::from_secs(60);
+const INBOUND_MAX_REQS_PER_WINDOW: usize = 256;
+const INBOUND_MAX_BYTES_PER_WINDOW: usize = 64 * 1024 * 1024;
 
 const INVALID_SYNC_STATEMENT_REP: ReputationChange =
     ReputationChange::new(-(1 << 12), "invalid statement from sync peer");
@@ -76,8 +79,11 @@ pub async fn run_sync<B: BlockT>(
     network: Arc<dyn NetworkService>,
     sync_service: Arc<SyncingService<B>>,
     inbound: async_channel::Receiver<IncomingRequest>,
+    gossip_peers: Arc<Mutex<HashSet<PeerId>>>,
 ) {
     let active_peers: Arc<Mutex<HashSet<PeerId>>> = Arc::new(Mutex::new(HashSet::new()));
+    let peer_usage: Arc<Mutex<HashMap<PeerId, (Instant, usize, usize)>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let store_in = store.clone();
     let sync_in = sync_service.clone();
 
@@ -85,12 +91,32 @@ pub async fn run_sync<B: BlockT>(
         let store_job = store_in.clone();
         let sync_job = sync_in.clone();
         let active_job = active_peers.clone();
+        let usage_job = peer_usage.clone();
         async move {
             if sync_job.is_major_syncing() {
                 drop(req.pending_response);
                 return;
             }
             let peer = req.peer;
+            {
+                let mut usage = usage_job.lock().unwrap_or_else(|e| e.into_inner());
+                let now = Instant::now();
+                if usage.len() > 2_048 {
+                    usage.retain(|_, (since, _, _)| {
+                        now.saturating_duration_since(*since) < INBOUND_PEER_WINDOW
+                    });
+                }
+                let entry = usage.entry(peer).or_insert((now, 0, 0));
+                if now.saturating_duration_since(entry.0) >= INBOUND_PEER_WINDOW {
+                    *entry = (now, 0, 0);
+                }
+                if entry.1 >= INBOUND_MAX_REQS_PER_WINDOW || entry.2 >= INBOUND_MAX_BYTES_PER_WINDOW
+                {
+                    drop(req.pending_response);
+                    return;
+                }
+                entry.1 = entry.1.saturating_add(1);
+            }
             {
                 let mut guard = active_job.lock().unwrap_or_else(|e| e.into_inner());
                 if !guard.insert(peer) {
@@ -108,11 +134,17 @@ pub async fn run_sync<B: BlockT>(
                 .remove(&peer);
 
             let outgoing = match result {
-                Ok(data) => OutgoingResponse {
-                    result: Ok(data),
-                    reputation_changes: Vec::new(),
-                    sent_feedback: None,
-                },
+                Ok(data) => {
+                    let mut usage = usage_job.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = usage.get_mut(&peer) {
+                        entry.2 = entry.2.saturating_add(data.len());
+                    }
+                    OutgoingResponse {
+                        result: Ok(data),
+                        reputation_changes: Vec::new(),
+                        sent_feedback: None,
+                    }
+                }
                 Err(err) => {
                     log::debug!(target: "statement-sync", "Bad sync request from {peer}: {err}");
                     OutgoingResponse {
@@ -142,13 +174,16 @@ pub async fn run_sync<B: BlockT>(
             if sync_service.is_major_syncing() {
                 continue;
             }
-            let peers: Vec<PeerId> = match sync_service.peers_info().await {
-                Ok(list) => list.into_iter().map(|(p, _)| p).collect(),
-                Err(_) => continue,
-            };
+            let mut peers: Vec<PeerId> = gossip_peers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied()
+                .collect();
             if peers.is_empty() {
                 continue;
             }
+            peers.sort();
 
             let cfg = store.config();
             let now = now_ms();
@@ -427,35 +462,32 @@ async fn fetch_and_admit(
             }
             let count = items.len();
             let batch_expected: Vec<Hash> = remaining.get(..count).unwrap_or(&[]).to_vec();
-            let store_admit = store.clone();
-            let (bad_peer, admitted) = tokio::task::spawn_blocking(move || {
-                let mut bad = false;
-                let mut ok = 0usize;
-                let ts = now_ms();
-                for (expected, raw_opt) in batch_expected.into_iter().zip(items) {
-                    let Some(raw) = raw_opt else {
-                        continue;
-                    };
-                    if Statement::hash_encoded(&raw) != expected {
-                        bad = true;
+            let mut bad_peer = false;
+            let mut admitted = 0usize;
+            let ts = now_ms();
+            for (expected, raw_opt) in batch_expected.into_iter().zip(items) {
+                let Some(raw) = raw_opt else {
+                    continue;
+                };
+                if Statement::hash_encoded(&raw) != expected {
+                    bad_peer = true;
+                    break;
+                }
+                match store.submit_bytes_async(raw, StatementSource::Sync).await {
+                    SubmitResult::New => admitted = admitted.saturating_add(1),
+                    SubmitResult::Known => {}
+                    SubmitResult::InternalError => {
+                        return Err(SliceError::Fatal("local store internal error".into()));
+                    }
+                    SubmitResult::Malformed => {
+                        bad_peer = true;
                         break;
                     }
-                    match store_admit.submit_bytes_at(raw, StatementSource::Sync, ts) {
-                        SubmitResult::New => ok = ok.saturating_add(1),
-                        SubmitResult::Known | SubmitResult::InternalError => {}
-                        SubmitResult::Malformed => {
-                            bad = true;
-                            break;
-                        }
-                        SubmitResult::Refused(reason) => {
-                            store_admit.record_refused_sync_hash(expected, reason, ts);
-                        }
+                    SubmitResult::Refused(reason) => {
+                        store.record_refused_sync_hash(expected, reason, ts);
                     }
                 }
-                (bad, ok)
-            })
-            .await
-            .map_err(|e| SliceError::Fatal(format!("admit join error: {e}")))?;
+            }
 
             if bad_peer {
                 network.report_peer(peer, INVALID_SYNC_STATEMENT_REP);

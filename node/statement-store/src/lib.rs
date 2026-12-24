@@ -12,7 +12,7 @@ use sp_core::{Pair, ed25519, sr25519};
 use std::{
     collections::{BinaryHeap, HashMap, HashSet},
     path::Path,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use subtensor_statement::{
@@ -44,10 +44,18 @@ pub const MAX_READ_LIMIT: usize = 1024;
 pub const DEFAULT_READ_LIMIT: usize = 100;
 /// Maximum total bytes returned per `statement_read` page (4 MiB).
 pub const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum total bytes returned per `statement_subscribe` initial replay page (512 KiB).
+pub const MAX_SUBSCRIBE_READ_BYTES: usize = 512 * 1024;
 /// Maximum index bytes scanned per `statement_read` call (8 MiB).
 pub const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum index entries scanned per `statement_read` call.
 pub const MAX_SCAN_ENTRIES: usize = 16_384;
+/// Maximum statements evicted or expired per parity-db batch.
+const MAX_EVICT_BATCH: usize = 512;
+/// Bounded queue capacity for the dedicated statement writer thread.
+const MAX_WRITE_QUEUE: usize = 4_096;
+/// Maximum in-flight background (gossip/sync) write jobs, reserving half the queue for local RPC.
+const MAX_BG_WRITE_QUEUE: usize = MAX_WRITE_QUEUE / 2;
 /// Maximum scopes in one `Filter::Scopes`.
 pub const MAX_FILTER_SCOPES: usize = 512;
 /// Maximum IDs in `Filter::Ids` or authors in `Filter::Scopes`/`Filter::Authors`.
@@ -71,6 +79,7 @@ type Change = (u8, Vec<u8>, Option<Vec<u8>>);
 #[derive(Debug)]
 pub enum Error {
     Db(String),
+    Chain,
     InvalidFilter(&'static str),
 }
 
@@ -78,6 +87,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Db(msg) => write!(f, "database error: {msg}"),
+            Self::Chain => write!(f, "chain state query failed"),
             Self::InvalidFilter(msg) => write!(f, "invalid filter: {msg}"),
         }
     }
@@ -269,12 +279,6 @@ impl SubscriptionHub {
         }
     }
 
-    fn maybe_shrink<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
-        if map.capacity() > 1024 && map.len().saturating_mul(4) < map.capacity() {
-            map.shrink_to_fit();
-        }
-    }
-
     fn remove_locked(inner: &mut HubInner, id: u64) {
         let Some(entry) = inner.subs.remove(&id) else {
             return;
@@ -295,8 +299,6 @@ impl SubscriptionHub {
                 }
             }
         }
-        Self::maybe_shrink(&mut inner.by_scope);
-        Self::maybe_shrink(&mut inner.by_public_author);
     }
 
     fn unsubscribe(&self, id: u64) {
@@ -380,7 +382,13 @@ impl IngressState {
         let cap = (budget
             .saturating_add(MAX_RECORD_SIZE as u64)
             .saturating_add(STATEMENT_OVERHEAD as u64)) as f64;
-        let rate_per_ms = ((budget / 86_400).max(1024) as f64) / 1000.0;
+        // User accounts refill linearly over 24 h; shared per-space moderation refills over 1 h.
+        let window_ms = if key.0 == b'M' {
+            3_600_000.0
+        } else {
+            86_400_000.0
+        };
+        let rate_per_ms = (budget as f64) / window_ms;
         let current = match self.buckets.get(&key) {
             Some(b) => (b.tokens + (now.saturating_sub(b.last_ms) as f64) * rate_per_ms).min(cap),
             None => cap,
@@ -447,12 +455,20 @@ impl Batch {
     }
 }
 
+struct WriteJob {
+    raw: Vec<u8>,
+    source: StatementSource,
+    reply: tokio::sync::oneshot::Sender<SubmitResult>,
+}
+
 /// Disk-backed statement store shared by gossip, Negentropy sync, and JSON-RPC.
 pub struct Store {
     db: Db,
     config: Config,
     chain: Arc<dyn Chain>,
     writer: Mutex<()>,
+    writer_tx: std::sync::OnceLock<std::sync::mpsc::SyncSender<WriteJob>>,
+    bg_queued: std::sync::atomic::AtomicUsize,
     ingress: Mutex<IngressState>,
     live_hub: Arc<SubscriptionHub>,
     gossip_tx: mpsc::Sender<(Hash, Vec<u8>)>,
@@ -603,11 +619,6 @@ impl<'a> PrefixCursor<'a> {
         let plen = self.prefix.len();
         let expected_len = plen.saturating_add(40);
         while let Some((k, v)) = self.iter.prev().map_err(db_err)? {
-            *scanned = scanned.saturating_add(1);
-            *scanned_bytes = scanned_bytes.saturating_add(k.len().saturating_add(v.len()));
-            if *scanned > MAX_SCAN_ENTRIES || *scanned_bytes > MAX_SCAN_BYTES {
-                return Ok(None);
-            }
             if k.len() != expected_len || k.get(..plen) != Some(self.prefix.as_slice()) {
                 return Ok(None);
             }
@@ -615,6 +626,11 @@ impl<'a> PrefixCursor<'a> {
                 return Ok(None);
             };
             if t < since_ms {
+                return Ok(None);
+            }
+            *scanned = scanned.saturating_add(1);
+            *scanned_bytes = scanned_bytes.saturating_add(k.len().saturating_add(v.len()));
+            if *scanned > MAX_SCAN_ENTRIES || *scanned_bytes > MAX_SCAN_BYTES {
                 return Ok(None);
             }
             if let Some((bt, bid)) = before
@@ -648,6 +664,8 @@ impl Store {
             config,
             chain,
             writer: Mutex::new(()),
+            writer_tx: std::sync::OnceLock::new(),
+            bg_queued: std::sync::atomic::AtomicUsize::new(0),
             ingress: Mutex::new(IngressState::default()),
             live_hub: Arc::new(SubscriptionHub::default()),
             gossip_tx,
@@ -705,7 +723,87 @@ impl Store {
         Ok(Statement::decode_canonical(&raw).ok().map(|s| (s, raw)))
     }
 
-    /// Reads `(time_ms, id)` pairs in `[min_time_ms, max_time_ms]` from `COL_BY_TIME` for Negentropy.
+    /// Submits a raw statement on a dedicated single writer thread (never occupies Tokio's blocking pool).
+    pub async fn submit_bytes_async(
+        self: &Arc<Self>,
+        raw: Vec<u8>,
+        source: StatementSource,
+    ) -> SubmitResult {
+        if raw.len() > MAX_RECORD_SIZE {
+            return SubmitResult::Malformed;
+        }
+        let is_bg = source != StatementSource::Local;
+        if is_bg {
+            let prev = self.bg_queued.fetch_add(1, Ordering::AcqRel);
+            if prev >= MAX_BG_WRITE_QUEUE {
+                self.bg_queued.fetch_sub(1, Ordering::AcqRel);
+                return SubmitResult::Refused(RefusalReason::RateLimited);
+            }
+        }
+        let tx = self.writer_tx.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<WriteJob>(MAX_WRITE_QUEUE);
+            let weak = Arc::downgrade(self);
+            if let Err(err) = std::thread::Builder::new()
+                .name("statement-writer".into())
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let job_is_bg = job.source != StatementSource::Local;
+                        let Some(store) = weak.upgrade() else {
+                            break;
+                        };
+                        let res =
+                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                store.submit_bytes(job.raw, job.source)
+                            })) {
+                                Ok(r) => r,
+                                Err(_) => {
+                                    log::error!(
+                                        target: "statement-store",
+                                        "Panic in statement writer thread; returning InternalError"
+                                    );
+                                    SubmitResult::InternalError
+                                }
+                            };
+                        if job_is_bg {
+                            store.bg_queued.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        let _ = job.reply.send(res);
+                    }
+                })
+            {
+                log::error!(
+                    target: "statement-store",
+                    "Failed to spawn statement-writer thread: {err}"
+                );
+            }
+            tx
+        });
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        match tx.try_send(WriteJob {
+            raw,
+            source,
+            reply: reply_tx,
+        }) {
+            Ok(()) => reply_rx.await.unwrap_or(SubmitResult::InternalError),
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                if is_bg {
+                    self.bg_queued.fetch_sub(1, Ordering::AcqRel);
+                }
+                SubmitResult::Refused(RefusalReason::RateLimited)
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                if is_bg {
+                    self.bg_queued.fetch_sub(1, Ordering::AcqRel);
+                }
+                log::error!(
+                    target: "statement-store",
+                    "Statement writer thread disconnected"
+                );
+                SubmitResult::InternalError
+            }
+        }
+    }
+
     /// Visits up to `max_items` `(time_ms, id)` entries in the inclusive composite range
     /// `[min, max]`, stopping before reading past `max_items`. Returns `Ok(true)` if the
     /// full range fit within `max_items`, or `Ok(false)` if another matching entry exists.
@@ -758,11 +856,7 @@ impl Store {
     }
 
     fn quota_cutoff_ms(&self) -> Result<u64> {
-        if self.config.archive {
-            self.get_u64_total(KEY_ARCHIVE_CURSOR)
-        } else {
-            Ok(0)
-        }
+        self.get_u64_total(KEY_ARCHIVE_CURSOR)
     }
 
     fn has_mod_action(&self, space: &SpaceId, expected: ModAction) -> Result<bool> {
@@ -805,7 +899,7 @@ impl Store {
         let eff = Statement::effective_size(raw_len) as i64;
         batch.global_delta = batch.global_delta.saturating_sub(eff);
         let (qkind, qowner) = quota_kind_owner(stmt);
-        if !self.config.archive || stmt.body.time >= quota_cutoff_ms {
+        if stmt.body.time >= quota_cutoff_ms {
             batch.add_quota((qkind, qowner), eff.saturating_neg());
         }
         batch.changes.push((COL_OBJECTS, id.to_vec(), None));
@@ -905,40 +999,48 @@ impl Store {
         }
 
         // 4. Signer and scope authority checks (outside writer lock for chain calls).
-        if !self
+        let can_sign = match self
             .chain
             .messaging_can_sign(&stmt.body.author, &stmt.signer)
-            .unwrap_or(false)
         {
+            Ok(v) => v,
+            Err(_) => return Ok(SubmitResult::InternalError),
+        };
+        if !can_sign {
             return Ok(SubmitResult::Refused(RefusalReason::Unauthorized));
         }
         let (qkind, qowner, budget) = match stmt.body.scope {
             Scope::Public { space, channel_id } => {
-                if !self
+                match self
                     .chain
                     .messaging_can_post(&stmt.body.author, &space, channel_id)
-                    .unwrap_or(false)
                 {
-                    return Ok(SubmitResult::Refused(RefusalReason::Unauthorized));
+                    Ok(true) => {}
+                    Ok(false) => return Ok(SubmitResult::Refused(RefusalReason::Unauthorized)),
+                    Err(_) => return Ok(SubmitResult::InternalError),
                 }
-                let b = self.chain.messaging_budget(&stmt.body.author).unwrap_or(0);
+                let b = match self.chain.messaging_budget(&stmt.body.author) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(SubmitResult::InternalError),
+                };
                 if b == 0 {
                     return Ok(SubmitResult::Refused(RefusalReason::Unauthorized));
                 }
                 (b'A', stmt.body.author, b)
             }
             Scope::Moderation { space } => {
-                if !self
-                    .chain
-                    .is_moderator(&space, &stmt.body.author)
-                    .unwrap_or(false)
-                {
-                    return Ok(SubmitResult::Refused(RefusalReason::Unauthorized));
+                match self.chain.is_moderator(&space, &stmt.body.author) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(SubmitResult::Refused(RefusalReason::Unauthorized)),
+                    Err(_) => return Ok(SubmitResult::InternalError),
                 }
                 (b'M', space, self.config.space_mod_budget)
             }
             Scope::Private { .. } => {
-                let b = self.chain.messaging_budget(&stmt.body.author).unwrap_or(0);
+                let b = match self.chain.messaging_budget(&stmt.body.author) {
+                    Ok(v) => v,
+                    Err(_) => return Ok(SubmitResult::InternalError),
+                };
                 if b == 0 {
                     return Ok(SubmitResult::Refused(RefusalReason::Unauthorized));
                 }
@@ -957,10 +1059,10 @@ impl Store {
             return Ok(SubmitResult::Refused(RefusalReason::OutOfWindow));
         }
         if let Scope::Public { space, .. } = stmt.body.scope {
-            let is_mod = self
-                .chain
-                .is_moderator(&space, &stmt.body.author)
-                .unwrap_or(false);
+            let is_mod = match self.chain.is_moderator(&space, &stmt.body.author) {
+                Ok(v) => v,
+                Err(_) => return Ok(SubmitResult::InternalError),
+            };
             if !is_mod && self.is_banned(&space, &stmt.body.author)? {
                 return Ok(SubmitResult::Refused(RefusalReason::Banned));
             }
@@ -1160,49 +1262,64 @@ impl Store {
         Ok(SubmitResult::New)
     }
 
-    /// Evicts oldest entries from `COL_BY_TIME` while `should_evict(time_ms, global_bytes)` holds.
+    /// Evicts oldest entries from `COL_BY_TIME` in bounded batches while `should_evict(time_ms, global_bytes)` holds.
     fn evict_oldest_while(
         &self,
         global_bytes: &mut u64,
         update_horizon: bool,
         should_evict: impl Fn(u64, u64) -> bool,
     ) -> Result<()> {
+        let archive_cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
         let mut horizon = if update_horizon {
             Some(self.get_disk_horizon()?)
         } else {
             None
         };
-        let mut batch = Batch::new();
-        let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
-        iter.seek_to_first().map_err(db_err)?;
-        while let Some((k, _)) = iter.next().map_err(db_err)? {
-            let Some((t, id)) = decode_time_id(&k) else {
-                break;
-            };
-            if !should_evict(t, *global_bytes) {
-                break;
-            }
-            if let Some((stmt, raw)) = self.load(&id)? {
-                let eff = Statement::effective_size(raw.len()) as u64;
-                self.queue_delete(&id, &stmt, raw.len(), 0, true, &mut batch)?;
-                *global_bytes = global_bytes.saturating_sub(eff);
-                if let Some(ref mut h) = horizon
-                    && (t, id) > *h
+        loop {
+            let mut batch = Batch::new();
+            let mut count = 0usize;
+            {
+                let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
+                iter.seek_to_first().map_err(db_err)?;
+                while count < MAX_EVICT_BATCH
+                    && let Some((k, _)) = iter.next().map_err(db_err)?
                 {
-                    *h = (t, id);
+                    let Some((t, id)) = decode_time_id(&k) else {
+                        break;
+                    };
+                    if !should_evict(t, *global_bytes) {
+                        break;
+                    }
+                    if let Some((stmt, raw)) = self.load(&id)? {
+                        let eff = Statement::effective_size(raw.len()) as u64;
+                        self.queue_delete(&id, &stmt, raw.len(), archive_cursor, true, &mut batch)?;
+                        *global_bytes = global_bytes.saturating_sub(eff);
+                        if let Some(ref mut h) = horizon
+                            && (t, id) > *h
+                        {
+                            *h = (t, id);
+                        }
+                    } else {
+                        batch.changes.push((COL_BY_TIME, k, None));
+                    }
+                    count = count.saturating_add(1);
                 }
-            } else {
-                batch.changes.push((COL_BY_TIME, k, None));
+            }
+            if count == 0 {
+                break;
+            }
+            if let Some((ht, hid)) = horizon {
+                batch.changes.push((
+                    COL_TOTALS,
+                    KEY_DISK_HORIZON.to_vec(),
+                    Some(encode_time_id(ht, &hid)),
+                ));
+            }
+            *global_bytes = self.commit_batch(batch)?;
+            if count < MAX_EVICT_BATCH {
+                break;
             }
         }
-        if let Some((ht, hid)) = horizon {
-            batch.changes.push((
-                COL_TOTALS,
-                KEY_DISK_HORIZON.to_vec(),
-                Some(encode_time_id(ht, &hid)),
-            ));
-        }
-        *global_bytes = self.commit_batch(batch)?;
         Ok(())
     }
 
@@ -1212,7 +1329,10 @@ impl Store {
         let account_status = match account {
             Some(acc) => {
                 let used_bytes = self.get_u64_total(&quota_total_key(b'A', &acc))?;
-                let budget_bytes = self.chain.messaging_budget(&acc).unwrap_or(0);
+                let budget_bytes = self
+                    .chain
+                    .messaging_budget(&acc)
+                    .map_err(|_| Error::Chain)?;
                 let token_bucket_bytes = self
                     .ingress
                     .lock()
@@ -1246,6 +1366,7 @@ impl Store {
         since: Option<u64>,
         before: Option<(u64, HexBytes32)>,
         limit: Option<u32>,
+        max_bytes: usize,
         mut accept: impl FnMut(usize, &Hash, &[u8]) -> Result<bool>,
     ) -> Result<ReadPage> {
         let cap = limit
@@ -1256,6 +1377,7 @@ impl Store {
 
         let mut scanned = 0usize;
         let mut scanned_bytes = 0usize;
+        let mut last_scanned: Option<(u64, HexBytes32)> = None;
         let mut cursors: Vec<PrefixCursor<'_>> = Vec::with_capacity(prefixes.len());
         let mut heap: BinaryHeap<(u64, Hash, usize, Vec<u8>)> =
             BinaryHeap::with_capacity(prefixes.len());
@@ -1272,7 +1394,6 @@ impl Store {
 
         let mut statements = Vec::new();
         let mut total_bytes = 0usize;
-        let mut last_scanned: Option<(u64, HexBytes32)> = None;
         let mut truncated = false;
 
         while let Some((t, id, idx, val)) = heap.pop() {
@@ -1308,7 +1429,7 @@ impl Store {
                 advance(&mut cursors, &mut heap, &mut scanned, &mut scanned_bytes)?;
                 continue;
             };
-            if !statements.is_empty() && total_bytes.saturating_add(raw.len()) > MAX_READ_BYTES {
+            if !statements.is_empty() && total_bytes.saturating_add(raw.len()) > max_bytes {
                 truncated = true;
                 break;
             }
@@ -1316,6 +1437,10 @@ impl Store {
             statements.push(sp_core::Bytes::from(raw));
             last_scanned = Some((t, HexBytes32(id)));
             advance(&mut cursors, &mut heap, &mut scanned, &mut scanned_bytes)?;
+        }
+
+        if scanned > MAX_SCAN_ENTRIES || scanned_bytes > MAX_SCAN_BYTES {
+            truncated = true;
         }
 
         Ok(ReadPage {
@@ -1326,12 +1451,19 @@ impl Store {
     }
 
     fn is_public_visible(&self, space: &SpaceId, author: &AccountId) -> Result<bool> {
-        Ok(self.chain.is_moderator(space, author).unwrap_or(false)
+        Ok(self
+            .chain
+            .is_moderator(space, author)
+            .map_err(|_| Error::Chain)?
             || !self.is_banned(space, author)?)
     }
 
     /// Cursor-paginated newest-first read (bounded by `MAX_READ_LIMIT`, `MAX_READ_BYTES`, `MAX_SCAN_ENTRIES`, `MAX_SCAN_BYTES`).
     pub fn read(&self, filter: &Filter) -> Result<ReadPage> {
+        self.read_with_max_bytes(filter, MAX_READ_BYTES)
+    }
+
+    fn read_with_max_bytes(&self, filter: &Filter, max_bytes: usize) -> Result<ReadPage> {
         match filter {
             Filter::Ids { ids } => {
                 if ids.is_empty() || ids.len() > MAX_FILTER_IDS {
@@ -1344,7 +1476,7 @@ impl Store {
                     let Some(raw) = self.db.get(COL_OBJECTS, &h.0).map_err(db_err)? else {
                         continue;
                     };
-                    if !out.is_empty() && total_bytes.saturating_add(raw.len()) > MAX_READ_BYTES {
+                    if !out.is_empty() && total_bytes.saturating_add(raw.len()) > max_bytes {
                         truncated = true;
                         break;
                     }
@@ -1391,6 +1523,7 @@ impl Store {
                     *since,
                     *before,
                     *limit,
+                    max_bytes,
                     |_, _, val| {
                         let Ok(meta) = QuotaMeta::decode_all(&mut &*val) else {
                             return Ok(false);
@@ -1435,6 +1568,7 @@ impl Store {
                     *since,
                     *before,
                     *limit,
+                    max_bytes,
                     |idx, _, val| {
                         let Ok(author) = AccountId::try_from(val) else {
                             return Ok(false);
@@ -1452,6 +1586,38 @@ impl Store {
                     },
                 )
             }
+        }
+    }
+
+    /// Validates a subscribe filter and returns its indexed key count.
+    pub fn validate_subscribe_filter(filter: &Filter) -> Result<usize> {
+        match filter {
+            Filter::Scopes {
+                scopes, authors, ..
+            } => {
+                let unique = dedup_limited(
+                    scopes.iter().copied(),
+                    MAX_FILTER_SCOPES,
+                    "scopes must contain 1..=512 entries",
+                )?;
+                if let Some(list) = authors {
+                    let _ = dedup_limited(
+                        list.iter().map(|h| h.0),
+                        MAX_FILTER_IDS,
+                        "authors must contain 1..=128 entries",
+                    )?;
+                }
+                Ok(unique.len())
+            }
+            Filter::Authors { authors, .. } => Ok(dedup_limited(
+                authors.iter().map(|h| h.0),
+                MAX_FILTER_IDS,
+                "authors must contain 1..=128 entries",
+            )?
+            .len()),
+            Filter::Ids { .. } => Err(Error::InvalidFilter(
+                "statement_subscribe requires a Scopes or Authors filter",
+            )),
         }
     }
 
@@ -1497,7 +1663,7 @@ impl Store {
                 ));
             }
         };
-        let page = self.read(filter)?;
+        let page = self.read_with_max_bytes(filter, MAX_SUBSCRIBE_READ_BYTES)?;
         Ok((page, sub))
     }
 
@@ -1514,11 +1680,8 @@ impl Store {
     fn maintain_inner(&self, now: u64, max_authors: Option<usize>) -> Result<()> {
         let window_start_ms = now.saturating_sub(self.config.retention_ms);
 
-        // 1. Expiry (non-archive deletes expired statements; archive ages bytes out of quota).
-        {
-            let _guard = self.writer.lock();
-            self.sweep_expiry_locked(window_start_ms)?;
-        }
+        // 1. Expiry (releases writer lock between bounded chunks so live writes can interleave).
+        self.sweep_expiry(window_start_ms)?;
 
         // 2. Collect next batch of distinct authors from `COL_TOTALS` using incremental cursor.
         let authors = self.next_author_batch(max_authors)?;
@@ -1586,38 +1749,108 @@ impl Store {
         Ok(authors)
     }
 
-    fn sweep_expiry_locked(&self, window_start_ms: u64) -> Result<()> {
+    fn sweep_expiry(&self, window_start_ms: u64) -> Result<()> {
         if !self.config.archive {
-            let mut gb = self.get_u64_total(KEY_GLOBAL_BYTES)?;
-            return self.evict_oldest_while(&mut gb, false, |t, _| t < window_start_ms);
-        }
-        // Archive node: never delete expired objects, only subtract newly aged bytes from quota.
-        let cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
-        if window_start_ms <= cursor {
+            loop {
+                let _guard = self.writer.lock();
+                let archive_cursor = self.quota_cutoff_ms()?;
+                let mut batch = Batch::new();
+                let mut count = 0usize;
+                {
+                    let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
+                    iter.seek_to_first().map_err(db_err)?;
+                    while count < MAX_EVICT_BATCH
+                        && let Some((k, _)) = iter.next().map_err(db_err)?
+                    {
+                        let Some((t, id)) = decode_time_id(&k) else {
+                            break;
+                        };
+                        if t >= window_start_ms {
+                            break;
+                        }
+                        if let Some((stmt, raw)) = self.load(&id)? {
+                            self.queue_delete(
+                                &id,
+                                &stmt,
+                                raw.len(),
+                                archive_cursor,
+                                true,
+                                &mut batch,
+                            )?;
+                        } else {
+                            batch.changes.push((COL_BY_TIME, k, None));
+                        }
+                        count = count.saturating_add(1);
+                    }
+                }
+                if count == 0 {
+                    break;
+                }
+                let _ = self.commit_batch(batch)?;
+                if count < MAX_EVICT_BATCH {
+                    break;
+                }
+            }
             return Ok(());
         }
-        let mut batch = Batch::new();
-        let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
-        iter.seek(&encode_time_id(cursor, &[0u8; 32]))
-            .map_err(db_err)?;
-        while let Some((k, _)) = iter.next().map_err(db_err)? {
-            let Some((t, id)) = decode_time_id(&k) else {
-                break;
-            };
-            if t >= window_start_ms {
+        // Archive node: never delete expired objects, only subtract newly aged bytes from quota in bounded chunks.
+        let mut seek_key = {
+            let _guard = self.writer.lock();
+            let cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
+            if window_start_ms <= cursor {
+                return Ok(());
+            }
+            encode_time_id(cursor, &[0u8; 32])
+        };
+        loop {
+            let _guard = self.writer.lock();
+            let mut cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
+            if window_start_ms <= cursor {
                 break;
             }
-            if let Some((stmt, raw)) = self.load(&id)? {
-                let eff = Statement::effective_size(raw.len()) as i64;
-                batch.add_quota(quota_kind_owner(&stmt), eff.saturating_neg());
+            let mut batch = Batch::new();
+            let mut count = 0usize;
+            let mut next_seek: Option<Vec<u8>> = None;
+            {
+                let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
+                iter.seek(&seek_key).map_err(db_err)?;
+                while count < MAX_EVICT_BATCH
+                    && let Some((k, _)) = iter.next().map_err(db_err)?
+                {
+                    let Some((t, id)) = decode_time_id(&k) else {
+                        break;
+                    };
+                    if t >= window_start_ms {
+                        break;
+                    }
+                    if let Some((stmt, raw)) = self.load(&id)? {
+                        let eff = Statement::effective_size(raw.len()) as i64;
+                        batch.add_quota(quota_kind_owner(&stmt), eff.saturating_neg());
+                    }
+                    cursor = t;
+                    let mut after = k;
+                    after.push(0);
+                    next_seek = Some(after);
+                    count = count.saturating_add(1);
+                }
+            }
+            let done = count < MAX_EVICT_BATCH;
+            let new_cursor = if done { window_start_ms } else { cursor };
+            batch.changes.push((
+                COL_TOTALS,
+                KEY_ARCHIVE_CURSOR.to_vec(),
+                Some(new_cursor.to_be_bytes().to_vec()),
+            ));
+            let _ = self.commit_batch(batch)?;
+            if done {
+                break;
+            }
+            if let Some(sk) = next_seek {
+                seek_key = sk;
+            } else {
+                break;
             }
         }
-        batch.changes.push((
-            COL_TOTALS,
-            KEY_ARCHIVE_CURSOR.to_vec(),
-            Some(window_start_ms.to_be_bytes().to_vec()),
-        ));
-        let _ = self.commit_batch(batch)?;
         Ok(())
     }
 

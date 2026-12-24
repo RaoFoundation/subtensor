@@ -8,6 +8,8 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 
 /// One TAO in RAO.
 const RAO_PER_TAO: u128 = 1_000_000_000;
+/// Cap on `(hotkey, netuid)` stake reads per runtime API call.
+const MAX_STAKE_SCANS: usize = 256;
 
 /// Who may post in a public messaging channel (moderators satisfy every rule in their space).
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
@@ -182,32 +184,61 @@ impl<T: Config> Pallet<T> {
     fn messaging_stake_rao(
         account: &T::AccountId,
         netuid: Option<NetUid>,
-        stop_at: Option<U64F64>,
+        stop_at: U64F64,
     ) -> U64F64 {
         let mut total = U64F64::from_num(0);
+        let mut scans = 0usize;
         let mut add_pair = |hotkey: &T::AccountId, coldkey: &T::AccountId| -> bool {
-            let netuids: Vec<NetUid> = match netuid {
-                Some(n) => sp_std::vec![n],
-                None => Self::alpha_iter_prefix((hotkey, coldkey))
-                    .map(|(n, _)| n)
-                    .filter(|n| n.is_root() || Self::if_subnet_exist(*n))
-                    .collect(),
-            };
-            for n in netuids {
-                let alpha = Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, n);
-                if !alpha.is_zero() {
-                    total = total.saturating_add(
-                        U64F64::saturating_from_num(alpha.to_u64())
-                            .saturating_mul(Self::get_moving_alpha_price(n)),
-                    );
-                    if let Some(cap) = stop_at
-                        && total >= cap
-                    {
+            let mut visited_any = false;
+            match netuid {
+                Some(n) => {
+                    if scans >= MAX_STAKE_SCANS {
                         return true;
+                    }
+                    scans += 1;
+                    let alpha =
+                        Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, n);
+                    if !alpha.is_zero() {
+                        total = total.saturating_add(
+                            U64F64::saturating_from_num(alpha.to_u64())
+                                .saturating_mul(Self::get_moving_alpha_price(n)),
+                        );
+                        if total >= stop_at {
+                            return true;
+                        }
+                    }
+                }
+                None => {
+                    for (n, _) in Self::alpha_iter_prefix((hotkey, coldkey)) {
+                        if scans >= MAX_STAKE_SCANS {
+                            return true;
+                        }
+                        scans += 1;
+                        visited_any = true;
+                        if !n.is_root() && !Self::if_subnet_exist(n) {
+                            continue;
+                        }
+                        let alpha =
+                            Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, n);
+                        if !alpha.is_zero() {
+                            total = total.saturating_add(
+                                U64F64::saturating_from_num(alpha.to_u64())
+                                    .saturating_mul(Self::get_moving_alpha_price(n)),
+                            );
+                            if total >= stop_at {
+                                return true;
+                            }
+                        }
+                    }
+                    if !visited_any {
+                        if scans >= MAX_STAKE_SCANS {
+                            return true;
+                        }
+                        scans += 1;
                     }
                 }
             }
-            false
+            scans >= MAX_STAKE_SCANS
         };
 
         for hotkey in StakingHotkeys::<T>::get(account) {
@@ -228,7 +259,7 @@ impl<T: Config> Pallet<T> {
         let max_rao = U64F64::from_num(
             (MESSAGING_BUDGET_CAP / MESSAGING_BUDGET_PER_TAO).saturating_mul(RAO_PER_TAO as u64),
         );
-        let stake_rao = Self::messaging_stake_rao(account, None, Some(max_rao));
+        let stake_rao = Self::messaging_stake_rao(account, None, max_rao);
         let stake_rao_u64: u64 = stake_rao.to_num();
         let stake_bytes = if stake_rao_u64 >= MESSAGING_MIN_STAKE.to_u64() {
             u64::try_from(
@@ -236,7 +267,6 @@ impl<T: Config> Pallet<T> {
                     / RAO_PER_TAO,
             )
             .unwrap_or(MESSAGING_BUDGET_CAP)
-            .max(MESSAGING_BUDGET_FLOOR)
         } else {
             0
         };
@@ -273,12 +303,12 @@ impl<T: Config> Pallet<T> {
             PostRule::Validators => Self::messaging_is_validator(account, netuid),
             PostRule::MinStake(min) => {
                 let threshold = U64F64::saturating_from_num(min.to_u64());
-                Self::messaging_stake_rao(account, netuid, Some(threshold)) >= threshold
+                Self::messaging_stake_rao(account, netuid, threshold) >= threshold
             }
             PostRule::Staked => {
                 let threshold = U64F64::saturating_from_num(MESSAGING_MIN_STAKE.to_u64());
                 Self::messaging_is_neuron(account, netuid)
-                    || Self::messaging_stake_rao(account, netuid, Some(threshold)) >= threshold
+                    || Self::messaging_stake_rao(account, netuid, threshold) >= threshold
             }
         }
     }

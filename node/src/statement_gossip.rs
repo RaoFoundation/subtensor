@@ -17,21 +17,22 @@ use sp_runtime::traits::Block as BlockT;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use subtensor_statement::{Hash, RefusalReason, Statement, StatementSource, SubmitResult};
 use subtensor_statement_store::Store;
-use tokio::{sync::mpsc, time::timeout};
+use tokio::sync::mpsc;
 
 const LOG_TARGET: &str = "statement-gossip";
 const MAX_NOTIFICATION_SIZE: u64 = 1024 * 1024;
-const MAX_KNOWN_PER_PEER: usize = 65_536;
+const MAX_KNOWN_PER_PEER: usize = 8_192;
 const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
-const MAX_PENDING_STATEMENTS: usize = 4_096;
+const MAX_PENDING_STATEMENTS: usize = 2_048;
 const MAX_STATEMENTS_PER_CHUNK: usize = 256;
-const MAX_CHUNK_BYTES: usize = 960 * 1024;
-const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CHUNK_BYTES: usize = 128 * 1024;
+const MAX_PEER_OUTBOUND_CHUNKS: usize = 8;
+const PEER_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const RATE_PER_SEC: f64 = 256.0;
 const RATE_BURST: f64 = 1024.0;
 
@@ -73,14 +74,16 @@ struct PeerState {
     known: KnownRing,
     tokens: f64,
     last_refill: Instant,
+    outbound_tx: Option<mpsc::Sender<Vec<u8>>>,
 }
 
 impl PeerState {
-    fn new() -> Self {
+    fn new(outbound_tx: Option<mpsc::Sender<Vec<u8>>>) -> Self {
         Self {
             known: KnownRing::new(),
             tokens: RATE_BURST,
             last_refill: Instant::now(),
+            outbound_tx,
         }
     }
 
@@ -152,6 +155,7 @@ impl GossipPrototype {
         sync_service: Arc<SyncingService<B>>,
         store: Arc<Store>,
         mut gossip_rx: mpsc::Receiver<(Hash, Vec<u8>)>,
+        active_peers: Arc<Mutex<HashSet<PeerId>>>,
     ) {
         let mut sync_events = sync_service.event_stream("statement-gossip").fuse();
         let mut peers: HashMap<PeerId, PeerState> = HashMap::new();
@@ -172,7 +176,13 @@ impl GossipPrototype {
                             Err(_) => break,
                         }
                     }
-                    propagate_batch(&mut *self.notification_service, &mut peers, &batch).await;
+                    propagate_batch(
+                        &*network,
+                        &self.protocol_name,
+                        &mut peers,
+                        &pending_peers,
+                        &batch,
+                    );
                 }
                 (hash, len, result) = pending.select_next_some() => {
                     pending_bytes = pending_bytes.saturating_sub(len);
@@ -185,8 +195,12 @@ impl GossipPrototype {
                             | SubmitResult::Refused(_)
                             | SubmitResult::InternalError => Some(REP_REFUND),
                         };
-                        if let Some(change) = rep {
-                            for p in from_peers {
+                        let remember = !matches!(result, SubmitResult::Malformed);
+                        for p in from_peers {
+                            if remember && let Some(st) = peers.get_mut(&p) {
+                                st.known.insert(hash);
+                            }
+                            if let Some(change) = rep {
                                 network.report_peer(p, change);
                             }
                         }
@@ -218,31 +232,72 @@ impl GossipPrototype {
                             let _ = result_tx.send(ValidationResult::Accept);
                         }
                         NotificationEvent::NotificationStreamOpened { peer, .. } => {
-                            peers.insert(peer, PeerState::new());
+                            let outbound_tx =
+                                self.notification_service.message_sink(&peer).map(|sink| {
+                                    let (tx, mut rx) =
+                                        mpsc::channel::<Vec<u8>>(MAX_PEER_OUTBOUND_CHUNKS);
+                                    let net = network.clone();
+                                    let proto = self.protocol_name.clone();
+                                    tokio::spawn(async move {
+                                        while let Some(payload) = rx.recv().await {
+                                            match tokio::time::timeout(
+                                                PEER_SEND_TIMEOUT,
+                                                sink.send_async_notification(payload),
+                                            )
+                                            .await
+                                            {
+                                                Ok(Ok(())) => {}
+                                                _ => {
+                                                    net.disconnect_peer(peer, proto);
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    });
+                                    tx
+                                });
+                            peers.insert(peer, PeerState::new(outbound_tx));
+                            active_peers
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(peer);
                         }
                         NotificationEvent::NotificationStreamClosed { peer } => {
                             peers.remove(&peer);
+                            active_peers
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&peer);
                         }
                         NotificationEvent::NotificationReceived { peer, notification } => {
                             if sync_service.is_major_syncing() {
+                                continue;
+                            }
+                            let Some(state) = peers.get_mut(&peer) else {
+                                continue;
+                            };
+                            if !state.take(1) {
+                                log::debug!(target: LOG_TARGET, "Rate-limiting flooding peer {peer}");
+                                network.report_peer(peer, REP_FLOOD);
                                 continue;
                             }
                             let Ok(raw_list) = Vec::<Vec<u8>>::decode_all(&mut notification.as_ref()) else {
                                 network.report_peer(peer, REP_BAD);
                                 continue;
                             };
-                            let Some(state) = peers.get_mut(&peer) else {
+                            if raw_list.len() > MAX_STATEMENTS_PER_CHUNK {
+                                network.report_peer(peer, REP_BAD);
                                 continue;
-                            };
-                            if !state.take(raw_list.len()) {
+                            }
+                            if raw_list.len() > 1 && !state.take(raw_list.len().saturating_sub(1)) {
                                 log::debug!(target: LOG_TARGET, "Rate-limiting flooding peer {peer}");
                                 network.report_peer(peer, REP_FLOOD);
                                 continue;
                             }
                             for raw in raw_list {
                                 let hash = Statement::hash_encoded(&raw);
-                                state.known.insert(hash);
                                 if store.has_statement_id(&hash) {
+                                    state.known.insert(hash);
                                     continue;
                                 }
                                 network.report_peer(peer, REP_RECEIVED);
@@ -261,11 +316,9 @@ impl GossipPrototype {
                                 pending_peers.insert(hash, HashSet::from([peer]));
                                 let st = store.clone();
                                 pending.push(Box::pin(async move {
-                                    let res = tokio::task::spawn_blocking(move || {
-                                        st.submit_bytes(raw, StatementSource::Network)
-                                    })
-                                    .await
-                                    .unwrap_or(SubmitResult::InternalError);
+                                    let res = st
+                                        .submit_bytes_async(raw, StatementSource::Network)
+                                        .await;
                                     (hash, len, res)
                                 }));
                             }
@@ -277,23 +330,25 @@ impl GossipPrototype {
     }
 }
 
-async fn propagate_batch(
-    notif: &mut dyn NotificationService,
+fn propagate_batch(
+    network: &dyn NetworkPeers,
+    protocol: &ProtocolName,
     peers: &mut HashMap<PeerId, PeerState>,
+    pending_peers: &HashMap<Hash, HashSet<PeerId>>,
     batch: &[(Hash, Vec<u8>)],
 ) {
-    let peer_ids: Vec<PeerId> = peers.keys().copied().collect();
-    for peer in peer_ids {
-        let to_send: Vec<(Hash, &Vec<u8>)> = {
-            let Some(state) = peers.get(&peer) else {
-                continue;
-            };
-            batch
-                .iter()
-                .filter(|(h, _)| !state.known.contains(h))
-                .map(|(h, raw)| (*h, raw))
-                .collect()
+    for (&peer, state) in peers.iter_mut() {
+        let Some(outbound_tx) = state.outbound_tx.as_ref() else {
+            continue;
         };
+        let to_send: Vec<(Hash, &Vec<u8>)> = batch
+            .iter()
+            .filter(|(h, _)| {
+                !state.known.contains(h)
+                    && !pending_peers.get(h).is_some_and(|ps| ps.contains(&peer))
+            })
+            .map(|(h, raw)| (*h, raw))
+            .collect();
         if to_send.is_empty() {
             continue;
         }
@@ -316,19 +371,12 @@ async fn propagate_batch(
                 break;
             };
             let payload: Vec<&Vec<u8>> = slice.iter().map(|(_, r)| *r).collect();
-            let encoded = payload.encode();
-            match timeout(SEND_TIMEOUT, notif.send_async_notification(&peer, encoded)).await {
-                Ok(Ok(())) => {
-                    if let Some(state) = peers.get_mut(&peer) {
-                        for (h, _) in slice {
-                            state.known.insert(*h);
-                        }
-                    }
-                }
-                _ => {
-                    log::debug!(target: LOG_TARGET, "Failed to propagate chunk to {peer}");
-                    break;
-                }
+            if outbound_tx.try_send(payload.encode()).is_err() {
+                network.disconnect_peer(peer, protocol.clone());
+                break;
+            }
+            for (h, _) in slice {
+                state.known.insert(*h);
             }
             offset = end;
         }

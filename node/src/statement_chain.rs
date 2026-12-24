@@ -140,9 +140,6 @@ impl subtensor_statement_store::Chain for Chain {
         author: &AccountId,
         signer: &AccountId,
     ) -> Result<bool, ChainError> {
-        if author == signer {
-            return Ok(true);
-        }
         self.cached_query(
             (*author, *signer),
             |c| &mut c.can_sign,

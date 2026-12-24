@@ -297,7 +297,7 @@ fn messaging_auth_and_units_enforce_post_rules_and_stake_scaling() {
             SubtensorModule::messaging_budget(&neuron),
             MESSAGING_BUDGET_NEURON
         );
-        // Small staker (0.1 TAO = 0.2 alpha at price 0.5) hits the 256 KiB stake floor.
+        // Small staker (0.1 TAO = 0.2 alpha at price 0.5) gets linear 0.1 * 256 KiB.
         let small = U256::from(88);
         SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
             &owner_hot,
@@ -307,7 +307,7 @@ fn messaging_auth_and_units_enforce_post_rules_and_stake_scaling() {
         );
         assert_eq!(
             SubtensorModule::messaging_budget(&small),
-            MESSAGING_BUDGET_FLOOR
+            MESSAGING_BUDGET_PER_TAO / 10
         );
     });
 }

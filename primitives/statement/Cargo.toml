@@ -11,7 +11,7 @@ hex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 
 [dev-dependencies]
-serde_json = { workspace = true, features = ["std"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
@@ -23,5 +23,6 @@ std = [
     "codec/std",
     "hex?/std",
     "serde?/std",
+    "serde_json/std",
 ]
 serde = ["dep:serde", "dep:hex"]
