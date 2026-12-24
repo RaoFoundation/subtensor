@@ -1,5 +1,6 @@
 //! Disk-backed, chain-gated Subtensor statement store.
 
+pub mod negentropy;
 pub mod rpc;
 pub mod sync;
 #[cfg(test)]
@@ -642,6 +643,13 @@ impl<'a> PrefixCursor<'a> {
         }
         Ok(None)
     }
+}
+
+struct PageBounds {
+    since: Option<u64>,
+    before: Option<(u64, HexBytes32)>,
+    limit: Option<u32>,
+    max_bytes: usize,
 }
 
 impl Store {
@@ -1363,17 +1371,16 @@ impl Store {
         &self,
         col: u8,
         prefixes: Vec<Vec<u8>>,
-        since: Option<u64>,
-        before: Option<(u64, HexBytes32)>,
-        limit: Option<u32>,
-        max_bytes: usize,
+        bounds: PageBounds,
         mut accept: impl FnMut(usize, &Hash, &[u8]) -> Result<bool>,
     ) -> Result<ReadPage> {
-        let cap = limit
+        let cap = bounds
+            .limit
             .map(|l| (l as usize).clamp(1, MAX_READ_LIMIT))
             .unwrap_or(DEFAULT_READ_LIMIT);
-        let since_ms = since.unwrap_or(0);
-        let before_cursor = before.map(|(t, h)| (t, h.0));
+        let since_ms = bounds.since.unwrap_or(0);
+        let before_cursor = bounds.before.map(|(t, h)| (t, h.0));
+        let max_bytes = bounds.max_bytes;
 
         let mut scanned = 0usize;
         let mut scanned_bytes = 0usize;
@@ -1520,10 +1527,12 @@ impl Store {
                 self.merge_prefixes(
                     COL_BY_QUOTA,
                     prefixes,
-                    *since,
-                    *before,
-                    *limit,
-                    max_bytes,
+                    PageBounds {
+                        since: *since,
+                        before: *before,
+                        limit: *limit,
+                        max_bytes,
+                    },
                     |_, _, val| {
                         let Ok(meta) = QuotaMeta::decode_all(&mut &*val) else {
                             return Ok(false);
@@ -1565,10 +1574,12 @@ impl Store {
                 self.merge_prefixes(
                     COL_BY_SCOPE,
                     prefixes,
-                    *since,
-                    *before,
-                    *limit,
-                    max_bytes,
+                    PageBounds {
+                        since: *since,
+                        before: *before,
+                        limit: *limit,
+                        max_bytes,
+                    },
                     |idx, _, val| {
                         let Ok(author) = AccountId::try_from(val) else {
                             return Ok(false);

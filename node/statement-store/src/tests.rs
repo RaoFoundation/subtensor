@@ -1336,3 +1336,31 @@ fn read_scan_cap_sets_truncated_on_empty_page() {
     assert!(page.truncated);
     assert!(page.next_cursor.is_some());
 }
+
+#[test]
+fn negentropy_rejects_malformed_and_oversized_peer_frames() {
+    use crate::negentropy::{Error as NegError, Id, Negentropy, NegentropyStorageVector};
+
+    let mut storage = NegentropyStorageVector::new();
+    storage
+        .insert(1_000, Id::from_byte_array([0x11; 32]))
+        .unwrap();
+    storage.seal().unwrap();
+
+    let mut neg = Negentropy::borrowed(&storage, 64 * 1024).unwrap();
+    assert_eq!(neg.reconcile(&[]), Err(NegError::ParseEndsPrematurely));
+    assert_eq!(neg.reconcile(&[0x60]), Err(NegError::BadProtocolVersion));
+    // Valid version + bound(ts=0, id_len=0) + Mode::IdList(2) + huge varint count claiming 2^30 IDs.
+    let huge_count = vec![0x61, 0x00, 0x00, 0x02, 0x84, 0x80, 0x80, 0x80, 0x00];
+    assert_eq!(
+        neg.reconcile(&huge_count),
+        Err(NegError::ParseEndsPrematurely)
+    );
+    // Bound id_len = 33 (> ID_SIZE) rejected.
+    assert_eq!(neg.reconcile(&[0x61, 0x00, 33]), Err(NegError::IdTooLong));
+    // Unknown mode = 9 rejected.
+    assert_eq!(
+        neg.reconcile(&[0x61, 0x00, 0x00, 0x09]),
+        Err(NegError::UnexpectedMode)
+    );
+}

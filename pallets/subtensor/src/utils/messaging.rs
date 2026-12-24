@@ -195,7 +195,7 @@ impl<T: Config> Pallet<T> {
                     if scans >= MAX_STAKE_SCANS {
                         return true;
                     }
-                    scans += 1;
+                    scans = scans.saturating_add(1);
                     let alpha =
                         Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, n);
                     if !alpha.is_zero() {
@@ -213,7 +213,7 @@ impl<T: Config> Pallet<T> {
                         if scans >= MAX_STAKE_SCANS {
                             return true;
                         }
-                        scans += 1;
+                        scans = scans.saturating_add(1);
                         visited_any = true;
                         if !n.is_root() && !Self::if_subnet_exist(n) {
                             continue;
@@ -234,7 +234,7 @@ impl<T: Config> Pallet<T> {
                         if scans >= MAX_STAKE_SCANS {
                             return true;
                         }
-                        scans += 1;
+                        scans = scans.saturating_add(1);
                     }
                 }
             }
