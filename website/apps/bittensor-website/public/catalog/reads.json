@@ -106,13 +106,13 @@
   {
     "name": "attestation",
     "summary": "The proof-of-personhood attestation for `(attester, coldkey)`, or None.",
-    "description": "The proof-of-personhood attestation for `(attester, coldkey)`, or None.\n\nPins the read to a single block so `valid` reflects inclusive expiry\n(`expires_at is None or expires_at >= block`) at the exact block read.",
+    "description": "The proof-of-personhood attestation for `(attester, coldkey)`, or None.\n\nPins the read to a single block so `valid` reflects inclusive expiry\n(`expires_at is None or expires_at >= block`) at the exact block read.\nWith the `0x` address of a provider contract, asks its `personOf` at that\nblock instead of reading a row.",
     "params": {
       "attester_ss58": "string",
       "coldkey_ss58": "string"
     },
     "param_docs": {
-      "attester_ss58": "Attester account whose namespace to query.",
+      "attester_ss58": "Attester account whose namespace to query, or the 0x address of a provider contract to ask.",
       "coldkey_ss58": "Coldkey whose attestation to inspect."
     },
     "category": "Identity & commitments",
@@ -133,15 +133,15 @@
   },
   {
     "name": "attestations_for_coldkeys",
-    "summary": "Personhood attestations for many coldkeys under one attester in one batched RPC.",
-    "description": "Personhood attestations for many coldkeys under one attester in one batched RPC.\n\nIntended for validators that already hold `metagraph.coldkeys`: deduplicates\nthe coldkey list, pins one block, and fetches every row in a single\n`query_batch` round-trip without re-fetching the subnet metagraph.",
+    "summary": "Personhood attestations for many coldkeys under one attester, batched at one block.",
+    "description": "Personhood attestations for many coldkeys under one attester, batched at one block.\n\nIntended for validators that already hold `metagraph.coldkeys`: deduplicates\nthe coldkey list, pins one block, and fetches every row in a single\n`query_batch` round-trip without re-fetching the subnet metagraph.\nWith the `0x` address of a provider contract, asks its `personOf` for the\nsame coldkeys at that block, up to 256 in one call, and raises if it does not\nanswer.",
     "params": {
       "attester_ss58": "string",
       "coldkey_ss58s": "array"
     },
     "param_docs": {
-      "attester_ss58": "Attester account whose namespace to query.",
-      "coldkey_ss58s": "Coldkeys to resolve in a single batched storage RPC."
+      "attester_ss58": "Attester account whose namespace to query, or the 0x address of a provider contract to ask.",
+      "coldkey_ss58s": "Coldkeys to resolve."
     },
     "category": "Identity & commitments",
     "docs_url": "/docs/query/attestations-for-coldkeys",
@@ -151,7 +151,7 @@
   {
     "name": "attester_attestations",
     "summary": "Every coldkey currently attested by an attester (active first, then expired).",
-    "description": "Every coldkey currently attested by an attester (active first, then expired).\n\nScans `Personhood.Attestations` under the `attester_ss58` prefix at a\npinned block so operators and auditors can inspect active attestations and\nspot expired rows holding reclaimable deposits.",
+    "description": "Every coldkey currently attested by an attester (active first, then expired).\n\nScans `Personhood.Attestations` under the `attester_ss58` prefix at a\npinned block so operators and auditors can inspect active attestations and\nspot expired rows holding reclaimable deposits. A provider contract has no\nrows to list, so its `0x` address is refused.",
     "params": {
       "attester_ss58": "string"
     },
@@ -3289,15 +3289,15 @@
   },
   {
     "name": "subnet_personhood",
-    "summary": "Personhood attestations for every neuron on a subnet in one batched storage RPC.",
-    "description": "Personhood attestations for every neuron on a subnet in one batched storage RPC.\n\nReads the subnet's neurons and fetches `Personhood.Attestations` for all\ndistinct coldkeys in a single block-pinned `query_batch` round-trip. Each\nreturned row carries `uid`, `hotkey`, `coldkey`, `valid`,\n`person_id` (`None` when unattested), and `expires_at`.",
+    "summary": "Personhood attestations for every neuron on a subnet, batched at one block.",
+    "description": "Personhood attestations for every neuron on a subnet, batched at one block.\n\nReads the subnet's neurons and fetches `Personhood.Attestations` for all\ndistinct coldkeys in a single block-pinned `query_batch` round-trip. Each\nreturned row carries `uid`, `hotkey`, `coldkey`, `valid`,\n`person_id` (`None` when unattested), and `expires_at`.\nWith the `0x` address of a provider contract, asks its `personOf` for the\nsame coldkeys at that block instead, up to 256 in one call. `expires_at` is\nthen always `None`, because the contract applies its own end dates.",
     "params": {
       "netuid": "integer",
       "attester_ss58": "string"
     },
     "param_docs": {
       "netuid": "Subnet whose registered neurons to inspect.",
-      "attester_ss58": "Attester account whose attestations to resolve."
+      "attester_ss58": "Attester account whose attestations to resolve, or the 0x address of a provider contract to ask."
     },
     "category": "Identity & commitments",
     "docs_url": "/docs/query/subnet-personhood",

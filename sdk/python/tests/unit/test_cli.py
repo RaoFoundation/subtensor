@@ -305,6 +305,20 @@ class TestQueries:
         assert result.exit_code == 0, result.output
         assert json.loads(result.output) == 7200
 
+    def test_query_passes_a_provider_contract_address_on(self, fake: FakeSubstrate, monkeypatch):
+        provider = "0x" + "ab" * 20
+        asked = []
+
+        async def ask_contract(_view, contract, coldkeys):
+            asked.append((contract, coldkeys))
+            return dict.fromkeys(coldkeys)
+
+        monkeypatch.setattr("bittensor.reads.personhood._ask_contract", ask_contract)
+        result = invoke("--json", "query", "attestation", "--attester", provider, "--coldkey", BOB)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output) is None
+        assert asked == [(provider, [BOB])]
+
     def test_wallet_balance_by_address(self, fake: FakeSubstrate):
         fake.seed("System", "Account", [BOB], {"data": {"free": 2_500_000_000}})
         result = invoke("--json", "wallet", "balance", BOB)

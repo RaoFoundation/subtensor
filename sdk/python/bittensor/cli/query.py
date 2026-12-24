@@ -16,6 +16,7 @@ from typing import Any, Optional
 import typer
 
 from ..balance import Balance
+from ..evm.addresses import is_h160
 from ..reads import REGISTRY, Grouped, Matrix
 from ..settings import query_docs_url
 from . import globals as g
@@ -164,6 +165,9 @@ def _make_command(name: str, spec):
             if not pname.endswith("_ss58"):
                 continue
             raw = kwargs.get(pname)
+            # A personhood provider can be a contract: pass its 0x address on as it is.
+            if pname == "attester_ss58" and raw is not None and is_h160(raw):
+                continue
             # Reads that declare an explicit default (e.g. coldkey_ss58=None →
             # look up the hotkey owner) must keep None; only force the wallet
             # fallback when the param is required and merely omitted on the CLI.

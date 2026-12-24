@@ -5,22 +5,42 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from eth_abi import decode as abi_decode
+from eth_abi import encode as abi_encode
+from eth_utils import function_signature_to_4byte_selector
+
+from .._generated import runtime_apis as api
 from .._generated import storage as st
 from ..balance import Balance
+from ..evm.addresses import is_h160, ss58_to_pubkey
 from . import neurons as _neurons
 from .base import read
+
+# Multicall3 puts many questions in one call. Same address on mainnet and testnet.
+_MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
+_ZERO_ADDRESS = "0x" + "00" * 20
+_AGGREGATE3 = function_signature_to_4byte_selector("aggregate3((address,bool,bytes)[])")
+_PERSON_OF = function_signature_to_4byte_selector("personOf(bytes32)")
+_COLDKEYS_PER_CALL = 256
+_GAS_PER_CALL = 50_000_000
 
 
 @dataclass
 class Attestation:
-    """One on-chain proof-of-personhood attestation for ``(attester, coldkey)``."""
+    """One proof-of-personhood attestation for ``(attester, coldkey)``.
+
+    ``attester`` is the account that wrote the row, or the ``0x`` address of a
+    provider contract. A contract applies its own end dates and holds no deposit,
+    so there ``expires_at`` and ``deposit`` are None: the answer is for the block
+    read, and None does not mean "no expiry".
+    """
 
     attester: str
     coldkey: str
     person_id: str
     expires_at: Optional[int]
     valid: bool
-    deposit: Balance
+    deposit: Optional[Balance]
 
 
 def _hex32(value: Any) -> str:
@@ -80,12 +100,95 @@ def _decode_attestation(
     )
 
 
+def _is_contract(attester: Any) -> bool:
+    """Whether the provider is given as a contract's 0x address, not as an account."""
+    return isinstance(attester, str) and is_h160(attester)
+
+
+def _account_id(coldkey: Any) -> bytes:
+    """A coldkey's 32-byte account id, from any form the storage reads take."""
+    if isinstance(coldkey, str) and not coldkey.startswith("0x"):
+        coldkey = ss58_to_pubkey(coldkey)
+    try:
+        return bytes.fromhex(_hex32(coldkey)[2:])
+    except ValueError as err:
+        raise ValueError(f"malformed coldkey: {coldkey!r}") from err
+
+
+def _u256(value: int) -> list[int]:
+    """``U256`` in the shape the codec encodes: four 64-bit limbs, lowest first."""
+    return [(value >> shift) & (2**64 - 1) for shift in (0, 64, 128, 192)]
+
+
+def _output_bytes(value: Any) -> bytes:
+    """EVM output from the codec, which returns text for valid UTF-8 and 0x-hex otherwise."""
+    if isinstance(value, str):
+        return bytes.fromhex(value[2:]) if value.startswith("0x") else value.encode()
+    return bytes(value)
+
+
+async def _ask_contract(
+    view, contract: str, coldkeys: list[str]
+) -> dict[str, Optional[Attestation]]:
+    """Ask a provider contract ``personOf(bytes32)`` for each coldkey, at the view's block.
+
+    32 zero bytes mean not linked. A failed call or any other output raises, so a
+    broken read is never taken for a coldkey without a person.
+    """
+    out: dict[str, Optional[Attestation]] = {}
+    for start in range(0, len(coldkeys), _COLDKEYS_PER_CALL):
+        batch = coldkeys[start : start + _COLDKEYS_PER_CALL]
+        questions = [(contract, True, _PERSON_OF + _account_id(ck)) for ck in batch]
+        data = _AGGREGATE3 + abi_encode(["(address,bool,bytes)[]"], [questions])
+        result = await view.runtime(
+            api.EthereumRuntimeRPCApi.call,
+            [
+                _ZERO_ADDRESS,  # from
+                _MULTICALL3,  # to
+                "0x" + data.hex(),
+                _u256(0),  # value
+                _u256(_GAS_PER_CALL),
+                None,  # max_fee_per_gas
+                None,  # max_priority_fee_per_gas
+                None,  # nonce
+                False,  # estimate
+                None,  # access_list
+                None,  # authorization_list
+            ],
+        )
+        done = result.get("Ok") if isinstance(result, dict) else None
+        if not done or "Succeed" not in done["exit_reason"]:
+            raise ValueError(f"the call to provider contract {contract} failed: {result!r}")
+        output = _output_bytes(done["value"])
+        if not output:
+            raise ValueError(f"this network has no Multicall3 at {_MULTICALL3}")
+        (answers,) = abi_decode(["(bool,bytes)[]"], output)
+        for ck, (ok, answer) in zip(batch, answers, strict=True):
+            if not ok or len(answer) != 32:
+                raise ValueError(f"provider contract {contract} did not answer personOf for {ck}")
+            out[ck] = (
+                Attestation(
+                    attester=contract,
+                    coldkey=ck,
+                    person_id="0x" + answer.hex(),
+                    expires_at=None,
+                    valid=True,
+                    deposit=None,
+                )
+                if any(answer)
+                else None
+            )
+    return out
+
+
 async def _fetch_attestations(
     view, attester_ss58: str, coldkeys: list[str]
 ) -> dict[str, Optional[Attestation]]:
     distinct_coldkeys = list(dict.fromkeys(coldkeys))
     if not distinct_coldkeys:
         return {}
+    if _is_contract(attester_ss58):
+        return await _ask_contract(view, attester_ss58, distinct_coldkeys)
     raw_rows = await view.query_batch(
         st.Personhood.Attestations, [[attester_ss58, ck] for ck in distinct_coldkeys]
     )
@@ -100,7 +203,8 @@ async def _fetch_attestations(
     {"attester_ss58": "string", "coldkey_ss58": "string"},
     category="Identity & commitments",
     param_docs={
-        "attester_ss58": "Attester account whose namespace to query.",
+        "attester_ss58": "Attester account whose namespace to query, or the 0x address of a "
+        "provider contract to ask.",
         "coldkey_ss58": "Coldkey whose attestation to inspect.",
     },
 )
@@ -109,8 +213,12 @@ async def attestation(view, attester_ss58: str, coldkey_ss58: str) -> Optional[A
 
     Pins the read to a single block so ``valid`` reflects inclusive expiry
     (``expires_at is None or expires_at >= block``) at the exact block read.
+    With the ``0x`` address of a provider contract, asks its ``personOf`` at that
+    block instead of reading a row.
     """
     view = await view.at()
+    if _is_contract(attester_ss58):
+        return (await _ask_contract(view, attester_ss58, [coldkey_ss58]))[coldkey_ss58]
     raw = await view.query(st.Personhood.Attestations, [attester_ss58, coldkey_ss58])
     return _decode_attestation(view, attester_ss58, coldkey_ss58, raw, view.block)
 
@@ -120,18 +228,22 @@ async def attestation(view, attester_ss58: str, coldkey_ss58: str) -> Optional[A
     {"attester_ss58": "string", "coldkey_ss58s": "array"},
     category="Identity & commitments",
     param_docs={
-        "attester_ss58": "Attester account whose namespace to query.",
-        "coldkey_ss58s": "Coldkeys to resolve in a single batched storage RPC.",
+        "attester_ss58": "Attester account whose namespace to query, or the 0x address of a "
+        "provider contract to ask.",
+        "coldkey_ss58s": "Coldkeys to resolve.",
     },
 )
 async def attestations_for_coldkeys(
     view, attester_ss58: str, coldkey_ss58s: list[str]
 ) -> dict[str, Optional[Attestation]]:
-    """Personhood attestations for many coldkeys under one attester in one batched RPC.
+    """Personhood attestations for many coldkeys under one attester, batched at one block.
 
     Intended for validators that already hold ``metagraph.coldkeys``: deduplicates
     the coldkey list, pins one block, and fetches every row in a single
     ``query_batch`` round-trip without re-fetching the subnet metagraph.
+    With the ``0x`` address of a provider contract, asks its ``personOf`` for the
+    same coldkeys at that block, up to 256 in one call, and raises if it does not
+    answer.
     """
     if not coldkey_ss58s:
         return {}
@@ -152,8 +264,14 @@ async def attester_attestations(view, attester_ss58: str) -> list[dict]:
 
     Scans ``Personhood.Attestations`` under the ``attester_ss58`` prefix at a
     pinned block so operators and auditors can inspect active attestations and
-    spot expired rows holding reclaimable deposits.
+    spot expired rows holding reclaimable deposits. A provider contract has no
+    rows to list, so its ``0x`` address is refused.
     """
+    if _is_contract(attester_ss58):
+        raise ValueError(
+            f"{attester_ss58} is a contract and has no rows to list; ask it about "
+            "coldkeys you know with attestations_for_coldkeys"
+        )
     view = await view.at()
     rows = await view.query_map(st.Personhood.Attestations, [attester_ss58])
     records: list[dict] = []
@@ -181,16 +299,20 @@ async def attester_attestations(view, attester_ss58: str) -> list[dict]:
     category="Identity & commitments",
     param_docs={
         "netuid": "Subnet whose registered neurons to inspect.",
-        "attester_ss58": "Attester account whose attestations to resolve.",
+        "attester_ss58": "Attester account whose attestations to resolve, or the 0x address of "
+        "a provider contract to ask.",
     },
 )
 async def subnet_personhood(view, netuid: int, attester_ss58: str) -> list[dict]:
-    """Personhood attestations for every neuron on a subnet in one batched storage RPC.
+    """Personhood attestations for every neuron on a subnet, batched at one block.
 
     Reads the subnet's neurons and fetches ``Personhood.Attestations`` for all
     distinct coldkeys in a single block-pinned ``query_batch`` round-trip. Each
     returned row carries ``uid``, ``hotkey``, ``coldkey``, ``valid``,
     ``person_id`` (``None`` when unattested), and ``expires_at``.
+    With the ``0x`` address of a provider contract, asks its ``personOf`` for the
+    same coldkeys at that block instead, up to 256 in one call. ``expires_at`` is
+    then always ``None``, because the contract applies its own end dates.
     """
     view = await view.at()
     subnet_neurons = await _neurons.neurons(view, netuid, lite=True)

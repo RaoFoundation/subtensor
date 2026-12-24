@@ -7,7 +7,8 @@ description: "Every coldkey currently attested by an attester (active first, the
 
 Scans `Personhood.Attestations` under the `attester_ss58` prefix at a
 pinned block so operators and auditors can inspect active attestations and
-spot expired rows holding reclaimable deposits.
+spot expired rows holding reclaimable deposits. A provider contract has no
+rows to list, so its `0x` address is refused.
 
 **Category:** Identity & commitments
 

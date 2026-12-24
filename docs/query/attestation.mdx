@@ -7,6 +7,8 @@ description: "The proof-of-personhood attestation for `(attester, coldkey)`, or 
 
 Pins the read to a single block so `valid` reflects inclusive expiry
 (`expires_at is None or expires_at >= block`) at the exact block read.
+With the `0x` address of a provider contract, asks its `personOf` at that
+block instead of reading a row.
 
 **Category:** Identity & commitments
 
@@ -14,7 +16,7 @@ Pins the read to a single block so `valid` reflects inclusive expiry
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `attester_ss58` | string | Attester account whose namespace to query. |
+| `attester_ss58` | string | Attester account whose namespace to query, or the 0x address of a provider contract to ask. |
 | `coldkey_ss58` | string | Coldkey whose attestation to inspect. |
 
 ## CLI

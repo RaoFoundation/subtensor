@@ -84,7 +84,7 @@ Reads are free, unsigned, and safe to call at any time. Each CLI command is `btc
 | Query | Summary |
 | --- | --- |
 | [`attestation`](/docs/query/attestation) | The proof-of-personhood attestation for `(attester, coldkey)`, or None. |
-| [`attestations-for-coldkeys`](/docs/query/attestations-for-coldkeys) | Personhood attestations for many coldkeys under one attester in one batched RPC. |
+| [`attestations-for-coldkeys`](/docs/query/attestations-for-coldkeys) | Personhood attestations for many coldkeys under one attester, batched at one block. |
 | [`attester-attestations`](/docs/query/attester-attestations) | Every coldkey currently attested by an attester (active first, then expired). |
 | [`channel-commitment`](/docs/query/channel-commitment) | One hotkey's independent channel commitment, or None when absent. |
 | [`commit-burn`](/docs/query/commit-burn) | Live decayed channel burn price and its stored configuration. |
@@ -93,7 +93,7 @@ Reads are free, unsigned, and safe to call at any time. Each CLI command is `btc
 | [`hotkey-identities`](/docs/query/hotkey-identities) | On-chain identities for hotkeys (via each hotkey's owner coldkey), keyed by hotkey. |
 | [`identity`](/docs/query/identity) | The on-chain identity of a coldkey (name, links, description), or None. |
 | [`revealed-commitment`](/docs/query/revealed-commitment) | The revealed (timelock-decrypted) commitment for a hotkey on a subnet, or None. |
-| [`subnet-personhood`](/docs/query/subnet-personhood) | Personhood attestations for every neuron on a subnet in one batched storage RPC. |
+| [`subnet-personhood`](/docs/query/subnet-personhood) | Personhood attestations for every neuron on a subnet, batched at one block. |
 
 ## Leases & crowdloans
 
