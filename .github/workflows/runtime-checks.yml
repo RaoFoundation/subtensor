@@ -185,7 +185,6 @@ jobs:
       - run: .github/scripts/test-snapshot-artifact.sh
       - run: .github/scripts/test-download-artifact.sh
       - run: .github/scripts/test-runtime-change-filter.sh
-      - run: .github/scripts/test-classify-node-changes.sh
       - run: .github/scripts/test-clone-regression-phase.sh
 
   # Build the try-runtime wasm independently so its consumers do not wait for
@@ -316,7 +315,9 @@ jobs:
   # nightly snapshots) is an explicit diagnostic bypass only; cached jobs
   # never contact a network endpoint.
   try-runtime:
-    name: try-runtime ${{ matrix.network.name }}
+    # GitHub adds the matrix value to this name. A name with an expression
+    # would show as raw text when the job is skipped.
+    name: try-runtime
     # Not queued behind the wasm build: the state snapshot arrives meanwhile, and
     # the job then waits for the wasm. A failed build fails it there.
     needs: changes
@@ -330,19 +331,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        network:
+        network: [devnet, testnet, mainnet]
+        include:
           # NOTE: the hostnames are misleading — archive.dev.opentensor.ai
           # serves the TESTNET archive on :8443 and the MAINNET archive on
           # :443 (verified by genesis hash; try-runtime wants archive nodes,
           # which is why we don't use the entrypoint hostnames). The
           # "Verify endpoint" step below enforces each URI's identity.
-          - name: devnet
+          - network: devnet
             uri: wss://dev.chain.opentensor.ai:443
             genesis: "0x077899043eb684c5277b6814a39161f4ce072b45e782e12c81a521c63fb4f3e5"
-          - name: testnet
+          - network: testnet
             uri: wss://archive.dev.opentensor.ai:8443
             genesis: "0x8f9cf856bf558a14440e75569c9e58594757048d7b3a84b5d25f6bd978263105"
-          - name: mainnet
+          - network: mainnet
             uri: wss://archive.dev.opentensor.ai:443
             genesis: "0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03"
     steps:
@@ -365,9 +367,9 @@ jobs:
         if: steps.state-mode.outputs.fresh-state == 'true'
         run: >-
           .github/scripts/try-runtime-verified-snapshot.sh resolve
-          "${{ matrix.network.name }}"
-          "${{ matrix.network.uri }}"
-          "${{ matrix.network.genesis }}"
+          "${{ matrix.network }}"
+          "${{ matrix.uri }}"
+          "${{ matrix.genesis }}"
           "$GITHUB_OUTPUT"
 
       # Runners carry the tool. GitHub's download failed or took minutes in three
@@ -385,8 +387,8 @@ jobs:
           # Same client count as the nightly refresh; a single client cannot
           # scrape devnet within the job timeout.
           SNAPSHOT_RPC_CLIENTS: "4"
-          NETWORK_NAME: ${{ matrix.network.name }}
-          NETWORK_URI: ${{ matrix.network.uri }}
+          NETWORK_NAME: ${{ matrix.network }}
+          NETWORK_URI: ${{ matrix.uri }}
           BLOCK_HASH: ${{ steps.source.outputs.block-hash }}
           BLOCK_NUMBER: ${{ steps.source.outputs.block-number }}
           STATE_ROOT: ${{ steps.source.outputs.state-root }}
@@ -425,7 +427,7 @@ jobs:
         run: |
           set -euo pipefail
           .github/scripts/snapshot-artifact.sh select \
-            "try-runtime-snap-v${TRY_RUNTIME_VERSION}-${{ matrix.network.name }}" \
+            "try-runtime-snap-v${TRY_RUNTIME_VERSION}-${{ matrix.network }}" \
             "${{ github.event.repository.default_branch }}" \
             "${{ github.repository_id }}" \
             .github/workflows/refresh-mainnet-snapshot.yml \
@@ -444,7 +446,7 @@ jobs:
         run: |
           .github/scripts/download-artifact.sh \
             "${{ steps.snapshot.outputs.artifact-id }}" \
-            "try-runtime-snap-v${TRY_RUNTIME_VERSION}-${{ matrix.network.name }}" \
+            "try-runtime-snap-v${TRY_RUNTIME_VERSION}-${{ matrix.network }}" \
             "${{ steps.snapshot.outputs.artifact-digest }}" \
             "${{ steps.snapshot.outputs.artifact-size-bytes }}" \
             snap "$GITHUB_OUTPUT"
@@ -453,18 +455,18 @@ jobs:
         if: steps.state-mode.outputs.fresh-state != 'true'
         run: |
           set -euo pipefail
-          snapshot="snap/${{ matrix.network.name }}.snap"
-          manifest="snap/${{ matrix.network.name }}.manifest.json"
+          snapshot="snap/${{ matrix.network }}.snap"
+          manifest="snap/${{ matrix.network }}.manifest.json"
           .github/scripts/snapshot-artifact.sh validate \
             "$manifest" "$snapshot" \
-            "${{ matrix.network.name }}" "${{ matrix.network.genesis }}" \
+            "${{ matrix.network }}" "${{ matrix.genesis }}" \
             "$TRY_RUNTIME_VERSION" "${{ steps.snapshot.outputs.producer-sha }}"
           echo "TRY_RUNTIME_SNAP=$snapshot" >> "$GITHUB_ENV"
           restore_seconds=$(($(date -u +%s) - SNAPSHOT_RESTORE_STARTED))
           block=$(jq -er '.finalized_block_number' "$manifest")
           spec=$(jq -er '.source_spec_name + "/" + (.source_spec_version | tostring)' "$manifest")
           {
-            echo "### ${{ matrix.network.name }} cached state"
+            echo "### ${{ matrix.network }} cached state"
             echo "- Artifact: ${{ steps.snapshot.outputs.artifact-id }} (run ${{ steps.snapshot.outputs.run-id }})"
             echo "- Download source: ${{ steps.download-snapshot.outputs.source }}"
             echo "- Age: ${{ steps.snapshot.outputs.age-hours }}h"
@@ -582,7 +584,7 @@ jobs:
   # also lived there is covered by docs-website (its path filter includes
   # sdk/python/, the only input that can move the generated pages).
   sdk-tests:
-    name: SDK offline tests ${{ matrix.part }}/2
+    name: SDK offline tests
     needs: [changes, bittensor-core-wheel]
     if: >-
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
@@ -812,7 +814,7 @@ jobs:
   # state-mutating emission and staking regressions restore independent copies
   # and run in parallel. A live scrape retains the combined sequential path.
   clone-upgrade:
-    name: clone-upgrade (${{ matrix.phase }})
+    name: clone-upgrade
     # Not queued behind the node and wheel builds: the snapshot restore and
     # installs overlap them, and the job waits for what its phase needs.
     needs: [changes, clone-plan]

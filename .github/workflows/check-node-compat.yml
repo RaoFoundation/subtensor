@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: build ${{ matrix.version.name }}
+    name: Build node
     runs-on: ci-standard
     # PR HEAD executes here; never attach sccache-writer or pass R2 write keys.
     environment:

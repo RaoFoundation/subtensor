@@ -20,6 +20,7 @@ jobs:
       - run: echo "Non-fork PR; self-hosted runners may execute checkout."
 
   comment_on_breaking_change:
+    name: Comment on a breaking change
     needs: trusted-pr
     runs-on: ci-light
     steps:

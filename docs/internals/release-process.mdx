@@ -48,7 +48,9 @@ No job waits for it, so it blocks nothing; signers should check that it is
 green before approving mainnet. A manual dispatch can skip it with
 `skip_srtool_verification`. `publish-deployed-runtime.yml` runs the same
 advisory check: it compares its own build with the artifact that workflow
-publishes and with the code mainnet finalized.
+publishes and with the code mainnet finalized. That workflow starts by itself
+when the release app has merged the source of a runtime that is already live.
+For any other runtime that was deployed outside the train, start it by hand.
 
 ### The signing tool
 
@@ -109,9 +111,10 @@ Every deploy job first compares the built runtime's [`spec_version`](/code/runti
 (`runtime/src/lib.rs`) with what the target chain is running, and **no-ops
 unless the build is newer**. Consequences:
 
-- A merge without a `spec_version` bump builds and then does nothing — this
-  is deliberate, and it's why the Spec Version Check on PRs exists (label
-  `no-spec-version-bump` to opt out knowingly).
+- A merge whose `spec_version` mainnet already runs ends right after the first
+  check, without a build or an approval. That is a merge without a bump — it's
+  why the Spec Version Check on PRs exists (label `no-spec-version-bump` to opt
+  out knowingly) — or a runtime that was deployed outside the train.
 - Stale queued trains are harmless: they no-op at each guard.
 - Rollback is not a concept here — you ship a *newer* fixed version.
 
@@ -277,14 +280,25 @@ mainnet. Every merge to `main` publishes the moving `:main` tag, so
 developers can prepare against merged features before they reach mainnet.
 Localnet `:latest` remains an alias for its `:main` image.
 
-The images built by a push to `main` also get the tag `:sha-<commit>` and signed
-provenance. The mirror branches move to commits `main` has already built, so
-their runs only add their tags to that image. They reuse it only if its
-provenance proves that a push run of the same workflow on `main` built it from
-this commit, and build it otherwise. The mainnet run first waits for a
-build of its commit that is still running. A manual run always builds: to
-republish the current mainnet images, dispatch `docker.yml` with `tag=mainnet` and
-`docker-localnet.yml` with `branch-or-tag=mainnet`.
+A push to `main` also publishes the tag `:sha-<commit>`, and the images it builds
+get signed provenance. The runs on `main` follow each other, and GitHub keeps only
+the newest waiting one: when merges come quickly, a commit in between gets no tag.
+
+A push to `main` or to a mirror branch only adds its tags to an existing image
+when a build would repeat it. For that, the image must carry provenance of a push
+run of the same workflow on `main`, built from this commit or from an earlier one
+since which nothing changed that reaches the image. Every changed path counts,
+except the ones `.github/scripts/classify-node-changes.sh --image` lists, such as
+documentation, the SDK, and other workflows; when anything is unclear, the run
+builds. It also builds when that image is older than seven days, for its system
+packages. A reused image names the commit it was built from in its
+`org.opencontainers.image.revision` label and in `node-subtensor --version`, not
+the newer commit of the tag.
+
+The mainnet run first waits for a build of its commit that is still running. A
+manual run always builds: to republish the current mainnet images, dispatch
+`docker.yml` with `tag=mainnet` and `docker-localnet.yml` with
+`branch-or-tag=mainnet`.
 
 ## Hotfixes
 
