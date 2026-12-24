@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import re
 import sys
@@ -13,12 +12,11 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-_ARCHIVE_SPEC = importlib.util.spec_from_file_location("ts_archive", Path(__file__).with_name("ts-archive.py"))
-assert _ARCHIVE_SPEC and _ARCHIVE_SPEC.loader
-_ARCHIVE_MOD = importlib.util.module_from_spec(_ARCHIVE_SPEC)
-_ARCHIVE_SPEC.loader.exec_module(_ARCHIVE_MOD)
-_read_bounded = _ARCHIVE_MOD.read_bounded
-_validate_flat_zip = _ARCHIVE_MOD.validate_flat_zip
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from release_archive import read_bounded as _read_bounded, validate_flat_zip as _validate_flat_zip  # noqa: E402
 
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")

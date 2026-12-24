@@ -34,7 +34,8 @@
     },
     "./browser": {
       "types": "./dist/browser.d.ts",
-      "import": "./dist/browser.mjs"
+      "import": "./dist/browser.mjs",
+      "default": "./dist/browser.mjs"
     },
     "./package.json": "./package.json",
     "./native": {

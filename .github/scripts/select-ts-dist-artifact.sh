@@ -11,6 +11,8 @@ ensure_python_modules cryptography
 out_dir="${OUT_DIR:-ts-dist}"
 wait_attempts="${TS_MATCH_WAIT_ATTEMPTS:-6}"
 wait_interval="${TS_MATCH_WAIT_INTERVAL_SECONDS:-10}"
+# L16: cap compressed artifact download using the catalog's maxDistributionBytes (+ 1 MiB zip/manifest overhead).
+max_zip_bytes=$(jq -er '.maxDistributionBytes + 1048576' "$script_dir/ts-targets.json")
 
 matched=""
 selected_sha=""
@@ -21,10 +23,26 @@ IFS=',' read -r -a ids <<<"$TS_ARTIFACT_IDS"
 for aid in "${ids[@]}"; do
   [ -n "$aid" ] || continue
   cand=$(mktemp -d)
-  if ! {
-    gh_api "repos/$GITHUB_REPOSITORY/actions/artifacts/${aid}/zip" > "$cand/ts-dist.zip" \
-      && python3 "$script_dir/ts-archive.py" extract-zip "$cand/ts-dist.zip" "$cand/dist" --strict-ts-dist \
-      && verify_train_manifest_attestation "$cand/dist/manifest.json" "$RELEASE_SHA" \
+  # M1 + L16: check artifact metadata size_in_bytes/expired early and stream ZIP
+  # directly to disk under a strict size cap, obeying JOB_DEADLINE throughout.
+  meta_ok=true
+  if meta_json=$(GH_API_DEADLINE="${JOB_DEADLINE:-}" gh_api "repos/$GITHUB_REPOSITORY/actions/artifacts/${aid}" 2>/dev/null); then
+    if ! jq -e --argjson cap "$max_zip_bytes" \
+        'type == "object" and (.expired == false) and ((.size_in_bytes // 0) | type == "number") and ((.size_in_bytes // 0) <= $cap)' \
+        <<<"$meta_json" >/dev/null; then
+      echo "::warning::Candidate artifact $aid is expired or exceeds max download size ($max_zip_bytes bytes); skipping." >&2
+      meta_ok=false
+    fi
+  else
+    meta_ok=false
+  fi
+
+  if [ "$meta_ok" != "true" ] || ! {
+    GH_API_DEADLINE="${JOB_DEADLINE:-}" gh_download_bounded \
+        "repos/$GITHUB_REPOSITORY/actions/artifacts/${aid}/zip" "$cand/ts-dist.zip" "$max_zip_bytes" \
+      && python3 "$script_dir/release_archive.py" extract-zip "$cand/ts-dist.zip" "$cand/dist" --strict-ts-dist \
+      && rm -f "$cand/ts-dist.zip" \
+      && GH_API_DEADLINE="${JOB_DEADLINE:-}" verify_train_manifest_attestation "$cand/dist/manifest.json" "$RELEASE_SHA" \
       && node "$script_dir/ts-dist-lib.cjs" verify-manifest \
            --dist-dir "$cand/dist" --expected-version "$TS_VERSION" \
            --expected-source-commit "$RELEASE_SHA" --package-json "$PACKAGE_JSON" \

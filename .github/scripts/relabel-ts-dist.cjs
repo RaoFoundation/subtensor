@@ -86,7 +86,11 @@ function main() {
         hardenNativeLoader(path.join(pkgDir, 'native.cjs'), baseVersion, values.version, targets)
       }
       fs.writeFileSync(pkgJsonPath, `${JSON.stringify(pkg, null, 2)}\n`)
-      const rec = packAndRecord(pkgDir, stageOutDir, spec, values.version, { expectLicense: true, targets })
+      const rec = packAndRecord(pkgDir, stageOutDir, spec, values.version, {
+        expectLicense: true,
+        expectedSourceCommit: inputManifest.sourceCommit ?? null,
+        targets,
+      })
       outPackages.push(rec)
       console.log(`relabeled ${entry.name} ${baseVersion} -> ${values.version} (${rec.filename})`)
     }

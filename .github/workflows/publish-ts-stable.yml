@@ -16,10 +16,11 @@ name: Publish stable TypeScript
 #     `watch-mainnet-release.yml`, and `publish-ts-stable.yml`.
 #   - Trusted publisher configurations created after September 3, 2026 default
 #     to stage-only unless **Allow npm publish** is checked, and newly created
-#     configs expire if no publish uses them within 2 days. Expired configs
-#     cannot simply be re-enabled — delete and recreate them on npmjs.com right
-#     before dispatching a manual publish or recovery so they are validated by
-#     a real publish within 2 days.
+#     (unvalidated) configs expire if no publish validates them within 2 days
+#     (once validated by a real publish they remain active). Expired unvalidated
+#     configs cannot simply be re-enabled — delete and recreate them on
+#     npmjs.com right before dispatching a manual publish or recovery so they
+#     are validated within 2 days.
 #   - Before enabling `ENABLE_NPM_PUBLISH` (or publishing a new version), run
 #     this workflow with `dry_run: true` at the candidate commit to validate
 #     the 4-platform native matrix, WASM build, and tarball smoke tests end to
@@ -78,15 +79,8 @@ jobs:
           already=false
           if [ "$DRY_RUN" != "true" ]; then
             .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
-            # L6: --reject-older fails fast before building 4 native addons if npm latest is newer.
-            if python3 .github/scripts/check-ts-release.py \
-                --version "$version" \
-                --repository "$GITHUB_REPOSITORY" \
-                --repository-id "$GITHUB_REPOSITORY_ID" \
-                --environment mainnet \
-                --expected-tag latest \
-                --package-json sdk/bittensor-ts/package.json \
-                --reject-older; then
+            # L6 + L12: --reject-older fails fast before building 4 native addons if npm latest is newer.
+            if .github/scripts/gh-api-retry.sh --check-ts-complete "$version" sdk/bittensor-ts/package.json --reject-older; then
               echo "@bittensor/sdk $version and all 4 platform packages are already live on npm (latest)."
               already=true
             else

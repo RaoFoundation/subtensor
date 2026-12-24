@@ -95,11 +95,16 @@ function main() {
   fs.mkdirSync(stageOutDir, { recursive: true })
 
   try {
+    const sourceCommit = values['source-commit'] ?? null
     const stagedRootPkg = structuredClone(rootPkg)
     stagedRootPkg.version = version
     // Root-only npm `overrides` and monorepo build/guard `scripts` do not belong in published metadata (L15).
     delete stagedRootPkg.overrides
     delete stagedRootPkg.scripts
+    // M8: embed the exact SDK source commit SHA in published tarball metadata so the npm-signed
+    // SHA-512 digest durably binds rebuilt packages to the SDK source commit (even when watcher
+    // provenance records a newer workflow commit on main).
+    if (sourceCommit) stagedRootPkg.bittensorSourceCommit = sourceCommit
     fs.writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`)
     fs.cpSync(path.join(sdkDir, 'dist'), path.join(stageDir, 'dist'), { recursive: true })
     stripSourceMapComments(path.join(stageDir, 'dist'))
@@ -118,11 +123,17 @@ function main() {
 
     const optionalDependencies = {}
     const manifestEntries = []
-    const packOpts = { expectLicense: Boolean(licensePath), targets }
+    const packOpts = { expectLicense: Boolean(licensePath), expectedSourceCommit: sourceCommit, targets }
     for (const target of targets) {
       optionalDependencies[target.name] = version
       const platformDir = path.join(npmDir, target.platformArchABI)
       const bin = `bittensor_sdk.${target.platformArchABI}.node`
+      if (sourceCommit) {
+        const platPkgPath = path.join(platformDir, 'package.json')
+        const platPkg = JSON.parse(fs.readFileSync(platPkgPath, 'utf8'))
+        platPkg.bittensorSourceCommit = sourceCommit
+        fs.writeFileSync(platPkgPath, `${JSON.stringify(platPkg, null, 2)}\n`)
+      }
       fs.copyFileSync(path.join(nativeDir, bin), path.join(platformDir, bin))
       if (licensePath) fs.copyFileSync(licensePath, path.join(platformDir, 'LICENSE'))
       manifestEntries.push(packAndRecord(platformDir, stageOutDir, target, version, packOpts))

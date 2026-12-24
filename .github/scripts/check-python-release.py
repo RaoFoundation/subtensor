@@ -6,8 +6,6 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import http.client
-import importlib.util
 import io
 import json
 import re
@@ -18,15 +16,21 @@ from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-_TS_ARCHIVE_SPEC = importlib.util.spec_from_file_location("ts_archive_shared", Path(__file__).with_name("ts-archive.py"))
-assert _TS_ARCHIVE_SPEC and _TS_ARCHIVE_SPEC.loader
-_TS_ARCHIVE_MOD = importlib.util.module_from_spec(_TS_ARCHIVE_SPEC)
-_TS_ARCHIVE_SPEC.loader.exec_module(_TS_ARCHIVE_MOD)
-_read_bounded = _TS_ARCHIVE_MOD.read_bounded
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from release_archive import (  # noqa: E402
+    EXPECTED_CORE_PLATFORMS,
+    ApiError,
+    _OPENER,
+    core_platform as _core_platform,
+    fetch_bytes as _shared_fetch_bytes,
+    fetch_json as _shared_fetch_json,
+    read_bounded as _read_bounded,
+)
 
 
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
@@ -50,20 +54,8 @@ PUBLISH_PREDICATE = "https://docs.pypi.org/attestations/publish/v1"
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 
 
-class ApiError(RuntimeError):
-    """PyPI could not provide authoritative state."""
-
-
 class IncompleteRelease(RuntimeError):
     """One or more required, correctly attested files are not yet on PyPI."""
-
-
-class _NoRedirectHandler(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-        raise ApiError(f"refusing HTTP {code} redirect from {req.full_url} to {newurl}")
-
-
-_OPENER = build_opener(_NoRedirectHandler())
 
 
 def fetch_bytes(
@@ -74,27 +66,14 @@ def fetch_bytes(
     timeout: int = 30,
     user_agent: str = "subtensor-release-watcher/1",
 ) -> bytes | None:
-    request = Request(
+    return _shared_fetch_bytes(
         url,
-        headers={
-            "Accept": accept,
-            "User-Agent": user_agent,
-        },
+        max_bytes=max_bytes,
+        accept=accept,
+        timeout=timeout,
+        user_agent=user_agent,
+        opener=_OPENER,
     )
-    try:
-        with _OPENER.open(request, timeout=timeout) as response:
-            data = response.read(max_bytes + 1)
-    except HTTPError as error:
-        if error.code == 404:
-            return None
-        raise ApiError(f"{url} returned HTTP {error.code}") from error
-    except ApiError:
-        raise
-    except (OSError, URLError, http.client.HTTPException) as error:
-        raise ApiError(f"could not fetch {url}: {error}") from error
-    if len(data) > max_bytes:
-        raise ApiError(f"{url} exceeded the response size limit ({max_bytes} bytes)")
-    return data
 
 
 def fetch_json(
@@ -104,22 +83,13 @@ def fetch_json(
     accept: str = "application/json",
     user_agent: str = "subtensor-release-watcher/1",
 ) -> dict[str, Any] | None:
-    data = fetch_bytes(
+    return _shared_fetch_json(
         url,
-        max_bytes=MAX_RESPONSE_SIZE,
-        accept=accept,
         timeout=timeout,
+        accept=accept,
         user_agent=user_agent,
+        opener=_OPENER,
     )
-    if data is None:
-        return None
-    try:
-        value = json.loads(data)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ApiError(f"{url} did not return valid JSON") from error
-    if not isinstance(value, dict):
-        raise ApiError(f"{url} did not return a JSON object")
-    return value
 
 
 def _valid_file(entry: object, *, package_type: str) -> bool:
@@ -134,25 +104,6 @@ def _valid_file(entry: object, *, package_type: str) -> bool:
         and isinstance(digest.get("sha256"), str)
         and SHA256_RE.fullmatch(digest["sha256"]) is not None
     )
-
-
-def _core_platform(filename: str, version: str) -> str | None:
-    prefix = f"bittensor_core-{version}-"
-    if not filename.startswith(prefix) or not filename.endswith(".whl"):
-        return None
-    wheel_tags = filename[len(prefix) : -4].split("-", 2)
-    if len(wheel_tags) != 3 or wheel_tags[0] != "cp310" or wheel_tags[1] != "abi3":
-        return None
-    platform = wheel_tags[2]
-    if "manylinux" in platform and platform.endswith("_x86_64"):
-        return "linux-x86_64"
-    if "manylinux" in platform and platform.endswith("_aarch64"):
-        return "linux-aarch64"
-    if platform.startswith("macosx_") and platform.endswith("_x86_64"):
-        return "macos-x86_64"
-    if platform.startswith("macosx_") and platform.endswith("_arm64"):
-        return "macos-arm64"
-    return None
 
 
 def _release_files(
@@ -226,12 +177,7 @@ def _required_files(
         )
     required[f"core:{core_sdist}"] = core_sdist_entry
 
-    expected_platforms = {
-        "linux-x86_64",
-        "linux-aarch64",
-        "macos-x86_64",
-        "macos-arm64",
-    }
+    expected_platforms = EXPECTED_CORE_PLATFORMS
     platform_files: dict[str, dict[str, Any]] = {}
     unexpected_core: list[str] = []
     for filename, entry in sorted(core_files.items()):

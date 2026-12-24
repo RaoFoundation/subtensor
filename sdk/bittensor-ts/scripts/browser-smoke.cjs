@@ -583,6 +583,27 @@ async function bundleBrowserEntry() {
   fs.writeFileSync(path.join(outdir, 'package.html'), '<!doctype html><meta charset="utf-8"><title>Bittensor Package Browser Smoke</title><script type="module" src="/package-entry.js"></script>')
   fs.mkdirSync(path.join(outdir, 'nested', 'route'), { recursive: true })
   fs.writeFileSync(path.join(outdir, 'nested', 'route', 'package.html'), '<!doctype html><meta charset="utf-8"><title>Bittensor Nested Package Browser Smoke</title><script type="module" src="/package-entry.js"></script>')
+  // M6: also verify esbuild code-splitting under a non-root `/app/` prefix with `chunks/[name]-[hash]`.
+  const splitOutdir = path.join(outdir, 'app')
+  fs.mkdirSync(path.join(splitOutdir, 'nested', 'route'), { recursive: true })
+  await esbuild.build({
+    entryPoints: [packageEntry],
+    bundle: true,
+    splitting: true,
+    format: 'esm',
+    platform: 'browser',
+    target: ['chrome110'],
+    outdir: splitOutdir,
+    entryNames: '[name]',
+    chunkNames: 'chunks/[name]-[hash]',
+    assetNames: 'assets/[name]-[hash]',
+    loader: { '.wasm': 'file' },
+    logLevel: 'silent',
+  })
+  fs.writeFileSync(
+    path.join(splitOutdir, 'nested', 'route', 'package.html'),
+    '<!doctype html><meta charset="utf-8"><title>Bittensor Split Subpath Smoke</title><script type="module" src="/app/package-entry.js"></script>',
+  )
   return outdir
 }
 
@@ -665,6 +686,7 @@ async function main() {
     await runBrowserPage(chromePath, new URL('/default.html', served.url).href, 'default')
     await runBrowserPage(chromePath, new URL('/package.html', served.url).href, 'package')
     await runBrowserPage(chromePath, new URL('/nested/route/package.html?skipLive=1', served.url).href, 'package')
+    await runBrowserPage(chromePath, new URL('/app/nested/route/package.html?skipLive=1', served.url).href, 'package')
     await runWalletBridge(chromePath)
     console.log('Chromium smoke passed: offline wallet bridge; custom, default and package loaders; all wallet profiles')
   } finally {

@@ -39,13 +39,22 @@ with open(sys.argv[1], "rb") as wasm:
 
 deadline=$(( $(date +%s) + wait_seconds ))
 runtime=
+last_observed=
 while :; do
-  if runtime=$(finalized_runtime) && [ "$runtime" = "$expected" ]; then
-    echo "$url finalized spec $spec with this wasm."
-    exit 0
+  if runtime=$(finalized_runtime); then
+    last_observed="$runtime"
+    if [ "$runtime" = "$expected" ]; then
+      echo "$url finalized spec $spec with this wasm."
+      exit 0
+    fi
   fi
   [ "$(date +%s)" -lt "$deadline" ] || break
   sleep "${POLL_SECONDS:-3}"
 done
-echo "::error::$url does not run this wasm after $wait_seconds seconds: expected '$expected', the latest finalized block has '${runtime:-no answer}'." >&2
+# M4: distinguish a positively observed different runtime (exit 1) from RPC/network failure (exit 2).
+if [ -z "$last_observed" ]; then
+  echo "::error::$url did not answer RPC queries within $wait_seconds seconds (expected '$expected')." >&2
+  exit 2
+fi
+echo "::error::$url does not run this wasm after $wait_seconds seconds: expected '$expected', the latest finalized block has '$last_observed'." >&2
 exit 1

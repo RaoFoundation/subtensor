@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fail-closed, complete (interval-bisecting) check for single scheduled
-# watch-mainnet-release TS fallback (H1, M3, L2).
+# watch-mainnet-release TS fallback (H1, H2, M3, M7, L2).
 # Usage: ts-watcher-fallback-state.sh [RELEASE_TAG] [RELEASE_PUBLISHED_AT_ISO]
 
 set -euo pipefail
@@ -14,6 +14,15 @@ published_at="${2:-}"
 if [ -n "$release_tag" ] && [ -z "$published_at" ] && [[ "$release_tag" == *T*Z ]]; then
   published_at="$release_tag"
   release_tag=""
+fi
+
+# M7: bound per-pass /jobs queries so an outage never burns >1,000 REST requests/hr.
+max_job_queries="${TS_FALLBACK_MAX_JOB_QUERIES:-40}"
+cache_file="${TS_FALLBACK_CACHE_FILE:-}"
+cache_dir=""
+if [ -n "$cache_file" ]; then
+  cache_dir=$(dirname "$cache_file")
+  mkdir -p "$cache_dir"
 fi
 
 # Key TS watcher jobs by release tag `(v<spec>)` so failures from another
@@ -57,7 +66,7 @@ jq_common=(
 # H1 + L2: freeze the upper time bound for this pass and anchor `created_floor`
 # to `published_at - 48h` (never capped to 14 days). Enumerate both active runs
 # and the complete `[created_floor, upper_bound]` window with automatic bisection
-# whenever GitHub's 1,000-result cap is hit.
+# whenever GitHub's 1,000-result cap or persistent pagination drift is hit.
 upper_bound="${TS_FALLBACK_UPPER_BOUND_ISO:-$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')}"
 if [ -n "$published_at" ]; then
   created_floor=$(python3 - "$published_at" <<'PY'
@@ -70,8 +79,9 @@ else
   created_floor="${TS_FALLBACK_START_ISO:-2024-01-01T00:00:00Z}"
 fi
 
-# H2 + M1: stream both JSON arrays via temp files (never `--argjson` in argv) and
-# assert both inputs are valid JSON arrays before deduplicating.
+# H2 + M1 + M7: stream both JSON arrays via temp files (never `--argjson` in argv),
+# assert both inputs are valid JSON arrays, and order ACTIVE runs first (newest-first),
+# followed by completed FAILED runs NEWEST-FIRST so recent recovery attempts short-circuit immediately.
 active_file=$(mktemp)
 window_file=$(mktemp)
 trap 'rm -f "$active_file" "$window_file"' EXIT
@@ -85,23 +95,53 @@ run_rows=$(jq -rs \
   if length != 2 or (.[0] | type) != "array" or (.[1] | type) != "array" then
     error("expected two JSON arrays of workflow runs")
   else
-    (.[0] + .[1]) | unique_by(.id)[]
-    | select(.head_branch == "main" and .id != $self)
-    | if .status != "completed" then
-        "active\t\(.id)\t\(.status)\t\(.updated_at // "")"
-      elif (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
-           and ($tag != "" or $pub == "" or (.updated_at // "") >= $pub) then
-        "failed\t\(.id)\t\(.conclusion)\t\(.updated_at // "")"
-      else empty end
+    [(.[0] + .[1]) | unique_by(.id)[] | select(.head_branch == "main" and .id != $self)] as $runs
+    | (
+        [$runs[] | select(.status != "completed")] | sort_by(.id) | reverse
+        | .[] | "active\t\(.id)\t\(.status)\t\(.updated_at // "")"
+      ),
+      (
+        [$runs[]
+          | select(.status == "completed")
+          | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+          | select($tag != "" or $pub == "" or (.updated_at // "") >= $pub)
+        ] | sort_by(.id) | reverse
+        | .[] | "failed\t\(.id)\t\(.conclusion)\t\(.updated_at // "")"
+      )
   end
 ' "$active_file" "$window_file")
 
+cache_lookup() {
+  local key="$1"
+  [ -n "$cache_file" ] && [ -f "$cache_file" ] || return 1
+  jq -er --arg k "$key" 'if type == "object" and has($k) then .[$k] else error("miss") end' "$cache_file" 2>/dev/null
+}
+
+cache_store() {
+  local key="$1" val="$2" tmp_c
+  [ -n "$cache_file" ] || return 0
+  tmp_c=$(mktemp "${cache_dir}/.fb-cache.XXXXXX")
+  if [ -f "$cache_file" ] && jq -e 'type == "object"' "$cache_file" >/dev/null 2>&1; then
+    jq --arg k "$key" --arg v "$val" '.[$k] = $v | to_entries | .[-512:] | from_entries' "$cache_file" >"$tmp_c" \
+      && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
+  else
+    jq -n --arg k "$key" --arg v "$val" '{($k): $v}' >"$tmp_c" \
+      && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
+  fi
+}
+
 seen=""
+job_queries=0
 while IFS=$'\t' read -r kind run_id state_val run_updated; do
   [ -n "$run_id" ] || continue
   case " $seen " in *" $run_id "*) continue ;; esac
   seen="$seen $run_id"
   if [ "$kind" = "active" ]; then
+    job_queries=$(( job_queries + 1 ))
+    if [ "$job_queries" -gt "$max_job_queries" ]; then
+      echo "::error::Exceeded max job-list queries ($max_job_queries) while scanning active watcher runs; failing closed." >&2
+      exit 1
+    fi
     verdict=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
       "${ts_job_def} [pages | .jobs[]?] as \$all
        | if (\$all | length) == 0 then \"empty\"
@@ -119,9 +159,20 @@ while IFS=$'\t' read -r kind run_id state_val run_updated; do
     if [ -z "$published_at" ] || [ -z "$run_updated" ] || [[ ! "$run_updated" < "$published_at" ]]; then
       legacy_ok=true
     fi
-    failed=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
-      "${ts_job_def} first(pages | .jobs[]? | select(is_target_ts_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) | \"\(.name)=\(.conclusion)\") // \"\"" \
-      "${jq_common[@]}" --argjson legacy_ok "$legacy_ok")
+    ckey="${run_id}|${run_updated}|${release_tag}|${legacy_ok}"
+    if cached=$(cache_lookup "$ckey"); then
+      failed="$cached"
+    else
+      job_queries=$(( job_queries + 1 ))
+      if [ "$job_queries" -gt "$max_job_queries" ]; then
+        echo "::error::Exceeded max job-list queries ($max_job_queries) while scanning historical failed watcher runs; failing closed." >&2
+        exit 1
+      fi
+      failed=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
+        "${ts_job_def} first(pages | .jobs[]? | select(is_target_ts_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) | \"\(.name)=\(.conclusion)\") // \"\"" \
+        "${jq_common[@]}" --argjson legacy_ok "$legacy_ok")
+      cache_store "$ckey" "$failed"
+    fi
     if [ -n "$failed" ]; then
       echo "Prior watcher run $run_id already attempted TypeScript recovery ($failed); dispatch watch-mainnet-release.yml (retry_target=ts) manually to retry." >&2
       echo "ts_auto_fallback=false"

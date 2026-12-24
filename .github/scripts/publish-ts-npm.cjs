@@ -7,7 +7,7 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { parseArgs } = require('node:util')
 const {
-  createIsolatedNpmContext, resolveTargets, sha256File, validatePublishArgs, verifyManifestAndTarballs,
+  createIsolatedNpmContext, sha256File, validatePublishArgs, verifyManifestAndTarballs,
 } = require('./ts-dist-lib.cjs')
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
@@ -132,7 +132,7 @@ async function main() {
     checkNpmVersion(args, ctx)
     const manifest = verifyManifestAndTarballs(args.distDir, {
       expectedVersion: args.expectedVersion, expectedManifestSha256: args.expectedManifestSha256,
-      expectedSourceCommit: args.expectedSourceCommit, expectLicense: true, targets: resolveTargets(args.packageJson),
+      expectedSourceCommit: args.expectedSourceCommit, expectLicense: true, packageJson: args.packageJson,
     })
     args.verifiedManifestSha256 = sha256File(path.join(args.distDir, 'manifest.json'))
     const plan = runPreflight(args), byName = new Map(manifest.packages.map((p) => [p.name, p]))

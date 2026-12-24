@@ -28,7 +28,8 @@ jobs:
     timeout-minutes: 90
     outputs: { sha256: "${{ steps.leg.outputs.sha256 }}" }
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - &checkout-scripts
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with: { sparse-checkout: ".github\nsdk/bittensor-ts/scripts", fetch-depth: 1, persist-credentials: false }
       - id: leg
         uses: ./.github/actions/build-ts-native-leg
@@ -40,8 +41,7 @@ jobs:
     timeout-minutes: 90
     outputs: { sha256: "${{ steps.leg.outputs.sha256 }}" }
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with: { sparse-checkout: ".github\nsdk/bittensor-ts/scripts", fetch-depth: 1, persist-credentials: false }
+      - *checkout-scripts
       - id: leg
         uses: ./.github/actions/build-ts-native-leg
         with: { platform-abi: linux-arm64-gnu, artifact-prefix: "${{ inputs.artifact-prefix }}", ref: "${{ inputs.ref }}" }
@@ -55,8 +55,7 @@ jobs:
       native_cjs_sha256: ${{ steps.leg.outputs.native_cjs_sha256 }}
       native_dts_sha256: ${{ steps.leg.outputs.native_dts_sha256 }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with: { sparse-checkout: ".github\nsdk/bittensor-ts/scripts", fetch-depth: 1, persist-credentials: false }
+      - *checkout-scripts
       - id: leg
         uses: ./.github/actions/build-ts-native-leg
         with: { platform-abi: darwin-arm64, artifact-prefix: "${{ inputs.artifact-prefix }}", ref: "${{ inputs.ref }}", emit-bindings: "true" }
@@ -67,8 +66,7 @@ jobs:
     timeout-minutes: 90
     outputs: { sha256: "${{ steps.leg.outputs.sha256 }}" }
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with: { sparse-checkout: ".github\nsdk/bittensor-ts/scripts", fetch-depth: 1, persist-credentials: false }
+      - *checkout-scripts
       - id: leg
         uses: ./.github/actions/build-ts-native-leg
         with: { platform-abi: darwin-x64, artifact-prefix: "${{ inputs.artifact-prefix }}", ref: "${{ inputs.ref }}" }

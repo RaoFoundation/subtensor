@@ -11,30 +11,39 @@ set -euo pipefail
 mode="${1:?mode (elf|macho) required}"
 addon="${2:?addon path required}"
 
-# L26: single numeric dotted-version helper (treats trailing `.0` components as equal: 11.0.0 == 11.0).
+# L5: strict numeric dotted-version comparator using zip_longest(fillvalue=0) (11.0.0 == 11.0).
 check_version_floor() {
   python3 - "$@" <<'PY'
-import re, sys
+import itertools, re, sys
 
-def norm(v: str) -> list[int]:
-    parts = [int(x) for x in v.split(".")]
-    while len(parts) > 1 and parts[-1] == 0:
-        parts.pop()
-    return parts
+VER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+
+def parse_ver(v: str) -> tuple[int, ...]:
+    if not VER_RE.fullmatch(v):
+        raise SystemExit(f"::error::invalid dotted version: {v!r}")
+    return tuple(int(x) for x in v.split("."))
+
+def ver_le(a: str, b: str) -> bool:
+    for x, y in itertools.zip_longest(parse_ver(a), parse_ver(b), fillvalue=0):
+        if x != y:
+            return x < y
+    return True
 
 kind = sys.argv[1]
 if kind == "le":
-    a, limit = sys.argv[2], sys.argv[3]
-    raise SystemExit(0 if norm(a) <= norm(limit) else 1)
+    raise SystemExit(0 if ver_le(sys.argv[2], sys.argv[3]) else 1)
 if kind == "max-in-file":
     label, prefix, limit, required, path, addon = sys.argv[2:8]
     vers = re.findall(re.escape(prefix) + r"([0-9]+(?:\.[0-9]+)+)", open(path, encoding="utf-8", errors="ignore").read())
-    max_seen = max(vers, key=norm) if vers else ""
+    max_seen = ""
+    for v in vers:
+        if not max_seen or not ver_le(v, max_seen):
+            max_seen = v
     print(f"Max {label} symbol version in {addon}: {max_seen or 'none'} (limit: {limit})")
     if required == "true" and not max_seen:
         print(f"::error::no {prefix}* symbol versions found in objdump -T output for {addon}")
         raise SystemExit(1)
-    if max_seen and norm(max_seen) > norm(limit):
+    if max_seen and not ver_le(max_seen, limit):
         print(f"::error::{addon} requires {prefix}{max_seen}, exceeding floor {prefix}{limit}")
         raise SystemExit(1)
     raise SystemExit(0)

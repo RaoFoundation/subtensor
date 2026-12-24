@@ -66,10 +66,10 @@ extract_tmp=$(mktemp -d)
 trap 'rm -rf "$extract_tmp"' EXIT
 main_tgz=$(jq -er '.packages[] | select(.name == "@bittensor/sdk") | .filename' "${out_dir}/manifest.json")
 linux_tgz=$(jq -er '.packages[] | select(.platformArchABI == "linux-x64-gnu") | .filename' "${out_dir}/manifest.json")
-python3 "$scripts_dir/ts-archive.py" extract-tar "${out_dir}/${main_tgz}" "$extract_tmp/main"
+python3 "$scripts_dir/release_archive.py" extract-tar "${out_dir}/${main_tgz}" "$extract_tmp/main"
 cp -R "$extract_tmp/main/package/dist" sdk/bittensor-ts/dist
 cp "$extract_tmp/main/package/native.cjs" "$extract_tmp/main/package/native.generated.d.ts" sdk/bittensor-ts/
-python3 "$scripts_dir/ts-archive.py" extract-tar "${out_dir}/${linux_tgz}" "$extract_tmp/plat"
+python3 "$scripts_dir/release_archive.py" extract-tar "${out_dir}/${linux_tgz}" "$extract_tmp/plat"
 mkdir -p sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
 cp -R "$extract_tmp/plat/package/." sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu/
 test -z "$(find sdk/bittensor-ts -maxdepth 1 -name '*.node')"

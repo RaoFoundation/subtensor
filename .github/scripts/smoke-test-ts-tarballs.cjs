@@ -102,13 +102,16 @@ ${hexHelper}
 `
 }
 
-async function runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, specifier, label) {
+async function runBrowserSmokeForSpecifier(
+  consumerDir, opaqueMetadataHex, esbuild, browserLib, specifier, label, { splitSubpath = false } = {},
+) {
   const outdir = path.join(consumerDir, `browser-dist-${label}`)
-  const nestedDir = path.join(outdir, 'nested', 'route')
+  const baseDir = splitSubpath ? path.join(outdir, 'app') : outdir
+  const nestedDir = path.join(baseDir, 'nested', 'route')
   fs.mkdirSync(nestedDir, { recursive: true })
   const entryPath = path.join(consumerDir, `browser-entry-${label}.mjs`)
   fs.writeFileSync(entryPath, buildBrowserSmokeEntry(specifier, opaqueMetadataHex, browserLib.HEX_TO_BYTES_SOURCE))
-  await esbuild.build({
+  const buildOpts = {
     entryPoints: [entryPath],
     bundle: true,
     format: 'esm',
@@ -116,19 +119,32 @@ async function runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbui
     conditions: ['browser', 'import'],
     loader: { '.wasm': 'file' },
     assetNames: 'assets/[name]-[hash]',
-    outfile: path.join(outdir, 'entry.js'),
     absWorkingDir: consumerDir,
-  })
-  // L10: load from a nested route without publicPath so import.meta.url WASM resolution is exercised.
+  }
+  if (splitSubpath) {
+    // M6: exercise code-split chunks (`chunks/[name]-[hash]`) served under a non-root `/app/` prefix.
+    await esbuild.build({
+      ...buildOpts,
+      splitting: true,
+      chunkNames: 'chunks/[name]-[hash]',
+      entryNames: 'entry',
+      outdir: baseDir,
+    })
+  } else {
+    await esbuild.build({ ...buildOpts, outfile: path.join(baseDir, 'entry.js') })
+  }
+  // L10 + M6: load from a nested route (and `/app/nested/route/` for split bundles) without publicPath.
+  const scriptSrc = splitSubpath ? '/app/entry.js' : '/entry.js'
+  const routePath = splitSubpath ? '/app/nested/route/index.html' : '/nested/route/index.html'
   fs.writeFileSync(
     path.join(nestedDir, 'index.html'),
-    '<!doctype html><meta charset="utf-8"><script type="module" src="/entry.js"></script>',
+    `<!doctype html><meta charset="utf-8"><script type="module" src="${scriptSrc}"></script>`,
   )
   const { server, url } = await browserLib.serveStatic(outdir)
   try {
     const result = await browserLib.runBrowserSmokePage(
       browserLib.findChrome(),
-      new URL('/nested/route/index.html', url).href,
+      new URL(routePath, url).href,
       path.join(consumerDir, `chrome-${label}`),
       { timeoutMs: 30_000 },
     )
@@ -387,6 +403,7 @@ console.log('clean-tarball Node ESM smoke passed:', { binding: BINDING_VERSION }
       const esbuild = require(args['esbuild-from'] ? require.resolve('esbuild', { paths: [path.resolve(args['esbuild-from'])] }) : require.resolve('esbuild'))
       await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk', 'main')
       await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk/browser', 'browser-subpath')
+      await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk/browser', 'browser-split-subpath', { splitSubpath: true })
     }
     if (!args['skip-registry-test']) {
       await runAutoOptionalDependencyTest(distDir, manifest, platformAbi, args['stub-external-deps'], capHelper)
