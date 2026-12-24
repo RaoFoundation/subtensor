@@ -37,6 +37,11 @@ case "$endpoint" in
     run=$(sed -E 's#.*/actions/runs/([0-9]+)/jobs.*#\1#' <<<"$endpoint")
     emit "$MOCK_DIR/jobs-$run.json"
     ;;
+  */actions/runs/*/artifacts*)
+    [ "${MOCK_ARTIFACTS_FAIL:-false}" != true ] || { echo 'HTTP 502' >&2; exit 1; }
+    run=$(sed -E 's#.*/actions/runs/([0-9]+)/artifacts.*#\1#' <<<"$endpoint")
+    emit "$MOCK_DIR/artifacts-$run.json"
+    ;;
   *) echo "unexpected endpoint: $endpoint" >&2; exit 2 ;;
 esac
 EOF
@@ -144,5 +149,39 @@ check deployed-outside-train false false false
 
 export MOCK_RUNS_FAIL=true
 check api-failure-falls-back false false false
+unset MOCK_RUNS_FAIL
+
+# L19: single-pass --discover-ts-artifacts collects non-expired attested stable-ts-dist artifact IDs
+# and fails closed via ts_artifact_lookup_err=true on runs/artifacts API outage.
+attest_job() { job "Attest the stable TypeScript SDK distribution" completed "$1" "Attest" "$1"; }
+runs 31 32
+jq -n --argjson p "$(python_job completed success success)" --argjson d "$(docs_job completed success success)" \
+  --argjson t "$(ts_job completed failure "")" --argjson a "$(attest_job success)" \
+  '{jobs: [$p, $d, $t, $a]}' > "$tmp/jobs-32.json"
+jq -n --argjson p "$(python_job completed failure "")" --argjson d "$(docs_job completed failure "")" \
+  --argjson t "$(ts_job completed failure "")" --argjson a "$(attest_job failure)" \
+  '{jobs: [$p, $d, $t, $a]}' > "$tmp/jobs-31.json"
+jq -n '{artifacts: [{id: 501, expired: false}, {id: 502, expired: true}, {id: 505, expired: false}]}' > "$tmp/artifacts-32.json"
+
+out_disc=$("$helper" "$commit" --discover-ts-artifacts 2>/dev/null)
+expected_disc=$(printf 'train_publishes_python=true\ntrain_deploys_docs=true\ntrain_publishes_ts=false\nts_artifact_lookup_err=false\nts_artifact_ids=505,501')
+if [ "$out_disc" != "$expected_disc" ]; then
+  echo "FAIL discover-ts-artifacts: got"; echo "$out_disc"; exit 1
+fi
+echo "ok discover-ts-artifacts"
+
+out_art_err=$(MOCK_ARTIFACTS_FAIL=true "$helper" "$commit" --discover-ts-artifacts 2>/dev/null)
+expected_art_err=$(printf 'train_publishes_python=true\ntrain_deploys_docs=true\ntrain_publishes_ts=false\nts_artifact_lookup_err=true\nts_artifact_ids=')
+if [ "$out_art_err" != "$expected_art_err" ]; then
+  echo "FAIL discover-ts-artifacts-api-err: got"; echo "$out_art_err"; exit 1
+fi
+echo "ok discover-ts-artifacts-api-err"
+
+out_runs_err=$(MOCK_RUNS_FAIL=true "$helper" "$commit" --discover-ts-artifacts 2>/dev/null)
+expected_runs_err=$(printf 'train_publishes_python=false\ntrain_deploys_docs=false\ntrain_publishes_ts=false\nts_artifact_lookup_err=true\nts_artifact_ids=')
+if [ "$out_runs_err" != "$expected_runs_err" ]; then
+  echo "FAIL discover-ts-artifacts-runs-err: got"; echo "$out_runs_err"; exit 1
+fi
+echo "ok discover-ts-artifacts-runs-err"
 
 echo "all release-train-enactment-state cases passed"

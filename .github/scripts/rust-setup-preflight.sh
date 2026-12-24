@@ -47,17 +47,21 @@ if [[ -r "${contract_file}" ]] \
   && command -v rustup >/dev/null 2>&1 \
   && command -v cargo >/dev/null 2>&1 \
   && command -v rustc >/dev/null 2>&1; then
-  requested_toolchain=""
-  requested_toolchain_count=0
-  while IFS= read -r channel; do
-    requested_toolchain="${channel}"
-    requested_toolchain_count=$((requested_toolchain_count + 1))
-  done < <(
-    sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"[:space:]]+)".*$/\1/p' \
-      rust-toolchain.toml
-  )
-  if [[ "${requested_toolchain_count}" -ne 1 ]] \
-    || [[ ! "${requested_toolchain}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+  # L3: read exact [toolchain].channel via tomllib/tomli instead of sed.
+  requested_toolchain="$(python3 - <<'PY' 2>/dev/null || true
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib  # type: ignore[no-redef]
+with open("rust-toolchain.toml", "rb") as fh:
+    data = tomllib.load(fh)
+tc = data.get("toolchain")
+ch = tc.get("channel") if isinstance(tc, dict) else None
+if isinstance(ch, str):
+    print(ch.strip())
+PY
+  )"
+  if [[ ! "${requested_toolchain}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
     requested_toolchain=""
   fi
 

@@ -146,6 +146,26 @@ class ReleaseSourceTests(unittest.TestCase):
             files["sdk/bittensor-core/Cargo.toml"] += b"test = false\n"
             self.assertFalse(matches())
 
+    def test_source_matches_enforces_entry_and_decompressed_size_bounds(self):
+        # L4: source_matches rejects tarballs exceeding MAX_ENTRIES or aggregate MAX_SDIST_SIZE.
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+            for i in range(5):
+                entry = tarfile.TarInfo(f"bittensor-1.0.0/bittensor/m{i}.py")
+                body = b"x" * 20
+                entry.size = len(body)
+                archive.addfile(entry, io.BytesIO(body))
+        archive_bytes = buf.getvalue()
+        with tempfile.TemporaryDirectory() as root, chdir(root):
+            (Path("sdk/python/bittensor")).mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], check=True)
+            with patch.dict(checks["source_matches"].__globals__, MAX_ENTRIES=3):
+                with self.assertRaisesRegex(checks["ApiError"], "entry/filename limits"):
+                    checks["source_matches"](archive_bytes, "bittensor-1.0.0.tar.gz", sdk=True)
+            with patch.dict(checks["source_matches"].__globals__, MAX_SDIST_SIZE=50):
+                with self.assertRaisesRegex(checks["ApiError"], "invalid member"):
+                    checks["source_matches"](archive_bytes, "bittensor-1.0.0.tar.gz", sdk=True)
+
 
 if __name__ == "__main__":
     unittest.main()

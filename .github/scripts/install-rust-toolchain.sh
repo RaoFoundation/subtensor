@@ -35,37 +35,23 @@ while [ "$#" -gt 0 ]; do
 done
 
 parse_channel() {
+  # L3: parse exact [toolchain].channel strictly via tomllib (or tomli on Python < 3.11).
   python3 - "$toolchain_file" <<'PY'
-import re, sys
+import sys
 
 path = sys.argv[1]
 try:
-    import tomllib  # Python >= 3.11
+    import tomllib
 except ModuleNotFoundError:
-    tomllib = None
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ModuleNotFoundError as err:
+        sys.exit(f"tomllib/tomli is required to parse {path}: {err}")
 
-if tomllib is not None:
-    with open(path, "rb") as fh:
-        data = tomllib.load(fh)
-    ch = (data.get("toolchain") or {}).get("channel")
-else:
-    # L5: fallback for runners with Python < 3.11 (supports bare and quoted headers/keys).
-    in_tc, ch = False, None
-    with open(path, encoding="utf-8") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line.startswith("["):
-                hdr = line.split("#", 1)[0].strip()
-                in_tc = re.fullmatch(r'\[\s*(?:toolchain|"toolchain"|\'toolchain\')\s*\]', hdr) is not None
-                continue
-            if in_tc:
-                m = re.match(r'^(?:channel|"channel"|\'channel\')\s*=\s*(?:"([^"]+)"|\'([^\']+)\')\s*(?:#.*)?$', line)
-                if m:
-                    ch = m.group(1) or m.group(2)
-                    break
-
+with open(path, "rb") as fh:
+    data = tomllib.load(fh)
+tc = data.get("toolchain")
+ch = tc.get("channel") if isinstance(tc, dict) else None
 if not isinstance(ch, str) or not ch.strip():
     sys.exit(f"could not parse toolchain.channel from {path}")
 print(ch.strip())

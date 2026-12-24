@@ -17,6 +17,12 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from release_archive import SHA256_RE, SHA_RE, STABLE_VERSION_RE as VERSION_RE  # noqa: E402
+
 
 GRANDFATHER_SPEC = 492
 GRANDFATHER_SDK = "11.3.4"
@@ -30,14 +36,11 @@ SCHEMA_PATH = NOTES_DIR / "schema.json"
 RUNTIME_NOTES_DIR = NOTES_DIR / "runtime"
 PYTHON_NOTES_DIR = NOTES_DIR / "python"
 
-VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PUBLIC_PATH_RE = re.compile(r"^/releases/[a-z0-9]+(?:-[a-z0-9]+)*$")
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
+REVISION_RE = SHA_RE
 SPEC_LINE_RE = re.compile(r"(?m)^\s*spec_version:\s*([0-9]+)\s*,\s*$")
 
 NOTES_KEYS = {

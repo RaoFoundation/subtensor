@@ -28,12 +28,17 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from release_archive import EXPECTED_CORE_PLATFORMS, core_platform, sha256_file  # noqa: E402
+from release_archive import (  # noqa: E402
+    PRERELEASE_VERSION_RE,
+    SHA256_RE,
+    STABLE_VERSION_RE,
+    classify_python_core_wheels,
+    core_platform,
+    python_expected_exact_files,
+    read_pyproject_version,
+    sha256_file,
+)
 
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-STABLE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-PRERELEASE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?$")
-PYPROJECT_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
 SUM_LINE_RE = re.compile(r"^([0-9a-f]{64})  ([^\x00/\\]+)$")
 
 
@@ -42,10 +47,10 @@ def _is_dist_package(name: str) -> bool:
 
 
 def _read_pyproject_version(path: Path, label: str) -> str:
-    m = PYPROJECT_VERSION_RE.search(path.read_text(encoding="utf-8"))
-    if m is None:
-        raise SystemExit(f"could not parse {label} version from {path}")
-    return m.group(1)
+    try:
+        return read_pyproject_version(path, label)
+    except (OSError, ValueError) as err:
+        raise SystemExit(str(err)) from err
 
 
 def _validate_version(ver: str, label: str, *, allow_prerelease: bool) -> None:
@@ -78,33 +83,24 @@ def verify_build_dist(
         if actual_core != core:
             raise SystemExit(f"core version {actual_core} != expected {core}")
 
-    required_exact = {
-        f"bittensor-{sdk}-py3-none-any.whl",
-        f"bittensor-{sdk}.tar.gz",
-        f"bittensor_core-{core}.tar.gz",
-    }
+    required_exact = set(python_expected_exact_files(sdk, core))
     found_exact: set[str] = set()
-    found_platforms: dict[str, str] = {}
-    unexpected: list[str] = []
+    remaining_names: list[str] = []
     for entry in sorted(dist.iterdir(), key=lambda p: p.name):
         if entry.name in (".gitignore", "SHA256SUMS"):
             continue
         if entry.is_symlink() or not entry.is_file():
             raise SystemExit(f"refusing non-regular entry in {dist}: {entry.name}")
-        name = entry.name
-        if name in required_exact:
-            found_exact.add(name)
-            continue
-        plat = core_platform(name, core)
-        if plat is not None:
-            if plat in found_platforms:
-                raise SystemExit(f"duplicate bittensor-core wheel for {plat}: {found_platforms[plat]} and {name}")
-            found_platforms[plat] = name
-            continue
-        unexpected.append(name)
+        if entry.name in required_exact:
+            found_exact.add(entry.name)
+        else:
+            remaining_names.append(entry.name)
+
+    found_platforms, duplicates, unexpected, missing_plats = classify_python_core_wheels(remaining_names, core)
+    if duplicates:
+        raise SystemExit(f"duplicate bittensor-core wheel(s): {'; '.join(duplicates)}")
 
     missing_exact = sorted(required_exact - found_exact)
-    missing_plats = sorted(EXPECTED_CORE_PLATFORMS - set(found_platforms))
     problems: list[str] = []
     if missing_exact:
         problems.append(f"missing {', '.join(missing_exact)}")
@@ -200,11 +196,7 @@ def verify_dist(dist: Path, expected_sums_sha256: str) -> list[str]:
 
 
 def select_stable(sdk: str, core: str, dist: Path) -> None:
-    allowed = {
-        f"bittensor-{sdk}-py3-none-any.whl",
-        f"bittensor-{sdk}.tar.gz",
-        f"bittensor_core-{core}.tar.gz",
-    }
+    allowed = set(python_expected_exact_files(sdk, core))
     for path in sorted(dist.iterdir()):
         name = path.name
         if path.is_file() and not path.is_symlink() and (name in allowed or core_platform(name, core) is not None):

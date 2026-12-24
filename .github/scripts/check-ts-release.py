@@ -27,8 +27,11 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import release_archive as _ARCHIVE  # noqa: E402
 from release_archive import (  # noqa: E402
+    SHA256_RE,
+    SHA_RE as COMMIT_RE,
     ApiError as _ApiError,
     _OPENER,
+    digest_file,
     load_ts_catalog,
     resolve_ts_targets as resolve_targets,
     sha256_file,
@@ -39,8 +42,6 @@ DIST_LIB_JS = SCRIPTS_DIR / "ts-dist-lib.cjs"
 TARGETS_JSON = SCRIPTS_DIR / "ts-targets.json"
 _TARGET_CATALOG = load_ts_catalog()
 _PATTERNS = _TARGET_CATALOG["patterns"]
-COMMIT_RE = re.compile(_PATTERNS["commit"])
-SHA256_RE = re.compile(_PATTERNS["sha256"])
 REPO_ID_RE = re.compile(_PATTERNS["repoId"])
 ALLOWED_DIST_TAGS = frozenset({"latest", "next"})
 MAX_SEMVER_LEN = 256
@@ -79,6 +80,9 @@ _GH_TRANSIENT_RE = re.compile(
 _GH_BANNER_LINE_RE = re.compile(r"^(?:Loaded\s+(?:digest|\d+\s+attestation)|Fetching\s+|Verifying\s+)", re.I)
 _GH_REJECT_RE = re.compile(
     r'verifying\s+with\s+issuer\s+"[^"]+"|'
+    r"failed\s+to\s+choose\s+verifier\s+based\s+on\s+provided\s+bundle\s+issuer|"
+    r"failed\s+to\s+get\s+bundle\s+issuer|"
+    r"leaf\s+certificate\s+issuer\s+is\s+not\s+recognized|"
     r"expected\s+\S+\s+to\s+be\b|"
     r"(?:digest|subject|certificate|signature|issuer|signer|source[- ]ref|source[- ]digest|repository|predicate|bundle)\s+"
     r"(?:mismatch|does not match|verification failed|is invalid|invalid)|"
@@ -308,11 +312,7 @@ def _fetch_packument(get_json: Callable[..., dict[str, Any] | None], url: str, *
 
 
 def _local_tarball_sri(tgz_path: Path) -> str:
-    h = hashlib.sha512()
-    with tgz_path.open("rb") as fh:
-        while chunk := fh.read(_ARCHIVE.CHUNK):
-            h.update(chunk)
-    return "sha512-" + base64.b64encode(h.digest()).decode("ascii")
+    return "sha512-" + base64.b64encode(digest_file(tgz_path, "sha512")).decode("ascii")
 
 
 def _decode_canonical_der_utf8(raw: bytes) -> str:
@@ -359,6 +359,9 @@ def extract_fulcio_env_extensions(cert_b64: str) -> tuple[str | None, str | None
             out.append(_decode_canonical_der_utf8(getattr(ext.value, "value", b"")))
         except x509.ExtensionNotFound:
             out.append(None)
+        except x509.DuplicateExtension as err:
+            # H4: treat duplicate Fulcio OIDs as a policy rejection (caught by _matching_slsa_provenance).
+            raise ValueError(f"duplicate Fulcio X.509 extension {oid_str}") from err
     return out[0], out[1]
 
 
@@ -584,7 +587,12 @@ def _attestation_cache_store(cache_dir: Path | None, key: str) -> None:
         tmp = cache_dir / f".{key}.{os.getpid()}.tmp"
         tmp.write_text(json.dumps({"key": key, "verified_at": time.time()}) + "\n", encoding="utf-8")
         tmp.replace(cache_dir / f"{key}.json")
-        stamps = sorted(cache_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        # M4: only prune SHA-256 attestation stamp files, never unrelated cache artifacts.
+        stamps = sorted(
+            (p for p in cache_dir.glob("*.json") if SHA256_RE.fullmatch(p.stem)),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         for stale in stamps[MAX_CACHE_ENTRIES:]:
             stale.unlink(missing_ok=True)
     except OSError:
@@ -977,11 +985,11 @@ def _run_helper_cli(argv: list[str]) -> int | None:
             print("Usage: check-ts-release.py --semver <stable|valid|prerelease|compare|gte> <a> [b]", file=sys.stderr)
             return 2
         op, a = argv[1], argv[2]
-        if op == "stable":
+        if op == "stable" and len(argv) == 3:
             return 0 if is_valid_semver(a, stable_only=True) else 1
-        if op == "valid":
+        if op == "valid" and len(argv) == 3:
             return 0 if is_valid_semver(a) else 1
-        if op == "prerelease":
+        if op == "prerelease" and len(argv) == 3:
             return 0 if is_prerelease_semver(a) else 1
         if op == "compare" and len(argv) == 4:
             try:
@@ -994,8 +1002,16 @@ def _run_helper_cli(argv: list[str]) -> int | None:
         print(f"Unknown or invalid --semver op: {argv[1:]}", file=sys.stderr)
         return 2
     if argv[0] == "--inspect-package":
-        allow_private = "--allow-private" in argv[1:]
-        pos = [a for a in argv[1:] if not a.startswith("--")]
+        allow_private = False
+        pos: list[str] = []
+        for arg in argv[1:]:
+            if arg == "--allow-private":
+                allow_private = True
+            elif arg.startswith("-"):
+                print(f"Unknown --inspect-package option: {arg}", file=sys.stderr)
+                return 2
+            else:
+                pos.append(arg)
         if len(pos) != 1:
             print("Usage: check-ts-release.py --inspect-package <package.json> [--allow-private]", file=sys.stderr)
             return 2
@@ -1005,6 +1021,9 @@ def _run_helper_cli(argv: list[str]) -> int | None:
         except (ValueError, OSError, json.JSONDecodeError) as err:
             print(str(err), file=sys.stderr); return 2
     if argv[0] == "--validate-publish-args":
+        if len(argv) != 1:
+            print(f"Unexpected arguments for --validate-publish-args: {argv[1:]}", file=sys.stderr)
+            return 2
         try:
             payload = json.loads(sys.stdin.read())
             ver = payload["version"]
@@ -1047,6 +1066,9 @@ def _run_helper_cli(argv: list[str]) -> int | None:
         print(json.dumps({"targets": targets, "platformPackages": plats, "packages": [*plats, "@bittensor/sdk"]}))
         return 0
     if argv[0] == "--validate-optional-deps":
+        if len(argv) != 1:
+            print(f"Unexpected arguments for --validate-optional-deps: {argv[1:]}", file=sys.stderr)
+            return 2
         try:
             payload = json.loads(sys.stdin.read())
             plats = tuple(payload["platformPackages"])

@@ -108,38 +108,22 @@ async function runBrowserSmokeForSpecifier(
   const outdir = path.join(consumerDir, `browser-dist-${label}`)
   const baseDir = splitSubpath ? path.join(outdir, 'app') : outdir
   const nestedDir = path.join(baseDir, 'nested', 'route')
-  fs.mkdirSync(nestedDir, { recursive: true })
   const entryPath = path.join(consumerDir, `browser-entry-${label}.mjs`)
   fs.writeFileSync(entryPath, buildBrowserSmokeEntry(specifier, opaqueMetadataHex, browserLib.HEX_TO_BYTES_SOURCE))
-  const buildOpts = {
+  // M6 + L22: share esbuild bundling & nested-route HTML helpers via browser-smoke-lib.cjs.
+  await browserLib.buildBrowserEsmBundle(esbuild, {
     entryPoints: [entryPath],
-    bundle: true,
-    format: 'esm',
-    platform: 'browser',
+    outdir: splitSubpath ? baseDir : undefined,
+    outfile: splitSubpath ? undefined : path.join(baseDir, 'entry.js'),
+    splitting: splitSubpath,
+    entryNames: 'entry',
     conditions: ['browser', 'import'],
-    loader: { '.wasm': 'file' },
-    assetNames: 'assets/[name]-[hash]',
+    target: undefined,
     absWorkingDir: consumerDir,
-  }
-  if (splitSubpath) {
-    // M6: exercise code-split chunks (`chunks/[name]-[hash]`) served under a non-root `/app/` prefix.
-    await esbuild.build({
-      ...buildOpts,
-      splitting: true,
-      chunkNames: 'chunks/[name]-[hash]',
-      entryNames: 'entry',
-      outdir: baseDir,
-    })
-  } else {
-    await esbuild.build({ ...buildOpts, outfile: path.join(baseDir, 'entry.js') })
-  }
-  // L10 + M6: load from a nested route (and `/app/nested/route/` for split bundles) without publicPath.
+  })
   const scriptSrc = splitSubpath ? '/app/entry.js' : '/entry.js'
   const routePath = splitSubpath ? '/app/nested/route/index.html' : '/nested/route/index.html'
-  fs.writeFileSync(
-    path.join(nestedDir, 'index.html'),
-    `<!doctype html><meta charset="utf-8"><script type="module" src="${scriptSrc}"></script>`,
-  )
+  browserLib.writeModuleHtml(path.join(nestedDir, 'index.html'), scriptSrc)
   const { server, url } = await browserLib.serveStatic(outdir)
   try {
     const result = await browserLib.runBrowserSmokePage(
@@ -266,11 +250,11 @@ assertNativeCapabilities({ native, expectPq: ${JSON.stringify(expectPq)} })
   }
 }
 
-async function runAddonFreeBrowserImportTest(distDir, mainEntry, manifest) {
+async function runAddonFreeBrowserImportTest(distDir, mainEntry, manifest, stubExternalDeps = false) {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-browser-only-'))
   try {
     await installFromLocalRegistry(
-      projectDir, distDir, manifest, false,
+      projectDir, distDir, manifest, stubExternalDeps,
       ['--omit=optional', path.join(distDir, mainEntry.filename)],
       'browser-only-smoke',
     )
@@ -399,7 +383,7 @@ console.log('clean-tarball Node ESM smoke passed:', { binding: BINDING_VERSION }
     execFileSync(process.execPath, [esm], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
 
     if (!args['skip-browser']) {
-      await runAddonFreeBrowserImportTest(distDir, mainEntry, manifest)
+      await runAddonFreeBrowserImportTest(distDir, mainEntry, manifest, args['stub-external-deps'])
       const esbuild = require(args['esbuild-from'] ? require.resolve('esbuild', { paths: [path.resolve(args['esbuild-from'])] }) : require.resolve('esbuild'))
       await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk', 'main')
       await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk/browser', 'browser-subpath')

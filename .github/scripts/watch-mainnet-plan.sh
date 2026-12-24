@@ -145,6 +145,7 @@ if [ "$promote_release" = "false" ]; then
 fi
 
 cat <<EOF
+release_needed=$release_needed
 promote_release=$promote_release
 python_in_scope=$python_in_scope
 ts_in_scope=$ts_in_scope

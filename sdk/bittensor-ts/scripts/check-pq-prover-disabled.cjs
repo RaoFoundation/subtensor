@@ -34,7 +34,22 @@ async function assertNativeCapabilities({
     assert.equal(sdk.PQ_PROVER_ENABLED, expectPq)
     if (typeof sdk.pqProverEnabled === 'function') assert.equal(sdk.pqProverEnabled(), expectPq)
   }
-  if (expectPq) return
+  if (expectPq) {
+    // L1: verify all 6 prover entrypoints exist and execute the compiled-in
+    // #[cfg(feature = "pq-prover")] input validation path (not the disabled stub).
+    for (const [fn] of disabledProverCases()) {
+      assert.equal(typeof native[fn], 'function', `expected native.${fn} when pqProverEnabled() is true`)
+    }
+    await assert.rejects(
+      () => Promise.resolve().then(() => native.migrateProof(Buffer.alloc(1), Buffer.alloc(32), 0, Buffer.alloc(32))),
+      (err) => {
+        const msg = String(err?.message ?? err)
+        return /mini secret/i.test(msg) && !/unavailable on this platform|built without the pq-prover/i.test(msg)
+      },
+      'expected compiled-in pq-prover input validation error on invalid 1-byte mini_secret',
+    )
+    return
+  }
   if (sdk) {
     for (const [fn, args] of disabledProverCases()) {
       const before = nativeCalls ? nativeCalls.length : 0

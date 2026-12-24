@@ -52,6 +52,7 @@ set -euo pipefail
 [ -s "$WASM" ] || { echo "runtime wasm $WASM is missing" >&2; exit 2; }
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/substrate-runtime-lib.sh"
 wait_minutes="${WAIT_MINUTES:-1200}"
 poll_seconds="${POLL_SECONDS:-20}"
 propose_job="${PROPOSE_JOB:-Propose mainnet upgrade (multisig)}"
@@ -68,11 +69,7 @@ gh_api() {
   fi
 }
 
-expected_hash="0x$(python3 -c '
-import hashlib, sys
-with open(sys.argv[1], "rb") as wasm:
-    print(hashlib.blake2b(wasm.read(), digest_size=32).hexdigest())
-' "$WASM")"
+expected_hash=$(substrate_wasm_code_hash "$WASM")
 echo "waiting for spec $SPEC with code hash $expected_hash from $RELEASE_SHA"
 
 finish() {

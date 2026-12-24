@@ -85,6 +85,7 @@ BUILDS = {
             # The policy catalog and binding parity checks compare with these.
             "sdk/python/bittensor/_policy_catalog.py",
             "sdk/python/tests/fixtures/golden.json",
+            ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
             ".github/actions/rust-setup",
             ".github/actions/sccache-setup",
@@ -97,6 +98,7 @@ BUILDS = {
         (
             # Holds the wasm-pack command.
             "sdk/bittensor-ts/package.json",
+            ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
             ".github/actions/rust-setup",
             ".github/actions/sccache-setup",

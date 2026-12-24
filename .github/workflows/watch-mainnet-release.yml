@@ -108,6 +108,7 @@ jobs:
       actions: read # find and download the release-train artifact
     outputs:
       release_needed: ${{ steps.compare.outputs.release_needed }}
+      promote_release: ${{ steps.compare.outputs.promote_release }}
       python_needed: ${{ steps.compare.outputs.python_needed }}
       python_verified: ${{ steps.compare.outputs.python_verified }}
       python_trigger: ${{ steps.compare.outputs.python_trigger }}
@@ -163,6 +164,7 @@ jobs:
 
           # L15: single output writer with safe defaults so no early exit omits any output key.
           release_needed=false
+          promote_release=false
           python_needed=false
           python_verified=false
           python_trigger=none
@@ -179,6 +181,7 @@ jobs:
           emit_check_outputs() {
             {
               echo "release_needed=$release_needed"
+              echo "promote_release=$promote_release"
               echo "python_needed=$python_needed"
               echo "python_verified=$python_verified"
               echo "python_trigger=$python_trigger"
@@ -280,8 +283,9 @@ jobs:
           release_needed=true
           release_json=""
           release_published_at=""
+          # M11: treat only HTTP 404 as "release does not exist yet"; fail closed on 5xx/403/network errors.
           if release_json=$(gh_api \
-              "repos/$GITHUB_REPOSITORY/releases/tags/${release_tag}" 2>/dev/null); then
+              "repos/$GITHUB_REPOSITORY/releases/tags/${release_tag}" 2>/tmp/release-lookup.err); then
             is_draft=$(jq -er \
               '.draft | if type == "boolean" then tostring else error("draft must be boolean") end' \
               <<<"$release_json")
@@ -297,6 +301,10 @@ jobs:
               [ "$target_sha" = "$release_sha" ] \
                 || { echo "release target $target_sha does not match tag $release_sha"; exit 1; }
             fi
+          elif ! grep -q 'HTTP 404' /tmp/release-lookup.err; then
+            cat /tmp/release-lookup.err >&2
+            echo "::error::GitHub API error looking up release ${release_tag}; failing closed." >&2
+            exit 1
           fi
 
           # Once final, the independently protected mainnet branch must point
@@ -414,7 +422,8 @@ jobs:
                     ts_check_error=true
                     [ "$promote_release" = true ] && ts_needed=true
                   else
-                    ts_cache_dir="$RUNNER_TEMP/ts-attest-cache"
+                    # M4: keep attestation stamps in their own subdir isolated from fallback-runs.json.
+                    ts_cache_dir="$RUNNER_TEMP/ts-attest-cache/attestations"
                     mkdir -p "$ts_cache_dir"
                     cache_before=$(find "$ts_cache_dir" -maxdepth 1 -type f -name '*.json' -printf '%f:%T@\n' | LC_ALL=C sort)
                     ts_status=0
@@ -449,76 +458,55 @@ jobs:
             fi
           fi
 
-          # Collect all non-expired attested `stable-ts-dist` artifact IDs (newest first)
-          # so publish-ts can select the exact build whose SHA-512 matches any already-published packages.
-          # Fail closed on GitHub API errors instead of falling through to a fresh rebuild (M3).
-          if [ "$ts_needed" = "true" ] && [ "$REBUILD_TS" != "true" ]; then
-            found_ids=()
-            artifact_lookup_err=false
-            if train_runs=$(gh_api_jq \
-                "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${release_sha}&per_page=100" \
-                '[pages | .workflow_runs[]? | select(.head_branch == "main")] | sort_by(.id) | reverse | .[].id'); then
-              for run_id in $train_runs; do
-                if ! attested=$(gh_api_jq \
-                    "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
-                    'first(pages | .jobs[]? | select(.name == $attest_job and .conclusion == "success") | .id) // ""' \
-                    --arg attest_job "$TS_TRAIN_ATTEST_JOB"); then
-                  artifact_lookup_err=true
-                  break
-                fi
-                [ -n "$attested" ] || continue
-                if ! run_aids=$(gh_api_jq \
-                    "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/artifacts?name=stable-ts-dist&per_page=100" \
-                    '[pages | .artifacts[]? | select(.expired == false)] | sort_by(.id) | reverse | .[].id'); then
-                  artifact_lookup_err=true
-                  break
-                fi
-                while IFS= read -r aid; do
-                  [ -n "$aid" ] && found_ids+=("$aid")
-                done <<< "$run_aids"
-              done
-            else
-              artifact_lookup_err=true
-            fi
-            if [ "$artifact_lookup_err" = "true" ]; then
-              echo "::error::GitHub API error while discovering reusable release-train stable-ts-dist artifacts for $release_sha; failing closed to avoid rebuilding over an attested artifact (M1)." >&2
-              ts_check_error=true
-              ts_needed=false
-              ts_artifact_id=""
-              ts_artifact_ids=""
-            elif [ "${#found_ids[@]}" -gt 0 ]; then
-              ts_artifact_id="${found_ids[0]}"
-              ts_artifact_ids=$(IFS=,; echo "${found_ids[*]}")
-              echo "Found ${#found_ids[@]} reusable attested release-train stable-ts-dist artifact(s): $ts_artifact_ids"
-            fi
-          fi
-
+          # L19: single pass over release-train runs & jobs computing enactment state AND
+          # (when ts_needed && !REBUILD_TS) reusable attested `stable-ts-dist` artifact IDs.
           if [ "$promote_release" = true ] || [ "$ts_needed" = true ]; then
-            train_state=$(.github/scripts/release-train-enactment-state.sh "$release_sha")
+            discover_args=()
+            if [ "$ts_needed" = "true" ] && [ "$REBUILD_TS" != "true" ]; then
+              discover_args=(--discover-ts-artifacts)
+            fi
+            train_state=$(.github/scripts/release-train-enactment-state.sh "$release_sha" "${discover_args[@]}")
             train_publishes_python=$(sed -n 's/^train_publishes_python=//p' <<<"$train_state")
             train_publishes_ts=$(sed -n 's/^train_publishes_ts=//p' <<<"$train_state")
             train_deploys_docs=$(sed -n 's/^train_deploys_docs=//p' <<<"$train_state")
             echo "release train publishing stable Python: $train_publishes_python; TypeScript: $train_publishes_ts; deploying docs: $train_deploys_docs"
+            if [ "${#discover_args[@]}" -gt 0 ]; then
+              artifact_lookup_err=$(sed -n 's/^ts_artifact_lookup_err=//p' <<<"$train_state")
+              discovered_ids=$(sed -n 's/^ts_artifact_ids=//p' <<<"$train_state")
+              if [ "$artifact_lookup_err" = "true" ]; then
+                echo "::error::GitHub API error while discovering reusable release-train stable-ts-dist artifacts for $release_sha; failing closed to avoid rebuilding over an attested artifact (M1)." >&2
+                ts_check_error=true
+                ts_needed=false
+                ts_artifact_id=""
+                ts_artifact_ids=""
+              elif [ -n "$discovered_ids" ]; then
+                ts_artifact_ids="$discovered_ids"
+                ts_artifact_id="${discovered_ids%%,*}"
+                echo "Found reusable attested release-train stable-ts-dist artifact(s): $ts_artifact_ids"
+              fi
+            fi
           fi
 
-          # M1 + M4 + M7: fail-closed, newest-first, query-bounded check for single automatic TS fallback.
+          # M1 + M4 + M7 + M8: fail-closed, newest-first, query-bounded check for single automatic TS fallback;
+          # isolate fallback-runs.json in its own subdir and persist partial progress even on query-budget exit.
           ts_auto_fallback=false
           if [ "$EVENT_NAME" = "schedule" ] && [ "$release_needed" = "false" ] && [ "$ts_needed" = "true" ] && [ "$train_publishes_ts" != "true" ]; then
-            fb_cache="$RUNNER_TEMP/ts-attest-cache/fallback-runs.json"
+            fb_cache="$RUNNER_TEMP/ts-attest-cache/fallback/fallback-runs.json"
             fb_before=$( [ -f "$fb_cache" ] && sha256sum "$fb_cache" | awk '{print $1}' || true )
             if fb_out=$(TS_FALLBACK_CACHE_FILE="$fb_cache" .github/scripts/ts-watcher-fallback-state.sh "$release_tag" "$release_published_at"); then
               ts_auto_fallback=$(sed -n 's/^ts_auto_fallback=//p' <<<"$fb_out")
               [ "$ts_auto_fallback" = "true" ] || ts_auto_fallback=false
-              fb_after=$( [ -f "$fb_cache" ] && sha256sum "$fb_cache" | awk '{print $1}' || true )
-              [ -n "$fb_after" ] && [ "$fb_after" != "$fb_before" ] && ts_cache_updated=true
             else
               echo "::error::GitHub API error or query budget exhaustion while evaluating watcher TS fallback state; failing closed." >&2
               ts_auto_fallback=false
               ts_check_error=true
             fi
+            fb_after=$( [ -f "$fb_cache" ] && sha256sum "$fb_cache" | awk '{print $1}' || true )
+            [ -n "$fb_after" ] && [ "$fb_after" != "$fb_before" ] && ts_cache_updated=true
           fi
 
-          # H1 + M3 + M5 + L13 + L15: execute standalone watch-mainnet-plan.sh for unified trigger decisions.
+          # H1 + M3 + M5 + M10 + L13 + L15: execute standalone watch-mainnet-plan.sh for unified trigger decisions.
+          # M10: keep `release_needed` as observed release state; use `promote_release` only for promotion.
           plan_out=$(EVENT_NAME="$EVENT_NAME" FINALIZE_ONLY="$FINALIZE_ONLY" RETRY_TARGET="$RETRY_TARGET" \
             ENABLE_NPM_PUBLISH="$ENABLE_NPM_PUBLISH" ANNOUNCE_DRY_RUN="$ANNOUNCE_DRY_RUN" \
             RETRY_ANNOUNCE="$RETRY_ANNOUNCE" TWEET="$TWEET" FORCE_TS_RETRY="$FORCE_TS_RETRY" \
@@ -535,7 +523,6 @@ jobs:
           ts_mode=$(sed -n 's/^ts_mode=//p' <<<"$plan_out")
           verify_finalized_assets=$(sed -n 's/^verify_finalized_assets=//p' <<<"$plan_out")
           check_exit_code=$(sed -n 's/^check_exit_code=//p' <<<"$plan_out")
-          release_needed="$promote_release"
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ]; then
             if [ "$ENABLE_NPM_PUBLISH" != "true" ]; then
@@ -555,7 +542,8 @@ jobs:
           if [ "$verify_finalized_assets" = "true" ]; then
             rel_dir=$(mktemp -d)
             asset_args=()
-            for asset_name in subtensor.wasm subtensor-digest.json pending-release.json deployment.json upgrade-manifest.json; do
+            # M1: also download proxy_proxy_blob.hex when present so verify-release-artifact.py revalidates its call hash.
+            for asset_name in subtensor.wasm subtensor-digest.json proxy_proxy_blob.hex pending-release.json deployment.json upgrade-manifest.json; do
               if jq -e --arg n "$asset_name" '.assets[]? | select(.name == $n)' <<<"$release_json" >/dev/null; then
                 asset_args+=(--pattern "$asset_name")
               fi
@@ -582,8 +570,9 @@ jobs:
             exit "$check_exit_code"
           fi
 
+      # M8: run under always() so partial fallback-runs.json progress is persisted even when compare exits 2.
       - name: Save npm attestation verification cache
-        if: vars.ENABLE_NPM_PUBLISH == 'true' && github.ref == 'refs/heads/main' && steps.compare.outputs.ts_cache_updated == 'true'
+        if: always() && !cancelled() && vars.ENABLE_NPM_PUBLISH == 'true' && github.ref == 'refs/heads/main' && steps.compare.outputs.ts_cache_updated == 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/ts-attest-cache
@@ -592,7 +581,7 @@ jobs:
   release:
     name: Cut GitHub release v${{ needs.check.outputs.spec_version }}
     needs: check
-    if: inputs.announce_dry_run != true && needs.check.outputs.release_needed == 'true'
+    if: inputs.announce_dry_run != true && needs.check.outputs.promote_release == 'true'
     runs-on: ubuntu-latest
     # Scheduled runs can overlap, so finalize one at a time. A run that finds
     # the release already final reports finalized=false and leaves the
@@ -812,94 +801,21 @@ jobs:
     permissions:
       contents: read
     outputs:
-      sums_sha256: ${{ steps.digest.outputs.sums_sha256 }}
+      sums_sha256: ${{ steps.pack.outputs.sums_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-
-      # Release tags are immutable, so a fix to the floor check could never
-      # reach a retry if the check came from the release commit. Take it, uv and
-      # the hashes of the build tools from this workflow's commit, before
-      # checking the release out.
-      - name: Install uv and keep this workflow's scripts
-        run: |
-          .github/scripts/install-tool.sh uv
-          cp .github/scripts/check-sdk-core-floor.sh .github/scripts/select-stable-dist.py .github/scripts/release_archive.py .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
-
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+          sparse-checkout: .github/actions/build-python-sdk-dist
+      - id: pack
+        uses: ./.github/actions/build-python-sdk-dist
         with:
-          ref: ${{ needs.check.outputs.sha }}
-          persist-credentials: false
-
-      - name: Download bittensor-core wheels
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: core-dist-*
-          path: dist
-          merge-multiple: true
-
-      - name: Prepare stable SDK distribution
-        env:
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-        run: python3 .github/scripts/prepare-sdk-dist.py
-
-      - name: Build SDK wheel and sdist
-        working-directory: sdk/python
-        env:
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-        run: >-
-          uv build --out-dir ../../dist
-          --build-constraints "$RUNNER_TEMP/sdk-build-requirements.txt" --require-hashes
-
-      # Refuse to publish development or release-candidate artifacts from the
-      # stable channel. Also require the complete SDK/core 4-platform set (L4).
-      - name: Verify stable artifacts
-        env:
-          EXPECTED_SDK_VERSION: ${{ needs.check.outputs.sdk_version }}
-          EXPECTED_CORE_VERSION: ${{ needs.check.outputs.core_version }}
-        run: |
-          set -euo pipefail
-          ls -la dist
-          python3 "$RUNNER_TEMP/select-stable-dist.py" --verify-build \
-            "$EXPECTED_SDK_VERSION" "$EXPECTED_CORE_VERSION" dist \
-            --sdk-pyproject sdk/python/pyproject.toml \
-            --core-pyproject sdk/bittensor-core-py/pyproject.toml
-
-      # The stable SDK keeps a >= floor, which may name an older published
-      # core. Install exactly that floor, and separately upgrade over an older
-      # core; both must export every native helper sp_core needs. Releases
-      # tagged before the check existed have no script to run.
-      - name: Check SDK against its minimum bittensor-core
-        env:
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-        run: |
-          if [ -f .github/scripts/check-sdk-core-floor.sh ]; then
-            "$RUNNER_TEMP/check-sdk-core-floor.sh" dist
-          else
-            echo "release predates check-sdk-core-floor.sh; skipping"
-          fi
-
-      - name: Pin distribution SHA-256 digests
-        id: digest
-        env:
-          EXPECTED_SDK_VERSION: ${{ needs.check.outputs.sdk_version }}
-          EXPECTED_CORE_VERSION: ${{ needs.check.outputs.core_version }}
-        run: |
-          set -euo pipefail
-          sums_sha256=$(python3 "$RUNNER_TEMP/select-stable-dist.py" --pin dist \
-            --sdk-version "$EXPECTED_SDK_VERSION" --core-version "$EXPECTED_CORE_VERSION")
-          echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: python-stable-dist
-          path: dist/
-          if-no-files-found: error
-          retention-days: 30
+          sdk-version: ${{ needs.check.outputs.sdk_version }}
+          core-version: ${{ needs.check.outputs.core_version }}
+          core-artifact-pattern: core-dist-*
+          upload-artifact-name: python-stable-dist
+          retention-days: "30"
+          source-ref: ${{ needs.check.outputs.sha }}
 
   publish-sdk:
     name: Publish Python packages to PyPI
@@ -987,23 +903,7 @@ jobs:
         env:
           SDK_VERSION: ${{ needs.check.outputs.sdk_version }}
           CORE_VERSION: ${{ needs.check.outputs.core_version }}
-        run: |
-          for attempt in $(seq 1 12); do
-            status=0
-            python3 .github/scripts/check-python-release.py \
-              --sdk-version "$SDK_VERSION" \
-              --core-version "$CORE_VERSION" \
-              --repository "$GITHUB_REPOSITORY" || status=$?
-            if [ "$status" -eq 0 ]; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 12 ]; then
-              echo "PyPI state not authoritative yet (attempt $attempt/12); retrying."
-              sleep 10
-            fi
-          done
-          echo "PyPI did not expose the complete attested release within two minutes."
-          exit 1
+        run: .github/scripts/wait-pypi-release.sh
 
   # Fallback/retry path for stable TypeScript (`@bittensor/sdk` + 4 platform
   # packages). Reuses the original attested `stable-ts-dist` artifact from the
@@ -1111,9 +1011,13 @@ jobs:
       actions: read
       attestations: read
     steps:
-      - name: Require the main branch
+      - name: Require the main branch and record job deadline
+        id: budget
         run: |
+          set -euo pipefail
           [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "watch-mainnet-release only publishes TS SDK from main"; exit 1; }
+          # M13: leave 5m margin before timeout-minutes: 30 so turn wait + selection + publish + verify fit cleanly.
+          echo "job_deadline=$(( $(date +%s) + 25 * 60 ))" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -1151,12 +1055,13 @@ jobs:
           name: ts-dist
           path: ts-dist
 
-      # M3: acquire the publish turn BEFORE inspecting npm to select a recovery artifact
-      # so a concurrent publisher cannot change npm state between selection and upload.
+      # M3 + M13: acquire the publish turn under shared JOB_DEADLINE before inspecting npm.
       - name: Acquire npm publish turn
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TS_PUBLISH_JOB_NAME: Publish TypeScript packages to npm (v${{ needs.check.outputs.spec_version }})
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
+          TS_PUBLISH_TURN_RESERVE_SECONDS: "360"
         run: .github/scripts/wait-ts-publish-turn.sh
 
       # M3: if another publisher completed or superseded this release while we waited
@@ -1165,11 +1070,12 @@ jobs:
         id: post_turn
         env:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
           .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
           rc=0
-          .github/scripts/gh-api-retry.sh --check-ts-complete "$TS_VERSION" /tmp/release-ts-package.json --allow-superseded || rc=$?
+          .github/scripts/gh-api-retry.sh --check-ts-complete "$TS_VERSION" /tmp/release-ts-package.json --deadline "$JOB_DEADLINE" --allow-superseded || rc=$?
           if [ "$rc" -eq 0 ]; then
             echo "@bittensor/sdk $TS_VERSION is already complete or superseded on npm after acquiring turn; skipping upload."
             echo "already_complete=true" >> "$GITHUB_OUTPUT"
@@ -1190,6 +1096,7 @@ jobs:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
           RELEASE_SHA: ${{ needs.check.outputs.sha }}
           PACKAGE_JSON: /tmp/release-ts-package.json
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: .github/scripts/select-ts-dist-artifact.sh
 
       # M2: recheck exact mainnet runtime AFTER acquiring the publish turn, right before uploading.
@@ -1211,6 +1118,7 @@ jobs:
           MANIFEST_SHA256: ${{ needs.build-ts-sdk.outputs.manifest_sha256 || steps.reuse.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ needs.check.outputs.sha }}
           PACKAGE_JSON: /tmp/release-ts-package.json
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
           ALLOW_SUPERSEDED: "true"
           SKIP_PRECHECK: "true"
           NPM_ENV: mainnet

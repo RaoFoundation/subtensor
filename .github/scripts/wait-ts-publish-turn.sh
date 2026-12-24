@@ -13,7 +13,18 @@ max_api_errors="${TS_PUBLISH_TURN_MAX_API_ERRORS:-3}"
 # Keep a 2-pass settle window so a run transitioning between active statuses during
 # pass 1 is always caught on pass 2 before claiming the turn (H1).
 settle_sec="${TS_PUBLISH_TURN_SETTLE_SECONDS:-15}"
-deadline=$(( $(date +%s) + max_wait ))
+now_init=$(date +%s)
+deadline=$(( now_init + max_wait ))
+# M13: cap turn-wait deadline against shared JOB_DEADLINE (leaving reserve for upload & post-publish verify).
+if [ -n "${JOB_DEADLINE:-}" ]; then
+  reserve_sec="${TS_PUBLISH_TURN_RESERVE_SECONDS:-480}"
+  capped=$(( JOB_DEADLINE - reserve_sec ))
+  if [ "$capped" -le "$now_init" ]; then
+    echo "::error::Insufficient job budget remaining before deadline to wait for npm publish turn ($(( JOB_DEADLINE - now_init ))s left)." >&2
+    exit 1
+  fi
+  [ "$capped" -lt "$deadline" ] && deadline="$capped"
+fi
 
 WORKFLOW_SPECS=(
   "release-train.yml|exact|[\"${TS_TRAIN_PUBLISH_JOB}\",\"${TS_RC_PUBLISH_JOB}\"]"
@@ -25,9 +36,7 @@ my_started=""
 my_job_id=""
 while true; do
   rc=0
-  info=$(GH_API_DEADLINE="$deadline" gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100" \
-    'first(pages | .jobs[]? | select(.name == $job and .status == "in_progress") | (first(.steps[]? | select(.name == $turn) | .started_at) // "") as $ts | select($ts != "") | "\($ts)\t\(.id)") // ""' \
-    --arg job "$TS_PUBLISH_JOB_NAME" --arg turn "$TS_TURN_STEP") || rc=$?
+  jobs_json=$(GH_API_DEADLINE="$deadline" gh_list_run_jobs_reconciled "$GITHUB_RUN_ID") || rc=$?
   if [ "$rc" -eq 124 ]; then
     echo "::error::Timed out waiting for own turn step started_at." >&2
     exit 1
@@ -35,6 +44,9 @@ while true; do
     echo "::error::GitHub API error resolving own publish turn; failing closed." >&2
     exit 1
   fi
+  info=$(jq -r --arg job "$TS_PUBLISH_JOB_NAME" --arg turn "$TS_TURN_STEP" \
+    'first(.[] | select(.name == $job and .status == "in_progress") | (first(.steps[]? | select(.name == $turn) | .started_at) // "") as $ts | select($ts != "") | "\($ts)\t\(.id)") // ""' \
+    <<<"$jobs_json")
   if [ -n "$info" ]; then
     IFS=$'\t' read -r my_started my_job_id <<<"$info"
     break
@@ -45,7 +57,7 @@ done
 
 # Returns: 0 = blocker printed | 1 = definitively clear | 2 = API/saturation error | 3 = deadline reached
 find_blocker() {
-  local spec wf match_mode jobs_filter rest active_file ids run_id seen blocker rc
+  local spec wf match_mode jobs_filter rest active_file ids run_id seen jobs_json blocker rc
   active_file=$(mktemp)
   for spec in "${WORKFLOW_SPECS[@]}"; do
     wf="${spec%%|*}"; rest="${spec#*|}"
@@ -62,20 +74,27 @@ find_blocker() {
       case " $seen " in *" $run_id "*) continue ;; esac
       seen="$seen $run_id"
       rc=0
-      blocker=$(GH_API_DEADLINE="$deadline" gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
-        '[pages | .jobs[]?
+      # M9: reconcile paginated /jobs total_count vs distinct job IDs (fail closed on omission).
+      jobs_json=$(GH_API_DEADLINE="$deadline" gh_list_run_jobs_reconciled "$run_id") || rc=$?
+      if [ "$rc" -eq 124 ]; then rm -f "$active_file"; return 3; fi
+      if [ "$rc" -ne 0 ]; then rm -f "$active_file"; return 2; fi
+      # M5: treat completed turn step (while Publish to npm is not yet completed) as an unconditional
+      # blocker alongside in-progress Publish to npm so a run between turn-acquisition and publish cannot be preempted.
+      blocker=$(jq -r \
+        --arg mode "$match_mode" --argjson names "$jobs_filter" --arg turn "$TS_TURN_STEP" --arg pub "$TS_PUBLISH_STEP" \
+        --arg my_ts "$my_started" --argjson my_run "$GITHUB_RUN_ID" --argjson my_jid "$my_job_id" --argjson other_run "$run_id" \
+        '[.[]
           | select(.status == "in_progress")
           | select((.name as $n | if $mode == "prefix" then any($names[]; . as $p | $n == $p or ($n | startswith($p + " ("))) else ($names | index($n) != null) end))
           | select(($other_run != $my_run) or (.id != $my_jid))
-          | (first(.steps[]? | select(.name == $turn) | .started_at) // "") as $ts
+          | (first(.steps[]? | select(.name == $turn)) // {}) as $tstep
+          | ($tstep.started_at // "") as $ts
+          | ($tstep.status // "") as $turn_status
           | (first(.steps[]? | select(.name == $pub) | .status) // "") as $ps
           | select($ts != "" and $ps != "completed")
-          | select(($ps == "in_progress") or ($ts < $my_ts) or ($ts == $my_ts and ($other_run < $my_run or ($other_run == $my_run and .id < $my_jid))))
+          | select(($turn_status == "completed") or ($ps == "in_progress") or ($ts < $my_ts) or ($ts == $my_ts and ($other_run < $my_run or ($other_run == $my_run and .id < $my_jid))))
           | "\($other_run)#\(.id)"] | first // ""' \
-        --arg mode "$match_mode" --argjson names "$jobs_filter" --arg turn "$TS_TURN_STEP" --arg pub "$TS_PUBLISH_STEP" \
-        --arg my_ts "$my_started" --argjson my_run "$GITHUB_RUN_ID" --argjson my_jid "$my_job_id" --argjson other_run "$run_id") || rc=$?
-      if [ "$rc" -eq 124 ]; then rm -f "$active_file"; return 3; fi
-      if [ "$rc" -ne 0 ]; then rm -f "$active_file"; return 2; fi
+        <<<"$jobs_json") || { rm -f "$active_file"; return 2; }
       if [ -n "$blocker" ]; then
         rm -f "$active_file"
         printf '%s (%s)\n' "$wf" "$blocker"

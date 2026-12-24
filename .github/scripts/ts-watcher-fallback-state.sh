@@ -63,18 +63,10 @@ jq_common=(
   --arg pub_pfx "$TS_WATCH_PUBLISH_JOB_PREFIX"
 )
 
-# H1 + L2: freeze the upper time bound for this pass and anchor `created_floor`
-# to `published_at - 48h` (never capped to 14 days). Enumerate both active runs
-# and the complete `[created_floor, upper_bound]` window with automatic bisection
-# whenever GitHub's 1,000-result cap or persistent pagination drift is hit.
-upper_bound="${TS_FALLBACK_UPPER_BOUND_ISO:-$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')}"
+# H1 + L2 + L24: reuse `_iso_to_epoch`/`_epoch_to_iso` from gh-api-retry.sh.
+upper_bound="${TS_FALLBACK_UPPER_BOUND_ISO:-$(_epoch_to_iso "$(date +%s)")}"
 if [ -n "$published_at" ]; then
-  created_floor=$(python3 - "$published_at" <<'PY'
-import datetime, sys
-dt = datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")) - datetime.timedelta(hours=48)
-print(dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-PY
-  )
+  created_floor=$(_epoch_to_iso $(( $(_iso_to_epoch "$published_at") - 48 * 3600 )))
 else
   created_floor="${TS_FALLBACK_START_ISO:-2024-01-01T00:00:00Z}"
 fi
@@ -142,13 +134,13 @@ while IFS=$'\t' read -r kind run_id state_val run_updated; do
       echo "::error::Exceeded max job-list queries ($max_job_queries) while scanning active watcher runs; failing closed." >&2
       exit 1
     fi
-    verdict=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
-      "${ts_job_def} [pages | .jobs[]?] as \$all
+    jobs_arr=$(gh_list_run_jobs_reconciled "$run_id")
+    verdict=$(jq -r "${jq_common[@]}" --argjson legacy_ok true \
+      "${ts_job_def} . as \$all
        | if (\$all | length) == 0 then \"empty\"
          elif any(\$all[]; (.name == \$check_job and .status != \"completed\") or (is_target_release_job and .status != \"completed\") or (is_target_ts_job and .status != \"completed\")) then \"active\"
          elif any(\$all[]; is_target_ts_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) then \"failed_in_active_run\"
-         else \"\" end" \
-      "${jq_common[@]}" --argjson legacy_ok true)
+         else \"\" end" <<<"$jobs_arr")
     if [ -n "$verdict" ]; then
       echo "Another watcher run ($run_id, status=$state_val, state=$verdict) already owns or attempted TypeScript recovery; skipping duplicate fallback." >&2
       echo "ts_auto_fallback=false"
@@ -168,9 +160,10 @@ while IFS=$'\t' read -r kind run_id state_val run_updated; do
         echo "::error::Exceeded max job-list queries ($max_job_queries) while scanning historical failed watcher runs; failing closed." >&2
         exit 1
       fi
-      failed=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
-        "${ts_job_def} first(pages | .jobs[]? | select(is_target_ts_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) | \"\(.name)=\(.conclusion)\") // \"\"" \
-        "${jq_common[@]}" --argjson legacy_ok "$legacy_ok")
+      jobs_arr=$(gh_list_run_jobs_reconciled "$run_id")
+      failed=$(jq -r "${jq_common[@]}" --argjson legacy_ok "$legacy_ok" \
+        "${ts_job_def} first(.[] | select(is_target_ts_job and (.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")) | \"\(.name)=\(.conclusion)\") // \"\"" \
+        <<<"$jobs_arr")
       cache_store "$ckey" "$failed"
     fi
     if [ -n "$failed" ]; then

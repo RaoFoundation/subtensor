@@ -266,6 +266,42 @@ async function withChromeSession(chromePath, url, profileDir, fn) {
   }
 }
 
+function writeModuleHtml(filePath, scriptSrc, title = 'Bittensor SDK Browser Smoke') {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  fs.writeFileSync(
+    filePath,
+    `<!doctype html><meta charset="utf-8"><title>${title}</title><script type="module" src="${scriptSrc}"></script>`,
+  )
+}
+
+async function buildBrowserEsmBundle(
+  esbuild,
+  { entryPoints, outdir, outfile = undefined, splitting = false, entryNames = '[name]', conditions = undefined, target = ['chrome110'], absWorkingDir = undefined, logLevel = undefined },
+) {
+  const opts = {
+    entryPoints,
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    assetNames: 'assets/[name]-[hash]',
+    loader: { '.wasm': 'file' },
+  }
+  if (target) opts.target = target
+  if (conditions) opts.conditions = conditions
+  if (absWorkingDir) opts.absWorkingDir = absWorkingDir
+  if (logLevel) opts.logLevel = logLevel
+  if (splitting) {
+    fs.mkdirSync(outdir, { recursive: true })
+    return esbuild.build({ ...opts, splitting: true, outdir, entryNames, chunkNames: 'chunks/[name]-[hash]' })
+  }
+  if (outfile) {
+    fs.mkdirSync(path.dirname(outfile), { recursive: true })
+    return esbuild.build({ ...opts, outfile })
+  }
+  fs.mkdirSync(outdir, { recursive: true })
+  return esbuild.build({ ...opts, outdir, entryNames })
+}
+
 async function runBrowserSmokePage(chromePath, url, profileDir, { timeoutMs = 30_000 } = {}) {
   return withChromeSession(chromePath, url, profileDir, async (client) => {
     await client.send('Runtime.enable')
@@ -275,7 +311,7 @@ async function runBrowserSmokePage(chromePath, url, profileDir, { timeoutMs = 30
 }
 
 module.exports = {
-  HEX_TO_BYTES_SOURCE, cdp, collectModuleExports, findChrome, goldenOpaqueMetadataHex,
+  HEX_TO_BYTES_SOURCE, buildBrowserEsmBundle, cdp, collectModuleExports, findChrome, goldenOpaqueMetadataHex,
   instantiateWasmBindings, launchChrome, pageWebSocketUrl, runBrowserSmokePage, serveStatic,
-  stopChrome, waitForBrowserResult, wasmInstantiateBodyLines, withChromeSession,
+  stopChrome, waitForBrowserResult, wasmInstantiateBodyLines, withChromeSession, writeModuleHtml,
 }

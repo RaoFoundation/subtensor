@@ -23,18 +23,18 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from release_archive import (  # noqa: E402
-    EXPECTED_CORE_PLATFORMS,
+    MAX_ENTRIES,
+    MAX_FILENAME_BYTES,
+    SHA256_RE,
+    STABLE_VERSION_RE as VERSION_RE,
     ApiError,
     _OPENER,
-    core_platform as _core_platform,
+    classify_python_core_wheels,
     fetch_bytes as _shared_fetch_bytes,
     fetch_json as _shared_fetch_json,
+    python_expected_exact_files,
     read_bounded as _read_bounded,
 )
-
-
-VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # Stable publishes are attested by one of these workflow files, always on the
 # mainnet environment. release-train.yml publishes a runtime's stable packages
 # once mainnet runs that runtime, under the approval that proposed it; its rc
@@ -141,10 +141,8 @@ def _required_files(
     sdk_metadata: dict[str, Any], core_metadata: dict[str, Any], sdk: str, core: str
 ) -> dict[str, dict[str, Any]]:
     required: dict[str, dict[str, Any]] = {}
-    expected_sdk = {
-        f"bittensor-{sdk}-py3-none-any.whl": "bdist_wheel",
-        f"bittensor-{sdk}.tar.gz": "sdist",
-    }
+    exact_inventory = python_expected_exact_files(sdk, core)
+    expected_sdk = {k: v for k, v in exact_inventory.items() if k.startswith("bittensor-")}
     sdk_files = _release_files(sdk_metadata, package="bittensor")
     if set(sdk_files) != set(expected_sdk):
         missing = sorted(set(expected_sdk) - set(sdk_files))
@@ -166,7 +164,7 @@ def _required_files(
             )
         required[f"sdk:{filename}"] = entry
 
-    core_sdist = f"bittensor_core-{core}.tar.gz"
+    core_sdist = next(k for k in exact_inventory if k.startswith("bittensor_core-"))
     core_files = _release_files(core_metadata, package="bittensor-core")
     core_sdist_entry = core_files.pop(core_sdist, None)
     if core_sdist_entry is None:
@@ -177,36 +175,26 @@ def _required_files(
         )
     required[f"core:{core_sdist}"] = core_sdist_entry
 
-    expected_platforms = EXPECTED_CORE_PLATFORMS
-    platform_files: dict[str, dict[str, Any]] = {}
-    unexpected_core: list[str] = []
-    for filename, entry in sorted(core_files.items()):
-        platform = (
-            _core_platform(filename, core)
-            if entry["packagetype"] == "bdist_wheel"
-            else None
+    wheel_names = [fn for fn, entry in sorted(core_files.items()) if entry["packagetype"] == "bdist_wheel"]
+    non_wheel_unexpected = [fn for fn, entry in sorted(core_files.items()) if entry["packagetype"] != "bdist_wheel"]
+    platform_names, duplicates, unexpected_wheels, missing_platforms = classify_python_core_wheels(wheel_names, core)
+    if duplicates:
+        raise IncompleteRelease(
+            f"multiple non-yanked bittensor-core cp310-abi3 wheels ({'; '.join(duplicates)})"
         )
-        if platform is None or platform not in expected_platforms:
-            unexpected_core.append(filename)
-            continue
-        if platform in platform_files:
-            raise IncompleteRelease(
-                f"multiple non-yanked bittensor-core {platform} cp310-abi3 wheels"
-            )
-        platform_files[platform] = entry
+    unexpected_core = sorted([*non_wheel_unexpected, *unexpected_wheels])
     if unexpected_core:
         raise IncompleteRelease(
             "bittensor-core has unexpected non-yanked distributions: "
             + ", ".join(unexpected_core)
         )
-    missing_platforms = sorted(expected_platforms - set(platform_files))
     if missing_platforms:
         raise IncompleteRelease(
             "missing non-yanked bittensor-core cp310-abi3 wheels for "
             + ", ".join(missing_platforms)
         )
-    for platform, entry in sorted(platform_files.items()):
-        required[f"core:{platform}"] = entry
+    for platform, filename in sorted(platform_names.items()):
+        required[f"core:{platform}"] = core_files[filename]
     return required
 
 
@@ -391,20 +379,29 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         published = {}
         published_files = set()
+        # L4: enforce shared member-count, filename-bytes, and aggregate decompressed-size bounds.
+        member_count = 0
+        filename_bytes = 0
+        total_extracted = 0
         for member in archive:
+            member_count += 1
+            filename_bytes += len(member.name.encode("utf-8", errors="surrogateescape"))
+            if member_count > MAX_ENTRIES or filename_bytes > MAX_FILENAME_BYTES:
+                raise ApiError("PyPI source distribution exceeds tar entry/filename limits")
             if not member.isfile() or not member.name.startswith(root):
                 continue
             path = member.name.removeprefix(root)
             published_files.add(path)
             if not (path.startswith(roots) or path in manifests):
                 continue
-            if path in published or member.size > MAX_RESPONSE_SIZE:
+            if path in published or member.size < 0 or member.size > MAX_RESPONSE_SIZE or total_extracted + member.size > MAX_SDIST_SIZE:
                 raise ApiError("invalid member in PyPI source distribution")
             with archive.extractfile(member) as stream:
                 try:
-                    content = _read_bounded(stream, MAX_RESPONSE_SIZE, label=path)
+                    content = _read_bounded(stream, min(MAX_RESPONSE_SIZE, MAX_SDIST_SIZE - total_extracted), label=path)
                 except ValueError as err:
                     raise ApiError("invalid member in PyPI source distribution") from err
+            total_extracted += len(content)
             published[path] = content
     for path in manifests:
         current = (

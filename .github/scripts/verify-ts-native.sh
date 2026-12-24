@@ -11,20 +11,28 @@ set -euo pipefail
 mode="${1:?mode (elf|macho) required}"
 addon="${2:?addon path required}"
 
-# L5: strict numeric dotted-version comparator using zip_longest(fillvalue=0) (11.0.0 == 11.0).
+# L5 + L24: strict dotted-version comparator using packaging.version.Version when installed
+# (falling back to numeric tuple zip_longest(fillvalue=0) so 11.0.0 == 11.0).
 check_version_floor() {
   python3 - "$@" <<'PY'
 import itertools, re, sys
 
 VER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+try:
+    from packaging.version import Version as _PkgVersion
+except ImportError:
+    _PkgVersion = None
 
-def parse_ver(v: str) -> tuple[int, ...]:
+def parse_ver(v: str):
     if not VER_RE.fullmatch(v):
         raise SystemExit(f"::error::invalid dotted version: {v!r}")
-    return tuple(int(x) for x in v.split("."))
+    return _PkgVersion(v) if _PkgVersion is not None else tuple(int(x) for x in v.split("."))
 
 def ver_le(a: str, b: str) -> bool:
-    for x, y in itertools.zip_longest(parse_ver(a), parse_ver(b), fillvalue=0):
+    pa, pb = parse_ver(a), parse_ver(b)
+    if _PkgVersion is not None:
+        return pa <= pb
+    for x, y in itertools.zip_longest(pa, pb, fillvalue=0):
         if x != y:
             return x < y
     return True
@@ -114,7 +122,8 @@ case "$mode" in
     lipo -info "$addon"
     archs_out=$(lipo -archs "$addon")
     grep -qx "$expected_arch" <<<"$archs_out" || { echo "::error::unexpected Mach-O architecture '$archs_out' (expected $expected_arch)"; exit 1; }
-    otool -L "$addon"
+    otool_L_out=$(otool -L "$addon")
+    printf '%s\n' "$otool_L_out"
     install_name=$(otool -D "$addon" | sed -n '2p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     while IFS= read -r dylib; do
       [ -n "$dylib" ] || continue
@@ -123,14 +132,16 @@ case "$mode" in
         /usr/lib/*|/System/Library/Frameworks/*) ;;
         *) echo "::error::unexpected Mach-O dylib linkage '$dylib' in $addon (outside macOS system allowlist)"; exit 1 ;;
       esac
-    done < <(otool -L "$addon" | tail -n +2 | awk '{print $1}')
-    minos=$(otool -l "$addon" | awk '
+    done < <(tail -n +2 <<<"$otool_L_out" | awk '{print $1}')
+    # L13: capture otool -l into a variable before awk so early `exit` never triggers SIGPIPE under pipefail.
+    otool_l_out=$(otool -l "$addon")
+    minos=$(awk '
       /cmd LC_BUILD_VERSION/ { in_bv=1; next }
       /cmd LC_VERSION_MIN_MACOSX/ { in_min=1; next }
       /cmd LC_/ { in_bv=0; in_min=0 }
       in_bv && $1 == "minos" { print $2; exit }
       in_min && $1 == "version" { print $2; exit }
-    ')
+    ' <<<"$otool_l_out")
     echo "Mach-O minimum macOS version (minos) for $addon: ${minos:-none} (limit: $max_minos)"
     [ -n "$minos" ] || { echo "::error::could not parse Mach-O LC_BUILD_VERSION minos from $addon"; exit 1; }
     if ! check_version_floor le "$minos" "$max_minos"; then

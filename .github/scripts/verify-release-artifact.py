@@ -16,11 +16,11 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from release_archive import read_bounded as _read_bounded, validate_flat_zip as _validate_flat_zip  # noqa: E402
+from release_archive import SHA_RE, read_bounded as _read_bounded, validate_flat_zip as _validate_flat_zip  # noqa: E402
 
 
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 HASH_RE = re.compile(r"^(?:0x)?([0-9a-f]{64})$")
+HEX_BLOB_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{2})+$")
 MAX_ARCHIVE_SIZE = 100 * 1024 * 1024
 MAX_JSON_SIZE = 2 * 1024 * 1024
 MAX_WASM_SIZE = 50 * 1024 * 1024
@@ -55,9 +55,22 @@ def _require_equal(actual: object, expected: object, name: str) -> None:
         raise ValidationError(f"{name} is {actual!r}, expected {expected!r}")
 
 
+def _call_blob_hash(call_data: bytes) -> str:
+    """M1: validate proxy_proxy_blob.hex as strict hex and return its lowercase Blake2-256 digest."""
+    try:
+        text = call_data.decode("ascii").strip()
+    except UnicodeDecodeError as err:
+        raise ValidationError("proxy_proxy_blob.hex must be valid ASCII hex") from err
+    if HEX_BLOB_RE.fullmatch(text) is None:
+        raise ValidationError("proxy_proxy_blob.hex must contain non-empty even-length hex")
+    raw = bytes.fromhex(text.removeprefix("0x"))
+    return hashlib.blake2b(raw, digest_size=32).hexdigest()
+
+
 def _verify_identity(
     *,
     wasm: bytes,
+    call_data: bytes | None,
     pending: dict[str, Any] | None,
     deployment: dict[str, Any] | None,
     digest: dict[str, Any],
@@ -65,6 +78,7 @@ def _verify_identity(
     expected_spec: int,
     expected_commit: str,
     code_hash: str,
+    require_call_hash: bool = False,
 ) -> dict[str, object]:
     if pending is None and deployment is None:
         raise ValidationError("release assets missing pending-release.json and deployment.json")
@@ -101,6 +115,41 @@ def _verify_identity(
             wasm_sha256,
             "manifest wasm_sha256",
         )
+
+    # M1: verify proxy_proxy_blob.hex is strict hex and matches pending-release.json & upgrade-manifest.json callHash.
+    pending_prop = pending.get("proposal") if isinstance(pending, dict) else None
+    pending_call_hash = (
+        _hash(str(pending_prop.get("callHash", "")), "pending release callHash")
+        if isinstance(pending_prop, dict) and "callHash" in pending_prop
+        else None
+    )
+    manifest_call_hash = (
+        _hash(str(manifest.get("call_hash", "")), "manifest call_hash")
+        if isinstance(manifest, dict) and "call_hash" in manifest
+        else None
+    )
+    manifest_prop = manifest.get("proposal") if isinstance(manifest, dict) else None
+    manifest_prop_hash = (
+        _hash(str(manifest_prop.get("callHash", "")), "manifest proposal callHash")
+        if isinstance(manifest_prop, dict) and "callHash" in manifest_prop
+        else None
+    )
+    if pending_call_hash is not None and manifest_call_hash is not None:
+        _require_equal(manifest_call_hash, pending_call_hash, "manifest call_hash")
+    if manifest_call_hash is not None and manifest_prop_hash is not None:
+        _require_equal(manifest_prop_hash, manifest_call_hash, "manifest proposal callHash")
+    if call_data is not None:
+        blob_call_hash = _call_blob_hash(call_data)
+        if require_call_hash and pending_call_hash is None:
+            raise ValidationError("pending-release.json missing proposal.callHash")
+        if require_call_hash and manifest_call_hash is None:
+            raise ValidationError("upgrade-manifest.json missing call_hash")
+        if pending_call_hash is not None:
+            _require_equal(blob_call_hash, pending_call_hash, "proxy_proxy_blob.hex call hash vs pending-release.json")
+        if manifest_call_hash is not None:
+            _require_equal(blob_call_hash, manifest_call_hash, "proxy_proxy_blob.hex call hash vs upgrade-manifest.json")
+    elif require_call_hash:
+        raise ValidationError("missing proxy_proxy_blob.hex")
 
     return {
         "spec_version": expected_spec,
@@ -145,6 +194,7 @@ def verify_release_dir(
 
     wasm = read_file("subtensor.wasm", MAX_WASM_SIZE)
     assert wasm is not None
+    call_data = read_file("proxy_proxy_blob.hex", MAX_CALL_DATA_SIZE, required=False)
     digest = _object(read_file("subtensor-digest.json", MAX_JSON_SIZE) or b"", "subtensor-digest.json")
     pending_raw = read_file("pending-release.json", MAX_JSON_SIZE, required=False)
     pending = _object(pending_raw, "pending-release.json") if pending_raw is not None else None
@@ -154,6 +204,7 @@ def verify_release_dir(
     manifest = _object(manifest_raw, "upgrade-manifest.json") if manifest_raw is not None else None
     return _verify_identity(
         wasm=wasm,
+        call_data=call_data,
         pending=pending,
         deployment=deployment,
         digest=digest,
@@ -216,7 +267,7 @@ def verify_archive(
         call_data_info = files["proxy_proxy_blob.hex"]
         if not 0 < call_data_info.file_size <= MAX_CALL_DATA_SIZE:
             raise ValidationError("proxy_proxy_blob.hex has an invalid size")
-        _ = read_member(call_data_info, MAX_CALL_DATA_SIZE)
+        call_data = read_member(call_data_info, MAX_CALL_DATA_SIZE)
 
         pending = _object(
             read_member(files["pending-release.json"], MAX_JSON_SIZE), "pending-release.json"
@@ -230,6 +281,7 @@ def verify_archive(
 
     return _verify_identity(
         wasm=wasm,
+        call_data=call_data,
         pending=pending,
         deployment=None,
         digest=digest,
@@ -237,6 +289,7 @@ def verify_archive(
         expected_spec=expected_spec,
         expected_commit=expected_commit,
         code_hash=code_hash,
+        require_call_hash=True,
     )
 
 

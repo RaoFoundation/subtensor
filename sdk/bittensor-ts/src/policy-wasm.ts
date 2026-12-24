@@ -1,7 +1,7 @@
 type Evaluator = (operation: string, input: string) => string
 let evaluate: Evaluator | undefined
 
-export function configurePolicyWasm(binding: Evaluator): void { evaluate = binding }
+export function configurePolicyWasm(binding: Evaluator | undefined): void { evaluate = binding }
 export function getPolicyWasm(): Evaluator | undefined { return evaluate }
 export function policyEvaluate(operation: string, input: string): string {
   if (!evaluate) throw new Error('Call await initBrowser() before using SDK policy')

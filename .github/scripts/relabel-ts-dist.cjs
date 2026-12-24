@@ -56,6 +56,7 @@ function main() {
   const inputManifest = verifyManifestAndTarballs(inDir, {
     expectedManifestSha256: values['expected-manifest-sha256'],
     expectLicense: true,
+    packageJson: values['package-json'] ?? null,
     targets,
   })
   const baseVersion = inputManifest.version
@@ -66,15 +67,17 @@ function main() {
     throw new Error(`RC version ${values.version} does not match stable base version ${baseVersion}`)
   }
 
+  // L11: preserve canonical target ordering across RC relabeling.
   const specs = packageSpecsFor(targets)
+  const entryByName = new Map(inputManifest.packages.map((e) => [e.name, e]))
   const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-relabel-'))
   const stageOutDir = path.join(stageRoot, 'out')
   fs.mkdirSync(stageOutDir, { recursive: true })
   try {
     const outPackages = []
-    for (let i = 0; i < inputManifest.packages.length; i += 1) {
-      const entry = inputManifest.packages[i]
-      const spec = specs[i]
+    for (const spec of specs) {
+      const entry = entryByName.get(spec.name)
+      if (!entry) throw new Error(`Input manifest missing package ${spec.name}`)
       const pkgStage = path.join(stageRoot, entry.platformArchABI ?? 'root')
       extractSafeTarball(path.join(inDir, entry.filename), pkgStage)
       const pkgDir = path.join(pkgStage, 'package')

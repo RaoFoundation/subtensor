@@ -103,8 +103,10 @@ jobs:
         run: |
           .github/scripts/install-tool.sh maturin
           cp .github/scripts/{install-rust-toolchain.sh,run-in-manylinux.sh,ts-targets.json} "$RUNNER_TEMP/"
-          image_hash=$("$RUNNER_TEMP/run-in-manylinux.sh" --print-image "$ABI" | sed 's/.*sha256://' | cut -c1-16)
-          [ -n "$image_hash" ] || { echo "::error::Could not determine manylinux image hash for $ABI"; exit 1; }
+          # L10: extract image_hash strictly after @sha256: and validate 16 lowercase hex chars.
+          image_ref=$("$RUNNER_TEMP/run-in-manylinux.sh" --print-image "$ABI")
+          image_hash=$(sed -nE 's/.*@sha256:([0-9a-f]{16})[0-9a-f]{48}$/\1/p' <<<"$image_ref")
+          [[ "$image_hash" =~ ^[0-9a-f]{16}$ ]] || { echo "::error::Could not determine valid @sha256 manylinux image hash for $ABI ($image_ref)"; exit 1; }
           echo "image_hash=$image_hash" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

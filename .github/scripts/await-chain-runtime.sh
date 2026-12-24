@@ -5,6 +5,8 @@
 # Usage: await-chain-runtime.sh <https-rpc-url> <spec_version> <wasm-file>
 
 set -euo pipefail
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/substrate-runtime-lib.sh"
 
 url="${1:?https RPC URL required}"
 spec="${2:?spec_version required}"
@@ -12,30 +14,17 @@ wasm="${3:?wasm file required}"
 wait_seconds="${WAIT_SECONDS:-120}"
 [ -s "$wasm" ] || { echo "runtime wasm $wasm is missing" >&2; exit 2; }
 
-rpc() {
-  jq -cn --arg method "$1" --argjson params "$2" \
-    '{id: 1, jsonrpc: "2.0", method: $method, params: $params}' \
-    | curl -sSf --connect-timeout 10 --max-time 30 \
-      -H "Content-Type: application/json" -d @- "$url"
-}
-
-# Prints "<spec_version> <code hash>" of the latest finalized block.
+# M14 + L7: reuse strictly validated finalized-runtime probe so malformed RPC
+# payloads fail as RPC errors (exit 2) rather than observed mismatches (exit 1).
 finalized_runtime() {
-  local head at found hash
-  head=$(rpc chain_getFinalizedHead '[]' | jq -er '.result | strings') || return 1
-  at=$(jq -cn --arg block "$head" '[$block]')
-  found=$(rpc state_getRuntimeVersion "$at" | jq -er '.result.specVersion | numbers') || return 1
-  # 0x3a636f6465 is the storage key ":code".
-  at=$(jq -cn --arg block "$head" '["0x3a636f6465", $block]')
-  hash=$(rpc state_getStorageHash "$at" | jq -er '.result | strings') || return 1
+  local probe found hash
+  probe=$(substrate_finalized_runtime "$url") || return 1
+  found=$(sed -n 's/^spec_version=//p' <<<"$probe")
+  hash=$(sed -n 's/^code_hash=//p' <<<"$probe")
   echo "$found $hash"
 }
 
-expected="$spec 0x$(python3 -c '
-import hashlib, sys
-with open(sys.argv[1], "rb") as wasm:
-    print(hashlib.blake2b(wasm.read(), digest_size=32).hexdigest())
-' "$wasm")"
+expected="$spec $(substrate_wasm_code_hash "$wasm")"
 
 deadline=$(( $(date +%s) + wait_seconds ))
 runtime=

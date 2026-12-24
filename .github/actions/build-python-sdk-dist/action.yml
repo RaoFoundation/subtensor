@@ -1,0 +1,122 @@
+name: Build, verify, pin, and upload stable Python SDK distribution
+description: Shared composite action for building, verifying, pinning SHA256SUMS, and uploading the stable bittensor Python SDK + 4-platform core wheels (H3, L23).
+
+inputs:
+  sdk-version:
+    required: true
+  core-version:
+    required: true
+  core-artifact-pattern:
+    required: true
+  upload-artifact-name:
+    required: true
+  retention-days:
+    default: "30"
+  tooling-ref:
+    default: ""
+  source-ref:
+    default: ""
+
+outputs:
+  sums_sha256:
+    value: ${{ steps.pin.outputs.sums_sha256 }}
+
+runs:
+  using: composite
+  steps:
+    # Tooling comes from this workflow's commit so older release tags still get current
+    # build constraints, floor checks, and 4-platform pinning.
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        ref: ${{ inputs.tooling-ref }}
+        fetch-depth: 1
+        persist-credentials: false
+
+    - name: Install uv and preserve workflow build scripts
+      shell: bash
+      run: |
+        set -euo pipefail
+        .github/scripts/install-tool.sh uv
+        cp .github/scripts/check-sdk-core-floor.sh \
+           .github/scripts/select-stable-dist.py \
+           .github/scripts/release_archive.py \
+           .github/scripts/deploy/sdk-build-requirements.txt \
+           "$RUNNER_TEMP/"
+
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      if: inputs.source-ref != ''
+      with:
+        ref: ${{ inputs.source-ref }}
+        fetch-depth: 1
+        persist-credentials: false
+
+    - name: Download bittensor-core wheels
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      with:
+        pattern: ${{ inputs.core-artifact-pattern }}
+        path: dist
+        merge-multiple: true
+
+    - name: Prepare stable SDK distribution
+      shell: bash
+      env:
+        GITHUB_TOKEN: ""
+        GH_TOKEN: ""
+      run: python3 .github/scripts/prepare-sdk-dist.py
+
+    - name: Build SDK wheel and sdist
+      shell: bash
+      working-directory: sdk/python
+      env:
+        GITHUB_TOKEN: ""
+        GH_TOKEN: ""
+      run: >-
+        uv build --out-dir "$GITHUB_WORKSPACE/dist"
+        --build-constraints "$RUNNER_TEMP/sdk-build-requirements.txt" --require-hashes
+
+    - name: Verify stable artifacts
+      shell: bash
+      env:
+        EXPECTED_SDK_VERSION: ${{ inputs.sdk-version }}
+        EXPECTED_CORE_VERSION: ${{ inputs.core-version }}
+      run: |
+        set -euo pipefail
+        ls -la dist
+        python3 "$RUNNER_TEMP/select-stable-dist.py" --verify-build \
+          "$EXPECTED_SDK_VERSION" "$EXPECTED_CORE_VERSION" dist \
+          --sdk-pyproject sdk/python/pyproject.toml \
+          --core-pyproject sdk/bittensor-core-py/pyproject.toml
+
+    - name: Check SDK against its minimum bittensor-core
+      shell: bash
+      env:
+        GITHUB_TOKEN: ""
+        GH_TOKEN: ""
+      run: |
+        set -euo pipefail
+        if [ -f .github/scripts/check-sdk-core-floor.sh ]; then
+          "$RUNNER_TEMP/check-sdk-core-floor.sh" dist
+        else
+          echo "release predates check-sdk-core-floor.sh; skipping"
+        fi
+
+    # H3: strip uv's dist/.gitignore, validate the exact 4-platform set, and write dist/SHA256SUMS.
+    - name: Pin distribution SHA-256 digests
+      id: pin
+      shell: bash
+      env:
+        EXPECTED_SDK_VERSION: ${{ inputs.sdk-version }}
+        EXPECTED_CORE_VERSION: ${{ inputs.core-version }}
+      run: |
+        set -euo pipefail
+        sums_sha256=$(python3 "$RUNNER_TEMP/select-stable-dist.py" --pin dist \
+          --sdk-version "$EXPECTED_SDK_VERSION" --core-version "$EXPECTED_CORE_VERSION")
+        echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
+
+    - name: Upload the distribution
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ inputs.upload-artifact-name }}
+        path: dist/
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention-days }}

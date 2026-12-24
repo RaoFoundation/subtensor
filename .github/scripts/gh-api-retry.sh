@@ -13,6 +13,12 @@ TS_TRAIN_NATIVE_JOB="Build bittensor-ts native addons"
 TS_TRAIN_BUILD_JOB="Build the stable TypeScript SDK distribution"
 TS_TRAIN_ATTEST_JOB="Attest the stable TypeScript SDK distribution"
 TS_TRAIN_PUBLISH_JOB="Publish stable TypeScript once mainnet runs this upgrade"
+TS_TRAIN_PYTHON_BUILD_JOB="Build the stable SDK distribution"
+TS_TRAIN_PYTHON_ATTEST_JOB="Attest the stable Python SDK distribution"
+TS_TRAIN_PYTHON_PUBLISH_JOB="Publish stable Python once mainnet runs this upgrade"
+TS_TRAIN_PYTHON_PUBLISH_STEP="Publish to PyPI"
+TS_TRAIN_DOCS_DEPLOY_JOB="Deploy production docs once mainnet runs this upgrade"
+TS_TRAIN_DOCS_DEPLOY_STEP="Deploy to Vercel (production)"
 TS_RC_PUBLISH_JOB="Publish TypeScript SDK rc to npm"
 TS_STABLE_PUBLISH_JOB="Publish stable TypeScript packages to npm"
 TS_WATCH_CHECK_JOB="Compare chain spec_version with main"
@@ -54,25 +60,41 @@ ensure_python_modules() {
   python3 -c 'import importlib, sys; [importlib.import_module(m) for m in sys.argv[1:]]' "${mods[@]}"
 }
 
-# L6 + L7 + L11 + L20: bounded retries for any `gh` subcommand with per-attempt
-# stderr isolation, immediate stop on HTTP 404, per-call timeout, and absolute
-# GH_API_DEADLINE (unix epoch seconds).
+# L5 + L6 + L7 + L11 + L20: single shared bounded-retry engine backing both `gh_retry`
+# and `gh_download_bounded` with per-attempt stderr isolation, immediate stop on HTTP 404
+# or stream-cap overflow, per-call timeout, and absolute GH_API_DEADLINE (unix epoch).
 # Exit code contract (L7):
 #   124 = overall GH_API_DEADLINE expired (terminal)
 #   125 = per-attempt timeout expired while overall deadline remains (retryable by callers)
-gh_retry() {
-  local delay="${GH_API_RETRY_DELAY:-2}" api_timeout="${GH_API_TIMEOUT:-60}" dl="${GH_API_DEADLINE:-}"
-  local attempt tmp_out tmp_err rc eff_timeout rem sleep_for deadline_capped
-  tmp_out=$(mktemp)
+_gh_exec_with_retry() {
+  local mode="${1:?mode required}"
+  shift
+  local delay="${GH_API_RETRY_DELAY:-2}" max_attempts="${GH_API_RETRY_ATTEMPTS:-3}" dl="${GH_API_DEADLINE:-}"
+  local api_timeout out_file="" max_bytes="" endpoint="" sdir=""
+  if [ "$mode" = "download" ]; then
+    endpoint="${1:?endpoint required}"
+    out_file="${2:?output path required}"
+    max_bytes="${3:?max bytes required}"
+    api_timeout="${GH_API_TIMEOUT:-120}"
+    sdir=$(_gh_retry_script_dir)
+  else
+    api_timeout="${GH_API_TIMEOUT:-60}"
+  fi
+  local attempt tmp_out="" tmp_err rc gh_rc cap_rc eff_timeout rem sleep_for deadline_capped
+  [ "$mode" = "cmd" ] && tmp_out=$(mktemp)
   tmp_err=$(mktemp)
-  for attempt in 1 2 3; do
+  local cleanup_tmp
+  cleanup_tmp() { rm -f "$tmp_err" ${tmp_out:+"$tmp_out"}; }
+
+  for (( attempt = 1; attempt <= max_attempts; attempt++ )); do
     eff_timeout="$api_timeout"
     deadline_capped=false
     if [ -n "$dl" ]; then
       rem=$(( dl - $(date +%s) ))
       if [ "$rem" -le 0 ]; then
-        rm -f "$tmp_out" "$tmp_err"
-        echo "gh_retry: deadline reached before attempt $attempt" >&2
+        [ -n "$out_file" ] && rm -f "$out_file"
+        cleanup_tmp
+        echo "gh_${mode}: deadline reached before attempt $attempt" >&2
         return 124
       fi
       if [ "$rem" -lt "$eff_timeout" ]; then
@@ -80,25 +102,53 @@ gh_retry() {
         deadline_capped=true
       fi
     fi
-    : >"$tmp_out"
+    [ -n "$tmp_out" ] && : >"$tmp_out"
     : >"$tmp_err"
     rc=0
-    if command -v timeout >/dev/null 2>&1; then
-      timeout "$eff_timeout" gh "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
+    if [ "$mode" = "download" ]; then
+      rm -f "$out_file"
+      local gh_cmd=(gh api "$endpoint")
+      if command -v timeout >/dev/null 2>&1; then
+        gh_cmd=(timeout "$eff_timeout" "${gh_cmd[@]}")
+      fi
+      set +e
+      "${gh_cmd[@]}" 2>"$tmp_err" \
+        | python3 "$sdir/release_archive.py" stream-cap "$out_file" "$max_bytes" 2>>"$tmp_err"
+      local pipe_rc=("${PIPESTATUS[@]}")
+      set -e
+      gh_rc=${pipe_rc[0]:-1}
+      cap_rc=${pipe_rc[1]:-1}
+      if [ "$gh_rc" -eq 0 ] && [ "$cap_rc" -eq 0 ]; then
+        cleanup_tmp
+        return 0
+      fi
+      rm -f "$out_file"
+      if [ "$cap_rc" -ne 0 ] && grep -q 'exceeds size limit' "$tmp_err"; then
+        cat "$tmp_err" >&2
+        cleanup_tmp
+        return 1
+      fi
+      rc="$gh_rc"
+      [ "$rc" -eq 0 ] && rc="$cap_rc"
     else
-      gh "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
+      if command -v timeout >/dev/null 2>&1; then
+        timeout "$eff_timeout" gh "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
+      else
+        gh "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
+      fi
+      if [ "$rc" -eq 0 ]; then
+        cat "$tmp_out"
+        [ -s "$tmp_err" ] && cat "$tmp_err" >&2
+        cleanup_tmp
+        return 0
+      fi
     fi
-    if [ "$rc" -eq 0 ]; then
-      cat "$tmp_out"
-      [ -s "$tmp_err" ] && cat "$tmp_err" >&2
-      rm -f "$tmp_out" "$tmp_err"
-      return 0
-    fi
+
     # L7: distinguish per-attempt timeout (125) from overall GH_API_DEADLINE expiry (124).
     if [ "$rc" -eq 124 ]; then
       if [ -n "$dl" ] && { [ "$deadline_capped" = "true" ] || [ $(( dl - $(date +%s) )) -le 0 ]; }; then
         [ -s "$tmp_err" ] && cat "$tmp_err" >&2
-        rm -f "$tmp_out" "$tmp_err"
+        cleanup_tmp
         return 124
       fi
       echo "gh_retry: per-attempt timeout (${eff_timeout}s) on attempt $attempt" >>"$tmp_err"
@@ -106,24 +156,21 @@ gh_retry() {
     fi
     if grep -q 'HTTP 404' "$tmp_err"; then
       cat "$tmp_err" >&2
-      rm -f "$tmp_out" "$tmp_err"
+      cleanup_tmp
       return "$rc"
     fi
-    if [ -n "$dl" ]; then
-      rem=$(( dl - $(date +%s) ))
-      if [ "$rem" -le 0 ]; then
-        cat "$tmp_err" >&2
-        rm -f "$tmp_out" "$tmp_err"
-        return 124
-      fi
+    if [ -n "$dl" ] && [ $(( dl - $(date +%s) )) -le 0 ]; then
+      cat "$tmp_err" >&2
+      cleanup_tmp
+      return 124
     fi
-    if [ "$attempt" -lt 3 ] && [ "$delay" -gt 0 ]; then
+    if [ "$attempt" -lt "$max_attempts" ] && [ "$delay" -gt 0 ]; then
       sleep_for="$delay"
       if [ -n "$dl" ]; then
         rem=$(( dl - $(date +%s) ))
         if [ "$rem" -le "$sleep_for" ]; then
           cat "$tmp_err" >&2
-          rm -f "$tmp_out" "$tmp_err"
+          cleanup_tmp
           return 124
         fi
       fi
@@ -131,93 +178,28 @@ gh_retry() {
     fi
   done
   cat "$tmp_err" >&2
-  rm -f "$tmp_out" "$tmp_err"
+  cleanup_tmp
   return "$rc"
+}
+
+gh_retry() {
+  _gh_exec_with_retry cmd "$@"
+}
+
+# M12: non-idempotent `gh workflow run` dispatch — single bounded-timeout attempt so a
+# timeout or ambiguous 5xx never triggers duplicate recovery runs.
+gh_workflow_run() {
+  GH_API_RETRY_ATTEMPTS=1 _gh_exec_with_retry cmd workflow run "$@"
 }
 
 gh_api() {
   gh_retry api "$@"
 }
 
-# L16: stream `gh api ENDPOINT` directly to OUT_FILE through `release_archive.py stream-cap`
-# without duplicating the full ZIP in a temp stdout buffer, bounded by timeout & GH_API_DEADLINE.
+# L16 + L5: stream `gh api ENDPOINT` directly to OUT_FILE through `release_archive.py stream-cap`
+# using the shared retry/timeout/deadline engine without duplicating the ZIP in a stdout buffer.
 gh_download_bounded() {
-  local endpoint="${1:?endpoint required}" out_file="${2:?output path required}" max_bytes="${3:?max bytes required}"
-  local delay="${GH_API_RETRY_DELAY:-2}" api_timeout="${GH_API_TIMEOUT:-120}" dl="${GH_API_DEADLINE:-}"
-  local sdir attempt tmp_err rc gh_rc cap_rc eff_timeout rem sleep_for deadline_capped
-  sdir=$(_gh_retry_script_dir)
-  tmp_err=$(mktemp)
-  for attempt in 1 2 3; do
-    eff_timeout="$api_timeout"
-    deadline_capped=false
-    if [ -n "$dl" ]; then
-      rem=$(( dl - $(date +%s) ))
-      if [ "$rem" -le 0 ]; then
-        rm -f "$tmp_err" "$out_file"
-        echo "gh_download_bounded: deadline reached before attempt $attempt" >&2
-        return 124
-      fi
-      if [ "$rem" -lt "$eff_timeout" ]; then
-        eff_timeout="$rem"
-        deadline_capped=true
-      fi
-    fi
-    : >"$tmp_err"
-    rm -f "$out_file"
-    local gh_cmd=(gh api "$endpoint")
-    if command -v timeout >/dev/null 2>&1; then
-      gh_cmd=(timeout "$eff_timeout" "${gh_cmd[@]}")
-    fi
-    set +e
-    "${gh_cmd[@]}" 2>"$tmp_err" \
-      | python3 "$sdir/release_archive.py" stream-cap "$out_file" "$max_bytes" 2>>"$tmp_err"
-    local pipe_rc=("${PIPESTATUS[@]}")
-    set -e
-    gh_rc=${pipe_rc[0]:-1}
-    cap_rc=${pipe_rc[1]:-1}
-    if [ "$gh_rc" -eq 0 ] && [ "$cap_rc" -eq 0 ]; then
-      rm -f "$tmp_err"
-      return 0
-    fi
-    rm -f "$out_file"
-    if [ "$cap_rc" -ne 0 ] && grep -q 'exceeds size limit' "$tmp_err"; then
-      cat "$tmp_err" >&2
-      rm -f "$tmp_err"
-      return 1
-    fi
-    rc="$gh_rc"
-    [ "$rc" -eq 0 ] && rc="$cap_rc"
-    if [ "$rc" -eq 124 ]; then
-      if [ -n "$dl" ] && { [ "$deadline_capped" = "true" ] || [ $(( dl - $(date +%s) )) -le 0 ]; }; then
-        cat "$tmp_err" >&2
-        rm -f "$tmp_err"
-        return 124
-      fi
-      rc=125
-    fi
-    if grep -q 'HTTP 404' "$tmp_err"; then
-      cat "$tmp_err" >&2
-      rm -f "$tmp_err"
-      return "$rc"
-    fi
-    if [ -n "$dl" ] && [ $(( dl - $(date +%s) )) -le 0 ]; then
-      cat "$tmp_err" >&2
-      rm -f "$tmp_err"
-      return 124
-    fi
-    if [ "$attempt" -lt 3 ] && [ "$delay" -gt 0 ]; then
-      sleep_for="$delay"
-      if [ -n "$dl" ] && [ $(( dl - $(date +%s) )) -le "$sleep_for" ]; then
-        cat "$tmp_err" >&2
-        rm -f "$tmp_err"
-        return 124
-      fi
-      sleep "$sleep_for"
-    fi
-  done
-  cat "$tmp_err" >&2
-  rm -f "$tmp_err"
-  return "$rc"
+  _gh_exec_with_retry download "$@"
 }
 
 # Fetch all pages of ENDPOINT (with --paginate --slurp) and run jq with `pages`
@@ -238,28 +220,31 @@ _gh_dedup_runs_ndjson() {
   return "$rc"
 }
 
-# M1 + M5: validate each page has numeric `total_count` and array `workflow_runs`,
-# returning `max_tc raw_count` (never silently accepting malformed JSON).
-_gh_validate_runs_pages() {
-  jq -r "${JQ_PAGES} "'
+# M1 + M5 + M9: validate each page has numeric `total_count` and array `$field` (`workflow_runs` or `jobs`),
+# returning `page_tc raw_count` (never silently accepting malformed JSON).
+_gh_validate_collection_pages() {
+  local field="$1"
+  jq -r --arg f "$field" "${JQ_PAGES} "'
     [pages] as $ps
-    | if ($ps | length) == 0 or any($ps[]; type != "object" or (.total_count | type) != "number" or (.workflow_runs | type) != "array") then
-        error("malformed workflow runs response")
+    | if ($ps | length) == 0 or any($ps[]; type != "object" or (.total_count | type) != "number" or (.[$f] | type) != "array") then
+        error("malformed " + $f + " response")
       else
-        "\([$ps[].total_count] | max) \([$ps[].workflow_runs[]] | length)"
+        "\([$ps[].total_count] | max) \([$ps[][$f][]] | length)"
       end
   '
 }
 
-# M5: single shared page-reconciliation helper used by BOTH active-status queries
-# and historical interval fetches. Merges retries into a per-query NDJSON union,
-# counts DISTINCT run IDs against `max_tc`, and never silently accepts persistent drift.
+# H5 + M5: single shared page-reconciliation helper used by BOTH active-status queries
+# and historical interval fetches. Evaluates each attempt's merged union against THAT
+# attempt's own `page_tc` (never latching a stale higher `max_tc` after a run finishes
+# mid-pagination), and fails closed on >=1000 saturation or persistent drift.
 # Returns: 0 = reconciled | 3 = >=1000 saturation | 4 = persistent drift | 124 = deadline | other = API error
 _gh_fetch_reconciled_runs() {
   local ep="$1" branch="$2" out_ndjson="$3" label="$4"
-  local attempt raw rc max_tc raw_cnt union_file distinct_cnt
+  local attempt raw rc page_tc raw_cnt union_file distinct_cnt
   union_file=$(mktemp)
-  max_tc=0
+  page_tc=0
+  distinct_cnt=0
   for attempt in 1 2 3; do
     rc=0
     raw=$(gh_api --paginate --slurp "$ep") || rc=$?
@@ -267,12 +252,11 @@ _gh_fetch_reconciled_runs() {
       rm -f "$union_file"
       return "$rc"
     fi
-    if ! read -r page_tc raw_cnt < <(_gh_validate_runs_pages <<<"$raw"); then
+    if ! read -r page_tc raw_cnt < <(_gh_validate_collection_pages workflow_runs <<<"$raw"); then
       rm -f "$union_file"
       return 2
     fi
-    [ "$page_tc" -gt "$max_tc" ] && max_tc="$page_tc"
-    if [ "$max_tc" -ge 1000 ] || [ "$raw_cnt" -ge 1000 ]; then
+    if [ "$page_tc" -ge 1000 ] || [ "$raw_cnt" -ge 1000 ]; then
       rm -f "$union_file"
       return 3
     fi
@@ -284,7 +268,7 @@ _gh_fetch_reconciled_runs() {
       rm -f "$union_file"
       return 2
     fi
-    if [ "$distinct_cnt" -ge "$max_tc" ]; then
+    if [ "$distinct_cnt" -ge "$page_tc" ]; then
       if ! jq -c --arg br "$branch" -s 'unique_by(.id)[] | select(.head_branch == $br)' "$union_file" >>"$out_ndjson"; then
         rm -f "$union_file"
         return 2
@@ -293,9 +277,53 @@ _gh_fetch_reconciled_runs() {
       return 0
     fi
   done
-  echo "::warning::Persistent workflow-run pagination drift for ${label} (distinct=${distinct_cnt}, total_count=${max_tc})." >&2
+  echo "::warning::Persistent workflow-run pagination drift for ${label} (distinct=${distinct_cnt}, total_count=${page_tc})." >&2
   rm -f "$union_file"
   return 4
+}
+
+# M9: paginated `/actions/runs/{id}/jobs` fetcher reconciling `total_count` vs distinct job IDs.
+# Outputs a deduplicated JSON array of jobs; fails closed (exit 2) on saturation or persistent omission.
+gh_list_run_jobs_reconciled() {
+  local run_id="${1:?run id required}"
+  local ep="repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100"
+  local attempt raw rc page_tc raw_cnt union_file distinct_cnt
+  : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+  union_file=$(mktemp)
+  page_tc=0
+  distinct_cnt=0
+  for attempt in 1 2 3; do
+    rc=0
+    raw=$(gh_api --paginate --slurp "$ep") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      rm -f "$union_file"
+      return "$rc"
+    fi
+    if ! read -r page_tc raw_cnt < <(_gh_validate_collection_pages jobs <<<"$raw"); then
+      rm -f "$union_file"
+      return 2
+    fi
+    if [ "$page_tc" -ge 1000 ] || [ "$raw_cnt" -ge 1000 ]; then
+      echo "::error::Job listing for run ${run_id} saturated GitHub REST 1,000-result cap; failing closed." >&2
+      rm -f "$union_file"
+      return 2
+    fi
+    if ! jq -c "${JQ_PAGES} pages | .jobs[]" <<<"$raw" >>"$union_file"; then
+      rm -f "$union_file"
+      return 2
+    fi
+    if ! distinct_cnt=$(jq -s 'unique_by(.id) | length' "$union_file"); then
+      rm -f "$union_file"
+      return 2
+    fi
+    if [ "$distinct_cnt" -ge "$page_tc" ]; then
+      _gh_dedup_runs_ndjson "$union_file"
+      return $?
+    fi
+  done
+  echo "::error::Job listing for run ${run_id} remained incomplete (distinct=${distinct_cnt}, total_count=${page_tc}); failing closed." >&2
+  rm -f "$union_file"
+  return 2
 }
 
 # H1 + M1 + M2 + M5: enumerate all active (non-completed) runs for WORKFLOW on BRANCH by
@@ -414,31 +442,37 @@ gh_list_workflow_runs_complete() {
   _gh_dedup_runs_ndjson "$out_ndjson"
 }
 
-# M1 + L12: single shared verifier for release-train `stable-ts-dist/manifest.json`
-# build-provenance attestations via `gh_retry` (obeying timeout & GH_API_DEADLINE),
-# also checking immutable `GITHUB_REPOSITORY_ID` when set.
-verify_train_manifest_attestation() {
-  local manifest_path="${1:?manifest path required}"
+# H3 + M1 + L12: shared verifier for GitHub-hosted build-provenance attestations
+# (TS `manifest.json` and Python `SHA256SUMS`) via `gh_retry`, obeying timeout,
+# GH_API_DEADLINE, `--deny-self-hosted-runners`, and immutable `GITHUB_REPOSITORY_ID`.
+verify_train_file_attestation() {
+  local file_path="${1:?file path required}"
   local release_sha="${2:?release sha required}"
+  local workflow_file="${3:-release-train.yml}"
+  local source_ref="${4:-refs/heads/main}"
   local out
   : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
   local args=(
-    attestation verify "$manifest_path"
+    attestation verify "$file_path"
     --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners
-    --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-train.yml"
-    --source-ref refs/heads/main --source-digest "$release_sha"
+    --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/${workflow_file}"
+    --source-ref "$source_ref" --source-digest "$release_sha"
   )
   if [ -n "${GITHUB_REPOSITORY_ID:-}" ]; then
     out=$(gh_retry "${args[@]}" --format json) || return $?
     jq -e --arg rid "$GITHUB_REPOSITORY_ID" \
       'type == "array" and length > 0 and any(.[]; .verificationResult.signature.certificate.sourceRepositoryIdentifier == $rid)' \
       <<<"$out" >/dev/null || {
-      echo "::error::manifest attestation sourceRepositoryIdentifier did not match GITHUB_REPOSITORY_ID ($GITHUB_REPOSITORY_ID)" >&2
+      echo "::error::attestation sourceRepositoryIdentifier for ${file_path} did not match GITHUB_REPOSITORY_ID ($GITHUB_REPOSITORY_ID)" >&2
       return 1
     }
   else
     gh_retry "${args[@]}"
   fi
+}
+
+verify_train_manifest_attestation() {
+  verify_train_file_attestation "$1" "$2" "release-train.yml" "refs/heads/main"
 }
 
 # L12: shared paginated poller for a sibling job in the current workflow run
@@ -532,8 +566,11 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   set -euo pipefail
   case "${1:-}" in
     --gh-retry) shift; gh_retry "$@" ;;
+    --workflow-run) shift; gh_workflow_run "$@" ;;
     --download-bounded) shift; gh_download_bounded "$@" ;;
     --jq) shift; gh_api_jq "$@" ;;
+    --list-run-jobs) shift; gh_list_run_jobs_reconciled "$@" ;;
+    --verify-file-attestation) shift; verify_train_file_attestation "$@" ;;
     --verify-manifest-attestation) shift; verify_train_manifest_attestation "$@" ;;
     --ensure-python-modules) shift; ensure_python_modules "$@" ;;
     --list-active-runs) shift; gh_list_active_workflow_runs "$@" ;;

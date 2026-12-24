@@ -5,25 +5,24 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
 
-SDK_VERSION_RE = re.compile(
-    r'^version = "([0-9]+\.[0-9]+\.[0-9]+)\.dev0"$', re.MULTILINE
-)
-CORE_VERSION_RE = re.compile(r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', re.MULTILINE)
+from release_archive import STABLE_VERSION_RE, read_pyproject_version  # noqa: E402
 
 
 def release_versions(sdk_manifest: str, core_manifest: str) -> tuple[str, str]:
-    sdk = SDK_VERSION_RE.search(sdk_manifest)
-    if sdk is None:
+    sdk_raw = read_pyproject_version(sdk_manifest, "SDK")
+    if not sdk_raw.endswith(".dev0") or STABLE_VERSION_RE.fullmatch(sdk_raw.removesuffix(".dev0")) is None:
         raise ValueError("SDK manifest must declare version X.Y.Z.dev0")
-    core = CORE_VERSION_RE.search(core_manifest)
-    if core is None:
+    core_raw = read_pyproject_version(core_manifest, "core")
+    if STABLE_VERSION_RE.fullmatch(core_raw) is None:
         raise ValueError("core manifest must declare stable version X.Y.Z")
-    return sdk.group(1), core.group(1)
+    return sdk_raw.removesuffix(".dev0"), core_raw
 
 
 def main() -> int:

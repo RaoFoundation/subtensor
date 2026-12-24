@@ -31,14 +31,13 @@ const COMMIT_RE = new RegExp(TARGET_CATALOG.patterns.commit)
 const REPO_ID_RE = new RegExp(TARGET_CATALOG.patterns.repoId)
 const SCRUB_ENV_RE = /^(npm_token|node_auth_token|npm_config_|npm_id_token|sigstore_id_token)/i
 const SOURCE_MAP_COMMENT_RE = /\r?\n\/\/# sourceMappingURL=[^\r\n]*\s*$/
-// L5: local SemVer pattern for cleaning stale tarball filenames in commitStagedFiles without per-file subprocesses.
-const LOCAL_SEMVER_RE = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$/
 
+// L14: include package/dist/browser.js alongside browser.mjs and wasm-url.mjs.
 const REQUIRED_MAIN_FILES = [
   'package/package.json', 'package/native.cjs', 'package/native.generated.d.ts',
   'package/dist/index.js', 'package/dist/index.mjs', 'package/dist/index.d.ts',
-  'package/dist/browser.mjs', 'package/dist/browser.d.ts', 'package/dist/wasm-url.mjs',
-  'package/dist/extension-dapp.js',
+  'package/dist/browser.js', 'package/dist/browser.mjs', 'package/dist/browser.d.ts',
+  'package/dist/wasm-url.mjs', 'package/dist/extension-dapp.js',
   'package/dist/wasm/package.json', 'package/dist/wasm/bittensor_core_wasm.js',
   'package/dist/wasm/bittensor_core_wasm_bg.js', 'package/dist/wasm/bittensor_core_wasm_bg.wasm',
   'package/README.md', 'package/SHARED_POLICY.md',
@@ -128,9 +127,9 @@ function assertOptionalDependencies(pkg, targets, version, label = 'package.json
 
 const packageSpecsFor = (targets = EXPECTED_TARGETS) => [...targets, { name: '@bittensor/sdk', platformArchABI: null }]
 
-// L2: streaming 64 KiB chunked SHA-256 so large tarballs are never loaded wholly into memory.
-function sha256File(filePath) {
-  const hash = crypto.createHash('sha256')
+// L2 + L24: streaming 64 KiB chunked file digest so large tarballs are never loaded wholly into memory.
+function digestFile(filePath, algorithm = 'sha256') {
+  const hash = crypto.createHash(algorithm)
   const buf = Buffer.allocUnsafe(65536)
   const fd = fs.openSync(filePath, 'r')
   try {
@@ -141,8 +140,10 @@ function sha256File(filePath) {
   } finally {
     fs.closeSync(fd)
   }
-  return hash.digest('hex')
+  return hash.digest()
 }
+
+const sha256File = (filePath) => digestFile(filePath, 'sha256').toString('hex')
 
 function assertArraysEqual(actual, expected, label) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
@@ -171,11 +172,12 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXP
       }
     } catch {}
   }
+  // L2: reuse shared `isStrictSemver` validator (single source of truth in check-ts-release.py).
   const slugPrefixes = packageSpecsFor(targets).map((s) => `${tarballSlugForName(s.name)}-`)
   for (const name of fs.readdirSync(resolvedOut)) {
     if (!name.endsWith('.tgz') || keepNames.has(name)) continue
     const stem = name.slice(0, -4)
-    const matchedPrefix = slugPrefixes.find((pfx) => stem.startsWith(pfx) && LOCAL_SEMVER_RE.test(stem.slice(pfx.length)))
+    const matchedPrefix = slugPrefixes.find((pfx) => stem.startsWith(pfx) && isStrictSemver(stem.slice(pfx.length)))
     if (matchedPrefix) fs.rmSync(path.join(resolvedOut, name), { force: true })
   }
   for (const name of keepNames) {
@@ -240,15 +242,49 @@ function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-// L11: structural AST validation of native.cjs when TypeScript is available (CI & build steps),
-// with a quote/whitespace-tolerant fallback for minimal publish environments without node_modules.
-function assertLoaderVersionBeforeRequire(source, targets, version, label = 'native.cjs') {
-  const ts = tryLoadTypeScript()
+// M6: strip JS line/block comments while preserving string/template literals so the
+// production no-TypeScript fallback enforces identical invariants to the AST path.
+function stripJsComments(source) {
+  let out = '', i = 0
+  while (i < source.length) {
+    const ch = source[i], next = source[i + 1]
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch
+      out += ch; i += 1
+      while (i < source.length) {
+        const c = source[i]
+        out += c; i += 1
+        if (c === '\\' && i < source.length) { out += source[i]; i += 1; continue }
+        if (c === q) break
+      }
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      i += 2
+      while (i < source.length && source[i] !== '\n') i += 1
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      i += 2
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1
+      i += 2
+      out += ' '
+      continue
+    }
+    out += ch; i += 1
+  }
+  return out
+}
+
+// M6 + L11: unified loader invariant validator with identical checks in both the
+// TypeScript AST path (CI & build steps) and the comment-stripped fallback path (publish jobs).
+function assertLoaderVersionBeforeRequire(source, targets, version, label = 'native.cjs', { useAst = true } = {}) {
+  const reqPositions = new Map()
+  const verCheckPositions = []
+  let sawEnvGuard = false
+  const ts = useAst ? tryLoadTypeScript() : null
   if (ts) {
     const sf = ts.createSourceFile(label, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-    const reqPositions = new Map()
-    let sawVersionCheck = 0
-    let sawEnvGuard = false
     const visit = (node) => {
       if (ts.isIdentifier(node) && node.text === 'NAPI_RS_ENFORCE_VERSION_CHECK') sawEnvGuard = true
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require' && node.arguments.length === 1 && ts.isStringLiteral(node.arguments[0])) {
@@ -262,42 +298,41 @@ function assertLoaderVersionBeforeRequire(source, targets, version, label = 'nat
         && ts.isIdentifier(node.left) && node.left.text === 'bindingPackageVersion'
         && ts.isStringLiteral(node.right) && node.right.text === version
       ) {
-        sawVersionCheck += 1
+        verCheckPositions.push(node.getStart(sf))
       }
       ts.forEachChild(node, visit)
     }
     visit(sf)
-    if (sawEnvGuard) throw new Error(`${label} must enforce version checks unconditionally`)
-    if (sawVersionCheck < targets.length) {
-      throw new Error(`${label} missing AST version checks for ${version} (found ${sawVersionCheck}, expected >= ${targets.length})`)
+  } else {
+    const clean = stripJsComments(source)
+    sawEnvGuard = /\bNAPI_RS_ENFORCE_VERSION_CHECK\b/.test(clean)
+    const verCheckRe = new RegExp(`\\bbindingPackageVersion\\s*!==\\s*(['"])${escapeRe(version)}\\1`, 'g')
+    let m
+    while ((m = verCheckRe.exec(clean)) !== null) verCheckPositions.push(m.index)
+    const reqRe = /\brequire\(\s*(['"])([^'"]+)\1\s*\)/g
+    while ((m = reqRe.exec(clean)) !== null) {
+      const spec = m[2]
+      if (!reqPositions.has(spec)) reqPositions.set(spec, [])
+      reqPositions.get(spec).push(m.index)
     }
-    for (const t of targets) {
-      const pkgReqs = reqPositions.get(t.name) ?? []
-      const verReqs = reqPositions.get(`${t.name}/package.json`) ?? []
-      if (pkgReqs.length === 0 || verReqs.length === 0) {
-        throw new Error(`${label} missing require('${t.name}') or require('${t.name}/package.json')`)
-      }
-      if (pkgReqs.some((pos) => !verReqs.some((vp) => vp < pos))) {
-        throw new Error(`${label} must validate ${t.name}/package.json version before requiring ${t.name}`)
-      }
-    }
-    return
   }
 
-  if (/\bNAPI_RS_ENFORCE_VERSION_CHECK\b/.test(source)) {
-    throw new Error(`${label} must enforce version checks unconditionally`)
-  }
-  const verCheckRe = new RegExp(`bindingPackageVersion\\s*!==\\s*(['"])${escapeRe(version)}\\1`, 'g')
-  const verCount = (source.match(verCheckRe) ?? []).length
-  if (verCount < targets.length) {
-    throw new Error(`${label} missing version check for ${version} (found ${verCount}, expected >= ${targets.length})`)
+  if (sawEnvGuard) throw new Error(`${label} must enforce version checks unconditionally`)
+  if (verCheckPositions.length < targets.length) {
+    throw new Error(`${label} missing version checks for ${version} (found ${verCheckPositions.length}, expected >= ${targets.length})`)
   }
   for (const t of targets) {
-    const esc = escapeRe(t.name)
-    const verMatch = new RegExp(`require\\((['"])${esc}/package\\.json\\1\\)`).exec(source)
-    const reqMatch = new RegExp(`require\\((['"])${esc}\\1\\)`).exec(source)
-    if (!verMatch || !reqMatch || verMatch.index > reqMatch.index) {
-      throw new Error(`${label} must validate ${t.name}/package.json version before requiring ${t.name}`)
+    const pkgReqs = reqPositions.get(t.name) ?? []
+    const verReqs = reqPositions.get(`${t.name}/package.json`) ?? []
+    if (pkgReqs.length === 0 || verReqs.length === 0) {
+      throw new Error(`${label} missing require('${t.name}') or require('${t.name}/package.json')`)
+    }
+    for (const pos of pkgReqs) {
+      const hasPriorVerReq = verReqs.some((vp) => vp < pos)
+      const hasPriorVerCheck = verCheckPositions.some((cp) => cp < pos && verReqs.some((vp) => vp < cp))
+      if (!hasPriorVerReq || !hasPriorVerCheck) {
+        throw new Error(`${label} must validate ${t.name}/package.json version before requiring ${t.name}`)
+      }
     }
   }
 }
@@ -393,15 +428,19 @@ function verifyTarball(
   }
 }
 
+// L24: reuse createIsolatedNpmContext() for packing so npm pack runs with scrubbed env & empty npmrc.
 function packDirectory(pkgDir, outDir) {
-  const cleanEnv = { ...process.env }
-  for (const key of Object.keys(cleanEnv)) if (SCRUB_ENV_RE.test(key)) delete cleanEnv[key]
-  const stdout = execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], { cwd: pkgDir, env: cleanEnv, encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
-  const parsed = JSON.parse(stdout)
-  if (!Array.isArray(parsed) || parsed.length !== 1 || typeof parsed[0]?.filename !== 'string') {
-    throw new Error(`Unexpected npm pack --json output from ${pkgDir}: ${stdout}`)
+  const npmCtx = createIsolatedNpmContext(null, { prefix: 'bittensor-ts-pack-' })
+  try {
+    const stdout = execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], { cwd: pkgDir, env: npmCtx.env, encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
+    const parsed = JSON.parse(stdout)
+    if (!Array.isArray(parsed) || parsed.length !== 1 || typeof parsed[0]?.filename !== 'string') {
+      throw new Error(`Unexpected npm pack --json output from ${pkgDir}: ${stdout}`)
+    }
+    return path.join(outDir, parsed[0].filename)
+  } finally {
+    npmCtx.cleanup()
   }
-  return path.join(outDir, parsed[0].filename)
 }
 
 function packAndRecord(pkgDir, outDir, spec, version, opts = {}) {
@@ -481,8 +520,12 @@ function runCli(argv) {
     return
   }
   if (cmd === 'targets') {
-    const idx = rest.indexOf('--package-json')
-    console.log(JSON.stringify(resolveTargetsInfo(idx >= 0 ? rest[idx + 1] : null)))
+    // L17: strictly parse targets flags instead of silently ignoring unknown arguments.
+    const { values } = require('node:util').parseArgs({
+      args: rest, strict: true, allowPositionals: false,
+      options: { 'package-json': { type: 'string' } },
+    })
+    console.log(JSON.stringify(resolveTargetsInfo(values['package-json'] ?? null)))
     return
   }
   if (cmd === 'verify-manifest') {
@@ -494,6 +537,7 @@ function runCli(argv) {
         'expect-license': { type: 'boolean', default: false }, 'skip-tarball-inspect': { type: 'boolean', default: false },
       },
     })
+    if (!values['dist-dir']) throw new Error('Usage: ts-dist-lib.cjs verify-manifest --dist-dir DIR [...]')
     console.log(JSON.stringify(verifyManifestAndTarballs(values['dist-dir'], {
       expectedVersion: values['expected-version'] ?? null, expectedSourceCommit: values['expected-source-commit'] ?? null,
       expectedManifestSha256: values['expected-manifest-sha256'] ?? null, expectLicense: values['expect-license'],
@@ -515,7 +559,7 @@ module.exports = {
   REPO_ID_RE, REQUIRED_MAIN_FILES, SHA256_RE,
   assertArraysEqual, assertLoaderVersionBeforeRequire, assertOptionalDependencies,
   assertStrictPublishConfig, collectErrorText, commitStagedFiles, createIsolatedNpmContext,
-  extractSafeTarball, hardenNativeLoader, inspectNpmTarball, isPrereleaseSemver, isStableSemver,
+  digestFile, extractSafeTarball, hardenNativeLoader, inspectNpmTarball, isPrereleaseSemver, isStableSemver,
   isStrictSemver, packAndRecord, packDirectory, packageSpecsFor, readTarballFile, resolveTargets,
   resolveTargetsInfo, sha256File, stripSourceMapComments, validatePublishArgs, verifyManifestAndTarballs,
   verifyTarball, writeManifest,

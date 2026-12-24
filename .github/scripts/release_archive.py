@@ -22,11 +22,22 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 SCRIPTS_DIR = Path(__file__).resolve().parent
 
 MAX_RESPONSE_SIZE = 10 * 1024 * 1024
+MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_MEMBER, MAX_TOTAL, CHUNK = 256 * 1024 * 1024, 512 * 1024 * 1024, 65536
 MAX_ZIP_MEMBER, MAX_ZIP_TOTAL = MAX_MEMBER, MAX_TOTAL
 MAX_ENTRIES = 10_000
 MAX_FILENAME_BYTES = 1024 * 1024
 DIST_TEXT_RE = re.compile(r"^package/dist/.*\.(?:m?js|d\.ts)$")
+
+# L6: canonical regexes shared across Python release scripts.
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+STABLE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+PRERELEASE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?$")
+
+# M3: strict PEP 600 / manylinux2014 / macosx wheel platform tag allowlists (no substring checks).
+_MANYLINUX_TAG_RE = re.compile(r"^(?:manylinux_(?:[1-9][0-9]*)_(?:0|[1-9][0-9]*)|manylinux2014)_(x86_64|aarch64)$")
+_MACOSX_TAG_RE = re.compile(r"^macosx_(?:[1-9][0-9]*)_(?:0|[1-9][0-9]*)_(x86_64|arm64)$")
 
 EXPECTED_CORE_PLATFORMS = frozenset({
     "linux-x86_64",
@@ -102,24 +113,86 @@ def fetch_json(
     return value
 
 
+def load_toml_text(text: str) -> dict[str, Any]:
+    """L3: parse TOML strictly via stdlib tomllib (or tomli fallback on older Pythons)."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover
+        import tomli as tomllib  # type: ignore[no-redef]
+    parsed = tomllib.loads(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("TOML root must be a table")
+    return parsed
+
+
+def read_pyproject_version(source: Path | str, label: str = "package") -> str:
+    """L3: read exact `project.version` from a pyproject.toml path or TOML text."""
+    text = source.read_text(encoding="utf-8") if isinstance(source, Path) else source
+    data = load_toml_text(text)
+    project = data.get("project")
+    version = project.get("version") if isinstance(project, dict) else None
+    if not isinstance(version, str) or not version:
+        raise ValueError(f"could not read [project].version for {label}")
+    return version
+
+
 def core_platform(filename: str, version: str) -> str | None:
-    """Return canonical platform key for a `bittensor_core` cp310-abi3 wheel, or None."""
+    """M3: strict canonical platform key for a `bittensor_core` cp310-abi3 wheel, or None."""
     prefix = f"bittensor_core-{version}-"
     if not filename.startswith(prefix) or not filename.endswith(".whl"):
         return None
-    wheel_tags = filename[len(prefix) : -4].split("-", 2)
+    wheel_tags = filename[len(prefix) : -4].split("-")
     if len(wheel_tags) != 3 or wheel_tags[0] != "cp310" or wheel_tags[1] != "abi3":
         return None
     plat = wheel_tags[2]
-    if "manylinux" in plat and plat.endswith("_x86_64"):
-        return "linux-x86_64"
-    if "manylinux" in plat and plat.endswith("_aarch64"):
-        return "linux-aarch64"
-    if plat.startswith("macosx_") and plat.endswith("_x86_64"):
-        return "macos-x86_64"
-    if plat.startswith("macosx_") and plat.endswith("_arm64"):
-        return "macos-arm64"
-    return None
+    if not plat:
+        return None
+    subtags = plat.split(".")
+    if len(subtags) == 1:
+        mac = _MACOSX_TAG_RE.fullmatch(subtags[0])
+        if mac is not None:
+            return f"macos-{mac.group(1)}"
+    arches: set[str] = set()
+    for tag in subtags:
+        m = _MANYLINUX_TAG_RE.fullmatch(tag)
+        if m is None:
+            return None
+        arches.add(m.group(1))
+    if len(arches) != 1:
+        return None
+    return f"linux-{next(iter(arches))}"
+
+
+def python_expected_exact_files(sdk: str, core: str) -> dict[str, str]:
+    """L16: single authoritative inventory of required non-platform Python release files."""
+    return {
+        f"bittensor-{sdk}-py3-none-any.whl": "bdist_wheel",
+        f"bittensor-{sdk}.tar.gz": "sdist",
+        f"bittensor_core-{core}.tar.gz": "sdist",
+    }
+
+
+def classify_python_core_wheels(
+    filenames: list[str] | set[str], core: str
+) -> tuple[dict[str, str], list[str], list[str], list[str]]:
+    """L16: classify bittensor-core wheels against the exact 4-platform inventory.
+
+    Returns (platform_to_filename, duplicates, unexpected, missing_platforms).
+    """
+    platform_files: dict[str, str] = {}
+    duplicates: list[str] = []
+    unexpected: list[str] = []
+    for name in sorted(filenames):
+        plat = core_platform(name, core)
+        if plat is None or plat not in EXPECTED_CORE_PLATFORMS:
+            unexpected.append(name)
+            continue
+        if plat in platform_files:
+            duplicates.append(f"{plat}: {platform_files[plat]} and {name}")
+            continue
+        platform_files[plat] = name
+    missing = sorted(EXPECTED_CORE_PLATFORMS - set(platform_files))
+    return platform_files, duplicates, unexpected, missing
 
 
 @lru_cache(maxsize=1)
@@ -137,7 +210,6 @@ def resolve_ts_targets(package_json: Path | None = None) -> list[dict[str, Any]]
     if not isinstance(triples, list) or not triples:
         raise ValueError(f"Missing napi.targets in {package_json}")
     seen: set[str] = set()
-    resolved: list[dict[str, Any]] = []
     for triple in triples:
         target = by_triple.get(triple)
         if target is None:
@@ -145,20 +217,25 @@ def resolve_ts_targets(package_json: Path | None = None) -> list[dict[str, Any]]
         if triple in seen:
             raise ValueError(f"Duplicate napi target triple {triple!r} in {package_json}")
         seen.add(triple)
-        resolved.append(target)
     missing = [t["triple"] for t in expected if t["triple"] not in seen]
     if missing:
         raise ValueError(f"napi.targets in {package_json} is missing expected catalog targets: {', '.join(missing)}")
-    return resolved
+    # L11: always return targets in canonical catalog order regardless of package.json order.
+    return [t for t in expected if t["triple"] in seen]
 
 
-def sha256_file(path: Path) -> str:
-    """Single streaming SHA-256 helper shared across Python release scripts (L2)."""
-    h = hashlib.sha256()
+def digest_file(path: Path, algorithm: str = "sha256") -> bytes:
+    """L2 + L24: single streaming file digest helper shared across Python release scripts."""
+    h = hashlib.new(algorithm)
     with path.open("rb") as fh:
         while chunk := fh.read(CHUNK):
             h.update(chunk)
-    return h.hexdigest()
+    return h.digest()
+
+
+def sha256_file(path: Path) -> str:
+    """Single streaming SHA-256 helper shared across Python release scripts (L2/L24)."""
+    return digest_file(path, "sha256").hex()
 
 
 def copy_bounded(
@@ -260,14 +337,19 @@ def verify_ts_manifest(
     manifest_path = resolved_dist / "manifest.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError(f"Missing or non-regular manifest.json in {resolved_dist}")
+    # L9: bound manifest.json size before reading into memory.
+    if manifest_path.stat().st_size > MAX_MANIFEST_BYTES:
+        raise ValueError(f"manifest.json exceeds size limit ({MAX_MANIFEST_BYTES} bytes)")
+    with manifest_path.open("rb") as mfh:
+        manifest_raw = read_bounded(mfh, MAX_MANIFEST_BYTES, label="manifest.json")
     if expected_manifest_sha256 is not None:
         if not sha256_re.fullmatch(expected_manifest_sha256):
             raise ValueError(f"Invalid expectedManifestSha256: {expected_manifest_sha256}")
-        actual_sha = sha256_file(manifest_path)
+        actual_sha = hashlib.sha256(manifest_raw).hexdigest()
         if actual_sha != expected_manifest_sha256:
             raise ValueError(f"manifest.json SHA-256 mismatch: expected {expected_manifest_sha256}, got {actual_sha}")
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_raw.decode("utf-8"))
     if (
         not isinstance(manifest, dict)
         or type(manifest.get("schema")) is not int
@@ -394,8 +476,8 @@ def validate_strict_ts_dist_zip(files: dict[str, zipfile.ZipInfo]) -> None:
             f"TS distribution zip must contain manifest.json plus exactly {expected_tarballs} .tgz files, "
             f"got {sorted(files)}"
         )
-    if files["manifest.json"].file_size > 1024 * 1024:
-        raise ValueError("TS distribution manifest.json exceeds size limit")
+    if files["manifest.json"].file_size > MAX_MANIFEST_BYTES:
+        raise ValueError(f"TS distribution manifest.json exceeds size limit ({MAX_MANIFEST_BYTES} bytes)")
     total_tgz = 0
     for name in tgzs:
         sz = files[name].file_size
@@ -505,9 +587,10 @@ def main() -> int:
                     t = (root / name).resolve()
                     if not t.is_relative_to(root):
                         raise SystemExit(f"Zip entry escapes destination: {name}")
+                    entry_max = MAX_MANIFEST_BYTES if (strict_ts and name == "manifest.json") else max_mem
                     with zf.open(info, "r") as fh, t.open("wb") as out:
                         total = copy_bounded(
-                            fh, out, max_member=max_mem, max_total=max_tot, total=total, label=f"zip {src.name}:{name}"
+                            fh, out, max_member=entry_max, max_total=max_tot, total=total, label=f"zip {src.name}:{name}"
                         )
         elif cmd == "stream-cap" and len(sys.argv) == 4:
             stream_cap_to_file(sys.stdin.buffer, Path(sys.argv[2]), int(sys.argv[3]), label="artifact zip download")

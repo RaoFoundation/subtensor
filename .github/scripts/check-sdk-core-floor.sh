@@ -19,9 +19,34 @@ set -euo pipefail
 
 dist=$(realpath "${1:?dist directory required}")
 manifest=sdk/python/pyproject.toml
-sdk_version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$manifest" | head -n 1)
+# L3: read exact [project].version and [project].dependencies via tomllib/tomli.
+parsed_meta=$(python3 - "$manifest" <<'PY'
+import re, sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib  # type: ignore[no-redef]
+with open(sys.argv[1], "rb") as fh:
+    data = tomllib.load(fh)
+project = data.get("project") or {}
+ver = project.get("version")
+deps = project.get("dependencies") or []
+if not isinstance(ver, str) or not ver:
+    sys.exit(f"could not parse [project].version from {sys.argv[1]}")
+floor = None
+for dep in deps:
+    if isinstance(dep, str):
+        m = re.match(r"^\s*bittensor-core\s*(?:>=|==)\s*([^,;\s]+)", dep)
+        if m:
+            floor = m.group(1)
+            break
+if not floor:
+    sys.exit(f"could not parse bittensor-core requirement from {sys.argv[1]}")
+print(f"{ver}\t{floor}")
+PY
+)
+IFS=$'\t' read -r sdk_version floor <<<"$parsed_meta"
 : "${sdk_version:?could not parse the SDK version from $manifest}"
-floor=$(sed -n 's/^ *"bittensor-core\(>=\|==\)\([^,"]*\).*/\2/p' "$manifest" | head -n 1)
 : "${floor:?could not parse the bittensor-core requirement from $manifest}"
 wheel="$dist/bittensor-${sdk_version}-py3-none-any.whl"
 test -f "$wheel" || { echo "missing SDK wheel $wheel"; exit 1; }

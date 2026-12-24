@@ -151,9 +151,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Require the main branch
+      - name: Require the main branch and record job deadline
+        id: budget
         run: |
+          set -euo pipefail
           [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "publish-ts-stable only publishes from main"; exit 1; }
+          # M13: leave 5m margin before timeout-minutes: 30 so turn wait + publish + verify fit cleanly.
+          echo "job_deadline=$(( $(date +%s) + 25 * 60 ))" >> "$GITHUB_OUTPUT"
 
       # Omit registry-url so setup-node does not write an empty _authToken placeholder.
       - name: Set up Node.js
@@ -171,6 +175,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TS_PUBLISH_JOB_NAME: Publish stable TypeScript packages to npm
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
+          TS_PUBLISH_TURN_RESERVE_SECONDS: "360"
         run: .github/scripts/wait-ts-publish-turn.sh
 
       # Omit EXPECTED_COMMIT so already-published packages with identical bytes
@@ -184,6 +190,7 @@ jobs:
           MANIFEST_SHA256: ${{ needs.build-sdk.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ needs.plan.outputs.sha }}
           PACKAGE_JSON: sdk/bittensor-ts/package.json
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
           NPM_ENV: mainnet
           NPM_TAG: latest
         run: .github/scripts/publish-and-verify-ts.sh

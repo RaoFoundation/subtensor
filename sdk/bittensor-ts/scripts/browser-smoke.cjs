@@ -9,12 +9,14 @@ const esbuild = require('esbuild')
 const { pythonCatalogSnapshot } = require('../test/python-catalog-snapshot.cjs')
 const {
   HEX_TO_BYTES_SOURCE,
+  buildBrowserEsmBundle,
   findChrome: findChromeShared,
   goldenOpaqueMetadataHex: goldenOpaqueMetadataHexFromPath,
   runBrowserSmokePage,
   serveStatic,
   wasmInstantiateBodyLines,
   withChromeSession,
+  writeModuleHtml,
 } = require('./browser-smoke-lib.cjs')
 
 const root = path.join(__dirname, '..')
@@ -559,51 +561,24 @@ async function bundleBrowserEntry() {
   fs.writeFileSync(defaultEntry, browserEntry(opaqueMetadataHex, 'default', expectedCatalogs))
   fs.writeFileSync(packageEntry, browserEntry(opaqueMetadataHex, 'package', expectedCatalogs))
   const outdir = path.join(tmp, 'site')
-  fs.mkdirSync(outdir, { recursive: true })
-  await esbuild.build({
+  await buildBrowserEsmBundle(esbuild, {
     entryPoints: [customEntry, defaultEntry, packageEntry],
-    bundle: true,
-    format: 'esm',
-    platform: 'browser',
-    target: ['chrome110'],
     outdir,
-    entryNames: '[name]',
-    assetNames: 'assets/[name]-[hash]',
-    loader: { '.wasm': 'file' },
     logLevel: 'silent',
   })
-  fs.writeFileSync(
-    path.join(outdir, 'custom.html'),
-    '<!doctype html><meta charset="utf-8"><title>Bittensor SDK Browser Smoke</title><script type="module" src="/custom-entry.js"></script>',
-  )
-  fs.writeFileSync(
-    path.join(outdir, 'default.html'),
-    '<!doctype html><meta charset="utf-8"><title>Bittensor SDK Browser Smoke</title><script type="module" src="/default-entry.js"></script>',
-  )
-  fs.writeFileSync(path.join(outdir, 'package.html'), '<!doctype html><meta charset="utf-8"><title>Bittensor Package Browser Smoke</title><script type="module" src="/package-entry.js"></script>')
-  fs.mkdirSync(path.join(outdir, 'nested', 'route'), { recursive: true })
-  fs.writeFileSync(path.join(outdir, 'nested', 'route', 'package.html'), '<!doctype html><meta charset="utf-8"><title>Bittensor Nested Package Browser Smoke</title><script type="module" src="/package-entry.js"></script>')
-  // M6: also verify esbuild code-splitting under a non-root `/app/` prefix with `chunks/[name]-[hash]`.
+  writeModuleHtml(path.join(outdir, 'custom.html'), '/custom-entry.js', 'Bittensor SDK Browser Smoke')
+  writeModuleHtml(path.join(outdir, 'default.html'), '/default-entry.js', 'Bittensor SDK Browser Smoke')
+  writeModuleHtml(path.join(outdir, 'package.html'), '/package-entry.js', 'Bittensor Package Browser Smoke')
+  writeModuleHtml(path.join(outdir, 'nested', 'route', 'package.html'), '/package-entry.js', 'Bittensor Nested Package Browser Smoke')
+  // M6 + L22: verify esbuild code-splitting under a non-root `/app/` prefix with `chunks/[name]-[hash]`.
   const splitOutdir = path.join(outdir, 'app')
-  fs.mkdirSync(path.join(splitOutdir, 'nested', 'route'), { recursive: true })
-  await esbuild.build({
+  await buildBrowserEsmBundle(esbuild, {
     entryPoints: [packageEntry],
-    bundle: true,
-    splitting: true,
-    format: 'esm',
-    platform: 'browser',
-    target: ['chrome110'],
     outdir: splitOutdir,
-    entryNames: '[name]',
-    chunkNames: 'chunks/[name]-[hash]',
-    assetNames: 'assets/[name]-[hash]',
-    loader: { '.wasm': 'file' },
+    splitting: true,
     logLevel: 'silent',
   })
-  fs.writeFileSync(
-    path.join(splitOutdir, 'nested', 'route', 'package.html'),
-    '<!doctype html><meta charset="utf-8"><title>Bittensor Split Subpath Smoke</title><script type="module" src="/app/package-entry.js"></script>',
-  )
+  writeModuleHtml(path.join(splitOutdir, 'nested', 'route', 'package.html'), '/app/package-entry.js', 'Bittensor Split Subpath Smoke')
   return outdir
 }
 

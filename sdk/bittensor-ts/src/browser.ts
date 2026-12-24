@@ -475,11 +475,13 @@ function defaultLoader(): Promise<BrowserWasmModule> {
 export function setDefaultBrowserWasmLoader(loader: BrowserWasmLoader): void {
   defaultBrowserWasmLoader = loader
   wasmPromise = undefined
+  configurePolicyWasm(undefined)
 }
 
 export function configureBrowserWasm(loader: BrowserWasmLoader): void {
   configuredLoader = loader
   wasmPromise = undefined
+  configurePolicyWasm(undefined)
 }
 
 export async function initBrowser(
@@ -491,7 +493,13 @@ export async function initBrowser(
         await module.default()
       }
       wasmSync = () => module
-      configurePolicyWasm((operation, input) => module.policyEvaluate(operation, input))
+      // Only bind WASM policy when the loaded module actually provides policyEvaluate
+      // (partial test/custom loaders without policyEvaluate fall back cleanly to native).
+      configurePolicyWasm(
+        typeof module.policyEvaluate === 'function'
+          ? (operation, input) => module.policyEvaluate(operation, input)
+          : undefined,
+      )
       return module
     })
   }
