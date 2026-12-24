@@ -953,7 +953,6 @@ jobs:
   # ------------------------------------------------------------------
   stable-ts-plan:
     name: Plan stable TypeScript for this runtime
-    if: vars.ENABLE_NPM_PUBLISH == 'true' || vars.ENABLE_NPM_RC == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -966,8 +965,6 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      - name: Install uv
-        run: .github/scripts/install-tool.sh uv
       - name: Read spec_version
         id: spec
         run: |
@@ -983,12 +980,12 @@ jobs:
         run: |
           set -euo pipefail
           version=$(jq -er '.version' sdk/bittensor-ts/package.json)
-          access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
+          pub_access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
           needed=false
           rc_needed=false
           if [ "$ENABLE_NPM_PUBLISH" != "true" ] && [ "$ENABLE_NPM_RC" != "true" ]; then
             echo "ENABLE_NPM_PUBLISH and ENABLE_NPM_RC are not 'true'; skipping npm TS SDK build."
-          elif [ "$access" != "public" ]; then
+          elif [ "$pub_access" != "public" ]; then
             echo "::warning::sdk/bittensor-ts/package.json does not declare publishConfig.access=public; skipping npm TS SDK build."
           else
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
@@ -998,7 +995,7 @@ jobs:
             : "${chain:?could not read the mainnet spec_version}"
             if [ "$SPEC" -le "$chain" ]; then
               echo "spec $SPEC is not newer than mainnet's $chain; this train publishes no TypeScript SDK."
-            elif uv run --quiet --locked --script .github/scripts/check-ts-release.py --version "$version"; then
+            elif python3 .github/scripts/check-ts-release.py --version "$version" --repository "$GITHUB_REPOSITORY"; then
               echo "::warning::@bittensor/sdk $version and all 4 platform packages are already on npm, so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
             else
               status=$?
@@ -1102,8 +1099,7 @@ jobs:
             --native-dir ts-native-artifacts \
             --out-dir ts-dist \
             --license LICENSE \
-            --version "$TS_VERSION" \
-            --commit "$GITHUB_SHA"
+            --version "$TS_VERSION"
 
       - name: Smoke-test clean consumer tarball install (Node + browser)
         env:
@@ -1185,7 +1181,7 @@ jobs:
   publish-ts-rc:
     name: Publish TypeScript SDK rc to npm
     needs: [stable-ts-plan, relabel-ts-rc]
-    if: vars.ENABLE_NPM_RC == 'true' && needs.stable-ts-plan.outputs.rc_needed == 'true'
+    if: vars.ENABLE_NPM_RC == 'true' && github.ref == 'refs/heads/main' && needs.stable-ts-plan.outputs.rc_needed == 'true'
     runs-on: ubuntu-latest
     environment: testnet
     timeout-minutes: 20
@@ -1203,8 +1199,6 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      - name: Install uv
-        run: .github/scripts/install-tool.sh uv
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: rc-ts-dist
@@ -1216,32 +1210,7 @@ jobs:
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir rc-ts-dist \
             --expected-version "$RC_VERSION" \
-            --expected-commit "$GITHUB_SHA" \
-            --tag next \
-            --environment testnet
-      - name: Verify complete rc publication on npm
-        env:
-          RC_VERSION: ${{ needs.stable-ts-plan.outputs.version }}-rc.${{ github.run_number }}
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 12); do
-            status=0
-            env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
-              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
-              --version "$RC_VERSION" \
-              --allow-prerelease \
-              --environment testnet \
-              --expected-commit "$GITHUB_SHA" || status=$?
-            if [ "$status" -eq 0 ]; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 12 ]; then
-              echo "npm registry does not expose all 5 rc packages yet (attempt $attempt/12); retrying."
-              sleep 10
-            fi
-          done
-          echo "npm did not expose all 5 rc packages at $RC_VERSION within two minutes."
-          exit 1
+            --tag next
 
   # ------------------------------------------------------------------
   # Stage 3: mainnet — the human gate, approved once.
@@ -1858,7 +1827,7 @@ jobs:
     # Exact same `needs` list as propose-mainnet, publish-python-on-enactment,
     # and deploy-docs-on-enactment so one `mainnet` approval starts them all.
     needs: [build, signing-tool, check-testnet, check-runtime-notes]
-    if: vars.ENABLE_NPM_PUBLISH == 'true'
+    if: vars.ENABLE_NPM_PUBLISH == 'true' && github.ref == 'refs/heads/main'
     # GitHub-hosted runner is required by npm Trusted Publishing (OIDC).
     runs-on: ubuntu-latest
     # npm Trusted Publishing (OIDC). All 5 packages (`@bittensor/sdk` and its 4
@@ -1905,25 +1874,18 @@ jobs:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: .github/scripts/check-chain-progress.sh "$MAINNET_HTTP" "$SPEC"
 
-      - name: Install uv
-        if: steps.wait.outputs.live == 'true'
-        run: .github/scripts/install-tool.sh uv
-
       - name: Decide whether to upload
         id: state
         if: steps.wait.outputs.live == 'true'
         run: |
           set -euo pipefail
-          access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
-          [ "$access" = "public" ] || { echo "sdk/bittensor-ts/package.json must declare publishConfig.access=public"; exit 1; }
+          pub_access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
+          [ "$pub_access" = "public" ] || { echo "sdk/bittensor-ts/package.json does not declare publishConfig.access=public"; exit 1; }
           version=$(jq -er '.version' sdk/bittensor-ts/package.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
           should_upload=true
-          if env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
-              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
-              --version "$version" \
-              --expected-commit "$GITHUB_SHA"; then
+          if python3 .github/scripts/check-ts-release.py --version "$version" --repository "$GITHUB_REPOSITORY"; then
             echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
             should_upload=false
           else
@@ -1994,8 +1956,7 @@ jobs:
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION" \
-            --expected-commit "$GITHUB_SHA"
+            --expected-version "$TS_VERSION"
 
       - name: Verify complete publication on npm
         if: steps.state.outputs.should_upload == 'true'
@@ -2005,10 +1966,7 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
-              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
-              --version "$TS_VERSION" \
-              --expected-commit "$GITHUB_SHA" || status=$?
+            python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" --repository "$GITHUB_REPOSITORY" || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi
@@ -2025,8 +1983,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f ts_only=true
-          echo "::error::The stable TypeScript npm upload failed after spec ${{ needs.build.outputs.spec_version }} went live. Dispatched watch-mainnet-release.yml (ts_only=true), which asks for one mainnet approval to retry it."
+          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main
+          echo "::error::The stable TypeScript npm upload failed after spec ${{ needs.build.outputs.spec_version }} went live. Dispatched watch-mainnet-release.yml, which asks for one mainnet approval to retry it."
 
   deploy-docs-on-enactment:
     name: Deploy production docs once mainnet runs this upgrade

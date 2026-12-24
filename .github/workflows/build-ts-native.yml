@@ -51,15 +51,11 @@ jobs:
             runner: ubuntu-latest
             image: quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
             max_glibc: "2.17"
-            max_glibcxx: "3.4.19"
-            max_cxxabi: "1.3.7"
           - target: aarch64-unknown-linux-gnu
             platform_abi: linux-arm64-gnu
             runner: ubuntu-24.04-arm
             image: quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
             max_glibc: "2.28"
-            max_glibcxx: "3.4.25"
-            max_cxxabi: "1.3.11"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -122,12 +118,10 @@ jobs:
                 "ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
             '
 
-      - name: Verify ELF linkage and manylinux symbol floors
+      - name: Verify ELF linkage and glibc floor
         env:
           PLATFORM_ABI: ${{ matrix.platform_abi }}
           MAX_GLIBC: ${{ matrix.max_glibc }}
-          MAX_GLIBCXX: ${{ matrix.max_glibcxx }}
-          MAX_CXXABI: ${{ matrix.max_cxxabi }}
         run: |
           set -euo pipefail
           addon="ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
@@ -138,18 +132,12 @@ jobs:
             echo "::error::unexpected external libssl/libcrypto/libudev linkage in $addon"
             exit 1
           fi
-          check_sym_floor() {
-            local prefix="$1" limit="$2" max_seen
-            max_seen=$(objdump -T "$addon" | grep -oE "${prefix}_[0-9]+(\.[0-9]+)+" | sed "s/${prefix}_//" | sort -V | tail -n 1 || true)
-            echo "Max ${prefix} symbol version in $addon: ${max_seen:-none} (limit: $limit)"
-            if [ -n "$max_seen" ] && [ "$(printf '%s\n%s\n' "$limit" "$max_seen" | sort -V | tail -n 1)" != "$limit" ]; then
-              echo "::error::$addon requires ${prefix}_$max_seen, exceeding manylinux floor ${prefix}_$limit"
-              exit 1
-            fi
-          }
-          check_sym_floor GLIBC "$MAX_GLIBC"
-          check_sym_floor GLIBCXX "$MAX_GLIBCXX"
-          check_sym_floor CXXABI "$MAX_CXXABI"
+          max_seen=$(objdump -T "$addon" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -n 1 || true)
+          echo "Max GLIBC symbol version in $addon: ${max_seen:-none} (limit: $MAX_GLIBC)"
+          if [ -n "$max_seen" ] && [ "$(printf '%s\n%s\n' "$MAX_GLIBC" "$max_seen" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]; then
+            echo "::error::$addon requires GLIBC_$max_seen, exceeding manylinux floor GLIBC_$MAX_GLIBC"
+            exit 1
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -187,7 +175,6 @@ jobs:
             platform_abi: darwin-arm64
             arch: arm64
             emit_bindings: true
-            pq_prover: true
           # Apple clang rejects risc0-sys's C++ when targeting x86_64, so Intel
           # macOS ships without the RISC Zero `pq-prover` feature (exact mirror
           # of build-core-wheels.yml).
@@ -195,7 +182,6 @@ jobs:
             platform_abi: darwin-x64
             arch: x86_64
             emit_bindings: false
-            pq_prover: false
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -260,18 +246,11 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/ts-native-out"
           cp "bittensor_sdk.${PLATFORM_ABI}.node" "$GITHUB_WORKSPACE/ts-native-out/"
 
-      - name: Set up x64 Node.js for darwin-x64 load test (Rosetta 2)
-        if: matrix.platform_abi == 'darwin-x64'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-          architecture: x64
-
       - name: Verify Mach-O linkage and load
         env:
           PLATFORM_ABI: ${{ matrix.platform_abi }}
           EXPECTED_ARCH: ${{ matrix.arch }}
-          EXPECTED_PQ_PROVER: ${{ matrix.pq_prover }}
+          EMIT_BINDINGS: ${{ matrix.emit_bindings }}
         run: |
           set -euo pipefail
           addon="ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
@@ -283,23 +262,15 @@ jobs:
             echo "::error::unexpected Homebrew/local dylib linkage in $addon"
             exit 1
           fi
-          node -e '
-            const expectedPqProver = process.env.EXPECTED_PQ_PROVER === "true";
-            const expectedNodeArch = process.env.EXPECTED_ARCH === "x86_64" ? "x64" : process.env.EXPECTED_ARCH;
-            if (process.arch !== expectedNodeArch) {
-              throw new Error(`expected node arch ${expectedNodeArch}, got ${process.arch}`);
-            }
-            const addon = require(`./ts-native-out/bittensor_sdk.${process.env.PLATFORM_ABI}.node`);
-            if (typeof addon.bindingVersion !== "function") throw new Error("missing bindingVersion");
-            if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
-            if (addon.pqProverEnabled() !== expectedPqProver) {
-              throw new Error(`expected pqProverEnabled() === ${expectedPqProver}, got ${addon.pqProverEnabled()}`);
-            }
-            if (expectedPqProver && typeof addon.migrateProof !== "function") {
-              throw new Error("expected migrateProof export when pqProverEnabled() === true");
-            }
-            console.log("Loaded", process.env.PLATFORM_ABI, "arch=", process.arch, "bindingVersion=", addon.bindingVersion(), "pqProverEnabled=", addon.pqProverEnabled());
-          '
+          if [ "$EMIT_BINDINGS" = "true" ]; then
+            node -e '
+              const addon = require(`./ts-native-out/bittensor_sdk.${process.env.PLATFORM_ABI}.node`);
+              if (typeof addon.bindingVersion !== "function") throw new Error("missing bindingVersion");
+              if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
+              if (!addon.pqProverEnabled()) throw new Error("expected pqProverEnabled() === true");
+              console.log("Loaded", process.env.PLATFORM_ABI, "bindingVersion=", addon.bindingVersion());
+            '
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

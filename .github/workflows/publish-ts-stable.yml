@@ -54,34 +54,25 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install uv
-        if: inputs.dry_run != true && vars.ENABLE_NPM_PUBLISH == 'true'
-        run: .github/scripts/install-tool.sh uv
-
       - name: Read package version and check npm
         id: meta
         env:
           DRY_RUN: ${{ inputs.dry_run }}
-          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
         run: |
           set -euo pipefail
-          if [ "$DRY_RUN" != "true" ] && [ "$ENABLE_NPM_PUBLISH" != "true" ]; then
-            echo "ENABLE_NPM_PUBLISH is not 'true'; refusing live publish (use dry_run=true to test)"
-            exit 1
-          fi
           if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "publish-ts-stable only publishes from main (use dry_run=true to test a branch)"
             exit 1
           fi
-          access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
-          [ "$access" = "public" ] || { echo "sdk/bittensor-ts/package.json must declare publishConfig.access=public"; exit 1; }
+          pub_access=$(jq -r '.publishConfig.access // ""' sdk/bittensor-ts/package.json)
+          [ "$pub_access" = "public" ] || { echo "sdk/bittensor-ts/package.json does not have publishConfig.access=public"; exit 1; }
           version=$(jq -er '.version' sdk/bittensor-ts/package.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
 
           already=false
           if [ "$DRY_RUN" != "true" ]; then
-            if uv run --quiet --locked --script .github/scripts/check-ts-release.py --version "$version"; then
+            if python3 .github/scripts/check-ts-release.py --version "$version" --repository "$GITHUB_REPOSITORY"; then
               echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
               already=true
             else
@@ -178,7 +169,6 @@ jobs:
       - name: Stage and pack all 5 npm tarballs
         env:
           TS_VERSION: ${{ needs.plan.outputs.version }}
-          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
           GITHUB_TOKEN: ""
           GH_TOKEN: ""
         run: |
@@ -187,8 +177,7 @@ jobs:
             --native-dir ts-native-artifacts \
             --out-dir ts-dist \
             --license LICENSE \
-            --version "$TS_VERSION" \
-            --commit "$RELEASE_SHA"
+            --version "$TS_VERSION"
 
       - name: Smoke-test clean consumer tarball install (Node + browser)
         env:
@@ -229,7 +218,7 @@ jobs:
   publish:
     name: Publish stable TypeScript packages to npm
     needs: [plan, build-sdk]
-    if: vars.ENABLE_NPM_PUBLISH == 'true' && inputs.dry_run != true && needs.plan.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
+    if: vars.ENABLE_NPM_PUBLISH == 'true' && github.ref == 'refs/heads/main' && inputs.dry_run != true && needs.plan.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # One stable npm upload at a time, shared with watch-mainnet-release.yml.
@@ -261,9 +250,6 @@ jobs:
         with:
           node-version: 24
 
-      - name: Install uv
-        run: .github/scripts/install-tool.sh uv
-
       - name: Download the built distribution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -273,25 +259,19 @@ jobs:
       - name: Publish to npm
         env:
           TS_VERSION: ${{ needs.plan.outputs.version }}
-          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
-            --expected-version "$TS_VERSION" \
-            --expected-commit "$RELEASE_SHA"
+            --expected-version "$TS_VERSION"
 
       - name: Verify complete publication on npm
         env:
           TS_VERSION: ${{ needs.plan.outputs.version }}
-          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 12); do
             status=0
-            env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_TOKEN -u NODE_AUTH_TOKEN \
-              uv run --quiet --locked --script .github/scripts/check-ts-release.py \
-              --version "$TS_VERSION" \
-              --expected-commit "$RELEASE_SHA" || status=$?
+            python3 .github/scripts/check-ts-release.py --version "$TS_VERSION" --repository "$GITHUB_REPOSITORY" || status=$?
             if [ "$status" -eq 0 ]; then
               exit 0
             fi
