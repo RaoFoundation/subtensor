@@ -258,8 +258,11 @@ impl PalletCmd {
 
 		let state_handler =
 			self.state_handler_from_cli::<SubstrateAndExtraHF<ExtraHostFunctions>>(chain_spec)?;
-		let genesis_storage =
-			state_handler.build_storage::<SubstrateAndExtraHF<ExtraHostFunctions>>(None)?;
+		let genesis_storage = state_handler
+			.build_storage::<SubstrateAndExtraHF<ExtraHostFunctions>>(
+				None,
+				self.wasm_cache.as_deref(),
+			)?;
 
 		let cache_size = Some(self.database_cache_size as usize);
 		let state_with_tracking = BenchmarkingState::<Hasher>::new(
@@ -288,14 +291,17 @@ impl PalletCmd {
 		let runtime_code = runtime.code()?;
 		let alloc_strategy = self.alloc_strategy(runtime_code.heap_pages);
 
-		let executor = WasmExecutor::<SubstrateAndExtraHF<ExtraHostFunctions>>::builder()
+		let mut executor = WasmExecutor::<SubstrateAndExtraHF<ExtraHostFunctions>>::builder()
 			.with_execution_method(method)
 			.with_allow_missing_host_functions(self.allow_missing_host_functions)
 			.with_onchain_heap_alloc_strategy(alloc_strategy)
 			.with_offchain_heap_alloc_strategy(alloc_strategy)
 			.with_max_runtime_instances(2)
-			.with_runtime_cache_size(2)
-			.build();
+			.with_runtime_cache_size(2);
+		if let Some(path) = &self.wasm_cache {
+			executor = executor.with_cache_path(path);
+		}
+		let executor = executor.build();
 
 		let runtime_version: sp_version::RuntimeVersion = Self::exec_state_machine(
 			StateMachine::new(

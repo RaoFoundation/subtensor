@@ -286,6 +286,13 @@ pub struct PalletCmd {
 	/// solo-chains) can disable proof recording to get more accurate results.
 	#[arg(long)]
 	disable_proof_recording: bool,
+
+	/// Keep the compiled runtime in this directory and reuse it from there.
+	///
+	/// Each process otherwise compiles the runtime again before it measures anything. The
+	/// directory holds native code: use one that nobody else can write to.
+	#[arg(long, value_name = "DIR")]
+	wasm_cache: Option<PathBuf>,
 }
 
 /// How the genesis state for benchmarking should be built.

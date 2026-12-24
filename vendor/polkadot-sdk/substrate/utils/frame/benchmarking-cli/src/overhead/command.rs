@@ -419,7 +419,7 @@ impl OverheadCmd {
 		};
 
 		let client = self.build_client_components::<Block, (ParachainHostFunctions, ExtraHF)>(
-			state_handler.build_storage::<(ParachainHostFunctions, ExtraHF)>(genesis_patcher)?,
+			state_handler.build_storage::<(ParachainHostFunctions, ExtraHF)>(genesis_patcher, None)?,
 			executor,
 			&chain_type,
 		)?;
