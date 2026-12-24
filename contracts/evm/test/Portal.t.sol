@@ -259,6 +259,59 @@ contract PortalTest is Fixture {
         assertEq(stable.balanceOf(bob), 0);
     }
 
+    function test_TheOwnerReleasesFrozenFundsAfterTheDelay() public {
+        address carol = makeAddr("carol");
+        deposit(alice, 100 * USDC, toTao(alice));
+        sanctions.setListed(bob, true);
+        refundOrder(0, bob, 60 * UNIT);
+        credit(Wire.ASSET_TAO, 0, bob, 2 * UNIT, 0);
+        uint256 stableKey = uint256(Wire.ASSET_STABLE) << 16;
+        uint256 taoKey = uint256(Wire.ASSET_TAO) << 16;
+        // Only the owner schedules, and only the owner releases.
+        vm.expectRevert();
+        portal.scheduleRelease(bob, stableKey, carol, 60 * UNIT);
+        vm.startPrank(address(timelock));
+        portal.scheduleRelease(bob, stableKey, carol, 60 * UNIT);
+        portal.scheduleRelease(bob, taoKey, carol, 2 * UNIT);
+        uint256 at = block.timestamp + portal.RELEASE_DELAY();
+        vm.expectRevert(abi.encodeWithSelector(Portal.ReleaseNotReady.selector, at));
+        portal.release(bob, stableKey, carol, 60 * UNIT);
+        vm.stopPrank();
+        // The guardian cancels the release of the TAO.
+        bytes32 taoRelease = portal.releaseId(bob, taoKey, carol, 2 * UNIT);
+        vm.prank(guardian);
+        portal.cancelRelease(taoRelease);
+        vm.warp(at);
+        vm.startPrank(address(timelock));
+        // A cancelled release, or one that was never scheduled, does not go.
+        vm.expectRevert(abi.encodeWithSelector(Portal.ReleaseNotReady.selector, 0));
+        portal.release(bob, taoKey, carol, 2 * UNIT);
+        vm.expectRevert(abi.encodeWithSelector(Portal.ReleaseNotReady.selector, 0));
+        portal.release(bob, stableKey, carol, 61 * UNIT);
+        portal.release(bob, stableKey, carol, 60 * UNIT);
+        // Once only.
+        vm.expectRevert(abi.encodeWithSelector(Portal.ReleaseNotReady.selector, 0));
+        portal.release(bob, stableKey, carol, 60 * UNIT);
+        vm.stopPrank();
+        assertEq(stable.balanceOf(carol), 60 * USDC);
+        assertEq(portal.frozen(bob, stableKey), 0);
+        assertEq(portal.totalFrozen(), 0);
+        assertEq(portal.frozen(bob, taoKey), 2 * UNIT);
+        assertEq(portal.liabilities(), 40 * UNIT);
+        // The TAO goes once scheduled again, to an account that is not listed.
+        vm.startPrank(address(timelock));
+        portal.scheduleRelease(bob, taoKey, bob, 2 * UNIT);
+        vm.warp(block.timestamp + portal.RELEASE_DELAY());
+        vm.expectRevert(abi.encodeWithSelector(Portal.Sanctioned.selector, bob));
+        portal.release(bob, taoKey, bob, 2 * UNIT);
+        portal.scheduleRelease(bob, taoKey, carol, 2 * UNIT);
+        vm.warp(block.timestamp + portal.RELEASE_DELAY());
+        portal.release(bob, taoKey, carol, 2 * UNIT);
+        vm.stopPrank();
+        assertEq(tao.balanceOf(carol), 2 * UNIT);
+        assertEq(portal.frozen(bob, taoKey), 0);
+    }
+
     function test_AnOracleThatCannotAnswerStopsTheBridge() public {
         sanctions.setBroken(true);
         stable.mint(alice, 50 * USDC);

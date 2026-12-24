@@ -60,6 +60,18 @@ pub fn rpc_key(chain_id: u64) -> Vec<u8> {
 /// How far behind the safe block a key without a cursor starts: a day of Base (2 s
 /// blocks), and longer on a chain with slower blocks. It catches up [`MAX_RANGE`] blocks
 /// a run.
+///
+/// A day is enough, and a deeper scan buys nothing, for these reasons:
+/// - The hub takes the orders of a bridge in the order of their nonces ([`NextOrder`]).
+///   An order older than a day that the hub has not taken holds every order after it:
+///   the bridge has been stopped for a day, an incident that the operator handles.
+/// - The cursor is each node's own. Only a node that lost its offchain database starts
+///   here; every other validator keeps its cursor at the earliest order that it has not
+///   voted on (see `resume` in `attest_orders`), so the threshold still attests it.
+/// - Lateness costs the payer nothing: the hub settles an order past its deadline as a
+///   refund (see `router`), and what the payer locked stays in the portal until then.
+/// - For the rest, the operator moves the cursor back (see the module's documentation)
+///   or passes the order over with [`crate::Call::skip_order`].
 const BACKFILL: u64 = 43_200;
 
 /// Where the node keeps the next block of a portal that the bridge key `validator` reads.

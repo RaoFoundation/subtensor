@@ -53,8 +53,10 @@ import {TokenRegistry} from "./tokens/TokenRegistry.sol";
 /// The portal starts stopped: it takes no order until the hub's start message arrives.
 ///
 /// The portal serves no address that an AML oracle lists (`amlOracles`): a deposit or a
-/// sale by one reverts, and what the hub tells it to pay to one is frozen here for good
-/// (`frozen`). If an oracle cannot answer, the portal stops: a deposit reverts, and a
+/// sale by one reverts, and what the hub tells it to pay to one is frozen here (`frozen`).
+/// Only the owner releases it, to an account it names, and no sooner than `RELEASE_DELAY`
+/// after it scheduled the release (`scheduleRelease`, `release`); until then the guardian
+/// or the owner can cancel it. If an oracle cannot answer, the portal stops: a deposit reverts, and a
 /// message of the hub waits with the relayer until the oracle answers again.
 ///
 /// A deposit of the stablecoin must fit the limits of this chain, in dollars: the least
@@ -214,8 +216,8 @@ contract Portal is
     bool public started;
     /// @notice The AML oracles: the portal serves no address that one of them lists.
     IAmlOracle[] public amlOracles;
-    /// @notice What the hub told this portal to pay to a listed address: kept here for
-    /// good, by recipient and asset, in the asset's 9 decimals. The netuid or basket of a
+    /// @notice What the hub told this portal to pay to a listed address: kept here until
+    /// the owner releases it (`release`), by recipient and asset, in the asset's 9 decimals. The netuid or basket of a
     /// token is in the upper bits of the key: `asset << 16 | netuid`.
     mapping(address recipient => mapping(uint256 asset => uint256)) public frozen;
     /// @notice The dollars frozen here, all recipients together. The vault keeps them: they
@@ -229,6 +231,13 @@ contract Portal is
     /// @notice The code that every basket token runs. Each basket token is a minimal proxy
     /// of it (EIP-1167) with balances, a name and a symbol of its own.
     BasketToken public basketCode;
+    /// @notice The earliest time of each scheduled release of frozen funds, by its id
+    /// (`releaseId`). Zero for none.
+    mapping(bytes32 id => uint256) public releaseAt;
+
+    /// @notice How long a scheduled release of frozen funds waits, on top of the owner's
+    /// own timelock: time for the guardian to see it and cancel it.
+    uint256 public constant RELEASE_DELAY = 7 days;
 
     /// @notice The order `nonce` for the hub, as the hub decodes it.
     event OrderEncoded(uint64 indexed nonce, bytes body);
@@ -269,6 +278,18 @@ contract Portal is
     event Frozen(
         uint64 indexed nonce, address indexed to, uint8 asset, uint16 netuid, uint64 amount
     );
+    /// @notice The owner scheduled a release of `amount` frozen for `from` under `key` to
+    /// `to`, which `release` carries out from `at`.
+    event ReleaseScheduled(
+        bytes32 indexed id,
+        address indexed from,
+        uint256 key,
+        address to,
+        uint256 amount,
+        uint256 at
+    );
+    event ReleaseCancelled(bytes32 indexed id);
+    event Released(bytes32 indexed id);
     event InterchainSecurityModuleSet(address module);
     event GuardianSet(address guardian);
     /// @notice The vault paid `amount` of the stablecoin to `to`. `stillOwed` is what the
@@ -324,6 +345,8 @@ contract Portal is
     /// limit, so the hub has not promised an answer to it. The hub's messages are on their
     /// way, or its account for them is not paid into. Nothing was taken from the payer.
     error NoOrderSlot();
+    /// @notice The release is not scheduled, or its time `at` has not come.
+    error ReleaseNotReady(uint256 at);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -762,22 +785,94 @@ contract Portal is
             // the hub would fill with answers that never leave it. The debt stays on
             // record, and `claim` pays it when the stablecoin takes it.
             _pay(credit.to, credit.netuid);
-        } else if (listed) {
-            return;
-        } else if (credit.asset == Wire.ASSET_TAO) {
-            tao.mint(credit.to, credit.amount, credit.rate, credit.nonce);
-        } else if (credit.asset == Wire.ASSET_ALPHA) {
-            AlphaToken token = alphaTokens[credit.netuid];
+        } else if (!listed) {
+            _mint(credit.asset, credit.netuid, credit.to, credit.amount, credit.rate, credit.nonce);
+        }
+    }
+
+    /// @dev Mints `amount` of the canonical token of `asset` and `netuid` to `to`.
+    function _mint(
+        uint8 asset,
+        uint16 netuid,
+        address to,
+        uint256 amount,
+        uint256 rate,
+        uint64 nonce
+    ) private {
+        if (asset == Wire.ASSET_TAO) {
+            tao.mint(to, amount, rate, nonce);
+        } else if (asset == Wire.ASSET_ALPHA) {
+            AlphaToken token = alphaTokens[netuid];
             // Reverts until the token's registration arrives; the transport tries again.
-            if (address(token) == address(0)) revert NoSuchToken(credit.netuid);
-            token.mint(credit.to, credit.amount, credit.rate, credit.nonce);
-        } else if (credit.asset == Wire.ASSET_BASKET) {
-            BasketToken token = basketTokens[credit.netuid];
+            if (address(token) == address(0)) revert NoSuchToken(netuid);
+            token.mint(to, amount, rate, nonce);
+        } else if (asset == Wire.ASSET_BASKET) {
+            BasketToken token = basketTokens[netuid];
             // As an alpha token: the credit waits for the token's registration.
-            if (address(token) == address(0)) revert NoSuchBasket(credit.netuid);
-            token.mint(credit.to, credit.amount, credit.rate, credit.nonce);
+            if (address(token) == address(0)) revert NoSuchBasket(netuid);
+            token.mint(to, amount, rate, nonce);
         } else {
-            revert UnknownAsset(credit.asset);
+            revert UnknownAsset(asset);
+        }
+    }
+
+    /// @notice The id of the release of `amount`, frozen for `from` under `key` (as in
+    /// `frozen`), to `to`.
+    function releaseId(address from, uint256 key, address to, uint256 amount)
+        public
+        pure
+        returns (bytes32)
+    {
+        return keccak256(abi.encode(from, key, to, amount));
+    }
+
+    /// @notice Schedules the release of `amount` frozen for `from` under `key` to `to`.
+    /// Only the owner, which is the timelock; `release` carries it out after
+    /// `RELEASE_DELAY`.
+    function scheduleRelease(address from, uint256 key, address to, uint256 amount)
+        external
+        onlyOwner
+    {
+        bytes32 id = releaseId(from, key, to, amount);
+        uint256 at = block.timestamp + RELEASE_DELAY;
+        releaseAt[id] = at;
+        emit ReleaseScheduled(id, from, key, to, amount, at);
+    }
+
+    /// @notice Cancels a scheduled release. The guardian or the owner.
+    function cancelRelease(bytes32 id) external {
+        if (msg.sender != guardian && msg.sender != owner()) revert OnlyGuardianOrOwner();
+        delete releaseAt[id];
+        emit ReleaseCancelled(id);
+    }
+
+    /// @notice Releases what `scheduleRelease` scheduled, once its time has come: the
+    /// stablecoin is owed to `to` and paid as the vault's allowance goes, a token is minted
+    /// to it at the rate on record. Only the owner; `to` must not be listed.
+    function release(address from, uint256 key, address to, uint256 amount)
+        external
+        onlyOwner
+        whenNotPaused
+    {
+        bytes32 id = releaseId(from, key, to, amount);
+        uint256 at = releaseAt[id];
+        if (at == 0 || block.timestamp < at) revert ReleaseNotReady(at);
+        if (isSanctioned(to)) revert Sanctioned(to);
+        delete releaseAt[id];
+        // Reverts on more than is frozen there.
+        frozen[from][key] -= amount;
+        uint8 asset = uint8(key >> 16);
+        uint16 netuid = uint16(key);
+        emit Released(id);
+        if (asset == Wire.ASSET_STABLE) {
+            // The dollars stay among the liabilities: frozen before, owed now.
+            totalFrozen -= amount;
+            owed[to] += amount;
+            owedIn[to][netuid] += amount;
+            totalOwed += amount;
+            _pay(to, netuid);
+        } else {
+            _mint(asset, netuid, to, amount, 0, 0);
         }
     }
 
