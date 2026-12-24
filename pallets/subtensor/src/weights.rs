@@ -52,7 +52,6 @@ pub trait WeightInfo {
     fn withdraw_gamma() -> Weight { Self::move_gamma() }
     fn transfer_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(10, 3)) }
     fn disassociate_hotkey() -> Weight { Self::try_associate_hotkey().saturating_add(RocksDbWeight::get().reads_writes(34, 1)) }
-    fn set_messaging_space() -> Weight { Self::set_subnet_identity().saturating_add(RocksDbWeight::get().reads(2)) }
 
 	fn feed_tao_usd_price() -> Weight;
 	fn mint_gamma() -> Weight;
@@ -61,6 +60,7 @@ pub trait WeightInfo {
 	fn close_gamma_deposit() -> Weight;
 	fn set_gamma_deposit_daily_spend_cap() -> Weight;
     fn set_service() -> Weight;
+	fn set_messaging_space() -> Weight;
 	fn register() -> Weight;
 	fn set_weights() -> Weight;
 	fn add_stake() -> Weight;
@@ -490,6 +490,27 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof size: measured 3839 bytes; estimated 7304 bytes.
 		Weight::from_parts(82_000_000, 7304)
 			.saturating_add(T::DbWeight::get().reads(6_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetUidToLeaseId` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetUidToLeaseId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetLeases` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetLeases` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetOwner` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MessagingSpaces` (r:0 w:1)
+	/// Proof: `SubtensorModule::MessagingSpaces` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	fn set_messaging_space() -> Weight {
+		// Measured worst-case benchmark (32 channels x 32-byte names, 16 moderators, lease lookup):
+		// local 38_000_000 ps (min 34_000_000 ps; set_subnet_identity local 14_000_000 vs reference 13_000_000 ps).
+		// Add 25% margin and round up to 1 microsecond; reads(4) covers both leased and unleased owner paths.
+		// Proof Size summary in bytes:
+		//  Measured:  `764`
+		//  Estimated: `4229`
+		Weight::from_parts(48_000_000, 4229)
+			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
@@ -5055,6 +5076,24 @@ impl WeightInfo for () {
 		// Proof size: measured 3839 bytes; estimated 7304 bytes.
 		Weight::from_parts(82_000_000, 7304)
 			.saturating_add(RocksDbWeight::get().reads(6_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetUidToLeaseId` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetUidToLeaseId` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetLeases` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetLeases` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetOwner` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::MessagingSpaces` (r:0 w:1)
+	/// Proof: `SubtensorModule::MessagingSpaces` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	fn set_messaging_space() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `764`
+		//  Estimated: `4229`
+		Weight::from_parts(48_000_000, 4229)
+			.saturating_add(RocksDbWeight::get().reads(4_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
