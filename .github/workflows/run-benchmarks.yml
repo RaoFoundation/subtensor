@@ -140,6 +140,10 @@ jobs:
           cache-targets: false
 
       - name: Build node with benchmarks + weight tools
+        env:
+          # This runner's GCC no longer includes <cstdint> through other headers,
+          # and the RocksDB release in librocksdb-sys 0.11 relies on that.
+          CXXFLAGS: -include cstdint
         run: |
           cargo build --profile production -p node-subtensor --features runtime-benchmarks
           cargo build --profile production -p subtensor-weight-tools --bin weight-compare
