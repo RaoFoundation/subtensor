@@ -1,7 +1,14 @@
-import { policyEvaluate as bindingEvaluate } from '#bittensor-policy'
+import {
+  policyEvaluate as bindingEvaluate,
+  runInBrowserPolicyScope as bindingRunInBrowserPolicyScope,
+} from '#bittensor-policy'
 
 export function policyEvaluate(operation: string, input: string): string {
   return bindingEvaluate(operation, input)
+}
+
+export function runInBrowserPolicyScope<T>(fn: () => T): T {
+  return bindingRunInBrowserPolicyScope(fn)
 }
 
 /** Structural policies may rearrange calls without converting their codec values. */

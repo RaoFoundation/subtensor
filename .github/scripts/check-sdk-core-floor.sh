@@ -78,14 +78,28 @@ echo "== minimum: bittensor ${sdk_version} with bittensor-core==${floor}"
 # A declared floor that was never published (its stable release was skipped)
 # cannot be installed by anyone, so the real minimum is the lowest version at
 # or above it that exists in dist/ or on PyPI.
-# L14: resolve lowest installable bittensor-core >= floor via shared release_archive.py
-# (bounded no-redirect HTTPS fetch + packaging.version.Version when installed).
-minimum=$(python3 "$script_dir/release_archive.py" min-pypi-core "$floor" "$dist")
+# M-7 + L-10: create the Python 3.14 target venv first and resolve lowest compatible
+# binary wheel via packaging.tags.sys_tags() + SpecifierSet on the exact target Python.
+uv venv --quiet --python 3.14 "$work/minimum"
+req_file=""
+for cand in "$script_dir/sdk-build-requirements.txt" "$script_dir/deploy/sdk-build-requirements.txt"; do
+  if [ -f "$cand" ]; then
+    req_file="$cand"
+    break
+  fi
+done
+if [ -n "$req_file" ]; then
+  awk '/^packaging==/{p=1} p{print; if (!/\\$/) p=0}' "$req_file" > "$work/packaging.req.txt"
+  uv venv --quiet --python 3.14 "$work/resolver"
+  uv pip install --quiet --python "$work/resolver" --require-hashes -r "$work/packaging.req.txt"
+  minimum=$("$work/resolver/bin/python" "$script_dir/release_archive.py" min-pypi-core "$floor" "$dist")
+else
+  minimum=$(uv run --quiet --no-project --python 3.14 --with packaging "$script_dir/release_archive.py" min-pypi-core "$floor" "$dist")
+fi
 if [ "$minimum" != "$floor" ]; then
   echo "bittensor-core ${floor} was never published; checking the lowest installable version ${minimum}"
 fi
 
-uv venv --quiet --python 3.14 "$work/minimum"
 uv pip install --quiet --python "$work/minimum" --only-binary bittensor-core \
   --find-links "$dist" "$wheel" "bittensor-core==${minimum}"
 check "$work/minimum"

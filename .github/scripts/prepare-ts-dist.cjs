@@ -17,9 +17,9 @@ const {
   assertStrictPublishConfig,
   commitStagedFiles,
   hardenNativeLoader,
-  isStrictSemver,
   packAndRecord,
   resolveTargets,
+  semverBatch,
   stripSourceMapComments,
   writeManifest,
 } = require('./ts-dist-lib.cjs')
@@ -66,7 +66,8 @@ function main() {
   const targets = resolveTargets(rootPkgPath)
   const baseVersion = rootPkg.version
   const version = values.version ?? baseVersion
-  if (!isStrictSemver(baseVersion) || !isStrictSemver(version)) {
+  const [baseOk, verOk] = semverBatch([['valid', baseVersion], ['valid', version]])
+  if (!baseOk || !verOk) {
     throw new Error(`Invalid package version: base=${baseVersion}, target=${version}`)
   }
 

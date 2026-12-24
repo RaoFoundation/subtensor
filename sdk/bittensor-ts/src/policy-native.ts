@@ -1,9 +1,25 @@
 import { getPolicyWasm } from './policy-wasm'
 
 type PolicyBinding = { policyEvaluate(operation: string, input: string): string }
+type PolicyScopeStorage = { run<T>(store: boolean, fn: () => T): T; getStore(): boolean | undefined }
 let nativeBinding: PolicyBinding | undefined
 let nativeLoadError: unknown
 let nativeLoadAttempted = false
+let browserPolicyScope: PolicyScopeStorage | undefined
+
+try {
+  // M-6: AsyncLocalStorage propagates `@bittensor/sdk/browser` policy scope across both
+  // sync and async re-exported helpers without polluting concurrent Node SDK calls.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { AsyncLocalStorage } = require('node:async_hooks') as typeof import('node:async_hooks')
+  browserPolicyScope = new AsyncLocalStorage<boolean>()
+} catch {
+  browserPolicyScope = undefined
+}
+
+export function runInBrowserPolicyScope<T>(fn: () => T): T {
+  return browserPolicyScope ? browserPolicyScope.run(true, fn) : fn()
+}
 
 function loadNativeBinding(): PolicyBinding | undefined {
   if (!nativeLoadAttempted) {
@@ -23,6 +39,12 @@ function loadNativeBinding(): PolicyBinding | undefined {
 }
 
 export function policyEvaluate(operation: string, input: string): string {
+  // M-6: when invoked through `@bittensor/sdk/browser` (direct OR re-exported helpers),
+  // prefer the configured browser WASM policy evaluator before falling back to native.
+  if (browserPolicyScope?.getStore() === true) {
+    const wasm = getPolicyWasm()
+    if (wasm) return wasm(operation, input)
+  }
   // M12: keep ordinary Node SDK policy isolated on the native addon when present;
   // fall back to configured browser WASM only in addon-free Node/SSR environments.
   const native = loadNativeBinding()

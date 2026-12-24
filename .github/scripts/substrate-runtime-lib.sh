@@ -30,17 +30,20 @@ substrate_wasm_code_hash() {
   printf '0x%s\n' "$digest"
 }
 
-# M14: strictly validate head (^0x[0-9a-fA-F]{64}$), non-negative integer specVersion,
-# and storage hash (^0x[0-9a-fA-F]{64}$) so malformed RPC responses fail cleanly.
+# M14 + M-4: strictly validate head (^0x[0-9a-fA-F]{64}$), non-negative integer specVersion,
+# and storage hash (^0x[0-9a-fA-F]{64}$), propagating deadline exit 124 cleanly.
 substrate_finalized_runtime() {
   local url="${1:?RPC URL required}"
-  local head spec hash
-  head=$(substrate_rpc "$url" chain_getFinalizedHead '[]' \
-    | jq -er '.result | strings | select(test("^0x[0-9a-fA-F]{64}$")) | ascii_downcase') || return 1
-  spec=$(substrate_rpc "$url" state_getRuntimeVersion "$(jq -cn --arg block "$head" '[$block]')" \
-    | jq -er '.result.specVersion | numbers | select(. == floor and . >= 0)') || return 1
+  local raw head spec hash rc=0
+  raw=$(substrate_rpc "$url" chain_getFinalizedHead '[]') || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  head=$(jq -er '.result | strings | select(test("^0x[0-9a-fA-F]{64}$")) | ascii_downcase' <<<"$raw") || return 1
+  raw=$(substrate_rpc "$url" state_getRuntimeVersion "$(jq -cn --arg block "$head" '[$block]')") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  spec=$(jq -er '.result.specVersion | numbers | select(. == floor and . >= 0)' <<<"$raw") || return 1
   # 0x3a636f6465 is the storage key ":code".
-  hash=$(substrate_rpc "$url" state_getStorageHash "$(jq -cn --arg block "$head" '["0x3a636f6465", $block]')" \
-    | jq -er '.result | strings | select(test("^0x[0-9a-fA-F]{64}$")) | ascii_downcase') || return 1
+  raw=$(substrate_rpc "$url" state_getStorageHash "$(jq -cn --arg block "$head" '["0x3a636f6465", $block]')") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  hash=$(jq -er '.result | strings | select(test("^0x[0-9a-fA-F]{64}$")) | ascii_downcase' <<<"$raw") || return 1
   printf 'finalized_head=%s\nspec_version=%s\ncode_hash=%s\n' "$head" "$spec" "$hash"
 }

@@ -54,7 +54,7 @@ for aid in "${ids[@]}"; do
     continue
   fi
 
-  cand_sha=$(node "$script_dir/ts-dist-lib.cjs" sha256 "$cand/dist/manifest.json")
+  cand_sha=$(python3 "$script_dir/release_archive.py" digest-file sha256 "$cand/dist/manifest.json")
   check_args=(
     --version "$TS_VERSION" --repository "$GITHUB_REPOSITORY" --environment mainnet
     --package-json "$PACKAGE_JSON" --match-published-dir "$cand/dist"

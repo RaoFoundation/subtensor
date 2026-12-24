@@ -3,7 +3,7 @@
 # native addon loadability for `@bittensor/sdk` native `.node` binaries.
 #
 # Usage:
-#   verify-ts-native.sh elf   ADDON MAX_GLIBC MAX_GLIBCXX MAX_CXXABI [EXPECT_PQ(true|false)] [CAPABILITY_HELPER] [LOAD_IN_NODE(true|false)]
+#   verify-ts-native.sh elf   ADDON EXPECTED_MACHINE MAX_GLIBC MAX_GLIBCXX MAX_CXXABI [EXPECT_PQ(true|false)] [CAPABILITY_HELPER] [LOAD_IN_NODE(true|false)]
 #   verify-ts-native.sh macho ADDON EXPECTED_ARCH MAX_MINOS EXPECT_PQ(true|false) [CAPABILITY_HELPER] [LOAD_IN_NODE(true|false)]
 
 set -euo pipefail
@@ -27,13 +27,24 @@ ls -lh "$addon"
 
 case "$mode" in
   elf)
-    max_glibc="${3:?MAX_GLIBC required}"
-    max_glibcxx="${4:?MAX_GLIBCXX required}"
-    max_cxxabi="${5:?MAX_CXXABI required}"
-    expect_pq="${6:-true}"
-    cap_helper="${7:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
-    load_in_node="${8:-true}"
-    file "$addon"
+    expected_machine="${3:?EXPECTED_MACHINE required}"
+    max_glibc="${4:?MAX_GLIBC required}"
+    max_glibcxx="${5:?MAX_GLIBCXX required}"
+    max_cxxabi="${6:?MAX_CXXABI required}"
+    expect_pq="${7:-true}"
+    cap_helper="${8:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
+    load_in_node="${9:-true}"
+    # L-3: assert ELF binary format, expected architecture (`readelf -h` Machine), and exported
+    # `napi_register_module_v1` symbol (mirroring Mach-O checks).
+    file_out=$(file "$addon")
+    printf '%s\n' "$file_out"
+    grep -q "ELF" <<<"$file_out" || { echo "::error::$addon is not an ELF binary: $file_out"; exit 1; }
+    hdr_out=$(readelf -h "$addon")
+    elf_machine=$(sed -nE 's/^[[:space:]]*Machine:[[:space:]]*(.+[^[:space:]])[[:space:]]*$/\1/p' <<<"$hdr_out" | head -n 1)
+    if [ "$elf_machine" != "$expected_machine" ]; then
+      echo "::error::unexpected ELF Machine '$elf_machine' in $addon (expected $expected_machine)"
+      exit 1
+    fi
     ldd "$addon"
 
     dyn_out=$(readelf -d "$addon")
@@ -61,6 +72,10 @@ case "$mode" in
     dynsym=$(mktemp)
     trap 'rm -f "$dynsym"' EXIT
     objdump -T "$addon" > "$dynsym"
+    if ! awk '$NF == "napi_register_module_v1" && !/\*UND\*/ { found=1 } END { exit(found ? 0 : 1) }' "$dynsym"; then
+      echo "::error::$addon does not export napi_register_module_v1"
+      exit 1
+    fi
     if grep -q 'GLIBC_PRIVATE' "$dynsym"; then
       echo "::error::$addon references private glibc symbols (GLIBC_PRIVATE)"
       exit 1

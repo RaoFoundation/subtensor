@@ -111,10 +111,8 @@ jobs:
                 exit "$status"
               fi
             fi
-            gh api "repos/$GITHUB_REPOSITORY/commits/${sha}/status" > /tmp/status.json
-            state=$(jq -r \
-              'first(.statuses[] | select(.context == "announce/python-stable") | .state) // ""' \
-              /tmp/status.json)
+            # L-13: paginated commit-status lookup across all pages of /commits/{sha}/statuses.
+            state=$(.github/scripts/gh-api-retry.sh --commit-status-state "$sha" "announce/python-stable")
             if [ "$state" = success ]; then
               announce_missing=false
             fi
@@ -248,8 +246,9 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # L-14: give announcement-only retries their own concurrency group separate from PyPI uploads.
     concurrency:
-      group: stable-python-pypi
+      group: ${{ (needs.notes.outputs.already_published == 'true' && inputs.retry_announce == true) && 'announce-python-stable' || 'stable-python-pypi' }}
       cancel-in-progress: false
     environment: mainnet
     permissions:
@@ -310,10 +309,8 @@ jobs:
               exit "$status"
             fi
           fi
-          gh api "repos/$GITHUB_REPOSITORY/commits/${RELEASE_SHA}/status" > /tmp/status.json
-          state=$(jq -r \
-            'first(.statuses[] | select(.context == "announce/python-stable") | .state) // ""' \
-            /tmp/status.json)
+          # L-13: paginated commit-status lookup across all pages of /commits/{sha}/statuses.
+          state=$(.github/scripts/gh-api-retry.sh --commit-status-state "$RELEASE_SHA" "announce/python-stable")
           should_announce=false
           if [ "$should_upload" = true ]; then
             should_announce=true

@@ -58,22 +58,18 @@ done
 
 # Returns: 0 = blocker printed | 1 = definitively clear | 2 = API/saturation error | 3 = deadline reached
 find_blocker() {
-  local spec wf match_mode jobs_filter rest active_file ids run_id seen jobs_json blocker rc
+  local spec wf match_mode jobs_filter rest active_file ids run_id jobs_json blocker rc
   active_file=$(mktemp)
   for spec in "${WORKFLOW_SPECS[@]}"; do
     wf="${spec%%|*}"; rest="${spec#*|}"
     match_mode="${rest%%|*}"; jobs_filter="${rest#*|}"
-    seen=""
-    # H1 + M1 + L11: query active statuses directly, require a JSON array from jq,
-    # and enforce absolute deadline across retries.
+    # H1 + M1 + L11 + L-15a: gh_list_active_workflow_runs already deduplicates by `.id`.
     rc=0
     GH_API_DEADLINE="$deadline" gh_list_active_workflow_runs "$wf" main >"$active_file" || rc=$?
     if [ "$rc" -eq 124 ]; then rm -f "$active_file"; return 3; fi
     if [ "$rc" -ne 0 ] || [ ! -s "$active_file" ]; then rm -f "$active_file"; return 2; fi
     ids=$(jq -r 'if type == "array" then .[].id else error("expected JSON array of active runs") end' "$active_file") || { rm -f "$active_file"; return 2; }
     for run_id in $ids; do
-      case " $seen " in *" $run_id "*) continue ;; esac
-      seen="$seen $run_id"
       rc=0
       # M9: reconcile paginated /jobs total_count vs distinct job IDs (fail closed on omission).
       jobs_json=$(GH_API_DEADLINE="$deadline" gh_list_run_jobs_reconciled "$run_id") || rc=$?

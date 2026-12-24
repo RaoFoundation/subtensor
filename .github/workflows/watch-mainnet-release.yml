@@ -138,9 +138,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/ts-attest-cache
-          key: ts-npm-verify-v2-${{ hashFiles('.github/scripts/check-ts-release.py', '.github/scripts/release_archive.py', '.github/scripts/ts-targets.json') }}-${{ github.run_id }}
+          key: ts-npm-verify-v2-${{ hashFiles('.github/scripts/check-ts-release.py', '.github/scripts/release_archive.py', '.github/scripts/ts-targets.json', '.github/scripts/ts-watcher-fallback-state.sh', '.github/scripts/gh-api-retry.sh') }}-${{ github.run_id }}
           restore-keys: |
-            ts-npm-verify-v2-${{ hashFiles('.github/scripts/check-ts-release.py', '.github/scripts/release_archive.py', '.github/scripts/ts-targets.json') }}-
+            ts-npm-verify-v2-${{ hashFiles('.github/scripts/check-ts-release.py', '.github/scripts/release_archive.py', '.github/scripts/ts-targets.json', '.github/scripts/ts-watcher-fallback-state.sh', '.github/scripts/gh-api-retry.sh') }}-
 
       - name: Compare mainnet with release state
         id: compare
@@ -484,36 +484,44 @@ jobs:
             fi
           fi
 
-          # M1 + M3 + M4 + M5 + M7 + M8: fail-closed, newest-first, query-bounded check for single
-          # automatic post-finalization Python and TypeScript fallback; isolate fallback-runs.json
-          # and persist partial progress even on query-budget exit.
+          # M1 + M3 + M4 + M5 + M7 + M8 + L-15c: fail-closed, newest-first, query-bounded check for
+          # single automatic post-finalization Python and TypeScript fallback; fetch workflow-run
+          # inventory ONCE even when both Python and TS need fallback evaluation.
           python_auto_fallback=false
-          if [ "$EVENT_NAME" = "schedule" ] && [ "$release_needed" = "false" ] && [ "$python_needed" = "true" ] && [ "$train_publishes_python" != "true" ]; then
-            fb_cache="$RUNNER_TEMP/ts-attest-cache/fallback/fallback-runs.json"
-            fb_before=$( [ -f "$fb_cache" ] && sha256sum "$fb_cache" | awk '{print $1}' || true )
-            if fb_out=$(TS_FALLBACK_CACHE_FILE="$fb_cache" .github/scripts/ts-watcher-fallback-state.sh --target python "$release_tag" "$release_published_at"); then
-              python_auto_fallback=$(sed -n 's/^python_auto_fallback=//p' <<<"$fb_out")
-              [ "$python_auto_fallback" = "true" ] || python_auto_fallback=false
-            else
-              echo "::error::GitHub API error or query budget exhaustion while evaluating watcher Python fallback state; failing closed." >&2
-              python_auto_fallback=false
-              pypi_check_error=true
-            fi
-            fb_after=$( [ -f "$fb_cache" ] && sha256sum "$fb_cache" | awk '{print $1}' || true )
-            [ -n "$fb_after" ] && [ "$fb_after" != "$fb_before" ] && ts_cache_updated=true
-          fi
-
           ts_auto_fallback=false
-          if [ "$EVENT_NAME" = "schedule" ] && [ "$release_needed" = "false" ] && [ "$ts_needed" = "true" ] && [ "$train_publishes_ts" != "true" ]; then
+          fb_targets=()
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$release_needed" = "false" ]; then
+            if [ "$python_needed" = "true" ] && [ "$train_publishes_python" != "true" ]; then
+              fb_targets+=(python)
+            fi
+            if [ "$ts_needed" = "true" ] && [ "$train_publishes_ts" != "true" ]; then
+              fb_targets+=(ts)
+            fi
+          fi
+          if [ "${#fb_targets[@]}" -gt 0 ]; then
+            fb_targets_csv=$(IFS=,; echo "${fb_targets[*]}")
             fb_cache="$RUNNER_TEMP/ts-attest-cache/fallback/fallback-runs.json"
             fb_before=$( [ -f "$fb_cache" ] && sha256sum "$fb_cache" | awk '{print $1}' || true )
-            if fb_out=$(TS_FALLBACK_CACHE_FILE="$fb_cache" .github/scripts/ts-watcher-fallback-state.sh --target ts "$release_tag" "$release_published_at"); then
-              ts_auto_fallback=$(sed -n 's/^ts_auto_fallback=//p' <<<"$fb_out")
-              [ "$ts_auto_fallback" = "true" ] || ts_auto_fallback=false
+            if fb_out=$(TS_FALLBACK_CACHE_FILE="$fb_cache" .github/scripts/ts-watcher-fallback-state.sh --target "$fb_targets_csv" "$release_tag" "$release_published_at"); then
+              for fb_t in "${fb_targets[@]}"; do
+                fb_val=$(sed -n "s/^${fb_t}_auto_fallback=//p" <<<"$fb_out")
+                if [ "$fb_t" = "python" ]; then
+                  [ "$fb_val" = "true" ] && python_auto_fallback=true || python_auto_fallback=false
+                else
+                  [ "$fb_val" = "true" ] && ts_auto_fallback=true || ts_auto_fallback=false
+                fi
+              done
             else
-              echo "::error::GitHub API error or query budget exhaustion while evaluating watcher TS fallback state; failing closed." >&2
-              ts_auto_fallback=false
-              ts_check_error=true
+              echo "::error::GitHub API error or query budget exhaustion while evaluating watcher fallback state ($fb_targets_csv); failing closed." >&2
+              for fb_t in "${fb_targets[@]}"; do
+                if [ "$fb_t" = "python" ]; then
+                  python_auto_fallback=false
+                  pypi_check_error=true
+                else
+                  ts_auto_fallback=false
+                  ts_check_error=true
+                fi
+              done
             fi
             fb_after=$( [ -f "$fb_cache" ] && sha256sum "$fb_cache" | awk '{print $1}' || true )
             [ -n "$fb_after" ] && [ "$fb_after" != "$fb_before" ] && ts_cache_updated=true
@@ -587,7 +595,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/ts-attest-cache
-          key: ts-npm-verify-v2-${{ hashFiles('.github/scripts/check-ts-release.py', '.github/scripts/release_archive.py', '.github/scripts/ts-targets.json') }}-${{ github.run_id }}
+          key: ts-npm-verify-v2-${{ hashFiles('.github/scripts/check-ts-release.py', '.github/scripts/release_archive.py', '.github/scripts/ts-targets.json', '.github/scripts/ts-watcher-fallback-state.sh', '.github/scripts/gh-api-retry.sh') }}-${{ github.run_id }}
 
   release:
     name: Cut GitHub release v${{ needs.check.outputs.spec_version }}
@@ -838,8 +846,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # One stable upload at a time, shared with publish-python-stable.yml.
+    # L-14: decouple Discord announcement retries from PyPI upload concurrency.
     concurrency:
-      group: stable-python-pypi
+      group: announce-python-stable
       cancel-in-progress: false
     # PyPI trusted publishing (OIDC). Publishers for `bittensor` and
     # bittensor-core are registered against this workflow file plus the
@@ -1445,8 +1454,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: mainnet-release
     timeout-minutes: 10
+    # L-14: decouple Discord announcement retries from PyPI upload concurrency.
     concurrency:
-      group: stable-python-pypi
+      group: announce-python-stable
       cancel-in-progress: false
     permissions:
       contents: read

@@ -231,13 +231,16 @@ class ReleaseSourceTests(unittest.TestCase):
             )
 
     def test_core_sdist_includes_seed_statement_and_fips205_sources(self):
-        # H1: real bittensor-core Cargo path dependencies (tools/pq-migration-prover/seed-statement
-        # and vendor/fips205) must be allowed AND compared byte-for-byte in core sdists.
+        # H1 + H-2: real bittensor-core Cargo path dependencies (dependencies + build-dependencies),
+        # embedded guest ELFs (`guests/**`), path-dep manifests, and resolved `Cargo.lock` closure
+        # must all be compared, failing closed on malformed local Cargo.toml.
         core_cargo = (
             b'[package]\nname = "bittensor-core"\nversion = "0.1.0"\n'
             b'[dependencies]\n'
             b'fips205 = { path = "../../vendor/fips205" }\n'
             b'pq-seed-statement = { path = "../../tools/pq-migration-prover/seed-statement" }\n'
+            b'[build-dependencies]\n'
+            b'core-codegen = { path = "../../support/core-codegen" }\n'
         )
         bindings_cargo = (
             b'[package]\nname = "bittensor-core-py"\nversion = "0.1.0"\n'
@@ -249,11 +252,23 @@ class ReleaseSourceTests(unittest.TestCase):
         seed_rs = b"pub fn seed_stmt() -> u32 { 42 }\n"
         fips205_cargo = b'[package]\nname = "fips205"\nversion = "0.1.0"\n'
         fips205_rs = b"pub fn slh_dsa() -> u32 { 7 }\n"
+        codegen_cargo = b'[package]\nname = "core-codegen"\nversion = "0.1.0"\n'
+        codegen_rs = b"pub fn gen() -> u32 { 1 }\n"
         guest_elf = b"\x7fELFfake-guest"
+        pruned_lock = (
+            b'version = 3\n\n'
+            b'[[package]]\nname = "bittensor-core-py"\nversion = "0.1.0"\ndependencies = ["bittensor-core"]\n\n'
+            b'[[package]]\nname = "bittensor-core"\nversion = "0.1.0"\ndependencies = ["serde"]\n\n'
+            b'[[package]]\nname = "serde"\nversion = "1.0.200"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "aaaa"\n'
+        )
+        full_lock = pruned_lock + (
+            b'\n[[package]]\nname = "unrelated-workspace-crate"\nversion = "9.9.9"\n'
+        )
 
         def build_core(overrides=None):
             items = {
                 "pyproject.toml": pyproject,
+                "Cargo.lock": pruned_lock,
                 "sdk/bittensor-core-py/Cargo.toml": bindings_cargo,
                 "sdk/bittensor-core/Cargo.toml": core_cargo,
                 "sdk/bittensor-core/guests/pq-guest-r0.elf": guest_elf,
@@ -261,6 +276,8 @@ class ReleaseSourceTests(unittest.TestCase):
                 "tools/pq-migration-prover/seed-statement/src/lib.rs": seed_rs,
                 "vendor/fips205/Cargo.toml": fips205_cargo,
                 "vendor/fips205/src/lib.rs": fips205_rs,
+                "support/core-codegen/Cargo.toml": codegen_cargo,
+                "support/core-codegen/src/lib.rs": codegen_rs,
             }
             if overrides:
                 items.update(overrides)
@@ -278,6 +295,8 @@ class ReleaseSourceTests(unittest.TestCase):
                     d.size = 0
                     archive.addfile(d)
                 for path, content in items.items():
+                    if content is None:
+                        continue
                     entry = tarfile.TarInfo(f"core/{path}")
                     entry.size = len(content)
                     archive.addfile(entry, io.BytesIO(content))
@@ -285,34 +304,43 @@ class ReleaseSourceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root, chdir(root):
             for rel, body in {
+                "Cargo.lock": full_lock,
                 "sdk/bittensor-core/Cargo.toml": core_cargo,
+                "sdk/bittensor-core/guests/pq-guest-r0.elf": guest_elf,
                 "sdk/bittensor-core-py/Cargo.toml": bindings_cargo,
                 "sdk/bittensor-core-py/pyproject.toml": pyproject,
                 "tools/pq-migration-prover/seed-statement/Cargo.toml": seed_cargo,
                 "tools/pq-migration-prover/seed-statement/src/lib.rs": seed_rs,
                 "vendor/fips205/Cargo.toml": fips205_cargo,
                 "vendor/fips205/src/lib.rs": fips205_rs,
+                "support/core-codegen/Cargo.toml": codegen_cargo,
+                "support/core-codegen/src/lib.rs": codegen_rs,
             }.items():
                 p = Path(rel)
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(body)
             subprocess.run(["git", "init", "-q"], check=True)
             subprocess.run(["git", "add", "."], check=True)
+            # Pruned workspace Cargo.lock in sdist matches full monorepo Cargo.lock on bittensor-core-py closure!
             self.assertTrue(checks["source_matches"](build_core(), "core.tar.gz", sdk=False))
-            self.assertFalse(
-                checks["source_matches"](
-                    build_core({"tools/pq-migration-prover/seed-statement/src/lib.rs": b"pub fn seed_stmt() -> u32 { 99 }\n"}),
-                    "core.tar.gz",
-                    sdk=False,
+            for label, override in (
+                ("seed-statement src", {"tools/pq-migration-prover/seed-statement/src/lib.rs": b"pub fn seed_stmt() -> u32 { 99 }\n"}),
+                ("fips205 src", {"vendor/fips205/src/lib.rs": b"pub fn slh_dsa() -> u32 { 8 }\n"}),
+                ("embedded guest ELF", {"sdk/bittensor-core/guests/pq-guest-r0.elf": b"\x7fELFtampered-guest"}),
+                ("path-dep manifest", {"tools/pq-migration-prover/seed-statement/Cargo.toml": b'[package]\nname = "pq-seed-statement"\nversion = "0.2.0"\n'}),
+                ("build-dep src", {"support/core-codegen/src/lib.rs": b"pub fn gen() -> u32 { 2 }\n"}),
+                ("build-dep manifest", {"support/core-codegen/Cargo.toml": b'[package]\nname = "core-codegen"\nversion = "0.2.0"\n'}),
+                ("Cargo.lock dep version", {"Cargo.lock": pruned_lock.replace(b'1.0.200', b'1.0.201')}),
+                ("missing Cargo.lock", {"Cargo.lock": None}),
+            ):
+                self.assertFalse(
+                    checks["source_matches"](build_core(override), "core.tar.gz", sdk=False),
+                    msg=f"H-2 must reject modified {label}",
                 )
-            )
-            self.assertFalse(
-                checks["source_matches"](
-                    build_core({"vendor/fips205/src/lib.rs": b"pub fn slh_dsa() -> u32 { 8 }\n"}),
-                    "core.tar.gz",
-                    sdk=False,
-                )
-            )
+            # H-2: invalid TOML in a local Cargo.toml MUST fail closed as ApiError (never swallowed).
+            Path("tools/pq-migration-prover/seed-statement/Cargo.toml").write_bytes(b"[package\nbroken")
+            with self.assertRaises(checks["ApiError"]):
+                checks["source_matches"](build_core(), "core.tar.gz", sdk=False)
 
     def test_source_matches_enforces_size_on_uncompared_members_dirs_and_completions(self):
         # H3 + L7: enforce member/aggregate size caps on ALL members (including tests/vendor),

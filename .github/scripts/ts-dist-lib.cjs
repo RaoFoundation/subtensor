@@ -3,8 +3,9 @@
 
 /**
  * TypeScript SDK npm release library: isolated npm context, safe tar helpers
- * (`release_archive.py`), tarball packer, single-parser JS-tokenized native
- * loader hardening, and manifest verification delegating to `release_archive.py` (M2).
+ * (`release_archive.py`), tarball packer, deterministic published `native.cjs`
+ * loader template + byte-exact verification (M-8), and manifest verification
+ * delegating to `release_archive.py` (M2).
  *
  * SemVer 2.0.0, dist-tag, registry URL, target resolution, and
  * optionalDependencies policy are owned solely by `check-ts-release.py`;
@@ -56,12 +57,45 @@ function runCheckHelper(args, { input } = {}) {
   return res
 }
 
+const semverCache = new Map()
+
+function semverBatch(checks) {
+  if (!Array.isArray(checks) || checks.length === 0) return []
+  const missing = []
+  const missingKeys = []
+  const keyFor = (item) => `${item[0]}\0${item.slice(1).join('\0')}`
+  for (const item of checks) {
+    if (!Array.isArray(item) || item.length < 2 || item.slice(1).some((a) => typeof a !== 'string')) {
+      continue
+    }
+    const k = keyFor(item)
+    if (!semverCache.has(k) && !missingKeys.includes(k)) {
+      missingKeys.push(k)
+      missing.push(item)
+    }
+  }
+  if (missing.length > 0) {
+    const res = runCheckHelper(['--semver-batch'], { input: JSON.stringify(missing) })
+    if (res.status !== 0) {
+      throw new Error((res.stderr || res.stdout || `check-ts-release.py --semver-batch exited ${res.status}`).trim())
+    }
+    const parsed = JSON.parse(res.stdout)
+    if (!Array.isArray(parsed) || parsed.length !== missing.length) {
+      throw new Error('Unexpected --semver-batch response length')
+    }
+    for (let i = 0; i < missing.length; i += 1) {
+      semverCache.set(missingKeys[i], parsed[i])
+    }
+  }
+  return checks.map((item) => {
+    if (!Array.isArray(item) || item.length < 2 || item.slice(1).some((a) => typeof a !== 'string')) return false
+    return Boolean(semverCache.get(keyFor(item)))
+  })
+}
+
 function semverPredicate(op, ...args) {
   if (args.some((a) => typeof a !== 'string')) return false
-  const res = runCheckHelper(['--semver', op, ...args])
-  if (res.status === 0) return true
-  if (res.status === 1) return false
-  throw new Error((res.stderr || res.stdout || `check-ts-release.py --semver ${op} exited ${res.status}`).trim())
+  return semverBatch([[op, ...args]])[0]
 }
 const isStrictSemver = (v) => semverPredicate('valid', v)
 const isStableSemver = (v) => semverPredicate('stable', v)
@@ -176,11 +210,17 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXP
     } catch {}
   }
   const slugPrefixes = packageSpecsFor(targets).map((s) => `${tarballSlugForName(s.name)}-`)
+  const tgzCandidates = []
   for (const name of fs.readdirSync(resolvedOut)) {
     if (!name.endsWith('.tgz')) continue
     const stem = name.slice(0, -4)
-    if (slugPrefixes.some((pfx) => stem.startsWith(pfx) && isStrictSemver(stem.slice(pfx.length)))) {
-      staleManaged.add(name)
+    const pfx = slugPrefixes.find((p) => stem.startsWith(p))
+    if (pfx) tgzCandidates.push({ name, version: stem.slice(pfx.length) })
+  }
+  if (tgzCandidates.length > 0) {
+    const validFlags = semverBatch(tgzCandidates.map((c) => ['valid', c.version]))
+    for (let i = 0; i < tgzCandidates.length; i += 1) {
+      if (validFlags[i]) staleManaged.add(tgzCandidates[i].name)
     }
   }
 
@@ -289,297 +329,149 @@ function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-// H4: single self-contained JS lexer shared across dev, tests, and production workflows
-// (no TypeScript dependency or divergent fallback). Properly tokenizes comments, strings
-// with escapes, regex literals, and nested template `${...}` expressions so inert literal
-// text can never spoof `bindingPackageVersion !== version`, `require(...)`, or env guards.
-const REGEX_PRECEDING_KEYWORDS = new Set([
-  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'new', 'yield', 'await', 'else', 'do',
-])
-const MULTI_CHAR_OPS = ['!==', '===', '>>>', '...', '??=', '&&=', '||=', '!=', '==', '<=', '>=', '&&', '||', '??', '=>', '?.', '++', '--', '**']
+// M-8: replace fragile hand-rolled JS lexing/regex rewriting with a controlled,
+// deterministic published `native.cjs` template + byte-exact verification.
+// Every platform branch unconditionally validates `require('<pkg>/package.json').version`
+// against the exact expected version BEFORE `require('<pkg>')` can execute or initialize
+// any native addon, with zero env bypasses and zero local `.node` fallback in published tarballs.
+const SAFE_EXPORT_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+const RESERVED_EXPORT_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+const EXPORT_LINE_RE = /^module\.exports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:nativeBinding\.)?\1\s*;?$/
 
-function decodeJsEscape(source, i) {
-  const esc = source[i]
-  if (esc === undefined) return { ch: '', next: i }
-  if (esc === '\r') return { ch: '', next: source[i + 1] === '\n' ? i + 2 : i + 1 }
-  if (esc === '\n') return { ch: '', next: i + 1 }
-  if (esc === 'n') return { ch: '\n', next: i + 1 }
-  if (esc === 'r') return { ch: '\r', next: i + 1 }
-  if (esc === 't') return { ch: '\t', next: i + 1 }
-  if (esc === 'b') return { ch: '\b', next: i + 1 }
-  if (esc === 'f') return { ch: '\f', next: i + 1 }
-  if (esc === 'v') return { ch: '\v', next: i + 1 }
-  if (esc === '0' && !/[0-9]/.test(source[i + 1] || '')) return { ch: '\0', next: i + 1 }
-  if (esc === 'x') {
-    const hex = source.slice(i + 1, i + 3)
-    if (/^[0-9a-fA-F]{2}$/.test(hex)) return { ch: String.fromCharCode(parseInt(hex, 16)), next: i + 3 }
-  }
-  if (esc === 'u') {
-    if (source[i + 1] === '{') {
-      const end = source.indexOf('}', i + 2)
-      const hex = end > i + 2 ? source.slice(i + 2, end) : ''
-      if (/^[0-9a-fA-F]+$/.test(hex)) {
-        const cp = parseInt(hex, 16)
-        if (cp <= 0x10ffff) return { ch: String.fromCodePoint(cp), next: end + 1 }
-      }
-    } else {
-      const hex = source.slice(i + 1, i + 5)
-      if (/^[0-9a-fA-F]{4}$/.test(hex)) return { ch: String.fromCharCode(parseInt(hex, 16)), next: i + 5 }
+function extractNativeExportNames(source) {
+  const names = new Set()
+  for (const rawLine of String(source ?? '').split(/\r?\n/)) {
+    const match = EXPORT_LINE_RE.exec(rawLine.trim())
+    if (!match) continue
+    const ident = match[1]
+    if (SAFE_EXPORT_IDENT_RE.test(ident) && !RESERVED_EXPORT_NAMES.has(ident)) {
+      names.add(ident)
     }
   }
-  return { ch: esc, next: i + 1 }
+  return [...names].sort()
 }
 
-function tokenizeJs(source) {
-  const tokens = []
-  const templateBraceDepths = []
-  let i = 0
-  let canStartRegex = true
-
-  const scanTemplateChunk = (startPos) => {
-    while (i < source.length) {
-      const c = source[i]
-      if (c === '\\') { i += 2; continue }
-      if (c === '`') {
-        i += 1
-        tokens.push({ type: 'template', pos: startPos })
-        canStartRegex = false
-        return
-      }
-      if (c === '$' && source[i + 1] === '{') {
-        tokens.push({ type: 'template', pos: startPos })
-        i += 2
-        templateBraceDepths.push(0)
-        canStartRegex = true
-        return
-      }
-      i += 1
-    }
-    tokens.push({ type: 'template', pos: startPos })
-    canStartRegex = false
+function renderPublishedNativeLoader(version, targets = EXPECTED_TARGETS, exportNames = []) {
+  if (typeof version !== 'string' || version.length === 0) {
+    throw new Error(`Invalid native loader version: ${JSON.stringify(version)}`)
   }
-
-  while (i < source.length) {
-    const ch = source[i]
-    const next = source[i + 1]
-    if (/\s/.test(ch)) { i += 1; continue }
-    if (ch === '/' && next === '/') {
-      i += 2
-      while (i < source.length && source[i] !== '\n') i += 1
-      continue
-    }
-    if (ch === '/' && next === '*') {
-      i += 2
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1
-      i += 2
-      continue
-    }
-    if (ch === "'" || ch === '"') {
-      const pos = i, q = ch
-      let value = ''
-      i += 1
-      while (i < source.length) {
-        const c = source[i]
-        if (c === '\\') {
-          const decoded = decodeJsEscape(source, i + 1)
-          value += decoded.ch
-          i = decoded.next
-          continue
-        }
-        i += 1
-        if (c === q) break
-        value += c
-      }
-      tokens.push({ type: 'string', value, pos })
-      canStartRegex = false
-      continue
-    }
-    if (ch === '`') {
-      const pos = i
-      i += 1
-      scanTemplateChunk(pos)
-      continue
-    }
-    if (ch === '/' && canStartRegex) {
-      const pos = i
-      i += 1
-      let inClass = false
-      while (i < source.length) {
-        const c = source[i]
-        i += 1
-        if (c === '\\' && i < source.length) { i += 1; continue }
-        if (c === '[') { inClass = true; continue }
-        if (c === ']') { inClass = false; continue }
-        if (c === '/' && !inClass) break
-        if (c === '\n') break
-      }
-      while (i < source.length && /[a-z]/i.test(source[i])) i += 1
-      tokens.push({ type: 'regex', pos })
-      canStartRegex = false
-      continue
-    }
-    if (/[A-Za-z_$]/.test(ch)) {
-      const pos = i
-      let word = ''
-      while (i < source.length && /[A-Za-z0-9_$]/.test(source[i])) { word += source[i]; i += 1 }
-      tokens.push({ type: 'ident', value: word, pos })
-      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
-      continue
-    }
-    if (/[0-9]/.test(ch)) {
-      const pos = i
-      let num = ''
-      while (i < source.length && /[0-9.a-fA-FxXoObB_n]/.test(source[i])) { num += source[i]; i += 1 }
-      tokens.push({ type: 'number', value: num, pos })
-      canStartRegex = false
-      continue
-    }
-    if (ch === '{' && templateBraceDepths.length > 0) {
-      templateBraceDepths[templateBraceDepths.length - 1] += 1
-      tokens.push({ type: 'punct', value: '{', pos: i })
-      i += 1
-      canStartRegex = true
-      continue
-    }
-    if (ch === '}' && templateBraceDepths.length > 0) {
-      const depth = templateBraceDepths[templateBraceDepths.length - 1]
-      if (depth === 0) {
-        templateBraceDepths.pop()
-        const pos = i
-        i += 1
-        scanTemplateChunk(pos)
-        continue
-      }
-      templateBraceDepths[templateBraceDepths.length - 1] = depth - 1
-      tokens.push({ type: 'punct', value: '}', pos: i })
-      i += 1
-      canStartRegex = true
-      continue
-    }
-    const pos = i
-    let matchedOp = null
-    for (const op of MULTI_CHAR_OPS) {
-      if (source.startsWith(op, i)) { matchedOp = op; break }
-    }
-    const op = matchedOp || ch
-    i += op.length
-    tokens.push({ type: 'punct', value: op, pos })
-    canStartRegex = ![']', ')', '++', '--'].includes(op)
+  if (!Array.isArray(targets) || targets.length === 0) {
+    throw new Error('renderPublishedNativeLoader requires a non-empty target list')
   }
-  return tokens
+  const cleanExports = [...new Set(exportNames)].sort()
+  for (const ident of cleanExports) {
+    if (typeof ident !== 'string' || !SAFE_EXPORT_IDENT_RE.test(ident) || RESERVED_EXPORT_NAMES.has(ident)) {
+      throw new Error(`Unsafe native export identifier: ${JSON.stringify(ident)}`)
+    }
+  }
+  const hasLinuxGlibc = targets.some((t) => t.os?.[0] === 'linux' && t.libc?.[0] === 'glibc')
+  const branches = targets.map((t) => {
+    const osName = t.os?.[0]
+    const cpuName = t.cpu?.[0]
+    const libcName = t.libc?.[0] ?? null
+    if (!osName || !cpuName || typeof t.name !== 'string' || !t.name) {
+      throw new Error(`Invalid target metadata for native loader: ${JSON.stringify(t)}`)
+    }
+    const pkgLit = JSON.stringify(t.name)
+    const metaLit = JSON.stringify(`${t.name}/package.json`)
+    if (osName === 'linux' && libcName === 'glibc') {
+      return [
+        `  if (platform === ${JSON.stringify(osName)} && arch === ${JSON.stringify(cpuName)}) {`,
+        '    if (isMusl()) {',
+        `      throw new Error(\`Unsupported platform: \${platform}-\${arch} (musl). @bittensor/sdk native addons require glibc on Linux.\`)`,
+        '    }',
+        `    return requireChecked(${pkgLit}, () => require(${metaLit}), () => require(${pkgLit}))`,
+        '  }',
+      ].join('\n')
+    }
+    return [
+      `  if (platform === ${JSON.stringify(osName)} && arch === ${JSON.stringify(cpuName)}) {`,
+      `    return requireChecked(${pkgLit}, () => require(${metaLit}), () => require(${pkgLit}))`,
+      '  }',
+    ].join('\n')
+  })
+
+  const lines = [
+    "'use strict'",
+    '// Generated deterministically for published @bittensor/sdk npm tarballs (M-8).',
+    '// Always validates the matching platform package version BEFORE loading any native addon.',
+    ...(hasLinuxGlibc ? ["const fs = require('node:fs')"] : []),
+    `const EXPECTED_VERSION = ${JSON.stringify(version)}`,
+    '',
+    ...(hasLinuxGlibc
+      ? [
+          'function isMusl() {',
+          "  if (process.platform !== 'linux') return false",
+          '  try {',
+          '    const raw = process.report?.getReport?.()',
+          "    const report = typeof raw === 'string' ? JSON.parse(raw) : raw",
+          "    if (typeof report?.header?.glibcVersionRuntime === 'string' && report.header.glibcVersionRuntime.length > 0) {",
+          '      return false',
+          '    }',
+          "    if (Array.isArray(report?.sharedObjects) && report.sharedObjects.some((s) => typeof s === 'string' && s.includes('musl'))) {",
+          '      return true',
+          '    }',
+          '  } catch {}',
+          '  try {',
+          "    return fs.readFileSync('/usr/bin/ldd', 'utf8').includes('musl')",
+          '  } catch {',
+          '    return false',
+          '  }',
+          '}',
+          '',
+        ]
+      : []),
+    'function requireChecked(pkgName, loadMeta, loadAddon) {',
+    '  const bindingPackageVersion = loadMeta().version',
+    '  if (bindingPackageVersion !== EXPECTED_VERSION) {',
+    '    throw new Error(',
+    '      `Native binding package version mismatch for ${pkgName}, expected ${EXPECTED_VERSION} but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`,',
+    '    )',
+    '  }',
+    '  return loadAddon()',
+    '}',
+    '',
+    'function requireNative() {',
+    '  const { platform, arch } = process',
+    ...branches,
+    '  throw new Error(`Unsupported platform: ${platform}-${arch}. Supported platforms: ${SUPPORTED_PLATFORMS.join(\', \')}.`)',
+    '}',
+    '',
+    `const SUPPORTED_PLATFORMS = ${JSON.stringify(targets.map((t) => t.platformArchABI || t.name))}`,
+    'const nativeBinding = requireNative()',
+    'module.exports = nativeBinding',
+    ...cleanExports.map((ident) => `module.exports.${ident} = nativeBinding.${ident}`),
+    '',
+  ]
+  return lines.join('\n')
 }
 
-// H4 + M6 + M15 + L11: single authoritative JS-tokenized per-target loader invariant validator
-// used identically across dev, tests, and production workflows. Prevents string/template
-// literal bypasses and cross-target bypasses by requiring EVERY require(pkg) to be preceded by
-// its own require(pkg/package.json) AND a `bindingPackageVersion !== version` check strictly
-// between them with no intervening target require.
-function assertLoaderVersionBeforeRequire(source, targets, version, label = 'native.cjs', _opts = {}) {
-  const reqPositions = new Map()
-  const verCheckPositions = []
-  let sawEnvGuard = false
-  const tokens = tokenizeJs(source)
-  for (let idx = 0; idx < tokens.length; idx += 1) {
-    const tok = tokens[idx]
-    const prev = idx > 0 ? tokens[idx - 1] : null
-    const next1 = tokens[idx + 1]
-    const next2 = tokens[idx + 2]
-    const next3 = tokens[idx + 3]
-    const isPropertyAccess = prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.')
-
-    if (tok.type === 'ident' && tok.value === 'NAPI_RS_ENFORCE_VERSION_CHECK') {
-      sawEnvGuard = true
-    } else if (
-      prev?.type === 'punct' && prev.value === '['
-      && tok.type === 'string' && tok.value === 'NAPI_RS_ENFORCE_VERSION_CHECK'
-      && next1?.type === 'punct' && next1.value === ']'
-    ) {
-      sawEnvGuard = true
-    }
-
-    if (
-      !isPropertyAccess
-      && tok.type === 'ident' && tok.value === 'require'
-      && next1?.type === 'punct' && next1.value === '('
-      && next2?.type === 'string'
-      && next3?.type === 'punct' && next3.value === ')'
-    ) {
-      const spec = next2.value
-      if (!reqPositions.has(spec)) reqPositions.set(spec, [])
-      reqPositions.get(spec).push(tok.pos)
-    }
-
-    if (
-      !isPropertyAccess
-      && tok.type === 'ident' && tok.value === 'bindingPackageVersion'
-      && next1?.type === 'punct' && next1.value === '!=='
-      && next2?.type === 'string' && next2.value === version
-    ) {
-      verCheckPositions.push(tok.pos)
-    }
+function assertLoaderVersionBeforeRequire(source, targets, version, label = 'native.cjs') {
+  if (typeof source !== 'string' || source.length === 0) {
+    throw new Error(`${label} is empty`)
   }
-
-  if (sawEnvGuard) throw new Error(`${label} must enforce version checks unconditionally`)
-  if (verCheckPositions.length < targets.length) {
-    throw new Error(`${label} missing version checks for ${version} (found ${verCheckPositions.length}, expected >= ${targets.length})`)
-  }
-  const allTargetReqEvents = []
-  for (const t of targets) {
-    for (const p of reqPositions.get(t.name) ?? []) allTargetReqEvents.push({ pos: p, target: t.name })
-    for (const p of reqPositions.get(`${t.name}/package.json`) ?? []) allTargetReqEvents.push({ pos: p, target: t.name })
-  }
-  for (const t of targets) {
-    const pkgReqs = reqPositions.get(t.name) ?? []
-    const verReqs = reqPositions.get(`${t.name}/package.json`) ?? []
-    if (pkgReqs.length === 0 || verReqs.length === 0) {
-      throw new Error(`${label} missing require('${t.name}') or require('${t.name}/package.json')`)
-    }
-    for (const pos of pkgReqs) {
-      // M15: require a dedicated `require(t.name/package.json)` -> `bindingPackageVersion !== version`
-      // -> `require(t.name)` sequence for THIS target with no intervening other-target require.
-      const hasDedicatedGuard = verReqs.some((vp) => (
-        vp < pos
-        && !allTargetReqEvents.some((ev) => ev.target !== t.name && ev.pos > vp && ev.pos < pos)
-        && verCheckPositions.some((cp) => vp < cp && cp < pos)
-      ))
-      if (!hasDedicatedGuard) {
-        throw new Error(`${label} must validate ${t.name}/package.json version before requiring ${t.name}`)
-      }
-    }
+  const exportNames = extractNativeExportNames(source)
+  const expected = renderPublishedNativeLoader(version, targets, exportNames)
+  if (source !== expected) {
+    throw new Error(`${label} does not match the deterministic published native loader template for ${version}`)
   }
 }
 
 function hardenNativeLoader(loaderPath, fromVersion, toVersion, targets = EXPECTED_TARGETS) {
-  let source = fs.readFileSync(loaderPath, 'utf8')
-  // Strip NAPI_RS_ENFORCE_VERSION_CHECK env gate regardless of whitespace/quote style.
-  source = source.replace(
-    /\s*&&\s*process\.env\.NAPI_RS_ENFORCE_VERSION_CHECK\s*&&\s*process\.env\.NAPI_RS_ENFORCE_VERSION_CHECK\s*!==\s*['"]0['"]/g,
-    '',
-  )
+  const source = fs.readFileSync(loaderPath, 'utf8')
+  const exportNames = extractNativeExportNames(source)
   if (fromVersion !== toVersion) {
-    const checkRe = new RegExp(`bindingPackageVersion\\s*!==\\s*(['"])${escapeRe(fromVersion)}\\1`, 'g')
-    const msgRe = new RegExp(`expected\\s+${escapeRe(fromVersion)}\\s+but\\s+got`, 'g')
-    if (!checkRe.test(source) || !msgRe.test(source)) {
+    const renderedFrom = renderPublishedNativeLoader(fromVersion, targets, exportNames)
+    const hasNapiFromCheck =
+      new RegExp(`bindingPackageVersion\\s*!==\\s*(['"])${escapeRe(fromVersion)}\\1`).test(source)
+      && new RegExp(`expected\\s+${escapeRe(fromVersion)}\\s+but\\s+got`).test(source)
+    if (source !== renderedFrom && !hasNapiFromCheck) {
       throw new Error(`native.cjs is missing expected version checks for ${fromVersion}`)
     }
-    source = source
-      .replace(new RegExp(`bindingPackageVersion\\s*!==\\s*(['"])${escapeRe(fromVersion)}\\1`, 'g'), `bindingPackageVersion !== '${toVersion}'`)
-      .replace(new RegExp(`expected\\s+${escapeRe(fromVersion)}\\s+but\\s+got`, 'g'), `expected ${toVersion} but got`)
   }
-  // L11 + L15: reorder each @napi-rs/cli platform block so `package.json` version check runs
-  // BEFORE `require('@bittensor/sdk-<abi>')` initializes the native addon.
-  for (const t of targets) {
-    const esc = escapeRe(t.name)
-    const re = new RegExp(
-      `const\\s+binding\\s*=\\s*require\\((['"])${esc}\\1\\)\\s*;?\\r?\\n([ \\t]*)const\\s+bindingPackageVersion\\s*=\\s*require\\((['"])${esc}/package\\.json\\3\\)\\.version\\s*;?\\r?\\n([\\s\\S]*?)return\\s+binding\\b`,
-      'g',
-    )
-    source = source.replace(re, (_m, _q1, _indent, _q2, checkBody) => (
-      `const bindingPackageVersion = require('${t.name}/package.json').version\n${checkBody}return require('${t.name}')`
-    ))
-  }
-  assertLoaderVersionBeforeRequire(source, targets, toVersion, 'native.cjs')
-  fs.writeFileSync(loaderPath, source)
+  const rendered = renderPublishedNativeLoader(toVersion, targets, exportNames)
+  assertLoaderVersionBeforeRequire(rendered, targets, toVersion, 'native.cjs')
+  fs.writeFileSync(loaderPath, rendered)
 }
 
 function verifyTarball(
@@ -726,11 +618,6 @@ function verifyManifestAndTarballs(
 
 function runCli(argv) {
   const [cmd, ...rest] = argv
-  if (cmd === 'sha256') {
-    if (rest.length !== 1 || !rest[0]) throw new Error('Usage: ts-dist-lib.cjs sha256 <file>')
-    console.log(sha256File(rest[0]))
-    return
-  }
   if (cmd === 'targets') {
     // L17: strictly parse targets flags instead of silently ignoring unknown arguments.
     const { values } = require('node:util').parseArgs({
@@ -758,7 +645,7 @@ function runCli(argv) {
     })))
     return
   }
-  throw new Error('Usage: ts-dist-lib.cjs <sha256|targets|verify-manifest> ...')
+  throw new Error('Usage: ts-dist-lib.cjs <targets|verify-manifest> ...')
 }
 
 if (require.main === module) {
@@ -771,8 +658,9 @@ module.exports = {
   REPO_ID_RE, REQUIRED_MAIN_FILES, SHA256_RE,
   assertArraysEqual, assertLoaderVersionBeforeRequire, assertOptionalDependencies,
   assertStrictPublishConfig, collectErrorText, commitStagedFiles, createIsolatedNpmContext,
-  digestFile, extractSafeTarball, hardenNativeLoader, inspectNpmTarball, isPrereleaseSemver, isStableSemver,
-  isStrictSemver, packAndRecord, packDirectory, packageSpecsFor, readTarballFile, resolveTargets,
-  resolveTargetsInfo, sha256File, stripSourceMapComments, validatePublishArgs, verifyManifestAndTarballs,
+  digestFile, extractNativeExportNames, extractSafeTarball, hardenNativeLoader, inspectNpmTarball,
+  isPrereleaseSemver, isStableSemver, isStrictSemver, packAndRecord, packDirectory, packageSpecsFor,
+  readTarballFile, renderPublishedNativeLoader, resolveTargets, resolveTargetsInfo, semverBatch,
+  sha256File, stripSourceMapComments, validatePublishArgs, verifyManifestAndTarballs,
   verifyTarball, writeManifest,
 }

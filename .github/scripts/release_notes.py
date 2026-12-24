@@ -23,6 +23,7 @@ from release_archive import (
     SPEC_VERSION_RE as SPEC_LINE_RE,
     STABLE_VERSION_RE as VERSION_RE,
     parse_runtime_spec_version,
+    read_stable_python_versions,
 )
 
 
@@ -204,29 +205,12 @@ def read_spec(text: str) -> int:
 
 
 def python_versions_from_files(sdk_manifest: Path, core_manifest: Path) -> tuple[str, str]:
-    script = Path(__file__).with_name("release-python-versions.py")
-    completed = subprocess.run(
-        [sys.executable, str(script), str(sdk_manifest), str(core_manifest)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        _fail(detail or "could not read Python versions")
+    # L-6: import shared authoritative version reader directly instead of spawning a Python subprocess.
     try:
-        value = json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
-        _fail(f"Python version script did not return JSON: {error}")
-    if not isinstance(value, dict):
-        _fail("Python version script did not return an object")
-    sdk = value.get("sdk")
-    core = value.get("core")
-    if not isinstance(sdk, str) or VERSION_RE.fullmatch(sdk) is None:
-        _fail("SDK release version must be X.Y.Z")
-    if not isinstance(core, str) or VERSION_RE.fullmatch(core) is None:
-        _fail("core release version must be X.Y.Z")
-    return sdk, core
+        return read_stable_python_versions(sdk_manifest, core_manifest)
+    except (ValueError, OSError) as error:
+        _fail(str(error))
+        raise AssertionError("unreachable") from error
 
 
 def versions_from_root(root: Path) -> dict[str, object]:

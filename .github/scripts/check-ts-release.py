@@ -258,12 +258,7 @@ PLATFORM_PACKAGES, PACKAGES = resolve_packages()
 
 
 def _remaining_timeout(deadline: float | None, cap: float = 30.0) -> float:
-    if deadline is None:
-        return cap
-    rem = deadline - time.time()
-    if rem <= 0:
-        raise RegistryError("job deadline reached")
-    return min(float(cap), rem)
+    return _ARCHIVE.remaining_seconds(deadline, cap, error_cls=RegistryError)
 
 
 def _run_dist_lib(*args: str, deadline: float | None = None) -> subprocess.CompletedProcess[str]:
@@ -283,38 +278,31 @@ def _run_dist_lib(*args: str, deadline: float | None = None) -> subprocess.Compl
 
 
 def fetch_json(url: str, *, timeout: float = 30.0, accept: str = "application/json", deadline: float | None = None) -> dict[str, Any] | None:
-    eff_timeout = _remaining_timeout(deadline, timeout)
-    try:
-        return _ARCHIVE.fetch_json(url, timeout=eff_timeout, accept=accept, user_agent="subtensor-ts-release-check/1", opener=_OPENER, deadline=deadline)
-    except _ApiError as err:
-        raise RegistryError(str(err)) from err
+    return _ARCHIVE.fetch_json(
+        url, timeout=timeout, accept=accept, user_agent="subtensor-ts-release-check/1",
+        opener=_OPENER, deadline=deadline, error_cls=RegistryError,
+    )
 
 
 def fetch_tarball_bytes(url: str, *, timeout: float = 60.0, deadline: float | None = None) -> bytes | None:
-    eff_timeout = _remaining_timeout(deadline, timeout)
-    try:
-        return _ARCHIVE.fetch_bytes(
-            url, max_bytes=MAX_TARBALL_SIZE, accept="application/octet-stream",
-            timeout=eff_timeout, user_agent="subtensor-ts-release-check/1", opener=_OPENER, deadline=deadline,
-        )
-    except _ApiError as err:
-        raise RegistryError(str(err)) from err
+    return _ARCHIVE.fetch_bytes(
+        url, max_bytes=MAX_TARBALL_SIZE, accept="application/octet-stream",
+        timeout=timeout, user_agent="subtensor-ts-release-check/1",
+        opener=_OPENER, deadline=deadline, error_cls=RegistryError,
+    )
 
 
 def _call_get_json(get_json: Callable[..., dict[str, Any] | None], url: str, *, accept: str | None = None, deadline: float | None = None) -> dict[str, Any] | None:
-    if deadline is not None and time.time() >= deadline:
-        raise RegistryError("job deadline reached")
-    if get_json is fetch_json:
-        return fetch_json(url, accept=accept or "application/json", deadline=deadline)
-    return get_json(url)
+    return _ARCHIVE.call_with_deadline(
+        get_json, url, deadline=deadline, default_fn=fetch_json, error_cls=RegistryError,
+        accept=accept or "application/json",
+    )
 
 
 def _call_get_bytes(get_bytes: Callable[..., bytes | None], url: str, *, deadline: float | None = None) -> bytes | None:
-    if deadline is not None and time.time() >= deadline:
-        raise RegistryError("job deadline reached")
-    if get_bytes is fetch_tarball_bytes:
-        return fetch_tarball_bytes(url, deadline=deadline)
-    return get_bytes(url)
+    return _ARCHIVE.call_with_deadline(
+        get_bytes, url, deadline=deadline, default_fn=fetch_tarball_bytes, error_cls=RegistryError,
+    )
 
 
 def _fetch_packument(get_json: Callable[..., dict[str, Any] | None], url: str, *, deadline: float | None = None) -> dict[str, Any] | None:
@@ -1013,6 +1001,35 @@ def _run_helper_cli(argv: list[str]) -> int | None:
             return 0 if is_semver_gte(a, argv[3]) else 1
         print(f"Unknown or invalid --semver op: {argv[1:]}", file=sys.stderr)
         return 2
+    if argv[0] == "--semver-batch":
+        if len(argv) != 1:
+            print(f"Unexpected arguments for --semver-batch: {argv[1:]}", file=sys.stderr)
+            return 2
+        try:
+            items = json.loads(sys.stdin.read())
+            if not isinstance(items, list):
+                raise ValueError("--semver-batch expects a JSON array")
+            results: list[Any] = []
+            for item in items:
+                if not isinstance(item, list) or len(item) < 2 or not isinstance(item[0], str):
+                    raise ValueError(f"Invalid --semver-batch item: {item!r}")
+                op = item[0]
+                if op == "valid" and len(item) == 2:
+                    results.append(isinstance(item[1], str) and is_valid_semver(item[1]))
+                elif op == "stable" and len(item) == 2:
+                    results.append(isinstance(item[1], str) and is_valid_semver(item[1], stable_only=True))
+                elif op == "prerelease" and len(item) == 2:
+                    results.append(isinstance(item[1], str) and is_prerelease_semver(item[1]))
+                elif op == "gte" and len(item) == 3:
+                    results.append(isinstance(item[1], str) and isinstance(item[2], str) and is_semver_gte(item[1], item[2]))
+                elif op == "compare" and len(item) == 3 and isinstance(item[1], str) and isinstance(item[2], str):
+                    results.append(compare_semver(item[1], item[2]))
+                else:
+                    raise ValueError(f"Unknown or invalid --semver-batch op: {item!r}")
+            print(json.dumps(results))
+            return 0
+        except (ValueError, TypeError, json.JSONDecodeError) as err:
+            print(str(err), file=sys.stderr); return 2
     if argv[0] == "--inspect-package":
         allow_private = False
         pos: list[str] = []

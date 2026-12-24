@@ -290,11 +290,14 @@ function cdp(wsUrl, { requestTimeoutMs = 15_000, connectTimeoutMs = 15_000 } = {
   })
   return {
     ready, events,
-    send(method, params = {}) {
+    send(method, params = {}, timeoutMs = requestTimeoutMs) {
       if (closedErr) return Promise.reject(closedErr)
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        return Promise.reject(new Error(`CDP request ${method} timed out after 0ms`))
+      }
       const id = nextId++
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP request ${method} timed out after ${requestTimeoutMs}ms`)) }, requestTimeoutMs)
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP request ${method} timed out after ${timeoutMs}ms`)) }, timeoutMs)
         pending.set(id, { resolve, reject, timer })
         try { socket.send(JSON.stringify({ id, method, params })) }
         catch (err) { clearTimeout(timer); pending.delete(id); reject(err) }
@@ -320,13 +323,23 @@ async function pageWebSocketUrl(browserWsUrl) {
 async function waitForBrowserResult(client, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const value = (await client.send('Runtime.evaluate', { expression: 'window.__SDK_BROWSER_RESULT__ || window.__SDK_BROWSER_ERROR__ || null', returnByValue: true, awaitPromise: false })).result?.value
+    const remainingBefore = deadline - Date.now()
+    if (remainingBefore <= 0) throw new Error('timed out waiting for browser smoke result')
+    const response = await client.send(
+      'Runtime.evaluate',
+      { expression: 'window.__SDK_BROWSER_RESULT__ || window.__SDK_BROWSER_ERROR__ || null', returnByValue: true, awaitPromise: false },
+      remainingBefore,
+    )
+    const remainingAfter = deadline - Date.now()
+    if (remainingAfter < 0) throw new Error('timed out waiting for browser smoke result')
+    const value = response.result?.value
     if (value?.ok) return value
     if (value?.message) throw new Error(`${value.message}\n${value.stack ?? ''}`)
     const exc = client.events.find((event) => event.method === 'Runtime.exceptionThrown')
     if (exc != null) throw new Error(JSON.stringify(exc.params?.exceptionDetails ?? exc.params))
-    if (Date.now() > deadline) throw new Error('timed out waiting for browser smoke result')
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    const sleepMs = Math.min(100, deadline - Date.now())
+    if (sleepMs <= 0) throw new Error('timed out waiting for browser smoke result')
+    await new Promise((resolve) => setTimeout(resolve, sleepMs))
   }
 }
 

@@ -37,6 +37,7 @@ runs:
       run: |
         set -euo pipefail
         .github/scripts/install-tool.sh uv
+        .github/scripts/gh-api-retry.sh --ensure-python-modules packaging tomlkit
         cp .github/scripts/check-sdk-core-floor.sh \
            .github/scripts/prepare-sdk-dist.py \
            .github/scripts/select-stable-dist.py \

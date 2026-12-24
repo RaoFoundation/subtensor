@@ -1052,8 +1052,8 @@ jobs:
       - name: Install bittensor-ts devDependencies (real @napi-rs/cli for release script tests)
         run: npm --prefix sdk/bittensor-ts ci --ignore-scripts
 
-      - name: Ensure Python release test dependencies (cryptography, PyYAML)
-        run: .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography yaml
+      - name: Ensure Python release test dependencies (cryptography, PyYAML, packaging, tomlkit)
+        run: .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography yaml packaging tomlkit
 
       - name: Test release tooling
         run: |

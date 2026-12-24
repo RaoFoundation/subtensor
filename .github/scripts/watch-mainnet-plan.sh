@@ -42,9 +42,11 @@ if [ "$event_name" = "workflow_dispatch" ]; then
   [ "$retry_target" = "python" ] && ts_manual_target=false
 fi
 
+# M-1: never consume release promotion on ANY stale workflow_dispatch whose expected target
+# spec/sha mismatches mainnet (including coalesced `retry_target=all` fallback handoffs).
 promote_release="$release_needed"
 if [ "$release_needed" = "true" ] && [ "$event_name" = "workflow_dispatch" ] \
-    && [ "$target_mismatch" = "true" ] && { [ "$retry_target" = "ts" ] || [ "$retry_target" = "python" ]; }; then
+    && [ "$target_mismatch" = "true" ]; then
   promote_release=false
 fi
 

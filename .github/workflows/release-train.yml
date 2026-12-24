@@ -764,8 +764,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Install uv
-        run: .github/scripts/install-tool.sh uv
+      - name: Install uv and Python packaging helpers
+        run: |
+          set -euo pipefail
+          .github/scripts/install-tool.sh uv
+          .github/scripts/gh-api-retry.sh --ensure-python-modules packaging tomlkit
       - name: Set rc versions and pin native packages
         env:
           SDK_VERSION: ${{ needs.rc-versions.outputs.sdk }}
@@ -1233,13 +1236,14 @@ jobs:
             --version "$RC_VERSION" \
             --expected-manifest-sha256 "$STABLE_MANIFEST_SHA256" \
             --package-json sdk/bittensor-ts/package.json
+          # M-2 + L-4: pin manifest_sha256 BEFORE smoke-testing, then verify after smoke tests.
+          manifest_sha256=$(python3 .github/scripts/release_archive.py digest-file sha256 rc-ts-dist/manifest.json)
           # L6: verify relabeled RC tarballs install and load the native addon cleanly in a fresh consumer directory.
           node .github/scripts/smoke-test-ts-tarballs.cjs \
             --dist-dir rc-ts-dist \
             --platform-abi linux-x64-gnu \
             --golden-json sdk/python/tests/fixtures/golden.json \
             --skip-browser
-          manifest_sha256=$(node .github/scripts/ts-dist-lib.cjs sha256 rc-ts-dist/manifest.json)
           node .github/scripts/ts-dist-lib.cjs verify-manifest \
             --dist-dir rc-ts-dist \
             --expected-version "$RC_VERSION" \
@@ -1459,17 +1463,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          source .github/scripts/gh-api-retry.sh
           tag="v${{ needs.build.outputs.spec_version }}"
-          tag_ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"
 
-          if tag_json=$(gh api "$tag_ref" 2>/dev/null); then
-            tag_type=$(jq -er '.object.type' <<<"$tag_json")
-            [ "$tag_type" = commit ] \
-              || { echo "release tag $tag must be a lightweight Git tag, found $tag_type"; exit 1; }
-            tag_sha=$(jq -er '.object.sha' <<<"$tag_json")
+          # M-3: reuse gh_resolve_lightweight_tag / gh_verify_lightweight_tag / gh_retry
+          # instead of duplicating lightweight-tag verification or swallowing API errors.
+          tag_rc=0
+          tag_sha=$(gh_resolve_lightweight_tag "$tag") || tag_rc=$?
+          if [ "$tag_rc" -eq 0 ]; then
             echo "release tag $tag already exists at $tag_sha"
-          else
-            if gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+          elif [ "$tag_rc" -eq 10 ]; then
+            if gh_retry api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
                 -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null; then
               echo "reserved release tag $tag"
             else
@@ -1477,14 +1481,10 @@ jobs:
               # tag creation racy. Any other failure remains fatal here.
               echo "tag creation raced; verifying the exact tag ref"
             fi
-            tag_json=$(gh api "$tag_ref")
-            tag_type=$(jq -er '.object.type' <<<"$tag_json")
-            [ "$tag_type" = commit ] \
-              || { echo "release tag $tag must be a lightweight Git tag, found $tag_type"; exit 1; }
-            tag_sha=$(jq -er '.object.sha' <<<"$tag_json")
+            tag_sha=$(gh_verify_lightweight_tag "$tag" "$GITHUB_SHA")
+          else
+            exit "$tag_rc"
           fi
-          [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] \
-            || { echo "tag $tag did not resolve to a Git commit"; exit 1; }
           [ "$tag_sha" = "$GITHUB_SHA" ] \
             || { echo "tag $tag is reserved for $tag_sha, not $GITHUB_SHA; bump spec_version"; exit 1; }
 
@@ -1582,19 +1582,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          source .github/scripts/gh-api-retry.sh
           spec="${{ needs.build.outputs.spec_version }}"
           tag="v${spec}"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
 
           commit=$(jq -r '.commit' wasm/pending-release.json)
-          tag_json=$(gh api \
-            "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")
-          tag_type=$(jq -er '.object.type' <<<"$tag_json")
-          [ "$tag_type" = commit ] \
-            || { echo "release tag $tag must be a lightweight Git tag, found $tag_type"; exit 1; }
-          tag_sha=$(jq -er '.object.sha' <<<"$tag_json")
-          [ "$tag_sha" = "$commit" ] \
-            || { echo "immutable tag $tag points at $tag_sha, expected $commit"; exit 1; }
+          gh_verify_lightweight_tag "$tag" "$commit" >/dev/null
           call_hash=$(jq -r '.proposal.callHash' wasm/pending-release.json)
           height=$(jq -r '.proposal.blockHeight' wasm/pending-release.json)
           index=$(jq -r '.proposal.extrinsicIndex' wasm/pending-release.json)
@@ -1657,8 +1652,10 @@ jobs:
             wasm/pending-release.json
             wasm/upgrade-manifest.json
           )
-          if release_json=$(gh api \
-              "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null); then
+          # M-3: use gh_api_optional + gh_retry so non-404 API errors are never swallowed.
+          rel_rc=0
+          release_json=$(gh_api_optional "repos/$GITHUB_REPOSITORY/releases/tags/$tag") || rel_rc=$?
+          if [ "$rel_rc" -eq 0 ]; then
             is_prerelease=$(jq -er \
               '.prerelease | if type == "boolean" then tostring else error("prerelease must be boolean") end' \
               <<<"$release_json")
@@ -1669,21 +1666,23 @@ jobs:
               <<<"$release_json")
             [ "$target_sha" = "$commit" ] \
               || { echo "pre-release target $target_sha does not match $commit"; exit 1; }
-            gh release upload "$tag" \
+            gh_retry release upload "$tag" \
               --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
-            gh release edit "$tag" \
+            gh_retry release edit "$tag" \
               --repo "$GITHUB_REPOSITORY" \
               --title "Runtime ${spec} (proposed)" \
               --notes-file release-body.md \
               --prerelease
-          else
-            gh release create "$tag" \
+          elif [ "$rel_rc" -eq 10 ]; then
+            gh_retry release create "$tag" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$commit" \
               --prerelease \
               --title "Runtime ${spec} (proposed)" \
               --notes-file release-body.md \
               "${assets[@]}"
+          else
+            exit "$rel_rc"
           fi
 
           {
@@ -1789,7 +1788,9 @@ jobs:
       actions: read
     outputs:
       live: ${{ steps.wait.outputs.live }}
-      uploaded: ${{ steps.state.outputs.should_upload }}
+      # H-1: emit uploaded=true ONLY after PyPI publication + verification actually succeeded
+      # (never when attest-python-stable was skipped and no upload ran).
+      uploaded: ${{ steps.verify_pypi.outputs.uploaded == 'true' }}
       skipped_build: ${{ steps.build_check.outputs.skipped_build }}
       sdk: ${{ steps.state.outputs.sdk }}
       core: ${{ steps.state.outputs.core }}
@@ -1939,12 +1940,16 @@ jobs:
             --check-url https://pypi.org/simple/ dist/*
 
       - name: Verify complete publication on PyPI
+        id: verify_pypi
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
           SDK_VERSION: ${{ steps.state.outputs.sdk }}
           CORE_VERSION: ${{ steps.state.outputs.core }}
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
-        run: .github/scripts/wait-pypi-release.sh
+        run: |
+          set -euo pipefail
+          .github/scripts/wait-pypi-release.sh
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
 
   publish-ts-on-enactment:
     name: Publish stable TypeScript once mainnet runs this upgrade
@@ -2111,7 +2116,7 @@ jobs:
         run: |
           set -euo pipefail
           .github/scripts/gh-api-retry.sh --verify-manifest-attestation ts-dist/manifest.json "$GITHUB_SHA"
-          echo "manifest_sha256=$(node .github/scripts/ts-dist-lib.cjs sha256 ts-dist/manifest.json)" >> "$GITHUB_OUTPUT"
+          echo "manifest_sha256=$(python3 .github/scripts/release_archive.py digest-file sha256 ts-dist/manifest.json)" >> "$GITHUB_OUTPUT"
 
       - name: Acquire npm publish turn
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
@@ -2311,10 +2316,13 @@ jobs:
   announce-python:
     name: Announce stable Python release
     needs: publish-python-on-enactment
-    if: needs.publish-python-on-enactment.outputs.uploaded == 'true'
+    if: needs.publish-python-on-enactment.outputs.uploaded == 'true' && needs.publish-python-on-enactment.outputs.skipped_build != 'true'
     runs-on: ubuntu-latest
     environment: mainnet-release
     timeout-minutes: 10
+    concurrency:
+      group: announce-python-stable
+      cancel-in-progress: false
     permissions:
       contents: read
       statuses: write

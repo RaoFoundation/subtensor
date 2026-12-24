@@ -14,11 +14,11 @@ wasm="${3:?wasm file required}"
 wait_seconds="${WAIT_SECONDS:-120}"
 [ -s "$wasm" ] || { echo "runtime wasm $wasm is missing" >&2; exit 2; }
 
-# M14 + L7: reuse strictly validated finalized-runtime probe so malformed RPC
-# payloads fail as RPC errors (exit 2) rather than observed mismatches (exit 1).
+# M14 + L7 + M-4: reuse strictly validated finalized-runtime probe and preserve deadline rc=124.
 finalized_runtime() {
-  local probe found hash
-  probe=$(substrate_finalized_runtime "$url") || return 1
+  local probe found hash rc=0
+  probe=$(substrate_finalized_runtime "$url") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
   found=$(sed -n 's/^spec_version=//p' <<<"$probe")
   hash=$(sed -n 's/^code_hash=//p' <<<"$probe")
   echo "$found $hash"
@@ -27,14 +27,20 @@ finalized_runtime() {
 expected_hash=$(substrate_wasm_code_hash "$wasm") || exit 2
 expected="$spec $expected_hash"
 
-# L1 + L2: when wait_seconds > 0, bound RPC timeouts by deadline, refuse to succeed after
-# deadline overshoot, and track the latest probe outcome so a subsequent RPC outage is
-# never masked as a clean mismatch (exit 1) by a stale earlier observation.
+# L1 + L2 + M-4: when wait_seconds > 0, check the deadline BEFORE starting each subsequent
+# probe, bound RPC timeouts by deadline, refuse to succeed after deadline overshoot, and
+# preserve a prior completed healthy mismatch (exit 1) if the remaining budget expires during
+# sleep instead of converting it into an RPC outage (exit 2).
 deadline=$(( $(date +%s) + wait_seconds ))
 runtime=
 last_observed=
 last_probe_ok=false
+first_probe=true
 while :; do
+  if [ "$first_probe" != "true" ] && [ "$wait_seconds" -gt 0 ] && [ "$(date +%s)" -ge "$deadline" ]; then
+    break
+  fi
+  first_probe=false
   probe_rc=0
   if [ "$wait_seconds" -gt 0 ]; then
     runtime=$(SUBSTRATE_RPC_DEADLINE="$deadline" finalized_runtime) || probe_rc=$?
@@ -43,7 +49,10 @@ while :; do
   fi
   if [ "$probe_rc" -eq 0 ]; then
     if [ "$wait_seconds" -gt 0 ] && [ "$(date +%s)" -gt "$deadline" ]; then
-      last_probe_ok=false
+      if [ "$runtime" != "$expected" ]; then
+        last_probe_ok=true
+        last_observed="$runtime"
+      fi
       break
     fi
     last_probe_ok=true
@@ -53,6 +62,9 @@ while :; do
       exit 0
     fi
   else
+    if [ "$probe_rc" -eq 124 ] && [ "$last_probe_ok" = "true" ]; then
+      break
+    fi
     last_probe_ok=false
   fi
   now=$(date +%s)

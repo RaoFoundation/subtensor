@@ -16,6 +16,13 @@ on:
     paths: &wheel-paths
       - "sdk/bittensor-core/**"
       - "sdk/bittensor-core-py/**"
+      - "sdk/.cargo/**"
+      - ".cargo/**"
+      - "common/**"
+      - "pallets/pq-keys/**"
+      - "primitives/hashed/**"
+      - "support/macros/**"
+      - "tools/pq-migration-prover/seed-statement/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -28,6 +35,7 @@ on:
       - ".github/scripts/sdk-build-key.py"
       - ".github/scripts/target-source-mtimes.py"
       - ".github/scripts/ts-targets.json"
+      - ".github/workflows/bittensor-core-wheel.yml"
       - ".github/workflows/build-core-wheels.yml"
       - ".github/workflows/check-core-wheels.yml"
   push:

@@ -38,6 +38,8 @@ PY_TRAIN_UPSTREAM_PREFIXES="^(Plan stable Python for this runtime|Build bittenso
 
 # Flatten gh api --paginate --slurp arrays or single JSON objects identically.
 JQ_PAGES='def pages: if type == "array" then .[] else . end;'
+# L-15a: single shared latest-observation deduplication by `.id`.
+JQ_DEDUP_BY_ID='reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)'
 
 _gh_retry_script_dir() {
   cd "$(dirname "${BASH_SOURCE[0]}")" && pwd
@@ -57,6 +59,8 @@ ensure_python_modules() {
       case "$m" in
         cryptography) apt_pkgs+=(python3-cryptography) ;;
         yaml) apt_pkgs+=(python3-yaml) ;;
+        packaging) apt_pkgs+=(python3-packaging) ;;
+        tomlkit) apt_pkgs+=(python3-tomlkit) ;;
         *) echo "::error::Unknown python module for ensure_python_modules: $m" >&2; return 1 ;;
       esac
     done
@@ -283,11 +287,22 @@ gh_api_jq() {
   jq -r "$@" "${JQ_PAGES} ${filter}" <<<"$raw"
 }
 
-# M1: deduplicate an NDJSON items temp file keeping the LATEST observation per `.id`
+# L-13: paginated commit-status context lookup across all pages of `/commits/{sha}/statuses`
+# (unlike `/commits/{sha}/status`, which only returns the first page of statuses).
+# GitHub orders `/statuses` newest-first across pages, so `first(...)` is the latest state.
+gh_commit_status_state() {
+  local sha="${1:?commit sha required}" context="${2:?status context required}" repo="${3:-${GITHUB_REPOSITORY:-}}"
+  : "${repo:?repository required}"
+  gh_api_jq "repos/${repo}/commits/${sha}/statuses?per_page=100" \
+    '(if (type == "array" and length > 0 and (.[0] | type) == "array") then [.[][]] else . end) | first(.[] | select(.context == $ctx) | .state) // ""' \
+    --arg ctx "$context"
+}
+
+# M1 + L-15a: deduplicate an NDJSON items temp file keeping the LATEST observation per `.id`
 # (never stale attempt-1 state) while preserving jq's exit code.
 _gh_dedup_runs_ndjson() {
   local ndjson="$1" rc=0
-  jq -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)' "$ndjson" || rc=$?
+  jq -s "$JQ_DEDUP_BY_ID" "$ndjson" || rc=$?
   rm -f "$ndjson"
   return "$rc"
 }
@@ -341,13 +356,13 @@ _gh_fetch_reconciled_collection() {
       rm -f "$cur_file"
       return 2
     fi
-    # M1: accept ONLY a single complete, internally consistent snapshot (`min_tc == page_tc`
-    # and `cur_distinct >= page_tc`), emitting ONLY that fresh attempt.
-    if [ "$min_tc" -eq "$page_tc" ] && [ "$cur_distinct" -ge "$page_tc" ]; then
+    # M1 + M-5: accept ONLY a single complete, internally consistent snapshot (`min_tc == page_tc`
+    # and `cur_distinct == page_tc`), retrying both excess and deficient counts and emitting ONLY that fresh attempt.
+    if [ "$min_tc" -eq "$page_tc" ] && [ "$cur_distinct" -eq "$page_tc" ]; then
       if [ -n "$branch_filter" ]; then
-        jq -c --arg br "$branch_filter" -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[] | select(.head_branch == $br)' "$cur_file" >>"$out_ndjson" || { rm -f "$cur_file"; return 2; }
+        jq -c --arg br "$branch_filter" -s "${JQ_DEDUP_BY_ID}[] | select(.head_branch == \$br)" "$cur_file" >>"$out_ndjson" || { rm -f "$cur_file"; return 2; }
       else
-        jq -c -s 'reduce .[] as $x ({}; .[$x.id | tostring] = $x) | [.[]] | sort_by(.id)[]' "$cur_file" >>"$out_ndjson" || { rm -f "$cur_file"; return 2; }
+        jq -c -s "${JQ_DEDUP_BY_ID}[]" "$cur_file" >>"$out_ndjson" || { rm -f "$cur_file"; return 2; }
       fi
       rm -f "$cur_file"
       return 0
@@ -592,13 +607,20 @@ wait_for_run_job() {
         return 1
       fi
     fi
-    # H3: use reconciled `/jobs` pagination so missed pages never look like a skipped/missing job.
+    # H3 + M-5: use reconciled `/jobs` pagination and fail closed on ambiguous duplicate job names.
     jobs_json=$(GH_API_DEADLINE="$poll_deadline" gh_list_run_jobs_reconciled "$GITHUB_RUN_ID") \
       || jobs_json=""
-    state=$(jq -r --arg name "$job_name" \
-      'first(.[]? | select(.name == $name) | "\(.status) \(.conclusion // "")") // ""' \
-      <<<"${jobs_json:-[]}")
+    state=$(jq -r --arg name "$job_name" '
+      [.[]? | select(.name == $name)] as $matches
+      | if ($matches | length) > 1 then "AMBIGUOUS \($matches | length)"
+        elif ($matches | length) == 1 then "\($matches[0].status) \($matches[0].conclusion // "")"
+        else "" end
+    ' <<<"${jobs_json:-[]}")
     case "$state" in
+      AMBIGUOUS*)
+        echo "::error::Ambiguous workflow jobs: found ${state#AMBIGUOUS } jobs named '$job_name' in run $GITHUB_RUN_ID; failing closed." >&2
+        return 1
+        ;;
       "completed success")
         echo "$job_name succeeded."
         return 0
@@ -671,6 +693,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     --workflow-run) shift; gh_workflow_run "$@" ;;
     --download-bounded) shift; gh_download_bounded "$@" ;;
     --jq) shift; gh_api_jq "$@" ;;
+    --commit-status-state) shift; gh_commit_status_state "$@" ;;
     --list-run-jobs) shift; gh_list_run_jobs_reconciled "$@" ;;
     --list-run-artifacts) shift; gh_list_run_artifacts_reconciled "$@" ;;
     --list-runs-for-sha) shift; gh_list_workflow_runs_for_sha "$@" ;;

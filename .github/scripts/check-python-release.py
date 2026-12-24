@@ -31,6 +31,9 @@ from release_archive import (
     ArchiveSizeLimitError,
     _OPENER,
     _iter_validated_tar,
+    call_with_deadline,
+    cargo_lock_closure_signature,
+    cargo_manifest_path_dep_dirs,
     classify_python_core_wheels,
     fetch_bytes as _shared_fetch_bytes,
     fetch_json as _shared_fetch_json,
@@ -61,42 +64,14 @@ class IncompleteRelease(RuntimeError):
     """One or more required, correctly attested files are not yet on PyPI."""
 
 
-def fetch_bytes(
-    url: str,
-    *,
-    max_bytes: int = MAX_RESPONSE_SIZE,
-    accept: str = "application/octet-stream",
-    timeout: float = 30.0,
-    user_agent: str = "subtensor-release-watcher/1",
-    deadline: float | None = None,
-) -> bytes | None:
-    return _shared_fetch_bytes(
-        url,
-        max_bytes=max_bytes,
-        accept=accept,
-        timeout=timeout,
-        user_agent=user_agent,
-        opener=_OPENER,
-        deadline=deadline,
-    )
+def fetch_bytes(url: str, **kwargs: Any) -> bytes | None:
+    kwargs.setdefault("opener", _OPENER)
+    return _shared_fetch_bytes(url, **kwargs)
 
 
-def fetch_json(
-    url: str,
-    *,
-    timeout: float = 30.0,
-    accept: str = "application/json",
-    user_agent: str = "subtensor-release-watcher/1",
-    deadline: float | None = None,
-) -> dict[str, Any] | None:
-    return _shared_fetch_json(
-        url,
-        timeout=timeout,
-        accept=accept,
-        user_agent=user_agent,
-        opener=_OPENER,
-        deadline=deadline,
-    )
+def fetch_json(url: str, **kwargs: Any) -> dict[str, Any] | None:
+    kwargs.setdefault("opener", _OPENER)
+    return _shared_fetch_json(url, **kwargs)
 
 
 _DEFAULT_FETCH_JSON = fetch_json
@@ -108,11 +83,7 @@ def _call_get_json(
     *,
     deadline: float | None = None,
 ) -> dict[str, Any] | None:
-    if deadline is not None and time.time() >= deadline:
-        raise ApiError("job deadline reached")
-    if get_json is _DEFAULT_FETCH_JSON:
-        return get_json(url, deadline=deadline)
-    return get_json(url)
+    return call_with_deadline(get_json, url, deadline=deadline, default_fn=_DEFAULT_FETCH_JSON, error_cls=ApiError)
 
 
 def _valid_file(entry: object, *, package_type: str) -> bool:
@@ -338,10 +309,11 @@ def check_release(
 # the uploader's workflow commit (manual publication can build another ref).
 # H3: include installed shell completions (sdk/python/pyproject.toml shared-data).
 SDK_SOURCES = ("bittensor/", "completions/")
-# H1: include bittensor-core's local path dependencies (including seed-statement and fips205)
-# and augment dynamically from the packaged Cargo manifests below.
+# H-2: include bittensor-core's embedded guest ELFs (`guests/**`) and local path dependencies
+# (dependencies, build-dependencies, target.*), augmented fail-closed from the shared Cargo closure helper.
 CORE_SOURCES = (
     "sdk/bittensor-core/src/",
+    "sdk/bittensor-core/guests/",
     "sdk/bittensor-core-py/src/",
     "primitives/hashed/src/",
     "support/macros/src/",
@@ -368,74 +340,37 @@ CORE_SDIST_ALLOWED_PREFIXES = (
 _EXTERNAL_VENDOR_PREFIXES = ("vendor/polkadot-sdk/", "vendor/frontier/")
 
 
-def _discover_core_path_deps() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """H1: derive packaged local path dependency prefixes & src/ roots from Cargo manifests."""
-    workspace_deps: dict[str, str] = {}
-    root_cargo = Path("Cargo.toml")
-    if root_cargo.is_file():
-        try:
-            root_data = load_toml_text(root_cargo.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            root_data = {}
-        ws_deps = (root_data.get("workspace") or {}).get("dependencies")
-        if isinstance(ws_deps, dict):
-            for name, spec in ws_deps.items():
-                if isinstance(spec, dict) and isinstance(spec.get("path"), str):
-                    norm = os.path.normpath(spec["path"]).replace("\\", "/")
-                    if norm and not norm.startswith("..") and not norm.startswith("/"):
-                        workspace_deps[name] = norm
-
-    discovered_dirs: set[str] = set()
-    queue = [Path(m) for m in CORE_MANIFESTS if Path(m).is_file()]
-    visited: set[Path] = set()
-    while queue:
-        manifest_path = queue.pop()
-        if manifest_path in visited or not manifest_path.is_file():
-            continue
-        visited.add(manifest_path)
-        try:
-            data = load_toml_text(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        dep_tables: list[dict[str, Any]] = []
-        if isinstance(data.get("dependencies"), dict):
-            dep_tables.append(data["dependencies"])
-        target_tbl = data.get("target")
-        if isinstance(target_tbl, dict):
-            for cfg_tbl in target_tbl.values():
-                if isinstance(cfg_tbl, dict) and isinstance(cfg_tbl.get("dependencies"), dict):
-                    dep_tables.append(cfg_tbl["dependencies"])
-        crate_dir = manifest_path.parent
-        for tbl in dep_tables:
-            for dep_name, spec in tbl.items():
-                if not isinstance(spec, dict):
-                    continue
-                target_rel: str | None = None
-                if isinstance(spec.get("path"), str):
-                    norm = os.path.normpath((crate_dir / spec["path"]).as_posix()).replace("\\", "/")
-                    if norm and not norm.startswith("..") and not norm.startswith("/"):
-                        target_rel = norm
-                elif spec.get("workspace") is True:
-                    ws_key = spec.get("package") if isinstance(spec.get("package"), str) else dep_name
-                    target_rel = workspace_deps.get(ws_key)
-                if target_rel is None or target_rel in discovered_dirs:
-                    continue
-                discovered_dirs.add(target_rel)
-                child_manifest = Path(target_rel) / "Cargo.toml"
-                if child_manifest.is_file():
-                    queue.append(child_manifest)
+def _discover_core_path_deps() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """H-2: derive packaged local path-dep source roots, manifests, and allowed prefixes fail-closed."""
+    root_manifests = [Path(m) for m in CORE_MANIFESTS if Path(m).is_file()]
+    try:
+        discovered_dirs = cargo_manifest_path_dep_dirs(root_manifests)
+    except (OSError, ValueError) as err:
+        raise ApiError(f"failed to resolve bittensor-core Cargo path dependencies: {err}") from err
 
     allowed_prefixes = list(CORE_SDIST_ALLOWED_PREFIXES)
     source_roots = list(CORE_SOURCES)
-    for rel_dir in sorted(discovered_dirs):
+    manifests = list(CORE_MANIFESTS)
+    for rel_dir in discovered_dirs:
         prefix = f"{rel_dir}/"
         if not any(prefix.startswith(existing) for existing in allowed_prefixes):
             allowed_prefixes.append(prefix)
         if not prefix.startswith(_EXTERNAL_VENDOR_PREFIXES):
-            src_prefix = f"{rel_dir}/src/"
-            if src_prefix not in source_roots and (Path(rel_dir) / "src").is_dir():
-                source_roots.append(src_prefix)
-    return tuple(source_roots), tuple(allowed_prefixes)
+            manifest_rel = f"{rel_dir}/Cargo.toml"
+            if manifest_rel not in manifests and Path(manifest_rel).is_file():
+                manifests.append(manifest_rel)
+            for subdir in ("src", "guests"):
+                sub_prefix = f"{rel_dir}/{subdir}/"
+                if sub_prefix not in source_roots and (Path(rel_dir) / subdir).is_dir():
+                    source_roots.append(sub_prefix)
+            build_rs = f"{rel_dir}/build.rs"
+            if build_rs not in source_roots and Path(build_rs).is_file():
+                source_roots.append(build_rs)
+    for root_dir in ("sdk/bittensor-core", "sdk/bittensor-core-py"):
+        build_rs = f"{root_dir}/build.rs"
+        if build_rs not in source_roots and Path(build_rs).is_file():
+            source_roots.append(build_rs)
+    return tuple(source_roots), tuple(manifests), tuple(allowed_prefixes)
 
 
 def _sdist_member_allowed(
@@ -482,9 +417,10 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
     prefix = "sdk/python/" if sdk else ""
     if sdk:
         roots = SDK_SOURCES
+        core_manifests: tuple[str, ...] = ()
         allowed_prefixes = SDK_SDIST_ALLOWED_PREFIXES
     else:
-        roots, allowed_prefixes = _discover_core_path_deps()
+        roots, core_manifests, allowed_prefixes = _discover_core_path_deps()
     sources = (
         subprocess.check_output(
             ["git", "ls-files", "-z", "--", *(prefix + path for path in roots)]
@@ -495,12 +431,14 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
     local = {
         path.removeprefix(prefix): Path(path).read_bytes() for path in sources if path
     }
+    compare_cargo_lock = (not sdk) and Path("Cargo.lock").is_file()
 
     def manifest(data: bytes, path: str) -> dict[str, Any]:
         value = load_toml_text(data.decode())
         if path.endswith("Cargo.toml"):
-            # Maturin can add this metadata to the bindings manifest.
-            value["package"].pop("readme", None)
+            # Maturin can add this metadata to packaged manifests.
+            if isinstance(value.get("package"), dict):
+                value["package"].pop("readme", None)
         elif sdk:
             # L15: reuse shared stable SDK version normalization when inspecting local `.dev0` manifest.
             raw_ver = value["project"]["version"]
@@ -516,7 +454,8 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
             value["tool"]["maturin"].pop("manifest-path", None)
         return value
 
-    manifests = ("pyproject.toml",) if sdk else ("pyproject.toml", *CORE_MANIFESTS)
+    manifests = ("pyproject.toml",) if sdk else ("pyproject.toml", *core_manifests)
+    exact_extract = set(manifests) | ({"Cargo.lock"} if not sdk else set())
     root_name = filename.removesuffix(".tar.gz")
     root = f"{root_name}/"
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
@@ -549,7 +488,7 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
                 if not _sdist_member_allowed(path, sdk=sdk, allowed_prefixes=allowed_prefixes):
                     return False
                 published_files.add(path)
-                if not (path.startswith(roots) or path in manifests):
+                if not (path.startswith(roots) or path in exact_extract):
                     continue
                 if path in published:
                     raise ApiError("invalid member in PyPI source distribution")
@@ -568,6 +507,32 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
             raise ApiError("invalid member in PyPI source distribution") from err
         except ValueError:
             return False
+    # H-2: compare resolved Cargo.lock dependency closure for bittensor-core-py whenever
+    # Cargo.lock is present locally or shipped in the sdist (tolerating workspace-member pruning
+    # while catching ANY version, checksum, source, or build-dep change).
+    shipped_lock_bytes = published.pop("Cargo.lock", None)
+    if compare_cargo_lock or shipped_lock_bytes is not None:
+        if not compare_cargo_lock or shipped_lock_bytes is None:
+            return False
+        bindings_manifest = load_toml_text(Path("sdk/bittensor-core-py/Cargo.toml").read_text(encoding="utf-8"))
+        root_pkg_name = (bindings_manifest.get("package") or {}).get("name")
+        if not isinstance(root_pkg_name, str) or not root_pkg_name:
+            raise ApiError("missing [package].name in sdk/bittensor-core-py/Cargo.toml")
+        try:
+            local_sig = cargo_lock_closure_signature(
+                load_toml_text(Path("Cargo.lock").read_text(encoding="utf-8")), [root_pkg_name]
+            )
+        except (OSError, ValueError) as err:
+            raise ApiError(f"could not resolve local Cargo.lock closure: {err}") from err
+        try:
+            shipped_sig = cargo_lock_closure_signature(
+                load_toml_text(shipped_lock_bytes.decode("utf-8")), [root_pkg_name]
+            )
+        except (UnicodeDecodeError, ValueError):
+            return False
+        if shipped_sig != local_sig:
+            return False
+
     for path in manifests:
         current = (
             "sdk/bittensor-core-py/pyproject.toml"
@@ -576,9 +541,12 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
         )
         if path not in published:
             return False
-        shipped = manifest(published.pop(path), path)
+        try:
+            shipped = manifest(published.pop(path), path)
+        except (UnicodeDecodeError, ValueError):
+            return False
         expected = manifest(Path(current).read_bytes(), path)
-        if path == "sdk/bittensor-core/Cargo.toml":
+        if path.endswith("Cargo.toml"):
             # Cargo omits explicit targets excluded by the crate's package
             # include list. Target paths are relative to this Cargo.toml.
             crate_dir = Path(path).parent

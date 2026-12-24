@@ -141,13 +141,12 @@ case "$context" in
     ;;
 esac
 
-if ! gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/status" >"$workdir/status.json"; then
+# L-13: reuse shared paginated `/commits/{sha}/statuses` lookup across all pages.
+source "$script_dir/gh-api-retry.sh"
+if ! current=$(gh_commit_status_state "$sha" "$context" "${GITHUB_REPOSITORY:-$repo}"); then
   echo "could not read commit statuses; not posting." >&2
   exit 1
 fi
-current=$(jq -r --arg context "$context" \
-  'first(.statuses[] | select(.context == $context) | .state) // ""' \
-  "$workdir/status.json")
 if [ "$current" = "success" ]; then
   echo "Commit status $context is already success. Not posting again."
   exit 0

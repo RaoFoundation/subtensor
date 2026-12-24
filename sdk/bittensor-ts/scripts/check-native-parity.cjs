@@ -240,6 +240,99 @@ function stripRustCommentsAndStrings(source, { blankStrings = true } = {}) {
   return out
 }
 
+// L-11: Evaluate Rust `cfg(...)` boolean predicates in Kleene 3-valued logic under
+// `test = false` (all other predicates UNKNOWN) so `#[cfg(test)]` and `#[cfg(all(test, ...))]`
+// are skipped while `#[cfg(not(test))]`, `#[cfg(any(test, feature = "..."))]`, and
+// `#[cfg(feature = "test")]` are never misclassified as test-only production modules.
+const CFG_TRUE = 1
+const CFG_FALSE = 0
+const CFG_UNKNOWN = -1
+
+function isCfgTestOnly(attr) {
+  const match = /^cfg\s*\(([\s\S]*)\)$/.exec(String(attr ?? '').trim())
+  if (!match) return false
+  const body = match[1]
+  const tokens = []
+  let i = 0
+  while (i < body.length) {
+    const ch = body[i]
+    if (/\s/.test(ch)) { i += 1; continue }
+    if (ch === '(' || ch === ')' || ch === ',' || ch === '=') {
+      tokens.push({ type: ch, value: ch })
+      i += 1
+      continue
+    }
+    if (ch === '"') {
+      let j = i + 1
+      while (j < body.length) {
+        if (body[j] === '\\') { j += 2; continue }
+        if (body[j] === '"') { j += 1; break }
+        j += 1
+      }
+      tokens.push({ type: 'str', value: body.slice(i, j) })
+      i = j
+      continue
+    }
+    if (/[A-Za-z0-9_:]/.test(ch)) {
+      let j = i + 1
+      while (j < body.length && /[A-Za-z0-9_:]/.test(body[j])) j += 1
+      tokens.push({ type: 'ident', value: body.slice(i, j) })
+      i = j
+      continue
+    }
+    return false
+  }
+  let pos = 0
+  function parsePred() {
+    if (pos >= tokens.length || tokens[pos].type !== 'ident') return null
+    const ident = tokens[pos].value
+    pos += 1
+    if (pos < tokens.length && tokens[pos].type === '=') {
+      pos += 1
+      if (pos >= tokens.length || (tokens[pos].type !== 'str' && tokens[pos].type !== 'ident')) return null
+      pos += 1
+      return CFG_UNKNOWN
+    }
+    if (pos < tokens.length && tokens[pos].type === '(') {
+      pos += 1
+      const args = []
+      while (pos < tokens.length && tokens[pos].type !== ')') {
+        const arg = parsePred()
+        if (arg === null) return null
+        args.push(arg)
+        if (pos < tokens.length && tokens[pos].type === ',') {
+          pos += 1
+        } else {
+          break
+        }
+      }
+      if (pos >= tokens.length || tokens[pos].type !== ')') return null
+      pos += 1
+      if (ident === 'not') {
+        if (args.length !== 1) return null
+        if (args[0] === CFG_TRUE) return CFG_FALSE
+        if (args[0] === CFG_FALSE) return CFG_TRUE
+        return CFG_UNKNOWN
+      }
+      if (ident === 'all') {
+        if (args.includes(CFG_FALSE)) return CFG_FALSE
+        if (args.every((v) => v === CFG_TRUE)) return CFG_TRUE
+        return CFG_UNKNOWN
+      }
+      if (ident === 'any') {
+        if (args.includes(CFG_TRUE)) return CFG_TRUE
+        if (args.every((v) => v === CFG_FALSE)) return CFG_FALSE
+        return CFG_UNKNOWN
+      }
+      return CFG_UNKNOWN
+    }
+    return ident === 'test' ? CFG_FALSE : CFG_UNKNOWN
+  }
+  const value = parsePred()
+  if (value === null || pos !== tokens.length) return false
+  return value === CFG_FALSE
+}
+
 // L4: shared Rust line walker unifying attribute accumulation (comment-stripped without naive
 // regexes) and `#[cfg(test)] mod ... { ... }` tracking across binding and core source scans.
 function walkRustNonTestSource(source, onLine) {
@@ -260,7 +353,7 @@ function walkRustNonTestSource(source, onLine) {
       if (line.includes(']')) {
         const full = attrBuffer.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
         pendingAttrs.push(full)
-        if (/^cfg\([^)]*\btest\b/.test(full)) pendingTestMod = true
+        if (isCfgTestOnly(full)) pendingTestMod = true
         attrBuffer = null
       }
       updateRustStack(cleanLine, stack)
@@ -271,7 +364,7 @@ function walkRustNonTestSource(source, onLine) {
       if (line.includes(']')) {
         const attr = rawTrim.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
         pendingAttrs.push(attr)
-        if (/^cfg\([^)]*\btest\b/.test(attr)) pendingTestMod = true
+        if (isCfgTestOnly(attr)) pendingTestMod = true
       } else {
         attrBuffer = rawTrim
       }
@@ -1245,6 +1338,7 @@ const browserWrapperExpected = allowlistedSurface(
     'encryptMlkem768',
     'encrypt_mlkem768',
     'eraBirth',
+    'evaluatePolicy',
     'generateCommitV2',
     'generateExtrinsicProof',
     'getEncryptedCommitment',
@@ -1253,6 +1347,7 @@ const browserWrapperExpected = allowlistedSurface(
     'metadataDigest',
     'mlkemKdfId',
     'multisigAccountId',
+    'policyEvaluate',
     'publicKeyFromSs58',
     'ready',
     'revealRound',
@@ -1453,6 +1548,10 @@ if (require.main === module) {
 }
 
 module.exports = {
+  isCfgTestOnly,
   stripRustCommentsAndStrings,
   parseRustBindingSource,
+  exportedSurface,
+  compareSurface,
+  browserWrapperExpected,
 }

@@ -54,7 +54,7 @@ rm -f sdk/bittensor-ts/*.node
 prepare_args=(--sdk-dir sdk/bittensor-ts --native-dir "$native_dir" --out-dir "$out_dir" --license LICENSE --version "$TS_VERSION" --source-commit "$SOURCE_COMMIT")
 [ -n "${WORKFLOW_COMMIT:-}" ] && prepare_args+=(--workflow-commit "$WORKFLOW_COMMIT")
 node "$scripts_dir/prepare-ts-dist.cjs" "${prepare_args[@]}"
-manifest_sha256=$(node "$scripts_dir/ts-dist-lib.cjs" sha256 "${out_dir}/manifest.json")
+manifest_sha256=$(python3 "$scripts_dir/release_archive.py" digest-file sha256 "${out_dir}/manifest.json")
 
 # 6. Smoke-test clean consumer install (Node + nested-route browser + local registry).
 node "$scripts_dir/smoke-test-ts-tarballs.cjs" \

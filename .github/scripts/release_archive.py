@@ -7,16 +7,17 @@ import hashlib
 import http.client
 import io
 import json
-import itertools
+import os
 import re
 import stat
 import sys
 import tarfile
 import time
 import zipfile
-from collections.abc import Iterator
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -48,27 +49,6 @@ _MAX_MANYLINUX_GLIBC: dict[str, tuple[int, int]] = {
     "aarch64": (2, 28),
 }
 _MACOSX_TAG_RE = re.compile(r"^macosx_(?:[1-9][0-9]*)_(?:0|[1-9][0-9]*)_(x86_64|arm64)$")
-
-_PEP440_FALLBACK_RE = re.compile(
-    r"^\s*"
-    r"(?:(?P<epoch>[0-9]+)!)?"
-    r"(?P<release>[0-9]+(?:\.[0-9]+)*)"
-    r"(?:[-_.]?(?P<pre_l>a|alpha|b|beta|c|rc|pre|preview)[-_.]?(?P<pre_n>[0-9]+)?)?"
-    r"(?:(?:-(?P<post_n1>[0-9]+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?))?"
-    r"(?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]+)?)?"
-    r"\s*$",
-    re.IGNORECASE,
-)
-_PEP440_PRE_RANK = {
-    "a": 0,
-    "alpha": 0,
-    "b": 1,
-    "beta": 1,
-    "c": 2,
-    "rc": 2,
-    "pre": 2,
-    "preview": 2,
-}
 
 EXPECTED_CORE_PLATFORMS = frozenset({
     "linux-x86_64",
@@ -102,14 +82,40 @@ class _NoRedirectHandler(HTTPRedirectHandler):
 _OPENER = build_opener(_NoRedirectHandler())
 
 
-def _remaining_seconds(deadline: float | None, cap: float) -> float:
-    """M11: enforce strict remaining wall-clock budget without extending past deadline."""
+def remaining_seconds(
+    deadline: float | None,
+    cap: float,
+    *,
+    error_cls: type[Exception] = ApiError,
+) -> float:
+    """M11 + L-5: enforce strict remaining wall-clock budget without extending past deadline."""
     if deadline is None:
-        return cap
+        return float(cap)
     rem = deadline - time.time()
     if rem <= 0:
-        raise ApiError("job deadline reached")
-    return min(cap, rem)
+        raise error_cls("job deadline reached")
+    return min(float(cap), rem)
+
+
+def _remaining_seconds(deadline: float | None, cap: float) -> float:
+    return remaining_seconds(deadline, cap, error_cls=ApiError)
+
+
+def call_with_deadline(
+    fn: Callable[..., Any],
+    url: str,
+    *,
+    deadline: float | None = None,
+    default_fn: Callable[..., Any] | None = None,
+    error_cls: type[Exception] = ApiError,
+    **kwargs: Any,
+) -> Any:
+    """L-5: shared deadline-aware wrapper for injectable HTTP fetch callbacks."""
+    if deadline is not None and time.time() >= deadline:
+        raise error_cls("job deadline reached")
+    if default_fn is not None and fn is default_fn:
+        return fn(url, deadline=deadline, **kwargs)
+    return fn(url)
 
 
 def fetch_bytes(
@@ -121,9 +127,10 @@ def fetch_bytes(
     user_agent: str = "subtensor-release-watcher/1",
     opener: Any = None,
     deadline: float | None = None,
+    error_cls: type[Exception] = ApiError,
 ) -> bytes | None:
     # M11 + M13: bound connection setup AND every streaming read strictly by `deadline`.
-    eff_timeout = _remaining_seconds(deadline, float(timeout))
+    eff_timeout = remaining_seconds(deadline, float(timeout), error_cls=error_cls)
     request = Request(url, headers={"Accept": accept, "User-Agent": user_agent})
     active_opener = _OPENER if opener is None else opener
     try:
@@ -136,7 +143,7 @@ def fetch_bytes(
                 if deadline is not None:
                     rem = deadline - time.time()
                     if rem <= 0:
-                        raise ApiError("job deadline reached")
+                        raise error_cls("job deadline reached")
                     if raw_sock is not None and hasattr(raw_sock, "settimeout"):
                         try:
                             raw_sock.settimeout(min(float(timeout), rem))
@@ -144,24 +151,26 @@ def fetch_bytes(
                             pass
                 chunk = read_chunk(min(CHUNK, max_bytes - total + 1))
                 if deadline is not None and time.time() >= deadline:
-                    raise ApiError("job deadline reached")
+                    raise error_cls("job deadline reached")
                 if not chunk:
                     break
                 total += len(chunk)
                 if total > max_bytes:
-                    raise ApiError(f"{url} exceeded the response size limit ({max_bytes} bytes)")
+                    raise error_cls(f"{url} exceeded the response size limit ({max_bytes} bytes)")
                 buf.write(chunk)
             data = buf.getvalue()
     except HTTPError as error:
         if error.code == 404:
             return None
-        raise ApiError(f"{url} returned HTTP {error.code}") from error
-    except ApiError:
+        raise error_cls(f"{url} returned HTTP {error.code}") from error
+    except error_cls:
         raise
+    except ApiError as error:
+        raise error_cls(str(error)) from error
     except (OSError, URLError, http.client.HTTPException) as error:
         if deadline is not None and time.time() >= deadline:
-            raise ApiError("job deadline reached") from error
-        raise ApiError(f"could not fetch {url}: {error}") from error
+            raise error_cls("job deadline reached") from error
+        raise error_cls(f"could not fetch {url}: {error}") from error
     return data
 
 
@@ -173,6 +182,7 @@ def fetch_json(
     user_agent: str = "subtensor-release-watcher/1",
     opener: Any = None,
     deadline: float | None = None,
+    error_cls: type[Exception] = ApiError,
 ) -> dict[str, Any] | None:
     data = fetch_bytes(
         url,
@@ -182,15 +192,16 @@ def fetch_json(
         user_agent=user_agent,
         opener=opener,
         deadline=deadline,
+        error_cls=error_cls,
     )
     if data is None:
         return None
     try:
         value = json.loads(data)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ApiError(f"{url} did not return valid JSON") from error
+        raise error_cls(f"{url} did not return valid JSON") from error
     if not isinstance(value, dict):
-        raise ApiError(f"{url} did not return a JSON object")
+        raise error_cls(f"{url} did not return a JSON object")
     return value
 
 
@@ -266,25 +277,21 @@ def match_installed_rust_toolchain(requested: str, toolchain_list_text: str) -> 
 
 
 def compare_dotted_versions(a: str, b: str) -> int:
-    """L14: strict dotted numeric version comparator using packaging.version.Version when installed."""
+    """L14 + L-10: strict dotted numeric version comparator using packaging.version.Version."""
+    from packaging.version import Version
+
     for v in (a, b):
         if DOTTED_VERSION_RE.fullmatch(v) is None:
             raise ValueError(f"invalid dotted version: {v!r}")
-    try:
-        from packaging.version import Version
-    except ImportError:
-        pa = tuple(int(x) for x in a.split("."))
-        pb = tuple(int(x) for x in b.split("."))
-        for x, y in itertools.zip_longest(pa, pb, fillvalue=0):
-            if x != y:
-                return -1 if x < y else 1
-        return 0
     va, vb = Version(a), Version(b)
     return -1 if va < vb else (1 if va > vb else 0)
 
 
 def read_sdk_core_floor(manifest_path: Path) -> tuple[str, str]:
-    """L14: parse [project].version and bittensor-core lower bound via tomllib + packaging when available."""
+    """L14 + L-10: parse [project].version and bittensor-core lower bound via tomllib + packaging."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
     data = load_toml_text(manifest_path.read_text(encoding="utf-8"))
     project = data.get("project")
     if not isinstance(project, dict):
@@ -295,60 +302,58 @@ def read_sdk_core_floor(manifest_path: Path) -> tuple[str, str]:
         raise ValueError(f"could not parse [project].version from {manifest_path}")
     if not isinstance(deps, list):
         raise ValueError(f"missing [project].dependencies in {manifest_path}")
-    try:
-        from packaging.requirements import Requirement
-    except ImportError:
-        Requirement = None  # type: ignore[assignment]
     for dep in deps:
         if not isinstance(dep, str):
             continue
-        if Requirement is not None:
+        try:
             req = Requirement(dep)
-            if req.name.lower().replace("_", "-") != "bittensor-core":
-                continue
-            for spec in req.specifier:
-                if spec.operator in (">=", "=="):
-                    return ver, spec.version
-        else:
-            m = re.match(r"^\s*bittensor[-_]core\s*(?:>=|==)\s*([^,;\s]+)", dep, re.I)
-            if m:
-                return ver, m.group(1)
+        except InvalidRequirement as err:
+            raise ValueError(f"invalid requirement {dep!r} in {manifest_path}: {err}") from err
+        if canonicalize_name(req.name) != "bittensor-core":
+            continue
+        for spec in req.specifier:
+            if spec.operator in (">=", "=="):
+                return ver, spec.version
     raise ValueError(f"could not parse bittensor-core requirement from {manifest_path}")
 
 
-def _parse_pep440_fallback(version: str) -> tuple[tuple[Any, ...], bool] | None:
-    """M19: canonical PEP 440 sort key and is_prerelease matching packaging.version.Version."""
-    m = _PEP440_FALLBACK_RE.fullmatch(version)
-    if m is None:
+def _wheel_matches_target(
+    filename: str,
+    *,
+    expected_version: str | None,
+    supported_tags: frozenset[Any],
+    requires_python: str | None,
+    python_version: str,
+) -> str | None:
+    """M-7: verify wheel filename, target interpreter tags, and Requires-Python via packaging."""
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+    from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        dist_name, wheel_ver, _build, wheel_tags = parse_wheel_filename(filename)
+    except InvalidWheelFilename:
         return None
-    epoch = int(m.group("epoch") or 0)
-    release_parts = [int(part) for part in m.group("release").split(".")]
-    while len(release_parts) > 1 and release_parts[-1] == 0:
-        release_parts.pop()
-    release = tuple(release_parts)
-
-    pre_l = m.group("pre_l")
-    pre = (_PEP440_PRE_RANK[pre_l.lower()], int(m.group("pre_n") or 0)) if pre_l is not None else None
-    post_n1 = m.group("post_n1")
-    post_l = m.group("post_l")
-    if post_n1 is not None:
-        post = int(post_n1)
-    elif post_l is not None:
-        post = int(m.group("post_n2") or 0)
-    else:
-        post = None
-    dev = int(m.group("dev_n") or 0) if m.group("dev_l") is not None else None
-
-    if pre is None and post is None and dev is not None:
-        pre_key: tuple[int, ...] = (-1, -1)
-    elif pre is None:
-        pre_key = (1, 0)
-    else:
-        pre_key = (0, pre[0], pre[1])
-    post_key = (0, 0) if post is None else (1, post)
-    dev_key = (0, dev) if dev is not None else (1, 0)
-    is_prerelease = (pre is not None) or (dev is not None)
-    return ((epoch, release, pre_key, post_key, dev_key), is_prerelease)
+    if canonicalize_name(dist_name) != "bittensor-core":
+        return None
+    if expected_version is not None:
+        try:
+            if wheel_ver != Version(expected_version):
+                return None
+        except InvalidVersion:
+            return None
+    if not (wheel_tags & supported_tags):
+        return None
+    if requires_python is not None and requires_python != "":
+        if not isinstance(requires_python, str):
+            return None
+        try:
+            spec = SpecifierSet(requires_python)
+        except InvalidSpecifier:
+            return None
+        if not spec.contains(python_version, prereleases=True):
+            return None
+    return str(wheel_ver)
 
 
 def resolve_min_pypi_core_version(
@@ -356,60 +361,264 @@ def resolve_min_pypi_core_version(
     dist_dir: Path,
     *,
     base_url: str = "https://pypi.org",
-    use_packaging: bool = True,
+    target_tags: Iterable[Any] | None = None,
+    python_version: str | None = None,
 ) -> str:
-    """L12 + L14 + M19: resolve lowest binary-wheel-installable bittensor-core >= floor."""
-    available: set[str] = set()
-    for wheel in dist_dir.glob("bittensor_core-*.whl"):
-        parts = wheel.name.split("-")
-        if len(parts) >= 2 and core_platform(wheel.name, parts[1]) is not None:
-            available.add(parts[1])
-    if floor in available:
+    """L12 + L14 + M-7 + L-10: resolve lowest binary-wheel-installable bittensor-core >= floor for this target."""
+    from packaging.tags import sys_tags
+    from packaging.version import InvalidVersion, Version
+
+    supported_tags = frozenset(target_tags) if target_tags is not None else frozenset(sys_tags())
+    py_ver = (
+        python_version
+        if python_version is not None
+        else f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    )
+
+    try:
+        floor_ver = Version(floor)
+    except InvalidVersion:
         return floor
+
+    available: dict[Version, str] = {}
+    for wheel in sorted(dist_dir.glob("bittensor_core-*.whl")):
+        matched = _wheel_matches_target(
+            wheel.name,
+            expected_version=None,
+            supported_tags=supported_tags,
+            requires_python=None,
+            python_version=py_ver,
+        )
+        if matched is not None:
+            available.setdefault(Version(matched), matched)
+    if floor_ver in available:
+        return floor
+
     payload = fetch_json(f"{base_url.rstrip('/')}/pypi/bittensor-core/json", timeout=30)
     if not isinstance(payload, dict) or not isinstance(payload.get("releases"), dict):
         raise ApiError(f"could not read PyPI releases to resolve bittensor-core>={floor}")
     for version, files in payload["releases"].items():
         if not isinstance(files, list):
             continue
-        # L12: require a non-yanked binary cp310-abi3 wheel because check-sdk-core-floor.sh installs
-        # with `--only-binary bittensor-core` (source-only sdist releases are not binary-installable).
+        try:
+            pv = Version(version)
+        except InvalidVersion:
+            continue
+        # L12 + M-7: require a non-yanked binary wheel compatible with the target interpreter's
+        # platform tags AND Requires-Python constraint (check-sdk-core-floor.sh uses --only-binary).
         if any(
             isinstance(f, dict)
             and not f.get("yanked")
             and f.get("packagetype") == "bdist_wheel"
             and isinstance(f.get("filename"), str)
-            and core_platform(f["filename"], version) is not None
+            and _wheel_matches_target(
+                f["filename"],
+                expected_version=version,
+                supported_tags=supported_tags,
+                requires_python=f.get("requires_python"),
+                python_version=py_ver,
+            )
+            is not None
             for f in files
         ):
-            available.add(version)
-    parse_v = _parse_pep440_fallback
-    if use_packaging:
-        try:
-            from packaging.version import InvalidVersion, Version
+            available.setdefault(pv, version)
 
-            def _parse_packaging(v: str) -> tuple[Any, bool] | None:
-                try:
-                    pv = Version(v)
-                    return (pv, pv.is_prerelease)
-                except InvalidVersion:
-                    return None
-
-            parse_v = _parse_packaging
-        except ImportError:
-            pass
-
-    floor_parsed = parse_v(floor)
-    if floor_parsed is None:
-        return floor
-    floor_key, allow_pre = floor_parsed
-    candidates: list[tuple[Any, str]] = []
-    for version in available:
-        pv = parse_v(version)
-        if pv is not None and pv[0] >= floor_key and (allow_pre or not pv[1]):
-            candidates.append((pv[0], version))
+    allow_pre = floor_ver.is_prerelease
+    candidates = [
+        (pv, raw)
+        for pv, raw in available.items()
+        if pv >= floor_ver and (allow_pre or not pv.is_prerelease)
+    ]
     candidates.sort()
     return candidates[0][1] if candidates else floor
+
+
+def cargo_path_inside(path: str, directory: str) -> bool:
+    """H-2: shared path containment check for Cargo workspace/package directories."""
+    return directory == "" or path == directory or path.startswith(directory + "/")
+
+
+def cargo_lock_closure(lock: dict[str, Any], roots: Iterable[str]) -> list[dict[str, Any]]:
+    """H-2: resolve transitive Cargo.lock package closure for `roots`, failing closed on ambiguity."""
+    packages = lock.get("package")
+    if not isinstance(packages, list):
+        raise ValueError("Cargo.lock: missing [[package]] array")
+    by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for package in packages:
+        if not isinstance(package, dict) or not isinstance(package.get("name"), str) or not isinstance(package.get("version"), str):
+            raise ValueError("Cargo.lock: invalid [[package]] entry")
+        by_name[package["name"]].append(package)
+
+    def lookup(spec: str) -> dict[str, Any]:
+        # Cargo writes "name", "name version", or "name version (source)";
+        # it omits the source when unambiguous and always for path packages.
+        name, _, rest = spec.partition(" ")
+        version, _, source = rest.partition(" ")
+        candidates = by_name.get(name, [])
+        if version:
+            candidates = [p for p in candidates if p["version"] == version]
+        if source:
+            candidates = [p for p in candidates if p.get("source") == source.strip("()")]
+        elif len(candidates) > 1:
+            candidates = [p for p in candidates if "source" not in p]
+        if len(candidates) != 1:
+            raise ValueError(f"Cargo.lock: cannot resolve dependency {spec!r} uniquely")
+        return candidates[0]
+
+    seen: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+    stack = [lookup(root) for root in roots]
+    while stack:
+        package = stack.pop()
+        ident = (package["name"], package["version"], package.get("source"))
+        if ident in seen:
+            continue
+        seen[ident] = package
+        deps = package.get("dependencies", ())
+        if not isinstance(deps, (list, tuple)):
+            raise ValueError(f"Cargo.lock: invalid dependencies list for {package['name']}")
+        stack.extend(lookup(dep) for dep in deps)
+    return list(seen.values())
+
+
+def cargo_lock_closure_signature(
+    lock: dict[str, Any], roots: Iterable[str]
+) -> list[tuple[str, str, str | None, str | None, tuple[str, ...]]]:
+    """H-2: canonical sorted lockfile closure signature for comparing full vs sdist-pruned Cargo.lock."""
+    closure = cargo_lock_closure(lock, roots)
+    return sorted(
+        (
+            pkg["name"],
+            pkg["version"],
+            pkg.get("source"),
+            pkg.get("checksum"),
+            tuple(sorted(pkg.get("dependencies", ()))),
+        )
+        for pkg in closure
+    )
+
+
+def cargo_package_manifest(name: str, version: str, manifests: dict[str, dict[str, Any]]) -> str:
+    """H-2: map a path package from Cargo.lock to its unique tracked Cargo.toml manifest."""
+    candidates = [
+        path
+        for path, manifest in manifests.items()
+        if isinstance(manifest.get("package"), dict) and manifest["package"].get("name") == name
+    ]
+    if len(candidates) > 1:
+        candidates = [
+            path
+            for path in candidates
+            if manifests[path]["package"].get("version", "0.0.0") == version
+        ]
+    if len(candidates) != 1:
+        raise ValueError(f"path package {name} {version}: expected one tracked manifest, found {candidates}")
+    return candidates[0]
+
+
+def cargo_manifest_inputs(path: str, manifests: dict[str, dict[str, Any]]) -> set[str]:
+    """H-2: return workspace/package tracked input paths for a Cargo manifest."""
+    directory = os.path.dirname(path)
+    inputs = {directory or "."}
+    # Workspace inheritance (`x.workspace = true`) reads an ancestor manifest.
+    parent = PurePosixPath(directory)
+    while parent != PurePosixPath("."):
+        parent = parent.parent
+        candidate = str(parent / "Cargo.toml") if parent != PurePosixPath(".") else "Cargo.toml"
+        if "workspace" in manifests.get(candidate, {}):
+            inputs.add(candidate)
+    manifest = manifests[path]
+    package = manifest.get("package", {})
+    explicit = [package.get("workspace")]
+    explicit.append(package.get("build") if isinstance(package.get("build"), str) else None)
+    explicit.append(manifest.get("lib", {}).get("path"))
+    for relative in filter(None, explicit):
+        target = os.path.normpath(os.path.join(directory, relative))
+        if not cargo_path_inside(target, directory):
+            inputs.add(target)
+    return inputs
+
+
+def cargo_manifest_path_dep_dirs(
+    root_manifests: Iterable[Path], *, root_dir: Path = Path(".")
+) -> list[str]:
+    """H-2: fail-closed transitive local path-dependency closure across dependencies, build-dependencies, and target.*."""
+    workspace_deps: dict[str, str] = {}
+    root_cargo = root_dir / "Cargo.toml"
+    if root_cargo.is_file():
+        root_data = load_toml_text(root_cargo.read_text(encoding="utf-8"))
+        ws_tbl = root_data.get("workspace")
+        if ws_tbl is not None and not isinstance(ws_tbl, dict):
+            raise ValueError(f"invalid [workspace] table in {root_cargo}")
+        ws_deps = (ws_tbl or {}).get("dependencies")
+        if ws_deps is not None and not isinstance(ws_deps, dict):
+            raise ValueError(f"invalid [workspace.dependencies] table in {root_cargo}")
+        if isinstance(ws_deps, dict):
+            for name, spec in ws_deps.items():
+                if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                    norm = os.path.normpath(spec["path"]).replace("\\", "/")
+                    if not norm or norm == "." or norm.startswith("..") or norm.startswith("/"):
+                        raise ValueError(f"unsafe workspace path dependency {name!r}: {spec['path']!r}")
+                    workspace_deps[name] = norm
+
+    discovered_dirs: set[str] = set()
+    queue: list[Path] = []
+    for m in root_manifests:
+        mp = m if m.is_absolute() else (root_dir / m)
+        if not mp.is_file():
+            raise ValueError(f"missing root Cargo manifest: {m}")
+        queue.append(mp)
+    visited: set[Path] = set()
+    resolved_root = root_dir.resolve()
+    while queue:
+        manifest_path = queue.pop()
+        canon = manifest_path.resolve()
+        if canon in visited:
+            continue
+        visited.add(canon)
+        data = load_toml_text(manifest_path.read_text(encoding="utf-8"))
+        dep_tables: list[dict[str, Any]] = []
+        for section in ("dependencies", "build-dependencies"):
+            tbl = data.get(section)
+            if tbl is not None:
+                if not isinstance(tbl, dict):
+                    raise ValueError(f"invalid [{section}] table in {manifest_path}")
+                dep_tables.append(tbl)
+        target_tbl = data.get("target")
+        if target_tbl is not None:
+            if not isinstance(target_tbl, dict):
+                raise ValueError(f"invalid [target] table in {manifest_path}")
+            for cfg_tbl in target_tbl.values():
+                if not isinstance(cfg_tbl, dict):
+                    continue
+                for section in ("dependencies", "build-dependencies"):
+                    tbl = cfg_tbl.get(section)
+                    if tbl is not None:
+                        if not isinstance(tbl, dict):
+                            raise ValueError(f"invalid [target.*.{section}] table in {manifest_path}")
+                        dep_tables.append(tbl)
+        crate_rel = canon.parent.relative_to(resolved_root).as_posix()
+        for tbl in dep_tables:
+            for dep_name, spec in tbl.items():
+                if not isinstance(spec, dict):
+                    continue
+                target_rel: str | None = None
+                if isinstance(spec.get("path"), str):
+                    joined = spec["path"] if crate_rel == "." else f"{crate_rel}/{spec['path']}"
+                    norm = os.path.normpath(joined).replace("\\", "/")
+                    if not norm or norm == "." or norm.startswith("..") or norm.startswith("/"):
+                        raise ValueError(f"unsafe path dependency {dep_name!r} in {manifest_path}: {spec['path']!r}")
+                    target_rel = norm
+                elif spec.get("workspace") is True:
+                    ws_key = spec.get("package") if isinstance(spec.get("package"), str) else dep_name
+                    target_rel = workspace_deps.get(ws_key)
+                if target_rel is None or target_rel in discovered_dirs:
+                    continue
+                child_manifest = root_dir / target_rel / "Cargo.toml"
+                if not child_manifest.is_file():
+                    raise ValueError(f"missing Cargo.toml for local path dependency {dep_name!r}: {child_manifest}")
+                discovered_dirs.add(target_rel)
+                queue.append(child_manifest)
+    return sorted(discovered_dirs)
 
 
 def core_platform(filename: str, version: str) -> str | None:
@@ -486,11 +695,22 @@ def resolve_ts_targets(package_json: Path | None = None) -> list[dict[str, Any]]
     if package_json is None:
         return list(expected)
     by_triple = {t["triple"]: t for t in expected}
-    triples = json.loads(package_json.read_text(encoding="utf-8")).get("napi", {}).get("targets")
+    try:
+        raw_pkg = json.loads(package_json.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise TargetConfigError(f"Could not read/parse {package_json}: {err}") from err
+    if not isinstance(raw_pkg, dict):
+        raise TargetConfigError(f"Root of {package_json} must be a JSON object")
+    napi = raw_pkg.get("napi")
+    if not isinstance(napi, dict):
+        raise TargetConfigError(f"Missing or non-object napi section in {package_json}")
+    triples = napi.get("targets")
     if not isinstance(triples, list) or not triples:
         raise TargetConfigError(f"Missing napi.targets in {package_json}")
     seen: set[str] = set()
     for triple in triples:
+        if not isinstance(triple, str):
+            raise TargetConfigError(f"Non-string napi target entry {triple!r} in {package_json}")
         target = by_triple.get(triple)
         if target is None:
             raise TargetConfigError(f"Unknown napi target triple {triple!r} in {package_json}")
