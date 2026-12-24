@@ -48,7 +48,9 @@ No job waits for it, so it blocks nothing; signers should check that it is
 green before approving mainnet. A manual dispatch can skip it with
 `skip_srtool_verification`. `publish-deployed-runtime.yml` runs the same
 advisory check: it compares its own build with the artifact that workflow
-publishes and with the code mainnet finalized.
+publishes and with the code mainnet finalized. That workflow starts by itself
+when the release app has merged the source of a runtime that is already live.
+For any other runtime that was deployed outside the train, start it by hand.
 
 ### The signing tool
 
@@ -109,9 +111,10 @@ Every deploy job first compares the built runtime's [`spec_version`](/code/runti
 (`runtime/src/lib.rs`) with what the target chain is running, and **no-ops
 unless the build is newer**. Consequences:
 
-- A merge without a `spec_version` bump builds and then does nothing — this
-  is deliberate, and it's why the Spec Version Check on PRs exists (label
-  `no-spec-version-bump` to opt out knowingly).
+- A merge whose `spec_version` mainnet already runs ends right after the first
+  check, without a build or an approval. That is a merge without a bump — it's
+  why the Spec Version Check on PRs exists (label `no-spec-version-bump` to opt
+  out knowingly) — or a runtime that was deployed outside the train.
 - Stale queued trains are harmless: they no-op at each guard.
 - Rollback is not a concept here — you ship a *newer* fixed version.
 
