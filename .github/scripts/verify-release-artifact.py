@@ -112,6 +112,14 @@ def _verify_identity(
     }
 
 
+def _validate_expected_args(expected_spec: int, expected_commit: str, expected_code_hash: str) -> str:
+    if expected_spec < 0:
+        raise ValidationError("expected spec_version must be non-negative")
+    if SHA_RE.fullmatch(expected_commit) is None:
+        raise ValidationError("expected commit must be a lowercase 40-character hex Git SHA")
+    return _hash(expected_code_hash, "expected code hash")
+
+
 def verify_release_dir(
     release_dir: Path,
     *,
@@ -120,11 +128,7 @@ def verify_release_dir(
     expected_code_hash: str,
 ) -> dict[str, object]:
     """Validate downloaded finalized GitHub release assets against the finalized on-chain runtime."""
-    if expected_spec < 0:
-        raise ValidationError("expected spec_version must be non-negative")
-    if SHA_RE.fullmatch(expected_commit) is None:
-        raise ValidationError("expected commit must be a lowercase 40-byte Git SHA")
-    code_hash = _hash(expected_code_hash, "expected code hash")
+    code_hash = _validate_expected_args(expected_spec, expected_commit, expected_code_hash)
 
     def read_file(name: str, limit: int, *, required: bool = True) -> bytes | None:
         path = release_dir / name
@@ -170,11 +174,7 @@ def verify_archive(
     expected_code_hash: str,
 ) -> dict[str, object]:
     """Validate an Actions artifact zip and return its verified identity."""
-    if expected_spec < 0:
-        raise ValidationError("expected spec_version must be non-negative")
-    if SHA_RE.fullmatch(expected_commit) is None:
-        raise ValidationError("expected commit must be a lowercase 40-byte Git SHA")
-    code_hash = _hash(expected_code_hash, "expected code hash")
+    code_hash = _validate_expected_args(expected_spec, expected_commit, expected_code_hash)
 
     try:
         artifact = zipfile.ZipFile(archive)

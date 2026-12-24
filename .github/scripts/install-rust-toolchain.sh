@@ -36,12 +36,37 @@ done
 
 parse_channel() {
   python3 - "$toolchain_file" <<'PY'
-import sys, tomllib
-with open(sys.argv[1], "rb") as fh:
-    data = tomllib.load(fh)
-ch = (data.get("toolchain") or {}).get("channel")
+import re, sys
+
+path = sys.argv[1]
+try:
+    import tomllib  # Python >= 3.11
+except ModuleNotFoundError:
+    tomllib = None
+
+if tomllib is not None:
+    with open(path, "rb") as fh:
+        data = tomllib.load(fh)
+    ch = (data.get("toolchain") or {}).get("channel")
+else:
+    # L5: fallback for runners with Python < 3.11 (e.g., older ci-docker-heavy images).
+    in_tc, ch = False, None
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("["):
+                in_tc = line.split("#", 1)[0].strip() == "[toolchain]"
+                continue
+            if in_tc:
+                m = re.match(r'^channel\s*=\s*(?:"([^"]+)"|\'([^\']+)\')\s*(?:#.*)?$', line)
+                if m:
+                    ch = m.group(1) or m.group(2)
+                    break
+
 if not isinstance(ch, str) or not ch.strip():
-    sys.exit(f"could not parse toolchain.channel from {sys.argv[1]}")
+    sys.exit(f"could not parse toolchain.channel from {path}")
 print(ch.strip())
 PY
 }

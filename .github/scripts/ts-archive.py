@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import io, json, stat, sys, tarfile, zipfile
+import hashlib, io, json, re, stat, sys, tarfile, zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO
@@ -18,6 +18,49 @@ MAX_MEMBER, MAX_TOTAL, CHUNK = 256 * 1024 * 1024, 512 * 1024 * 1024, 65536
 MAX_ZIP_MEMBER, MAX_ZIP_TOTAL = MAX_MEMBER, MAX_TOTAL
 MAX_ENTRIES = 10_000
 MAX_FILENAME_BYTES = 1024 * 1024
+DIST_TEXT_RE = re.compile(r"^package/dist/.*\.(?:m?js|d\.ts)$")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(CHUNK):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inspect_npm_tarball(src: Path, *, check_main_files: bool = False) -> dict[str, object]:
+    """Single-pass validated tar inspection returning entries, metadata files, and any dangling sourceMappingURLs (L8/L22)."""
+    entries: list[str] = []
+    wanted_text = {"package/package.json"}
+    if check_main_files:
+        wanted_text.update({"package/dist/wasm/package.json", "package/native.cjs"})
+    files: dict[str, str] = {}
+    dangling_source_maps: list[str] = []
+    with tarfile.open(src, "r:gz") as tf:
+        for m, n in _iter_validated_tar(tf, src.name):
+            entries.append(n)
+            if not m.isreg():
+                continue
+            need_text = n in wanted_text or (check_main_files and DIST_TEXT_RE.match(n) is not None)
+            if not need_text:
+                continue
+            fh = tf.extractfile(m)
+            if fh is None:
+                raise ValueError(f"Could not read {n!r} from {src.name}")
+            with fh:
+                text = read_bounded(fh, MAX_MEMBER, label=f"tar entry {n} in {src.name}").decode("utf-8")
+            if n in wanted_text:
+                files[n] = text
+            if check_main_files and DIST_TEXT_RE.match(n) is not None and "sourceMappingURL=" in text:
+                dangling_source_maps.append(n)
+    return {
+        "entries": entries,
+        "packageJson": files.get("package/package.json"),
+        "wasmPackageJson": files.get("package/dist/wasm/package.json"),
+        "nativeCjs": files.get("package/native.cjs"),
+        "danglingSourceMaps": dangling_source_maps,
+    }
 
 
 def copy_bounded(
@@ -150,12 +193,19 @@ def _iter_validated_tar(tf: tarfile.TarFile, base: str) -> Iterator[tuple[tarfil
 
 def main() -> int:
     if len(sys.argv) < 3:
-        raise SystemExit("Usage: ts-archive.py <inspect-tar|read-tar|extract-tar|extract-zip> ...")
+        raise SystemExit("Usage: ts-archive.py <sha256|inspect-tar|inspect-npm-tar|read-tar|extract-tar|extract-zip> ...")
     cmd, src = sys.argv[1], Path(sys.argv[2])
     try:
-        if cmd == "inspect-tar" and len(sys.argv) == 3:
+        if cmd == "sha256" and len(sys.argv) == 3:
+            print(sha256_file(src))
+        elif cmd == "inspect-tar" and len(sys.argv) == 3:
             with tarfile.open(src, "r:gz") as tf:
                 print(json.dumps([n for _, n in _iter_validated_tar(tf, src.name)]))
+        elif cmd == "inspect-npm-tar" and len(sys.argv) in (3, 4):
+            check_main = len(sys.argv) == 4 and sys.argv[3] == "--check-main-files"
+            if len(sys.argv) == 4 and not check_main:
+                raise SystemExit(f"Unknown inspect-npm-tar option: {sys.argv[3]!r}")
+            print(json.dumps(inspect_npm_tarball(src, check_main_files=check_main)))
         elif cmd == "read-tar" and len(sys.argv) == 4:
             target = sys.argv[3]
             payload: bytes | None = None

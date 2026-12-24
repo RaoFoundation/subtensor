@@ -65,7 +65,7 @@ on:
         type: boolean
         default: false
       finalize_only:
-        description: "Finalize a live GitHub release and mainnet mirror only, without triggering or retrying PyPI or npm. The release train sets this."
+        description: "Behave like a scheduled run: finalize a live GitHub release (triggering fallback only for in-scope SDKs not actively published by the train), without forcing manual PyPI/npm retries. The release train sets this."
         type: boolean
         default: false
       retry_target:
@@ -110,6 +110,7 @@ jobs:
       release_needed: ${{ steps.compare.outputs.release_needed }}
       python_needed: ${{ steps.compare.outputs.python_needed }}
       python_verified: ${{ steps.compare.outputs.python_verified }}
+      python_trigger: ${{ steps.compare.outputs.python_trigger }}
       ts_needed: ${{ steps.compare.outputs.ts_needed }}
       pypi_check_error: ${{ steps.compare.outputs.pypi_check_error }}
       ts_check_error: ${{ steps.compare.outputs.ts_check_error }}
@@ -158,6 +159,41 @@ jobs:
           TWEET: ${{ inputs.tweet }}
         run: |
           set -euo pipefail
+          source .github/scripts/gh-api-retry.sh
+
+          # L15: single output writer with safe defaults so no early exit omits any output key.
+          release_needed=false
+          python_needed=false
+          python_verified=false
+          python_trigger=none
+          ts_needed=false
+          ts_artifact_ids=""
+          ts_mode=skip
+          ts_trigger=none
+          ts_cache_updated=false
+          pypi_check_error=false
+          ts_check_error=false
+          train_publishes_python=false
+          train_publishes_ts=false
+          train_deploys_docs=false
+          emit_check_outputs() {
+            {
+              echo "release_needed=$release_needed"
+              echo "python_needed=$python_needed"
+              echo "python_verified=$python_verified"
+              echo "python_trigger=$python_trigger"
+              echo "ts_needed=$ts_needed"
+              echo "ts_artifact_ids=$ts_artifact_ids"
+              echo "ts_mode=$ts_mode"
+              echo "ts_trigger=$ts_trigger"
+              echo "ts_cache_updated=$ts_cache_updated"
+              echo "pypi_check_error=$pypi_check_error"
+              echo "ts_check_error=$ts_check_error"
+              echo "train_publishes_python=$train_publishes_python"
+              echo "train_publishes_ts=$train_publishes_ts"
+              echo "train_deploys_docs=$train_deploys_docs"
+            } >> "$GITHUB_OUTPUT"
+          }
 
           if [ -n "${TARGET_SHA:-}" ] && [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Invalid target_sha input: $TARGET_SHA (expected 40 lowercase hex chars)" >&2
@@ -166,6 +202,15 @@ jobs:
           if [ -n "${TARGET_SPEC:-}" ] && [[ ! "$TARGET_SPEC" =~ ^[0-9]+$ ]]; then
             echo "::error::Invalid target_spec input: $TARGET_SPEC (expected integer spec_version)" >&2
             exit 1
+          fi
+
+          # M5: compute allowed SDK publishers once so retry_target exclusions apply both
+          # before and after release promotion (while schedule & finalize_only=true cover both).
+          python_in_scope=true
+          ts_in_scope=true
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            [ "$RETRY_TARGET" = "ts" ] && python_in_scope=false
+            [ "$RETRY_TARGET" = "python" ] && ts_in_scope=false
           fi
 
           local_spec=$(python3 .github/scripts/check-release-notes.py spec)
@@ -184,15 +229,7 @@ jobs:
 
           if [ "$chain_spec" -gt "$local_spec" ]; then
             echo "Main does not contain the on-chain runtime yet; refusing to publish."
-            echo "release_needed=false" >> "$GITHUB_OUTPUT"
-            echo "python_needed=false" >> "$GITHUB_OUTPUT"
-            echo "python_verified=false" >> "$GITHUB_OUTPUT"
-            echo "ts_needed=false" >> "$GITHUB_OUTPUT"
-            echo "ts_mode=skip" >> "$GITHUB_OUTPUT"
-            echo "ts_trigger=none" >> "$GITHUB_OUTPUT"
-            echo "ts_cache_updated=false" >> "$GITHUB_OUTPUT"
-            echo "pypi_check_error=false" >> "$GITHUB_OUTPUT"
-            echo "ts_check_error=false" >> "$GITHUB_OUTPUT"
+            emit_check_outputs
             exit 0
           fi
           echo "spec_version=$chain_spec" >> "$GITHUB_OUTPUT"
@@ -213,15 +250,7 @@ jobs:
             : ${release_tag:?historical runtime v${chain_spec} has no final GitHub release}
             echo "Historical release $release_tag is complete; Python was handled manually."
             echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
-            echo "release_needed=false" >> "$GITHUB_OUTPUT"
-            echo "python_needed=false" >> "$GITHUB_OUTPUT"
-            echo "python_verified=false" >> "$GITHUB_OUTPUT"
-            echo "ts_needed=false" >> "$GITHUB_OUTPUT"
-            echo "ts_mode=skip" >> "$GITHUB_OUTPUT"
-            echo "ts_trigger=none" >> "$GITHUB_OUTPUT"
-            echo "ts_cache_updated=false" >> "$GITHUB_OUTPUT"
-            echo "pypi_check_error=false" >> "$GITHUB_OUTPUT"
-            echo "ts_check_error=false" >> "$GITHUB_OUTPUT"
+            emit_check_outputs
             exit 0
           fi
 
@@ -232,19 +261,12 @@ jobs:
           # submitting the multisig. Never accept an ambiguously named branch.
           # A runtime deployed outside the train has no tag until
           # publish-deployed-runtime.yml verifies and publishes it.
-          if ! tag_json=$(gh api \
+          if ! tag_json=$(gh_api \
               "repos/$GITHUB_REPOSITORY/git/ref/tags/${release_tag}" 2>/tmp/release-tag.err); then
             if grep -q 'HTTP 404' /tmp/release-tag.err; then
               echo "No ${release_tag} tag: runtime ${chain_spec} was not deployed by the release train."
               echo "Dispatch 'Publish Deployed Runtime' to publish it."
-              echo "release_needed=false" >> "$GITHUB_OUTPUT"
-              echo "python_needed=false" >> "$GITHUB_OUTPUT"
-              echo "ts_needed=false" >> "$GITHUB_OUTPUT"
-              echo "ts_mode=skip" >> "$GITHUB_OUTPUT"
-              echo "ts_trigger=none" >> "$GITHUB_OUTPUT"
-              echo "ts_cache_updated=false" >> "$GITHUB_OUTPUT"
-              echo "pypi_check_error=false" >> "$GITHUB_OUTPUT"
-              echo "ts_check_error=false" >> "$GITHUB_OUTPUT"
+              emit_check_outputs
               exit 0
             fi
             cat /tmp/release-tag.err >&2
@@ -256,7 +278,7 @@ jobs:
           release_sha=$(jq -er '.object.sha' <<<"$tag_json")
           [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "release tag did not resolve to a Git commit"; exit 1; }
-          status=$(gh api \
+          status=$(gh_api \
             "repos/$GITHUB_REPOSITORY/compare/${release_sha}...main" --jq '.status')
           case "$status" in
             ahead|identical) ;;
@@ -267,7 +289,7 @@ jobs:
           release_needed=true
           release_json=""
           release_published_at=""
-          if release_json=$(gh api \
+          if release_json=$(gh_api \
               "repos/$GITHUB_REPOSITORY/releases/tags/${release_tag}" 2>/dev/null); then
             is_draft=$(jq -er \
               '.draft | if type == "boolean" then tostring else error("draft must be boolean") end' \
@@ -287,11 +309,9 @@ jobs:
           fi
 
           # Once final, the independently protected mainnet branch must point
-          # to the tag AND the finalized GitHub release's wasm/metadata assets
-          # must match the exact on-chain finalized runtime code hash (M6)
-          # before any downstream publication is considered.
+          # to the tag before any downstream publication is considered.
           if [ "$release_needed" = false ]; then
-            mainnet_json=$(gh api \
+            mainnet_json=$(gh_api \
               "repos/$GITHUB_REPOSITORY/git/ref/heads/mainnet")
             mainnet_type=$(jq -er '.object.type' <<<"$mainnet_json")
             [ "$mainnet_type" = commit ] \
@@ -299,36 +319,6 @@ jobs:
             mainnet_sha=$(jq -er '.object.sha' <<<"$mainnet_json")
             [ "$release_sha" = "$mainnet_sha" ] \
               || { echo "protected mainnet mirror $mainnet_sha does not match release commit $release_sha"; exit 1; }
-
-            rel_dir=$(mktemp -d)
-            asset_args=()
-            for asset_name in subtensor.wasm subtensor-digest.json pending-release.json deployment.json upgrade-manifest.json; do
-              if jq -e --arg n "$asset_name" '.assets[]? | select(.name == $n)' <<<"$release_json" >/dev/null; then
-                asset_args+=(--pattern "$asset_name")
-              fi
-            done
-            if [ "${#asset_args[@]}" -eq 0 ]; then
-              rm -rf "$rel_dir"
-              echo "finalized release $release_tag has no runtime verification assets"
-              exit 1
-            fi
-            dl_ok=false
-            for _try in 1 2 3; do
-              rm -rf "$rel_dir"/*
-              if gh release download "$release_tag" --repo "$GITHUB_REPOSITORY" "${asset_args[@]}" --dir "$rel_dir"; then
-                dl_ok=true
-                break
-              fi
-              sleep 2
-            done
-            if [ "$dl_ok" != "true" ]; then
-              rm -rf "$rel_dir"
-              echo "failed to download finalized release assets for $release_tag"
-              exit 1
-            fi
-            python3 .github/scripts/verify-release-artifact.py --release-dir "$rel_dir" \
-              --spec "$chain_spec" --commit "$release_sha" --code-hash "$chain_code_hash" >/dev/null
-            rm -rf "$rel_dir"
           fi
 
           # M9: bind automated forced TS retries to the exact release commit/spec so
@@ -345,14 +335,12 @@ jobs:
 
           # Derive Python sdk_version/core_version from the immutable release tag
           # whenever Python publishing, release finalization, or announcements/tweets need them;
-          # skip on pure TS-only retries once already final. When release_needed=false and no
-          # announcements/tweets are requested (L16), record metadata fetch errors in
-          # pypi_check_error instead of aborting independent scheduled npm recovery.
+          # skip on pure TS-only retries once already final.
           fetch_python_versions() {
-            .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
+            gh_api -H "Accept: application/vnd.github.raw+json" \
               "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
               > /tmp/release-sdk-pyproject.toml \
-            && .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
+            && gh_api -H "Accept: application/vnd.github.raw+json" \
               "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
               > /tmp/release-core-pyproject.toml \
             && versions=$(python3 .github/scripts/release-python-versions.py \
@@ -363,12 +351,9 @@ jobs:
 
           sdk_version=""
           core_version=""
-          pypi_check_error=false
-          python_needed=false
-          python_verified=false
           if [ "$release_needed" = true ] || [ "$RETRY_ANNOUNCE" = "true" ] || [ "$ANNOUNCE_DRY_RUN" = "true" ] || [ "$TWEET" = "true" ]; then
             fetch_python_versions
-          elif [ "$RETRY_TARGET" != "ts" ]; then
+          elif [ "$python_in_scope" = "true" ]; then
             if ! fetch_python_versions; then
               echo "::warning::Could not fetch or parse Python pyproject.toml at $release_sha; deferring PyPI check error so independent npm checks still run." >&2
               pypi_check_error=true
@@ -383,7 +368,7 @@ jobs:
             : ${artifact_id:?no artifact matches the immutable tag and finalized runtime}
             echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
           fi
-          if { [ "$RETRY_TARGET" != "ts" ] || [ "$release_needed" = true ]; } && [ -n "$sdk_version" ] && [ -n "$core_version" ]; then
+          if [ "$python_in_scope" = "true" ] && [ -n "$sdk_version" ] && [ -n "$core_version" ]; then
             python_status=0
             python3 .github/scripts/check-python-release.py \
               --sdk-version "$sdk_version" \
@@ -405,18 +390,14 @@ jobs:
           fi
 
           # Derive the TypeScript SDK version and target matrix from the immutable release commit
-          # (skipped on Python-only retries once already final or on a stale target_sha/target_spec dispatch).
+          # (skipped whenever npm is disabled, excluded by retry_target=python, or on a stale target_sha/target_spec dispatch).
           ts_version=""
-          ts_needed=false
-          ts_check_error=false
           ts_artifact_id=""
-          ts_artifact_ids=""
-          ts_cache_updated=false
-          if [ "$ENABLE_NPM_PUBLISH" = "true" ] && [ "$target_mismatch" != "true" ] && { [ "$RETRY_TARGET" != "python" ] || [ "$release_needed" = true ]; }; then
-            if .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
+          if [ "$ENABLE_NPM_PUBLISH" = "true" ] && [ "$target_mismatch" != "true" ] && [ "$ts_in_scope" = "true" ]; then
+            if gh_api -H "Accept: application/vnd.github.raw+json" \
                 "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-ts/package.json?ref=${release_sha}" \
                 > /tmp/release-ts-package.json 2>/tmp/release-ts-package.err; then
-              if ! pkg_info=$(node .github/scripts/ts-dist-lib.cjs inspect-package /tmp/release-ts-package.json --allow-private 2>/tmp/release-ts-inspect.err); then
+              if ! pkg_info=$(python3 .github/scripts/check-ts-release.py --inspect-package /tmp/release-ts-package.json --allow-private 2>/tmp/release-ts-inspect.err); then
                 cat /tmp/release-ts-inspect.err >&2
                 echo "::error::sdk/bittensor-ts/package.json at $release_sha failed inspection; failing closed for TypeScript."
                 ts_check_error=true
@@ -425,33 +406,39 @@ jobs:
                 if [ "$ts_private" != "true" ]; then
                   ts_version=$(jq -er '.version' <<<"$pkg_info")
                   echo "ts_version=$ts_version" >> "$GITHUB_OUTPUT"
-                  .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
-                  ts_cache_dir="$RUNNER_TEMP/ts-attest-cache"
-                  mkdir -p "$ts_cache_dir"
-                  cache_before=$(find "$ts_cache_dir" -maxdepth 1 -type f -name '*.json' -printf '%f:%T@\n' | LC_ALL=C sort)
-                  ts_status=0
-                  python3 .github/scripts/check-ts-release.py \
-                    --version "$ts_version" \
-                    --repository "$GITHUB_REPOSITORY" \
-                    --repository-id "$GITHUB_REPOSITORY_ID" \
-                    --environment mainnet \
-                    --expected-tag latest \
-                    --allow-superseded \
-                    --attestation-cache-dir "$ts_cache_dir" \
-                    --package-json /tmp/release-ts-package.json || ts_status=$?
-                  cache_after=$(find "$ts_cache_dir" -maxdepth 1 -type f -name '*.json' -printf '%f:%T@\n' | LC_ALL=C sort)
-                  [ "$cache_after" != "$cache_before" ] && [ -n "$cache_after" ] && ts_cache_updated=true
-                  if [ "$ts_status" -eq 0 ]; then
-                    echo "Stable TypeScript packages are complete or superseded on npm."
-                    ts_needed=false
-                  elif [ "$ts_status" -eq 1 ]; then
-                    echo "Stable TypeScript npm publication is incomplete; dispatch this workflow to retry it."
-                    ts_needed=true
-                  else
-                    echo "::warning::npm registry could not provide authoritative release state (exit $ts_status)."
+                  # M4: guard cryptography bootstrap so an apt-get outage never aborts finalization or PyPI recovery.
+                  if ! ensure_python_modules cryptography; then
+                    echo "::warning::Failed to ensure python3-cryptography for npm verification; deferring ts_check_error." >&2
                     ts_check_error=true
-                    # Mirror PyPI (H3): during finalization, an unreadable npm counts as incomplete so automatic fallback is never lost.
                     [ "$release_needed" = true ] && ts_needed=true
+                  else
+                    ts_cache_dir="$RUNNER_TEMP/ts-attest-cache"
+                    mkdir -p "$ts_cache_dir"
+                    cache_before=$(find "$ts_cache_dir" -maxdepth 1 -type f -name '*.json' -printf '%f:%T@\n' | LC_ALL=C sort)
+                    ts_status=0
+                    python3 .github/scripts/check-ts-release.py \
+                      --version "$ts_version" \
+                      --repository "$GITHUB_REPOSITORY" \
+                      --repository-id "$GITHUB_REPOSITORY_ID" \
+                      --environment mainnet \
+                      --expected-tag latest \
+                      --allow-superseded \
+                      --attestation-cache-dir "$ts_cache_dir" \
+                      --package-json /tmp/release-ts-package.json || ts_status=$?
+                    cache_after=$(find "$ts_cache_dir" -maxdepth 1 -type f -name '*.json' -printf '%f:%T@\n' | LC_ALL=C sort)
+                    [ "$cache_after" != "$cache_before" ] && [ -n "$cache_after" ] && ts_cache_updated=true
+                    if [ "$ts_status" -eq 0 ]; then
+                      echo "Stable TypeScript packages are complete or superseded on npm."
+                      ts_needed=false
+                    elif [ "$ts_status" -eq 1 ]; then
+                      echo "Stable TypeScript npm publication is incomplete; dispatch this workflow to retry it."
+                      ts_needed=true
+                    else
+                      echo "::warning::npm registry could not provide authoritative release state (exit $ts_status)."
+                      ts_check_error=true
+                      # Mirror PyPI (H3): during finalization, an unreadable npm counts as incomplete so automatic fallback is never lost.
+                      [ "$release_needed" = true ] && ts_needed=true
+                    fi
                   fi
                 else
                   echo "Release commit $release_sha has private sdk/bittensor-ts; skipping npm check."
@@ -470,7 +457,6 @@ jobs:
           # so publish-ts can select the exact build whose SHA-512 matches any already-published packages.
           # Fail closed on GitHub API errors instead of falling through to a fresh rebuild (M3).
           if [ "$ts_needed" = "true" ] && [ "$REBUILD_TS" != "true" ]; then
-            source .github/scripts/gh-api-retry.sh
             found_ids=()
             artifact_lookup_err=false
             if train_runs=$(gh_api_jq \
@@ -511,9 +497,6 @@ jobs:
             fi
           fi
 
-          train_publishes_python=false
-          train_publishes_ts=false
-          train_deploys_docs=false
           if [ "$release_needed" = true ] || [ "$ts_needed" = true ]; then
             train_state=$(.github/scripts/release-train-enactment-state.sh "$release_sha")
             train_publishes_python=$(sed -n 's/^train_publishes_python=//p' <<<"$train_state")
@@ -536,11 +519,11 @@ jobs:
           fi
 
           ts_dispatch_eligible=false
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ] && [ "$target_mismatch" != "true" ] \
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$ts_in_scope" = "true" ] && [ "$target_mismatch" != "true" ] \
               && { [ "$train_publishes_ts" != "true" ] || [ "$FORCE_TS_RETRY" = "true" ]; }; then
             ts_dispatch_eligible=true
           fi
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$ts_in_scope" = "true" ]; then
             if [ "$ENABLE_NPM_PUBLISH" != "true" ]; then
               echo "::notice::TypeScript npm publish skipped: repository variable ENABLE_NPM_PUBLISH is not 'true'."
             elif [ "$target_mismatch" = "true" ]; then
@@ -552,15 +535,24 @@ jobs:
             fi
           fi
 
-          # L13: collapse TS routing into two explicit decision outputs (`ts_mode`, `ts_trigger`)
-          # so downstream `if:` expressions stay short and impossible to drift apart.
-          ts_trigger=none
-          ts_mode=skip
-          if [ "$ENABLE_NPM_PUBLISH" = "true" ] && [ "$ANNOUNCE_DRY_RUN" != "true" ] && [ "$ts_needed" = "true" ] \
+          # M5 + L13 + L15: compute unified publisher triggers once for both Python and TS.
+          # `finalize_only=true` (dispatched by release-train.yml) behaves identically to a
+          # scheduled run: finalizes the release and triggers fallback only for in-scope SDKs
+          # not actively published by the train, without forcing manual retries.
+          if [ "$ANNOUNCE_DRY_RUN" != "true" ] && [ "$python_in_scope" = "true" ] && [ "$python_needed" = "true" ] \
+              && { [ "$release_needed" = "true" ] || [ "$pypi_check_error" != "true" ]; }; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ]; then
+              python_trigger=now
+            elif [ "$release_needed" = "true" ] && [ "$train_publishes_python" != "true" ]; then
+              python_trigger=on_finalize
+            fi
+          fi
+
+          if [ "$ENABLE_NPM_PUBLISH" = "true" ] && [ "$ANNOUNCE_DRY_RUN" != "true" ] && [ "$ts_in_scope" = "true" ] && [ "$target_mismatch" != "true" ] && [ "$ts_needed" = "true" ] \
               && { [ "$release_needed" = "true" ] || [ "$ts_check_error" != "true" ]; }; then
             if [ "$ts_auto_fallback" = "true" ] || [ "$ts_dispatch_eligible" = "true" ]; then
               ts_trigger=now
-            elif [ "$FINALIZE_ONLY" != "true" ] && [ "$release_needed" = "true" ] && [ "$train_publishes_ts" != "true" ]; then
+            elif [ "$release_needed" = "true" ] && [ "$train_publishes_ts" != "true" ]; then
               ts_trigger=on_finalize
             fi
             if [ "$ts_trigger" != "none" ]; then
@@ -572,21 +564,36 @@ jobs:
             fi
           fi
 
-          {
-            echo "release_needed=$release_needed"
-            echo "python_needed=$python_needed"
-            echo "python_verified=$python_verified"
-            echo "ts_needed=$ts_needed"
-            echo "ts_artifact_ids=$ts_artifact_ids"
-            echo "ts_mode=$ts_mode"
-            echo "ts_trigger=$ts_trigger"
-            echo "ts_cache_updated=$ts_cache_updated"
-            echo "pypi_check_error=$pypi_check_error"
-            echo "ts_check_error=$ts_check_error"
-            echo "train_publishes_python=$train_publishes_python"
-            echo "train_publishes_ts=$train_publishes_ts"
-            echo "train_deploys_docs=$train_deploys_docs"
-          } >> "$GITHUB_OUTPUT"
+          # M6 + L2: when release is already final, verify its published wasm/metadata assets
+          # against live mainnet code_hash via shared gh_retry (with timeout) whenever any
+          # downstream publish/announce/tweet job will run (skipping idle cron downloads).
+          if [ "$release_needed" = "false" ] && {
+            [ "$python_trigger" != "none" ] || [ "$ts_mode" != "skip" ] \
+              || [ "$RETRY_ANNOUNCE" = "true" ] || [ "$ANNOUNCE_DRY_RUN" = "true" ] || [ "$TWEET" = "true" ]
+          }; then
+            rel_dir=$(mktemp -d)
+            asset_args=()
+            for asset_name in subtensor.wasm subtensor-digest.json pending-release.json deployment.json upgrade-manifest.json; do
+              if jq -e --arg n "$asset_name" '.assets[]? | select(.name == $n)' <<<"$release_json" >/dev/null; then
+                asset_args+=(--pattern "$asset_name")
+              fi
+            done
+            if [ "${#asset_args[@]}" -eq 0 ]; then
+              rm -rf "$rel_dir"
+              echo "finalized release $release_tag has no runtime verification assets"
+              exit 1
+            fi
+            if ! gh_retry release download "$release_tag" --repo "$GITHUB_REPOSITORY" --clobber "${asset_args[@]}" --dir "$rel_dir"; then
+              rm -rf "$rel_dir"
+              echo "failed to download finalized release assets for $release_tag"
+              exit 1
+            fi
+            python3 .github/scripts/verify-release-artifact.py --release-dir "$rel_dir" \
+              --spec "$chain_spec" --commit "$release_sha" --code-hash "$chain_code_hash" >/dev/null
+            rm -rf "$rel_dir"
+          fi
+
+          emit_check_outputs
 
           # Never exit 2 when release_needed=true or scheduled TS fallback has pending work (M3):
           # let independent jobs finish first and let report-registry-errors surface deferred outages.
@@ -608,11 +615,10 @@ jobs:
                 exit 2
               fi
               pypi_err_rel=false; ts_err_rel=false; has_work=false
-              [ "$pypi_check_error" = "true" ] && [ "$RETRY_TARGET" != "ts" ] && pypi_err_rel=true
-              [ "$ts_check_error" = "true" ] && [ "$RETRY_TARGET" != "python" ] && ts_err_rel=true
+              [ "$pypi_check_error" = "true" ] && [ "$python_in_scope" = "true" ] && pypi_err_rel=true
+              [ "$ts_check_error" = "true" ] && [ "$ts_in_scope" = "true" ] && ts_err_rel=true
               if [ "$RETRY_ANNOUNCE" = "true" ] || [ "$ANNOUNCE_DRY_RUN" = "true" ] || [ "$TWEET" = "true" ] \
-                  || { [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "ts" ] && [ "$python_needed" = "true" ] && [ "$pypi_check_error" != "true" ]; } \
-                  || { [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ] && [ "$ts_needed" = "true" ] && [ "$ts_check_error" != "true" ]; }; then
+                  || [ "$python_trigger" != "none" ] || [ "$ts_mode" != "skip" ]; then
                 has_work=true
               fi
               if { [ "$pypi_err_rel" = "true" ] || [ "$ts_err_rel" = "true" ]; } && [ "$has_work" = "false" ]; then
@@ -784,17 +790,7 @@ jobs:
   check-python-notes:
     name: Check Python release notes
     needs: check
-    if: >-
-      inputs.announce_dry_run != true &&
-      (needs.check.outputs.release_needed == 'true' || needs.check.outputs.pypi_check_error != 'true') &&
-      needs.check.outputs.python_needed == 'true' &&
-      (
-        (github.event_name == 'workflow_dispatch' &&
-         inputs.finalize_only != true &&
-         inputs.retry_target != 'ts') ||
-        (needs.check.outputs.release_needed == 'true' &&
-         needs.check.outputs.train_publishes_python != 'true')
-      )
+    if: needs.check.outputs.python_trigger != 'none'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -836,17 +832,12 @@ jobs:
     if: >-
       always() &&
       !cancelled() &&
-      inputs.announce_dry_run != true &&
-      (needs.check.outputs.release_needed == 'true' || needs.check.outputs.pypi_check_error != 'true') &&
       needs.check-python-notes.result == 'success' &&
-      needs.check.outputs.python_needed == 'true' &&
       (
-        (needs.release.result == 'success' &&
-         needs.release.outputs.finalized == 'true' &&
-         needs.check.outputs.train_publishes_python != 'true') ||
-        (github.event_name == 'workflow_dispatch' &&
-         inputs.finalize_only != true &&
-         inputs.retry_target != 'ts' &&
+        (needs.check.outputs.python_trigger == 'on_finalize' &&
+         needs.release.result == 'success' &&
+         needs.release.outputs.finalized == 'true') ||
+        (needs.check.outputs.python_trigger == 'now' &&
          (needs.release.result == 'success' ||
           (needs.check.outputs.release_needed == 'false' &&
            needs.release.result == 'skipped')))
@@ -880,7 +871,7 @@ jobs:
       - name: Install uv and keep this workflow's scripts
         run: |
           .github/scripts/install-tool.sh uv
-          cp .github/scripts/check-sdk-core-floor.sh .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
+          cp .github/scripts/check-sdk-core-floor.sh .github/scripts/select-stable-dist.py .github/scripts/deploy/sdk-build-requirements.txt "$RUNNER_TEMP/"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -954,12 +945,8 @@ jobs:
         id: digest
         run: |
           set -euo pipefail
-          rm -f dist/SHA256SUMS
-          test -z "$(cd dist && find . -mindepth 1 ! -type f)"
-          (cd dist && find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum) > SHA256SUMS
-          test -s SHA256SUMS
-          mv SHA256SUMS dist/SHA256SUMS
-          echo "sums_sha256=$(sha256sum dist/SHA256SUMS | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          sums_sha256=$(python3 "$RUNNER_TEMP/select-stable-dist.py" --pin dist)
+          echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -1022,19 +1009,7 @@ jobs:
       - name: Verify distribution digests
         env:
           EXPECTED_SUMS_SHA256: ${{ needs.build-python-sdk.outputs.sums_sha256 }}
-        run: |
-          set -euo pipefail
-          test -f dist/SHA256SUMS
-          test -z "$(cd dist && find . -mindepth 1 ! -type f)"
-          actual_sums=$(sha256sum dist/SHA256SUMS | awk '{print $1}')
-          [ "$actual_sums" = "$EXPECTED_SUMS_SHA256" ] \
-            || { echo "::error::dist/SHA256SUMS digest mismatch"; exit 1; }
-          expected_files=$(awk '{print $2}' dist/SHA256SUMS | LC_ALL=C sort)
-          actual_files=$(cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort)
-          [ "$actual_files" = "$expected_files" ] \
-            || { echo "::error::dist/ file set does not match SHA256SUMS"; exit 1; }
-          (cd dist && sha256sum -c SHA256SUMS)
-          rm -f dist/SHA256SUMS
+        run: python3 .github/scripts/select-stable-dist.py --verify dist "$EXPECTED_SUMS_SHA256"
 
       - name: Keep only the expected distribution files
         env:
@@ -1159,8 +1134,11 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # No shared stable-ts-npm concurrency group (which has only 1 pending slot
-    # and drops a 3rd queued run); wait-ts-publish-turn.sh serializes uploads.
+    # No job-level `stable-ts-npm` concurrency group: release-train's enactment
+    # job waits up to 320m and cannot hold a job-level lock without blocking
+    # standalone/watcher publishes or splitting single-click mainnet approval;
+    # wait-ts-publish-turn.sh serializes only the short upload phase across all
+    # 4 npm publishers.
     # npm Trusted Publishing (OIDC). All 5 packages (`@bittensor/sdk` and its 4
     # platform packages) need a one-time `0.0.0-placeholder.0` publish (`--tag
     # placeholder`) plus a trusted-publisher row for watch-mainnet-release.yml

@@ -70,24 +70,31 @@ else
   created_floor="${TS_FALLBACK_START_ISO:-2024-01-01T00:00:00Z}"
 fi
 
-active_runs=$(gh_list_active_workflow_runs "watch-mainnet-release.yml" main)
-window_runs=$(gh_list_workflow_runs_complete "watch-mainnet-release.yml" main "$created_floor" "$upper_bound")
+# H2 + M1: stream both JSON arrays via temp files (never `--argjson` in argv) and
+# assert both inputs are valid JSON arrays before deduplicating.
+active_file=$(mktemp)
+window_file=$(mktemp)
+trap 'rm -f "$active_file" "$window_file"' EXIT
+gh_list_active_workflow_runs "watch-mainnet-release.yml" main >"$active_file"
+gh_list_workflow_runs_complete "watch-mainnet-release.yml" main "$created_floor" "$upper_bound" >"$window_file"
 
-run_rows=$(jq -r -n \
-  --argjson active "$active_runs" \
-  --argjson window "$window_runs" \
+run_rows=$(jq -rs \
   --argjson self "$GITHUB_RUN_ID" \
   --arg tag "$release_tag" \
   --arg pub "$published_at" '
-  ($active + $window) | unique_by(.id)[]
-  | select(.head_branch == "main" and .id != $self)
-  | if .status != "completed" then
-      "active\t\(.id)\t\(.status)\t\(.updated_at // "")"
-    elif (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
-         and ($tag != "" or $pub == "" or (.updated_at // "") >= $pub) then
-      "failed\t\(.id)\t\(.conclusion)\t\(.updated_at // "")"
-    else empty end
-')
+  if length != 2 or (.[0] | type) != "array" or (.[1] | type) != "array" then
+    error("expected two JSON arrays of workflow runs")
+  else
+    (.[0] + .[1]) | unique_by(.id)[]
+    | select(.head_branch == "main" and .id != $self)
+    | if .status != "completed" then
+        "active\t\(.id)\t\(.status)\t\(.updated_at // "")"
+      elif (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+           and ($tag != "" or $pub == "" or (.updated_at // "") >= $pub) then
+        "failed\t\(.id)\t\(.conclusion)\t\(.updated_at // "")"
+      else empty end
+  end
+' "$active_file" "$window_file")
 
 seen=""
 while IFS=$'\t' read -r kind run_id state_val run_updated; do

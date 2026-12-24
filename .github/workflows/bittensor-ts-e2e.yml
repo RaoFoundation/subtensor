@@ -435,24 +435,6 @@ jobs:
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 15
     steps:
-      - name: Verify preinstalled browser
-        run: |
-          set -euo pipefail
-          chrome_bin=""
-          for candidate in "${CHROME_BIN:-}" "${CHROMIUM_BIN:-}" /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /opt/google/chrome/chrome; do
-            [[ "$candidate" == /* ]] || continue
-            if [ -f "$candidate" ] && [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
-              chrome_bin="$candidate"
-              break
-            fi
-          done
-          if [ -z "$chrome_bin" ]; then
-            echo "::error::No runnable preinstalled browser was found in the maintained runner image"
-            exit 1
-          fi
-          "$chrome_bin" --version
-          echo "CHROME_BIN=$chrome_bin" >> "$GITHUB_ENV"
-
       - name: Check-out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -462,6 +444,13 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ts-tests/.nvmrc
+
+      - name: Verify preinstalled browser
+        run: |
+          set -euo pipefail
+          chrome_bin=$(node -e "console.log(require('./sdk/bittensor-ts/scripts/browser-smoke-lib.cjs').findChrome())")
+          "$chrome_bin" --version
+          echo "CHROME_BIN=$chrome_bin" >> "$GITHUB_ENV"
 
       - name: Install bittensor-ts dependencies
         run: npm --prefix sdk/bittensor-ts ci

@@ -7,8 +7,7 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { parseArgs } = require('node:util')
 const {
-  COMMIT_RE, SHA256_RE, createIsolatedNpmContext, isSemverGte, isStrictSemver,
-  resolveTargets, sha256File, validatePublishArgs, verifyManifestAndTarballs,
+  createIsolatedNpmContext, resolveTargets, sha256File, validatePublishArgs, verifyManifestAndTarballs,
 } = require('./ts-dist-lib.cjs')
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
@@ -56,18 +55,18 @@ function parseCli(argv) {
   if (!values['dist-dir'] || !expectedVersion) throw new Error('Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [...]')
   // L5: propagate --python-bin to ts-dist-lib.cjs helpers before delegating validation.
   process.env.PYTHON_BIN = values['python-bin']
-  // L3: delegate version, dist-tag, registry URL, environment default, and repository-id validation to check-ts-release.py.
+  // L3 + L21 + L22: validate version, tag, registry, environment, repository-id, manifest SHA-256, and commits in one Python call.
+  const expectedCommits = values['expected-commit'] ?? []
   const validated = validatePublishArgs({
     version: expectedVersion,
     tag: values.tag ?? null,
     registry: values.registry,
     environment: values.environment ?? null,
     repositoryId: values['repository-id'] ?? null,
+    expectedManifestSha256: values['expected-manifest-sha256'] ?? null,
+    expectedSourceCommit: values['expected-source-commit'] ?? null,
+    expectedCommits,
   })
-  if (values['expected-manifest-sha256'] != null && !SHA256_RE.test(values['expected-manifest-sha256'])) throw new Error('Invalid --expected-manifest-sha256')
-  if (values['expected-source-commit'] != null && !COMMIT_RE.test(values['expected-source-commit'])) throw new Error('Invalid --expected-source-commit')
-  const expectedCommits = values['expected-commit'] ?? []
-  for (const c of expectedCommits) if (!COMMIT_RE.test(c)) throw new Error(`Invalid --expected-commit: ${c}`)
   return {
     distDir: path.resolve(values['dist-dir']), expectedVersion,
     isPrerelease: validated.isPrerelease,
@@ -92,11 +91,11 @@ function checkNpmVersion(args, ctx) {
   if (res.error) throw res.error
   if (res.status !== 0) throw new Error(`npm --version failed (${res.status}): ${(res.stderr || res.stdout || '').trim()}`)
   const versionText = (res.stdout ?? '').trim()
-  if (!isStrictSemver(versionText)) throw new Error(`Could not parse npm version as SemVer 2.0.0: ${versionText}`)
   console.log(`npm CLI version: ${versionText}`)
-  if (!isSemverGte(versionText, '11.5.1') && !args.allowOldNpm) {
-    throw new Error(`npm >= 11.5.1 is required for npm Trusted Publishing (OIDC); found ${versionText}`)
-  }
+  validatePublishArgs({
+    version: args.expectedVersion, tag: args.tag, registry: args.registry,
+    environment: args.environment, npmVersion: versionText, allowOldNpm: args.allowOldNpm,
+  })
 }
 
 function runPreflight(args, { onlyPackage = null, expectPublished = false } = {}) {

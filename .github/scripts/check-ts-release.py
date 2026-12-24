@@ -23,14 +23,14 @@ from urllib.parse import quote, urlsplit
 SCRIPTS_DIR = Path(__file__).resolve().parent
 DIST_LIB_JS = SCRIPTS_DIR / "ts-dist-lib.cjs"
 TARGETS_JSON = SCRIPTS_DIR / "ts-targets.json"
-COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-REPO_ID_RE = re.compile(r"^[0-9]+$")
-TAG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-# npm refuses dist-tags that parse as valid SemVer versions or SemVer ranges (`v1.4`, `1.2.3`, `1.x`, `x`).
-SEMVER_LIKE_TAG_RE = re.compile(r"^v?(?:x(?:\.(?:x|\d+)){0,2}|\d+(?:\.(?:\d+|x)){0,2}(?:[-+].*)?)$", re.I)
+_TARGET_CATALOG = json.loads(TARGETS_JSON.read_text(encoding="utf-8"))
+_PATTERNS = _TARGET_CATALOG["patterns"]
+COMMIT_RE = re.compile(_PATTERNS["commit"])
+SHA256_RE = re.compile(_PATTERNS["sha256"])
+REPO_ID_RE = re.compile(_PATTERNS["repoId"])
+ALLOWED_DIST_TAGS = frozenset({"latest", "next"})
 MAX_SEMVER_LEN = 256
-MAX_SAFE_INT = (1 << 53) - 1
+MAX_DER_UTF8_BYTES = 65535
 _SEMVER_CORE = (
     r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -44,8 +44,8 @@ RC_PUBLISHER_WORKFLOWS = ("release-train.yml",)
 STATEMENT_TYPE, SLSA_PREDICATE = "https://in-toto.io/Statement/v1", "https://slsa.dev/provenance/v1"
 GH_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 OID_DEPLOY_ENV, OID_OIDC_SUB = "1.3.6.1.4.1.57264.1.23", "1.3.6.1.4.1.57264.1.24"
-_TARGET_CATALOG = json.loads(TARGETS_JSON.read_text(encoding="utf-8"))
 MAX_TARBALL_SIZE = int(_TARGET_CATALOG["maxTarballBytes"])
+MAX_DISTRIBUTION_SIZE = int(_TARGET_CATALOG["maxDistributionBytes"])
 MAX_CACHE_ENTRIES = 64
 
 # Anchor HTTP status codes so commit SHAs containing `503`/`429` never trigger transient classification.
@@ -55,10 +55,19 @@ _GH_TRANSIENT_RE = re.compile(
     r"\bHTTP\s+429\b|\b429\s+Too Many Requests\b|rate limit|unknown flag|not logged in|permission denied",
     re.I,
 )
+# M7: strip informational `gh attestation verify` banner lines and match ONLY explicit rejection phrases
+# (never bare nouns like `digest`, `subject`, `issuer`, `predicate`, or `bundle`).
+_GH_BANNER_LINE_RE = re.compile(r"^(?:Loaded\s+(?:digest|\d+\s+attestation)|Fetching\s+|Verifying\s+)", re.I)
 _GH_REJECT_RE = re.compile(
-    r"expected\s+\w+\s+to\s+be|does not match|mismatch|policy\s+evaluation|verification failed|"
-    r"failed to verify|no attestations|no matching|invalid\s+attestation|untrusted|"
-    r"digest|subject|certificate|signature|issuer|signer|source-ref|source-digest|self-hosted|rekor|predicate|bundle",
+    r"expected\s+\S+\s+to\s+be\b|"
+    r"(?:digest|subject|certificate|signature|issuer|signer|source[- ]ref|source[- ]digest|repository|predicate|bundle)\s+"
+    r"(?:mismatch|does not match|verification failed|is invalid|invalid)|"
+    r"policy\s+evaluation\s+failed|verification\s+failed|"
+    r"failed\s+to\s+verify(?:\s+the)?\s+(?:attestation|signature|certificate|bundle|digest|provenance)|"
+    r"no\s+attestations?\s+(?:found|matched|were\s+verified)|no\s+matching\s+(?:attestation|predicate|subject)|"
+    r"invalid\s+(?:attestation|bundle|signature|certificate|predicate)|"
+    r"untrusted\s+(?:signer|issuer|certificate|root)|"
+    r"self-hosted\s+runner(?:s)?\s+(?:are\s+)?(?:not\s+allowed|denied|rejected)",
     re.I,
 )
 
@@ -101,19 +110,12 @@ def parse_strict_semver(
     m = (SEMVER_WITH_BUILD_RE if allow_build else SEMVER_RE).fullmatch(version)
     if not m:
         return None
+    # L10: Python `int` handles arbitrary-precision numeric identifiers (>2^53-1), matching SemVer 2.0.0 / node-semver.
     nums = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-    if any(n > MAX_SAFE_INT for n in nums):
-        return None
     pre_list: list[int | str] = []
     if m.group(4):
         for p in m.group(4).split("."):
-            if p.isdigit():
-                val = int(p)
-                if val > MAX_SAFE_INT:
-                    return None
-                pre_list.append(val)
-            else:
-                pre_list.append(p)
+            pre_list.append(int(p) if p.isdigit() else p)
     return nums[0], nums[1], nums[2], tuple(pre_list)
 
 
@@ -167,19 +169,43 @@ def is_semver_gte(actual: str, minimum: str, *, allow_build: bool = False) -> bo
 
 
 def validate_registry_url(registry: str) -> str:
+    if not isinstance(registry, str) or not registry.strip():
+        raise ValueError(f"invalid or non-HTTPS npm registry URL: {registry!r}")
     base = registry.rstrip("/")
     parts = urlsplit(base)
-    if not parts.netloc or (parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost"))):
+    if (
+        not parts.netloc
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+        or (parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")))
+    ):
         raise ValueError(f"invalid or non-HTTPS npm registry URL: {registry!r}")
     return base
 
 
 def validate_dist_tag(tag: str | None, version: str) -> str:
+    # L3: restrict release dist-tags to the exact supported channels (`latest` for stable, `next` for prerelease).
     is_pre = is_prerelease_semver(version)
     eff = tag if is_pre else (tag if tag is not None else "latest")
-    if not eff or not TAG_RE.fullmatch(eff) or SEMVER_LIKE_TAG_RE.fullmatch(eff) or (is_pre and eff == "latest"):
-        raise ValueError(f"Invalid or disallowed --tag {eff!r} for {version}")
+    if eff not in ALLOWED_DIST_TAGS or (is_pre and eff != "next") or (not is_pre and eff != "latest"):
+        raise ValueError(f"Invalid or disallowed --tag {eff!r} for {version} (expected {'next' if is_pre else 'latest'})")
     return eff
+
+
+def inspect_package_json(pkg_path: Path, *, allow_private: bool = False) -> dict[str, Any]:
+    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    if not isinstance(pkg, dict):
+        raise ValueError(f"{pkg_path} must contain a JSON object")
+    is_private = pkg.get("private") is True
+    if is_private and not allow_private:
+        raise ValueError(f'{pkg_path} has "private": true')
+    ver = pkg.get("version") if isinstance(pkg.get("version"), str) else ""
+    if not is_private and not is_valid_semver(ver, stable_only=True):
+        raise ValueError(f"TS SDK version in {pkg_path} is missing or not stable X.Y.Z: {ver!r}")
+    return {"private": is_private, "version": ver}
 
 
 def default_environment(version: str) -> str:
@@ -236,8 +262,10 @@ def _remaining_timeout(deadline: float | None, cap: int = 30) -> int:
 
 def _run_dist_lib(*args: str, deadline: float | None = None) -> subprocess.CompletedProcess[str]:
     timeout = _remaining_timeout(deadline, 60)
+    # L1: propagate the active Python interpreter so ts-dist-lib.cjs uses the same binary.
+    env = {**os.environ, "PYTHON_BIN": sys.executable}
     try:
-        res = subprocess.run(["node", str(DIST_LIB_JS), *args], capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(["node", str(DIST_LIB_JS), *args], capture_output=True, text=True, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise RegistryError(f"ts-dist-lib.cjs failed to run: {err}") from err
     if res.returncode != 0:
@@ -299,9 +327,9 @@ def _decode_canonical_der_utf8(raw: bytes) -> str:
     else:
         n = raw[1] & 0x7F
         if n not in (1, 2) or 2 + n > len(raw):
-            raise ValueError("invalid DER UTF8String length")
+            raise ValueError(f"invalid DER UTF8String length (max {MAX_DER_UTF8_BYTES} bytes)")
         off, ln = 2 + n, int.from_bytes(raw[2 : 2 + n], "big")
-        if ln < 0x80 or (n == 2 and ln < 0x100):
+        if ln < 0x80 or (n == 2 and ln < 0x100) or ln > MAX_DER_UTF8_BYTES:
             raise ValueError("non-canonical DER UTF8String length")
     if off + ln != len(raw):
         raise ValueError("DER UTF8String length mismatch")
@@ -368,7 +396,8 @@ def verify_bundle_with_gh(
                 raise RegistryError("gh attestation verify returned empty verification result")
             return parsed
         stderr = (res.stderr or res.stdout or "").strip()
-        if _GH_TRANSIENT_RE.search(stderr) or not _GH_REJECT_RE.search(stderr):
+        err_text = "\n".join(line for line in stderr.splitlines() if not _GH_BANNER_LINE_RE.match(line.strip()))
+        if _GH_TRANSIENT_RE.search(stderr) or not _GH_REJECT_RE.search(err_text):
             raise RegistryError(f"gh attestation verify could not complete: {stderr}")
         return None
     finally:
@@ -631,28 +660,90 @@ def _build_policy(
     return Policy(base, repository, repository_id, wfs, env, expected_ref, commits, plats), all_pkgs
 
 
+def _newer_dist_tag(tags: dict[str, Any] | None, tag: str, version: str) -> str | None:
+    """L9: single check for whether dist-tags[tag] holds any strictly newer SemVer version (including prereleases)."""
+    cur = tags.get(tag) if isinstance(tags, dict) else None
+    if isinstance(cur, str) and is_valid_semver(cur, allow_build=True) and compare_semver(cur, version, allow_build=True) > 0:
+        return cur
+    return None
+
+
+def _verify_manifest_fast_python(
+    manifest_path: Path, *, version: str, package_json: Path | None,
+    only_package: str | None, expected_manifest_sha256: str,
+) -> tuple[Path, dict[str, Any]]:
+    """L22: fast-path manifest & tarball digest verification directly in Python without Node<->Python ping-pong."""
+    if not SHA256_RE.fullmatch(expected_manifest_sha256):
+        raise ValueError(f"Invalid expectedManifestSha256: {expected_manifest_sha256}")
+    dist_dir = manifest_path.resolve().parent
+    if (dist_dir / ".npmrc").exists() or (dist_dir / ".npmrc").is_symlink():
+        raise ValueError(f"Refusing to use {dist_dir}: unexpected .npmrc found")
+    raw_manifest = manifest_path.read_bytes()
+    actual_sha = hashlib.sha256(raw_manifest).hexdigest()
+    if actual_sha != expected_manifest_sha256:
+        raise ValueError(f"manifest.json SHA-256 mismatch: expected {expected_manifest_sha256}, got {actual_sha}")
+    manifest = json.loads(raw_manifest.decode("utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("schema") != 1 or not isinstance(manifest.get("packages"), list):
+        raise ValueError("Invalid manifest.json")
+    if manifest.get("version") != version:
+        raise ValueError(f"manifest.json version {manifest.get('version')} != expected {version}")
+    if manifest.get("sourceCommit") is not None and not COMMIT_RE.fullmatch(str(manifest["sourceCommit"])):
+        raise ValueError(f"Invalid manifest.json sourceCommit: {manifest.get('sourceCommit')}")
+    targets = resolve_targets(package_json)
+    specs = [*targets, {"name": "@bittensor/sdk", "platformArchABI": None}]
+    if only_package is not None and not any(s["name"] == only_package for s in specs):
+        raise ValueError(f"Unknown --only-package: {only_package}")
+    pkgs = manifest["packages"]
+    if len(pkgs) != len(specs) or any(not isinstance(p, dict) for p in pkgs) or [p.get("name") for p in pkgs] != [s["name"] for s in specs]:
+        raise ValueError("manifest.json package order mismatch")
+    total_bytes = 0
+    for entry, spec in zip(pkgs, specs):
+        if entry.get("version") != version or entry.get("platformArchABI") != spec["platformArchABI"]:
+            raise ValueError(f"manifest entry {entry.get('name')} version/ABI mismatch")
+        fname = entry.get("filename")
+        if not isinstance(fname, str) or not fname or "/" in fname or "\\" in fname or fname in (".", ".."):
+            raise ValueError(f"Invalid filename in manifest: {fname!r}")
+        bsize = entry.get("bytes")
+        if not isinstance(bsize, int) or isinstance(bsize, bool) or bsize < 0 or bsize > MAX_TARBALL_SIZE:
+            raise ValueError(f"Invalid bytes in manifest for {entry.get('name')}: {bsize!r}")
+        total_bytes += bsize
+        if total_bytes > MAX_DISTRIBUTION_SIZE:
+            raise ValueError(f"Total TS distribution size ({total_bytes} bytes) exceeds limit ({MAX_DISTRIBUTION_SIZE} bytes)")
+        esum = entry.get("sha256")
+        if not isinstance(esum, str) or not SHA256_RE.fullmatch(esum):
+            raise ValueError(f"Invalid sha256 in manifest for {entry.get('name')}: {esum!r}")
+        tgz_path = dist_dir / fname
+        if tgz_path.parent != dist_dir or tgz_path.is_symlink() or not tgz_path.is_file():
+            raise ValueError(f"Refusing non-regular tarball file: {fname}")
+        if tgz_path.stat().st_size != bsize:
+            raise ValueError(f"Size mismatch for {fname}: manifest={bsize}, actual={tgz_path.stat().st_size}")
+        if only_package is not None and entry["name"] != only_package:
+            continue
+        h = hashlib.sha256()
+        with tgz_path.open("rb") as fh:
+            while chunk := fh.read(65536):
+                h.update(chunk)
+        if h.hexdigest() != esum:
+            raise ValueError(f"Checksum mismatch for {fname}: {h.hexdigest()} != {esum}")
+    return dist_dir, manifest
+
+
 def _load_verified_manifest(
     manifest_path: Path, *, version: str, package_json: Path | None,
     only_package: str | None, verified_manifest_sha256: str | None, deadline: float | None,
 ) -> tuple[Path, dict[str, Any]]:
+    if verified_manifest_sha256 is not None:
+        return _verify_manifest_fast_python(
+            manifest_path, version=version, package_json=package_json,
+            only_package=only_package, expected_manifest_sha256=verified_manifest_sha256,
+        )
     dist_dir = manifest_path.resolve().parent
     v_args = [
         "verify-manifest", "--dist-dir", str(dist_dir), "--expected-version", version,
         *(["--package-json", str(package_json)] if package_json else []),
         *(["--only-package", only_package] if only_package else []),
-        *(["--expected-manifest-sha256", verified_manifest_sha256, "--skip-tarball-inspect"] if verified_manifest_sha256 else []),
     ]
     return dist_dir, json.loads(_run_dist_lib(*v_args, deadline=deadline).stdout)
-
-
-def any_package_exists(
-    *, version: str, registry: str = "https://registry.npmjs.org",
-    packages: tuple[str, ...] = PACKAGES, get_json: Callable[..., dict[str, Any] | None] = fetch_json,
-    deadline: float | None = None,
-) -> list[str]:
-    pol, _ = _build_policy(version, allow_prerelease=False, repository="RaoFoundation/subtensor", repository_id=None, environment="mainnet", workflows=None, expected_ref="refs/heads/main", expected_commit=None, registry=registry, package_json=None)
-    enc_ver = quote(version, safe="")
-    return [f"{p}@{version}" for p in packages if _call_get_json(get_json, f"{pol.base}/{quote(p, safe='@')}/{enc_ver}", deadline=deadline) is not None]
 
 
 def check_rc_eligible(
@@ -660,12 +751,7 @@ def check_rc_eligible(
     package_json: Path | None = None, get_json: Callable[..., dict[str, Any] | None] = fetch_json,
     deadline: float | None = None,
 ) -> tuple[bool, str]:
-    """Check whether base `version` is eligible for a new RC on `next` (M4).
-
-    Retains each packument and reuses `_packument_lists_version`:
-    - returns `(False, ...)` if any package has stable `latest > version` or exact `/{pkg}/{version}` exists;
-    - raises `RegistryError` (exit 2) if packument positively lists `version` while exact endpoint returns 404.
-    """
+    """Check whether base `version` is eligible for a new RC on `next` (M4/L9)."""
     pol, all_pkgs = _build_policy(
         version, allow_prerelease=False, repository="RaoFoundation/subtensor", repository_id=None, environment="mainnet",
         workflows=None, expected_ref="refs/heads/main", expected_commit=None,
@@ -677,10 +763,9 @@ def check_rc_eligible(
         enc_pkg = quote(pkg, safe="@")
         pack = _fetch_packument(get_json, f"{pol.base}/{enc_pkg}", deadline=deadline)
         packuments[pkg] = pack
-        tags = _extract_dist_tags(pack, pkg)
-        latest = tags.get("latest") if isinstance(tags, dict) else None
-        if isinstance(latest, str) and is_valid_semver(latest, stable_only=True, allow_build=True) and compare_semver(latest, version, allow_build=True) > 0:
-            return False, f"npm {pkg} dist-tag 'latest' is already {latest}, newer than base version {version}"
+        newer = _newer_dist_tag(_extract_dist_tags(pack, pkg), "latest", version)
+        if newer is not None:
+            return False, f"npm {pkg} dist-tag 'latest' is already {newer}, newer than base version {version}"
     found: list[str] = []
     for pkg in all_pkgs:
         enc_pkg = quote(pkg, safe="@")
@@ -743,8 +828,8 @@ def check_release(
         newer_pkgs: list[tuple[str, str]] = []
         for pkg in all_pkgs:
             tags = _extract_dist_tags(cached_packument(f"{policy.base}/{quote(pkg, safe='@')}"), pkg)
-            latest = tags.get("latest") if isinstance(tags, dict) else None
-            if isinstance(latest, str) and is_valid_semver(latest, stable_only=True, allow_build=True) and compare_semver(latest, version, allow_build=True) > 0:
+            latest = _newer_dist_tag(tags, "latest", version)
+            if latest is not None:
                 if reject_older:
                     raise RegistryError(f"npm {pkg} dist-tag 'latest' is already {latest}, newer than target {version}")
                 newer_pkgs.append((pkg, latest))
@@ -841,8 +926,9 @@ def preflight_manifest(
         packument = _fetch_packument(get_json, f"{policy.base}/{enc_pkg}", deadline=deadline)
         tags = _extract_dist_tags(packument, pkg)
         cur_tag = tags.get(tag) if isinstance(tags, dict) else None
-        if isinstance(cur_tag, str) and is_valid_semver(cur_tag, allow_build=True) and compare_semver(cur_tag, version, allow_build=True) > 0:
-            raise IncompleteRelease(f"refusing to move {pkg} dist-tag {tag!r} backward from newer version {cur_tag} to {version}")
+        newer_tag = _newer_dist_tag(tags, tag, version)
+        if newer_tag is not None:
+            raise IncompleteRelease(f"refusing to move {pkg} dist-tag {tag!r} backward from newer version {newer_tag} to {version}")
         meta = _call_get_json(get_json, f"{policy.base}/{enc_pkg}/{enc_ver}", deadline=deadline)
         if meta is None:
             if _packument_lists_version(packument, version, pkg):
@@ -943,6 +1029,17 @@ def _run_helper_cli(argv: list[str]) -> int | None:
             return 0 if is_semver_gte(a, argv[3]) else 1
         print(f"Unknown or invalid --semver op: {argv[1:]}", file=sys.stderr)
         return 2
+    if argv[0] == "--inspect-package":
+        allow_private = "--allow-private" in argv[1:]
+        pos = [a for a in argv[1:] if not a.startswith("--")]
+        if len(pos) != 1:
+            print("Usage: check-ts-release.py --inspect-package <package.json> [--allow-private]", file=sys.stderr)
+            return 2
+        try:
+            print(json.dumps(inspect_package_json(Path(pos[0]), allow_private=allow_private)))
+            return 0
+        except (ValueError, OSError, json.JSONDecodeError) as err:
+            print(str(err), file=sys.stderr); return 2
     if argv[0] == "--validate-publish-args":
         try:
             payload = json.loads(sys.stdin.read())
@@ -955,6 +1052,21 @@ def _run_helper_cli(argv: list[str]) -> int | None:
             repo_id = payload.get("repositoryId")
             if repo_id is not None and not REPO_ID_RE.fullmatch(repo_id):
                 raise ValueError(f"Invalid --repository-id: {repo_id}")
+            m_sha = payload.get("expectedManifestSha256")
+            if m_sha is not None and not SHA256_RE.fullmatch(m_sha):
+                raise ValueError("Invalid --expected-manifest-sha256")
+            s_commit = payload.get("expectedSourceCommit")
+            if s_commit is not None and not COMMIT_RE.fullmatch(s_commit):
+                raise ValueError("Invalid --expected-source-commit")
+            for c in payload.get("expectedCommits") or ():
+                if not isinstance(c, str) or not COMMIT_RE.fullmatch(c):
+                    raise ValueError(f"Invalid --expected-commit: {c}")
+            npm_ver = payload.get("npmVersion")
+            if npm_ver is not None:
+                if not isinstance(npm_ver, str) or not is_valid_semver(npm_ver):
+                    raise ValueError(f"Could not parse npm version as SemVer 2.0.0: {npm_ver}")
+                if not payload.get("allowOldNpm") and not is_semver_gte(npm_ver, "11.5.1"):
+                    raise ValueError(f"npm >= 11.5.1 is required for npm Trusted Publishing (OIDC); found {npm_ver}")
             print(json.dumps({"tag": tag, "registry": reg, "environment": env, "isPrerelease": is_prerelease_semver(ver)}))
             return 0
         except (ValueError, KeyError, TypeError, json.JSONDecodeError) as err:
@@ -992,7 +1104,7 @@ def main() -> int:
     defaults = {"--repository": "RaoFoundation/subtensor", "--expected-ref": "refs/heads/main", "--tag": "latest", "--registry": "https://registry.npmjs.org"}
     for flag in ("--version", "--repository", "--repository-id", "--environment", "--expected-ref", "--expected-tag", "--expected-manifest", "--package-json", "--preflight-manifest", "--match-published-dir", "--verified-manifest-sha256", "--package", "--tag", "--registry", "--attestation-cache-dir"):
         p.add_argument(flag, required=(flag == "--version"), default=defaults.get(flag))
-    for flag in ("--allow-prerelease", "--allow-superseded", "--reject-older", "--any-exists", "--rc-eligible", "--allow-pending", "--expect-published"):
+    for flag in ("--allow-prerelease", "--allow-superseded", "--reject-older", "--rc-eligible", "--allow-pending", "--expect-published"):
         p.add_argument(flag, action="store_true")
     p.add_argument("--workflow", action="append", default=None)
     p.add_argument("--expected-commit", action="append", default=None)
@@ -1015,12 +1127,6 @@ def main() -> int:
             eligible, reason = check_rc_eligible(version=args.version, registry=args.registry, package_json=common["package_json"], deadline=args.deadline)
             print(reason, file=sys.stdout if eligible else sys.stderr)
             return 0 if eligible else 1
-        if args.any_exists:
-            _, all_pkgs = resolve_packages(common["package_json"])
-            found = any_package_exists(version=args.version, registry=args.registry, packages=all_pkgs, deadline=args.deadline)
-            if found:
-                print(f"found existing npm packages: {', '.join(found)}"); return 0
-            return 1
         if args.match_published_dir:
             rc, _ = _preflight_with_wait(
                 manifest_path=Path(args.match_published_dir) / "manifest.json", tag=args.tag,

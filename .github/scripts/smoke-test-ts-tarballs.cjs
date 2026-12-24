@@ -265,11 +265,17 @@ import * as browser from '@bittensor/sdk/browser'
 assert.equal(typeof browser.initBrowser, 'function')
 assert.equal(typeof browser.evaluatePolicy, 'function')
 assert.equal(typeof browser.Keypair, 'function')
+assert.throws(() => browser.evaluatePolicy('protected.delay', { raw: '1m', block_time: 12 }), /initBrowser/)
+// M8: verify default await initBrowser() + WASM crypto + shared policy evaluation work in plain Node/SSR without native addons!
+await browser.initBrowser()
+const kp = browser.Keypair.fromMnemonic('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
+assert.ok(typeof kp.ss58Address === 'string' && kp.ss58Address.length > 0)
+assert.equal(browser.evaluatePolicy('protected.delay', { raw: '1m', block_time: 12 }), 5)
 `
-    // L10: verify addon-free import works both with `--conditions=browser` AND in plain Node (SSR).
+    // M8 + L10: verify addon-free import AND default initBrowser() work both with `--conditions=browser` AND in plain Node (SSR).
     execFileSync(process.execPath, ['--conditions=browser', '--input-type=module', '-e', checkScript], { cwd: projectDir, stdio: 'inherit' })
     execFileSync(process.execPath, ['--input-type=module', '-e', checkScript], { cwd: projectDir, stdio: 'inherit' })
-    console.log('addon-free @bittensor/sdk/browser import check passed (with and without --conditions=browser)')
+    console.log('addon-free @bittensor/sdk/browser import + initBrowser() check passed (with and without --conditions=browser)')
   } finally {
     fs.rmSync(projectDir, { recursive: true, force: true })
   }

@@ -55,7 +55,14 @@ case "$mode" in
     file "$addon"
     ldd "$addon"
 
-    needed_libs=$(readelf -d "$addon" | sed -nE 's/.*\(NEEDED\).*\[([^]]+)\].*/\1/p')
+    dyn_out=$(readelf -d "$addon")
+    # L7: reject embedded DT_RPATH / DT_RUNPATH so published Linux addons never load libraries from build-host paths.
+    if grep -qE '\((RPATH|RUNPATH)\)' <<<"$dyn_out"; then
+      echo "::error::$addon contains disallowed ELF DT_RPATH/DT_RUNPATH entries"
+      grep -E '\((RPATH|RUNPATH)\)' <<<"$dyn_out" >&2 || true
+      exit 1
+    fi
+    needed_libs=$(sed -nE 's/.*\(NEEDED\).*\[([^]]+)\].*/\1/p' <<<"$dyn_out")
     echo "ELF NEEDED libraries:"
     [ -n "$needed_libs" ] || { echo "::error::could not parse ELF NEEDED libraries from $addon"; exit 1; }
     saw_libc=false

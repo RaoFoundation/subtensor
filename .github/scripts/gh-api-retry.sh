@@ -47,9 +47,10 @@ ensure_python_modules() {
   python3 -c 'import importlib, sys; [importlib.import_module(m) for m in sys.argv[1:]]' "${mods[@]}"
 }
 
-# L6 + L11: bounded retries with per-attempt stderr isolation, immediate stop on
-# HTTP 404, and absolute GH_API_DEADLINE (unix epoch seconds) bounding attempts + sleeps.
-gh_api() {
+# L6 + L11 + L20: bounded retries for any `gh` subcommand with per-attempt stderr
+# isolation, immediate stop on HTTP 404, per-call timeout, and absolute
+# GH_API_DEADLINE (unix epoch seconds) bounding attempts + sleeps.
+gh_retry() {
   local delay="${GH_API_RETRY_DELAY:-2}" api_timeout="${GH_API_TIMEOUT:-60}" dl="${GH_API_DEADLINE:-}"
   local attempt tmp_out tmp_err rc eff_timeout rem sleep_for
   tmp_out=$(mktemp)
@@ -60,7 +61,7 @@ gh_api() {
       rem=$(( dl - $(date +%s) ))
       if [ "$rem" -le 0 ]; then
         rm -f "$tmp_out" "$tmp_err"
-        echo "gh_api: deadline reached before attempt $attempt" >&2
+        echo "gh_retry: deadline reached before attempt $attempt" >&2
         return 124
       fi
       [ "$rem" -lt "$eff_timeout" ] && eff_timeout="$rem"
@@ -69,9 +70,9 @@ gh_api() {
     : >"$tmp_err"
     rc=0
     if command -v timeout >/dev/null 2>&1; then
-      timeout "$eff_timeout" gh api "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
+      timeout "$eff_timeout" gh "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
     else
-      gh api "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
+      gh "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
     fi
     if [ "$rc" -eq 0 ]; then
       cat "$tmp_out"
@@ -110,6 +111,10 @@ gh_api() {
   return "$rc"
 }
 
+gh_api() {
+  gh_retry api "$@"
+}
+
 # Fetch all pages of ENDPOINT (with --paginate --slurp) and run jq with `pages`
 # flattened via `$JQ_PAGES`.
 gh_api_jq() {
@@ -120,37 +125,81 @@ gh_api_jq() {
   jq -r "$@" "${JQ_PAGES} ${filter}" <<<"$raw"
 }
 
-# H1: enumerate all active (non-completed) runs for WORKFLOW on BRANCH by querying
-# active statuses directly (avoids completed cron volume and the 1,000-result cap),
-# failing closed if any active-status query saturates GitHub's 1,000-result limit.
+# M1: deduplicate an NDJSON runs temp file into a JSON array while preserving jq's exit code.
+_gh_dedup_runs_ndjson() {
+  local ndjson="$1" rc=0
+  jq -s 'unique_by(.id)' "$ndjson" || rc=$?
+  rm -f "$ndjson"
+  return "$rc"
+}
+
+# M1 + M2 + L20: validate each page has numeric `total_count` and array `workflow_runs`
+# (failing closed on malformed/unexpected JSON), and distinguish real 1,000-cap saturation
+# from normal pagination count drift (`total_count > returned` while both < 1000).
+_gh_classify_runs_pages() {
+  jq -r "${JQ_PAGES} "'
+    [pages] as $ps
+    | if ($ps | length) == 0 or any($ps[]; type != "object" or (.total_count | type) != "number" or (.workflow_runs | type) != "array") then
+        error("malformed workflow runs response")
+      else
+        ([$ps[].total_count] | max) as $tc
+        | ([$ps[].workflow_runs[]] | length) as $rc
+        | if ($tc >= 1000) or ($rc >= 1000) then "saturated \($tc) \($rc)"
+          elif ($tc > $rc) then "drift \($tc) \($rc)"
+          else "ok \($tc) \($rc)" end
+      end
+  '
+}
+
+_gh_append_branch_runs() {
+  local branch="$1" out_ndjson="$2"
+  jq -c --arg br "$branch" "${JQ_PAGES} pages | .workflow_runs[]? | select(.head_branch == \$br)" >>"$out_ndjson"
+}
+
+# H1 + M1 + M2: enumerate all active (non-completed) runs for WORKFLOW on BRANCH by
+# querying active statuses directly (avoiding completed cron volume and the 1,000-result
+# cap). Retries once on sub-1000 pagination drift; fails closed only on >=1000 saturation.
 gh_list_active_workflow_runs() {
   local wf="${1:?workflow required}" branch="${2:-main}"
-  local st raw rc out_ndjson meta saturated
+  local st ep raw rc out_ndjson meta
   : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
   out_ndjson=$(mktemp)
   for st in in_progress queued waiting pending requested; do
+    ep="repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?branch=${branch}&status=${st}&per_page=100"
     rc=0
-    raw=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?branch=${branch}&status=${st}&per_page=100") || rc=$?
+    raw=$(gh_api --paginate --slurp "$ep") || rc=$?
     if [ "$rc" -ne 0 ]; then
       rm -f "$out_ndjson"
       return "$rc"
     fi
-    meta=$(jq -r "${JQ_PAGES} "'
-      ([pages | .total_count // 0] | max // 0) as $tc
-      | ([pages | .workflow_runs[]?] | length) as $rc
-      | if ($tc > $rc) or ($tc >= 1000) or ($rc >= 1000) then "saturated \($tc) \($rc)" else "ok" end
-    ' <<<"$raw") || { rm -f "$out_ndjson"; return 2; }
+    meta=$(_gh_classify_runs_pages <<<"$raw") || { rm -f "$out_ndjson"; return 2; }
     case "$meta" in
       saturated*)
         echo "::error::Active workflow run query for ${wf} (status=${st}) saturated GitHub REST 1,000-result cap ($meta); failing closed." >&2
         rm -f "$out_ndjson"
         return 2
         ;;
+      drift*)
+        _gh_append_branch_runs "$branch" "$out_ndjson" <<<"$raw" || { rm -f "$out_ndjson"; return 2; }
+        rc=0
+        raw=$(gh_api --paginate --slurp "$ep") || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          rm -f "$out_ndjson"
+          return "$rc"
+        fi
+        meta=$(_gh_classify_runs_pages <<<"$raw") || { rm -f "$out_ndjson"; return 2; }
+        case "$meta" in
+          saturated*)
+            echo "::error::Active workflow run retry for ${wf} (status=${st}) saturated GitHub REST 1,000-result cap ($meta); failing closed." >&2
+            rm -f "$out_ndjson"
+            return 2
+            ;;
+        esac
+        ;;
     esac
-    jq -c --arg br "$branch" "${JQ_PAGES} pages | .workflow_runs[]? | select(.head_branch == \$br)" <<<"$raw" >>"$out_ndjson" || { rm -f "$out_ndjson"; return 2; }
+    _gh_append_branch_runs "$branch" "$out_ndjson" <<<"$raw" || { rm -f "$out_ndjson"; return 2; }
   done
-  jq -s 'unique_by(.id)' "$out_ndjson"
-  rm -f "$out_ndjson"
+  _gh_dedup_runs_ndjson "$out_ndjson"
 }
 
 _iso_to_epoch() {
@@ -161,45 +210,80 @@ _epoch_to_iso() {
   python3 -c 'import datetime, sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
 }
 
+_gh_bisect_runs_window() {
+  local wf="$1" branch="$2" start_ep="$3" end_ep="$4" depth="$5" out_ndjson="$6" meta="$7"
+  local start_iso mid_ep
+  if [ "$start_ep" -ge "$end_ep" ]; then
+    start_iso=$(_epoch_to_iso "$start_ep")
+    echo "::error::Workflow run query for ${wf} at ${start_iso} saturated 1,000-result cap within 1 second ($meta); failing closed." >&2
+    return 2
+  fi
+  mid_ep=$(( (start_ep + end_ep) / 2 ))
+  if [ "$mid_ep" -eq "$start_ep" ]; then
+    _gh_fetch_runs_window "$wf" "$branch" "$start_ep" "$start_ep" $(( depth + 1 )) "$out_ndjson" || return $?
+    _gh_fetch_runs_window "$wf" "$branch" $(( start_ep + 1 )) "$end_ep" $(( depth + 1 )) "$out_ndjson" || return $?
+  else
+    _gh_fetch_runs_window "$wf" "$branch" "$start_ep" "$mid_ep" $(( depth + 1 )) "$out_ndjson" || return $?
+    _gh_fetch_runs_window "$wf" "$branch" "$mid_ep" "$end_ep" $(( depth + 1 )) "$out_ndjson" || return $?
+  fi
+}
+
 _gh_fetch_runs_window() {
   local wf="$1" branch="$2" start_ep="$3" end_ep="$4" depth="$5" out_ndjson="$6"
-  local start_iso end_iso raw rc=0 meta mid_ep
-  if [ "$depth" -gt 24 ]; then
+  local start_iso end_iso probe_ep full_ep probe_raw probe_tc raw rc=0 meta
+  # M2: depth 36 covers >2,100 years down to 1-second granularity (e.g., 2024-01-01..now needs ~27).
+  if [ "$depth" -gt 36 ]; then
     echo "::error::Workflow run interval bisection exceeded max depth for ${wf}; failing closed." >&2
     return 2
   fi
   start_iso=$(_epoch_to_iso "$start_ep")
   end_iso=$(_epoch_to_iso "$end_ep")
-  raw=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?branch=${branch}&per_page=100&created=${start_iso}..${end_iso}") || rc=$?
+  # M2: probe with per_page=1 first to skip empty spans and bisect >=1,000 spans without fetching 10 pages.
+  probe_ep="repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?branch=${branch}&per_page=1&created=${start_iso}..${end_iso}"
+  probe_raw=$(gh_api "$probe_ep") || rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
-  meta=$(jq -r "${JQ_PAGES} "'
-    ([pages | .total_count // 0] | max // 0) as $tc
-    | ([pages | .workflow_runs[]?] | length) as $rc
-    | if ($tc > $rc) or ($tc >= 1000) or ($rc >= 1000) then "saturated \($tc) \($rc)" else "ok" end
-  ' <<<"$raw") || return 2
+  probe_tc=$(jq -r "${JQ_PAGES} "'
+    [pages] as $ps
+    | if ($ps | length) == 0 or any($ps[]; type != "object" or (.total_count | type) != "number") then
+        error("malformed workflow runs probe response")
+      else ([$ps[].total_count] | max) end
+  ' <<<"$probe_raw") || return 2
+  if [ "$probe_tc" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$probe_tc" -ge 1000 ]; then
+    _gh_bisect_runs_window "$wf" "$branch" "$start_ep" "$end_ep" "$depth" "$out_ndjson" "saturated ${probe_tc} probe"
+    return $?
+  fi
+
+  full_ep="repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?branch=${branch}&per_page=100&created=${start_iso}..${end_iso}"
+  raw=$(gh_api --paginate --slurp "$full_ep") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  meta=$(_gh_classify_runs_pages <<<"$raw") || return 2
   case "$meta" in
     saturated*)
-      if [ "$start_ep" -ge "$end_ep" ]; then
-        echo "::error::Workflow run query for ${wf} at ${start_iso} saturated 1,000-result cap within 1 second ($meta); failing closed." >&2
-        return 2
-      fi
-      mid_ep=$(( (start_ep + end_ep) / 2 ))
-      if [ "$mid_ep" -eq "$start_ep" ]; then
-        _gh_fetch_runs_window "$wf" "$branch" "$start_ep" "$start_ep" $(( depth + 1 )) "$out_ndjson" || return $?
-        _gh_fetch_runs_window "$wf" "$branch" $(( start_ep + 1 )) "$end_ep" $(( depth + 1 )) "$out_ndjson" || return $?
-      else
-        _gh_fetch_runs_window "$wf" "$branch" "$start_ep" "$mid_ep" $(( depth + 1 )) "$out_ndjson" || return $?
-        _gh_fetch_runs_window "$wf" "$branch" "$mid_ep" "$end_ep" $(( depth + 1 )) "$out_ndjson" || return $?
-      fi
-      return 0
+      _gh_bisect_runs_window "$wf" "$branch" "$start_ep" "$end_ep" "$depth" "$out_ndjson" "$meta"
+      return $?
+      ;;
+    drift*)
+      _gh_append_branch_runs "$branch" "$out_ndjson" <<<"$raw" || return 2
+      raw=$(gh_api --paginate --slurp "$full_ep") || rc=$?
+      [ "$rc" -eq 0 ] || return "$rc"
+      meta=$(_gh_classify_runs_pages <<<"$raw") || return 2
+      case "$meta" in
+        saturated*)
+          _gh_bisect_runs_window "$wf" "$branch" "$start_ep" "$end_ep" "$depth" "$out_ndjson" "$meta"
+          return $?
+          ;;
+      esac
       ;;
   esac
-  jq -c --arg br "$branch" "${JQ_PAGES} pages | .workflow_runs[]? | select(.head_branch == \$br)" <<<"$raw" >>"$out_ndjson"
+  _gh_append_branch_runs "$branch" "$out_ndjson" <<<"$raw"
 }
 
-# H1: complete workflow-run enumerator across [START_ISO, END_ISO] with frozen
-# upper bound, automatic interval bisection when GitHub's 1,000-result cap is
-# reached, boundary deduplication, and fail-closed error handling.
+# H1 + M1 + M2: complete workflow-run enumerator across [START_ISO, END_ISO] with frozen
+# upper bound, per_page=1 probe + automatic interval bisection when GitHub's 1,000-result
+# cap is reached, boundary deduplication, and fail-closed error handling.
 gh_list_workflow_runs_complete() {
   local wf="${1:?workflow required}" branch="${2:-main}" start_iso="${3:?start iso required}" end_iso="${4:?end iso required}"
   local start_ep end_ep out_ndjson rc=0
@@ -216,8 +300,7 @@ gh_list_workflow_runs_complete() {
     rm -f "$out_ndjson"
     return "$rc"
   fi
-  jq -s 'unique_by(.id)' "$out_ndjson"
-  rm -f "$out_ndjson"
+  _gh_dedup_runs_ndjson "$out_ndjson"
 }
 
 # Single shared verifier for release-train `stable-ts-dist/manifest.json`
@@ -250,6 +333,7 @@ verify_train_manifest_attestation() {
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   set -euo pipefail
   case "${1:-}" in
+    --gh-retry) shift; gh_retry "$@" ;;
     --jq) shift; gh_api_jq "$@" ;;
     --verify-manifest-attestation) shift; verify_train_manifest_attestation "$@" ;;
     --ensure-python-modules) shift; ensure_python_modules "$@" ;;

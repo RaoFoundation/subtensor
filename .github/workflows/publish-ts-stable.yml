@@ -73,7 +73,7 @@ jobs:
             echo "publish-ts-stable only publishes from main (use dry_run=true to test a branch)"
             exit 1
           fi
-          version=$(node .github/scripts/ts-dist-lib.cjs inspect-package sdk/bittensor-ts/package.json | jq -er '.version')
+          version=$(python3 .github/scripts/check-ts-release.py --inspect-package sdk/bittensor-ts/package.json | jq -er '.version')
 
           already=false
           if [ "$DRY_RUN" != "true" ]; then
@@ -140,8 +140,11 @@ jobs:
     if: inputs.dry_run != true && needs.plan.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # No shared stable-ts-npm concurrency group (which has only 1 pending slot
-    # and drops a 3rd queued run); wait-ts-publish-turn.sh serializes uploads.
+    # No job-level `stable-ts-npm` concurrency group: release-train's enactment
+    # job waits up to 320m and cannot hold a job-level lock without blocking
+    # standalone/watcher publishes or splitting single-click mainnet approval;
+    # wait-ts-publish-turn.sh serializes only the short upload phase across all
+    # 4 npm publishers.
     environment: mainnet
     permissions:
       id-token: write

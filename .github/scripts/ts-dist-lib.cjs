@@ -25,9 +25,9 @@ const MAX_DISTRIBUTION_BYTES = TARGET_CATALOG.maxDistributionBytes
 const EXPECTED_TARGETS = TARGET_CATALOG.targets
 const MAX_EXEC_BUFFER = 32 * 1024 * 1024
 
-const SHA256_RE = /^[0-9a-f]{64}$/
-const COMMIT_RE = /^[0-9a-f]{40}$/
-const REPO_ID_RE = /^[0-9]+$/
+const SHA256_RE = new RegExp(TARGET_CATALOG.patterns.sha256)
+const COMMIT_RE = new RegExp(TARGET_CATALOG.patterns.commit)
+const REPO_ID_RE = new RegExp(TARGET_CATALOG.patterns.repoId)
 const SCRUB_ENV_RE = /^(npm_token|node_auth_token|npm_config_|npm_id_token|sigstore_id_token)/i
 const SOURCE_MAP_COMMENT_RE = /\r?\n\/\/# sourceMappingURL=[^\r\n]*\s*$/
 
@@ -64,14 +64,6 @@ const isStrictSemver = (v) => semverPredicate('valid', v)
 const isStableSemver = (v) => semverPredicate('stable', v)
 const isPrereleaseSemver = (v) => semverPredicate('prerelease', v)
 const isSemverGte = (actual, minimum) => semverPredicate('gte', actual, minimum)
-function compareSemver(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') {
-    throw new Error(`Cannot compare non-SemVer versions: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`)
-  }
-  const res = runCheckHelper(['--semver', 'compare', a, b])
-  if (res.status !== 0) throw new Error((res.stderr || res.stdout || `compareSemver exited ${res.status}`).trim())
-  return Number(res.stdout.trim())
-}
 
 function validatePublishArgs(payload) {
   const res = runCheckHelper(['--validate-publish-args'], { input: JSON.stringify(payload) })
@@ -121,14 +113,10 @@ function assertOptionalDependencies(pkg, targets, version, label = 'package.json
 }
 
 function inspectPackage(pkgJsonPath, { allowPrivate = false } = {}) {
-  const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'))
-  const isPrivate = pkg?.private === true
-  if (isPrivate && !allowPrivate) throw new Error(`${pkgJsonPath} has "private": true`)
-  const version = typeof pkg?.version === 'string' ? pkg.version : ''
-  if (!isPrivate && !isStableSemver(version)) {
-    throw new Error(`TS SDK version in ${pkgJsonPath} is missing or not stable X.Y.Z: ${JSON.stringify(version)}`)
-  }
-  return { private: isPrivate, version }
+  const args = ['--inspect-package', pkgJsonPath, ...(allowPrivate ? ['--allow-private'] : [])]
+  const res = runCheckHelper(args)
+  if (res.status !== 0) throw new Error((res.stderr || res.stdout || `inspectPackage failed (${res.status})`).trim())
+  return JSON.parse(res.stdout)
 }
 
 const packageSpecsFor = (targets = EXPECTED_TARGETS) => [...targets, { name: '@bittensor/sdk', platformArchABI: null }]
@@ -207,6 +195,7 @@ function createIsolatedNpmContext(registry, { prefix = 'bittensor-ts-npm-' } = {
 }
 
 const assertSafeTarball = (tgz) => JSON.parse(execFileSync(getPythonBin(), [ARCHIVE_PY, 'inspect-tar', tgz], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER }))
+const inspectNpmTarball = (tgz, { checkMainFiles = false } = {}) => JSON.parse(execFileSync(getPythonBin(), [ARCHIVE_PY, 'inspect-npm-tar', tgz, ...(checkMainFiles ? ['--check-main-files'] : [])], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER }))
 const readTarballFile = (tgz, member) => execFileSync(getPythonBin(), [ARCHIVE_PY, 'read-tar', tgz, member], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
 const extractSafeTarball = (tgz, dest) => execFileSync(getPythonBin(), [ARCHIVE_PY, 'extract-tar', tgz, dest], { stdio: 'inherit' })
 
@@ -283,8 +272,12 @@ function verifyTarball(tarballPath, spec, version, { expectLicense = false, chec
   const base = path.basename(tarballPath)
   const size = fs.statSync(tarballPath).size
   if (size > maxTarballBytes) throw new Error(`${base}: tarball size ${size} exceeds limit (${maxTarballBytes} bytes)`)
-  const entries = assertSafeTarball(tarballPath), entrySet = new Set(entries)
-  const pkg = JSON.parse(readTarballFile(tarballPath, 'package/package.json'))
+  // L8 + L22: single streaming tar pass validates entries, reads metadata/loader, and checks ALL dist JS/MJS/DTS for dangling sourceMappingURL=.
+  const isMain = spec.name === '@bittensor/sdk'
+  const inspected = inspectNpmTarball(tarballPath, { checkMainFiles: isMain })
+  const entries = inspected.entries, entrySet = new Set(entries)
+  if (inspected.packageJson == null) throw new Error(`${base}: missing package/package.json`)
+  const pkg = JSON.parse(inspected.packageJson)
   if (pkg.name !== spec.name || pkg.version !== version) throw new Error(`${base}: metadata ${pkg.name}@${pkg.version} != ${spec.name}@${version}`)
   if (pkg.private) throw new Error(`${base}: package must not have private: true`)
   if ('tag' in pkg) throw new Error(`${base}: package.json must not declare top-level "tag"`)
@@ -293,21 +286,21 @@ function verifyTarball(tarballPath, spec, version, { expectLicense = false, chec
   if (pkg.repository?.url !== EXPECTED_REPOSITORY_URL) throw new Error(`${base}: unexpected repository.url ${JSON.stringify(pkg.repository)}`)
   if (expectLicense && !entrySet.has('package/LICENSE')) throw new Error(`${base}: missing package/LICENSE`)
 
-  if (spec.name === '@bittensor/sdk') {
+  if (isMain) {
     if (checkMainFiles) {
       for (const req of REQUIRED_MAIN_FILES) if (!entrySet.has(req)) throw new Error(`${base}: missing required entry ${req}`)
-      if (JSON.stringify(JSON.parse(readTarballFile(tarballPath, 'package/dist/wasm/package.json'))) !== '{"type":"module"}') {
+      if (inspected.wasmPackageJson == null || JSON.stringify(JSON.parse(inspected.wasmPackageJson)) !== '{"type":"module"}') {
         throw new Error(`${base}: dist/wasm/package.json must be {"type":"module"}`)
       }
-      for (const rel of ['package/dist/index.js', 'package/dist/index.d.ts', 'package/dist/browser.mjs', 'package/dist/browser.d.ts']) {
-        if (readTarballFile(tarballPath, rel).includes('sourceMappingURL=')) throw new Error(`${base}: ${rel} must not contain dangling sourceMappingURL comments`)
+      if (Array.isArray(inspected.danglingSourceMaps) && inspected.danglingSourceMaps.length > 0) {
+        throw new Error(`${base}: dist files must not contain dangling sourceMappingURL comments: ${inspected.danglingSourceMaps.join(', ')}`)
       }
     }
     const stray = entries.filter((e) => e.endsWith('.node') || e.endsWith('.map'))
     if (stray.length > 0) throw new Error(`${base}: must not bundle .node/.map files: ${stray.join(', ')}`)
     assertOptionalDependencies(pkg, targets, version, base)
-    const loader = readTarballFile(tarballPath, 'package/native.cjs')
-    assertLoaderVersionBeforeRequire(loader, targets, version, `${base}: package/native.cjs`)
+    if (inspected.nativeCjs == null) throw new Error(`${base}: missing package/native.cjs`)
+    assertLoaderVersionBeforeRequire(inspected.nativeCjs, targets, version, `${base}: package/native.cjs`)
   } else {
     const bin = `bittensor_sdk.${spec.platformArchABI}.node`
     for (const req of ['package/package.json', 'package/README.md', `package/${bin}`]) {
@@ -324,7 +317,10 @@ function verifyTarball(tarballPath, spec, version, { expectLicense = false, chec
 }
 
 function packDirectory(pkgDir, outDir) {
-  const stdout = execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], { cwd: pkgDir, encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
+  // L8: scrub npm_config_* / auth env vars so host config never alters `npm pack`.
+  const cleanEnv = { ...process.env }
+  for (const key of Object.keys(cleanEnv)) if (SCRUB_ENV_RE.test(key)) delete cleanEnv[key]
+  const stdout = execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], { cwd: pkgDir, env: cleanEnv, encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
   const parsed = JSON.parse(stdout)
   if (!Array.isArray(parsed) || parsed.length !== 1 || typeof parsed[0]?.filename !== 'string') {
     throw new Error(`Unexpected npm pack --json output from ${pkgDir}: ${stdout}`)
@@ -414,15 +410,6 @@ function verifyManifestAndTarballs(
 
 function runCli(argv) {
   const [cmd, ...rest] = argv
-  if (cmd === 'semver') {
-    const [op, a, b] = rest
-    if (op === 'stable') process.exit(isStableSemver(a) ? 0 : 1)
-    if (op === 'valid') process.exit(isStrictSemver(a) ? 0 : 1)
-    if (op === 'prerelease') process.exit(isPrereleaseSemver(a) ? 0 : 1)
-    if (op === 'compare') { console.log(compareSemver(a, b)); return }
-    if (op === 'gte') process.exit(isSemverGte(a, b) ? 0 : 1)
-    throw new Error(`Unknown semver op: ${op}`)
-  }
   if (cmd === 'sha256') {
     if (rest.length !== 1 || !rest[0]) throw new Error('Usage: ts-dist-lib.cjs sha256 <file>')
     console.log(sha256File(rest[0]))
@@ -457,7 +444,7 @@ function runCli(argv) {
     })))
     return
   }
-  throw new Error('Usage: ts-dist-lib.cjs <semver|sha256|inspect-package|targets|verify-manifest> ...')
+  throw new Error('Usage: ts-dist-lib.cjs <sha256|inspect-package|targets|verify-manifest> ...')
 }
 
 if (require.main === module) {
@@ -469,8 +456,8 @@ module.exports = {
   COMMIT_RE, EXPECTED_REPOSITORY_URL, EXPECTED_TARGETS, MAX_DISTRIBUTION_BYTES, MAX_TARBALL_BYTES,
   REPO_ID_RE, REQUIRED_MAIN_FILES, SHA256_RE,
   assertArraysEqual, assertLoaderVersionBeforeRequire, assertOptionalDependencies, assertSafeTarball,
-  assertStrictPublishConfig, collectErrorText, commitStagedFiles, compareSemver, createIsolatedNpmContext,
-  extractSafeTarball, hardenNativeLoader, inspectPackage, isPrereleaseSemver, isSemverGte, isStableSemver,
+  assertStrictPublishConfig, collectErrorText, commitStagedFiles, createIsolatedNpmContext,
+  extractSafeTarball, hardenNativeLoader, inspectNpmTarball, inspectPackage, isPrereleaseSemver, isSemverGte, isStableSemver,
   isStrictSemver, packAndRecord, packDirectory, packageSpecsFor, readTarballFile, resolveTargets,
   resolveTargetsInfo, sha256File, stripSourceMapComments, validatePublishArgs, verifyManifestAndTarballs,
   verifyTarball, writeManifest,

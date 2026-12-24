@@ -64,7 +64,7 @@ name: Release Train
 # without publishing when mainnet moves past this spec or main carries a
 # newer one; all three enactment jobs (`publish-python-on-enactment`,
 # `publish-ts-on-enactment`, `deploy-docs-on-enactment`) run on GitHub-hosted
-# `ubuntu-latest` with `timeout-minutes: 360` (330m enactment wait). When an
+# `ubuntu-latest` with `timeout-minutes: 360` (320m-330m enactment wait). When an
 # upgrade lands later or `publish-ts-on-enactment` exhausts its 345m shared
 # job budget, watch-mainnet-release.yml takes over cleanly.
 #
@@ -806,12 +806,8 @@ jobs:
         id: digest
         run: |
           set -euo pipefail
-          rm -f dist/SHA256SUMS
-          test -z "$(cd dist && find . -mindepth 1 ! -type f)"
-          (cd dist && find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum) > SHA256SUMS
-          test -s SHA256SUMS
-          mv SHA256SUMS dist/SHA256SUMS
-          echo "sums_sha256=$(sha256sum dist/SHA256SUMS | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          sums_sha256=$(python3 .github/scripts/select-stable-dist.py --pin dist)
+          echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sdk-rc-dist
@@ -843,19 +839,7 @@ jobs:
       - name: Verify rc distribution digests
         env:
           EXPECTED_SUMS_SHA256: ${{ needs.build-sdk-rc.outputs.sums_sha256 }}
-        run: |
-          set -euo pipefail
-          test -f dist/SHA256SUMS
-          test -z "$(cd dist && find . -mindepth 1 ! -type f)"
-          actual_sums=$(sha256sum dist/SHA256SUMS | awk '{print $1}')
-          [ "$actual_sums" = "$EXPECTED_SUMS_SHA256" ] \
-            || { echo "::error::dist/SHA256SUMS digest mismatch"; exit 1; }
-          expected_files=$(awk '{print $2}' dist/SHA256SUMS | LC_ALL=C sort)
-          actual_files=$(cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort)
-          [ "$actual_files" = "$expected_files" ] \
-            || { echo "::error::dist/ file set does not match SHA256SUMS"; exit 1; }
-          (cd dist && sha256sum -c SHA256SUMS)
-          rm -f dist/SHA256SUMS
+        run: python3 .github/scripts/select-stable-dist.py --verify dist "$EXPECTED_SUMS_SHA256"
       # PEP 740 provenance: sign every dist with this job's OIDC identity
       # (must match the trusted publisher, so it runs here rather than in
       # build-core-wheels.yml). uv publish uploads the resulting
@@ -1077,6 +1061,7 @@ jobs:
     outputs:
       needed: ${{ steps.plan.outputs.needed }}
       rc_needed: ${{ steps.plan.outputs.rc_needed }}
+      rc_check_error: ${{ steps.plan.outputs.rc_check_error }}
       version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -1095,11 +1080,12 @@ jobs:
           ENABLE_NPM_RC: ${{ vars.ENABLE_NPM_RC == 'true' }}
         run: |
           set -euo pipefail
-          pkg_info=$(node .github/scripts/ts-dist-lib.cjs inspect-package sdk/bittensor-ts/package.json --allow-private)
+          pkg_info=$(python3 .github/scripts/check-ts-release.py --inspect-package sdk/bittensor-ts/package.json --allow-private)
           is_private=$(jq -er '.private | tostring' <<<"$pkg_info")
           version=$(jq -r '.version' <<<"$pkg_info")
           needed=false
           rc_needed=false
+          rc_check_error=false
           if [ "$ENABLE_NPM_PUBLISH" != "true" ] && [ "$ENABLE_NPM_RC" != "true" ]; then
             echo "ENABLE_NPM_PUBLISH and ENABLE_NPM_RC are not 'true'; skipping npm TS SDK build."
           elif [ "$is_private" = "true" ]; then
@@ -1128,6 +1114,7 @@ jobs:
                 if [ "$ENABLE_NPM_RC" = "true" ]; then
                   # Never ship an RC on `next` if any package already exists at this base version
                   # or already has a strictly newer stable version on `latest` (M1).
+                  # M3: preserve a valid stable plan if the RC check hits a transient error (exit 2).
                   rc_status=0
                   python3 .github/scripts/check-ts-release.py \
                     --version "$version" \
@@ -1138,18 +1125,39 @@ jobs:
                   elif [ "$rc_status" -eq 1 ]; then
                     echo "::warning::Skipping npm RC channel for @bittensor/sdk $version (base version exists or a newer stable version is already on latest)."
                   else
-                    exit "$rc_status"
+                    echo "::warning::npm RC eligibility check failed (exit $rc_status); deferring RC check error so stable TS planning proceeds."
+                    rc_check_error=true
                   fi
                 fi
               fi
             fi
           fi
-          echo "spec $SPEC: @bittensor/sdk $version, needed=$needed, rc_needed=$rc_needed"
+          echo "spec $SPEC: @bittensor/sdk $version, needed=$needed, rc_needed=$rc_needed, rc_check_error=$rc_check_error"
           {
             echo "needed=$needed"
             echo "rc_needed=$rc_needed"
+            echo "rc_check_error=$rc_check_error"
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
+          if [ "$rc_check_error" = "true" ] && [ "$needed" != "true" ]; then
+            echo "::error::npm RC eligibility check failed and no stable TS build is scheduled."
+            exit 2
+          fi
+
+  # M3: surface a deferred RC eligibility error without blocking stable TS builds or propose-mainnet.
+  report-ts-rc-error:
+    name: Report TypeScript RC plan error
+    needs: [stable-ts-plan]
+    if: needs.stable-ts-plan.outputs.rc_check_error == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fail on deferred npm RC eligibility error
+        run: |
+          echo "::error::npm RC eligibility check failed during stable-ts-plan; stable TypeScript planning was allowed to proceed."
+          exit 2
 
   build-ts-native-stable:
     name: Build bittensor-ts native addons
@@ -1283,6 +1291,7 @@ jobs:
     concurrency:
       group: testnet-ts-npm
       cancel-in-progress: false
+      queue: max
     environment: testnet
     timeout-minutes: 30
     permissions:
@@ -1979,11 +1988,11 @@ jobs:
     # publish within 2 days).
     environment: mainnet
     timeout-minutes: 360
-    # No concurrency lock on this job (matching publish-python-on-enactment):
-    # holding stable-ts-npm across the 5.5h wait would block standalone/watcher
-    # publishes, split the single mainnet approval, or drop handoffs on a 3rd
-    # queued run. Instead, `wait-ts-publish-turn.sh` serializes only the short
-    # npm upload phase deterministically across all three stable workflows.
+    # No job-level `stable-ts-npm` concurrency lock on this job (matching
+    # publish-python-on-enactment): holding a job-level concurrency group across
+    # the 320m enactment wait would block standalone/watcher publishes for hours
+    # or split the single mainnet approval. Instead, `wait-ts-publish-turn.sh`
+    # serializes only the short npm upload phase across all 4 npm publishers.
     permissions:
       id-token: write
       contents: read
@@ -2021,7 +2030,8 @@ jobs:
           SPEC: ${{ needs.build.outputs.spec_version }}
           WASM: wasm/subtensor.wasm
           RELEASE_SHA: ${{ github.sha }}
-          WAIT_MINUTES: "330"
+          # L4: 320m wait leaves 25m before job_deadline (345m) and 40m before the 360m hard timeout.
+          WAIT_MINUTES: "320"
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/await-mainnet-enactment.sh
 
@@ -2034,9 +2044,11 @@ jobs:
       - name: Decide whether to upload
         id: state
         if: steps.wait.outputs.live == 'true'
+        env:
+          JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
-          pkg_info=$(node .github/scripts/ts-dist-lib.cjs inspect-package sdk/bittensor-ts/package.json --allow-private)
+          pkg_info=$(python3 .github/scripts/check-ts-release.py --inspect-package sdk/bittensor-ts/package.json --allow-private)
           is_private=$(jq -er '.private | tostring' <<<"$pkg_info")
           if [ "$is_private" = "true" ]; then
             echo "::warning::sdk/bittensor-ts/package.json is private; skipping npm upload."
@@ -2048,14 +2060,18 @@ jobs:
           fi
           version=$(jq -er '.version' <<<"$pkg_info")
           .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
+          # M6: bound the post-enactment npm check by remaining job budget so watcher handoff always runs.
+          rem=$(( JOB_DEADLINE - $(date +%s) ))
+          [ "$rem" -gt 0 ] || { echo "::error::Job deadline reached before post-enactment npm check."; exit 1; }
           should_upload=true
-          if python3 .github/scripts/check-ts-release.py \
+          if timeout "$rem" python3 .github/scripts/check-ts-release.py \
               --version "$version" \
               --repository "$GITHUB_REPOSITORY" \
               --repository-id "$GITHUB_REPOSITORY_ID" \
               --environment mainnet \
               --expected-tag latest \
               --package-json sdk/bittensor-ts/package.json \
+              --deadline "$JOB_DEADLINE" \
               --allow-superseded; then
             echo "@bittensor/sdk $version is already live or superseded on npm (latest)."
             should_upload=false
@@ -2079,8 +2095,15 @@ jobs:
           set -euo pipefail
           source .github/scripts/gh-api-retry.sh
           BUILD_JOB="$TS_TRAIN_ATTEST_JOB"
+          # M6: reserve 8m before job_deadline (23m before 360m hard timeout) for download/turn/upload/handoff.
+          poll_deadline=$(( JOB_DEADLINE - 8 * 60 ))
           for attempt in $(seq 1 150); do
-            jobs_json=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") \
+            remaining=$(( poll_deadline - $(date +%s) ))
+            if [ "$remaining" -le 0 ]; then
+              echo "::error::$BUILD_JOB did not finish before poll deadline; failing cleanly so the watcher retry handoff dispatches."
+              exit 1
+            fi
+            jobs_json=$(GH_API_DEADLINE="$poll_deadline" gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") \
               || jobs_json=""
             state=$(jq -r --arg name "$BUILD_JOB" \
               "${JQ_PAGES} first(pages | .jobs[]? | select(.name == \$name) | \"\(.status) \(.conclusion // \"\")\") // \"\"" \
@@ -2112,13 +2135,15 @@ jobs:
                 exit 1
                 ;;
             esac
-            remaining=$(( JOB_DEADLINE - $(date +%s) ))
-            if [ "$remaining" -le $((15 * 60)) ]; then
-              echo "::error::$BUILD_JOB is still '${state:-not listed}' with only ${remaining}s left before job deadline; failing cleanly so the watcher retry handoff dispatches."
+            remaining=$(( poll_deadline - $(date +%s) ))
+            if [ "$remaining" -le 0 ]; then
+              echo "::error::$BUILD_JOB is still '${state:-not listed}' at poll deadline; failing cleanly so the watcher retry handoff dispatches."
               exit 1
             fi
-            echo "$BUILD_JOB is '${state:-not listed}'; waiting ($attempt/150, ${remaining}s left before deadline)."
-            sleep 60
+            sleep_for=60
+            [ "$remaining" -lt "$sleep_for" ] && sleep_for="$remaining"
+            echo "$BUILD_JOB is '${state:-not listed}'; waiting ($attempt/150, ${remaining}s left before poll deadline)."
+            sleep "$sleep_for"
           done
           echo "::error::$BUILD_JOB did not finish within 150 minutes."
           exit 1
@@ -2159,8 +2184,8 @@ jobs:
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
-          # M7: reserve 10m before job_deadline (25m before 360m hard timeout) for upload + verification + handoff.
-          rem=$(( JOB_DEADLINE - $(date +%s) - 10 * 60 ))
+          # L4 + M7: reserve 8m before job_deadline (23m before 360m hard timeout) for upload + verification + handoff.
+          rem=$(( JOB_DEADLINE - $(date +%s) - 8 * 60 ))
           [ "$rem" -gt 0 ] || {
             echo "::error::Insufficient job budget remaining before deadline to wait for npm publish turn."
             exit 1

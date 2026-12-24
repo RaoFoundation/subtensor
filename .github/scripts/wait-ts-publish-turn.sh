@@ -9,6 +9,7 @@ source "$script_dir/gh-api-retry.sh"
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_RUN_ID:?}" "${TS_PUBLISH_JOB_NAME:?}"
 max_wait="${TS_PUBLISH_TURN_TIMEOUT_SECONDS:-900}"
 poll_sec="${TS_PUBLISH_TURN_POLL_SECONDS:-15}"
+max_api_errors="${TS_PUBLISH_TURN_MAX_API_ERRORS:-3}"
 # Keep a 2-pass settle window so a run transitioning between active statuses during
 # pass 1 is always caught on pass 2 before claiming the turn (H1).
 settle_sec="${TS_PUBLISH_TURN_SETTLE_SECONDS:-15}"
@@ -44,18 +45,19 @@ done
 
 # Returns: 0 = blocker printed | 1 = definitively clear | 2 = API/saturation error | 3 = deadline reached
 find_blocker() {
-  local spec wf match_mode jobs_filter rest active_json ids run_id seen blocker rc
+  local spec wf match_mode jobs_filter rest active_file ids run_id seen blocker rc
+  active_file=$(mktemp)
   for spec in "${WORKFLOW_SPECS[@]}"; do
     wf="${spec%%|*}"; rest="${spec#*|}"
     match_mode="${rest%%|*}"; jobs_filter="${rest#*|}"
     seen=""
-    # H1 + L11: query active statuses directly (avoiding completed cron volume and
-    # GitHub's 1,000-result cap) with absolute deadline enforcement across retries.
+    # H1 + M1 + L11: query active statuses directly, require a JSON array from jq,
+    # and enforce absolute deadline across retries.
     rc=0
-    active_json=$(GH_API_DEADLINE="$deadline" gh_list_active_workflow_runs "$wf" main) || rc=$?
-    if [ "$rc" -eq 124 ]; then return 3; fi
-    if [ "$rc" -ne 0 ]; then return 2; fi
-    ids=$(jq -r '.[].id' <<<"$active_json") || return 2
+    GH_API_DEADLINE="$deadline" gh_list_active_workflow_runs "$wf" main >"$active_file" || rc=$?
+    if [ "$rc" -eq 124 ]; then rm -f "$active_file"; return 3; fi
+    if [ "$rc" -ne 0 ] || [ ! -s "$active_file" ]; then rm -f "$active_file"; return 2; fi
+    ids=$(jq -r 'if type == "array" then .[].id else error("expected JSON array of active runs") end' "$active_file") || { rm -f "$active_file"; return 2; }
     for run_id in $ids; do
       case " $seen " in *" $run_id "*) continue ;; esac
       seen="$seen $run_id"
@@ -72,18 +74,21 @@ find_blocker() {
           | "\($other_run)#\(.id)"] | first // ""' \
         --arg mode "$match_mode" --argjson names "$jobs_filter" --arg turn "$TS_TURN_STEP" --arg pub "$TS_PUBLISH_STEP" \
         --arg my_ts "$my_started" --argjson my_run "$GITHUB_RUN_ID" --argjson my_jid "$my_job_id" --argjson other_run "$run_id") || rc=$?
-      if [ "$rc" -eq 124 ]; then return 3; fi
-      if [ "$rc" -ne 0 ]; then return 2; fi
+      if [ "$rc" -eq 124 ]; then rm -f "$active_file"; return 3; fi
+      if [ "$rc" -ne 0 ]; then rm -f "$active_file"; return 2; fi
       if [ -n "$blocker" ]; then
+        rm -f "$active_file"
         printf '%s (%s)\n' "$wf" "$blocker"
         return 0
       fi
     done
   done
+  rm -f "$active_file"
   return 1
 }
 
 settled=false
+api_errors=0
 while true; do
   rc=0; blocker=$(find_blocker) || rc=$?
   if [ "$rc" -eq 3 ]; then
@@ -91,9 +96,18 @@ while true; do
     exit 1
   fi
   if [ "$rc" -ge 2 ]; then
-    echo "::error::GitHub API error while checking concurrent npm publishers; failing closed." >&2
-    exit 1
+    api_errors=$(( api_errors + 1 ))
+    settled=false
+    now=$(date +%s)
+    if [ "$api_errors" -ge "$max_api_errors" ] || [ "$now" -ge "$deadline" ] || [ $(( now + poll_sec )) -ge "$deadline" ]; then
+      echo "::error::GitHub API error while checking concurrent npm publishers (consecutive errors: $api_errors/$max_api_errors); failing closed." >&2
+      exit 1
+    fi
+    echo "::warning::Transient GitHub API error while checking concurrent npm publishers ($api_errors/$max_api_errors); retrying in ${poll_sec}s..." >&2
+    sleep "$poll_sec"
+    continue
   fi
+  api_errors=0
   if [ "$rc" -eq 1 ]; then
     now=$(date +%s)
     if [ "$now" -ge "$deadline" ]; then

@@ -3,6 +3,11 @@
   "macosDeploymentTarget": "11.0",
   "maxTarballBytes": 134217728,
   "maxDistributionBytes": 402653184,
+  "patterns": {
+    "sha256": "^[0-9a-f]{64}$",
+    "commit": "^[0-9a-f]{40}$",
+    "repoId": "^[0-9]+$"
+  },
   "targets": [
     {
       "triple": "x86_64-unknown-linux-gnu",

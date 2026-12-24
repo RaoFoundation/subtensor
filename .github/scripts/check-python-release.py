@@ -7,6 +7,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+import importlib.util
 import io
 import json
 import re
@@ -20,6 +21,12 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+_TS_ARCHIVE_SPEC = importlib.util.spec_from_file_location("ts_archive_shared", Path(__file__).with_name("ts-archive.py"))
+assert _TS_ARCHIVE_SPEC and _TS_ARCHIVE_SPEC.loader
+_TS_ARCHIVE_MOD = importlib.util.module_from_spec(_TS_ARCHIVE_SPEC)
+_TS_ARCHIVE_SPEC.loader.exec_module(_TS_ARCHIVE_MOD)
+_read_bounded = _TS_ARCHIVE_MOD.read_bounded
 
 
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
@@ -448,9 +455,10 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
             if path in published or member.size > MAX_RESPONSE_SIZE:
                 raise ApiError("invalid member in PyPI source distribution")
             with archive.extractfile(member) as stream:
-                content = stream.read(MAX_RESPONSE_SIZE + 1)
-            if len(content) > MAX_RESPONSE_SIZE:
-                raise ApiError("invalid member in PyPI source distribution")
+                try:
+                    content = _read_bounded(stream, MAX_RESPONSE_SIZE, label=path)
+                except ValueError as err:
+                    raise ApiError("invalid member in PyPI source distribution") from err
             published[path] = content
     for path in manifests:
         current = (
