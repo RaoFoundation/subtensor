@@ -12,10 +12,10 @@ name: Publish stable TypeScript
 #   - Each of the 5 packages (`@bittensor/sdk`, `@bittensor/sdk-linux-x64-gnu`,
 #     `@bittensor/sdk-linux-arm64-gnu`, `@bittensor/sdk-darwin-arm64`,
 #     `@bittensor/sdk-darwin-x64`) needs a one-time placeholder publish at
-#     `0.0.0-placeholder.0` (never at `0.1.0` or any real release version) plus
-#     GitHub Actions Trusted Publisher rows on environment `mainnet` for
-#     `release-train.yml`, `watch-mainnet-release.yml`, and (for standalone
-#     TS-only releases) `publish-ts-stable.yml`.
+#     `0.0.0-placeholder.0` using `--tag placeholder` (never at `0.1.0` or
+#     `latest`) plus GitHub Actions Trusted Publisher rows on environment
+#     `mainnet` for `release-train.yml`, `watch-mainnet-release.yml`, and (for
+#     standalone TS-only releases) `publish-ts-stable.yml`.
 #   - Trusted publisher configurations created after September 3, 2026 default
 #     to stage-only unless **Allow npm publish** is checked on npmjs.com.
 #   - Each newly created trusted-publisher configuration expires if no publish
@@ -81,8 +81,9 @@ jobs:
             if python3 .github/scripts/check-ts-release.py \
                 --version "$version" \
                 --repository "$GITHUB_REPOSITORY" \
-                --environment mainnet; then
-              echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
+                --environment mainnet \
+                --expected-tag latest; then
+              echo "@bittensor/sdk $version and all 4 platform packages are already live on npm (latest)."
               already=true
             else
               status=$?

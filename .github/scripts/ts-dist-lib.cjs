@@ -23,8 +23,8 @@ const SHA256_RE = /^[0-9a-f]{64}$/i
 const COMMIT_RE = /^[0-9a-f]{40}$/i
 const EXPECTED_REPOSITORY_URL = 'git+https://github.com/RaoFoundation/subtensor.git'
 
-const EXPECTED_TARGETS = [
-  {
+const TARGET_METADATA_BY_TRIPLE = {
+  'x86_64-unknown-linux-gnu': {
     triple: 'x86_64-unknown-linux-gnu',
     platformArchABI: 'linux-x64-gnu',
     name: '@bittensor/sdk-linux-x64-gnu',
@@ -32,7 +32,7 @@ const EXPECTED_TARGETS = [
     cpu: ['x64'],
     libc: ['glibc'],
   },
-  {
+  'aarch64-unknown-linux-gnu': {
     triple: 'aarch64-unknown-linux-gnu',
     platformArchABI: 'linux-arm64-gnu',
     name: '@bittensor/sdk-linux-arm64-gnu',
@@ -40,7 +40,7 @@ const EXPECTED_TARGETS = [
     cpu: ['arm64'],
     libc: ['glibc'],
   },
-  {
+  'aarch64-apple-darwin': {
     triple: 'aarch64-apple-darwin',
     platformArchABI: 'darwin-arm64',
     name: '@bittensor/sdk-darwin-arm64',
@@ -48,7 +48,7 @@ const EXPECTED_TARGETS = [
     cpu: ['arm64'],
     libc: undefined,
   },
-  {
+  'x86_64-apple-darwin': {
     triple: 'x86_64-apple-darwin',
     platformArchABI: 'darwin-x64',
     name: '@bittensor/sdk-darwin-x64',
@@ -56,7 +56,24 @@ const EXPECTED_TARGETS = [
     cpu: ['x64'],
     libc: undefined,
   },
-]
+}
+
+function loadExpectedTargets() {
+  const pkgPath = path.resolve(__dirname, '../../sdk/bittensor-ts/package.json')
+  const triples = fs.existsSync(pkgPath)
+    ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')).napi?.targets
+    : Object.keys(TARGET_METADATA_BY_TRIPLE)
+  if (!Array.isArray(triples) || triples.length === 0) {
+    throw new Error(`Missing napi.targets in ${pkgPath}`)
+  }
+  return triples.map((t) => {
+    const meta = TARGET_METADATA_BY_TRIPLE[t]
+    if (!meta) throw new Error(`Unsupported napi target triple: ${t}`)
+    return meta
+  })
+}
+
+const EXPECTED_TARGETS = loadExpectedTargets()
 
 const EXPECTED_PACKAGES = [
   ...EXPECTED_TARGETS,
@@ -118,7 +135,7 @@ function assertSafeTarball(tarballPath) {
   }
   const rawEntries = execFileSync('tar', ['-tzf', tarballPath], { encoding: 'utf8' })
     .split('\n')
-    .map((l) => l.trim())
+    .map((l) => l.replace(/\r$/, ''))
     .filter(Boolean)
   const seen = new Set()
   const normalizedEntries = []
@@ -131,7 +148,7 @@ function assertSafeTarball(tarballPath) {
     if (segments.length === 0 || segments.includes('..') || segments.includes('.') || segments[0] !== 'package') {
       throw new Error(`Refusing tar path outside package/ in ${base}: ${entry}`)
     }
-    if (segments[segments.length - 1] === '.npmrc') {
+    if (segments[segments.length - 1].toLowerCase() === '.npmrc') {
       throw new Error(`Refusing .npmrc inside tarball ${base}: ${entry}`)
     }
     const norm = segments.join('/')
@@ -233,7 +250,12 @@ function verifyTarball(tarballPath, spec, version, { expectLicense = false, chec
 
 function verifyManifestAndTarballs(
   distDir,
-  { expectedVersion = null, expectedManifestSha256 = null, expectedSourceCommit = null } = {},
+  {
+    expectedVersion = null,
+    expectedManifestSha256 = null,
+    expectedSourceCommit = null,
+    expectLicense = false,
+  } = {},
 ) {
   if (fs.existsSync(path.join(distDir, '.npmrc'))) {
     throw new Error(`Refusing to use ${distDir}: unexpected .npmrc found`)
@@ -299,7 +321,10 @@ function verifyManifestAndTarballs(
     if (entry.sha256 !== sha) {
       throw new Error(`Checksum mismatch for ${entry.filename}: ${sha} != ${entry.sha256}`)
     }
-    verifyTarball(tgzPath, spec, manifest.version, { checkMainFiles: spec.name === '@bittensor/sdk' })
+    verifyTarball(tgzPath, spec, manifest.version, {
+      expectLicense,
+      checkMainFiles: spec.name === '@bittensor/sdk',
+    })
   }
   return manifest
 }

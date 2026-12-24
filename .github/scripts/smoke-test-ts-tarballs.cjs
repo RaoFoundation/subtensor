@@ -345,12 +345,24 @@ async function runAutoOptionalDependencyTest(distDir, manifest, platformAbi, stu
     server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve() })
   })
   try {
+    const regOrigin = `http://127.0.0.1:${server.address().port}`
+    const userConfig = path.join(autoDir, 'user.npmrc')
+    const globalConfig = path.join(autoDir, 'global.npmrc')
+    fs.writeFileSync(userConfig, `registry=${regOrigin}/\n@bittensor:registry=${regOrigin}/\n`, { mode: 0o600 })
+    fs.writeFileSync(globalConfig, '', { mode: 0o600 })
+    const cleanEnv = { ...process.env }
+    for (const k of Object.keys(cleanEnv)) {
+      if (/^(npm_token|node_auth_token|npm_config_)/i.test(k)) delete cleanEnv[k]
+    }
+    cleanEnv.NPM_CONFIG_REGISTRY = regOrigin
+    cleanEnv.NPM_CONFIG_USERCONFIG = userConfig
+    cleanEnv.NPM_CONFIG_GLOBALCONFIG = globalConfig
     fs.writeFileSync(path.join(projectDir, 'package.json'), '{"name":"auto-optdep","private":true,"version":"0.0.0"}\n')
     await runCommandAsync('npm', [
       'install', '--ignore-scripts', '--no-audit', '--no-fund',
-      '--cache', cacheDir, '--registry', `http://127.0.0.1:${server.address().port}`,
+      '--cache', cacheDir, '--registry', regOrigin, `--@bittensor:registry=${regOrigin}`,
       `@bittensor/sdk@${manifest.version}`,
-    ], { cwd: projectDir })
+    ], { cwd: projectDir, env: cleanEnv })
     const scopeDir = path.join(projectDir, 'node_modules', '@bittensor')
     const installed = fs.readdirSync(scopeDir).sort()
     assert.deepEqual(installed, ['sdk', `sdk-${platformAbi}`].sort(), `unexpected @bittensor packages: ${JSON.stringify(installed)}`)
@@ -416,7 +428,19 @@ const expectPq = ${JSON.stringify(expectPq)}
   assert.equal(sdk.PQ_PROVER_ENABLED, expectPq)
   assert.equal(sdk.pqProverEnabled(), expectPq)
   if (!expectPq) {
-    await assert.rejects(() => sdk.migrateProof(Buffer.alloc(32), Buffer.alloc(32), 0, Buffer.alloc(32)), (e) => e instanceof sdk.CryptoError)
+    const z32 = Buffer.alloc(32), z64 = Buffer.alloc(64), z20 = Buffer.alloc(20)
+    const calls = [
+      ['migrateProof', [z32, z32, 0, z32]],
+      ['proveMnemonicMigration', ['abandon '.repeat(11) + 'about', z32, 0, z32]],
+      ['proveLedgerMigration', [z64, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
+      ['proveEvmMigration', [z64, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
+      ['proveLedgerMnemonicMigration', ['abandon '.repeat(11) + 'about', [44, 354, 0, 0, 0], z32, z32, 0, z32]],
+      ['proveEvmMnemonicMigration', ['abandon '.repeat(11) + 'about', [44, 60, 0, 0, 0], z20, z32, 0, z32]],
+    ]
+    for (const [fn, fnArgs] of calls) {
+      await assert.rejects(() => sdk[fn](...fnArgs), (e) => e instanceof sdk.CryptoError)
+      await assert.rejects(() => native[fn](...fnArgs), /\[BITTENSOR_CORE:CRYPTO\]/)
+    }
   }
   const alice = sdk.Keypair.fromUri('//Alice')
   const msg = Buffer.from('tarball-node-smoke')

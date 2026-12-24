@@ -40,21 +40,26 @@ case "$mode" in
     # libstdc++.so.6 required by risc0-sys C++ kernels under --all-features.
     needed_libs=$(readelf -d "$addon" | sed -nE 's/.*\(NEEDED\).*\[([^]]+)\].*/\1/p')
     echo "ELF NEEDED libraries:"
-    printf '  %s\n' $needed_libs
     [ -n "$needed_libs" ] || { echo "::error::could not parse ELF NEEDED libraries from $addon"; exit 1; }
     saw_libc=false
-    for lib in $needed_libs; do
+    while IFS= read -r lib; do
+      [ -n "$lib" ] || continue
+      printf '  %s\n' "$lib"
       case "$lib" in
         libc.so.6) saw_libc=true ;;
         libm.so.6|libdl.so.2|librt.so.1|libpthread.so.0|libgcc_s.so.1|libstdc++.so.6|ld-linux-x86-64.so.2|ld-linux-aarch64.so.1) ;;
         *) echo "::error::unexpected ELF NEEDED library '$lib' in $addon (outside manylinux allowlist)"; exit 1 ;;
       esac
-    done
+    done <<< "$needed_libs"
     [ "$saw_libc" = "true" ] || { echo "::error::expected libc.so.6 in ELF NEEDED libraries of $addon"; exit 1; }
 
     dynsym=$(mktemp)
     trap 'rm -f "$dynsym"' EXIT
     objdump -T "$addon" > "$dynsym"
+    if grep -q 'GLIBC_PRIVATE' "$dynsym"; then
+      echo "::error::$addon references private glibc symbols (GLIBC_PRIVATE)"
+      exit 1
+    fi
     check_max_version "GLIBC" "GLIBC_" "$max_glibc" "true" "$dynsym"
     check_max_version "GLIBCXX" "GLIBCXX_" "$max_glibcxx" "false" "$dynsym"
     check_max_version "CXXABI" "CXXABI_" "$max_cxxabi" "false" "$dynsym"
@@ -68,10 +73,14 @@ case "$mode" in
     lipo -info "$addon"
     lipo -archs "$addon" | grep -qx "$expected_arch"
     otool -L "$addon"
-    if otool -L "$addon" | grep -qE '/opt/homebrew/|/usr/local/'; then
-      echo "::error::unexpected Homebrew/local dylib linkage in $addon"
-      exit 1
-    fi
+    addon_base=$(basename "$addon")
+    while IFS= read -r dylib; do
+      [ -n "$dylib" ] || continue
+      case "$dylib" in
+        /usr/lib/*|/System/Library/Frameworks/*|"$addon_base"|*"/$addon_base"|@rpath/*|@loader_path/*) ;;
+        *) echo "::error::unexpected Mach-O dylib linkage '$dylib' in $addon (outside macOS system allowlist)"; exit 1 ;;
+      esac
+    done < <(otool -L "$addon" | tail -n +2 | awk '{print $1}')
     minos=$(otool -l "$addon" | awk '
       /cmd LC_BUILD_VERSION/ { in_bv=1; next }
       /cmd LC_VERSION_MIN_MACOSX/ { in_min=1; next }
@@ -91,7 +100,8 @@ case "$mode" in
     fi
     if [ "$load_in_node" = "true" ]; then
       node -e '
-        const addon = require(process.argv[1]);
+        const path = require("node:path");
+        const addon = require(path.resolve(process.argv[1]));
         if (typeof addon.bindingVersion !== "function") throw new Error("missing bindingVersion");
         if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
         if (!addon.pqProverEnabled()) throw new Error("expected pqProverEnabled() === true");

@@ -3,18 +3,21 @@
 
 Trust boundary:
   registry.npmjs.org verifies full Sigstore root-of-trust, Fulcio certificate
-  chaining, and Rekor transparency-log inclusion at publish time. This
-  zero-dependency verifier fetches version metadata, packuments, and npm
-  attestations over no-redirect HTTPS TLS, validates SLSA v1 / Fulcio leaf
-  certificate claims (repository, workflow path + ref, optional git commit,
-  GitHub-hosted runner, deployment environment), and cryptographically verifies
-  the DSSE PAE signature against the Fulcio leaf certificate's public key via
-  Node.js built-in `node:crypto`.
+  chaining, and Rekor transparency-log inclusion at publish time. This verifier
+  fetches version metadata, abbreviated packuments, and npm attestations over
+  no-redirect HTTPS TLS, parses X.509 Fulcio v2 extensions with OpenSSL
+  (`openssl asn1parse`), validates SLSA v1 + Fulcio leaf certificate claims
+  (repository, workflow path + ref, optional git commit, GitHub-hosted runner,
+  deployment environment), cryptographically verifies the DSSE PAE signature
+  against the Fulcio leaf certificate's public key via built-in `node:crypto`,
+  and — when verifying a local tarball against a non-loopback registry with `gh`
+  available — additionally runs `gh attestation verify --bundle` to verify the
+  full Fulcio CA chain and Rekor transparency log against Sigstore's TUF root.
 
 Exit codes (matching check-python-release.py):
   0  all required checks passed (in --preflight-manifest mode, prints JSON plan)
-  1  incomplete release, deprecation, dist-tag downgrade, or integrity/provenance mismatch
-  2  invalid arguments or registry/network/redirect error
+  1  incomplete release, deprecation, dist-tag mismatch/downgrade, or integrity/provenance mismatch
+  2  invalid arguments or registry/network/redirect/schema error
 """
 
 from __future__ import annotations
@@ -22,12 +25,15 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import functools
 import hashlib
 import http.client
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -45,12 +51,25 @@ PRERELEASE_VERSION_RE = re.compile(
 )
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
-PLATFORM_PACKAGES = (
-    "@bittensor/sdk-linux-x64-gnu",
-    "@bittensor/sdk-linux-arm64-gnu",
-    "@bittensor/sdk-darwin-arm64",
-    "@bittensor/sdk-darwin-x64",
-)
+_TRIPLE_TO_PACKAGE = {
+    "x86_64-unknown-linux-gnu": "@bittensor/sdk-linux-x64-gnu",
+    "aarch64-unknown-linux-gnu": "@bittensor/sdk-linux-arm64-gnu",
+    "aarch64-apple-darwin": "@bittensor/sdk-darwin-arm64",
+    "x86_64-apple-darwin": "@bittensor/sdk-darwin-x64",
+}
+
+
+def _load_platform_packages() -> tuple[str, ...]:
+    pkg_json = Path(__file__).resolve().parents[2] / "sdk" / "bittensor-ts" / "package.json"
+    if pkg_json.is_file():
+        data = json.loads(pkg_json.read_text(encoding="utf-8"))
+        targets = (data.get("napi") or {}).get("targets")
+        if isinstance(targets, list) and targets:
+            return tuple(_TRIPLE_TO_PACKAGE[t] for t in targets)
+    return tuple(_TRIPLE_TO_PACKAGE.values())
+
+
+PLATFORM_PACKAGES = _load_platform_packages()
 PACKAGES = (*PLATFORM_PACKAGES, "@bittensor/sdk")
 STABLE_PUBLISHER_WORKFLOWS = ("release-train.yml", "watch-mainnet-release.yml", "publish-ts-stable.yml")
 RC_PUBLISHER_WORKFLOWS = ("release-train.yml",)
@@ -61,15 +80,26 @@ GITHUB_WORKFLOW_BUILD_TYPE = "https://slsa-framework.github.io/github-actions-bu
 GITHUB_HOSTED_BUILDER_ID = "https://github.com/actions/runner/github-hosted"
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 
+# Official Sigstore Fulcio X.509 OIDs (sigstore/fulcio docs/oid-info.md):
+#   .1.1  Issuer (V1, raw UTF-8)          .1.5  GitHub Repository (V1, raw UTF-8)
+#   .1.8  Issuer (V2, DER UTF8String)     .1.9  Build Signer URI
+#   .1.10 Build Signer Digest (commit)    .1.11 Runner Environment
+#   .1.12 Source Repository URI           .1.13 Source Repository Digest (commit)
+#   .1.14 Source Repository Ref           .1.23 Deployment Environment
+#   .1.24 OIDC Token Subject (raw `sub` claim)
 FULCIO_OID_ISSUER_V1 = "1.3.6.1.4.1.57264.1.1"
 FULCIO_OID_GITHUB_REPO = "1.3.6.1.4.1.57264.1.5"
 FULCIO_OID_ISSUER_V2 = "1.3.6.1.4.1.57264.1.8"
 FULCIO_OID_BUILD_SIGNER_URI = "1.3.6.1.4.1.57264.1.9"
+FULCIO_OID_BUILD_SIGNER_DIGEST = "1.3.6.1.4.1.57264.1.10"
 FULCIO_OID_RUNNER_ENVIRONMENT = "1.3.6.1.4.1.57264.1.11"
 FULCIO_OID_SOURCE_REPO_URI = "1.3.6.1.4.1.57264.1.12"
+FULCIO_OID_SOURCE_REPO_DIGEST = "1.3.6.1.4.1.57264.1.13"
+FULCIO_OID_SOURCE_REPO_REF = "1.3.6.1.4.1.57264.1.14"
 FULCIO_OID_DEPLOYMENT_ENV = "1.3.6.1.4.1.57264.1.23"
 FULCIO_OID_OIDC_SUB = "1.3.6.1.4.1.57264.1.24"
 
+_ASN1_LINE_RE = re.compile(r"^\s*(\d+):d=(\d+)\s+hl=(\d+)\s+l=\s*(\d+)\s+(cons|prim):\s*(.+?)\s*$")
 MAX_RESPONSE_SIZE = 10 * 1024 * 1024
 
 _DSSE_VERIFY_JS = r"""
@@ -81,7 +111,13 @@ const payload = Buffer.from(d.payload, 'base64')
 const pae = Buffer.concat([Buffer.from(`DSSEv1 ${pt.length} `), pt, Buffer.from(` ${payload.length} `), payload])
 const kt = cert.publicKey.asymmetricKeyType
 const curve = cert.publicKey.asymmetricKeyDetails?.namedCurve
-const alg = kt === 'ed25519' || kt === 'ed448' ? null : (curve === 'secp384r1' ? 'sha384' : 'sha256')
+let alg
+if (kt === 'ed25519' || kt === 'ed448') alg = null
+else if (kt === 'ec' && curve === 'prime256v1') alg = 'sha256'
+else if (kt === 'ec' && curve === 'secp384r1') alg = 'sha384'
+else if (kt === 'ec' && curve === 'secp521r1') alg = 'sha512'
+else if (kt === 'rsa') alg = 'sha256'
+else process.exit(1)
 const ok = Array.isArray(d.sigs) && d.sigs.some((s) => {
   try { return typeof s === 'string' && crypto.verify(alg, pae, cert.publicKey, Buffer.from(s, 'base64')) }
   catch { return false }
@@ -98,6 +134,10 @@ class IncompleteRelease(RuntimeError):
     """Release is missing, deprecated, downgraded, or lacks matching integrity/provenance."""
 
 
+class PendingAttestation(IncompleteRelease):
+    """Published package metadata matches, but its attestation URL returned 404 (propagation lag)."""
+
+
 class _NoRedirectHandler(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
         raise RegistryError(f"refusing HTTP {code} redirect from {req.full_url} to {newurl}")
@@ -106,10 +146,10 @@ class _NoRedirectHandler(HTTPRedirectHandler):
 _OPENER = build_opener(_NoRedirectHandler())
 
 
-def fetch_json(url: str, *, timeout: int = 30) -> dict[str, Any] | None:
+def fetch_json(url: str, *, timeout: int = 30, accept: str = "application/json") -> dict[str, Any] | None:
     request = Request(
         url,
-        headers={"Accept": "application/json", "User-Agent": "subtensor-ts-release-check/1"},
+        headers={"Accept": accept, "User-Agent": "subtensor-ts-release-check/1"},
     )
     try:
         with _OPENER.open(request, timeout=timeout) as response:
@@ -131,6 +171,12 @@ def fetch_json(url: str, *, timeout: int = 30) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         raise RegistryError(f"{url} did not return a JSON object")
     return value
+
+
+def _fetch_packument(get_json: Callable[..., dict[str, Any] | None], url: str) -> dict[str, Any] | None:
+    if get_json is fetch_json:
+        return fetch_json(url, accept="application/vnd.npm.install-v1+json")
+    return get_json(url)
 
 
 def compare_semver(a: str, b: str) -> int:
@@ -162,79 +208,61 @@ def compare_semver(a: str, b: str) -> int:
     return 0 if len(ids_a) == len(ids_b) else (-1 if len(ids_a) < len(ids_b) else 1)
 
 
-def _parse_der_tlv(buf: bytes, pos: int = 0) -> tuple[int, bytes, int]:
-    if pos + 2 > len(buf):
-        raise ValueError("truncated DER TLV")
-    tag = buf[pos]
-    pos += 1
-    first_len = buf[pos]
-    pos += 1
-    if first_len & 0x80:
-        n = first_len & 0x7F
-        if n == 0 or n > 4 or pos + n > len(buf):
-            raise ValueError("invalid DER length")
-        length = int.from_bytes(buf[pos : pos + n], "big")
-        pos += n
-    else:
-        length = first_len
-    end = pos + length
-    if end < pos or end > len(buf):
-        raise ValueError("DER value exceeds buffer")
-    return tag, buf[pos:end], end
+def _run_asn1parse(der: bytes) -> str:
+    res = subprocess.run(["openssl", "asn1parse", "-inform", "DER"], input=der, capture_output=True)
+    stdout = res.stdout.decode("utf-8", errors="replace")
+    if res.returncode != 0 or "Error in encoding" in stdout or not stdout.strip():
+        raise ValueError("invalid DER encoding")
+    return stdout
 
 
-def _decode_oid(raw: bytes) -> str:
-    if not raw or (raw[-1] & 0x80):
-        raise ValueError("invalid OID")
-    vals = [raw[0] // 40, raw[0] % 40]
-    acc = 0
-    for byte in raw[1:]:
-        acc = (acc << 7) | (byte & 0x7F)
-        if not (byte & 0x80):
-            vals.append(acc)
-            acc = 0
-    return ".".join(str(v) for v in vals)
+def _decode_fulcio_value(oid: str, raw: bytes) -> str:
+    arc = int(oid.rsplit(".", 1)[-1])
+    if arc >= 8 or raw[:1] == b"\x0c":
+        lines = _run_asn1parse(raw).splitlines()
+        m = _ASN1_LINE_RE.match(lines[0]) if len(lines) == 1 else None
+        if not m or m.group(5) != "prim" or not m.group(6).startswith("UTF8STRING"):
+            raise ValueError(f"Fulcio extension {oid} is not a DER UTF8String")
+        off, hl, ln = int(m.group(1)), int(m.group(3)), int(m.group(4))
+        if off != 0 or hl + ln != len(raw):
+            raise ValueError(f"Fulcio extension {oid} UTF8String length mismatch")
+        return raw[hl : hl + ln].decode("utf-8")
+    return raw.decode("utf-8")
 
 
+@functools.lru_cache(maxsize=64)
 def extract_fulcio_extensions(cert_der: bytes) -> dict[str, str]:
-    """Extract Fulcio (1.3.6.1.4.1.57264.1.*) extensions from a DER X.509 cert."""
-    tag, cert_seq, end = _parse_der_tlv(cert_der, 0)
-    if tag != 0x30 or end != len(cert_der):
-        raise ValueError("certificate is not a DER SEQUENCE")
-    tbs_tag, tbs, _ = _parse_der_tlv(cert_seq, 0)
-    if tbs_tag != 0x30:
-        raise ValueError("tbsCertificate is not a DER SEQUENCE")
+    """Extract Fulcio (1.3.6.1.4.1.57264.1.*) extensions using OpenSSL's ASN.1 parser."""
+    lines = _run_asn1parse(cert_der).splitlines()
+    first = _ASN1_LINE_RE.match(lines[0]) if lines else None
+    if not first or int(first.group(1)) != 0 or int(first.group(3)) + int(first.group(4)) != len(cert_der):
+        raise ValueError("certificate is not a complete DER SEQUENCE")
+
     extensions: dict[str, str] = {}
-    pos = 0
-    while pos < len(tbs):
-        field_tag, field_val, pos = _parse_der_tlv(tbs, pos)
-        if field_tag != 0xA3:
+    in_exts = False
+    cur_oid: str | None = None
+    for line in lines:
+        m = _ASN1_LINE_RE.match(line)
+        if not m:
             continue
-        ext_seq_tag, exts_seq, _ = _parse_der_tlv(field_val, 0)
-        if ext_seq_tag != 0x30:
-            raise ValueError("extensions field is not a DER SEQUENCE")
-        epos = 0
-        while epos < len(exts_seq):
-            ext_tag, ext_val, epos = _parse_der_tlv(exts_seq, epos)
-            if ext_tag != 0x30:
-                continue
-            oid_tag, oid_bytes, xpos = _parse_der_tlv(ext_val, 0)
-            if oid_tag != 0x06:
-                continue
-            oid = _decode_oid(oid_bytes)
-            if not oid.startswith("1.3.6.1.4.1.57264.1."):
-                continue
-            nt, nv, xpos = _parse_der_tlv(ext_val, xpos)
-            if nt == 0x01:
-                nt, nv, xpos = _parse_der_tlv(ext_val, xpos)
-            if nt != 0x04:
-                continue
-            if nv and nv[0] == 0x0C:
-                st, sb, se = _parse_der_tlv(nv, 0)
-                if st == 0x0C and se == len(nv):
-                    extensions[oid] = sb.decode("utf-8")
-                    continue
-            extensions[oid] = nv.decode("utf-8")
+        off, depth, hl, ln, kind, desc = (
+            int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5), m.group(6),
+        )
+        if depth <= 2:
+            in_exts = depth == 2 and kind == "cons" and desc.startswith("cont [ 3 ]")
+            cur_oid = None
+            continue
+        if not in_exts:
+            continue
+        if depth == 4:
+            cur_oid = None
+        elif depth == 5 and kind == "prim" and desc.startswith("OBJECT"):
+            oid = desc.split(":", 1)[1].strip() if ":" in desc else ""
+            cur_oid = oid if oid.startswith("1.3.6.1.4.1.57264.1.") else None
+        elif depth == 5 and kind == "prim" and cur_oid and desc.startswith("OCTET STRING"):
+            raw = cert_der[off + hl : off + hl + ln]
+            extensions[cur_oid] = _decode_fulcio_value(cur_oid, raw)
+            cur_oid = None
     return extensions
 
 
@@ -253,6 +281,38 @@ def verify_dsse_signature(
     return res.returncode == 0
 
 
+def verify_bundle_with_gh(
+    tarball_path: Path,
+    bundle: dict[str, Any],
+    *,
+    repository: str,
+    workflow_path: str,
+    expected_ref: str,
+    expected_commits: tuple[str, ...] | None,
+) -> bool:
+    if not shutil.which("gh"):
+        return True
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+        json.dump(bundle, tf)
+        bundle_path = Path(tf.name)
+    try:
+        cmd = [
+            "gh", "attestation", "verify", str(tarball_path),
+            "--bundle", str(bundle_path),
+            "--digest-alg", "sha512",
+            "--repo", repository,
+            "--deny-self-hosted-runners",
+            "--signer-workflow", f"{repository}/{workflow_path}",
+            "--source-ref", expected_ref,
+        ]
+        if expected_commits and len(expected_commits) == 1:
+            cmd.extend(["--source-digest", expected_commits[0]])
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        return res.returncode == 0
+    finally:
+        bundle_path.unlink(missing_ok=True)
+
+
 def _sri_to_sha512_hex(integrity: Any) -> str | None:
     if not isinstance(integrity, str) or not integrity.startswith("sha512-"):
         return None
@@ -268,6 +328,11 @@ def _same_origin(url: str, registry: str) -> bool:
     return bool(u.scheme and u.netloc and u.scheme == r.scheme and u.netloc == r.netloc)
 
 
+def _is_loopback_registry(registry: str) -> bool:
+    parts = urlsplit(registry)
+    return parts.hostname in ("127.0.0.1", "localhost")
+
+
 def _matching_slsa_provenance(
     attestations_doc: dict[str, Any],
     *,
@@ -279,11 +344,14 @@ def _matching_slsa_provenance(
     environment: str,
     expected_ref: str,
     expected_commits: tuple[str, ...] | None,
+    tarball_path: Path | None = None,
+    verify_gh_bundle: bool = False,
     verify_sig: Callable[[str, str, str, list[Any]], bool] = verify_dsse_signature,
+    verify_bundle: Callable[..., bool] = verify_bundle_with_gh,
 ) -> bool:
     items = attestations_doc.get("attestations")
     if not isinstance(items, list):
-        return False
+        raise RegistryError(f"malformed npm attestations response for {package}@{version}: attestations must be a list")
     expected_purl = f"pkg:npm/{package.replace('@', '%40')}@{version}"
     expected_repo_url = f"https://github.com/{repository}"
     allowed_paths = {f".github/workflows/{wf}" for wf in workflows}
@@ -332,7 +400,8 @@ def _matching_slsa_provenance(
         builder = run_details.get("builder")
         if not isinstance(builder, dict) or builder.get("id") != GITHUB_HOSTED_BUILDER_ID:
             continue
-        wf = (build_def.get("externalParameters") or {}).get("workflow")
+        ext_params = build_def.get("externalParameters")
+        wf = ext_params.get("workflow") if isinstance(ext_params, dict) else None
         if (
             not isinstance(wf, dict)
             or wf.get("repository") != expected_repo_url
@@ -377,25 +446,43 @@ def _matching_slsa_provenance(
             continue
         if fulcio.get(FULCIO_OID_BUILD_SIGNER_URI) != f"{expected_repo_url}/{wf['path']}@{expected_ref}":
             continue
-
-        env_matched = False
-        if FULCIO_OID_DEPLOYMENT_ENV in fulcio:
-            if fulcio[FULCIO_OID_DEPLOYMENT_ENV] != environment:
-                continue
-            env_matched = True
-        if FULCIO_OID_OIDC_SUB in fulcio:
-            if fulcio[FULCIO_OID_OIDC_SUB] != expected_sub:
-                continue
-            env_matched = True
-        gh_env = ((build_def.get("internalParameters") or {}).get("github") or {}).get("environment")
-        if gh_env is not None:
-            if gh_env != environment:
-                continue
-            env_matched = True
-        if not env_matched:
+        if fulcio.get(FULCIO_OID_SOURCE_REPO_REF) != expected_ref:
             continue
+        if expected_commits is not None:
+            cert_digests = [
+                fulcio[oid]
+                for oid in (FULCIO_OID_BUILD_SIGNER_DIGEST, FULCIO_OID_SOURCE_REPO_DIGEST)
+                if oid in fulcio
+            ]
+            if not cert_digests or any(d not in expected_commits for d in cert_digests):
+                continue
+
+        # Environment MUST be attested in the Fulcio leaf certificate (.23 Deployment
+        # Environment and/or .24 OIDC Token Subject); never trust mutable predicate fields.
+        has_env_ext = FULCIO_OID_DEPLOYMENT_ENV in fulcio
+        has_sub_ext = FULCIO_OID_OIDC_SUB in fulcio
+        if not (has_env_ext or has_sub_ext):
+            continue
+        if has_env_ext and fulcio[FULCIO_OID_DEPLOYMENT_ENV] != environment:
+            continue
+        if has_sub_ext:
+            sub = fulcio[FULCIO_OID_OIDC_SUB]
+            sub_ok = sub == expected_sub or (has_env_ext and sub.endswith(f":environment:{environment}"))
+            if not sub_ok:
+                continue
+
         if not verify_sig(cert_b64, envelope["payloadType"], envelope["payload"], envelope["signatures"]):
             continue
+        if verify_gh_bundle and tarball_path is not None:
+            if not verify_bundle(
+                tarball_path,
+                bundle,
+                repository=repository,
+                workflow_path=wf["path"],
+                expected_ref=expected_ref,
+                expected_commits=expected_commits,
+            ):
+                continue
         return True
     return False
 
@@ -412,8 +499,11 @@ def _verify_published_package(
     expected_ref: str,
     expected_commits: tuple[str, ...] | None,
     expected_sri: str | None,
-    get_json: Callable[[str], dict[str, Any] | None],
+    tarball_path: Path | None = None,
+    verify_gh_bundle: bool = False,
+    get_json: Callable[..., dict[str, Any] | None],
     verify_sig: Callable[[str, str, str, list[Any]], bool],
+    verify_bundle: Callable[..., bool] = verify_bundle_with_gh,
 ) -> None:
     if metadata.get("name") != package or metadata.get("version") != version:
         raise RegistryError(
@@ -424,7 +514,7 @@ def _verify_published_package(
         raise IncompleteRelease(f"{package}@{version} is marked deprecated on npm")
     dist = metadata.get("dist")
     if not isinstance(dist, dict):
-        raise IncompleteRelease(f"{package}@{version} is missing dist metadata")
+        raise RegistryError(f"{package}@{version} has malformed dist metadata")
     integrity = dist.get("integrity")
     sha512_hex = _sri_to_sha512_hex(integrity)
     if sha512_hex is None:
@@ -438,11 +528,14 @@ def _verify_published_package(
         raise IncompleteRelease(f"{package}@{version} has missing or off-origin dist.tarball")
     if package == "@bittensor/sdk":
         expected_opt = {plat: version for plat in PLATFORM_PACKAGES}
-        if metadata.get("optionalDependencies") != expected_opt:
-            raise IncompleteRelease(
-                f"@bittensor/sdk@{version} optionalDependencies mismatch: {metadata.get('optionalDependencies')!r}"
-            )
+        opt = metadata.get("optionalDependencies")
+        if opt is not None and not isinstance(opt, dict):
+            raise RegistryError(f"@bittensor/sdk@{version} optionalDependencies is not an object")
+        if opt != expected_opt:
+            raise IncompleteRelease(f"@bittensor/sdk@{version} optionalDependencies mismatch: {opt!r}")
     att_meta = dist.get("attestations")
+    if att_meta is not None and not isinstance(att_meta, dict):
+        raise RegistryError(f"{package}@{version} dist.attestations is not an object")
     att_url = att_meta.get("url") if isinstance(att_meta, dict) else None
     if (
         not isinstance(att_url, str)
@@ -451,7 +544,9 @@ def _verify_published_package(
     ):
         raise IncompleteRelease(f"{package}@{version} is missing a same-origin npm attestations URL")
     att_doc = get_json(att_url)
-    if att_doc is None or not _matching_slsa_provenance(
+    if att_doc is None:
+        raise PendingAttestation(f"{package}@{version} attestation URL returned 404 (not yet propagated)")
+    if not _matching_slsa_provenance(
         att_doc,
         package=package,
         version=version,
@@ -461,7 +556,10 @@ def _verify_published_package(
         environment=environment,
         expected_ref=expected_ref,
         expected_commits=expected_commits,
+        tarball_path=tarball_path,
+        verify_gh_bundle=verify_gh_bundle,
         verify_sig=verify_sig,
+        verify_bundle=verify_bundle,
     ):
         raise IncompleteRelease(
             f"{package}@{version} has no matching npm provenance attestation for {repository} ({environment})"
@@ -487,13 +585,22 @@ def _resolve_params(
                 raise ValueError(f"invalid --expected-commit: {commit!r}")
     base = registry.rstrip("/")
     parts = urlsplit(base)
-    if parts.scheme not in ("https", "http") or not parts.netloc:
-        raise ValueError(f"invalid npm registry URL: {registry!r}")
+    if not parts.netloc or (parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost"))):
+        raise ValueError(f"invalid or non-HTTPS npm registry URL: {registry!r}")
     resolved_env = environment or ("testnet" if "-" in version else "mainnet")
     resolved_wfs = workflows or (
         RC_PUBLISHER_WORKFLOWS if resolved_env == "testnet" else STABLE_PUBLISHER_WORKFLOWS
     )
     return base, resolved_env, resolved_wfs, commits
+
+
+def _extract_dist_tags(packument: dict[str, Any] | None, package: str) -> dict[str, Any] | None:
+    if packument is None:
+        return None
+    dist_tags = packument.get("dist-tags")
+    if dist_tags is not None and not isinstance(dist_tags, dict):
+        raise RegistryError(f"malformed dist-tags in packument for {package}")
+    return dist_tags
 
 
 def check_release(
@@ -507,7 +614,7 @@ def check_release(
     expected_commit: str | tuple[str, ...] | None = None,
     expected_tag: str | None = None,
     registry: str = "https://registry.npmjs.org",
-    get_json: Callable[[str], dict[str, Any] | None] = fetch_json,
+    get_json: Callable[..., dict[str, Any] | None] = fetch_json,
     verify_sig: Callable[[str, str, str, list[Any]], bool] = verify_dsse_signature,
 ) -> list[str]:
     base, resolved_env, resolved_wfs, commits = _resolve_params(
@@ -537,8 +644,7 @@ def check_release(
             verify_sig=verify_sig,
         )
         if expected_tag is not None:
-            packument = get_json(f"{base}/{encoded_pkg}")
-            dist_tags = packument.get("dist-tags") if isinstance(packument, dict) else None
+            dist_tags = _extract_dist_tags(_fetch_packument(get_json, f"{base}/{encoded_pkg}"), package)
             if not isinstance(dist_tags, dict) or dist_tags.get(expected_tag) != version:
                 raise IncompleteRelease(
                     f"{package} dist-tags[{expected_tag!r}] is "
@@ -562,63 +668,98 @@ def preflight_manifest(
     expected_ref: str = "refs/heads/main",
     expected_commit: str | tuple[str, ...] | None = None,
     only_package: str | None = None,
+    allow_pending_attestation: bool = False,
     registry: str = "https://registry.npmjs.org",
-    get_json: Callable[[str], dict[str, Any] | None] = fetch_json,
+    get_json: Callable[..., dict[str, Any] | None] = fetch_json,
     verify_sig: Callable[[str, str, str, list[Any]], bool] = verify_dsse_signature,
+    verify_bundle: Callable[..., bool] = verify_bundle_with_gh,
 ) -> dict[str, list[str]]:
     base, resolved_env, resolved_wfs, commits = _resolve_params(
         version, allow_prerelease, environment, workflows, registry, expected_commit
     )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("version") != version:
-        raise ValueError(f"manifest version {manifest.get('version')!r} != {version!r}")
-    dist_dir = manifest_path.parent
+    if manifest.get("version") != version or not isinstance(manifest.get("packages"), list):
+        raise ValueError(f"invalid manifest version {manifest.get('version')!r} != {version!r}")
+    dist_dir = manifest_path.resolve().parent
     encoded_ver = quote(version, safe="")
     publish: list[str] = []
     skip: list[str] = []
+    pending: list[str] = []
+    verify_gh = not _is_loopback_registry(base)
 
     for entry in manifest["packages"]:
-        package = entry["name"]
+        if not isinstance(entry, dict):
+            raise ValueError("malformed manifest package entry")
+        package = entry.get("name")
+        filename = entry.get("filename")
+        if package not in PACKAGES:
+            raise ValueError(f"unexpected package in manifest: {package!r}")
+        if (
+            not isinstance(filename, str)
+            or not filename
+            or "/" in filename
+            or "\\" in filename
+            or ".." in filename
+        ):
+            raise ValueError(f"unsafe filename in manifest: {filename!r}")
+        tarball_path = (dist_dir / filename).resolve()
+        if tarball_path.parent != dist_dir:
+            raise ValueError(f"manifest filename escapes dist directory: {filename!r}")
         if only_package is not None and package != only_package:
             continue
+
         encoded_pkg = quote(package, safe="@")
-        # Read top-level packument dist-tags directly (works even when `latest` does not exist).
-        packument = get_json(f"{base}/{encoded_pkg}")
-        if packument is not None:
-            dist_tags = packument.get("dist-tags")
-            if isinstance(dist_tags, dict):
-                current = dist_tags.get(tag)
-                if (
-                    isinstance(current, str)
-                    and PRERELEASE_VERSION_RE.fullmatch(current) is not None
-                    and compare_semver(current, version) > 0
-                ):
-                    raise IncompleteRelease(
-                        f"refusing to move {package} dist-tag {tag!r} backward from newer version {current} to {version}"
-                    )
+        dist_tags = _extract_dist_tags(_fetch_packument(get_json, f"{base}/{encoded_pkg}"), package)
+        current_tag = dist_tags.get(tag) if isinstance(dist_tags, dict) else None
+        if (
+            isinstance(current_tag, str)
+            and PRERELEASE_VERSION_RE.fullmatch(current_tag) is not None
+            and compare_semver(current_tag, version) > 0
+        ):
+            raise IncompleteRelease(
+                f"refusing to move {package} dist-tag {tag!r} backward from newer version {current_tag} to {version}"
+            )
 
         metadata = get_json(f"{base}/{encoded_pkg}/{encoded_ver}")
         if metadata is None:
             publish.append(package)
             continue
-        tgz_bytes = (dist_dir / entry["filename"]).read_bytes()
+        tgz_bytes = tarball_path.read_bytes()
         local_sri = "sha512-" + base64.b64encode(hashlib.sha512(tgz_bytes).digest()).decode("ascii")
-        _verify_published_package(
-            package=package,
-            version=version,
-            metadata=metadata,
-            base=base,
-            repository=repository,
-            workflows=resolved_wfs,
-            environment=resolved_env,
-            expected_ref=expected_ref,
-            expected_commits=commits,
-            expected_sri=local_sri,
-            get_json=get_json,
-            verify_sig=verify_sig,
-        )
+        try:
+            _verify_published_package(
+                package=package,
+                version=version,
+                metadata=metadata,
+                base=base,
+                repository=repository,
+                workflows=resolved_wfs,
+                environment=resolved_env,
+                expected_ref=expected_ref,
+                expected_commits=commits,
+                expected_sri=local_sri,
+                tarball_path=tarball_path,
+                verify_gh_bundle=verify_gh,
+                get_json=get_json,
+                verify_sig=verify_sig,
+                verify_bundle=verify_bundle,
+            )
+        except PendingAttestation:
+            if allow_pending_attestation:
+                pending.append(package)
+                continue
+            raise
+        if current_tag != version:
+            raise IncompleteRelease(
+                f"{package}@{version} is already published with matching bytes/provenance, "
+                f"but dist-tag {tag!r} points to {current_tag!r} instead of {version!r}; "
+                f"repair with: npm dist-tag add {package}@{version} {tag}"
+            )
         skip.append(package)
-    return {"publish": publish, "skip": skip}
+    result: dict[str, list[str]] = {"publish": publish, "skip": skip}
+    if pending:
+        result["pending"] = pending
+    return result
 
 
 def main() -> int:
@@ -633,6 +774,7 @@ def main() -> int:
     parser.add_argument("--expected-tag", default=None)
     parser.add_argument("--preflight-manifest", default=None)
     parser.add_argument("--package", default=None)
+    parser.add_argument("--allow-pending-attestation", action="store_true")
     parser.add_argument("--tag", default="latest")
     parser.add_argument("--wait-attempts", type=int, default=1)
     parser.add_argument("--wait-interval-seconds", type=float, default=10.0)
@@ -656,6 +798,7 @@ def main() -> int:
                 expected_ref=args.expected_ref,
                 expected_commit=commits,
                 only_package=args.package,
+                allow_pending_attestation=args.allow_pending_attestation,
                 registry=args.registry,
             )
         except IncompleteRelease as error:

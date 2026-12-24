@@ -25,31 +25,45 @@ ts_job="Publish stable TypeScript once mainnet runs this upgrade"
 ts_step="Publish to npm"
 
 gh_api() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 60 gh api "$@"
-  else
-    gh api "$@"
-  fi
+  local delay="${GH_API_RETRY_DELAY:-2}" attempt out rc
+  for attempt in 1 2 3; do
+    rc=0
+    if command -v timeout >/dev/null 2>&1; then
+      out=$(timeout 60 gh api "$@") || rc=$?
+    else
+      out=$(gh api "$@") || rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    [ "$attempt" -lt 3 ] && [ "$delay" -gt 0 ] && sleep "$delay"
+  done
+  return "$rc"
 }
 
 python=false
 docs=false
 ts=false
 
-# Prints true when the named job is not completed yet (and its upload/deploy
-# step has not already failed/cancelled, e.g. while running a failure handoff),
-# or completed with conclusion == success AND the named step succeeding.
+# Prints true when the named job is not completed yet (and no step in that job
+# has failed/cancelled, nor has the upload/deploy step already been skipped —
+# e.g. while running a failure handoff), or completed with conclusion == success
+# AND the named step succeeding.
 handles() {
   jq -r --arg job "$2" --arg step "$3" '
     [(if type == "array" then .[] else . end)
       | .jobs[]?
       | select(.name == $job)
       | (first(.steps[]? | select(.name == $step) | .conclusion) // "") as $sc
-      | ((.status != "completed") and ($sc != "failure") and ($sc != "cancelled"))
+      | ([.steps[]? | .conclusion] | any(. == "failure" or . == "cancelled")) as $any_failed
+      | ((.status != "completed") and ($any_failed | not) and ($sc != "skipped"))
         or ((.conclusion == "success") and ($sc == "success"))]
     | any' <<<"$1"
 }
 
+# Intentional fail-open fallback after retries: a persistent GitHub API outage
+# must not strand a live release without a pending watcher approval.
 if runs=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${commit}&per_page=100" \
     | jq -r '(if type == "array" then .[] else . end) | .workflow_runs[]? | select(.head_branch == "main") | .id'); then
   for run in $runs; do

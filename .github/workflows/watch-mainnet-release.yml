@@ -80,6 +80,10 @@ on:
         description: "Override active-train overlap guard when manually retrying TS npm publish."
         type: boolean
         default: false
+      rebuild_ts:
+        description: "Force rebuilding TS tarballs instead of reusing an attested release-train artifact."
+        type: boolean
+        default: false
 
 env:
   MAINNET_HTTP: https://entrypoint-finney.opentensor.ai:443
@@ -121,7 +125,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
           EVENT_NAME: ${{ github.event_name }}
+          FINALIZE_ONLY: ${{ inputs.finalize_only }}
           RETRY_TARGET: ${{ inputs.retry_target }}
+          REBUILD_TS: ${{ inputs.rebuild_ts }}
           RETRY_ANNOUNCE: ${{ inputs.retry_announce }}
           ANNOUNCE_DRY_RUN: ${{ inputs.announce_dry_run }}
           TWEET: ${{ inputs.tweet }}
@@ -247,43 +253,47 @@ jobs:
               || { echo "protected mainnet mirror $mainnet_sha does not match release commit $release_sha"; exit 1; }
           fi
 
-          # Derive the exact stable Python versions from the immutable tag,
-          # never from the moving default branch or mutable release metadata.
-          gh api -H "Accept: application/vnd.github.raw+json" \
-            "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
-            > /tmp/release-sdk-pyproject.toml
-          gh api -H "Accept: application/vnd.github.raw+json" \
-            "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
-            > /tmp/release-core-pyproject.toml
-          versions=$(python3 .github/scripts/release-python-versions.py \
-            /tmp/release-sdk-pyproject.toml /tmp/release-core-pyproject.toml)
-          sdk_version=$(jq -er '.sdk' <<<"$versions")
-          core_version=$(jq -er '.core' <<<"$versions")
-          echo "sdk_version=$sdk_version" >> "$GITHUB_OUTPUT"
-          echo "core_version=$core_version" >> "$GITHUB_OUTPUT"
-
           pypi_check_error=false
+          python_needed=false
           if [ "$release_needed" = true ]; then
             artifact_id=$(.github/scripts/resolve-release-artifact.sh \
               "$chain_spec" "$release_sha" "$chain_code_hash")
             : ${artifact_id:?no artifact matches the immutable tag and finalized runtime}
             echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
           fi
-          python_status=0
-          python3 .github/scripts/check-python-release.py \
-            --sdk-version "$sdk_version" \
-            --core-version "$core_version" \
-            --repository "$GITHUB_REPOSITORY" || python_status=$?
-          if [ "$python_status" -eq 0 ]; then
-            echo "Stable Python packages are complete on PyPI."
-            python_needed=false
-          elif [ "$python_status" -eq 1 ]; then
-            echo "Stable Python publication is incomplete; dispatch this workflow to retry it."
-            python_needed=true
-          else
-            echo "::warning::PyPI could not provide authoritative release state (exit $python_status); recording pypi_check_error=true without blocking release finalization or independent npm retries."
-            python_needed=false
-            pypi_check_error=true
+
+          # Derive the exact stable Python versions from the immutable tag,
+          # skipping Python manifests on TS-only retries when release is already final.
+          if [ "$RETRY_TARGET" != "ts" ] || [ "$release_needed" = true ]; then
+            gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
+              > /tmp/release-sdk-pyproject.toml
+            gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
+              > /tmp/release-core-pyproject.toml
+            versions=$(python3 .github/scripts/release-python-versions.py \
+              /tmp/release-sdk-pyproject.toml /tmp/release-core-pyproject.toml)
+            sdk_version=$(jq -er '.sdk' <<<"$versions")
+            core_version=$(jq -er '.core' <<<"$versions")
+            echo "sdk_version=$sdk_version" >> "$GITHUB_OUTPUT"
+            echo "core_version=$core_version" >> "$GITHUB_OUTPUT"
+
+            python_status=0
+            python3 .github/scripts/check-python-release.py \
+              --sdk-version "$sdk_version" \
+              --core-version "$core_version" \
+              --repository "$GITHUB_REPOSITORY" || python_status=$?
+            if [ "$python_status" -eq 0 ]; then
+              echo "Stable Python packages are complete on PyPI."
+              python_needed=false
+            elif [ "$python_status" -eq 1 ]; then
+              echo "Stable Python publication is incomplete; dispatch this workflow to retry it."
+              python_needed=true
+            else
+              echo "::warning::PyPI could not provide authoritative release state (exit $python_status); recording pypi_check_error=true without blocking release finalization or independent npm retries."
+              python_needed=false
+              pypi_check_error=true
+            fi
           fi
 
           # Derive the TypeScript SDK version from the immutable release commit
@@ -313,7 +323,8 @@ jobs:
                   python3 .github/scripts/check-ts-release.py \
                     --version "$ts_version" \
                     --repository "$GITHUB_REPOSITORY" \
-                    --environment mainnet || ts_status=$?
+                    --environment mainnet \
+                    --expected-tag latest || ts_status=$?
                   if [ "$ts_status" -eq 0 ]; then
                     echo "Stable TypeScript packages are complete on npm."
                     ts_needed=false
@@ -338,18 +349,18 @@ jobs:
             fi
           fi
 
-          # Prefer reusing the original attested `stable-ts-dist` artifact from
+          # Prefer reusing the newest attested `stable-ts-dist` artifact from
           # this commit's release-train run (avoiding rebuild byte drift on partial
-          # npm publishes); fall back to rebuilding only if no non-expired artifact exists.
-          if [ "$ts_needed" = "true" ]; then
+          # npm publishes), unless rebuild_ts=true forces a fresh rebuild.
+          if [ "$ts_needed" = "true" ] && [ "$REBUILD_TS" != "true" ]; then
             if train_runs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/release-train.yml/runs?head_sha=${release_sha}&per_page=100" 2>/dev/null \
-                | jq -r '(if type == "array" then .[] else . end) | .workflow_runs[]? | select(.head_branch == "main") | .id'); then
+                | jq -r '[(if type == "array" then .[] else . end) | .workflow_runs[]? | select(.head_branch == "main")] | sort_by(.id) | reverse | .[].id'); then
               for run_id in $train_runs; do
                 attested=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" 2>/dev/null \
                   | jq -r 'first((if type == "array" then .[] else . end) | .jobs[]? | select(.name == "Attest the stable TypeScript SDK distribution" and .conclusion == "success") | .id) // ""') || attested=""
                 [ -n "$attested" ] || continue
                 found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/artifacts?name=stable-ts-dist" 2>/dev/null \
-                  | jq -r 'first(.artifacts[]? | select(.expired == false) | .id) // ""') || found=""
+                  | jq -r '([.artifacts[]? | select(.expired == false)] | sort_by(.id) | reverse | first | .id) // ""') || found=""
                 if [ -n "$found" ]; then
                   ts_artifact_id="$found"
                   echo "Found reusable attested release-train stable-ts-dist artifact $ts_artifact_id (run $run_id)."
@@ -404,8 +415,8 @@ jobs:
             [ "$ts_check_error" = "true" ] && [ "$RETRY_TARGET" != "python" ] && ts_err_relevant=true
             has_work=false
             if [ "$release_needed" = "true" ] || [ "$RETRY_ANNOUNCE" = "true" ] || [ "$ANNOUNCE_DRY_RUN" = "true" ] || [ "$TWEET" = "true" ] \
-                || { [ "$RETRY_TARGET" != "ts" ] && [ "$python_needed" = "true" ]; } \
-                || { [ "$RETRY_TARGET" != "python" ] && [ "$ts_needed" = "true" ]; }; then
+                || { [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "ts" ] && [ "$python_needed" = "true" ]; } \
+                || { [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ] && [ "$ts_needed" = "true" ]; }; then
               has_work=true
             fi
             if { [ "$pypi_err_relevant" = "true" ] || [ "$ts_err_relevant" = "true" ]; } && [ "$has_work" = "false" ]; then
@@ -930,9 +941,10 @@ jobs:
       group: stable-ts-npm
       cancel-in-progress: false
     # npm Trusted Publishing (OIDC). All 5 packages (`@bittensor/sdk` and its 4
-    # platform packages) need a one-time `0.0.0-placeholder.0` publish plus a
-    # trusted-publisher row for watch-mainnet-release.yml on the `mainnet`
-    # environment (check **Allow npm publish**; configs expire if unused for 2 days).
+    # platform packages) need a one-time `0.0.0-placeholder.0` publish (`--tag
+    # placeholder`) plus a trusted-publisher row for watch-mainnet-release.yml
+    # on the `mainnet` environment (check **Allow npm publish**; configs expire
+    # if unused for 2 days).
     environment: mainnet
     permissions:
       id-token: write
@@ -1015,6 +1027,10 @@ jobs:
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
 
+      # Do not pin --expected-commit here: a prior watcher retry may have
+      # published a subset of packages from an earlier main commit before main
+      # advanced; exact release commit binding is enforced via --expected-source-commit
+      # on manifest.json plus SHA-512 dist.integrity and main-branch provenance.
       - name: Publish to npm
         env:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
@@ -1026,25 +1042,46 @@ jobs:
             --expected-version "$TS_VERSION" \
             --expected-manifest-sha256 "$MANIFEST_SHA256" \
             --expected-source-commit "$RELEASE_SHA" \
-            --expected-commit "$RELEASE_SHA" \
-            --expected-commit "$GITHUB_SHA" \
             --repository "$GITHUB_REPOSITORY" \
             --environment mainnet
 
       - name: Verify complete publication on npm
         env:
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
-          RELEASE_SHA: ${{ needs.check.outputs.sha }}
         run: |
           python3 .github/scripts/check-ts-release.py \
             --version "$TS_VERSION" \
             --repository "$GITHUB_REPOSITORY" \
             --environment mainnet \
             --expected-tag latest \
-            --expected-commit "$RELEASE_SHA" \
-            --expected-commit "$GITHUB_SHA" \
             --wait-attempts 12 \
             --wait-interval-seconds 10
+
+  # Surface any registry outage that was intentionally deferred so independent
+  # finalization or retry jobs could complete without cross-blocking.
+  report-registry-errors:
+    name: Report deferred registry verification errors
+    needs: [check, release, publish-sdk, publish-ts]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.check.result == 'success' &&
+      (
+        (needs.check.outputs.pypi_check_error == 'true' && inputs.retry_target != 'ts') ||
+        (needs.check.outputs.ts_check_error == 'true' && inputs.retry_target != 'python')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fail run on deferred registry check errors
+        env:
+          PYPI_ERR: ${{ needs.check.outputs.pypi_check_error }}
+          TS_ERR: ${{ needs.check.outputs.ts_check_error }}
+        run: |
+          echo "::error::Registry verification failed during check (pypi_check_error=$PYPI_ERR, ts_check_error=$TS_ERR); independent jobs were allowed to finish first."
+          exit 2
 
   # The release train deploys production docs once its upgrade executes. The
   # run that finalizes the release asks for this approval only when no train

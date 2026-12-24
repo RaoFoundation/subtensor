@@ -56,6 +56,7 @@ function main() {
 
   const inputManifest = verifyManifestAndTarballs(inDir, {
     expectedManifestSha256: args.expectedManifestSha256,
+    expectLicense: true,
   })
   const baseVersion = inputManifest.version
   if (!STABLE_SEMVER_RE.test(baseVersion)) {
@@ -87,7 +88,10 @@ function main() {
       fs.writeFileSync(pkgJsonPath, `${JSON.stringify(pkg, null, 2)}\n`)
 
       const outFile = packDirectory(pkgDir, outDir)
-      verifyTarball(outFile, spec, args.version, { checkMainFiles: spec.name === '@bittensor/sdk' })
+      verifyTarball(outFile, spec, args.version, {
+        expectLicense: true,
+        checkMainFiles: spec.name === '@bittensor/sdk',
+      })
       outPackages.push({
         name: entry.name,
         version: args.version,

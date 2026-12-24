@@ -1034,14 +1034,19 @@ impl Task for ProveMigrationTask {
 }
 
 #[cfg(not(feature = "pq-prover"))]
-fn pq_prover_unavailable(name: &'static str) -> NapiResult<AsyncTask<ProveMigrationTask>> {
-    Ok(AsyncTask::new(ProveMigrationTask {
+fn pq_prover_unavailable_task(name: &'static str) -> ProveMigrationTask {
+    ProveMigrationTask {
         work: Some(Box::new(move || {
             Err(bittensor_core::CoreError::Crypto(format!(
                 "PQ migration proving ({name}) is unavailable on this platform (built without the pq-prover feature); check pqProverEnabled() before calling."
             )))
         })),
-    }))
+    }
+}
+
+#[cfg(not(feature = "pq-prover"))]
+fn pq_prover_unavailable(name: &'static str) -> NapiResult<AsyncTask<ProveMigrationTask>> {
+    Ok(AsyncTask::new(pq_prover_unavailable_task(name)))
 }
 
 #[napi(js_name = "migrateProof")]
@@ -1278,5 +1283,30 @@ pub fn prove_evm_mnemonic_migration(
             passphrase,
         );
         pq_prover_unavailable("proveEvmMnemonicMigration")
+    }
+}
+
+#[cfg(all(test, not(feature = "pq-prover")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_pq_prover_returns_crypto_error() {
+        let mut task = pq_prover_unavailable_task("migrateProof");
+        match task.compute() {
+            Ok(_) => panic!("stub task must reject when pq-prover is disabled"),
+            Err(err) => {
+                assert!(
+                    err.reason.contains("[BITTENSOR_CORE:CRYPTO]"),
+                    "unexpected error: {}",
+                    err.reason
+                );
+                assert!(
+                    err.reason.contains("migrateProof"),
+                    "expected function name in error: {}",
+                    err.reason
+                );
+            }
+        }
     }
 }

@@ -1001,8 +1001,9 @@ jobs:
             elif python3 .github/scripts/check-ts-release.py \
                 --version "$version" \
                 --repository "$GITHUB_REPOSITORY" \
-                --environment mainnet; then
-              echo "::warning::@bittensor/sdk $version and all 4 platform packages are already on npm, so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
+                --environment mainnet \
+                --expected-tag latest; then
+              echo "::warning::@bittensor/sdk $version and all 4 platform packages are already live on npm (latest), so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
             else
               status=$?
               [ "$status" -eq 1 ] || exit "$status"
@@ -1163,6 +1164,9 @@ jobs:
     needs: [stable-ts-plan, relabel-ts-rc]
     if: vars.ENABLE_NPM_RC == 'true' && needs.stable-ts-plan.outputs.rc_needed == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: testnet-ts-npm
+      cancel-in-progress: false
     environment: testnet
     timeout-minutes: 20
     permissions:
@@ -1837,17 +1841,18 @@ jobs:
     # GitHub-hosted runner is required by npm Trusted Publishing (OIDC).
     runs-on: ubuntu-latest
     # npm Trusted Publishing (OIDC). All 5 packages (`@bittensor/sdk` and its 4
-    # platform packages) need a one-time `0.0.0-placeholder.0` publish plus a
-    # trusted-publisher row for release-train.yml on the `mainnet` environment
-    # (check **Allow npm publish**; configs expire if unused for 2 days).
+    # platform packages) need a one-time `0.0.0-placeholder.0` publish (`--tag
+    # placeholder`) plus a trusted-publisher row for release-train.yml on the
+    # `mainnet` environment (check **Allow npm publish**; configs expire if
+    # unused for 2 days).
     environment: mainnet
     timeout-minutes: 360
-    # No stable-ts-npm concurrency group here: holding it across the 330m
-    # enactment wait would starve standalone/watcher runs, and adding a second
-    # `environment: mainnet` job would split the single approval. Instead,
-    # watch-mainnet-release.yml refuses to overlap an active train job (unless
-    # force_ts_retry=true), and publish-ts-npm.cjs preflights all 5 packages
-    # before upload + handles EPUBLISHCONFLICT races with integrity-checked backoff.
+    # Serialize all stable npm publishers (shared with publish-ts-stable.yml
+    # and watch-mainnet-release.yml) so concurrent runs cannot move `latest`
+    # backward, while keeping the single `mainnet` approval intact.
+    concurrency:
+      group: stable-ts-npm
+      cancel-in-progress: false
     permissions:
       id-token: write
       contents: read
@@ -1912,8 +1917,9 @@ jobs:
           if python3 .github/scripts/check-ts-release.py \
               --version "$version" \
               --repository "$GITHUB_REPOSITORY" \
-              --environment mainnet; then
-            echo "@bittensor/sdk $version and all 4 platform packages are already on npm."
+              --environment mainnet \
+              --expected-tag latest; then
+            echo "@bittensor/sdk $version and all 4 platform packages are already live on npm (latest)."
             should_upload=false
           else
             status=$?
@@ -1933,10 +1939,11 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 150); do
-            state=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-              | jq -r --arg name "$BUILD_JOB" \
-                'first((if type == "array" then .[] else . end) | .jobs[]? | select(.name == $name) | "\(.status) \(.conclusion // "")") // ""') \
-              || state=""
+            jobs_json=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") \
+              || jobs_json=""
+            state=$(jq -r --arg name "$BUILD_JOB" \
+              'first((if type == "array" then .[] else . end) | .jobs[]? | select(.name == $name) | "\(.status) \(.conclusion // "")") // ""' \
+              <<<"${jobs_json:-[]}")
             case "$state" in
               "completed success")
                 echo "$BUILD_JOB succeeded."
@@ -1944,8 +1951,17 @@ jobs:
                 exit 0
                 ;;
               "completed skipped")
-                echo "::warning::$BUILD_JOB was skipped in this run (for example, spec was already live when stable-ts-plan ran or ENABLE_NPM_PUBLISH was toggled mid-run). Dispatching watch-mainnet-release.yml (retry_target=ts) to recover cleanly."
-                gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry_target=ts
+                failed_upstream=$(jq -r '
+                  [(if type == "array" then .[] else . end) | .jobs[]?
+                    | select(.name | test("^(Plan stable TypeScript release|Build the stable TypeScript SDK distribution|Build bittensor-ts native addons|Linux linux-|macOS darwin-)"))
+                    | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
+                    | "\(.name)=\(.conclusion)"] | join(", ")' <<<"${jobs_json:-[]}")
+                if [ -n "$failed_upstream" ]; then
+                  echo "::error::$BUILD_JOB was skipped because upstream TS build job(s) failed ($failed_upstream). Failing so the watcher retry handoff dispatches."
+                  exit 1
+                fi
+                echo "::warning::$BUILD_JOB was skipped in this run (for example, spec was already live when stable-ts-plan ran or ENABLE_NPM_PUBLISH was toggled mid-run). Dispatching watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true) to recover cleanly."
+                gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry_target=ts -f force_ts_retry=true
                 echo "ready=false" >> "$GITHUB_OUTPUT"
                 exit 0
                 ;;
@@ -2035,9 +2051,10 @@ jobs:
         if: failure() && steps.wait.outputs.live == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
-          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry_target=ts
-          echo "::error::The stable TypeScript npm upload failed after spec ${{ needs.build.outputs.spec_version }} went live. Dispatched watch-mainnet-release.yml (retry_target=ts), which asks for one mainnet approval to retry it."
+          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry_target=ts -f force_ts_retry=true
+          echo "::error::The stable TypeScript npm upload failed after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true), which asks for one mainnet approval to retry it."
 
   deploy-docs-on-enactment:
     name: Deploy production docs once mainnet runs this upgrade

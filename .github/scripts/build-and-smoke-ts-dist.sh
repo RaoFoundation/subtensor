@@ -42,6 +42,7 @@ channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
 rustup toolchain install "$channel" --profile minimal --no-self-update --target wasm32-unknown-unknown
 rustup override set "$channel"
 "$scripts_dir/install-tool.sh" wasm-pack wasm-bindgen wasm-opt
+export PATH="$HOME/.local/bin:$PATH"
 
 # 3. Verify all 6 cross-job native addon and binding SHA-256 digests.
 sha256sum -c - <<EOF

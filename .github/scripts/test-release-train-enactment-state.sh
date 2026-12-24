@@ -26,6 +26,11 @@ emit() {
 case "$endpoint" in
   */actions/workflows/release-train.yml/runs*)
     [ "${MOCK_RUNS_FAIL:-false}" != true ] || { echo 'HTTP 502' >&2; exit 1; }
+    if [ -n "${MOCK_RUNS_FAIL_ONCE_FILE:-}" ] && [ -f "$MOCK_RUNS_FAIL_ONCE_FILE" ]; then
+      rm -f "$MOCK_RUNS_FAIL_ONCE_FILE"
+      echo 'HTTP 502 transient' >&2
+      exit 1
+    fi
     emit "$MOCK_RUNS"
     ;;
   */actions/runs/*/jobs*)
@@ -41,6 +46,7 @@ export PATH="$tmp/bin:$PATH"
 export GITHUB_REPOSITORY=RaoFoundation/subtensor
 export MOCK_RUNS="$tmp/runs.json"
 export MOCK_DIR="$tmp"
+export GH_API_RETRY_DELAY=0
 commit=$(printf 'a%.0s' {1..40})
 
 job() { # name status conclusion step step_conclusion
@@ -92,6 +98,25 @@ check publish-step-succeeded-but-job-failed false false false
 # Publish step already failed while job is still in_progress running failure handoff.
 jobs_file 11 "$(python_job in_progress "" failure)" "$(docs_job in_progress "" failure)" "$(ts_job in_progress "" failure)"
 check in-progress-after-publish-step-failed false false false
+
+# Publish step skipped while job is still in_progress (e.g. build_check failed/skipped before upload).
+jobs_file 11 "$(python_job in_progress "" skipped)" "$(docs_job in_progress "" skipped)" "$(ts_job in_progress "" skipped)"
+check in-progress-publish-step-skipped false false false
+
+# Publish step succeeded, but a later step (e.g. post-publish verify) failed while handoff is running.
+ts_later_fail=$(jq -n '{name: "Publish stable TypeScript once mainnet runs this upgrade", status: "in_progress", conclusion: null, steps: [{name: "Publish to npm", conclusion: "success"}, {name: "Verify complete publication on npm", conclusion: "failure"}]}')
+jobs_file 11 "$(python_job in_progress "" "")" "$(docs_job in_progress "" "")" "$ts_later_fail"
+check in-progress-later-step-failed true true false
+
+# Earlier step failed before Publish to npm ran while handoff step is running.
+ts_earlier_fail=$(jq -n '{name: "Publish stable TypeScript once mainnet runs this upgrade", status: "in_progress", conclusion: null, steps: [{name: "Verify build provenance attestation of stable-ts-dist", conclusion: "failure"}, {name: "Publish to npm", conclusion: null}]}')
+jobs_file 11 "$(python_job in_progress "" "")" "$(docs_job in_progress "" "")" "$ts_earlier_fail"
+check in-progress-earlier-step-failed true true false
+
+# Single transient API 502 recovers via gh_api retry instead of treating train as idle.
+jobs_file 11 "$(python_job in_progress "" "")" "$(docs_job in_progress "" "")" "$(ts_job in_progress "" "")"
+touch "$tmp/fail-once"
+MOCK_RUNS_FAIL_ONCE_FILE="$tmp/fail-once" check transient-api-blip-recovers true true true
 
 # Older train before TS publish job existed (or ENABLE_NPM_PUBLISH=false).
 jobs_file 11 "$(python_job completed success success)" "$(docs_job completed success success)"

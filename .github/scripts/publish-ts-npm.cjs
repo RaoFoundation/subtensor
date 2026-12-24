@@ -192,11 +192,12 @@ async function verifyConflictWithBackoff(args, distDir, pkgName) {
     const res = runCheckScript(args, [
       '--preflight-manifest', path.join(distDir, 'manifest.json'),
       '--package', pkgName,
+      '--allow-pending-attestation',
     ])
     if (res.status === 0) {
       const plan = JSON.parse(res.stdout)
       if (plan.skip.includes(pkgName)) return true
-      // Version not yet visible after conflict; wait and retry.
+      // Version or attestation not yet visible after conflict; wait and retry.
     } else if (res.status === 1) {
       // Hard integrity / provenance / deprecation mismatch — fail immediately.
       throw new Error((res.stderr || res.stdout || '').trim())
@@ -218,6 +219,7 @@ async function main() {
       expectedVersion: args.expectedVersion,
       expectedManifestSha256: args.expectedManifestSha256,
       expectedSourceCommit: args.expectedSourceCommit,
+      expectLicense: true,
     })
 
     // Preflight ALL 5 packages before uploading the first tarball (no partial publishes).
