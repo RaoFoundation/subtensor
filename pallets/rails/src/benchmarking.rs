@@ -381,6 +381,8 @@ mod benchmarks {
     #[benchmark]
     fn execute() -> Result<(), BenchmarkError> {
         rails::<T>()?;
+        // The TAO vault stakes on root: the chain has it open for stake.
+        T::Staking::benchmark_root_validator(0);
         let order = order::<T>(
             SpokeAsset::Stable,
             4_000 * UNIT,
