@@ -131,6 +131,8 @@ jobs:
   # ------------------------------------------------------------------
   ci-status:
     name: Main CI green?
+    needs: pending
+    if: needs.pending.outputs.needed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -152,10 +154,46 @@ jobs:
         run: .github/scripts/release-train-ci-status.sh "$GITHUB_SHA"
 
   # ------------------------------------------------------------------
+  # Nothing to deploy when mainnet already runs the merged spec_version: the
+  # runtime was deployed outside the train, or the change kept the number.
+  # Such a train would still ask for a testnet approval, and newer trains
+  # would queue behind it. The train runs when mainnet cannot be read, on a
+  # manual start, and on a re-run, which may have to finish publishing.
+  # ------------------------------------------------------------------
+  pending:
+    name: Anything to deploy?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.compare.outputs.needed }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Compare with mainnet
+        id: compare
+        run: |
+          needed=true
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_RUN_ATTEMPT" -eq 1 ]; then
+            spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
+            if live=$(.github/scripts/mainnet-finalized-runtime.sh | sed -n 's/^spec_version=//p') \
+                && [ "${live:-0}" -ge "${spec:?}" ]; then
+              needed=false
+              message="Mainnet already runs spec_version $live and this merge has $spec: nothing to deploy. If that is wrong, re-run all jobs."
+              echo "::notice title=No release train::$message"
+              echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+  # ------------------------------------------------------------------
   # Stage 0: build the runtime once, deterministically.
   # ------------------------------------------------------------------
   build:
     name: Srtool build (once per train)
+    needs: pending
+    if: needs.pending.outputs.needed == 'true'
     runs-on: ci-docker-srtool
     timeout-minutes: 120
     permissions:
@@ -231,7 +269,8 @@ jobs:
   # the two.
   srtool-rebuild:
     name: Srtool rebuild (GitHub-hosted)
-    if: ${{ !inputs.skip_srtool_verification }}
+    needs: pending
+    if: ${{ needs.pending.outputs.needed == 'true' && !inputs.skip_srtool_verification }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -352,6 +391,8 @@ jobs:
   # outputs of this job, which no other job of the run can replace.
   signing-tool:
     name: Build the signing tool (no secrets)
+    needs: pending
+    if: needs.pending.outputs.needed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -599,6 +640,8 @@ jobs:
   # start of the train, so a missing file is known before anyone approves.
   check-runtime-notes:
     name: Check runtime release notes
+    needs: pending
+    if: needs.pending.outputs.needed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -783,6 +826,8 @@ jobs:
   # ------------------------------------------------------------------
   stable-python-plan:
     name: Plan stable Python for this runtime
+    needs: pending
+    if: needs.pending.outputs.needed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
