@@ -189,6 +189,15 @@ pub fn run() -> sc_cli::Result<()> {
 
             let runner = cli.create_runner(cmd)?;
 
+            // A runtime from a file needs no client, whose start compiles the embedded runtime.
+            if let BenchmarkCmd::Pallet(cmd) = cmd
+                && cmd.runtime.is_some()
+            {
+                return runner.sync_run(|_| {
+                    cmd.run_with_spec::<HashingFor<Block>, crate::client::HostFunctions>(None)
+                });
+            }
+
             runner.sync_run(|config| {
                 let PartialComponents {
                     client, backend, ..
