@@ -58,3 +58,16 @@ def test_the_preview_shows_the_minimum_that_the_call_carries():
     assert _sent_min_out(call) == 7
     assert _sent_min_out(None) is None
     assert _sent_min_out(SimpleNamespace(value={"call_args": []})) is None
+
+
+def test_a_subnet_allowlist_does_not_pass_the_rails_intents():
+    from bittensor.intents import rails
+
+    for cls in (
+        rails.TransferTusd,
+        rails.SwapPool,
+        rails.AddPoolLiquidity,
+        rails.RemovePoolLiquidity,
+        rails.BridgeOut,
+    ):
+        assert cls.affects_all_subnets(None) is True

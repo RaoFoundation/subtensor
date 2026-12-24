@@ -377,6 +377,18 @@ def deposit(
         )
         return
     approval = None
+    if 0 < allowance < units:
+        # USDT and coins like it refuse to change one allowance to another that is not
+        # zero: the old one goes to zero first.
+        _submit_evm_tx(
+            app_ctx,
+            key,
+            coin.address,
+            data=rails.encode_approve(spoke.vault, 0),
+            summary=f"reset the vault's allowance of {coin.symbol}",
+            rpc_url=spoke.rpc_url,
+            report=False,
+        )
     if allowance < units:
         approval = _submit_evm_tx(
             app_ctx,

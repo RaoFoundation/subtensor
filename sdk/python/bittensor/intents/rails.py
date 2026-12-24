@@ -83,6 +83,12 @@ class TransferTusd(Intent):
     """
 
     op = "transfer_tusd"
+
+    def affects_all_subnets(self) -> bool:
+        # The canonical pool and tUSD belong to no subnet, and an exit leaves the chain:
+        # a subnet allowlist does not allow them (`allowGlobal` in TypeScript).
+        return True
+
     signer = "coldkey"
     wraps = (("Tusd", "transfer"),)
 
@@ -125,6 +131,12 @@ class SwapPool(Intent):
     """
 
     op = "swap_pool"
+
+    def affects_all_subnets(self) -> bool:
+        # The canonical pool and tUSD belong to no subnet, and an exit leaves the chain:
+        # a subnet allowlist does not allow them (`allowGlobal` in TypeScript).
+        return True
+
     signer = "coldkey"
     wraps = (("LiquidityBook", "swap_tusd_for_tao"), ("LiquidityBook", "swap_tao_for_tusd"))
     mev_shield_default = True
@@ -228,6 +240,12 @@ class AddPoolLiquidity(Intent):
     """
 
     op = "add_pool_liquidity"
+
+    def affects_all_subnets(self) -> bool:
+        # The canonical pool and tUSD belong to no subnet, and an exit leaves the chain:
+        # a subnet allowlist does not allow them (`allowGlobal` in TypeScript).
+        return True
+
     signer = "coldkey"
     wraps = (("LiquidityBook", "add_liquidity"),)
 
@@ -334,6 +352,12 @@ class RemovePoolLiquidity(Intent):
     """
 
     op = "remove_pool_liquidity"
+
+    def affects_all_subnets(self) -> bool:
+        # The canonical pool and tUSD belong to no subnet, and an exit leaves the chain:
+        # a subnet allowlist does not allow them (`allowGlobal` in TypeScript).
+        return True
+
     signer = "coldkey"
     wraps = (("LiquidityBook", "remove_liquidity"),)
 
@@ -445,6 +469,12 @@ class BridgeOut(Intent):
     """
 
     op = "bridge_out"
+
+    def affects_all_subnets(self) -> bool:
+        # The canonical pool and tUSD belong to no subnet, and an exit leaves the chain:
+        # a subnet allowlist does not allow them (`allowGlobal` in TypeScript).
+        return True
+
     signer = "coldkey"
     wraps = (("Rails", "bridge_out"),)
     mev_shield_default = True

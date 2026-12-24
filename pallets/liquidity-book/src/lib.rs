@@ -1115,7 +1115,7 @@ impl<T: Config> Pallet<T> {
                 ensure!(*shares != 0, Error::<T>::AmountTooLow);
                 ensure!(*shares <= held, Error::<T>::InsufficientShares);
                 let mut bin = Bins::<T>::get(id).ok_or(Error::<T>::InsufficientShares)?;
-                let out = math::redemption(bin.reserves(), bin.shares, *shares)
+                let mut out = math::redemption(bin.reserves(), bin.shares, *shares)
                     .ok_or(Error::<T>::Overflow)?;
                 bin.tao = bin.tao.saturating_sub(out.tao);
                 bin.tusd = bin.tusd.saturating_sub(out.tusd);
@@ -1128,9 +1128,10 @@ impl<T: Config> Pallet<T> {
                 if bin.shares == 0 {
                     Bins::<T>::remove(id);
                     BinIds::<T>::mutate(|ids| ids.retain(|kept| kept != id));
-                    // What rounding left in the bin goes with the last share.
-                    paid.tao = paid.tao.saturating_add(bin.tao);
-                    paid.tusd = paid.tusd.saturating_add(bin.tusd);
+                    // What rounding left in the bin goes with the last share, and its
+                    // event says so.
+                    out.tao = out.tao.saturating_add(bin.tao);
+                    out.tusd = out.tusd.saturating_add(bin.tusd);
                 } else {
                     Bins::<T>::insert(id, bin);
                 }

@@ -488,6 +488,8 @@ export async function approve(
   const units = amount * coinScale(coin);
   const allowance: bigint = await stable.allowance(await signer.getAddress(), vault);
   if (allowance >= units) return false;
+  // USDT and coins like it refuse to change one allowance to another that is not zero.
+  if (allowance > BigInt(0)) await (await stable.approve(vault, BigInt(0))).wait();
   await (await stable.approve(vault, units)).wait();
   return true;
 }
