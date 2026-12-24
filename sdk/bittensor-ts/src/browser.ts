@@ -21,6 +21,7 @@ import { createHttpAuth } from './http-auth'
 import { createServices } from './services'
 import { createEvmAddressUtilities } from './evm'
 import { createTimelock } from './timelock-workflow'
+import { hexBytes } from './portable'
 import type {
   RustEpochScheduleState,
   RustKeypairKind,
@@ -465,6 +466,7 @@ export type BrowserWasmLoader = () => Promise<BrowserWasmModule>
 
 let configuredLoader: BrowserWasmLoader | undefined
 let defaultBrowserWasmLoader: BrowserWasmLoader | undefined
+let activeLoader: BrowserWasmLoader | undefined
 let wasmPromise: Promise<BrowserWasmModule> | undefined
 let loaderGeneration = 0
 
@@ -485,10 +487,15 @@ function defaultLoader(): Promise<BrowserWasmModule> {
   return defaultBrowserWasmLoader()
 }
 
+// M-4: never clobber an explicit `configureBrowserWasm()` loader or reset when the same
+// default loader is re-registered (e.g. re-evaluating `dist/browser.mjs` with query tags).
 export function setDefaultBrowserWasmLoader(loader: BrowserWasmLoader): void {
+  if (defaultBrowserWasmLoader === loader) return
   defaultBrowserWasmLoader = loader
+  if (configuredLoader != null) return
   loaderGeneration += 1
   wasmPromise = undefined
+  activeLoader = undefined
   wasmSync = wasmReady
   configurePolicyWasm(undefined)
 }
@@ -497,17 +504,29 @@ export function configureBrowserWasm(loader: BrowserWasmLoader): void {
   configuredLoader = loader
   loaderGeneration += 1
   wasmPromise = undefined
+  activeLoader = undefined
   wasmSync = wasmReady
   configurePolicyWasm(undefined)
 }
 
 export async function initBrowser(
-  loader: BrowserWasmLoader = configuredLoader ?? defaultLoader,
+  loader?: BrowserWasmLoader,
 ): Promise<BrowserWasmModule> {
+  const effectiveLoader = loader ?? configuredLoader ?? defaultLoader
+  // M-4: when an explicit loader differs from the active loader, reset cached WASM state
+  // so `initBrowser(customLoader)` honors the explicit loader instead of returning stale state.
+  if (loader !== undefined && activeLoader !== undefined && loader !== activeLoader) {
+    loaderGeneration += 1
+    wasmPromise = undefined
+    activeLoader = undefined
+    wasmSync = wasmReady
+    configurePolicyWasm(undefined)
+  }
   if (wasmPromise == null) {
     const generation = loaderGeneration
+    activeLoader = effectiveLoader
     wasmPromise = Promise.resolve()
-      .then(() => loader())
+      .then(() => effectiveLoader())
       .then(async (module) => {
         if (typeof module.default === 'function') {
           await module.default()
@@ -529,6 +548,7 @@ export async function initBrowser(
         // M14: never permanently poison wasmPromise on a transient failure; allow retry.
         if (generation === loaderGeneration) {
           wasmPromise = undefined
+          activeLoader = undefined
         }
         throw err
       })
@@ -543,7 +563,7 @@ function wasmReady(): BrowserWasmModule {
 let wasmSync: () => BrowserWasmModule = wasmReady
 
 export async function loadBrowser(
-  loader: BrowserWasmLoader = configuredLoader ?? defaultLoader,
+  loader?: BrowserWasmLoader,
 ): Promise<BrowserWasmModule> {
   return initBrowser(loader)
 }
@@ -910,7 +930,7 @@ export class Runtime
           if (raw.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(raw)) {
             throw new TypeError('hex string contains invalid bytes')
           }
-          return hexToBytes(raw)
+          return hexBytes(raw)
         })()
       : toBytes(data, 'data')
     return this.handle.decodeExtrinsic(bytes, strict) as T
@@ -1150,7 +1170,7 @@ export class Keypair
     }
     const publicKey =
       typeof signerPublic === 'string'
-        ? hexToBytes(signerPublic)
+        ? hexBytes(signerPublic)
         : toBytes(signerPublic, 'signerPublic')
     return new Keypair(undefined, publicKey, cryptoType, this.ss58Format).verify(
       message,
@@ -1462,17 +1482,6 @@ export function mlkemKdfId(): Uint8Array {
   return copyBytes(wasmSync().mlkemKdfId())
 }
 
-function hexToBytes(hex: string): Uint8Array {
-  const value = hex.startsWith('0x') ? hex.slice(2) : hex
-  if (value.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(value)) {
-    throw new TypeError('hex string contains invalid bytes')
-  }
-  const bytes = new Uint8Array(value.length / 2)
-  for (let i = 0; i < bytes.length; i += 1) {
-    bytes[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16)
-  }
-  return bytes
-}
 export * from './chain-errors'
 export * from './endpoint-health'
 export * from './basket-index'

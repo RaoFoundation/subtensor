@@ -28,7 +28,18 @@ while [ "$#" -gt 0 ]; do
     --no-override) do_override=false; shift ;;
     --print-sysroot) print_sysroot=true; shift ;;
     --toolchain-file) toolchain_file="${2:?--toolchain-file requires a value}"; shift 2 ;;
-    --) shift; break ;;
+    --)
+      shift
+      if [ "$#" -gt 0 ]; then
+        extra_components="$1"
+        shift
+      fi
+      if [ "$#" -gt 0 ]; then
+        echo "unexpected extra arguments after --: $*" >&2
+        exit 2
+      fi
+      break
+      ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) extra_components="$1"; shift ;;
   esac

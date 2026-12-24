@@ -92,6 +92,9 @@ def main() -> int:
             )
             return 0
         if arguments.command == "spec":
+            if str(arguments.file) == "-":
+                print(release_notes.read_spec(sys.stdin.read()))
+                return 0
             if not arguments.file.is_file():
                 raise release_notes.NotesError(f"{arguments.file} is missing")
             print(release_notes.read_spec(arguments.file.read_text(encoding="utf-8")))

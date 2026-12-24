@@ -8,6 +8,7 @@ source "$script_dir/gh-api-retry.sh"
 
 commit="${1:?commit required}"
 shift
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "commit must be a 40-char lowercase hex SHA: $commit" >&2; exit 2; }
 discover_ts_artifacts=false
 while [ "$#" -gt 0 ]; do
   case "$1" in

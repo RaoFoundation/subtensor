@@ -27,6 +27,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "vendor/**"
+      - ".github/actions/rust-setup/**"
       - ".github/scripts/deploy/sdk-build-requirements.txt"
       - ".github/scripts/install-rust-toolchain.sh"
       - ".github/scripts/install-tool.sh"

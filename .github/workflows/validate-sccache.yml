@@ -11,6 +11,7 @@ on:
       - ".github/scripts/test-sccache-configure.sh"
       - ".github/scripts/rust-setup-preflight.sh"
       - ".github/scripts/install-rust-toolchain.sh"
+      - ".github/scripts/release_archive.py"
       - ".github/scripts/test-rust-setup-preflight.sh"
       - ".github/scripts/sccache-report.sh"
       - ".github/scripts/test-sccache-report.sh"

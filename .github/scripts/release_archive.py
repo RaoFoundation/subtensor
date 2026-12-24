@@ -20,7 +20,18 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import urlsplit
+from urllib.request import (
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
+    HTTPHandler,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    OpenerDirector,
+    ProxyHandler,
+    Request,
+    UnknownHandler,
+)
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 
@@ -58,6 +69,12 @@ EXPECTED_CORE_PLATFORMS = frozenset({
 })
 
 
+# L-4: Rust target triple suffix matching `<arch>-<vendor>-<os>(-<env>)?` (rejects dates/prereleases).
+_RUST_TARGET_TRIPLE_RE = re.compile(r"^[a-z0-9_]+-(?:unknown|pc|apple|linux|none|wasi|fortanix)-[a-z0-9_]+(?:-[a-z0-9_]+)*$")
+_PEP427_BUILD_TAG_RE = re.compile(r"^[0-9][0-9A-Za-z_]*$")
+_PEP427_TAG_RE = re.compile(r"^[0-9A-Za-z_]+(?:\.[0-9A-Za-z_]+)*$")
+
+
 class ApiError(RuntimeError):
     """Registry or HTTP endpoint could not provide authoritative state."""
 
@@ -79,7 +96,63 @@ class _NoRedirectHandler(HTTPRedirectHandler):
         raise ApiError(f"refusing HTTP {code} redirect from {req.full_url} to {newurl}")
 
 
-_OPENER = build_opener(_NoRedirectHandler())
+class _RejectRedirectHandler(HTTPRedirectHandler):
+    """HTTPRedirectHandler that refuses redirects by returning None (raises HTTPError)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _build_http_only_opener(*, ignore_proxies: bool = False, redirect_handler: HTTPRedirectHandler | None = None) -> OpenerDirector:
+    """M-1: build an OpenerDirector permitting ONLY http/https (no file://, ftp://, or data:)."""
+    opener = OpenerDirector()
+    handlers = [
+        ProxyHandler({}) if ignore_proxies else ProxyHandler(),
+        UnknownHandler(),
+        HTTPHandler(),
+        HTTPSHandler(),
+        HTTPDefaultErrorHandler(),
+        HTTPErrorProcessor(),
+        redirect_handler or _NoRedirectHandler(),
+    ]
+    for handler in handlers:
+        opener.add_handler(handler)
+    return opener
+
+
+_OPENER = _build_http_only_opener()
+
+
+def validate_https_origin_url(
+    url: str,
+    *,
+    allow_local_http: bool = True,
+    label: str = "URL",
+) -> str:
+    """M-1: strict HTTPS origin validator (rejects whitespace/control chars, invalid ports, paths, userinfo)."""
+    if not isinstance(url, str) or not url or url != url.strip():
+        raise ValueError(f"invalid or non-HTTPS {label}: {url!r}")
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        raise ValueError(f"invalid control/whitespace character in {label}: {url!r}")
+    base = url.rstrip("/")
+    parts = urlsplit(base)
+    try:
+        _ = parts.port
+    except ValueError as err:
+        raise ValueError(f"invalid port in {label}: {url!r}") from err
+    is_local_http = allow_local_http and parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1")
+    if (
+        not parts.netloc
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path
+        or parts.query
+        or parts.fragment
+        or (parts.scheme != "https" and not is_local_http)
+    ):
+        raise ValueError(f"invalid or non-HTTPS {label}: {url!r}")
+    return base
 
 
 def remaining_seconds(
@@ -129,6 +202,12 @@ def fetch_bytes(
     deadline: float | None = None,
     error_cls: type[Exception] = ApiError,
 ) -> bytes | None:
+    # M-1: strictly reject non-HTTP(S) schemes (e.g. file://) and control/whitespace chars.
+    if not isinstance(url, str) or not url or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        raise error_cls(f"refusing unsafe URL: {url!r}")
+    scheme = urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise error_cls(f"refusing non-HTTP(S) URL scheme {scheme!r}: {url!r}")
     # M11 + M13: bound connection setup AND every streaming read strictly by `deadline`.
     eff_timeout = remaining_seconds(deadline, float(timeout), error_cls=error_cls)
     request = Request(url, headers={"Accept": accept, "User-Agent": user_agent})
@@ -266,32 +345,46 @@ def read_rust_toolchain_channel(path: Path) -> str:
 
 
 def match_installed_rust_toolchain(requested: str, toolchain_list_text: str) -> str | None:
-    """M17: match a requested Rust channel against `rustup toolchain list` output."""
+    """M17 + L-4: match an exact requested Rust channel (or channel + host triple, never dates/prereleases)."""
     if not requested or not RUST_CHANNEL_RE.fullmatch(requested):
         return None
+    prefix = f"{requested}-"
     for line in toolchain_list_text.splitlines():
         cand = line.strip().split(" ", 1)[0]
-        if cand == requested or cand.startswith(f"{requested}-"):
+        if cand == requested:
+            return cand
+        if cand.startswith(prefix) and _RUST_TARGET_TRIPLE_RE.fullmatch(cand[len(prefix) :]):
             return cand
     return None
 
 
 def compare_dotted_versions(a: str, b: str) -> int:
-    """L14 + L-10: strict dotted numeric version comparator using packaging.version.Version."""
-    from packaging.version import Version
-
+    """L14 + H-2: stdlib dotted numeric version comparator (no third-party packaging dependency)."""
     for v in (a, b):
         if DOTTED_VERSION_RE.fullmatch(v) is None:
             raise ValueError(f"invalid dotted version: {v!r}")
-    va, vb = Version(a), Version(b)
-    return -1 if va < vb else (1 if va > vb else 0)
+    pa = [int(part) for part in a.split(".")]
+    pb = [int(part) for part in b.split(".")]
+    width = max(len(pa), len(pb))
+    pa.extend([0] * (width - len(pa)))
+    pb.extend([0] * (width - len(pb)))
+    return -1 if pa < pb else (1 if pa > pb else 0)
+
+
+def parse_bittensor_core_dep(dep: str, *, context: str = "[project].dependencies") -> Any | None:
+    """L-10: single shared PEP 508 parser checking whether `dep` names `bittensor-core`."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    try:
+        req = Requirement(dep)
+    except InvalidRequirement as err:
+        raise ValueError(f"invalid PEP 508 requirement {dep!r} in {context}: {err}") from err
+    return req if canonicalize_name(req.name) == "bittensor-core" else None
 
 
 def read_sdk_core_floor(manifest_path: Path) -> tuple[str, str]:
     """L14 + L-10: parse [project].version and bittensor-core lower bound via tomllib + packaging."""
-    from packaging.requirements import InvalidRequirement, Requirement
-    from packaging.utils import canonicalize_name
-
     data = load_toml_text(manifest_path.read_text(encoding="utf-8"))
     project = data.get("project")
     if not isinstance(project, dict):
@@ -305,16 +398,34 @@ def read_sdk_core_floor(manifest_path: Path) -> tuple[str, str]:
     for dep in deps:
         if not isinstance(dep, str):
             continue
-        try:
-            req = Requirement(dep)
-        except InvalidRequirement as err:
-            raise ValueError(f"invalid requirement {dep!r} in {manifest_path}: {err}") from err
-        if canonicalize_name(req.name) != "bittensor-core":
+        req = parse_bittensor_core_dep(dep, context=str(manifest_path))
+        if req is None:
             continue
         for spec in req.specifier:
             if spec.operator in (">=", "=="):
                 return ver, spec.version
     raise ValueError(f"could not parse bittensor-core requirement from {manifest_path}")
+
+
+def _parse_wheel_parts(filename: str) -> tuple[str, str, str, str, str] | None:
+    """L-16: single shared PEP 427 wheel filename parser returning (canonical_dist, version, py, abi, plat)."""
+    if not isinstance(filename, str) or not filename.endswith(".whl") or "/" in filename or "\\" in filename:
+        return None
+    parts = filename[:-4].split("-")
+    if len(parts) == 5:
+        dist_raw, ver_raw, py_raw, abi_raw, plat_raw = parts
+    elif len(parts) == 6:
+        dist_raw, ver_raw, build_raw, py_raw, abi_raw, plat_raw = parts
+        if not _PEP427_BUILD_TAG_RE.fullmatch(build_raw):
+            return None
+    else:
+        return None
+    if not dist_raw or not ver_raw:
+        return None
+    if any(_PEP427_TAG_RE.fullmatch(t) is None for t in (py_raw, abi_raw, plat_raw)):
+        return None
+    canonical_dist = re.sub(r"[-_.]+", "-", dist_raw).lower()
+    return canonical_dist, ver_raw, py_raw, abi_raw, plat_raw
 
 
 def _wheel_matches_target(
@@ -325,16 +436,20 @@ def _wheel_matches_target(
     requires_python: str | None,
     python_version: str,
 ) -> str | None:
-    """M-7: verify wheel filename, target interpreter tags, and Requires-Python via packaging."""
+    """M-7 + L-16: verify wheel filename (shared parser), target interpreter tags, and Requires-Python."""
     from packaging.specifiers import InvalidSpecifier, SpecifierSet
-    from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
+    from packaging.tags import Tag
     from packaging.version import InvalidVersion, Version
 
-    try:
-        dist_name, wheel_ver, _build, wheel_tags = parse_wheel_filename(filename)
-    except InvalidWheelFilename:
+    parsed = _parse_wheel_parts(filename)
+    if parsed is None:
         return None
-    if canonicalize_name(dist_name) != "bittensor-core":
+    dist_name, ver_raw, py_raw, abi_raw, plat_raw = parsed
+    if dist_name != "bittensor-core":
+        return None
+    try:
+        wheel_ver = Version(ver_raw)
+    except InvalidVersion:
         return None
     if expected_version is not None:
         try:
@@ -342,6 +457,12 @@ def _wheel_matches_target(
                 return None
         except InvalidVersion:
             return None
+    wheel_tags = frozenset(
+        Tag(p, a, pl)
+        for p in py_raw.split(".")
+        for a in abi_raw.split(".")
+        for pl in plat_raw.split(".")
+    )
     if not (wheel_tags & supported_tags):
         return None
     if requires_python is not None and requires_python != "":
@@ -364,10 +485,11 @@ def resolve_min_pypi_core_version(
     target_tags: Iterable[Any] | None = None,
     python_version: str | None = None,
 ) -> str:
-    """L12 + L14 + M-7 + L-10: resolve lowest binary-wheel-installable bittensor-core >= floor for this target."""
+    """L12 + L14 + M-7 + M-15 + L-10: resolve lowest binary-wheel-installable bittensor-core >= floor for this target."""
     from packaging.tags import sys_tags
     from packaging.version import InvalidVersion, Version
 
+    base_url = validate_https_origin_url(base_url, label="PyPI base URL")
     supported_tags = frozenset(target_tags) if target_tags is not None else frozenset(sys_tags())
     py_ver = (
         python_version
@@ -377,8 +499,8 @@ def resolve_min_pypi_core_version(
 
     try:
         floor_ver = Version(floor)
-    except InvalidVersion:
-        return floor
+    except InvalidVersion as err:
+        raise ValueError(f"invalid bittensor-core floor version: {floor!r}") from err
 
     available: dict[Version, str] = {}
     for wheel in sorted(dist_dir.glob("bittensor_core-*.whl")):
@@ -438,8 +560,78 @@ def cargo_path_inside(path: str, directory: str) -> bool:
     return directory == "" or path == directory or path.startswith(directory + "/")
 
 
-def cargo_lock_closure(lock: dict[str, Any], roots: Iterable[str]) -> list[dict[str, Any]]:
-    """H-2: resolve transitive Cargo.lock package closure for `roots`, failing closed on ambiguity."""
+def _manifest_workspace_dep_renames(
+    manifest_path: str, manifests: dict[str, dict[str, Any]]
+) -> dict[str, str]:
+    """H-4: resolve workspace.dependencies key -> real crate package name from ancestor workspace Cargo.toml."""
+    renames: dict[str, str] = {}
+    directory = os.path.dirname(manifest_path)
+    parent = PurePosixPath(directory)
+    ancestors: list[str] = []
+    while True:
+        cand = str(parent / "Cargo.toml") if parent != PurePosixPath(".") else "Cargo.toml"
+        if cand != manifest_path and isinstance(manifests.get(cand, {}).get("workspace"), dict):
+            ancestors.append(cand)
+        if parent == PurePosixPath("."):
+            break
+        parent = parent.parent
+    for ws_path in reversed(ancestors):
+        ws_deps = manifests[ws_path]["workspace"].get("dependencies")
+        if isinstance(ws_deps, dict):
+            for key, spec in ws_deps.items():
+                if isinstance(spec, dict) and isinstance(spec.get("package"), str):
+                    renames[key] = spec["package"]
+    return renames
+
+
+def _manifest_non_dev_dep_tables(manifest: dict[str, Any], label: str) -> list[dict[str, Any]]:
+    tables: list[dict[str, Any]] = []
+    for section in ("dependencies", "build-dependencies"):
+        tbl = manifest.get(section)
+        if tbl is not None:
+            if not isinstance(tbl, dict):
+                raise ValueError(f"invalid [{section}] table in {label}")
+            tables.append(tbl)
+    target_tbl = manifest.get("target")
+    if target_tbl is not None:
+        if not isinstance(target_tbl, dict):
+            raise ValueError(f"invalid [target] table in {label}")
+        for cfg_tbl in target_tbl.values():
+            if not isinstance(cfg_tbl, dict):
+                continue
+            for section in ("dependencies", "build-dependencies"):
+                tbl = cfg_tbl.get(section)
+                if tbl is not None:
+                    if not isinstance(tbl, dict):
+                        raise ValueError(f"invalid [target.*.{section}] table in {label}")
+                    tables.append(tbl)
+    return tables
+
+
+def _manifest_non_dev_dep_names(
+    manifest_path: str, manifests: dict[str, dict[str, Any]]
+) -> set[str]:
+    renames = _manifest_workspace_dep_renames(manifest_path, manifests)
+    names: set[str] = set()
+    for tbl in _manifest_non_dev_dep_tables(manifests[manifest_path], manifest_path):
+        for dep_name, spec in tbl.items():
+            if isinstance(spec, dict) and isinstance(spec.get("package"), str):
+                names.add(spec["package"])
+            elif isinstance(spec, dict) and spec.get("workspace") is True:
+                names.add(renames.get(dep_name, dep_name))
+            else:
+                names.add(dep_name)
+    return names
+
+
+def _cargo_lock_closure_with_edges(
+    lock: dict[str, Any],
+    roots: Iterable[str],
+    *,
+    manifests: dict[str, dict[str, Any]] | None = None,
+    exclude_dev_deps: bool = False,
+) -> list[tuple[dict[str, Any], tuple[tuple[str, str, str | None], ...]]]:
+    """H-2 + H-4 + M-6: resolve transitive Cargo.lock closure + canonical resolved dep identities."""
     packages = lock.get("package")
     if not isinstance(packages, list):
         raise ValueError("Cargo.lock: missing [[package]] array")
@@ -465,35 +657,59 @@ def cargo_lock_closure(lock: dict[str, Any], roots: Iterable[str]) -> list[dict[
             raise ValueError(f"Cargo.lock: cannot resolve dependency {spec!r} uniquely")
         return candidates[0]
 
-    seen: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+    seen: dict[tuple[str, str, str | None], tuple[dict[str, Any], tuple[tuple[str, str, str | None], ...]]] = {}
     stack = [lookup(root) for root in roots]
     while stack:
         package = stack.pop()
         ident = (package["name"], package["version"], package.get("source"))
         if ident in seen:
             continue
-        seen[ident] = package
         deps = package.get("dependencies", ())
         if not isinstance(deps, (list, tuple)):
             raise ValueError(f"Cargo.lock: invalid dependencies list for {package['name']}")
-        stack.extend(lookup(dep) for dep in deps)
+        if exclude_dev_deps and "source" not in package and manifests is not None:
+            mpath = cargo_package_manifest(package["name"], package["version"], manifests)
+            allowed = _manifest_non_dev_dep_names(mpath, manifests)
+            deps = [dep for dep in deps if dep.partition(" ")[0] in allowed]
+        resolved_deps = [lookup(dep) for dep in deps]
+        resolved_idents = tuple(
+            sorted((d["name"], d["version"], d.get("source")) for d in resolved_deps)
+        )
+        seen[ident] = (package, resolved_idents)
+        stack.extend(resolved_deps)
     return list(seen.values())
+
+
+def cargo_lock_closure(
+    lock: dict[str, Any],
+    roots: Iterable[str],
+    *,
+    manifests: dict[str, dict[str, Any]] | None = None,
+    exclude_dev_deps: bool = False,
+) -> list[dict[str, Any]]:
+    """H-2 + H-4: resolve transitive Cargo.lock package closure for `roots`, failing closed on ambiguity."""
+    return [
+        pkg
+        for pkg, _ in _cargo_lock_closure_with_edges(
+            lock, roots, manifests=manifests, exclude_dev_deps=exclude_dev_deps
+        )
+    ]
 
 
 def cargo_lock_closure_signature(
     lock: dict[str, Any], roots: Iterable[str]
-) -> list[tuple[str, str, str | None, str | None, tuple[str, ...]]]:
-    """H-2: canonical sorted lockfile closure signature for comparing full vs sdist-pruned Cargo.lock."""
-    closure = cargo_lock_closure(lock, roots)
+) -> list[tuple[str, str, str | None, str | None, tuple[tuple[str, str, str | None], ...]]]:
+    """H-2 + M-6: canonical lockfile closure signature using resolved dependency identities."""
+    closure = _cargo_lock_closure_with_edges(lock, roots)
     return sorted(
         (
             pkg["name"],
             pkg["version"],
             pkg.get("source"),
             pkg.get("checksum"),
-            tuple(sorted(pkg.get("dependencies", ()))),
+            resolved_deps,
         )
-        for pkg in closure
+        for pkg, resolved_deps in closure
     )
 
 
@@ -538,101 +754,104 @@ def cargo_manifest_inputs(path: str, manifests: dict[str, dict[str, Any]]) -> se
     return inputs
 
 
-def cargo_manifest_path_dep_dirs(
-    root_manifests: Iterable[Path], *, root_dir: Path = Path(".")
+def cargo_compiled_local_manifests(
+    root_manifests: Iterable[str | Path],
+    *,
+    lock: dict[str, Any] | None = None,
+    manifests: dict[str, dict[str, Any]] | None = None,
+    root_dir: Path = Path("."),
 ) -> list[str]:
-    """H-2: fail-closed transitive local path-dependency closure across dependencies, build-dependencies, and target.*."""
-    workspace_deps: dict[str, str] = {}
-    root_cargo = root_dir / "Cargo.toml"
-    if root_cargo.is_file():
-        root_data = load_toml_text(root_cargo.read_text(encoding="utf-8"))
-        ws_tbl = root_data.get("workspace")
-        if ws_tbl is not None and not isinstance(ws_tbl, dict):
-            raise ValueError(f"invalid [workspace] table in {root_cargo}")
-        ws_deps = (ws_tbl or {}).get("dependencies")
-        if ws_deps is not None and not isinstance(ws_deps, dict):
-            raise ValueError(f"invalid [workspace.dependencies] table in {root_cargo}")
-        if isinstance(ws_deps, dict):
-            for name, spec in ws_deps.items():
+    """H-4: single authoritative discovery of compiled local Cargo.toml manifests.
+
+    Reuses `cargo_lock_closure(..., exclude_dev_deps=True)` + `cargo_package_manifest()`
+    to capture every compiled local crate including `[patch.crates-io]` vendored crates
+    (e.g. `vendor/risc0-zkvm`, `vendor/risc0-circuit-rv32im`) and compiled `vendor/polkadot-sdk/`
+    crates, while also traversing explicit non-dev `path = "..."` deps when `Cargo.lock`
+    is absent or minimal.
+    """
+    resolved_root = root_dir.resolve()
+    loaded: dict[str, dict[str, Any]] = {} if manifests is None else dict(manifests)
+
+    def load_rel(rel: str) -> dict[str, Any]:
+        if rel not in loaded:
+            mp = resolved_root / rel
+            if not mp.is_file():
+                raise ValueError(f"missing Cargo manifest: {rel}")
+            loaded[rel] = load_toml_text(mp.read_text(encoding="utf-8"))
+        return loaded[rel]
+
+    root_rels: list[str] = []
+    root_names: list[str] = []
+    for m in root_manifests:
+        mp = Path(m)
+        rel = mp.resolve().relative_to(resolved_root).as_posix() if mp.is_absolute() else mp.as_posix().lstrip("./")
+        data = load_rel(rel)
+        root_rels.append(rel)
+        pkg_name = (data.get("package") or {}).get("name") if isinstance(data.get("package"), dict) else None
+        if isinstance(pkg_name, str) and pkg_name:
+            root_names.append(pkg_name)
+
+    discovered: set[str] = set(root_rels)
+    if lock is not None and root_names:
+        closure = cargo_lock_closure(lock, root_names, manifests=loaded, exclude_dev_deps=True)
+        for pkg in closure:
+            if "source" not in pkg:
+                discovered.add(cargo_package_manifest(pkg["name"], pkg["version"], loaded))
+
+    # Also follow direct non-dev `path = "..."` declarations (handles tests without full Cargo.lock).
+    ws_paths: dict[str, str] = {}
+    if "Cargo.toml" in loaded or (resolved_root / "Cargo.toml").is_file():
+        root_ws = (load_rel("Cargo.toml").get("workspace") or {})
+        if isinstance(root_ws, dict) and isinstance(root_ws.get("dependencies"), dict):
+            for name, spec in root_ws["dependencies"].items():
                 if isinstance(spec, dict) and isinstance(spec.get("path"), str):
                     norm = os.path.normpath(spec["path"]).replace("\\", "/")
                     if not norm or norm == "." or norm.startswith("..") or norm.startswith("/"):
                         raise ValueError(f"unsafe workspace path dependency {name!r}: {spec['path']!r}")
-                    workspace_deps[name] = norm
+                    ws_paths[name] = norm
 
-    discovered_dirs: set[str] = set()
-    queue: list[Path] = []
-    for m in root_manifests:
-        mp = m if m.is_absolute() else (root_dir / m)
-        if not mp.is_file():
-            raise ValueError(f"missing root Cargo manifest: {m}")
-        queue.append(mp)
-    visited: set[Path] = set()
-    resolved_root = root_dir.resolve()
+    queue = list(discovered)
+    visited: set[str] = set()
     while queue:
-        manifest_path = queue.pop()
-        canon = manifest_path.resolve()
-        if canon in visited:
+        rel = queue.pop()
+        if rel in visited:
             continue
-        visited.add(canon)
-        data = load_toml_text(manifest_path.read_text(encoding="utf-8"))
-        dep_tables: list[dict[str, Any]] = []
-        for section in ("dependencies", "build-dependencies"):
-            tbl = data.get(section)
-            if tbl is not None:
-                if not isinstance(tbl, dict):
-                    raise ValueError(f"invalid [{section}] table in {manifest_path}")
-                dep_tables.append(tbl)
-        target_tbl = data.get("target")
-        if target_tbl is not None:
-            if not isinstance(target_tbl, dict):
-                raise ValueError(f"invalid [target] table in {manifest_path}")
-            for cfg_tbl in target_tbl.values():
-                if not isinstance(cfg_tbl, dict):
-                    continue
-                for section in ("dependencies", "build-dependencies"):
-                    tbl = cfg_tbl.get(section)
-                    if tbl is not None:
-                        if not isinstance(tbl, dict):
-                            raise ValueError(f"invalid [target.*.{section}] table in {manifest_path}")
-                        dep_tables.append(tbl)
-        crate_rel = canon.parent.relative_to(resolved_root).as_posix()
-        for tbl in dep_tables:
+        visited.add(rel)
+        data = load_rel(rel)
+        crate_dir = os.path.dirname(rel)
+        for tbl in _manifest_non_dev_dep_tables(data, rel):
             for dep_name, spec in tbl.items():
                 if not isinstance(spec, dict):
                     continue
-                target_rel: str | None = None
+                target_dir: str | None = None
                 if isinstance(spec.get("path"), str):
-                    joined = spec["path"] if crate_rel == "." else f"{crate_rel}/{spec['path']}"
+                    joined = spec["path"] if not crate_dir else f"{crate_dir}/{spec['path']}"
                     norm = os.path.normpath(joined).replace("\\", "/")
                     if not norm or norm == "." or norm.startswith("..") or norm.startswith("/"):
-                        raise ValueError(f"unsafe path dependency {dep_name!r} in {manifest_path}: {spec['path']!r}")
-                    target_rel = norm
+                        raise ValueError(f"unsafe path dependency {dep_name!r} in {rel}: {spec['path']!r}")
+                    target_dir = norm
                 elif spec.get("workspace") is True:
                     ws_key = spec.get("package") if isinstance(spec.get("package"), str) else dep_name
-                    target_rel = workspace_deps.get(ws_key)
-                if target_rel is None or target_rel in discovered_dirs:
+                    target_dir = ws_paths.get(ws_key)
+                if target_dir is None:
                     continue
-                child_manifest = root_dir / target_rel / "Cargo.toml"
-                if not child_manifest.is_file():
-                    raise ValueError(f"missing Cargo.toml for local path dependency {dep_name!r}: {child_manifest}")
-                discovered_dirs.add(target_rel)
-                queue.append(child_manifest)
-    return sorted(discovered_dirs)
+                child_rel = f"{target_dir}/Cargo.toml"
+                if child_rel not in discovered:
+                    load_rel(child_rel)
+                    discovered.add(child_rel)
+                    queue.append(child_rel)
+    return sorted(discovered)
 
 
 def core_platform(filename: str, version: str) -> str | None:
-    """M3 + M7: strict canonical platform key for a `bittensor_core` cp310-abi3 wheel, or None."""
-    prefix = f"bittensor_core-{version}-"
-    if not filename.startswith(prefix) or not filename.endswith(".whl"):
+    """M3 + M7 + L-16: canonical platform key for a `bittensor_core` cp310-abi3 wheel using shared parser."""
+    parsed = _parse_wheel_parts(filename)
+    if parsed is None:
         return None
-    wheel_tags = filename[len(prefix) : -4].split("-")
-    if len(wheel_tags) != 3 or wheel_tags[0] != "cp310" or wheel_tags[1] != "abi3":
+    dist_name, ver_raw, py_raw, abi_raw, plat_raw = parsed
+    if dist_name != "bittensor-core" or ver_raw != version or py_raw != "cp310" or abi_raw != "abi3":
         return None
-    plat = wheel_tags[2]
-    if not plat:
-        return None
-    subtags = plat.split(".")
+    subtags = plat_raw.split(".")
     if len(subtags) == 1:
         mac = _MACOSX_TAG_RE.fullmatch(subtags[0])
         if mac is not None:
@@ -826,9 +1045,8 @@ def verify_ts_manifest(
 ) -> tuple[Path, dict[str, Any]]:
     """M2: single authoritative manifest.json + tarball digest validator shared by Python and Node."""
     catalog = load_ts_catalog()
-    patterns = catalog["patterns"]
-    sha256_re = re.compile(patterns["sha256"])
-    commit_re = re.compile(patterns["commit"])
+    sha256_re = SHA256_RE
+    commit_re = SHA_RE
     max_tgz = int(catalog["maxTarballBytes"]) if max_tarball_bytes is None else max_tarball_bytes
     max_dist = int(catalog["maxDistributionBytes"]) if max_distribution_bytes is None else max_distribution_bytes
 
@@ -886,6 +1104,7 @@ def verify_ts_manifest(
         raise ValueError("manifest.json package order mismatch")
 
     total_bytes = 0
+    seen_filenames: set[str] = set()
     for entry, spec in zip(pkgs, specs):
         if (
             entry.get("version") != ver
@@ -896,6 +1115,9 @@ def verify_ts_manifest(
         fname = entry.get("filename")
         if not isinstance(fname, str) or not fname or "/" in fname or "\\" in fname or fname in (".", ".."):
             raise ValueError(f"Invalid filename in manifest: {fname!r}")
+        if fname in seen_filenames:
+            raise ValueError(f"Duplicate filename in manifest: {fname!r}")
+        seen_filenames.add(fname)
         bsize = entry.get("bytes")
         if type(bsize) is not int or bsize < 0 or bsize > max_tgz:
             raise ValueError(f"Invalid bytes in manifest for {entry.get('name')}: {bsize!r}")
@@ -1044,8 +1266,10 @@ def _iter_validated_tar(
         segs = [s for s in raw.removeprefix("./").rstrip("/").split("/") if s]
         if not segs or ".." in segs or "." in segs or segs[0] != expected_root:
             raise ValueError(f"Refusing tar path outside {expected_root}/ in {base}: {raw}")
-        if rejected and segs[-1].lower() in rejected:
-            raise ValueError(f"Refusing {segs[-1].lower()} inside tarball {base}: {raw}")
+        if rejected:
+            for seg in segs:
+                if seg.lower() in rejected:
+                    raise ValueError(f"Refusing {seg.lower()} inside tarball {base}: {raw}")
         norm = "/".join(segs)
         if norm in seen:
             raise ValueError(f"Refusing duplicate tar entry in {base}: {norm}")
@@ -1148,6 +1372,8 @@ def main() -> int:
             return 0 if compare_dotted_versions(sys.argv[2], sys.argv[3]) <= 0 else 1
         elif cmd == "max-symbol-version" and len(sys.argv) == 8:
             label, prefix, limit, required, sym_path, addon = sys.argv[2:8]
+            # Validate limit upfront so invalid limits exit 2 (comparator error) rather than 1.
+            compare_dotted_versions(limit, limit)
             vers = re.findall(re.escape(prefix) + r"([0-9]+(?:\.[0-9]+)+)", Path(sym_path).read_text(encoding="utf-8", errors="ignore"))
             max_seen = ""
             for v in vers:
@@ -1160,9 +1386,6 @@ def main() -> int:
             if max_seen and compare_dotted_versions(max_seen, limit) > 0:
                 print(f"::error::{addon} requires {prefix}{max_seen}, exceeding floor {prefix}{limit}")
                 return 1
-        elif cmd == "parse-spec" and len(sys.argv) == 3:
-            src_text = sys.stdin.read() if sys.argv[2] == "-" else Path(sys.argv[2]).read_text(encoding="utf-8")
-            print(parse_runtime_spec_version(src_text))
         elif cmd == "digest-file" and len(sys.argv) == 4:
             print(digest_file(Path(sys.argv[3]), sys.argv[2]).hex())
         elif cmd == "stream-cap" and len(sys.argv) == 4:
@@ -1181,9 +1404,11 @@ def main() -> int:
             )
             print(json.dumps(manifest))
         else:
-            raise SystemExit(f"Invalid arguments for release_archive.py: {sys.argv[1:]}")
-    except (ValueError, OSError, tarfile.TarError, zipfile.BadZipFile, json.JSONDecodeError, KeyError) as err:
-        raise SystemExit(str(err)) from err
+            print(f"Invalid arguments for release_archive.py: {sys.argv[1:]}", file=sys.stderr)
+            return 2
+    except (ApiError, ValueError, OSError, tarfile.TarError, zipfile.BadZipFile, json.JSONDecodeError, KeyError) as err:
+        print(str(err), file=sys.stderr)
+        return 2
     return 0
 
 

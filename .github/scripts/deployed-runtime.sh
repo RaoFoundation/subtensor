@@ -10,18 +10,22 @@
 
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/substrate-runtime-lib.sh"
+
 spec="${1:?spec_version required}"
 [[ "$spec" =~ ^[0-9]+$ ]] || { echo "spec_version must be an integer" >&2; exit 1; }
 : "${ARCHIVE_HTTP:?ARCHIVE_HTTP is required}"
 
 # The public archive endpoint rate-limits HTTP clients and answers with
 # `retry_after_seconds`; wait and retry instead of failing the search.
+# L-12: reuse shared JSON-RPC payload builder from substrate-runtime-lib.sh and bound curl timeouts.
 rpc() {
   local body response wait
-  body=$(jq -cn --arg method "$1" --argjson params "$2" \
-    '{id: 1, jsonrpc: "2.0", method: $method, params: $params}')
+  body=$(substrate_rpc_payload "$1" "$2")
   for _ in 1 2 3 4 5 6; do
-    response=$(curl -sS --retry 3 -H "Content-Type: application/json" -d "$body" "$ARCHIVE_HTTP") || true
+    response=$(curl -sS --connect-timeout 10 --max-time 30 --retry 3 \
+      -H "Content-Type: application/json" -d "$body" "$ARCHIVE_HTTP") || true
     if wait=$(jq -er '.retry_after_seconds | numbers' <<<"$response" 2>/dev/null); then
       sleep "$wait"
       continue

@@ -14,14 +14,13 @@ wasm="${3:?wasm file required}"
 wait_seconds="${WAIT_SECONDS:-120}"
 [ -s "$wasm" ] || { echo "runtime wasm $wasm is missing" >&2; exit 2; }
 
-# M14 + L7 + M-4: reuse strictly validated finalized-runtime probe and preserve deadline rc=124.
+# M14 + L7 + M-4 + L-18: reuse strictly validated finalized-runtime probe + parser and preserve deadline rc=124.
 finalized_runtime() {
-  local probe found hash rc=0
+  local probe rc=0
   probe=$(substrate_finalized_runtime "$url") || rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
-  found=$(sed -n 's/^spec_version=//p' <<<"$probe")
-  hash=$(sed -n 's/^code_hash=//p' <<<"$probe")
-  echo "$found $hash"
+  substrate_parse_finalized_runtime "$probe" || return 1
+  echo "$SUBSTRATE_SPEC_VERSION $SUBSTRATE_CODE_HASH"
 }
 
 expected_hash=$(substrate_wasm_code_hash "$wasm") || exit 2

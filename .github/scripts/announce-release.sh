@@ -174,18 +174,14 @@ esac
 
 description="Discord post sent"
 target="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID:-0}"
-attempt=1
-while [ "$attempt" -le 3 ]; do
-  if gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${sha}" \
-    -f state=success \
-    -f context="$context" \
-    -f description="$description" \
-    -f target_url="$target" >/dev/null; then
-    echo "Posted to Discord and recorded $context."
-    exit 0
-  fi
-  attempt=$((attempt + 1))
-  sleep 2
-done
+# L-9: reuse shared gh_api retry engine already sourced from gh-api-retry.sh.
+if gh_api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${sha}" \
+  -f state=success \
+  -f context="$context" \
+  -f description="$description" \
+  -f target_url="$target" >/dev/null; then
+  echo "Posted to Discord and recorded $context."
+  exit 0
+fi
 echo "Discord accepted the post, but the commit status write failed." >&2
 exit 1

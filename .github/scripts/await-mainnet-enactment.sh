@@ -73,9 +73,9 @@ finish() {
   exit 0
 }
 
-# L2: reuse shared lightweight Git tag verifier in gh-api-retry.sh.
+# L2 + M-13: reuse shared lightweight Git tag verifier in gh-api-retry.sh.
 # Prints the commit vSPEC names, nothing when the tag does not exist (HTTP 404),
-# and fails when GitHub cannot say or the tag is not a lightweight commit tag.
+# returns 11 on permanent annotated/non-commit tag rejection, and returns 1 on API errors.
 tag_commit() {
   local sha rc=0
   if sha=$(GH_API_RETRY_ATTEMPTS=1 gh_resolve_lightweight_tag "v$SPEC"); then
@@ -85,6 +85,7 @@ tag_commit() {
     rc=$?
   fi
   [ "$rc" -eq 10 ] && return 0
+  [ "$rc" -eq 11 ] && return 11
   return 1
 }
 
@@ -101,10 +102,10 @@ propose_state() {
 }
 
 main_spec() {
-  # M18: reuse single shared spec_version parser in release_archive.py.
+  # M18 + L-10: reuse single shared spec_version parser in check-release-notes.py.
   GH_API_RETRY_ATTEMPTS=1 gh_api -H "Accept: application/vnd.github.raw+json" \
     "repos/$GITHUB_REPOSITORY/contents/runtime/src/lib.rs?ref=main" \
-    | python3 "$script_dir/release_archive.py" parse-spec -
+    | python3 "$script_dir/check-release-notes.py" spec --file -
 }
 
 deadline=$(( $(date +%s) + wait_minutes * 60 ))
@@ -125,8 +126,12 @@ while :; do
     exit 1
   fi
   if runtime=$(SUBSTRATE_RPC_DEADLINE="$rpc_dl" "$runtime_probe"); then
-    chain_spec=$(sed -n 's/^spec_version=//p' <<<"$runtime")
-    chain_hash=$(sed -n 's/^code_hash=//p' <<<"$runtime")
+    chain_spec=""
+    chain_hash=""
+    if substrate_parse_finalized_runtime "$runtime"; then
+      chain_spec="$SUBSTRATE_SPEC_VERSION"
+      chain_hash="$SUBSTRATE_CODE_HASH"
+    fi
     if [[ "$chain_spec" =~ ^[0-9]+$ ]]; then
       if [ "$chain_spec" -gt "$SPEC" ]; then
         finish false "mainnet runs spec $chain_spec, past $SPEC; this train has nothing to publish."
@@ -134,7 +139,9 @@ while :; do
       if [ "$chain_spec" -eq "$SPEC" ]; then
         # The tag decides whose release this is. A stale train at the live
         # spec (same spec_version, different wasm, no bump) is not an error.
-        if tag=$(GH_API_DEADLINE="$gh_dl" tag_commit); then
+        tag_rc=0
+        tag=$(GH_API_DEADLINE="$gh_dl" tag_commit) || tag_rc=$?
+        if [ "$tag_rc" -eq 0 ]; then
           [ "$tag" = "$RELEASE_SHA" ] \
             || finish false "v$SPEC names ${tag:-no commit}, not $RELEASE_SHA; this train is not the release."
           if [ "$chain_hash" != "$expected_hash" ]; then
@@ -146,6 +153,9 @@ while :; do
             exit 1
           fi
           finish true "mainnet finalized spec $SPEC ($chain_hash) built from $RELEASE_SHA."
+        elif [ "$tag_rc" -eq 11 ]; then
+          echo "::error::Tag v$SPEC is not a lightweight commit tag; refusing to publish." >&2
+          exit 1
         fi
         echo "could not read tag v$SPEC; retrying." >&2
       fi
@@ -188,9 +198,14 @@ while :; do
   fi
   polls=$((polls + 1))
 
-  if [ "$(date +%s)" -ge "$deadline" ]; then
+  now=$(date +%s)
+  if [ "$now" -ge "$deadline" ]; then
     echo "::error::spec $SPEC is not live on mainnet after $wait_minutes minutes. When it goes live, the scheduled watcher asks for the PyPI and docs approval itself; you can also dispatch watch-mainnet-release.yml (for as long as spec $SPEC is the mainnet runtime) or re-run the failed jobs of this run (within 30 days, when no newer train is running)." >&2
     exit 1
   fi
-  sleep "$poll_seconds"
+  # L-22: clamp poll sleep to remaining deadline budget so we never sleep past WAIT_MINUTES.
+  sleep_sec="$poll_seconds"
+  rem=$(( deadline - now ))
+  [ "$rem" -lt "$sleep_sec" ] && sleep_sec="$rem"
+  [ "$sleep_sec" -gt 0 ] && sleep "$sleep_sec"
 done

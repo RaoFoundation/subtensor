@@ -92,13 +92,15 @@ def job_release_tag:
     end;
 '
 
-# H1 + L2 + L24: reuse `_iso_to_epoch`/`_epoch_to_iso` from gh-api-retry.sh.
+# H1 + L2 + L24 + L-8: reuse `_iso_to_epoch`/`_epoch_to_iso` from gh-api-retry.sh and bound
+# `clean_before_iso` by `min(pass_now_epoch, upper_bound_epoch) - 60` so pinned/past upper bounds
+# never advance the clean window past `upper_bound`.
 pass_now_epoch=$(date +%s)
 upper_bound="${TS_FALLBACK_UPPER_BOUND_ISO:-$(_epoch_to_iso "$pass_now_epoch")}"
-# M4: runs updated strictly before (pass_now - 60s) that were verified clean in this
-# interval-bisected snapshot can be recorded in a compact clean ID window so arbitrarily
-# large failed-run histories advance monotonically without ever cycling on cache eviction.
-clean_before_iso=$(_epoch_to_iso $(( pass_now_epoch - 60 )))
+upper_epoch=$(_iso_to_epoch "$upper_bound")
+clean_ref_epoch="$pass_now_epoch"
+[ "$upper_epoch" -lt "$clean_ref_epoch" ] && clean_ref_epoch="$upper_epoch"
+clean_before_iso=$(_epoch_to_iso $(( clean_ref_epoch - 60 )))
 if [ -n "$published_at" ]; then
   created_floor=$(_epoch_to_iso $(( $(_iso_to_epoch "$published_at") - 48 * 3600 )))
 else
@@ -156,39 +158,46 @@ clean_window_hit() {
   ' "$cache_file" >/dev/null 2>&1
 }
 
+# L-9: single atomic JSON cache updater shared by `cache_store` and `clean_window_flush`.
+_cache_update_json() {
+  local jq_existing="$1" jq_init="$2"
+  shift 2
+  local tmp_c
+  [ -n "$cache_file" ] || return 0
+  tmp_c=$(mktemp "${cache_dir}/.fb-cache.XXXXXX")
+  if [ -f "$cache_file" ] && jq -e 'type == "object"' "$cache_file" >/dev/null 2>&1; then
+    jq "$@" "$jq_existing" "$cache_file" >"$tmp_c" && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
+  else
+    jq -n "$@" "$jq_init" >"$tmp_c" && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
+  fi
+}
+
 # M4: prioritize keeping entries belonging to the active (target_sdk, release_tag) window
 # over stale entries from older releases, while preserving compact __clean_windows ranges.
 cache_store() {
-  local tgt="$1" key="$2" val="$3" tmp_c cur_pfx
+  local tgt="$1" key="$2" val="$3" cur_pfx
   [ -n "$cache_file" ] || return 0
   cur_pfx="|${tgt}|${release_tag}|"
-  tmp_c=$(mktemp "${cache_dir}/.fb-cache.XXXXXX")
-  if [ -f "$cache_file" ] && jq -e 'type == "object"' "$cache_file" >/dev/null 2>&1; then
-    jq --arg k "$key" --arg v "$val" --arg pfx "$cur_pfx" --argjson cap "$cache_max_entries" '
-      (.__clean_windows // {}) as $cw
+  _cache_update_json \
+    '(.__clean_windows // {}) as $cw
       | del(.__clean_windows)
       | .[$k] = $v
       | (to_entries
          | if length <= $cap then from_entries
            else ([.[] | select(.key | contains($pfx) | not)] + [.[] | select(.key | contains($pfx))])[-$cap:] | from_entries
            end)
-      | if ($cw | length) > 0 then .__clean_windows = $cw else . end
-    ' "$cache_file" >"$tmp_c" && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
-  else
-    jq -n --arg k "$key" --arg v "$val" '{($k): $v}' >"$tmp_c" \
-      && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
-  fi
+      | if ($cw | length) > 0 then .__clean_windows = $cw else . end' \
+    '{($k): $v}' \
+    --arg k "$key" --arg v "$val" --arg pfx "$cur_pfx" --argjson cap "$cache_max_entries"
 }
 
 # M4: persist verified clean failed-run ID interval [seg_lo, seg_hi] (strictly before clean_before_iso)
 # so subsequent passes skip already-scanned ranges in O(1) even when entries exceed cache_max_entries.
 clean_window_flush() {
-  local wk="$1" lo="$2" hi="$3" tmp_c
+  local wk="$1" lo="$2" hi="$3"
   [ -n "$cache_file" ] && [ -n "$lo" ] && [ -n "$hi" ] || return 0
-  tmp_c=$(mktemp "${cache_dir}/.fb-cache.XXXXXX")
-  if [ -f "$cache_file" ] && jq -e 'type == "object"' "$cache_file" >/dev/null 2>&1; then
-    jq --arg wk "$wk" --argjson lo "$lo" --argjson hi "$hi" --arg before "$clean_before_iso" '
-      .__clean_windows = (.__clean_windows // {})
+  _cache_update_json \
+    '.__clean_windows = (.__clean_windows // {})
       | .__clean_windows[$wk] = (
           ((.__clean_windows[$wk] // []) + [{lo: $lo, hi: $hi, before: $before}])
           | sort_by(.lo, .hi)
@@ -203,38 +212,49 @@ clean_window_flush() {
               else . + [$w]
               end)
           | .[-32:]
-        )
-    ' "$cache_file" >"$tmp_c" && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
-  else
-    jq -n --arg wk "$wk" --argjson lo "$lo" --argjson hi "$hi" --arg before "$clean_before_iso" \
-      '{__clean_windows: {($wk): [{lo: $lo, hi: $hi, before: $before}]}}' >"$tmp_c" \
-      && mv "$tmp_c" "$cache_file" || rm -f "$tmp_c"
-  fi
+        )' \
+    '{__clean_windows: {($wk): [{lo: $lo, hi: $hi, before: $before}]}}' \
+    --arg wk "$wk" --argjson lo "$lo" --argjson hi "$hi" --arg before "$clean_before_iso"
 }
 
-job_queries=0
+target_job_queries=0
 FETCHED_JOBS_FILE=""
+# C-1 + M-11: fail closed on ANY `/jobs` API or pagination failure (never return 0 under
+# caller `|| return 1`, never leave/memoize a 0-byte or non-array memo), and enforce a
+# fresh per-target `max_job_queries` budget so combined `--target python,ts` stays isolated.
 fetch_jobs_cached() {
   local rid="$1" kind_label="$2" wk="$3" lo="$4" hi="$5"
   local memo="$jobs_memo_dir/${rid}.json"
+  local tmp_memo="$jobs_memo_dir/.${rid}.tmp.$$"
   if [ -f "$memo" ]; then
     FETCHED_JOBS_FILE="$memo"
     return 0
   fi
-  job_queries=$(( job_queries + 1 ))
-  if [ "$job_queries" -gt "$max_job_queries" ]; then
+  target_job_queries=$(( target_job_queries + 1 ))
+  if [ "$target_job_queries" -gt "$max_job_queries" ]; then
     clean_window_flush "$wk" "$lo" "$hi"
     echo "::error::Exceeded max job-list queries ($max_job_queries) while scanning ${kind_label} watcher runs; failing closed." >&2
     return 1
   fi
-  gh_list_run_jobs_reconciled "$rid" >"$memo"
+  if ! gh_list_run_jobs_reconciled "$rid" >"$tmp_memo"; then
+    rm -f "$tmp_memo"
+    return 1
+  fi
+  if ! jq -e 'type == "array"' "$tmp_memo" >/dev/null 2>&1; then
+    echo "::error::Malformed non-array /jobs response for watcher run $rid; failing closed." >&2
+    rm -f "$tmp_memo"
+    return 1
+  fi
+  mv "$tmp_memo" "$memo"
   FETCHED_JOBS_FILE="$memo"
+  return 0
 }
 
 evaluate_target() {
   local target_sdk="$1"
   local output_key="${target_sdk}_auto_fallback"
   local label_sdk sdk_prefixes_json win_key seg_lo="" seg_hi="" decided=""
+  target_job_queries=0
   label_sdk=$([ "$target_sdk" = "python" ] && echo "Python" || echo "TypeScript")
   if [ "$target_sdk" = "python" ]; then
     sdk_prefixes_json=$(jq -cn \
@@ -318,6 +338,12 @@ evaluate_target() {
   fi
 }
 
+any_target_err=false
 for target_sdk in "${targets[@]}"; do
-  evaluate_target "$target_sdk"
+  if ! evaluate_target "$target_sdk"; then
+    echo "${target_sdk}_auto_fallback=error"
+    any_target_err=true
+  fi
 done
+[ "$any_target_err" = "true" ] && exit 1
+exit 0

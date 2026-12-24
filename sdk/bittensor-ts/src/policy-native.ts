@@ -17,8 +17,16 @@ try {
   browserPolicyScope = undefined
 }
 
+export function isInBrowserPolicyScope(): boolean {
+  return browserPolicyScope?.getStore() === true
+}
+
+export function runWithBrowserPolicyScope<T>(inBrowser: boolean, fn: () => T): T {
+  return browserPolicyScope ? browserPolicyScope.run(inBrowser, fn) : fn()
+}
+
 export function runInBrowserPolicyScope<T>(fn: () => T): T {
-  return browserPolicyScope ? browserPolicyScope.run(true, fn) : fn()
+  return runWithBrowserPolicyScope(true, fn)
 }
 
 function loadNativeBinding(): PolicyBinding | undefined {

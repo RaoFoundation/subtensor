@@ -851,10 +851,7 @@ jobs:
       # already on the index are skipped instead of failing with a 400
       # duplicate (e.g. the SDK wheel landed but bittensor-core didn't).
       - name: Publish to PyPI
-        run: |
-          ls -la dist
-          uv publish --trusted-publishing always \
-            --check-url https://pypi.org/simple/ dist/*
+        run: .github/scripts/publish-python-pypi.sh dist
 
   # ------------------------------------------------------------------
   # Stable Python for this runtime, built before the mainnet gate.
@@ -890,13 +887,14 @@ jobs:
           SPEC: ${{ steps.spec.outputs.spec_version }}
         run: |
           set -euo pipefail
+          source .github/scripts/substrate-runtime-lib.sh
           versions=$(python3 .github/scripts/release-python-versions.py \
             sdk/python/pyproject.toml sdk/bittensor-core-py/pyproject.toml)
           sdk=$(jq -er '.sdk' <<<"$versions")
           core=$(jq -er '.core' <<<"$versions")
           runtime=$(.github/scripts/mainnet-finalized-runtime.sh)
-          chain=$(sed -n 's/^spec_version=//p' <<<"$runtime")
-          : "${chain:?could not read the mainnet spec_version}"
+          substrate_parse_finalized_runtime "$runtime"
+          chain="$SUBSTRATE_SPEC_VERSION"
           needed=false
           if [ "$SPEC" -le "$chain" ]; then
             echo "spec $SPEC is not newer than mainnet's $chain; this train publishes no stable Python."
@@ -976,7 +974,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions/attest-dist-file
+          sparse-checkout: |
+            .github/actions/attest-dist-file
+            .github/scripts/release_archive.py
+          sparse-checkout-cone-mode: false
       - uses: ./.github/actions/attest-dist-file
         with:
           artifact-name: stable-python-dist
@@ -1056,6 +1057,7 @@ jobs:
           ENABLE_NPM_RC: ${{ vars.ENABLE_NPM_RC == 'true' }}
         run: |
           set -euo pipefail
+          source .github/scripts/substrate-runtime-lib.sh
           pkg_info=$(python3 .github/scripts/check-ts-release.py --inspect-package sdk/bittensor-ts/package.json --allow-private)
           is_private=$(jq -er '.private | tostring' <<<"$pkg_info")
           version=$(jq -r '.version' <<<"$pkg_info")
@@ -1068,12 +1070,12 @@ jobs:
             echo "::warning::sdk/bittensor-ts/package.json is private; skipping npm TS SDK build."
           else
             runtime=$(.github/scripts/mainnet-finalized-runtime.sh)
-            chain=$(sed -n 's/^spec_version=//p' <<<"$runtime")
-            : "${chain:?could not read the mainnet spec_version}"
+            substrate_parse_finalized_runtime "$runtime"
+            chain="$SUBSTRATE_SPEC_VERSION"
             if [ "$SPEC" -le "$chain" ]; then
               echo "spec $SPEC is not newer than mainnet's $chain; this train skips building TS tarballs (use watch-mainnet-release.yml with retry_target=ts for already-live recovery)."
             else
-              .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
+              .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography pyasn1
               if .github/scripts/gh-api-retry.sh --check-ts-complete "$version" sdk/bittensor-ts/package.json --allow-superseded; then
                 echo "::warning::@bittensor/sdk $version is already live or superseded on npm (latest), so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
               else
@@ -1182,7 +1184,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions/attest-dist-file
+          sparse-checkout: |
+            .github/actions/attest-dist-file
+            .github/scripts/release_archive.py
+          sparse-checkout-cone-mode: false
       - uses: ./.github/actions/attest-dist-file
         with:
           artifact-name: stable-ts-dist
@@ -1321,7 +1326,7 @@ jobs:
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
-          .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
+          .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography pyasn1
           status=0
           python3 .github/scripts/check-ts-release.py \
             --version "$BASE_VERSION" \
@@ -1652,18 +1657,15 @@ jobs:
             wasm/pending-release.json
             wasm/upgrade-manifest.json
           )
-          # M-3: use gh_api_optional + gh_retry so non-404 API errors are never swallowed.
+          # M-3 + L-19: use gh_api_optional + shared gh_parse_release_json + gh_retry so
+          # non-404 API errors are never swallowed and drafts are not mistaken for final releases.
           rel_rc=0
           release_json=$(gh_api_optional "repos/$GITHUB_REPOSITORY/releases/tags/$tag") || rel_rc=$?
           if [ "$rel_rc" -eq 0 ]; then
-            is_prerelease=$(jq -er \
-              '.prerelease | if type == "boolean" then tostring else error("prerelease must be boolean") end' \
-              <<<"$release_json")
-            [ "$is_prerelease" = true ] \
+            gh_parse_release_json "$release_json"
+            [ "$GH_RELEASE_STATE" != "final" ] \
               || { echo "release $tag is already final; refusing to overwrite it"; exit 1; }
-            target_sha=$(jq -er \
-              '.target_commitish | strings | select(test("^[0-9a-f]{40}$"))' \
-              <<<"$release_json")
+            target_sha="$GH_RELEASE_TARGET_SHA"
             [ "$target_sha" = "$commit" ] \
               || { echo "pre-release target $target_sha does not match $commit"; exit 1; }
             gh_retry release upload "$tag" \
@@ -1672,6 +1674,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "Runtime ${spec} (proposed)" \
               --notes-file release-body.md \
+              --draft=false \
               --prerelease
           elif [ "$rel_rc" -eq 10 ]; then
             gh_retry release create "$tag" \
@@ -1898,26 +1901,20 @@ jobs:
           name: stable-python-dist
           path: dist
 
-      # H3: verify GitHub-hosted build provenance attestation on dist/SHA256SUMS
-      # (--deny-self-hosted-runners) and verify every file in dist/ against SHA256SUMS
-      # before minting PEP 740 attestations and publishing.
-      - name: Verify build provenance attestation and digests of stable-python-dist
+      # H3 + L-10 + L-17: verify GitHub-hosted build provenance attestation on dist/SHA256SUMS
+      # (--deny-self-hosted-runners), verify digests, and select exact stable files in one step.
+      - name: Verify build provenance attestation, digests, and expected files of stable-python-dist
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_API_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
+          SDK_VERSION: ${{ steps.state.outputs.sdk }}
+          CORE_VERSION: ${{ steps.state.outputs.core }}
         run: |
           set -euo pipefail
           .github/scripts/gh-api-retry.sh --verify-file-attestation dist/SHA256SUMS "$GITHUB_SHA" release-train.yml refs/heads/main
-          sums_sha256=$(sha256sum dist/SHA256SUMS | awk '{print $1}')
-          python3 .github/scripts/select-stable-dist.py --verify dist "$sums_sha256"
-
-      - name: Keep only the expected distribution files
-        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
-        env:
-          SDK_VERSION: ${{ steps.state.outputs.sdk }}
-          CORE_VERSION: ${{ steps.state.outputs.core }}
-        run: python3 .github/scripts/select-stable-dist.py "$SDK_VERSION" "$CORE_VERSION" dist
+          sums_sha256=$(python3 .github/scripts/release_archive.py digest-file sha256 dist/SHA256SUMS)
+          python3 .github/scripts/select-stable-dist.py --verify dist "$sums_sha256" --select "$SDK_VERSION" "$CORE_VERSION"
 
       - name: Generate PEP 740 attestations
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
@@ -1934,10 +1931,7 @@ jobs:
 
       - name: Publish to PyPI
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
-        run: |
-          ls -la dist
-          uv publish --trusted-publishing always \
-            --check-url https://pypi.org/simple/ dist/*
+        run: .github/scripts/publish-python-pypi.sh dist
 
       - name: Verify complete publication on PyPI
         id: verify_pypi
@@ -2044,7 +2038,7 @@ jobs:
           # M6 + L10: bound both python module bootstrap and post-enactment npm check by remaining job budget.
           rem=$(( JOB_DEADLINE - $(date +%s) ))
           [ "$rem" -gt 0 ] || { echo "::error::Job deadline reached before post-enactment npm check."; exit 1; }
-          timeout "$rem" .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
+          timeout "$rem" .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography pyasn1
           rem=$(( JOB_DEADLINE - $(date +%s) ))
           [ "$rem" -gt 0 ] || { echo "::error::Job deadline reached before post-enactment npm check."; exit 1; }
           should_upload=true
@@ -2211,26 +2205,27 @@ jobs:
           if [ "$TS_LIVE" = "true" ] && { [ "$TS_RESULT" = "failure" ] || [ "$TS_RESULT" = "cancelled" ] || [ "$TS_SKIPPED_BUILD" = "true" ]; }; then
             ts_need=true
           fi
-          # M9 + M12: single coalesced bounded dispatch so Python & TS never spawn competing watcher runs.
+          # M9 + M12 + M-7: single coalesced bounded dispatch marked `train_handoff=true` so
+          # automatic handoffs share scheduled-recovery ownership instead of duplicating active watcher runs.
           if [ "$py_need" = "true" ] && [ "$ts_need" = "true" ]; then
             .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f retry_target=all -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
-            echo "::error::Both Python (result=${PY_RESULT}, skipped_build=${PY_SKIPPED_BUILD:-false}) and TypeScript (result=${TS_RESULT}, skipped_build=${TS_SKIPPED_BUILD:-false}) uploads need recovery after spec ${SPEC} went live. Dispatched one coalesced watch-mainnet-release.yml run (retry_target=all, force_ts_retry=true, target_spec=${SPEC})."
+              -f retry_target=all -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC" -f train_handoff=true
+            echo "::error::Both Python (result=${PY_RESULT}, skipped_build=${PY_SKIPPED_BUILD:-false}) and TypeScript (result=${TS_RESULT}, skipped_build=${TS_SKIPPED_BUILD:-false}) uploads need recovery after spec ${SPEC} went live. Dispatched one coalesced watch-mainnet-release.yml run (retry_target=all, force_ts_retry=true, target_spec=${SPEC}, train_handoff=true)."
           elif [ "$py_need" = "true" ]; then
             .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f retry_target=python -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
+              -f retry_target=python -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC" -f train_handoff=true
             if [ "$PY_RESULT" = "failure" ] || [ "$PY_RESULT" = "cancelled" ]; then
-              echo "::error::The stable Python upload did not complete (result=${PY_RESULT}) after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=python, target_spec=${SPEC}), which asks for one mainnet approval to publish it."
+              echo "::error::The stable Python upload did not complete (result=${PY_RESULT}) after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=python, target_spec=${SPEC}, train_handoff=true), which asks for one mainnet approval to publish it."
             else
-              echo "::warning::Attested stable Python build was skipped in this run after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=python, target_spec=${SPEC}) to recover cleanly."
+              echo "::warning::Attested stable Python build was skipped in this run after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=python, target_spec=${SPEC}, train_handoff=true) to recover cleanly."
             fi
           elif [ "$ts_need" = "true" ]; then
             .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f retry_target=ts -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
+              -f retry_target=ts -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC" -f train_handoff=true
             if [ "$TS_RESULT" = "failure" ] || [ "$TS_RESULT" = "cancelled" ]; then
-              echo "::error::The stable TypeScript npm upload did not complete (result=${TS_RESULT}) after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}), which asks for one mainnet approval to retry it."
+              echo "::error::The stable TypeScript npm upload did not complete (result=${TS_RESULT}) after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}, train_handoff=true), which asks for one mainnet approval to retry it."
             else
-              echo "::warning::Attested stable TypeScript build was skipped in this run after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}) to recover cleanly."
+              echo "::warning::Attested stable TypeScript build was skipped in this run after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}, train_handoff=true) to recover cleanly."
             fi
           elif [ "$PY_LIVE" = "true" ] && [ "$PY_RESULT" = "success" ]; then
             .github/scripts/gh-api-retry.sh --workflow-run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \

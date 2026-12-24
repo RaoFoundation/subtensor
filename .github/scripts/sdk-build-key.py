@@ -80,6 +80,7 @@ BUILDS = {
             ".github/scripts/install-rust-toolchain.sh",
             ".github/scripts/install-tool.sh",
             ".github/scripts/release_archive.py",
+            ".github/actions/rust-setup",
             ".github/scripts/deploy/sdk-build-requirements.txt",
         ),
     ),

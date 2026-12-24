@@ -9,10 +9,12 @@ Modes:
     Remove uv's `dist/.gitignore` (omitted by `actions/upload-artifact` v4),
     validate the distribution files (including all 4 core platform wheels when
     versions are given), write `DIST/SHA256SUMS`, and print its SHA-256 digest.
-  select-stable-dist.py --verify DIST EXPECTED_SUMS_SHA256
+  select-stable-dist.py --verify DIST EXPECTED_SUMS_SHA256 [--select SDK_VERSION CORE_VERSION]
     Verify `DIST/SHA256SUMS` matches EXPECTED_SUMS_SHA256, verify the flat
     package file set and every SHA-256 digest match exactly, then unlink
     `DIST/SHA256SUMS` so `attest-action` and `uv publish` see only dist files.
+    When `--select SDK_VERSION CORE_VERSION` is supplied, also run stable
+    file selection/validation in the same step.
   select-stable-dist.py SDK_VERSION CORE_VERSION DIST
     Keep only the expected stable bittensor wheel/sdist and all 4 platform core wheels.
 """
@@ -120,6 +122,8 @@ def pin_dist(
     # already exists, and `actions/upload-artifact` v4 skips hidden files by default.
     for transient in (".gitignore", "SHA256SUMS"):
         p = dist / transient
+        if p.is_dir() and not p.is_symlink():
+            raise SystemExit(f"refusing directory entry in {dist}: {transient}")
         if p.is_symlink() or p.is_file():
             p.unlink()
 
@@ -197,6 +201,8 @@ def select_stable(sdk: str, core: str, dist: Path) -> None:
         name = path.name
         if path.is_file() and not path.is_symlink() and (name in allowed or core_platform(name, core) is not None):
             continue
+        if path.is_dir() and not path.is_symlink():
+            raise SystemExit(f"refusing directory entry in {dist}: {name}")
         path.unlink()
         print(f"removed unexpected file {name}")
     kept = verify_build_dist(sdk, core, dist, allow_prerelease=False)
@@ -240,9 +246,16 @@ def main() -> None:
             )
         )
         return
-    if len(argv) == 3 and argv[0] == "--verify":
-        verified = verify_dist(Path(argv[1]), argv[2])
+    if argv and argv[0] == "--verify":
+        p = argparse.ArgumentParser(prog="select-stable-dist.py --verify")
+        p.add_argument("dist")
+        p.add_argument("expected_sums_sha256")
+        p.add_argument("--select", nargs=2, metavar=("SDK_VERSION", "CORE_VERSION"), default=None)
+        ns = p.parse_args(argv[1:])
+        verified = verify_dist(Path(ns.dist), ns.expected_sums_sha256)
         print("verified", *verified)
+        if ns.select is not None:
+            select_stable(ns.select[0], ns.select[1], Path(ns.dist))
         return
     if len(argv) == 3 and not argv[0].startswith("--"):
         select_stable(argv[0], argv[1], Path(argv[2]))

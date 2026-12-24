@@ -8,11 +8,11 @@
 #     Outputs: promote_release, python_in_scope, ts_in_scope
 #
 #   watch-mainnet-plan.sh --decide
-#     Inputs (env): EVENT_NAME, FINALIZE_ONLY, RETRY_TARGET, ENABLE_NPM_PUBLISH,
+#     Inputs (env): EVENT_NAME, FINALIZE_ONLY, TRAIN_HANDOFF, RETRY_TARGET, ENABLE_NPM_PUBLISH,
 #                   ANNOUNCE_DRY_RUN, RETRY_ANNOUNCE, TWEET, FORCE_TS_RETRY,
 #                   TARGET_MISMATCH, RELEASE_NEEDED, PYTHON_NEEDED, PYPI_CHECK_ERROR,
 #                   TS_NEEDED, TS_CHECK_ERROR, TS_ARTIFACT_ID,
-#                   TRAIN_PUBLISHES_PYTHON, TRAIN_PUBLISHES_TS, TS_AUTO_FALLBACK
+#                   TRAIN_PUBLISHES_PYTHON, TRAIN_PUBLISHES_TS, PYTHON_AUTO_FALLBACK, TS_AUTO_FALLBACK
 #     Outputs: promote_release, python_in_scope, ts_in_scope, ts_dispatch_eligible,
 #              python_trigger, ts_trigger, ts_mode, verify_finalized_assets, check_exit_code
 
@@ -22,6 +22,7 @@ mode="${1:?mode (--scope|--decide) required}"
 
 event_name="${EVENT_NAME:-schedule}"
 finalize_only="${FINALIZE_ONLY:-false}"
+train_handoff="${TRAIN_HANDOFF:-false}"
 retry_target="${RETRY_TARGET:-all}"
 enable_npm="${ENABLE_NPM_PUBLISH:-false}"
 announce_dry_run="${ANNOUNCE_DRY_RUN:-false}"
@@ -75,14 +76,17 @@ train_publishes_ts="${TRAIN_PUBLISHES_TS:-false}"
 python_auto_fallback="${PYTHON_AUTO_FALLBACK:-false}"
 ts_auto_fallback="${TS_AUTO_FALLBACK:-false}"
 
+# M-7: automatic release-train handoffs (`train_handoff=true`) follow scheduled-recovery
+# ownership (`python_auto_fallback`/`ts_auto_fallback` + `on_finalize`) instead of
+# unconditional manual override, preventing duplicate builds/approvals alongside cron runs.
 python_dispatch_eligible=false
-if [ "$event_name" = "workflow_dispatch" ] && [ "$finalize_only" != "true" ] \
+if [ "$event_name" = "workflow_dispatch" ] && [ "$finalize_only" != "true" ] && [ "$train_handoff" != "true" ] \
     && [ "$python_manual_target" = "true" ] && [ "$target_mismatch" != "true" ]; then
   python_dispatch_eligible=true
 fi
 
 ts_dispatch_eligible=false
-if [ "$event_name" = "workflow_dispatch" ] && [ "$finalize_only" != "true" ] \
+if [ "$event_name" = "workflow_dispatch" ] && [ "$finalize_only" != "true" ] && [ "$train_handoff" != "true" ] \
     && [ "$ts_manual_target" = "true" ] && [ "$target_mismatch" != "true" ] \
     && { [ "$train_publishes_ts" != "true" ] || [ "$force_ts_retry" = "true" ]; }; then
   ts_dispatch_eligible=true
@@ -130,8 +134,10 @@ fi
 check_exit_code=0
 if [ "$promote_release" = "false" ]; then
   if [ "$event_name" = "schedule" ] && { [ "$pypi_check_error" = "true" ] || [ "$ts_check_error" = "true" ]; }; then
-    if { [ "$ts_auto_fallback" = "true" ] && [ "$ts_check_error" != "true" ]; } \
-        || { [ "$python_auto_fallback" = "true" ] && [ "$pypi_check_error" != "true" ]; }; then
+    # L-5: check whether real downstream work is actually scheduled (`*_trigger != none`),
+    # not raw `*_auto_fallback` (which can be true when a target is disabled/out of scope).
+    if { [ "$ts_trigger" != "none" ] && [ "$ts_check_error" != "true" ]; } \
+        || { [ "$python_trigger" != "none" ] && [ "$pypi_check_error" != "true" ]; }; then
       check_exit_code=0
     else
       check_exit_code=2

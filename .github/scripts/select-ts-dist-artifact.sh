@@ -5,7 +5,7 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/gh-api-retry.sh"
-ensure_python_modules cryptography
+ensure_python_modules cryptography pyasn1
 
 : "${GITHUB_REPOSITORY:?}" "${TS_ARTIFACT_IDS:?}" "${TS_VERSION:?}" "${RELEASE_SHA:?}" "${PACKAGE_JSON:?}"
 out_dir="${OUT_DIR:-ts-dist}"
@@ -14,30 +14,69 @@ wait_interval="${TS_MATCH_WAIT_INTERVAL_SECONDS:-10}"
 # L16: cap compressed artifact download using the catalog's maxDistributionBytes (+ 1 MiB zip/manifest overhead).
 max_zip_bytes=$(jq -er '.maxDistributionBytes + 1048576' "$script_dir/ts-targets.json")
 
+# M-12: clean up any in-flight temp extraction directory on error/signal exit without altering exit status.
+active_cand=""
+cleanup_active_cand() {
+  if [ -n "${active_cand:-}" ]; then
+    rm -rf "$active_cand"
+  fi
+}
+trap cleanup_active_cand EXIT
+
 matched=""
 selected_sha=""
 saw_match_reject=false
+saw_expired=false
 saw_fetch_or_verify_err=false
 last_reject_msg=""
 IFS=',' read -r -a ids <<<"$TS_ARTIFACT_IDS"
 for aid in "${ids[@]}"; do
   [ -n "$aid" ] || continue
-  cand=$(mktemp -d)
-  # M1 + L16: check artifact metadata size_in_bytes/expired early and stream ZIP
-  # directly to disk under a strict size cap, obeying JOB_DEADLINE throughout.
-  meta_ok=true
-  if meta_json=$(GH_API_DEADLINE="${JOB_DEADLINE:-}" gh_api "repos/$GITHUB_REPOSITORY/actions/artifacts/${aid}" 2>/dev/null); then
-    if ! jq -e --argjson cap "$max_zip_bytes" \
-        'type == "object" and (.expired == false) and ((.size_in_bytes // 0) | type == "number") and ((.size_in_bytes // 0) <= $cap)' \
-        <<<"$meta_json" >/dev/null; then
-      echo "::warning::Candidate artifact $aid is expired or exceeds max download size ($max_zip_bytes bytes); skipping." >&2
-      meta_ok=false
-    fi
-  else
-    meta_ok=false
+  # M-12: strictly validate positive numeric artifact IDs before interpolating into API paths.
+  if [[ ! "$aid" =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::Invalid candidate artifact ID: '$aid' (expected positive integer)." >&2
+    exit 2
   fi
 
-  if [ "$meta_ok" != "true" ] || ! {
+  # M1 + L16 + M-12: check artifact metadata without silencing stderr; treat expired or
+  # HTTP 404 (purged) artifacts as permanently unavailable (`saw_expired=true`), NOT as
+  # transient fetch/verify errors that would mask a deterministic mismatch (exit 1).
+  meta_rc=0
+  meta_json=$(GH_API_DEADLINE="${JOB_DEADLINE:-}" gh_api_optional "repos/$GITHUB_REPOSITORY/actions/artifacts/${aid}") || meta_rc=$?
+  if [ "$meta_rc" -eq 10 ]; then
+    echo "::warning::Candidate artifact $aid no longer exists (HTTP 404 / expired); skipping." >&2
+    saw_expired=true
+    continue
+  elif [ "$meta_rc" -ne 0 ]; then
+    echo "::warning::Failed to read metadata for candidate artifact $aid (exit $meta_rc); trying next." >&2
+    saw_fetch_or_verify_err=true
+    continue
+  fi
+
+  meta_state=$(jq -er --argjson cap "$max_zip_bytes" '
+    if type != "object" or (.expired | type) != "boolean" or ((.size_in_bytes // 0) | type) != "number" then
+      "invalid"
+    elif .expired == true then
+      "expired"
+    elif (.size_in_bytes // 0) > $cap then
+      "oversized"
+    else
+      "ok"
+    end
+  ' <<<"$meta_json" 2>/dev/null || echo "invalid")
+  if [ "$meta_state" = "expired" ]; then
+    echo "::warning::Candidate artifact $aid is expired; skipping." >&2
+    saw_expired=true
+    continue
+  elif [ "$meta_state" != "ok" ]; then
+    echo "::warning::Candidate artifact $aid metadata rejected ($meta_state, max $max_zip_bytes bytes); skipping." >&2
+    saw_fetch_or_verify_err=true
+    continue
+  fi
+
+  cand=$(mktemp -d)
+  active_cand="$cand"
+  if ! {
     GH_API_DEADLINE="${JOB_DEADLINE:-}" gh_download_bounded \
         "repos/$GITHUB_REPOSITORY/actions/artifacts/${aid}/zip" "$cand/ts-dist.zip" "$max_zip_bytes" \
       && python3 "$script_dir/release_archive.py" extract-zip "$cand/ts-dist.zip" "$cand/dist" --strict-ts-dist \
@@ -51,6 +90,7 @@ for aid in "${ids[@]}"; do
     echo "::warning::Candidate artifact $aid failed download/extraction/attestation/manifest validation; trying next." >&2
     saw_fetch_or_verify_err=true
     rm -rf "$cand"
+    active_cand=""
     continue
   fi
 
@@ -70,12 +110,14 @@ for aid in "${ids[@]}"; do
     rm -rf "$out_dir"
     mv "$cand/dist" "$out_dir"
     rm -rf "$cand"
+    active_cand=""
     matched="$aid"
     selected_sha="$cand_sha"
     echo "Selected attested stable-ts-dist artifact $aid matching published npm release."
     break
   fi
   rm -rf "$cand"
+  active_cand=""
   if [ "$match_rc" -ne 1 ]; then
     echo "::error::Transient npm registry, verifier, or propagation-pending error (exit $match_rc) while checking candidate artifact $aid; retry later." >&2
     exit 2
@@ -92,6 +134,10 @@ if [ -z "$matched" ]; then
   fi
   if [ "$saw_match_reject" = "true" ]; then
     echo "::error::No attested stable-ts-dist artifact matched published npm state at $TS_VERSION (${last_reject_msg:-policy/integrity mismatch}). Fix the reported npm state, bump sdk/bittensor-ts/package.json, or re-run the original train job." >&2
+    exit 1
+  fi
+  if [ "$saw_expired" = "true" ]; then
+    echo "::error::All candidate stable-ts-dist artifacts are expired or purged; dispatch watch-mainnet-release.yml with rebuild_ts=true." >&2
     exit 1
   fi
   echo "::error::No usable candidate stable-ts-dist artifact IDs were provided." >&2

@@ -124,91 +124,88 @@ async function runBrowserSmokeForSpecifier(
   const scriptSrc = splitSubpath ? '/app/entry.js' : '/entry.js'
   const routePath = splitSubpath ? '/app/nested/route/index.html' : '/nested/route/index.html'
   browserLib.writeModuleHtml(path.join(nestedDir, 'index.html'), scriptSrc)
-  const { server, url } = await browserLib.serveStatic(outdir)
-  try {
-    const result = await browserLib.runBrowserSmokePage(
-      browserLib.findChrome(),
-      new URL(routePath, url).href,
-      path.join(consumerDir, `chrome-${label}`),
-      { timeoutMs: 30_000 },
-    )
-    assert.equal(result.ok, true)
-    console.log(`clean-tarball nested-route browser smoke (${label}) passed:`, result)
-  } finally {
-    await new Promise((r) => server.close(r))
-  }
+  // L-11: share static-server + Chromium page execution helper via browser-smoke-lib.cjs.
+  const [{ result }] = await browserLib.runServedBrowserPages(outdir, [routePath], {
+    profileDir: path.join(consumerDir, `chrome-${label}`),
+    timeoutMs: 30_000,
+  })
+  assert.equal(result.ok, true)
+  console.log(`clean-tarball nested-route browser smoke (${label}) passed:`, result)
 }
 
 async function withLocalRegistry(distDir, manifest, stubExternalDeps, fn) {
+  // L-8: place try/finally immediately after mkdtempSync so any packing/startup error cleans stageDir.
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-local-reg-'))
-  const packuments = new Map()
-  const tarballs = new Map()
-  const tarballPaths = new Map()
-  for (const entry of manifest.packages) {
-    const tgzPath = path.join(distDir, entry.filename)
-    const pkg = JSON.parse(readTarballFile(tgzPath, 'package/package.json'))
-    let effectivePath = tgzPath
-    let bytes = fs.readFileSync(tgzPath)
-    if (stubExternalDeps && pkg.name === '@bittensor/sdk' && pkg.dependencies) {
-      const stage = path.join(stageDir, 'repack-main')
-      extractSafeTarball(tgzPath, stage)
-      const pkgDir = path.join(stage, 'package')
-      delete pkg.dependencies
-      fs.writeFileSync(path.join(pkgDir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
-      effectivePath = packDirectory(pkgDir, stageDir)
-      bytes = fs.readFileSync(effectivePath)
-    }
-    tarballPaths.set(entry.filename, effectivePath)
-    tarballs.set(entry.filename, bytes)
-    packuments.set(pkg.name, {
-      pkg,
-      filename: entry.filename,
-      shasum: crypto.createHash('sha1').update(bytes).digest('hex'),
-      integrity: `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`,
-    })
-  }
-  const server = http.createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-      const origin = `http://127.0.0.1:${server.address().port}`
-      if (url.pathname.startsWith('/tarballs/')) {
-        const bytes = tarballs.get(decodeURIComponent(url.pathname.slice('/tarballs/'.length)))
-        if (!bytes) { res.writeHead(404); res.end('not found'); return }
-        res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(bytes); return
-      }
-      const local = packuments.get(decodeURIComponent(url.pathname.replace(/^\/+/, '')))
-      if (local) {
-        const ver = local.pkg.version
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({
-          name: local.pkg.name,
-          'dist-tags': { latest: ver },
-          versions: { [ver]: { ...local.pkg, dist: { shasum: local.shasum, integrity: local.integrity, tarball: `${origin}/tarballs/${encodeURIComponent(local.filename)}` } } },
-        }))
-        return
-      }
-      if (stubExternalDeps) { res.writeHead(404); res.end('{}'); return }
-      const upstream = await fetch(`https://registry.npmjs.org${url.pathname}${url.search}`, {
-        headers: { accept: req.headers.accept ?? 'application/json' },
-        signal: AbortSignal.timeout(30_000),
-      })
-      res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' })
-      res.end(Buffer.from(await upstream.arrayBuffer()))
-    } catch (e) {
-      res.writeHead(502); res.end(JSON.stringify({ error: String(e) }))
-    }
-  })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve() })
-  })
-  const regOrigin = `http://127.0.0.1:${server.address().port}`
-  const npmCtx = createIsolatedNpmContext(regOrigin, { prefix: 'bittensor-ts-smoke-npm-' })
+  let server = null
+  let npmCtx = null
   try {
+    const packuments = new Map()
+    const tarballs = new Map()
+    const tarballPaths = new Map()
+    for (const entry of manifest.packages) {
+      const tgzPath = path.join(distDir, entry.filename)
+      const pkg = JSON.parse(readTarballFile(tgzPath, 'package/package.json'))
+      let effectivePath = tgzPath
+      let bytes = fs.readFileSync(tgzPath)
+      if (stubExternalDeps && pkg.name === '@bittensor/sdk' && pkg.dependencies) {
+        const stage = path.join(stageDir, 'repack-main')
+        extractSafeTarball(tgzPath, stage)
+        const pkgDir = path.join(stage, 'package')
+        delete pkg.dependencies
+        fs.writeFileSync(path.join(pkgDir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
+        effectivePath = packDirectory(pkgDir, stageDir)
+        bytes = fs.readFileSync(effectivePath)
+      }
+      tarballPaths.set(entry.filename, effectivePath)
+      tarballs.set(entry.filename, bytes)
+      packuments.set(pkg.name, {
+        pkg,
+        filename: entry.filename,
+        shasum: crypto.createHash('sha1').update(bytes).digest('hex'),
+        integrity: `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`,
+      })
+    }
+    server = http.createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+        const origin = `http://127.0.0.1:${server.address().port}`
+        if (url.pathname.startsWith('/tarballs/')) {
+          const bytes = tarballs.get(decodeURIComponent(url.pathname.slice('/tarballs/'.length)))
+          if (!bytes) { res.writeHead(404); res.end('not found'); return }
+          res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(bytes); return
+        }
+        const local = packuments.get(decodeURIComponent(url.pathname.replace(/^\/+/, '')))
+        if (local) {
+          const ver = local.pkg.version
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            name: local.pkg.name,
+            'dist-tags': { latest: ver },
+            versions: { [ver]: { ...local.pkg, dist: { shasum: local.shasum, integrity: local.integrity, tarball: `${origin}/tarballs/${encodeURIComponent(local.filename)}` } } },
+          }))
+          return
+        }
+        if (stubExternalDeps) { res.writeHead(404); res.end('{}'); return }
+        const upstream = await fetch(`https://registry.npmjs.org${url.pathname}${url.search}`, {
+          headers: { accept: req.headers.accept ?? 'application/json' },
+          signal: AbortSignal.timeout(30_000),
+        })
+        res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' })
+        res.end(Buffer.from(await upstream.arrayBuffer()))
+      } catch (e) {
+        res.writeHead(502); res.end(JSON.stringify({ error: String(e) }))
+      }
+    })
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve() })
+    })
+    const regOrigin = `http://127.0.0.1:${server.address().port}`
+    npmCtx = createIsolatedNpmContext(regOrigin, { prefix: 'bittensor-ts-smoke-npm-' })
     return await fn(regOrigin, npmCtx, path.join(stageDir, 'npm-cache'), tarballPaths)
   } finally {
-    npmCtx.cleanup()
-    await new Promise((r) => server.close(r))
+    npmCtx?.cleanup()
+    if (server?.listening) await new Promise((r) => server.close(r))
     fs.rmSync(stageDir, { recursive: true, force: true })
   }
 }
@@ -301,7 +298,7 @@ const assert = require('node:assert/strict')
 const { collectErrorText } = require(${JSON.stringify(DIST_LIB_PATH)})
 assert.throws(
   () => require('@bittensor/sdk/native'),
-  (e) => collectErrorText(e).includes('expected ${expectedVersion} but got 99.99.99'),
+  (e) => collectErrorText(e).includes(${JSON.stringify(`expected ${expectedVersion} but got 99.99.99`)}),
 )
 console.log('unconditional version-mismatch guard passed (NAPI_RS_ENFORCE_VERSION_CHECK unset)')
 `], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
@@ -381,8 +378,10 @@ const expectPq = ${JSON.stringify(expectPq)}
     fs.writeFileSync(esm, `
 import assert from 'node:assert/strict'
 import { Keypair, BINDING_VERSION } from '@bittensor/sdk'
+import { bindingVersion } from '@bittensor/sdk/native'
 import * as browser from '@bittensor/sdk/browser'
 assert.equal(typeof BINDING_VERSION, 'string')
+assert.equal(bindingVersion(), BINDING_VERSION)
 assert.ok(Keypair.fromUri('//Alice').ss58Address.length > 0)
 assert.equal(typeof browser.initBrowser, 'function')
 console.log('clean-tarball Node ESM smoke passed:', { binding: BINDING_VERSION })

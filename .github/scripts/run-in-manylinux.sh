@@ -38,6 +38,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 container_script="${1:?container script required}"
+: "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}" "${RUNNER_TEMP:?RUNNER_TEMP is required}"
 
 toolchain=$("$script_dir/install-rust-toolchain.sh" \
   --minimal --no-override --print-sysroot \
@@ -70,5 +71,5 @@ docker run --rm \
   "$image" bash -euo pipefail -c '
     export PATH="/opt/rust/bin:$PATH"
     export LD_LIBRARY_PATH="/opt/rust/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    eval "$1"
+    bash -euo pipefail -c "$1"
   ' _ "$container_script"

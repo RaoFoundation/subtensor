@@ -220,7 +220,10 @@ jobs:
           ref: ${{ needs.notes.outputs.tooling_sha }}
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: .github/actions/attest-dist-file
+          sparse-checkout: |
+            .github/actions/attest-dist-file
+            .github/scripts/release_archive.py
+          sparse-checkout-cone-mode: false
       - uses: ./.github/actions/attest-dist-file
         with:
           artifact-name: stable-python-dist
@@ -336,25 +339,19 @@ jobs:
           name: stable-python-dist
           path: dist
 
-      # H3: verify GitHub-hosted build provenance attestation on dist/SHA256SUMS and every file digest.
-      - name: Verify build provenance attestation and digests of stable-python-dist
+      # H3 + L-17: verify GitHub-hosted build provenance attestation on dist/SHA256SUMS,
+      # verify digests, and select exact stable files in one step.
+      - name: Verify build provenance attestation, digests, and expected files of stable-python-dist
         if: steps.state.outputs.should_upload == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXPECTED_SUMS_SHA256: ${{ needs.build-sdk.outputs.sums_sha256 }}
-        run: |
-          set -euo pipefail
-          .github/scripts/gh-api-retry.sh --verify-file-attestation dist/SHA256SUMS "$GITHUB_SHA" publish-python-stable.yml refs/heads/main
-          python3 .github/scripts/select-stable-dist.py --verify dist "$EXPECTED_SUMS_SHA256"
-
-      - name: Keep only the expected distribution files
-        if: steps.state.outputs.should_upload == 'true'
-        env:
           SDK_VERSION: ${{ needs.notes.outputs.sdk }}
           CORE_VERSION: ${{ needs.notes.outputs.core }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/select-stable-dist.py "$SDK_VERSION" "$CORE_VERSION" dist
+          .github/scripts/gh-api-retry.sh --verify-file-attestation dist/SHA256SUMS "$GITHUB_SHA" publish-python-stable.yml refs/heads/main
+          python3 .github/scripts/select-stable-dist.py --verify dist "$EXPECTED_SUMS_SHA256" --select "$SDK_VERSION" "$CORE_VERSION"
 
       - name: Generate PEP 740 attestations
         if: steps.state.outputs.should_upload == 'true'
@@ -362,10 +359,7 @@ jobs:
 
       - name: Publish to PyPI
         if: steps.state.outputs.should_upload == 'true'
-        run: |
-          ls -la dist
-          uv publish --trusted-publishing always \
-            --check-url https://pypi.org/simple/ dist/*
+        run: .github/scripts/publish-python-pypi.sh dist
 
       - name: Verify complete publication on PyPI
         if: steps.state.outputs.should_upload == 'true'

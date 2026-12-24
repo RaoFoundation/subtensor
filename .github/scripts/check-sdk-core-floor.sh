@@ -20,16 +20,46 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dist=$(realpath "${1:?dist directory required}")
 manifest=sdk/python/pyproject.toml
-# L14: delegate [project].version and bittensor-core lower-bound parsing to release_archive.py.
-parsed_meta=$(python3 "$script_dir/release_archive.py" sdk-core-floor "$manifest")
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# M-7 + M-15 + L-10: bootstrap the Python 3.14 resolver venv with hash-pinned `packaging`
+# BEFORE invoking `sdk-core-floor` or `min-pypi-core`, so system python3 never needs third-party `packaging`.
+req_file=""
+for cand in "$script_dir/sdk-build-requirements.txt" "$script_dir/deploy/sdk-build-requirements.txt"; do
+  if [ -f "$cand" ]; then
+    req_file="$cand"
+    break
+  fi
+done
+resolver_py=""
+if [ -n "$req_file" ]; then
+  awk '/^packaging==/{p=1} p{print; if (!/\\$/) p=0}' "$req_file" > "$work/packaging.req.txt"
+  if [ ! -s "$work/packaging.req.txt" ]; then
+    echo "::error::could not extract hash-pinned packaging requirement from $req_file" >&2
+    exit 1
+  fi
+  uv venv --quiet --python 3.14 "$work/resolver"
+  uv pip install --quiet --python "$work/resolver" --require-hashes -r "$work/packaging.req.txt"
+  resolver_py="$work/resolver/bin/python"
+fi
+
+run_resolver() {
+  if [ -n "$resolver_py" ]; then
+    "$resolver_py" "$@"
+  else
+    uv run --quiet --no-project --python 3.14 --with packaging "$@"
+  fi
+}
+
+# L14 + M-15: delegate [project].version and bittensor-core lower-bound parsing via resolver Python.
+parsed_meta=$(run_resolver "$script_dir/release_archive.py" sdk-core-floor "$manifest")
 IFS=$'\t' read -r sdk_version floor <<<"$parsed_meta"
 : "${sdk_version:?could not parse the SDK version from $manifest}"
 : "${floor:?could not parse the bittensor-core requirement from $manifest}"
 wheel="$dist/bittensor-${sdk_version}-py3-none-any.whl"
 test -f "$wheel" || { echo "missing SDK wheel $wheel"; exit 1; }
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 check() {
   "$1/bin/python" - <<'EOF'
@@ -81,21 +111,7 @@ echo "== minimum: bittensor ${sdk_version} with bittensor-core==${floor}"
 # M-7 + L-10: create the Python 3.14 target venv first and resolve lowest compatible
 # binary wheel via packaging.tags.sys_tags() + SpecifierSet on the exact target Python.
 uv venv --quiet --python 3.14 "$work/minimum"
-req_file=""
-for cand in "$script_dir/sdk-build-requirements.txt" "$script_dir/deploy/sdk-build-requirements.txt"; do
-  if [ -f "$cand" ]; then
-    req_file="$cand"
-    break
-  fi
-done
-if [ -n "$req_file" ]; then
-  awk '/^packaging==/{p=1} p{print; if (!/\\$/) p=0}' "$req_file" > "$work/packaging.req.txt"
-  uv venv --quiet --python 3.14 "$work/resolver"
-  uv pip install --quiet --python "$work/resolver" --require-hashes -r "$work/packaging.req.txt"
-  minimum=$("$work/resolver/bin/python" "$script_dir/release_archive.py" min-pypi-core "$floor" "$dist")
-else
-  minimum=$(uv run --quiet --no-project --python 3.14 --with packaging "$script_dir/release_archive.py" min-pypi-core "$floor" "$dist")
-fi
+minimum=$(run_resolver "$script_dir/release_archive.py" min-pypi-core "$floor" "$dist")
 if [ "$minimum" != "$floor" ]; then
   echo "bittensor-core ${floor} was never published; checking the lowest installable version ${minimum}"
 fi

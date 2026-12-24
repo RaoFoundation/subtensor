@@ -150,15 +150,36 @@ function collectModuleExports(entryPath, ts) {
 }
 
 function serveStatic(directory, { extraConnectSrc = '' } = {}) {
-  const rootDir = path.resolve(directory), connectSrc = extraConnectSrc ? `'self' ${extraConnectSrc}` : "'self'"
+  const rootDir = path.resolve(directory), realRoot = fs.realpathSync(rootDir)
+  const connectSrc = extraConnectSrc ? `'self' ${extraConnectSrc}` : "'self'"
   const server = http.createServer((request, response) => {
-    const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
+    // L-7: reject malformed URLs, invalid percent-encoding, null bytes, and symlink escapes.
+    let pathname
+    try {
+      pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://127.0.0.1').pathname)
+    } catch {
+      response.writeHead(400); response.end('bad request'); return
+    }
+    if (pathname.includes('\0')) {
+      response.writeHead(400); response.end('bad request'); return
+    }
     const filePath = path.resolve(rootDir, `.${pathname === '/' ? '/index.html' : pathname}`)
     const rel = path.relative(rootDir, filePath)
-    if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
       response.writeHead(404); response.end('not found'); return
     }
-    const ext = path.extname(filePath)
+    let realFile, stat
+    try {
+      realFile = fs.realpathSync(filePath)
+      stat = fs.statSync(realFile)
+    } catch {
+      response.writeHead(404); response.end('not found'); return
+    }
+    const realRel = path.relative(realRoot, realFile)
+    if (realRel.startsWith('..') || path.isAbsolute(realRel) || !stat.isFile()) {
+      response.writeHead(404); response.end('not found'); return
+    }
+    const ext = path.extname(realFile)
     const contentType = ext === '.html'
       ? 'text/html; charset=utf-8'
       : ext === '.js' || ext === '.mjs'
@@ -170,7 +191,7 @@ function serveStatic(directory, { extraConnectSrc = '' } = {}) {
       'content-type': contentType,
       'content-security-policy': `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src ${connectSrc}; base-uri 'none'; object-src 'none'`,
     })
-    response.end(fs.readFileSync(filePath))
+    response.end(fs.readFileSync(realFile))
   })
   return new Promise((resolve, reject) => {
     server.once('error', reject)
@@ -227,14 +248,28 @@ function launchChrome(chrome, url, profileDir) {
 }
 
 function stopChrome(child) {
-  if (child == null || child.exitCode != null) return Promise.resolve()
+  // L-7: also check signalCode, remove exit listener on cleanup, guard kill() against ESRCH, and unref timers.
+  if (child == null || child.exitCode != null || child.signalCode != null) return Promise.resolve()
   return new Promise((resolve) => {
     let settled = false
-    const finish = () => { if (!settled) { settled = true; clearTimeout(force); clearTimeout(giveUp); resolve() } }
+    const finish = () => {
+      if (settled) return
+      settled = true
+      child.off('exit', finish)
+      clearTimeout(force)
+      clearTimeout(giveUp)
+      resolve()
+    }
     child.once('exit', finish)
-    const force = setTimeout(() => { if (child.exitCode == null) child.kill('SIGKILL') }, 2_000)
+    const force = setTimeout(() => {
+      if (child.exitCode == null && child.signalCode == null) {
+        try { child.kill('SIGKILL') } catch {}
+      }
+    }, 2_000)
     const giveUp = setTimeout(finish, 5_000)
-    child.kill()
+    force.unref?.()
+    giveUp.unref?.()
+    try { child.kill() } catch { finish() }
   })
 }
 
@@ -400,8 +435,32 @@ async function runBrowserSmokePage(chromePath, url, profileDir, { timeoutMs = 30
   })
 }
 
+// L-11: shared static-server + Chromium page smoke runner used by both browser-smoke.cjs and smoke-test-ts-tarballs.cjs.
+async function runServedBrowserPages(
+  directory,
+  pages,
+  { chromePath = findChrome(), profileDir, extraConnectSrc = '', timeoutMs = 30_000 } = {},
+) {
+  const { server, url } = await serveStatic(directory, { extraConnectSrc })
+  try {
+    const results = []
+    for (const page of pages) {
+      const route = typeof page === 'string' ? page : page.route
+      const pageProfile = (typeof page === 'object' && page.profileDir) || profileDir
+      const pageTimeout = (typeof page === 'object' && page.timeoutMs) || timeoutMs
+      const result = await runBrowserSmokePage(chromePath, new URL(route, url).href, pageProfile, {
+        timeoutMs: pageTimeout,
+      })
+      results.push({ route, result })
+    }
+    return results
+  } finally {
+    await new Promise((r) => server.close(r))
+  }
+}
+
 module.exports = {
   HEX_TO_BYTES_SOURCE, buildBrowserEsmBundle, cdp, collectModuleExports, findChrome, goldenOpaqueMetadataHex,
-  instantiateWasmBindings, launchChrome, pageWebSocketUrl, runBrowserSmokePage, serveStatic,
+  instantiateWasmBindings, launchChrome, pageWebSocketUrl, runBrowserSmokePage, runServedBrowserPages, serveStatic,
   stopChrome, waitForBrowserResult, wasmInstantiateBodyLines, withChromeSession, writeModuleHtml,
 }

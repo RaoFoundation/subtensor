@@ -78,7 +78,7 @@ jobs:
 
           already=false
           if [ "$DRY_RUN" != "true" ]; then
-            .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
+            .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography pyasn1
             # L6 + L12: --reject-older fails fast before building 4 native addons if npm latest is newer.
             if .github/scripts/gh-api-retry.sh --check-ts-complete "$version" sdk/bittensor-ts/package.json --reject-older; then
               echo "@bittensor/sdk $version and all 4 platform packages are already live on npm (latest)."

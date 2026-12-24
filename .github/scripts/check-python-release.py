@@ -24,6 +24,7 @@ from release_archive import (
     MAX_ENTRIES,
     MAX_FILENAME_BYTES,
     MAX_RESPONSE_SIZE,
+    MAX_TOTAL,
     SHA256_RE,
     STABLE_VERSION_RE as VERSION_RE,
     ApiError,
@@ -32,8 +33,8 @@ from release_archive import (
     _OPENER,
     _iter_validated_tar,
     call_with_deadline,
+    cargo_compiled_local_manifests,
     cargo_lock_closure_signature,
-    cargo_manifest_path_dep_dirs,
     classify_python_core_wheels,
     fetch_bytes as _shared_fetch_bytes,
     fetch_json as _shared_fetch_json,
@@ -41,6 +42,7 @@ from release_archive import (
     normalize_stable_sdk_version,
     python_expected_exact_files,
     read_bounded as _read_bounded,
+    validate_https_origin_url,
 )
 # Stable publishes are attested by one of these workflow files, always on the
 # mainnet environment. release-train.yml publishes a runtime's stable packages
@@ -54,8 +56,11 @@ PUBLISHER_WORKFLOWS = (
     "watch-mainnet-release.yml",
     "publish-python-stable.yml",
 )
-# The bittensor-core 0.1.22 archive is ~30 MiB. Keep JSON and member limits separate.
-MAX_SDIST_SIZE = 64 * 1024 * 1024
+# The bittensor-core 0.1.24 archive is ~31.6 MiB compressed and ~71.75 MiB uncompressed.
+# Keep compressed download cap (64 MiB) separate from uncompressed tar cap (512 MiB, H-3).
+_DEFAULT_MAX_SDIST_SIZE = 64 * 1024 * 1024
+MAX_SDIST_SIZE = _DEFAULT_MAX_SDIST_SIZE
+MAX_SDIST_UNCOMPRESSED_SIZE = MAX_TOTAL
 PUBLISH_PREDICATE = "https://docs.pypi.org/attestations/publish/v1"
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 
@@ -266,6 +271,7 @@ def check_release(
     get_json: Callable[..., dict[str, Any] | None] = fetch_json,
     deadline: float | None = None,
 ) -> list[str]:
+    base_url = validate_https_origin_url(base_url, label="PyPI base URL")
     for version in (sdk_version, core_version):
         if VERSION_RE.fullmatch(version) is None:
             raise ValueError(f"{version!r} is not a stable X.Y.Z version")
@@ -337,37 +343,48 @@ CORE_SDIST_ALLOWED_PREFIXES = (
     "pallets/",
     "common/",
 )
-_EXTERNAL_VENDOR_PREFIXES = ("vendor/polkadot-sdk/", "vendor/frontier/")
+def _tracked_cargo_manifests() -> dict[str, dict[str, Any]]:
+    manifests: dict[str, dict[str, Any]] = {}
+    out = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "Cargo.toml", "*/Cargo.toml"]
+    ).decode()
+    for rel in out.split("\0"):
+        if rel and Path(rel).is_file():
+            manifests[rel] = load_toml_text(Path(rel).read_text(encoding="utf-8"))
+    return manifests
 
 
 def _discover_core_path_deps() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """H-2: derive packaged local path-dep source roots, manifests, and allowed prefixes fail-closed."""
-    root_manifests = [Path(m) for m in CORE_MANIFESTS if Path(m).is_file()]
+    """H-2 + H-4: derive ALL compiled local Cargo crate roots & manifests via Cargo.lock closure.
+
+    Includes `[patch.crates-io]` vendored crates (e.g. `vendor/risc0-zkvm`,
+    `vendor/risc0-circuit-rv32im`) and compiled `vendor/polkadot-sdk/` crates.
+    """
+    root_manifests = [m for m in CORE_MANIFESTS if Path(m).is_file()]
     try:
-        discovered_dirs = cargo_manifest_path_dep_dirs(root_manifests)
-    except (OSError, ValueError) as err:
+        lock = load_toml_text(Path("Cargo.lock").read_text(encoding="utf-8")) if Path("Cargo.lock").is_file() else None
+        tracked = _tracked_cargo_manifests()
+        discovered_manifests = cargo_compiled_local_manifests(root_manifests, lock=lock, manifests=tracked)
+    except (OSError, ValueError, subprocess.CalledProcessError) as err:
         raise ApiError(f"failed to resolve bittensor-core Cargo path dependencies: {err}") from err
 
     allowed_prefixes = list(CORE_SDIST_ALLOWED_PREFIXES)
     source_roots = list(CORE_SOURCES)
     manifests = list(CORE_MANIFESTS)
-    for rel_dir in discovered_dirs:
+    for manifest_rel in discovered_manifests:
+        if manifest_rel not in manifests and Path(manifest_rel).is_file():
+            manifests.append(manifest_rel)
+        rel_dir = os.path.dirname(manifest_rel)
+        if not rel_dir:
+            continue
         prefix = f"{rel_dir}/"
         if not any(prefix.startswith(existing) for existing in allowed_prefixes):
             allowed_prefixes.append(prefix)
-        if not prefix.startswith(_EXTERNAL_VENDOR_PREFIXES):
-            manifest_rel = f"{rel_dir}/Cargo.toml"
-            if manifest_rel not in manifests and Path(manifest_rel).is_file():
-                manifests.append(manifest_rel)
-            for subdir in ("src", "guests"):
-                sub_prefix = f"{rel_dir}/{subdir}/"
-                if sub_prefix not in source_roots and (Path(rel_dir) / subdir).is_dir():
-                    source_roots.append(sub_prefix)
-            build_rs = f"{rel_dir}/build.rs"
-            if build_rs not in source_roots and Path(build_rs).is_file():
-                source_roots.append(build_rs)
-    for root_dir in ("sdk/bittensor-core", "sdk/bittensor-core-py"):
-        build_rs = f"{root_dir}/build.rs"
+        for subdir in ("src", "guests"):
+            sub_prefix = f"{rel_dir}/{subdir}/"
+            if sub_prefix not in source_roots and (Path(rel_dir) / subdir).is_dir():
+                source_roots.append(sub_prefix)
+        build_rs = f"{rel_dir}/build.rs"
         if build_rs not in source_roots and Path(build_rs).is_file():
             source_roots.append(build_rs)
     return tuple(source_roots), tuple(manifests), tuple(allowed_prefixes)
@@ -433,27 +450,44 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
     }
     compare_cargo_lock = (not sdk) and Path("Cargo.lock").is_file()
 
-    def manifest(data: bytes, path: str) -> dict[str, Any]:
+    def manifest(data: bytes, path: str, *, is_local: bool) -> dict[str, Any]:
         value = load_toml_text(data.decode())
         if path.endswith("Cargo.toml"):
             # Maturin can add this metadata to packaged manifests.
             if isinstance(value.get("package"), dict):
                 value["package"].pop("readme", None)
         elif sdk:
-            # L15: reuse shared stable SDK version normalization when inspecting local `.dev0` manifest.
-            raw_ver = value["project"]["version"]
-            value["project"]["version"] = (
-                normalize_stable_sdk_version(raw_ver) if raw_ver.endswith(".dev0") else raw_ver
-            )
-            # The stable SDK build strips only the monorepo source override.
-            value["tool"].get("uv", {}).pop("sources", None)
-            if not value["tool"].get("uv"):
-                value["tool"].pop("uv", None)
+            # M-8 + L15: normalize `.dev0` ONLY on the local manifest (published stable sdists
+            # must already declare X.Y.Z), and safely tolerate stripped empty [tool]/[tool.uv].
+            project = value.get("project")
+            if not isinstance(project, dict) or not isinstance(project.get("version"), str):
+                raise ValueError("missing [project].version")
+            if is_local and project["version"].endswith(".dev0"):
+                project["version"] = normalize_stable_sdk_version(project["version"])
+            tool = value.get("tool")
+            if isinstance(tool, dict):
+                uv = tool.get("uv")
+                if isinstance(uv, dict):
+                    uv.pop("sources", None)
+                    if not uv:
+                        tool.pop("uv", None)
+                if not tool:
+                    value.pop("tool", None)
         else:
             # Maturin relocates the Python manifest to the sdist root.
-            value["tool"]["maturin"].pop("manifest-path", None)
+            tool = value.get("tool")
+            maturin = tool.get("maturin") if isinstance(tool, dict) else None
+            if isinstance(maturin, dict):
+                maturin.pop("manifest-path", None)
         return value
 
+    # H-3: separate compressed download cap (64 MiB) from uncompressed sdist cap (512 MiB),
+    # while honoring explicit downward test overrides of MAX_SDIST_SIZE.
+    uncompressed_limit = (
+        min(MAX_SDIST_UNCOMPRESSED_SIZE, MAX_SDIST_SIZE)
+        if MAX_SDIST_SIZE != _DEFAULT_MAX_SDIST_SIZE
+        else MAX_SDIST_UNCOMPRESSED_SIZE
+    )
     manifests = ("pyproject.toml",) if sdk else ("pyproject.toml", *core_manifests)
     exact_extract = set(manifests) | ({"Cargo.lock"} if not sdk else set())
     root_name = filename.removesuffix(".tar.gz")
@@ -471,7 +505,7 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
                 filename,
                 expected_root=root_name,
                 max_member=MAX_RESPONSE_SIZE,
-                max_total=MAX_SDIST_SIZE,
+                max_total=uncompressed_limit,
                 max_entries=MAX_ENTRIES,
                 max_filename_bytes=MAX_FILENAME_BYTES,
                 reject_basenames=(),
@@ -497,7 +531,7 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
                     raise ApiError("invalid member in PyPI source distribution")
                 with stream:
                     content = _read_bounded(
-                        stream, min(MAX_RESPONSE_SIZE, MAX_SDIST_SIZE - total_extracted), label=path
+                        stream, min(MAX_RESPONSE_SIZE, uncompressed_limit - total_extracted), label=path
                     )
                 total_extracted += len(content)
                 published[path] = content
@@ -542,10 +576,10 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
         if path not in published:
             return False
         try:
-            shipped = manifest(published.pop(path), path)
-        except (UnicodeDecodeError, ValueError):
+            shipped = manifest(published.pop(path), path, is_local=False)
+        except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError):
             return False
-        expected = manifest(Path(current).read_bytes(), path)
+        expected = manifest(Path(current).read_bytes(), path, is_local=True)
         if path.endswith("Cargo.toml"):
             # Cargo omits explicit targets excluded by the crate's package
             # include list. Target paths are relative to this Cargo.toml.
@@ -578,6 +612,7 @@ def check_source(
     base_url: str,
     deadline: float | None = None,
 ) -> str:
+    base_url = validate_https_origin_url(base_url, label="PyPI base URL")
     if not all(VERSION_RE.fullmatch(v) for v in (sdk_version, core_version)):
         raise ValueError("Python versions must be stable X.Y.Z versions")
     raw_get_json = fetch_json

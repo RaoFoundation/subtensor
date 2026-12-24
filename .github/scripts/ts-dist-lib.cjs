@@ -12,7 +12,6 @@
  * `ts-targets.json` owns target metadata, `maxTarballBytes`, and `maxDistributionBytes`.
  */
 
-const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
@@ -63,7 +62,8 @@ function semverBatch(checks) {
   if (!Array.isArray(checks) || checks.length === 0) return []
   const missing = []
   const missingKeys = []
-  const keyFor = (item) => `${item[0]}\0${item.slice(1).join('\0')}`
+  // L-1: use unambiguous JSON cache keys and preserve integer results for `'compare'`.
+  const keyFor = (item) => JSON.stringify(item)
   for (const item of checks) {
     if (!Array.isArray(item) || item.length < 2 || item.slice(1).some((a) => typeof a !== 'string')) {
       continue
@@ -88,8 +88,11 @@ function semverBatch(checks) {
     }
   }
   return checks.map((item) => {
-    if (!Array.isArray(item) || item.length < 2 || item.slice(1).some((a) => typeof a !== 'string')) return false
-    return Boolean(semverCache.get(keyFor(item)))
+    if (!Array.isArray(item) || item.length < 2 || item.slice(1).some((a) => typeof a !== 'string')) {
+      return item?.[0] === 'compare' ? null : false
+    }
+    const value = semverCache.get(keyFor(item))
+    return item[0] === 'compare' ? value : Boolean(value)
   })
 }
 
@@ -150,23 +153,29 @@ function assertOptionalDependencies(pkg, targets, version, label = 'package.json
 
 const packageSpecsFor = (targets = EXPECTED_TARGETS) => [...targets, { name: '@bittensor/sdk', platformArchABI: null }]
 
-// L2 + L24: streaming 64 KiB chunked file digest so large tarballs are never loaded wholly into memory.
+// L-20: delegate streaming file hashing to shared `release_archive.py digest-file`.
 function digestFile(filePath, algorithm = 'sha256') {
-  const hash = crypto.createHash(algorithm)
-  const buf = Buffer.allocUnsafe(65536)
-  const fd = fs.openSync(filePath, 'r')
-  try {
-    let n = 0
-    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
-      hash.update(n === buf.length ? buf : buf.subarray(0, n))
-    }
-  } finally {
-    fs.closeSync(fd)
-  }
-  return hash.digest()
+  const hex = execFileSync(getPythonBin(), [ARCHIVE_PY, 'digest-file', algorithm, filePath], {
+    encoding: 'utf8',
+    maxBuffer: MAX_EXEC_BUFFER,
+  }).trim()
+  return Buffer.from(hex, 'hex')
 }
 
 const sha256File = (filePath) => digestFile(filePath, 'sha256').toString('hex')
+
+// L-8: single flat-filename validator rejecting empty, dot segments, path separators, and NUL bytes.
+function isSafeFlatFilename(name) {
+  return (
+    typeof name === 'string' &&
+    name.length > 0 &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0')
+  )
+}
 
 function assertArraysEqual(actual, expected, label) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
@@ -185,7 +194,7 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXP
   if (resolvedStage === resolvedOut) throw new Error('Stage directory must differ from output directory')
   const keepNames = new Set([...expectedFilenames, 'manifest.json'])
   for (const name of keepNames) {
-    if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+    if (!isSafeFlatFilename(name)) {
       throw new Error(`Invalid staged output filename: ${JSON.stringify(name)}`)
     }
     const src = path.join(resolvedStage, name)
@@ -202,7 +211,7 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXP
       const prior = JSON.parse(fs.readFileSync(priorManifestPath, 'utf8'))
       if (prior?.schema === 1 && Array.isArray(prior.packages)) {
         for (const p of prior.packages) {
-          if (typeof p?.filename === 'string' && !p.filename.includes('/') && !p.filename.includes('\\')) {
+          if (isSafeFlatFilename(p?.filename)) {
             staleManaged.add(p.filename)
           }
         }
@@ -287,12 +296,39 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXP
   }
 }
 
+// M-1: strictly validate registry origin URL before writing into `user.npmrc` (rejects
+// newlines/whitespace/control chars, userinfo, paths, queries, fragments, invalid ports,
+// and non-HTTPS origins outside loopback).
+const LOCAL_REGISTRY_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+function validateRegistryUrl(registry) {
+  if (typeof registry !== 'string' || registry.length === 0 || /[\s\x00-\x1f\x7f]/.test(registry)) {
+    throw new Error(`Invalid npm registry URL: ${JSON.stringify(registry)}`)
+  }
+  let parsed
+  try {
+    parsed = new URL(registry)
+  } catch {
+    throw new Error(`Invalid npm registry URL: ${JSON.stringify(registry)}`)
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error(`Registry URL must not include credentials, query, or fragment: ${JSON.stringify(registry)}`)
+  }
+  if (parsed.pathname !== '' && parsed.pathname !== '/') {
+    throw new Error(`Registry URL must be an origin without a path: ${JSON.stringify(registry)}`)
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && LOCAL_REGISTRY_HOSTS.has(host))) {
+    throw new Error(`Registry URL must use HTTPS (or loopback HTTP): ${JSON.stringify(registry)}`)
+  }
+  return parsed.origin
+}
+
 function createIsolatedNpmContext(registry, { prefix = 'bittensor-ts-npm-' } = {}) {
+  const normReg = registry != null ? validateRegistryUrl(registry) : ''
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   const workDir = path.join(root, 'cwd')
   fs.mkdirSync(workDir, { recursive: true })
   const userConfig = path.join(root, 'user.npmrc'), globalConfig = path.join(root, 'global.npmrc')
-  const normReg = registry ? registry.replace(/\/+$/, '') : ''
   fs.writeFileSync(userConfig, normReg ? `registry=${normReg}/\n@bittensor:registry=${normReg}/\n` : '', { mode: 0o600 })
   fs.writeFileSync(globalConfig, '', { mode: 0o600 })
   const env = { ...process.env }
@@ -336,6 +372,7 @@ function escapeRe(s) {
 // any native addon, with zero env bypasses and zero local `.node` fallback in published tarballs.
 const SAFE_EXPORT_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 const RESERVED_EXPORT_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+const REQUIRED_NATIVE_EXPORTS = ['bindingVersion']
 const EXPORT_LINE_RE = /^module\.exports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:nativeBinding\.)?\1\s*;?$/
 
 function extractNativeExportNames(source) {
@@ -358,7 +395,17 @@ function renderPublishedNativeLoader(version, targets = EXPECTED_TARGETS, export
   if (!Array.isArray(targets) || targets.length === 0) {
     throw new Error('renderPublishedNativeLoader requires a non-empty target list')
   }
-  const cleanExports = [...new Set(exportNames)].sort()
+  const cleanExports = [...new Set(Array.isArray(exportNames) ? exportNames : [])].sort()
+  // M-5: require non-empty named exports including core native entrypoints so named ESM
+  // imports from `@bittensor/sdk/native` never silently break.
+  if (cleanExports.length === 0) {
+    throw new Error('renderPublishedNativeLoader requires at least one named native export')
+  }
+  for (const req of REQUIRED_NATIVE_EXPORTS) {
+    if (!cleanExports.includes(req)) {
+      throw new Error(`renderPublishedNativeLoader missing required native export ${JSON.stringify(req)}`)
+    }
+  }
   for (const ident of cleanExports) {
     if (typeof ident !== 'string' || !SAFE_EXPORT_IDENT_RE.test(ident) || RESERVED_EXPORT_NAMES.has(ident)) {
       throw new Error(`Unsafe native export identifier: ${JSON.stringify(ident)}`)
@@ -395,25 +442,24 @@ function renderPublishedNativeLoader(version, targets = EXPECTED_TARGETS, export
     "'use strict'",
     '// Generated deterministically for published @bittensor/sdk npm tarballs (M-8).',
     '// Always validates the matching platform package version BEFORE loading any native addon.',
-    ...(hasLinuxGlibc ? ["const fs = require('node:fs')"] : []),
     `const EXPECTED_VERSION = ${JSON.stringify(version)}`,
     '',
     ...(hasLinuxGlibc
       ? [
+          '// L-21: use standard `detect-libc` (with minimal `process.report` fallback if omitted in stubbed installs).',
           'function isMusl() {',
           "  if (process.platform !== 'linux') return false",
           '  try {',
+          "    const { familySync, MUSL } = require('detect-libc')",
+          '    return familySync() === MUSL',
+          '  } catch (err) {',
+          "    if (err && err.code !== 'MODULE_NOT_FOUND') throw err",
+          '  }',
+          '  try {',
           '    const raw = process.report?.getReport?.()',
           "    const report = typeof raw === 'string' ? JSON.parse(raw) : raw",
-          "    if (typeof report?.header?.glibcVersionRuntime === 'string' && report.header.glibcVersionRuntime.length > 0) {",
-          '      return false',
-          '    }',
-          "    if (Array.isArray(report?.sharedObjects) && report.sharedObjects.some((s) => typeof s === 'string' && s.includes('musl'))) {",
-          '      return true',
-          '    }',
-          '  } catch {}',
-          '  try {',
-          "    return fs.readFileSync('/usr/bin/ldd', 'utf8').includes('musl')",
+          "    if (typeof report?.header?.glibcVersionRuntime === 'string' && report.header.glibcVersionRuntime.length > 0) return false",
+          "    return Array.isArray(report?.sharedObjects) && report.sharedObjects.some((s) => typeof s === 'string' && s.includes('musl'))",
           '  } catch {',
           '    return false',
           '  }',
@@ -451,6 +497,11 @@ function assertLoaderVersionBeforeRequire(source, targets, version, label = 'nat
     throw new Error(`${label} is empty`)
   }
   const exportNames = extractNativeExportNames(source)
+  if (exportNames.length === 0 || !REQUIRED_NATIVE_EXPORTS.every((req) => exportNames.includes(req))) {
+    throw new Error(
+      `${label} does not match the deterministic published native loader template for ${version} (missing required named exports)`,
+    )
+  }
   const expected = renderPublishedNativeLoader(version, targets, exportNames)
   if (source !== expected) {
     throw new Error(`${label} does not match the deterministic published native loader template for ${version}`)
@@ -460,14 +511,13 @@ function assertLoaderVersionBeforeRequire(source, targets, version, label = 'nat
 function hardenNativeLoader(loaderPath, fromVersion, toVersion, targets = EXPECTED_TARGETS) {
   const source = fs.readFileSync(loaderPath, 'utf8')
   const exportNames = extractNativeExportNames(source)
-  if (fromVersion !== toVersion) {
-    const renderedFrom = renderPublishedNativeLoader(fromVersion, targets, exportNames)
-    const hasNapiFromCheck =
-      new RegExp(`bindingPackageVersion\\s*!==\\s*(['"])${escapeRe(fromVersion)}\\1`).test(source)
-      && new RegExp(`expected\\s+${escapeRe(fromVersion)}\\s+but\\s+got`).test(source)
-    if (source !== renderedFrom && !hasNapiFromCheck) {
-      throw new Error(`native.cjs is missing expected version checks for ${fromVersion}`)
-    }
+  // M-5: ALWAYS validate `fromVersion` checks AND required named exports even when fromVersion === toVersion.
+  const renderedFrom = renderPublishedNativeLoader(fromVersion, targets, exportNames)
+  const hasNapiFromCheck =
+    new RegExp(`bindingPackageVersion\\s*!==\\s*(['"])${escapeRe(fromVersion)}\\1`).test(source)
+    && new RegExp(`expected\\s+${escapeRe(fromVersion)}\\s+but\\s+got`).test(source)
+  if (source !== renderedFrom && !hasNapiFromCheck) {
+    throw new Error(`native.cjs is missing expected version checks for ${fromVersion}`)
   }
   const rendered = renderPublishedNativeLoader(toVersion, targets, exportNames)
   assertLoaderVersionBeforeRequire(rendered, targets, toVersion, 'native.cjs')
@@ -554,6 +604,21 @@ function packAndRecord(pkgDir, outDir, spec, version, opts = {}) {
 }
 
 function writeManifest(outDir, { version, sourceCommit = null, workflowCommit = null, packages, maxDistributionBytes = MAX_DISTRIBUTION_BYTES }) {
+  const seenNames = new Set()
+  const seenFiles = new Set()
+  for (const p of packages) {
+    if (!isSafeFlatFilename(p?.filename)) {
+      throw new Error(`Invalid manifest package filename: ${JSON.stringify(p?.filename)}`)
+    }
+    if (seenNames.has(p.name)) {
+      throw new Error(`Duplicate package name in manifest: ${p.name}`)
+    }
+    if (seenFiles.has(p.filename)) {
+      throw new Error(`Duplicate package filename in manifest: ${p.filename}`)
+    }
+    seenNames.add(p.name)
+    seenFiles.add(p.filename)
+  }
   const totalBytes = packages.reduce((acc, p) => acc + p.bytes, 0)
   if (totalBytes > maxDistributionBytes) {
     throw new Error(`Total TS distribution size (${totalBytes} bytes) exceeds limit (${maxDistributionBytes} bytes)`)
@@ -655,12 +720,12 @@ if (require.main === module) {
 
 module.exports = {
   COMMIT_RE, EXPECTED_REPOSITORY_URL, EXPECTED_TARGETS, MAX_DISTRIBUTION_BYTES, MAX_TARBALL_BYTES,
-  REPO_ID_RE, REQUIRED_MAIN_FILES, SHA256_RE,
+  REPO_ID_RE, REQUIRED_MAIN_FILES, REQUIRED_NATIVE_EXPORTS, SHA256_RE,
   assertArraysEqual, assertLoaderVersionBeforeRequire, assertOptionalDependencies,
   assertStrictPublishConfig, collectErrorText, commitStagedFiles, createIsolatedNpmContext,
   digestFile, extractNativeExportNames, extractSafeTarball, hardenNativeLoader, inspectNpmTarball,
-  isPrereleaseSemver, isStableSemver, isStrictSemver, packAndRecord, packDirectory, packageSpecsFor,
-  readTarballFile, renderPublishedNativeLoader, resolveTargets, resolveTargetsInfo, semverBatch,
-  sha256File, stripSourceMapComments, validatePublishArgs, verifyManifestAndTarballs,
-  verifyTarball, writeManifest,
+  isPrereleaseSemver, isSafeFlatFilename, isStableSemver, isStrictSemver, packAndRecord, packDirectory,
+  packageSpecsFor, readTarballFile, renderPublishedNativeLoader, resolveTargets, resolveTargetsInfo,
+  semverBatch, sha256File, stripSourceMapComments, validatePublishArgs, validateRegistryUrl,
+  verifyManifestAndTarballs, verifyTarball, writeManifest,
 }

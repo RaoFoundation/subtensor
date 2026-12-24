@@ -12,8 +12,7 @@ const {
   buildBrowserEsmBundle,
   findChrome: findChromeShared,
   goldenOpaqueMetadataHex: goldenOpaqueMetadataHexFromPath,
-  runBrowserSmokePage,
-  serveStatic,
+  runServedBrowserPages,
   wasmInstantiateBodyLines,
   withChromeSession,
   writeModuleHtml,
@@ -582,15 +581,9 @@ async function bundleBrowserEntry() {
   return outdir
 }
 
-function serve(directory) {
-  return serveStatic(directory, { extraConnectSrc: liveEndpoint ? new URL(liveEndpoint).origin : '' })
-}
 const findChrome = () => findChromeShared({ required: isCi })
 
-async function runBrowserPage(chromePath, url, mode) {
-  const result = await runBrowserSmokePage(chromePath, url, path.join(tmp, 'chrome-profile'), {
-    timeoutMs: liveEndpoint ? 90_000 : 30_000,
-  })
+function assertBrowserPageResult(result, mode) {
   assert.equal(result.ok, true)
   assert.equal(result.mode, mode)
   assert.equal(typeof result.address, 'string')
@@ -647,7 +640,6 @@ async function removeTmp() {
 }
 
 async function main() {
-  let server
   try {
     const site = await bundleBrowserEntry()
     const chromePath = findChrome()
@@ -655,17 +647,25 @@ async function main() {
       console.warn('Skipping browser smoke tests because Chromium is not installed; CI requires Chromium.')
       return
     }
-    const served = await serve(site)
-    server = served.server
-    await runBrowserPage(chromePath, new URL('/custom.html', served.url).href, 'custom')
-    await runBrowserPage(chromePath, new URL('/default.html', served.url).href, 'default')
-    await runBrowserPage(chromePath, new URL('/package.html', served.url).href, 'package')
-    await runBrowserPage(chromePath, new URL('/nested/route/package.html?skipLive=1', served.url).href, 'package')
-    await runBrowserPage(chromePath, new URL('/app/nested/route/package.html?skipLive=1', served.url).href, 'package')
+    const pages = [
+      { route: '/custom.html', mode: 'custom' },
+      { route: '/default.html', mode: 'default' },
+      { route: '/package.html', mode: 'package' },
+      { route: '/nested/route/package.html?skipLive=1', mode: 'package' },
+      { route: '/app/nested/route/package.html?skipLive=1', mode: 'package' },
+    ]
+    const pageResults = await runServedBrowserPages(site, pages, {
+      chromePath,
+      profileDir: path.join(tmp, 'chrome-profile'),
+      extraConnectSrc: liveEndpoint ? new URL(liveEndpoint).origin : '',
+      timeoutMs: liveEndpoint ? 90_000 : 30_000,
+    })
+    for (let i = 0; i < pages.length; i += 1) {
+      assertBrowserPageResult(pageResults[i].result, pages[i].mode)
+    }
     await runWalletBridge(chromePath)
     console.log('Chromium smoke passed: offline wallet bridge; custom, default and package loaders; all wallet profiles')
   } finally {
-    server?.close()
     await removeTmp()
   }
 }

@@ -35,6 +35,7 @@ WORKFLOW_SPECS=(
 
 my_started=""
 my_job_id=""
+startup_api_errors=0
 while true; do
   rc=0
   jobs_json=$(GH_API_DEADLINE="$deadline" gh_list_run_jobs_reconciled "$GITHUB_RUN_ID") || rc=$?
@@ -42,9 +43,21 @@ while true; do
     echo "::error::Timed out waiting for own turn step started_at." >&2
     exit 1
   elif [ "$rc" -ne 0 ]; then
-    echo "::error::GitHub API error resolving own publish turn; failing closed." >&2
-    exit 1
+    # L-5: retry transient startup API/pagination errors up to max_api_errors within deadline.
+    startup_api_errors=$(( startup_api_errors + 1 ))
+    now=$(date +%s)
+    if [ "$startup_api_errors" -ge "$max_api_errors" ] || [ "$now" -ge "$deadline" ]; then
+      echo "::error::GitHub API error resolving own publish turn (consecutive errors: $startup_api_errors/$max_api_errors); failing closed." >&2
+      exit 1
+    fi
+    echo "::warning::Transient GitHub API error resolving own publish turn ($startup_api_errors/$max_api_errors); retrying..." >&2
+    sleep_s=2
+    rem=$(( deadline - now ))
+    [ "$rem" -lt "$sleep_s" ] && sleep_s="$rem"
+    [ "$sleep_s" -gt 0 ] && sleep "$sleep_s"
+    continue
   fi
+  startup_api_errors=0
   info=$(jq -r --arg job "$TS_PUBLISH_JOB_NAME" --arg turn "$TS_TURN_STEP" \
     'first(.[] | select(.name == $job and .status == "in_progress") | (first(.steps[]? | select(.name == $turn) | .started_at) // "") as $ts | select($ts != "") | "\($ts)\t\(.id)") // ""' \
     <<<"$jobs_json")
@@ -52,8 +65,12 @@ while true; do
     IFS=$'\t' read -r my_started my_job_id <<<"$info"
     break
   fi
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::Timed out waiting for own turn step started_at." >&2; exit 1; }
-  sleep 2
+  now=$(date +%s)
+  [ "$now" -lt "$deadline" ] || { echo "::error::Timed out waiting for own turn step started_at." >&2; exit 1; }
+  sleep_s=2
+  rem=$(( deadline - now ))
+  [ "$rem" -lt "$sleep_s" ] && sleep_s="$rem"
+  [ "$sleep_s" -gt 0 ] && sleep "$sleep_s"
 done
 
 # Returns: 0 = blocker printed | 1 = definitively clear | 2 = API/saturation error | 3 = deadline reached
@@ -87,9 +104,10 @@ find_blocker() {
           | (first(.steps[]? | select(.name == $turn)) // {}) as $tstep
           | ($tstep.started_at // "") as $ts
           | ($tstep.status // "") as $turn_status
+          | ($tstep.conclusion // "") as $turn_conclusion
           | (first(.steps[]? | select(.name == $pub) | .status) // "") as $ps
           | select($ts != "" and $ps != "completed")
-          | select(($turn_status == "completed") or ($ps == "in_progress") or ($ts < $my_ts) or ($ts == $my_ts and ($other_run < $my_run or ($other_run == $my_run and .id < $my_jid))))
+          | select(($turn_status == "completed" and ($turn_conclusion == "" or $turn_conclusion == "success")) or ($ps == "in_progress") or ($ts < $my_ts) or ($ts == $my_ts and ($other_run < $my_run or ($other_run == $my_run and .id < $my_jid))))
           | "\($other_run)#\(.id)"] | first // ""' \
         <<<"$jobs_json") || { rm -f "$active_file"; return 2; }
       if [ -n "$blocker" ]; then

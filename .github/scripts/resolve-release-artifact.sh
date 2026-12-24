@@ -26,6 +26,9 @@
 # trustworthy artifact exists.
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/gh-api-retry.sh"
+
 spec="${1:?spec_version required}"
 expected_commit="${2:?expected commit required}"
 expected_code_hash="${3:?expected finalized code hash required}"
@@ -38,12 +41,12 @@ expected_code_hash="${3:?expected finalized code hash required}"
 [[ "$expected_code_hash" =~ ^0x[0-9a-f]{64}$ ]] \
   || { echo "expected code hash must be a lowercase 32-byte hex digest" >&2; exit 1; }
 
-repo_id=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.id')
+repo_id=$(gh_api "repos/$GITHUB_REPOSITORY" --jq '.id')
 temp_dir=$(mktemp -d)
 trap 'rm -rf "$temp_dir"' EXIT
 
 # Newest-first so that, among equally-trusted artifacts, we take the latest.
-artifacts=$(gh api \
+artifacts=$(gh_api \
   "repos/$GITHUB_REPOSITORY/actions/artifacts?name=mainnet-upgrade-${spec}&per_page=100" \
   --paginate \
   | jq -sc '[.[].artifacts[]] | sort_by(.created_at) | reverse')
@@ -67,7 +70,7 @@ while (( i < count )); do
   [[ "$head_branch" == "main" ]] || { echo "skip artifact $art_id: head_branch=$head_branch != main" >&2; continue; }
   [[ "$head_sha" == "$expected_commit" ]] || { echo "skip artifact $art_id: head_sha=$head_sha != release tag $expected_commit" >&2; continue; }
 
-  run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}")
+  run=$(gh_api "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}")
   event=$(jq -r '.event' <<<"$run")
   wf_path=$(jq -r '.path' <<<"$run")
   run_sha=$(jq -r '.head_sha // empty' <<<"$run")
@@ -80,15 +83,16 @@ while (( i < count )); do
 
   # head_sha must be reachable from main. Use the compare API so we do not need
   # a full local clone: main is "ahead"/"identical" iff head_sha is an ancestor.
-  status=$(gh api "repos/$GITHUB_REPOSITORY/compare/${head_sha}...main" --jq '.status' 2>/dev/null || echo "")
+  status=$(gh_api "repos/$GITHUB_REPOSITORY/compare/${head_sha}...main" --jq '.status' 2>/dev/null || echo "")
   case "$status" in
     ahead|identical) ;;
     *) echo "skip artifact $art_id: head_sha $head_sha not an ancestor of main (compare status=$status)" >&2; continue ;;
   esac
 
+  # L-12: bound artifact ZIP download via shared gh_download_bounded (100 MiB cap).
   archive="$temp_dir/artifact-${art_id}.zip"
-  if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${art_id}/zip" > "$archive"; then
-    echo "skip artifact $art_id: could not download archive" >&2
+  if ! gh_download_bounded "repos/$GITHUB_REPOSITORY/actions/artifacts/${art_id}/zip" "$archive" 104857600; then
+    echo "skip artifact $art_id: could not download bounded archive" >&2
     continue
   fi
   if ! python3 .github/scripts/verify-release-artifact.py "$archive" \

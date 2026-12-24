@@ -16,7 +16,7 @@ output_file="${2:-${GITHUB_OUTPUT:-}}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 
 sha=$(git -C "$source_dir" rev-parse HEAD)
-spec=$(python3 "$script_dir/release_archive.py" parse-spec "$source_dir/runtime/src/lib.rs")
+spec=$(python3 "$script_dir/check-release-notes.py" spec --file "$source_dir/runtime/src/lib.rs")
 release_tag="v${spec:?could not parse spec_version from $source_dir/runtime/src/lib.rs}"
 
 mainnet_sha=$(gh_api "repos/$GITHUB_REPOSITORY/git/ref/heads/mainnet" --jq '.object.sha')

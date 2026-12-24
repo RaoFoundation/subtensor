@@ -106,6 +106,7 @@
   "type": "commonjs",
   "module": "dist/index.mjs",
   "dependencies": {
+    "detect-libc": "2.0.4",
     "ethers": "6.16.0",
     "ws": "8.23.4"
   },

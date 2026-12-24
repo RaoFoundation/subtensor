@@ -8,25 +8,21 @@
 
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/substrate-runtime-lib.sh"
+
 url="${1:?https RPC URL required}"
 spec="${2:?spec_version required}"
 [[ "$spec" =~ ^[0-9]+$ ]] || { echo "spec_version must be an integer" >&2; exit 2; }
 wait_seconds="${WAIT_SECONDS:-300}"
 
-rpc() {
-  jq -cn --arg method "$1" --argjson params "$2" \
-    '{id: 1, jsonrpc: "2.0", method: $method, params: $params}' \
-    | curl -sSf --connect-timeout 10 --max-time 30 \
-      -H "Content-Type: application/json" -d @- "$url"
-}
-
-# Prints "<number> <spec_version that built it>" of the latest finalized block.
+# L-12: reuse shared deadline-bounded Substrate RPC helper in substrate-runtime-lib.sh.
 finalized_block() {
   local head header parent built_by
-  head=$(rpc chain_getFinalizedHead '[]' | jq -ec '[.result | strings]') || return 1
-  header=$(rpc chain_getHeader "$head" | jq -ec '.result | objects') || return 1
+  head=$(SUBSTRATE_RPC_DEADLINE="$deadline" substrate_rpc "$url" chain_getFinalizedHead '[]' | jq -ec '[.result | strings]') || return 1
+  header=$(SUBSTRATE_RPC_DEADLINE="$deadline" substrate_rpc "$url" chain_getHeader "$head" | jq -ec '.result | objects') || return 1
   parent=$(jq -ec '[.parentHash | strings]' <<<"$header") || return 1
-  built_by=$(rpc state_getRuntimeVersion "$parent" | jq -er '.result.specVersion | numbers') || return 1
+  built_by=$(SUBSTRATE_RPC_DEADLINE="$deadline" substrate_rpc "$url" state_getRuntimeVersion "$parent" | jq -er '.result.specVersion | numbers') || return 1
   echo "$(( $(jq -er '.number | strings' <<<"$header") )) $built_by"
 }
 
@@ -47,8 +43,12 @@ while :; do
       fi
     fi
   fi
-  [ "$(date +%s)" -lt "$deadline" ] || break
-  sleep "${POLL_SECONDS:-3}"
+  now=$(date +%s)
+  [ "$now" -lt "$deadline" ] || break
+  poll="${POLL_SECONDS:-3}"
+  rem=$(( deadline - now ))
+  [ "$rem" -lt "$poll" ] && poll="$rem"
+  [ "$poll" -gt 0 ] && sleep "$poll"
 done
 echo "::error::$url did not finalize two blocks built by spec $spec within $wait_seconds seconds. Latest finalized: $last." >&2
 exit 1

@@ -6,14 +6,14 @@
 
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/substrate-runtime-lib.sh"
+
 url="${1:?usage: chain-spec-version.sh <https-rpc-url>}"
 attempts="${ATTEMPTS:-5}"
 
 for attempt in $(seq 1 "$attempts"); do
-  if spec=$(curl -sSf --connect-timeout 10 --max-time 30 \
-      -H "Content-Type: application/json" \
-      -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' \
-      "$url" | jq -er '.result.specVersion | numbers'); then
+  if spec=$(substrate_rpc "$url" state_getRuntimeVersion '[]' | jq -er '.result.specVersion | numbers'); then
     echo "$spec"
     exit 0
   fi

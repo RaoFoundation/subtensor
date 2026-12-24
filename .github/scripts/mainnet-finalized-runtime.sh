@@ -13,11 +13,12 @@ source "$script_dir/substrate-runtime-lib.sh"
 
 : "${MAINNET_HTTP:?MAINNET_HTTP is required}"
 
-# L7: share bounded, strictly validated Substrate finalized-runtime RPC probe.
+# L7 + L-18: share bounded, strictly validated Substrate finalized-runtime RPC probe & parser.
 probe=$(substrate_finalized_runtime "$MAINNET_HTTP")
-finalized_head=$(sed -n 's/^finalized_head=//p' <<<"$probe")
-spec_version=$(sed -n 's/^spec_version=//p' <<<"$probe")
-code_hash=$(sed -n 's/^code_hash=//p' <<<"$probe")
+substrate_parse_finalized_runtime "$probe"
+finalized_head="$SUBSTRATE_FINALIZED_HEAD"
+spec_version="$SUBSTRATE_SPEC_VERSION"
+code_hash="$SUBSTRATE_CODE_HASH"
 
 if [[ -n "${EXPECTED_SPEC:-}" || -n "${EXPECTED_CODE_HASH:-}" ]]; then
   [[ "$spec_version" == "${EXPECTED_SPEC:?EXPECTED_SPEC is required}" ]] || {

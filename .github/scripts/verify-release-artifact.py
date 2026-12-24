@@ -60,7 +60,7 @@ def _object(data: bytes, name: str) -> dict[str, Any]:
 
 
 def _require_equal(actual: object, expected: object, name: str) -> None:
-    if actual != expected:
+    if type(actual) is not type(expected) or actual != expected:
         raise ValidationError(f"{name} is {actual!r}, expected {expected!r}")
 
 

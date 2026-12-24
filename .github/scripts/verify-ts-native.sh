@@ -34,9 +34,8 @@ case "$mode" in
     expect_pq="${7:-true}"
     cap_helper="${8:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
     load_in_node="${9:-true}"
-    # L-3: assert ELF binary format, expected architecture (`readelf -h` Machine), and exported
-    # `napi_register_module_v1` symbol (mirroring Mach-O checks).
-    file_out=$(file "$addon")
+    # L-3 + L-6: use `file -b` (brief, omits filename) so path substrings never spoof ELF.
+    file_out=$(file -b "$addon")
     printf '%s\n' "$file_out"
     grep -q "ELF" <<<"$file_out" || { echo "::error::$addon is not an ELF binary: $file_out"; exit 1; }
     hdr_out=$(readelf -h "$addon")
@@ -94,9 +93,8 @@ case "$mode" in
     expect_pq="${5:-true}"
     cap_helper="${6:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
     load_in_node="${7:-true}"
-    # L18: capture command outputs before grepping so `grep -q` closing stdin early
-    # never triggers SIGPIPE (exit 141) under `set -o pipefail`.
-    file_out=$(file "$addon")
+    # L18 + L-6: use `file -b` (brief, omits filename) so path substrings never spoof Mach-O.
+    file_out=$(file -b "$addon")
     grep -q "Mach-O" <<<"$file_out" || { echo "::error::$addon is not a Mach-O binary: $file_out"; exit 1; }
     lipo -info "$addon"
     archs_out=$(lipo -archs "$addon")
@@ -104,14 +102,18 @@ case "$mode" in
     otool_L_out=$(otool -L "$addon")
     printf '%s\n' "$otool_L_out"
     install_name=$(otool -D "$addon" | sed -n '2p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    saw_libsystem=false
     while IFS= read -r dylib; do
       [ -n "$dylib" ] || continue
       [ -n "$install_name" ] && [ "$dylib" = "$install_name" ] && continue
       case "$dylib" in
+        /usr/lib/libSystem.B.dylib) saw_libsystem=true ;;
         /usr/lib/*|/System/Library/Frameworks/*) ;;
         *) echo "::error::unexpected Mach-O dylib linkage '$dylib' in $addon (outside macOS system allowlist)"; exit 1 ;;
       esac
     done < <(tail -n +2 <<<"$otool_L_out" | awk '{print $1}')
+    # L-6: require at least /usr/lib/libSystem.B.dylib (mirroring Linux libc.so.6 check).
+    [ "$saw_libsystem" = "true" ] || { echo "::error::expected /usr/lib/libSystem.B.dylib in Mach-O dylib linkage of $addon"; exit 1; }
     # L13: capture otool -l into a variable before awk so early `exit` never triggers SIGPIPE under pipefail.
     otool_l_out=$(otool -l "$addon")
     # M16: reject embedded Mach-O LC_RPATH load commands (mirroring Linux ELF DT_RPATH/DT_RUNPATH check).
@@ -129,9 +131,14 @@ case "$mode" in
     ' <<<"$otool_l_out")
     echo "Mach-O minimum macOS version (minos) for $addon: ${minos:-none} (limit: $max_minos)"
     [ -n "$minos" ] || { echo "::error::could not parse Mach-O LC_BUILD_VERSION minos from $addon"; exit 1; }
-    if ! check_version_floor le "$minos" "$max_minos"; then
+    cmp_rc=0
+    check_version_floor le "$minos" "$max_minos" || cmp_rc=$?
+    if [ "$cmp_rc" -eq 1 ]; then
       echo "::error::$addon requires macOS $minos, exceeding deployment target $max_minos"
       exit 1
+    elif [ "$cmp_rc" -ne 0 ]; then
+      echo "::error::version comparator failed (exit $cmp_rc) while verifying Mach-O minos '$minos' against '$max_minos'"
+      exit "$cmp_rc"
     fi
     nm_out=$(nm -gU "$addon")
     if ! grep -qE '(^|[[:space:]])_?napi_register_module_v1$' <<<"$nm_out"; then

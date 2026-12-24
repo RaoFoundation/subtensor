@@ -219,18 +219,34 @@ function stripRustCommentsAndStrings(source, { blankStrings = true } = {}) {
       out += blankStrings ? '""' : source.slice(start, i)
       continue
     }
-    // Single-quoted char literals like `'{'` or `'\''` (never Rust lifetimes like `'a`).
-    if (ch === "'") {
-      if (next === '\\' && i + 3 < source.length) {
-        const end = source.indexOf("'", i + 2)
-        if (end > i && end <= i + 8 && !source.slice(i, end).includes('\n')) {
-          out += blankStrings ? "' '" : source.slice(i, end + 1)
-          i = end + 1
-          continue
+    // L-2: handle char and byte-char literals (`'{'`, `'\''`, `'\\'`, `'\x7f'`, `'\u{10FFFF}'`, `b'\''`)
+    // without confusing Rust lifetimes (`'a`, `'static`).
+    if (ch === "'" || (ch === 'b' && next === "'" && (i === 0 || !/[A-Za-z0-9_]/.test(source[i - 1])))) {
+      const isByte = ch === 'b'
+      const q = isByte ? i + 1 : i
+      const c1 = source[q + 1]
+      let endQuote = -1
+      if (c1 === '\\') {
+        const esc = source[q + 2]
+        if ((esc === 'n' || esc === 'r' || esc === 't' || esc === '\\' || esc === '0' || esc === "'" || esc === '"') && source[q + 3] === "'") {
+          endQuote = q + 3
+        } else if (esc === 'x') {
+          const m = /^\\x[0-9a-fA-F]{2}'/.exec(source.slice(q + 1, q + 6))
+          if (m) endQuote = q + m[0].length
+        } else if (!isByte && esc === 'u' && source[q + 3] === '{') {
+          const m = /^\\u\{[0-9a-fA-F_]{1,12}\}'/.exec(source.slice(q + 1, q + 20))
+          if (m) endQuote = q + m[0].length
         }
-      } else if (next && next !== "'" && next !== '\n' && source[i + 2] === "'") {
-        out += blankStrings ? "' '" : source.slice(i, i + 3)
-        i += 3
+      } else if (c1 && c1 !== "'" && c1 !== '\\' && c1 !== '\n' && c1 !== '\r') {
+        const cp = source.codePointAt(q + 1)
+        const charLen = cp > 0xffff ? 2 : 1
+        if ((!isByte || cp <= 0x7f) && source[q + 1 + charLen] === "'") {
+          endQuote = q + 1 + charLen
+        }
+      }
+      if (endQuote > q) {
+        out += blankStrings ? (isByte ? "b' '" : "' '") : source.slice(i, endQuote + 1)
+        i = endQuote + 1
         continue
       }
     }
@@ -333,63 +349,150 @@ function isCfgTestOnly(attr) {
   return value === CFG_FALSE
 }
 
-// L4: shared Rust line walker unifying attribute accumulation (comment-stripped without naive
-// regexes) and `#[cfg(test)] mod ... { ... }` tracking across binding and core source scans.
+// L4 + L-2: shared Rust line walker handling multi-attribute lines, inline `#[...] item`,
+// `#[cfg(test)] pub/pub(...) mod`, standalone `#[cfg(test)] fn/struct/enum/impl/use/const`,
+// and brace-on-next-line items across binding and core source scans.
+function consumeRustAttrText(text, startIdx, initialDepth) {
+  let depth = initialDepth
+  let i = startIdx
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '"') {
+      i += 1
+      while (i < text.length) {
+        if (text[i] === '\\') { i += 2; continue }
+        if (text[i] === '"') { i += 1; break }
+        i += 1
+      }
+      continue
+    }
+    if (ch === '[') depth += 1
+    else if (ch === ']') {
+      depth -= 1
+      if (depth === 0) return { closed: true, endIdx: i + 1, depth: 0 }
+    }
+    i += 1
+  }
+  return { closed: false, endIdx: text.length, depth }
+}
+
+const RUST_ITEM_HEAD_RE = /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:default\s+)?(?:unsafe\s+)?(?:async\s+)?(?:const\s+)?(?:extern(?:\s+"[^"]*")?\s+)?(?:mod|fn|struct|enum|union|trait|impl|type|const|static|use|macro_rules!)\b/
+
 function walkRustNonTestSource(source, onLine) {
   const cleanLines = stripRustCommentsAndStrings(source, { blankStrings: true }).split(/\r?\n/)
   const rawNoCommentLines = stripRustCommentsAndStrings(source, { blankStrings: false }).split(/\r?\n/)
   const stack = []
   let pendingAttrs = []
-  let pendingTestMod = false
+  let pendingCfgTest = false
+  let pendingTestBody = false
+  let deferredFrame = null
   let attrBuffer = null
+  let attrDepth = 0
 
   for (let lineIndex = 0; lineIndex < cleanLines.length; lineIndex += 1) {
-    const cleanLine = cleanLines[lineIndex]
-    const rawTrim = (rawNoCommentLines[lineIndex] ?? '').trim()
-    const line = cleanLine.trim()
+    let cleanRest = cleanLines[lineIndex]
+    let rawRest = rawNoCommentLines[lineIndex] ?? ''
 
+    // Continue an open multi-line outer attribute `#[...]`.
     if (attrBuffer !== null) {
-      attrBuffer += ' ' + rawTrim
-      if (line.includes(']')) {
-        const full = attrBuffer.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
-        pendingAttrs.push(full)
-        if (isCfgTestOnly(full)) pendingTestMod = true
-        attrBuffer = null
+      const res = consumeRustAttrText(rawRest, 0, attrDepth)
+      attrBuffer += ' ' + rawRest.slice(0, res.endIdx).trim()
+      attrDepth = res.depth
+      if (!res.closed) {
+        continue
       }
-      updateRustStack(cleanLine, stack)
-      continue
+      const full = attrBuffer.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
+      pendingAttrs.push(full)
+      if (isCfgTestOnly(full)) pendingCfgTest = true
+      attrBuffer = null
+      rawRest = rawRest.slice(res.endIdx)
+      const cleanRes = consumeRustAttrText(cleanRest, 0, 1)
+      cleanRest = cleanRes.closed ? cleanRest.slice(cleanRes.endIdx) : ''
     }
 
-    if (line.startsWith('#[')) {
-      if (line.includes(']')) {
-        const attr = rawTrim.replace(/^#\[/, '').replace(/\]\s*$/, '').trim()
-        pendingAttrs.push(attr)
-        if (isCfgTestOnly(attr)) pendingTestMod = true
-      } else {
-        attrBuffer = rawTrim
+    // Consume zero or more leading `#[...]` outer attributes on this line, preserving any
+    // trailing item declaration on the same line (e.g. `#[cfg(test)] #[allow(dead_code)] pub fn f() {}`).
+    while (true) {
+      const leadRaw = rawRest.trimStart()
+      const leadClean = cleanRest.trimStart()
+      if (!leadClean.startsWith('#[')) break
+      const rawRes = consumeRustAttrText(leadRaw, 1, 0)
+      const cleanRes = consumeRustAttrText(leadClean, 1, 0)
+      if (!rawRes.closed) {
+        attrBuffer = leadRaw
+        attrDepth = rawRes.depth
+        rawRest = ''
+        cleanRest = ''
+        break
       }
-      updateRustStack(cleanLine, stack)
+      const attr = leadRaw.slice(2, rawRes.endIdx - 1).trim()
+      pendingAttrs.push(attr)
+      if (isCfgTestOnly(attr)) pendingCfgTest = true
+      rawRest = leadRaw.slice(rawRes.endIdx)
+      cleanRest = cleanRes.closed ? leadClean.slice(cleanRes.endIdx) : ''
+    }
+
+    if (attrBuffer !== null) continue
+
+    const line = cleanRest.trim()
+    if (line.length === 0) continue
+
+    // Inside an active `#[cfg(test)]` block/module/function/impl.
+    if (stack.some((frame) => frame.kind === 'test-item')) {
+      updateRustStack(cleanRest, stack)
+      pendingAttrs = []
+      pendingCfgTest = false
+      deferredFrame = null
       continue
     }
 
-    if (pendingTestMod && /^mod\s+[A-Za-z0-9_]+/.test(line) && line.includes('{')) {
-      updateRustStack(cleanLine, stack, { kind: 'test-mod' })
-      pendingTestMod = false
+    // Waiting for `{` or `;` of a multi-line `#[cfg(test)]` item header (e.g. brace on next line).
+    if (pendingTestBody) {
+      if (cleanRest.includes('{')) {
+        updateRustStack(cleanRest, stack, { kind: 'test-item' })
+        pendingTestBody = false
+      } else if (cleanRest.includes(';')) {
+        pendingTestBody = false
+      }
       pendingAttrs = []
-      continue
-    }
-    if (stack.some((frame) => frame.kind === 'test-mod')) {
-      updateRustStack(cleanLine, stack)
-      pendingAttrs = []
+      pendingCfgTest = false
+      deferredFrame = null
       continue
     }
 
-    const pendingFrame = onLine({ cleanLines, lineIndex, cleanLine, line, stack, pendingAttrs }) ?? null
-    if (line.length > 0 && !line.startsWith('#')) {
+    // Start skipping ANY `#[cfg(test)]` item (`mod`, `pub mod`, `pub(crate) mod`, `fn`, `struct`, `impl`, `use`, etc.).
+    if (pendingCfgTest && RUST_ITEM_HEAD_RE.test(line)) {
+      pendingCfgTest = false
       pendingAttrs = []
-      pendingTestMod = false
+      deferredFrame = null
+      if (cleanRest.includes('{')) {
+        updateRustStack(cleanRest, stack, { kind: 'test-item' })
+      } else if (!cleanRest.includes(';')) {
+        pendingTestBody = true
+      }
+      continue
     }
-    updateRustStack(cleanLine, stack, pendingFrame)
+
+    const pendingFrame = onLine({ cleanLines, lineIndex, cleanLine: cleanRest, line, stack, pendingAttrs }) ?? null
+    if (!line.startsWith('#')) {
+      pendingAttrs = []
+      pendingCfgTest = false
+    }
+    if (pendingFrame != null) {
+      if (cleanRest.includes('{')) {
+        updateRustStack(cleanRest, stack, pendingFrame)
+        deferredFrame = null
+      } else if (!cleanRest.includes(';')) {
+        deferredFrame = pendingFrame
+        updateRustStack(cleanRest, stack)
+      }
+    } else if (deferredFrame != null && cleanRest.includes('{')) {
+      updateRustStack(cleanRest, stack, deferredFrame)
+      deferredFrame = null
+    } else {
+      if (cleanRest.includes(';')) deferredFrame = null
+      updateRustStack(cleanRest, stack)
+    }
   }
 }
 
@@ -399,7 +502,7 @@ function parseRustBindingSource(source, mode, surface) {
     let pendingImpl = null
 
     const implStart = line.match(/^impl(?:<[^>]*>)?\s+([A-Za-z0-9_]+)/)
-    if (implStart != null && line.includes('{')) {
+    if (implStart != null && !line.includes(';')) {
       pendingImpl = {
         kind: 'impl',
         name: implStart[1],

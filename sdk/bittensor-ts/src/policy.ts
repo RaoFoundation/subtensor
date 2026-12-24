@@ -1,14 +1,24 @@
 import {
+  isInBrowserPolicyScope as bindingIsInBrowserPolicyScope,
   policyEvaluate as bindingEvaluate,
   runInBrowserPolicyScope as bindingRunInBrowserPolicyScope,
+  runWithBrowserPolicyScope as bindingRunWithBrowserPolicyScope,
 } from '#bittensor-policy'
 
 export function policyEvaluate(operation: string, input: string): string {
   return bindingEvaluate(operation, input)
 }
 
+export function isInBrowserPolicyScope(): boolean {
+  return bindingIsInBrowserPolicyScope()
+}
+
 export function runInBrowserPolicyScope<T>(fn: () => T): T {
   return bindingRunInBrowserPolicyScope(fn)
+}
+
+export function runWithBrowserPolicyScope<T>(inBrowser: boolean, fn: () => T): T {
+  return bindingRunWithBrowserPolicyScope(inBrowser, fn)
 }
 
 /** Structural policies may rearrange calls without converting their codec values. */

@@ -14,9 +14,8 @@ Exit codes: 0 ok | 1 incomplete/policy mismatch | 2 invalid args/config or regis
 
 from __future__ import annotations
 
-import argparse, base64, binascii, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, base64, binascii, hashlib, json, math, os, re, shutil, subprocess, sys, tempfile, time
 from collections.abc import Callable
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import quote, urlsplit
@@ -34,6 +33,7 @@ from release_archive import (
     load_ts_catalog,
     resolve_ts_targets as resolve_targets,
     sha256_file,
+    validate_https_origin_url,
     verify_ts_manifest,
 )
 
@@ -64,12 +64,14 @@ MAX_TARBALL_SIZE = int(_TARGET_CATALOG["maxTarballBytes"])
 MAX_DISTRIBUTION_SIZE = int(_TARGET_CATALOG["maxDistributionBytes"])
 MAX_CACHE_ENTRIES = 64
 
-# M10: split definite infrastructure/transport errors from generic substrings and anchor
-# TUF/TLS/EOF tokens so policy rejection messages containing `tuf`/`tls`/`eof` inside
-# subjects, commits, or reasons are NEVER misclassified as transient RegistryError (exit 2).
+# M10 + M-9: anchor infrastructure/transport errors tightly (never matching bare `timeout`
+# inside a branch/ref name like `refs/heads/fix-timeout`), and give explicit policy rejection
+# lines precedence over transient keywords unless an independent infrastructure line appears.
 _GH_TRANSIENT_RE = re.compile(
     r"\btuf\s+(?:trusted\s+root|root|metadata|repository|client)\b|trusted root|"
-    r"\b(?:timeout|timed out)\b|connection\s+(?:refused|reset|timed out|closed)|"
+    r"\b(?:context\s+deadline\s+exceeded|i/o\s+timeout|request\s+timed\s+out|client\.timeout|"
+    r"tls\s+handshake\s+timeout|connection\s+timed\s+out|dial\s+tcp[^\n]*timeout)\b|"
+    r"connection\s+(?:refused|reset|timed out|closed)|"
     r"network\s+(?:is\s+unreachable|error|timeout)|dial tcp|no such host|"
     r"\btls\s+(?:handshake|error|timeout)\b|unexpected\s+eof\b|"
     r"error\s+creating\s+sigstore\s+verifier|no\s+valid\s+sigstore\s+verifiers|"
@@ -180,8 +182,9 @@ def compare_semver(a: str, b: str, *, allow_build: bool = False) -> int:
             continue
         an, bn = isinstance(ai, int), isinstance(bi, int)
         if an and bn:
-            # L14: match node-semver's `compareIdentifiers` IEEE-754 float64 coercion (`+a`, `+b`)
-            # at large numeric prerelease boundaries (> Number.MAX_SAFE_INTEGER).
+            # L14: match node-semver's `comparePre`/`compareIdentifiers` exactly: when two distinct
+            # numeric prerelease IDs coerce to equal IEEE-754 float64 values (> Number.MAX_SAFE_INTEGER),
+            # node-semver returns `compareIdentifiers(a, b) === 0` immediately without continuing.
             fa, fb = float(ai), float(bi)
             return -1 if fa < fb else (1 if fa > fb else 0)
         if an != bn:
@@ -199,21 +202,8 @@ def is_semver_gte(actual: str, minimum: str, *, allow_build: bool = False) -> bo
 
 
 def validate_registry_url(registry: str) -> str:
-    if not isinstance(registry, str) or not registry.strip():
-        raise ValueError(f"invalid or non-HTTPS npm registry URL: {registry!r}")
-    base = registry.rstrip("/")
-    parts = urlsplit(base)
-    if (
-        not parts.netloc
-        or not parts.hostname
-        or parts.username is not None
-        or parts.password is not None
-        or parts.query
-        or parts.fragment
-        or (parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")))
-    ):
-        raise ValueError(f"invalid or non-HTTPS npm registry URL: {registry!r}")
-    return base
+    """M-1: reuse shared strict HTTPS-origin validator from release_archive.py."""
+    return validate_https_origin_url(registry, allow_local_http=True, label="npm registry URL")
 
 
 def validate_dist_tag(tag: str | None, version: str) -> str:
@@ -314,20 +304,25 @@ def _local_tarball_sri(tgz_path: Path) -> str:
 
 
 def _decode_canonical_der_utf8(raw: bytes) -> str:
-    if not isinstance(raw, bytes) or len(raw) < 2 or raw[0] != 0x0C:
-        raise ValueError("expected DER UTF8String tag 0x0C")
-    if raw[1] < 0x80:
-        off, ln = 2, raw[1]
-    else:
-        n = raw[1] & 0x7F
-        if n not in (1, 2) or 2 + n > len(raw):
-            raise ValueError(f"invalid DER UTF8String length (max {MAX_DER_UTF8_BYTES} bytes)")
-        off, ln = 2 + n, int.from_bytes(raw[2 : 2 + n], "big")
-        if ln < 0x80 or (n == 2 and ln < 0x100) or ln > MAX_DER_UTF8_BYTES:
-            raise ValueError("non-canonical DER UTF8String length")
-    if off + ln != len(raw):
-        raise ValueError("DER UTF8String length mismatch")
-    return raw[off:].decode("utf-8")
+    """L-15: decode and canonically verify a DER UTF8String using pyasn1."""
+    if not isinstance(raw, bytes) or not raw:
+        raise ValueError("expected DER UTF8String bytes")
+    try:
+        from pyasn1.codec.der import decoder as der_decoder, encoder as der_encoder
+        from pyasn1.error import PyAsn1Error
+        from pyasn1.type import char as asn1_char
+    except ImportError as err:
+        raise RegistryError("python3-pyasn1 is required to decode Fulcio DER UTF8String extensions") from err
+    try:
+        val, rest = der_decoder.decode(raw, asn1Spec=asn1_char.UTF8String())
+    except PyAsn1Error as err:
+        raise ValueError(f"invalid DER UTF8String: {err}") from err
+    if rest or der_encoder.encode(val) != raw:
+        raise ValueError("non-canonical DER UTF8String encoding")
+    encoded_utf8 = bytes(val)
+    if len(encoded_utf8) > MAX_DER_UTF8_BYTES:
+        raise ValueError(f"DER UTF8String exceeds max length ({MAX_DER_UTF8_BYTES} bytes)")
+    return encoded_utf8.decode("utf-8")
 
 
 def _bundle_cert_b64(bundle: Any) -> str | None:
@@ -393,10 +388,16 @@ def verify_bundle_with_gh(
                 raise RegistryError("gh attestation verify returned empty verification result")
             return parsed
         stderr = (res.stderr or res.stdout or "").strip()
-        err_text = "\n".join(line for line in stderr.splitlines() if not _GH_BANNER_LINE_RE.match(line.strip()))
-        # M10: explicit Sigstore/policy rejection lines take precedence over generic words unless
-        # an infrastructure error (TUF/trusted root/HTTP 5xx/rate limit/CLI error) occurred.
-        if _GH_TRANSIENT_RE.search(err_text) or not _GH_REJECT_RE.search(err_text):
+        non_banner_lines = [line for line in stderr.splitlines() if not _GH_BANNER_LINE_RE.match(line.strip())]
+        # M10 + M-9: give explicit policy rejection lines precedence over transient keywords
+        # (e.g. branch names containing `timeout` or `503`), raising RegistryError ONLY when no
+        # explicit rejection matched or a separate non-rejection infrastructure line occurred.
+        has_reject = any(_GH_REJECT_RE.search(line) for line in non_banner_lines)
+        has_infra_only = any(
+            _GH_TRANSIENT_RE.search(line) and not _GH_REJECT_RE.search(line)
+            for line in non_banner_lines
+        )
+        if not has_reject or has_infra_only:
             raise RegistryError(f"gh attestation verify could not complete: {stderr}")
         return None
     finally:
@@ -521,32 +522,49 @@ def _matching_slsa_provenance(
             cached_tmp.unlink(missing_ok=True)
 
 
-@lru_cache(maxsize=1)
-def _verifier_fingerprint() -> dict[str, Any]:
-    """L17: bind attestation verification cache stamps to verifier script digests and gh CLI version."""
+_VERIFIER_FP_CACHE: dict[str, Any] | None = None
+
+
+def _verifier_fingerprint(*, deadline: float | None = None) -> dict[str, Any]:
+    """L17 + M-10: bind attestation verification cache stamps to verifier digests and gh CLI version (deadline-bounded)."""
+    global _VERIFIER_FP_CACHE
+    if _VERIFIER_FP_CACHE is not None:
+        return _VERIFIER_FP_CACHE
     scripts = {
         name: sha256_file(SCRIPTS_DIR / name)
         for name in ("check-ts-release.py", "release_archive.py", "ts-targets.json")
         if (SCRIPTS_DIR / name).is_file()
     }
     gh_ver = "unavailable"
+    cacheable = True
     if shutil.which("gh"):
+        timeout = _remaining_timeout(deadline, 10)
         try:
-            res = subprocess.run(["gh", "--version"], capture_output=True, text=True, timeout=10)
+            res = subprocess.run(["gh", "--version"], capture_output=True, text=True, timeout=timeout)
             if res.returncode == 0 and res.stdout.strip():
                 gh_ver = res.stdout.strip().splitlines()[0]
+            else:
+                gh_ver = "error"
+                cacheable = False
         except (OSError, subprocess.TimeoutExpired):
+            if deadline is not None and time.time() >= deadline:
+                raise RegistryError("job deadline reached")
             gh_ver = "error"
-    return {"scripts": scripts, "gh": gh_ver}
+            cacheable = False
+    fp = {"scripts": scripts, "gh": gh_ver}
+    if cacheable:
+        _VERIFIER_FP_CACHE = fp
+    return fp
 
 
 def _attestation_cache_key(
     policy: Policy, *, package: str, version: str, sha512_hex: str, tarball_url: str, att_url: str,
+    deadline: float | None = None,
 ) -> str:
     payload = json.dumps(
         {
             "schema": 2,
-            "verifier": _verifier_fingerprint(),
+            "verifier": _verifier_fingerprint(deadline=deadline),
             "package": package,
             "version": version,
             "sha512_hex": sha512_hex,
@@ -610,11 +628,15 @@ def _fetch_and_verify_attestations(
 
     Returns True when a new cache stamp was written (False on cache hit or no cache).
     """
-    cache_key = _attestation_cache_key(
-        policy, package=package, version=version, sha512_hex=sha512_hex, tarball_url=tarball_url, att_url=att_url,
-    )
-    if _attestation_cache_hit(cache_dir, cache_key, cache_ttl):
-        return False
+    cache_key: str | None = None
+    # M-10: only compute cache key (and probe `gh --version`) when attestation caching is enabled.
+    if cache_dir is not None and cache_ttl > 0:
+        cache_key = _attestation_cache_key(
+            policy, package=package, version=version, sha512_hex=sha512_hex,
+            tarball_url=tarball_url, att_url=att_url, deadline=deadline,
+        )
+        if _attestation_cache_hit(cache_dir, cache_key, cache_ttl):
+            return False
     att_doc = _call_get_json(get_json, att_url, deadline=deadline)
     if att_doc is None:
         raise PendingConflict(f"{package}@{version} attestation URL returned 404")
@@ -624,8 +646,10 @@ def _fetch_and_verify_attestations(
         get_bytes=get_bytes, verify_bundle=verify_bundle,
     ):
         raise IncompleteRelease(f"{package}@{version} has no matching npm provenance attestation for {policy.repository} ({policy.environment})")
-    _attestation_cache_store(cache_dir, cache_key)
-    return cache_dir is not None
+    if cache_key is not None:
+        _attestation_cache_store(cache_dir, cache_key)
+        return True
+    return False
 
 
 def _check_metadata_lightweight(
@@ -696,6 +720,9 @@ def _load_verified_manifest(
     manifest_path: Path, *, version: str, package_json: Path | None,
     only_package: str | None, verified_manifest_sha256: str | None, deadline: float | None,
 ) -> tuple[Path, dict[str, Any]]:
+    # M-10: enforce exact `manifest.json` filename so callers passing another filename fail loudly.
+    if manifest_path.name != "manifest.json":
+        raise ValueError(f"Expected manifest.json path, got {manifest_path.name!r}")
     dist_dir = manifest_path.resolve().parent
     if verified_manifest_sha256 is not None:
         return verify_ts_manifest(
@@ -1130,6 +1157,12 @@ def main() -> int:
     args = p.parse_args()
     if args.wait_attempts < 1:
         print("--wait-attempts must be >= 1", file=sys.stderr); return 2
+    if not math.isfinite(args.wait_interval_seconds) or args.wait_interval_seconds < 0:
+        print("--wait-interval-seconds must be a finite number >= 0", file=sys.stderr); return 2
+    if not math.isfinite(args.attestation_cache_ttl_seconds) or args.attestation_cache_ttl_seconds < 0:
+        print("--attestation-cache-ttl-seconds must be a finite number >= 0", file=sys.stderr); return 2
+    if args.deadline is not None and (not math.isfinite(args.deadline) or args.deadline <= 0):
+        print("--deadline must be a finite positive timestamp", file=sys.stderr); return 2
     common = dict(
         version=args.version, allow_prerelease=args.allow_prerelease, repository=args.repository,
         repository_id=args.repository_id or None, environment=args.environment,
