@@ -1149,8 +1149,7 @@ pub struct DestinationHoldsLendingPositions;
 pub trait LendingInterface<AccountId> {
     /// Whether a coldkey swap from `old` to `new` may be admitted: `false` if `new` holds
     /// any open lending position. A swap of a coldkey to itself moves nothing and is
-    /// admitted. Read-only. The swap refuses such a destination when it is requested with
-    /// its destination in clear, and again when it is carried out.
+    /// admitted. Read-only.
     fn coldkey_swap_destination_ok(old: &AccountId, new: &AccountId) -> bool;
     /// The weight of [`Self::coldkey_swap_destination_ok`].
     fn coldkey_swap_admission_weight() -> Weight;

@@ -64,6 +64,11 @@ dispatches the highest-level extrinsic as the mapped caller so runtime
 authorization remains in force. Root-only and deprecated compatibility calls
 are classified in the [coverage audit](./extrinsic-coverage).
 
+The five retired announcement selectors (`announceColdkeySwap`,
+`announceColdkeySwapV2`, `executeAnnouncedColdkeySwap`, `disputeColdkeySwap`,
+and `clearColdkeySwapAnnouncement`) remain reserved on the precompile ABI and
+revert immediately with `"coldkey swap announcements are removed; use swapColdkey"`.
+
 ## Typed state views
 
 ```text

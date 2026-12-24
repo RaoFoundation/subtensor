@@ -494,12 +494,21 @@ fn the_hook_moves_nothing_and_fails_when_the_destination_holds_a_position() {
 }
 
 // The signed `swap_coldkey` swaps at once. A destination that holds a position is refused:
-// nothing moves and no fee is kept.
+// nothing moves and no fee is kept. Once the destination closes its position, the swap succeeds.
 #[test]
 fn a_request_with_a_destination_that_holds_a_position_is_refused() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        open_standard(bob(), netuid);
+        let other = another_subnet(1);
+        open_standard(alice(), netuid);
+        open_standard(bob(), other);
+        let stake_amount = AlphaBalance::from(50 * RAO);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &alice(),
+            &alice(),
+            netuid,
+            stake_amount,
+        );
         let before = balance(&alice());
         let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
         assert_err_ignore_postinfo!(
@@ -508,6 +517,29 @@ fn a_request_with_a_destination_that_holds_a_position_is_refused() {
         );
         assert_eq!(state, sp_io::storage::root(sp_runtime::StateVersion::V1));
         assert_eq!(balance(&alice()), before);
+        assert!(position(alice(), netuid).is_some());
+        assert!(position(bob(), other).is_some());
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&alice(), &alice(), netuid),
+            stake_amount
+        );
+
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(bob()),
+            other,
+            u64::MAX
+        ));
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(alice()),
+            bob()
+        ));
+        assert!(position(alice(), netuid).is_none());
+        assert!(position(bob(), netuid).is_some());
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&alice(), &bob(), netuid),
+            stake_amount
+        );
+        assert_invariants();
     });
 }
 

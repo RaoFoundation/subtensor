@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 _RETIRED_COLDKEY_SWAP_ERROR = (
-    "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` "
-    "(`btcli wallet swap-coldkey`)."
+    "Deprecated. Coldkey swap announcements were removed: swap in one call with "
+    "`swap_coldkey` (`btcli wallet swap-coldkey`)."
 )
 
 DESCRIPTIONS: dict[str, str] = {

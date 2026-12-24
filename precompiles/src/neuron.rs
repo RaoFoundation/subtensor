@@ -1726,7 +1726,7 @@ mod tests {
     }
 
     #[test]
-    fn swap_coldkey_moves_the_caller_while_announcements_stay_closed() {
+    fn swap_coldkey_moves_the_caller() {
         new_test_ext().execute_with(|| {
             let caller = addr_from_index(0xA401);
             let (_, caller_account) = setup_registered_caller(caller);

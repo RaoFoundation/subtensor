@@ -182,7 +182,7 @@ fn rollback_after_lending_rekey_charges_lending_weight() {
         let _ = Balances::deposit_creating(&old, swap_cost + ed + TaoBalance::from(2));
         // Reserve 1 rao so `old` holds a consumer ref and cannot be reaped; the remaining
         // 1 rao above ED fails `transfer_all_tao_and_kill` into empty `new` with BelowMinimum
-        // after `T::Lending::on_coldkey_swap` has already executed for all 20 positions.
+        // after `T::Lending::on_coldkey_swap` has already executed for all 5 positions.
         Balances::reserve(&old, TaoBalance::from(1)).expect("reserve 1 rao");
         let before = sp_io::storage::root(sp_runtime::StateVersion::V1);
 

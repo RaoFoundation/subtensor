@@ -9,27 +9,20 @@
 
 use approx::assert_abs_diff_eq;
 use codec::Encode;
-use frame_support::dispatch::{DispatchInfo, GetDispatchInfo};
+use frame_support::dispatch::GetDispatchInfo;
 use frame_support::error::BadOrigin;
-use frame_support::traits::OnInitialize;
-use frame_support::traits::schedule::DispatchTime;
-use frame_support::traits::schedule::v3::Named as ScheduleNamed;
 use frame_support::{assert_err, assert_noop, assert_ok};
-use frame_system::{Config, RawOrigin};
+use frame_system::Config;
 use share_pool::SafeFloat;
 use sp_core::{Get, U256};
 use sp_runtime::PerU16;
-use sp_runtime::traits::{DispatchInfoOf, DispatchTransaction, TransactionExtension};
-use sp_runtime::{DispatchError, TransactionOutcome, traits::TxBaseImplication};
-use substrate_fixed::types::{U64F64, U96F32};
-use subtensor_runtime_common::{
-    AlphaBalance, CustomTransactionError, GammaBalance, NetUid, SubnetInfo, TaoBalance, Token,
-};
-use subtensor_swap_interface::{SwapEngine, SwapHandler};
+use sp_runtime::{DispatchError, TransactionOutcome};
+use substrate_fixed::types::U64F64;
+use subtensor_runtime_common::{AlphaBalance, GammaBalance, NetUid, TaoBalance, Token};
+use subtensor_swap_interface::SwapHandler;
 
 use super::mock;
 use super::mock::*;
-use crate::extensions::SubtensorTransactionExtension;
 use crate::staking::lock::LockState;
 use crate::weights::WeightInfo;
 use crate::*;
@@ -1198,31 +1191,6 @@ fn coldkey_swap_keeps_active_lock_terms_for_a_blank_destination() {
 
 #[macro_export]
 macro_rules! comprehensive_setup {
-    (
-        $who:expr,
-        $new_coldkey:expr,
-        $stake1:expr,
-        $stake2:expr,
-        $stake3:expr,
-        $hotkey1:expr,
-        $hotkey2:expr,
-        $hotkey3:expr
-    ) => {{
-        comprehensive_setup!(
-            $who,
-            $new_coldkey,
-            $stake1,
-            $stake2,
-            $stake3,
-            $hotkey1,
-            $hotkey2,
-            $hotkey3,
-            ExistentialDeposit::get()
-        )
-    }};
-
-    // New form: caller specifies exactly how much free balance must remain
-    // after staking (e.g. ED + swap_cost, or ED).
     (
         $who:expr,
         $new_coldkey:expr,
@@ -3130,7 +3098,7 @@ fn test_v2_lock_admission_distinguishes_tao_balance_from_destination_policy() {
 }
 
 #[test]
-fn tao_only_destination_accepts_locks_on_current_destination_swap_paths() {
+fn tao_only_destination_accepts_locks_on_swap_coldkey() {
     new_test_ext(1).execute_with(|| {
         let source = U256::from(1);
         let dest = U256::from(2);
@@ -3757,8 +3725,8 @@ fn test_swap_coldkey_rejects_beta_escrow_destination() {
 
 #[test]
 fn retired_coldkey_swap_announcement_calls_decode_at_original_indices_and_return_deprecated() {
-    use codec::{Decode, Encode};
-    use frame_support::dispatch::{GetDispatchInfo, Pays};
+    use codec::Decode;
+    use frame_support::dispatch::Pays;
     use sp_runtime::traits::Dispatchable;
 
     new_test_ext(1).execute_with(|| {

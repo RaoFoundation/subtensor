@@ -257,7 +257,7 @@ export class ProtectedAccountSession {
     }
     record = await this.records.patch(this.controllerWallet, plan.genesisHash, { allows: active, reviewed_allows: unique([...(record.reviewed_allows ?? []), ...plan.allowTypes]), pending_allows: plan.allowTypes.filter(type => !active.includes(type)) })
     if (pending.some(row => row.status === 'awaiting_approval' || row.status === 'submitting')) return { status: pending.some(row => row.status === 'awaiting_approval') ? 'awaiting_approval' : 'uncertain', record }
-    return this.announceMigration(record)
+    return this.executeColdkeySwap(record)
   }
   private hasColdkeySwappedEvent(events: readonly { module_id: string; event_id: string; attributes: any; extrinsic_idx?: number | null }[], source: string, destination: string): boolean {
     const failed = new Set<number>()
@@ -274,23 +274,28 @@ export class ProtectedAccountSession {
     })
   }
   private async legacyAnnouncedExecuted(record: ProtectedAccountRecord): Promise<boolean | null> {
-    if (!this.backend.events) return null
+    if (!this.backend.events || !this.backend.finalizedHead) return null
     try {
-      const snapshot = await this.backend.snapshot()
+      const head = await this.backend.finalizedHead()
       const start = Math.max(0, integer(this.proof(record).height, 'pure creation height'))
-      if (snapshot.block < start) return null
-      const stop = Math.max(start, snapshot.block - 999)
-      for (let height = snapshot.block; height >= stop; height--) {
-        const ref = height === snapshot.block ? snapshot.hash : this.backend.blockHash ? await this.backend.blockHash(height) : height
+      if (head.block < start) return null
+      const stop = Math.max(start, head.block - 999)
+      for (let height = head.block; height >= stop; height--) {
+        const ref = height === head.block ? head.hash : this.backend.blockHash ? await this.backend.blockHash(height) : height
         const events = await this.backend.events(ref)
         if (this.hasColdkeySwappedEvent(events, record.controller_ss58, record.protected_ss58)) return true
       }
-      return false
+      return stop > start ? null : false
     } catch { return null }
   }
-  private async announceMigration(record: ProtectedAccountRecord): Promise<ProtectedSetupResult> {
+  private async executeColdkeySwap(record: ProtectedAccountRecord): Promise<ProtectedSetupResult> {
     let swap = object(record.coldkey_swap)
-    if (swap.status === 'executed') return { status: 'ready', record }
+    if (swap.status === 'executed') {
+      if (object(record.setup).status !== 'ready') {
+        record = await this.records.patch(this.controllerWallet, String(record.genesis_hash), { setup: { ...object(record.setup), status: 'ready' } })
+      }
+      return { status: 'ready', record }
+    }
     if (swap.status === 'announced') {
       const executed = await this.legacyAnnouncedExecuted(record)
       if (executed === null) return { status: 'uncertain', record }
@@ -318,10 +323,12 @@ export class ProtectedAccountSession {
     let receipt: ProtectedProxyReceipt
     try { receipt = await this.backend.submit(buildIntent('swap_coldkey', { new_coldkey_ss58: record.protected_ss58 }), { signerAddress: record.controller_ss58, purpose: 'migrate protected coldkey' }) }
     catch (error) { await this.records.patch(this.controllerWallet, String(record.genesis_hash), { coldkey_swap: { ...object(record.coldkey_swap), status: isDefiniteSubmissionRejection(error) ? 'failed' : 'uncertain', receipt: uncertainReceipt(error) } }); throw error }
-    record = await this.records.patch(this.controllerWallet, String(record.genesis_hash), { coldkey_swap: { ...object(record.coldkey_swap), status: approvalOnly(receipt) ? 'awaiting_approval' : confirmed(receipt) ? 'executed' : receipt.success === false ? 'failed' : 'uncertain', receipt } })
-    if (!confirmed(receipt)) return { status: approvalOnly(receipt) ? 'awaiting_approval' : receipt.success === false ? 'failed' : 'uncertain', record, receipt }
-    record = await this.records.patch(this.controllerWallet, String(record.genesis_hash), { coldkey_swap: { ...object(record.coldkey_swap), status: 'executed', new_coldkey_ss58: record.protected_ss58 }, setup: { ...object(record.setup), status: 'ready' } })
-    return { status: 'ready', record, receipt }
+    const nextStatus = approvalOnly(receipt) ? 'awaiting_approval' : confirmed(receipt) ? 'executed' : receipt.success === false ? 'failed' : 'uncertain'
+    record = await this.records.patch(this.controllerWallet, String(record.genesis_hash), {
+      coldkey_swap: { ...object(record.coldkey_swap), status: nextStatus, ...(nextStatus === 'executed' ? { new_coldkey_ss58: record.protected_ss58 } : {}), receipt },
+      ...(nextStatus === 'executed' ? { setup: { ...object(record.setup), status: 'ready' } } : {}),
+    })
+    return { status: nextStatus === 'executed' ? 'ready' : nextStatus, record, receipt }
   }
   async route(intent: Intent, options: { signerAddress?: string; explicitProxy?: boolean } = {}): Promise<ProtectedRoute> {
     const snapshot = await this.backend.snapshot(), stored = await this.record(snapshot), signer = options.signerAddress ?? stored.controller_ss58

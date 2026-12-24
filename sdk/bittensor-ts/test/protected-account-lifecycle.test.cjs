@@ -17,7 +17,7 @@ const transfer = () => buildIntent('transfer', { dest_ss58: other, amount_tao: '
 const stake = extra => buildIntent('remove_stake', { hotkey_ss58: other, netuid: 1, amount_alpha: '1', slippage_protection: false, ...extra })
 
 async function fixture({ ready = true, setup = false } = {}) {
-  const store = new MemoryJsonStore(), state = { block: 100, grants: [], rows: [], submits: [], actions: [], events: [], swap: undefined, policy: undefined, dispute: undefined, writes: 0, created: false, free: 400n }
+  const store = new MemoryJsonStore(), state = { block: 100, finalizedBlock: 100, grants: [], rows: [], submits: [], actions: [], events: [], eventsByBlock: null, writes: 0, created: false, free: 400n }
   const write = store.write.bind(store)
   store.write = async (...args) => { state.writes++; return write(...args) }
   const backend = {
@@ -27,7 +27,8 @@ async function fixture({ ready = true, setup = false } = {}) {
     },
     ss58Encode: value => '0x' + Buffer.from(value).toString('hex'),
     hash: value => crypto.createHash('sha256').update(value).digest(),
-    events: async () => state.events,
+    finalizedHead: async () => ({ hash: blockHash, block: state.finalizedBlock }),
+    events: async ref => state.eventsByBlock ? (state.eventsByBlock(ref) ?? []) : state.events,
     receipt: async () => state.recoveredReceipt,
     snapshot: async () => ({
       genesisHash: chain, hash: blockHash, block: state.block, blockTime: 12, specVersion: 491,
@@ -146,7 +147,6 @@ test('separate stores atomically reserve migration before broadcasting and prese
     assert.equal(intent.op, 'swap_coldkey')
     started()
     await gate
-    f.state.swap = [120, '0x' + f.backend.hash(f.backend.accountId(f.pure)).toString('hex')]
     return success()
   }
   const first = f.session.resumeSetup({ controllerAddress: controller }), other = second.resumeSetup({ controllerAddress: controller })
@@ -467,4 +467,32 @@ test('pre-upgrade announced records resume into immediate swap or settle from fi
   const retry = await failedEvent.session.resumeSetup({ controllerAddress: controller })
   assert.equal(retry.status, 'ready')
   assert.deepEqual(failedEvent.state.actions, ['swap_coldkey'])
+
+  const unfinalized = await fixture({ ready: true })
+  unfinalized.state.block = 102
+  unfinalized.state.finalizedBlock = 100
+  unfinalized.state.eventsByBlock = ref => ref === 101 || ref === 102
+    ? [{ module_id: 'SubtensorModule', event_id: 'ColdkeySwapped', extrinsic_idx: 3, attributes: { old_coldkey: controller, new_coldkey: unfinalized.pure } }]
+    : unfinalized.state.events
+  await unfinalized.records.patch('alice', chain, { setup: { status: 'ready', allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: unfinalized.pure } })
+  const unfinalizedRes = await unfinalized.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(unfinalizedRes.status, 'ready')
+  assert.deepEqual(unfinalized.state.actions, ['swap_coldkey'])
+
+  const truncated = await fixture({ ready: true })
+  truncated.state.block = 1500
+  truncated.state.finalizedBlock = 1500
+  await truncated.records.patch('alice', chain, { setup: { status: 'ready', allow_types: [] }, coldkey_swap: { status: 'announced', new_coldkey_ss58: truncated.pure } })
+  const truncatedRes = await truncated.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(truncatedRes.status, 'uncertain')
+  assert.deepEqual(truncated.state.actions, [])
+
+  const splitWrite = await fixture({ ready: true })
+  await splitWrite.records.patch('alice', chain, { setup: { status: 'pending', allow_types: [] }, coldkey_swap: { status: 'executed', new_coldkey_ss58: splitWrite.pure } })
+  await assert.rejects(splitWrite.session.route(transfer()), /setup is incomplete/)
+  const repaired = await splitWrite.session.resumeSetup({ controllerAddress: controller })
+  assert.equal(repaired.status, 'ready')
+  assert.equal(repaired.record.setup.status, 'ready')
+  assert.equal((await splitWrite.saved()).setup.status, 'ready')
+  assert.deepEqual(splitWrite.state.actions, [])
 })

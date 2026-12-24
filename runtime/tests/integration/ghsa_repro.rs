@@ -62,6 +62,20 @@ fn set_sn_owner_hotkey_c67() -> RuntimeCall {
     })
 }
 
+#[allow(deprecated)]
+fn announce_coldkey_swap() -> RuntimeCall {
+    RuntimeCall::SubtensorModule(pallet_subtensor::Call::announce_coldkey_swap {
+        new_coldkey_hash: Default::default(),
+    })
+}
+
+#[allow(deprecated)]
+fn swap_coldkey_announced() -> RuntimeCall {
+    RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey_announced {
+        new_coldkey: acct(),
+    })
+}
+
 /// GHSA-2026-001 — NonTransfer and NonFungible proxies (the two "cannot move my funds"
 /// types) ALLOW the new coldkey-swap lifecycle, so a restricted delegate can take over
 /// the whole coldkey. Reproduced by asserting the calls are NOT filtered.
@@ -79,6 +93,14 @@ fn ghsa_2026_001_restricted_proxies_allow_coldkey_swap_lifecycle() {
         assert!(
             !pt.filter(&swap_coldkey_legacy()),
             "{pt:?} correctly denies legacy swap_coldkey — the new calls were simply never added"
+        );
+        assert!(
+            !pt.filter(&announce_coldkey_swap()),
+            "{pt:?} must deny announce_coldkey_swap"
+        );
+        assert!(
+            !pt.filter(&swap_coldkey_announced()),
+            "{pt:?} must deny swap_coldkey_announced"
         );
     }
 }

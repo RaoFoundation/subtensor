@@ -75,6 +75,8 @@ export interface ProtectedProxyBackend {
   receipt?(extrinsicHash: string, blockHash?: string): Promise<ProtectedProxyReceipt | null>
   /** Resolve only a canonical finalized inclusion, including when a block hint is supplied. */
   finalizedReceipt?(extrinsicHash: string, blockHash?: string): Promise<ProtectedProxyReceipt | null>
+  /** Return the canonical finalized head hash and block height. */
+  finalizedHead?(): Promise<{ hash: string; block: number }>
   events?(block: number | string): Promise<readonly ProtectedProxyEvent[]>
   /** Decode an inclusion-block call using the runtime that executed that block. */
   extrinsicCall?(block: number | string, index: number): Promise<unknown | null>

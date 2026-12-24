@@ -82,10 +82,14 @@ getHotkeyRoot(bytes32,uint16)
 getColdkeySuccessor(bytes32)
 getColdkeyRoot(bytes32)
 getLastHotkeySwapOnSubnet(bytes32,uint16)
+getColdkeySwapStatus(bytes32)
+getColdkeySwapDelays()
 ```
 
 Optional relationships return an explicit `exists` flag. Child and parent
-links return typed `(proportion, account)` entries.
+links return typed `(proportion, account)` entries. `getColdkeySwapStatus` and
+`getColdkeySwapDelays` are deprecated compatibility views that return empty/zero
+values (`(false, 0, bytes32(0), false, 0)` and `(0, 0)`) without reading storage.
 
 `getStakingHotkeys` reads the coldkey's existing staking-hotkey vector and
 returns up to 64 entries in stored order beginning at the supplied zero-based

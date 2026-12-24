@@ -248,7 +248,7 @@ A default at a charge that took all of `A` has no collateral left: nothing is ke
 **Where the refund goes** (decision 38). The refund of a default, and the collateral a close returns, go to a stake of the holder that the holder can use: one it can unstake or move.
 
 * The first choice is the original hotkey. If a hotkey swap retired it, the chain makes it the holder's hotkey again when its hotkey rules allow (decision 24).
-* If the original hotkey cannot take the stake, the stake goes to the **owner hotkey of the subnet**, for the same coldkey. The event `CollateralReturnedToOwnerHotkey { who, netuid, hotkey, owner_hotkey, alpha }` reports it. The original hotkey cannot take the stake when its address is reserved as the destination of a coldkey swap, when the holder is at its limit of staking hotkeys, or when the hotkey owner policy refuses it. The stake does not follow a hotkey swap of the validator.
+* If the original hotkey cannot take the stake, the stake goes to the **owner hotkey of the subnet**, for the same coldkey. The event `CollateralReturnedToOwnerHotkey { who, netuid, hotkey, owner_hotkey, alpha }` reports it. The original hotkey cannot take the stake when the holder is at its limit of staking hotkeys or when the hotkey owner policy refuses it. The stake does not follow a hotkey swap of the validator.
 * The alpha never lands on an address that is no hotkey account. Stake there cannot be unstaked or moved.
 * The owner hotkey is read as it is stored. A subnet that stores none gives no placeholder account, and an owner hotkey that is no hotkey account is not used.
 * If the owner hotkey cannot take the stake either, the long is not ended (FILL-IN 23). This is the one way a default can fail. A default that refunds nothing cannot fail.
@@ -340,7 +340,7 @@ From the dissolution flag of the subnet to the settlement, no position of the su
 * Interest is burned and leaves total issuance: the TAO a sale of collateral paid. The pool pays that TAO and gets the sold alpha, as in any sale. The sale pays no swap fee. A deregistration settlement charges no interest.
 * **Swap fees** (decision 28). The trades the chain makes for a long pay no swap fee: every interest sale, also the one inside a holder's `close_long`. The lift of an open and the return of a close are not swaps, so they have no swap fee either. A long has no trade of its holder's that pays a swap fee.
 * The alpha a long locks (`A` and `α_lift`) is held on the pallet's books, in the position's record. It is counted in the alpha outside the pool (`SubnetAlphaOut`), it is no account's stake, and it earns nothing. A long locks no TAO, so it has no custody account. `L` is not kept by the chain after open.
-* **Coldkey swap** (decision 32; v2.3 section 11). A swap is refused at the request if the new coldkey has any open lending position, short or long. When the swap is carried out, a new coldkey with any open position stops the whole swap, which reverts: nothing moves. Otherwise all positions move from the old coldkey to the new one.
+* **Coldkey swap** (decision 32; v2.3 section 11). `swap_coldkey` refuses any destination with an open lending position, short or long, and reverts the whole swap so nothing moves. Otherwise all positions move from the old coldkey to the new one.
 * Ranking and emission are unchanged from `main`.
 
 ## 12. Interaction with shorts

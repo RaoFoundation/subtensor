@@ -19,6 +19,7 @@ const real = keyring.addFromUri(`//ProxyFilterSecurity//${RUN_ID}//real`);
 const delegate = keyring.addFromUri(`//ProxyFilterSecurity//${RUN_ID}//delegate`);
 const dummyHotkey = keyring.addFromUri(`//ProxyFilterSecurity//${RUN_ID}//dummy-hotkey`);
 const replacementHotkey = keyring.addFromUri(`//ProxyFilterSecurity//${RUN_ID}//replacement-hotkey`);
+const ZERO_HASH = `0x${"00".repeat(32)}`;
 const logger = createTempLogger("test-proxy-filter-security-regressions.log");
 logger.captureConsole();
 
@@ -56,6 +57,18 @@ async function main() {
       "SwapHotkey allows swapHotkeyV2",
       "SwapHotkey",
       api.tx.subtensorModule.swapHotkeyV2(dummyHotkey.address, replacementHotkey.address, null, false)
+    );
+
+    await expectProxyTypeDenied(
+      "NonTransfer denies announceColdkeySwap",
+      "NonTransfer",
+      api.tx.subtensorModule.announceColdkeySwap(ZERO_HASH)
+    );
+
+    await expectProxyTypeDenied(
+      "NonFungible denies announceColdkeySwap",
+      "NonFungible",
+      api.tx.subtensorModule.announceColdkeySwap(ZERO_HASH)
     );
 
     await expectProxyTypeDenied(
@@ -137,6 +150,7 @@ async function assertMetadataAvailable() {
     ["Proxy.addProxy", api.tx.proxy?.addProxy],
     ["Proxy.proxy", api.tx.proxy?.proxy],
     ["SubtensorModule.swapHotkeyV2", api.tx.subtensorModule?.swapHotkeyV2],
+    ["SubtensorModule.announceColdkeySwap", api.tx.subtensorModule?.announceColdkeySwap],
     ["SubtensorModule.swapColdkey", api.tx.subtensorModule?.swapColdkey],
     // sudo_set_subnet_owner_hotkey (call 64) was deprecated for
     // sudo_set_sn_owner_hotkey (call 67); the Owner-proxy denial property

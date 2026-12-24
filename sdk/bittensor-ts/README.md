@@ -58,8 +58,7 @@ contacting the chain. Receiving addresses
 retain their descriptor through semantic transfers. Initial registration requires
 an explicit `maxRegistrationDepositRao` allowance or an
 `onRegistrationSponsorship` callback, separate from the payment and fees.
-Existing registrations are guarded atomically; direct coldkey-swap operations
-require finalized registration. Registration uses Shield by default when a key
+Existing registrations are guarded atomically. Registration uses Shield by default when a key
 is available.
 
 Protected sessions select rotating authority from finalized storage, reject

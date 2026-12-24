@@ -1611,7 +1611,6 @@ impl<T: Config> Pallet<T> {
         new_coldkey: &T::AccountId,
         import_source_policies: bool,
         retain_active_lock_terms: bool,
-        reject_conflicting_lock_modes: bool,
     ) -> Result<BTreeMap<NetUid, (bool, bool)>, DispatchError> {
         // Reject residual mass/conviction on the destination before purging fully
         // exhausted rows, including callers that use this migration helper directly.
@@ -1646,9 +1645,7 @@ impl<T: Config> Pallet<T> {
                 .unwrap_or(false);
             if active {
                 ensure!(
-                    !reject_conflicting_lock_modes
-                        || destination_perpetual
-                            .is_none_or(|perpetual| perpetual == source_perpetual),
+                    destination_perpetual.is_none_or(|perpetual| perpetual == source_perpetual),
                     Error::<T>::AccountRejectsLockedAlpha
                 );
                 if retain_active_lock_terms {
@@ -1694,9 +1691,7 @@ impl<T: Config> Pallet<T> {
                 DecayingLock::<T>::get(new_coldkey, netuid).map(|decays| !decays);
             if !old_lock.is_zero() {
                 ensure!(
-                    !reject_conflicting_lock_modes
-                        || destination_perpetual
-                            .is_none_or(|perpetual| perpetual == source_perpetual),
+                    destination_perpetual.is_none_or(|perpetual| perpetual == source_perpetual),
                     Error::<T>::AccountRejectsLockedAlpha
                 );
                 if retain_active_lock_terms {
@@ -1781,7 +1776,7 @@ impl<T: Config> Pallet<T> {
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
     ) -> DispatchResult {
-        Self::migrate_coldkey_locks(old_coldkey, new_coldkey, true, false, false).map(|_| ())
+        Self::migrate_coldkey_locks(old_coldkey, new_coldkey, true, false).map(|_| ())
     }
 
     /// Swap all locks made to the old_hotkey to new_hotkey on all netuids

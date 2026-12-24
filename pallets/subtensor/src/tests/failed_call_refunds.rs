@@ -83,7 +83,8 @@ fn failed_transfer_stake_refunds_the_walk_bound() {
         let expected = <Test as Config>::WeightInfo::transfer_stake()
             .saturating_add(SubtensorModule::staking_hotkeys_walk_actual(&coldkey));
         assert_eq!(actual, expected);
-        assert!(actual.ref_time() < declared(call).ref_time());
+        let declared_weight = declared(call);
+        assert!(actual.all_lte(declared_weight) && actual.ref_time() < declared_weight.ref_time());
         // The same figure a successful exit reports.
         let ok = SubtensorModule::transfer_stake(
             RuntimeOrigin::signed(coldkey),
@@ -434,7 +435,7 @@ fn swap_hotkey_failing_inside_the_transaction_keeps_the_declaration() {
     });
 }
 
-// --------------------------------------------------------- swap_coldkey* ---
+// ---------------------------------------------------------- swap_coldkey ---
 
 #[test]
 fn refused_swap_coldkey_pays_its_prechecks() {

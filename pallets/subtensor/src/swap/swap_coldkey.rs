@@ -63,8 +63,8 @@ impl<T: Config> Pallet<T> {
                     .saturating_mul(u64::from(work.positions)),
             )
             .saturating_add(T::DbWeight::get().reads(u64::from(work.hotkeys).saturating_mul(3)))
-            // Dissolution snapshots at admission and execution.
-            .saturating_add(T::DbWeight::get().reads(2))
+            // Dissolution snapshot during execution.
+            .saturating_add(T::DbWeight::get().reads(1))
             // Destination lock path per exhausted row (Skeptic fid:bcf7b5a5):
             // admission walk, execute re-check in `swap_coldkey_locks`, and purge
             // scan each read Lock + SubnetOwnerHotkey + DecayingLock (3×3); cleanup
@@ -151,7 +151,6 @@ impl<T: Config> Pallet<T> {
             Self::coldkey_swap_max_work(),
             0,
         )
-        .saturating_add(T::DbWeight::get().writes(2))
         .saturating_add(T::Lending::coldkey_swap_transaction_extension_weight());
         T::BlockWeights::get()
             .get(frame_support::dispatch::DispatchClass::Normal)
@@ -170,7 +169,6 @@ impl<T: Config> Pallet<T> {
         .saturating_add(T::Lending::coldkey_swap_weight(
             Self::coldkey_swap_lending_budget(),
         ))
-        .saturating_add(T::DbWeight::get().writes(2))
     }
 
     /// Post-dispatch weight of `swap_coldkey`.
@@ -183,7 +181,6 @@ impl<T: Config> Pallet<T> {
         .saturating_add(T::Lending::coldkey_swap_actual_weight(
             work.lending_positions,
         ))
-        .saturating_add(T::DbWeight::get().writes(2))
     }
 
     /// Stake positions the swap has to move, plus the combined hotkey set of source and
@@ -616,15 +613,11 @@ impl<T: Config> Pallet<T> {
                     ),
                 )
                 .saturating_add(T::Lending::coldkey_swap_source_weight()),
-            Some(work) => precheck
-                .saturating_add(Self::coldkey_swap_weight(
-                    Weight::zero(),
-                    work,
-                    TotalNetworks::<T>::get(),
-                ))
-                .saturating_add(T::Lending::coldkey_swap_actual_weight(
-                    work.lending_positions,
-                )),
+            Some(work) => precheck.saturating_add(Self::coldkey_swap_weight(
+                Weight::zero(),
+                work,
+                TotalNetworks::<T>::get(),
+            )),
         }
     }
 
@@ -638,8 +631,14 @@ impl<T: Config> Pallet<T> {
         let work = Self::check_coldkey_swap_destination(old_coldkey, new_coldkey)
             .map_err(|(done, error)| (done, DispatchError::from(error)))?;
 
-        Self::execute_swap_coldkey(old_coldkey, new_coldkey, work)
-            .map_err(|error| (Self::coldkey_swap_failed_weight(Some(work), true), error))
+        Self::execute_swap_coldkey(old_coldkey, new_coldkey, work).map_err(|error| {
+            (
+                Self::coldkey_swap_failed_weight(Some(work), true).saturating_add(
+                    T::Lending::coldkey_swap_actual_weight(work.lending_positions),
+                ),
+                error,
+            )
+        })
     }
 
     /// The transactional body of a coldkey swap whose `work` was admitted.
@@ -725,7 +724,6 @@ impl<T: Config> Pallet<T> {
                     new_coldkey,
                     import_source_preferences,
                     retain_active_lock_terms,
-                    true,
                 )?;
                 // Lending: every position of `old_coldkey`, with its interest schedule, its
                 // expiry entry and its custody, follows it to `new_coldkey`. If `new_coldkey`
