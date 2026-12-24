@@ -59,8 +59,8 @@ pub struct WalletKey {
 
 impl WalletKey {
     pub fn from_keypair(genesis: [u8; 32], kp: &WalletKeypair) -> Result<Self, Error> {
-        let mut raw = kp.private_key_bytes().ok_or(Error::InvalidKey)?;
-        let res = match kp.crypto_type() {
+        let raw = zeroize::Zeroizing::new(kp.private_key_bytes().ok_or(Error::InvalidKey)?);
+        match kp.crypto_type() {
             CRYPTO_SR25519 => {
                 let sk = SrSecretKey::from_bytes(&raw).map_err(|_| Error::InvalidKey)?;
                 Ok(Self {
@@ -69,19 +69,16 @@ impl WalletKey {
                 })
             }
             CRYPTO_ED25519 => {
-                let mut seed: [u8; 32] =
-                    raw.as_slice().try_into().map_err(|_| Error::InvalidKey)?;
-                let sk = EdSigningKey::from(seed);
-                seed.zeroize();
+                let seed = zeroize::Zeroizing::new(
+                    <[u8; 32]>::try_from(raw.as_slice()).map_err(|_| Error::InvalidKey)?,
+                );
                 Ok(Self {
                     genesis,
-                    inner: InnerKey::Ed25519(sk),
+                    inner: InnerKey::Ed25519(EdSigningKey::from(*seed)),
                 })
             }
             _ => Err(Error::InvalidKey),
-        };
-        raw.zeroize();
-        res
+        }
     }
 
     pub fn genesis(&self) -> [u8; 32] {

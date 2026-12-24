@@ -8,9 +8,8 @@
 use bittensor_core::keys::{Keypair, CRYPTO_ED25519, CRYPTO_SR25519};
 use bittensor_core::messaging::{
     build_dm_message, build_group_message, build_public_message, build_public_mod_action,
-    build_self_record, decode_and_verify, open_dm_message, open_group_message,
-    open_public_mod_action, open_self_record, self_record_topic, sign_statement, slot_id,
-    ModAction, Scope, WalletKey,
+    decode_and_verify, open_dm_message, open_group_message, open_public_mod_action, slot_id,
+    ModAction, WalletKey,
 };
 use codec::Encode;
 use rand_core::OsRng;
@@ -101,51 +100,5 @@ fn dm_universal_sr25519_ed25519_matrix_and_private_groups() {
         b"group hello"
     );
     assert!(open_group_message(&g, &wrong_key, &gver).is_err());
-
-    // Encrypted replaceable self-record: owner decrypts, outsider and wrong-slot fail.
-    let slot = slot_id("groups");
-    let rec = build_self_record(
-        &sr_a,
-        sr_a.public(),
-        slot,
-        1_700_000_003_000,
-        b"{\"ops\":\"0x77\"}",
-        &mut OsRng,
-    )
-    .unwrap();
-    let rec_ver = decode_and_verify(&g, &rec.encode()).unwrap();
-    assert_eq!(
-        open_self_record(&sr_a, Some(&slot), &rec_ver).unwrap(),
-        b"{\"ops\":\"0x77\"}"
-    );
-    assert!(open_self_record(&sr_a, Some(&slot_id("other")), &rec_ver).is_err());
-    assert!(open_self_record(&outsider, Some(&slot), &rec_ver).is_err());
-
-    // An attacker sealing a statement to `sr_a`'s self-record topic cannot pass `open_self_record`.
-    let target_topic = self_record_topic(&g, &sr_a.public());
-    let injected_aad = [
-        b"samp/self-rec".as_slice(),
-        &g,
-        &outsider.public(),
-        &outsider.public(),
-        &target_topic,
-        &slot,
-    ]
-    .concat();
-    let injected_data = outsider
-        .seal_dm(&sr_a.public(), &injected_aad, b"attacker", &mut OsRng)
-        .unwrap();
-    let injected = sign_statement(
-        &outsider,
-        outsider.public(),
-        Scope::Private {
-            topic: target_topic,
-        },
-        Some(slot),
-        1_700_000_003_001,
-        injected_data,
-    )
-    .unwrap();
-    let injected_ver = decode_and_verify(&g, &injected.encode()).unwrap();
-    assert!(open_self_record(&sr_a, Some(&slot), &injected_ver).is_err());
+    assert_eq!(slot_id("profile").len(), 32);
 }

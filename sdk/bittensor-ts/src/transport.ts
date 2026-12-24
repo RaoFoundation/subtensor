@@ -731,7 +731,7 @@ export class JsonRpcTransport {
       }
       return
     }
-    let notification: { subscription: string; result: unknown } | undefined
+    let notification: { subscription: string; result?: unknown; error?: unknown } | undefined
     try {
       notification = jsonRpcSubscriptionNotification(message)
     } catch (error) {
@@ -745,6 +745,19 @@ export class JsonRpcTransport {
     const entry = this.subscriptionsById.get(notification.subscription)
     if (entry == null || entry.generation !== connection.generation || entry.state.closed) return
     const state = entry.state
+    if (hasOwn(notification, 'error')) {
+      const errObj = notification.error as { message?: unknown; code?: unknown; data?: unknown } | null
+      const err =
+        errObj && typeof errObj === 'object'
+          ? new JsonRpcError(
+              String(errObj.message ?? 'subscription closed with error'),
+              typeof errObj.code === 'number' ? errObj.code : undefined,
+              errObj.data,
+            )
+          : new ChainError(String(notification.error ?? 'subscription closed with error'))
+      this.closeSubscription(state, err)
+      return
+    }
     const waiter = state.waiters.shift()
     if (waiter != null) waiter.resolve({ done: false, value: notification.result })
     else if (state.queue.length >= this.maxSubscriptionQueue) {
@@ -1017,7 +1030,7 @@ export function jsonRpcResponseResult(payload: unknown, expectedId: number): unk
 
 export function jsonRpcSubscriptionNotification(
   payload: unknown,
-): { subscription: string; result: unknown } | undefined {
+): { subscription: string; result: unknown } | { subscription: string; error: unknown } | undefined {
   if (payload == null || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new JsonRpcError('invalid JSON-RPC notification envelope')
   }
@@ -1041,11 +1054,14 @@ export function jsonRpcSubscriptionNotification(
   if (typeof envelope.method !== 'string') return undefined
   const params = envelope.params
   if (params == null || typeof params !== 'object' || Array.isArray(params)) return undefined
-  const paramsObject = params as { subscription?: unknown; result?: unknown }
+  const paramsObject = params as { subscription?: unknown; result?: unknown; error?: unknown }
   if (!hasOwn(paramsObject, 'subscription')) return undefined
   const subscription = paramsObject.subscription
   if (subscription == null || (typeof subscription !== 'string' && typeof subscription !== 'number')) {
     throw new JsonRpcError('invalid JSON-RPC subscription id')
+  }
+  if (hasOwn(paramsObject, 'error') && !hasOwn(paramsObject, 'result')) {
+    return { subscription: String(subscription), error: paramsObject.error }
   }
   if (!hasOwn(paramsObject, 'result')) {
     throw new JsonRpcError('JSON-RPC subscription notification is missing result')

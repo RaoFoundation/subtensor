@@ -5,9 +5,8 @@ use crate::messaging::{
     crypto::{dm_topic, group_topic, WalletKey},
     statement::{
         build_dm_message, build_group_message, build_public_message, build_public_mod_action,
-        build_self_record, decode_and_verify, open_dm_message, open_group_message,
-        open_public_mod_action, open_self_record, profile_topic, self_record_topic, sign_statement,
-        slot_id, space_meta_topic, VerifiedStatement,
+        decode_and_verify, open_dm_message, open_group_message, open_public_mod_action,
+        sign_statement, slot_id, VerifiedStatement,
     },
     AccountId, Channel, Error, ModAction, Scope, SpaceId, Statement,
 };
@@ -48,12 +47,16 @@ fn wallet_key(genesis: HexBytes32, signer: Option<&WalletKeypair>) -> Result<Wal
     WalletKey::from_keypair(genesis.0, kp).map_err(map_err)
 }
 
-fn built_json(stmt: &VerifiedStatement, topic: Option<[u8; 32]>) -> Value {
+fn built_json(stmt: &VerifiedStatement) -> Value {
     let raw = stmt.encode();
     let hash = hex_encode(&Statement::hash_encoded(&raw));
-    match topic {
-        Some(t) => json!({ "hash": hash, "raw": hex_encode(&raw), "topic": hex_encode(&t) }),
-        None => json!({ "hash": hash, "raw": hex_encode(&raw) }),
+    match stmt.body.scope {
+        Scope::Private { topic } => {
+            json!({ "hash": hash, "raw": hex_encode(&raw), "topic": hex_encode(&topic) })
+        }
+        Scope::Public { .. } | Scope::Moderation { .. } => {
+            json!({ "hash": hash, "raw": hex_encode(&raw) })
+        }
     }
 }
 
@@ -178,41 +181,9 @@ struct GroupOpenIn {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum DeriveTopicIn {
-    Slot {
-        name: String,
-    },
-    Profile {
-        genesis: HexBytes32,
-        account: HexBytes32,
-    },
-    SelfRecord {
-        genesis: HexBytes32,
-        account: HexBytes32,
-    },
-    SpaceMeta {
-        genesis: HexBytes32,
-        space: HexBytes32,
-    },
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SelfRecordBuildIn {
-    genesis: HexBytes32,
-    author: Option<HexBytes32>,
-    slot: HexBytes32,
-    time_ms: u64,
-    data: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SelfRecordOpenIn {
-    genesis: HexBytes32,
-    raw: String,
-    slot: Option<HexBytes32>,
+struct SlotIn {
+    name: String,
 }
 
 fn dispatch(
@@ -252,7 +223,7 @@ fn dispatch(
                 hex_decode(&p.data)?,
             )
             .map_err(map_err)?;
-            Ok(built_json(&verified, None))
+            Ok(built_json(&verified))
         }
         "statement.verify" => {
             let p: VerifyIn = parse(input)?;
@@ -283,7 +254,7 @@ fn dispatch(
                 hex_decode(&p.data)?,
             )
             .map_err(map_err)?;
-            Ok(built_json(&verified, None))
+            Ok(built_json(&verified))
         }
         "public.build_mod_action" => {
             let p: ModBuildIn = parse(input)?;
@@ -299,7 +270,7 @@ fn dispatch(
             let verified =
                 build_public_mod_action(&wallet, moderator, p.space.0, p.time_ms, &action)
                     .map_err(map_err)?;
-            Ok(built_json(&verified, None))
+            Ok(built_json(&verified))
         }
         "public.open_mod_action" => {
             let p: ModOpenIn = parse(input)?;
@@ -336,11 +307,7 @@ fn dispatch(
                 &mut OsRng,
             )
             .map_err(map_err)?;
-            let topic = match verified.body.scope {
-                Scope::Private { topic } => Some(topic),
-                _ => None,
-            };
-            Ok(built_json(&verified, topic))
+            Ok(built_json(&verified))
         }
         "dm.open_message" => {
             let p: DmOpenIn = parse(input)?;
@@ -364,11 +331,7 @@ fn dispatch(
                 &mut OsRng,
             )
             .map_err(map_err)?;
-            let topic = match verified.body.scope {
-                Scope::Private { topic } => Some(topic),
-                _ => None,
-            };
-            Ok(built_json(&verified, topic))
+            Ok(built_json(&verified))
         }
         "group.open_message" => {
             let p: GroupOpenIn = parse(input)?;
@@ -378,54 +341,9 @@ fn dispatch(
                 open_group_message(&p.genesis.0, &p.group_key.0, &verified).map_err(map_err)?;
             Ok(opened_json(&raw, &verified, &data))
         }
-        "derive.topic" => {
-            let p: DeriveTopicIn = parse(input)?;
-            let bytes = match p {
-                DeriveTopicIn::Slot { name } => slot_id(&name),
-                DeriveTopicIn::Profile { genesis, account } => {
-                    profile_topic(&genesis.0, &account.0)
-                }
-                DeriveTopicIn::SelfRecord { genesis, account } => {
-                    self_record_topic(&genesis.0, &account.0)
-                }
-                DeriveTopicIn::SpaceMeta { genesis, space } => {
-                    space_meta_topic(&genesis.0, &space.0)
-                }
-            };
-            Ok(json!({ "hash": hex_encode(&bytes) }))
-        }
-        "record.build_self" => {
-            let p: SelfRecordBuildIn = parse(input)?;
-            let wallet = wallet_key(p.genesis, signer)?;
-            let author = p.author.map_or_else(|| wallet.public(), |a| a.0);
-            let verified = build_self_record(
-                &wallet,
-                author,
-                p.slot.0,
-                p.time_ms,
-                &hex_decode(&p.data)?,
-                &mut OsRng,
-            )
-            .map_err(map_err)?;
-            let topic = match verified.body.scope {
-                Scope::Private { topic } => Some(topic),
-                _ => None,
-            };
-            Ok(built_json(&verified, topic))
-        }
-        "record.open_self" => {
-            let p: SelfRecordOpenIn = parse(input)?;
-            let wallet = wallet_key(p.genesis, signer)?;
-            let raw = hex_decode(&p.raw)?;
-            let verified = decode_and_verify(&wallet.genesis(), &raw).map_err(map_err)?;
-            let expected_slot = p.slot.map(|s| s.0);
-            let data =
-                open_self_record(&wallet, expected_slot.as_ref(), &verified).map_err(map_err)?;
-            let mut v = opened_json(&raw, &verified, &data);
-            if let (Some(obj), Some(ch)) = (v.as_object_mut(), verified.body.channel) {
-                obj.insert("channel".to_owned(), Value::String(hex_encode(&ch)));
-            }
-            Ok(v)
+        "derive.slot" => {
+            let p: SlotIn = parse(input)?;
+            Ok(json!({ "hash": hex_encode(&slot_id(&p.name)) }))
         }
         other => Err((
             "unknown_operation",

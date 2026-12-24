@@ -32,11 +32,11 @@ from .result import BittensorError
 BytesLike = Union[str, bytes, bytearray]
 SpaceRef = Union[BytesLike, int, MessagingSpaceInfo, None]
 
+_SIGNER_CACHE_TTL_S = 60.0
+
 _REFUSAL_HINTS: dict[str, str] = {
-    "outOfWindow": "timestamp outside node clock skew (60s) or 30-day retention window",
-    "unauthorized": (
-        "signer not authorized, account below 0.1 TAO / neuron floor, or PostRule failed"
-    ),
+    "outOfWindow": "timestamp outside node clock skew or retention window",
+    "unauthorized": "signer not authorized, account below stake floor, or PostRule failed",
     "removed": "message was removed by a space moderator",
     "banned": "author is banned in this space",
     "superseded": "a newer statement already occupies this replacement slot",
@@ -150,7 +150,7 @@ def _payload_hex(
         env["kind"] = str(kind)
     if meta is not None:
         env["meta"] = meta
-    return "0x" + json.dumps(env, separators=(",", ":")).encode("utf-8").hex()
+    return "0x" + json.dumps(env, ensure_ascii=False, separators=(",", ":")).encode("utf-8").hex()
 
 
 def _parse_envelope(
@@ -207,14 +207,44 @@ def _eff_cursor(
     return (int(until), "0x" + "ff" * 32) if until is not None else None
 
 
+def _rpc_error_code(error: Exception) -> Optional[int]:
+    cur: Optional[BaseException] = error
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        code = getattr(cur, "code", None)
+        if isinstance(code, int):
+            return code
+        for attr in ("details", "payload"):
+            obj = getattr(cur, attr, None)
+            if isinstance(obj, dict):
+                inner = obj.get("error") if isinstance(obj.get("error"), dict) else obj
+                c = inner.get("code")
+                if isinstance(c, int):
+                    return c
+        cur = cur.__cause__
+    return None
+
+
 def _is_permanent_rpc_error(error: Exception) -> bool:
-    code = getattr(error, "code", None)
-    if isinstance(code, int) and code in (-32700, -32600, -32601, -32602, -32603):
+    code = _rpc_error_code(error)
+    if code in (-32700, -32600, -32601, -32602, -32603):
         return True
     msg = str(error).lower()
     return any(
         needle in msg
-        for needle in ("method not found", "invalid params", "invalid request", "not supported")
+        for needle in (
+            "method not found",
+            "invalid params",
+            "invalid request",
+            "not supported",
+            "parse error",
+            "-32700",
+            "-32600",
+            "-32601",
+            "-32602",
+            "-32603",
+        )
     )
 
 
@@ -267,11 +297,23 @@ def _page_filter(
 # --- Scope & Filter builders --------------------------------------------------
 
 
+def _channel_id_u16(channel_id: int) -> int:
+    if (
+        isinstance(channel_id, bool)
+        or not isinstance(channel_id, int)
+        or not (0 <= channel_id <= 0xFFFF)
+    ):
+        raise MessagingError(
+            f"channel_id must be an integer in 0..65535, got {channel_id!r}", kind="type"
+        )
+    return channel_id
+
+
 def scope_public(space_id: BytesLike, channel_id: int = 0) -> dict[str, Any]:
     return {
         "kind": "public",
         "space": _to_hex(space_id, expected_len=32, label="space_id"),
-        "channelId": int(channel_id),
+        "channelId": _channel_id_u16(channel_id),
     }
 
 
@@ -482,25 +524,6 @@ class VerifiedRecord:
 
 
 @dataclass(frozen=True)
-class ConversationSummary:
-    peer: str
-    peer_hex: str
-    last_message: VerifiedMessage
-    message_count: int
-
-
-@dataclass(frozen=True)
-class AuthorProfile:
-    account: str
-    account_hex: str
-    display_name: Optional[str]
-    bio: Optional[str]
-    owned_subnets: tuple[int, ...]
-    moderated_subnets: tuple[Optional[int], ...]
-    profile: Optional[dict[str, Any]] = None
-
-
-@dataclass(frozen=True)
 class VerifiedModAction:
     id: str
     author: str
@@ -575,11 +598,7 @@ class Messaging:
 
     async def can_sign(self, author: BytesLike, signer: BytesLike) -> bool:
         a, s = _account_hex(author), _account_hex(signer)
-        return (
-            True
-            if a == s
-            else await _read_can_sign(self._client, _account_ss58(a), _account_ss58(s))
-        )
+        return await _read_can_sign(self._client, _account_ss58(a), _account_ss58(s))
 
     async def budget(self, account: BytesLike) -> int:
         return await _read_budget(self._client, _account_ss58(account))
@@ -670,14 +689,18 @@ class Messaging:
     # --- Shared verification & streaming helpers ------------------------------
 
     async def _check_signer(
-        self, author_hex: str, signer_hex: str, cache: dict[tuple[str, str], bool]
+        self, author_hex: str, signer_hex: str, cache: dict[tuple[str, str], float]
     ) -> bool:
-        if author_hex == signer_hex:
-            return True
         key = (author_hex, signer_hex)
-        if key not in cache:
-            cache[key] = await self.can_sign(author_hex, signer_hex)
-        return cache[key]
+        now = time.monotonic()
+        exp = cache.get(key)
+        if exp is not None and exp > now:
+            return True
+        cache.pop(key, None)
+        ok = await self.can_sign(author_hex, signer_hex)
+        if ok:
+            cache[key] = now + _SIGNER_CACHE_TTL_S
+        return ok
 
     def _to_message(
         self,
@@ -707,11 +730,11 @@ class Messaging:
     async def _stream_messages(
         self,
         flt: dict[str, Any],
-        open_batch: Callable[[Sequence[str], dict[tuple[str, str], bool]], Any],
+        open_batch: Callable[[Sequence[str], dict[tuple[str, str], float]], Any],
         *,
         reconnect: bool = True,
     ) -> AsyncIterator[LiveMessageEvent]:
-        cache: dict[tuple[str, str], bool] = {}
+        cache: dict[tuple[str, str], float] = {}
         seen_order: deque[str] = deque()
         seen_set: set[str] = set()
         last_time_ms: Optional[int] = flt.get("since")
@@ -726,8 +749,9 @@ class Messaging:
             seen_order.append(msg.id)
             if len(seen_order) > 2048:
                 seen_set.discard(seen_order.popleft())
-            if last_time_ms is None or msg.time_ms > last_time_ms:
-                last_time_ms = msg.time_ms
+            bounded = min(msg.time_ms, _now_ms())
+            if last_time_ms is None or bounded > last_time_ms:
+                last_time_ms = bounded
             return True
 
         while True:
@@ -773,7 +797,7 @@ class Messaging:
         self,
         raws: Sequence[str],
         genesis: str,
-        cache: dict[tuple[str, str], bool],
+        cache: dict[tuple[str, str], float],
         *,
         expected_space: Optional[str] = None,
         expected_channels: Optional[set[int]] = None,
@@ -1029,7 +1053,7 @@ class Messaging:
         raws: Sequence[str],
         genesis: str,
         space_hex: str,
-        cache: dict[tuple[str, str], bool],
+        cache: dict[tuple[str, str], float],
     ) -> list[VerifiedModAction]:
         out: list[VerifiedModAction] = []
         for raw in raws:
@@ -1054,21 +1078,17 @@ class Messaging:
             )
         return out
 
-    async def active_bans(self, space: SpaceRef = None, *, limit: int = 500) -> list[str]:
+    async def active_bans(self, space: SpaceRef = None) -> list[str]:
         space_hex = await self._resolve_space_id(space)
         genesis = await self.genesis_hash()
-        cache: dict[tuple[str, str], bool] = {}
+        cache: dict[tuple[str, str], float] = {}
         banned: list[str] = []
         cursor: Optional[tuple[int, str]] = None
-        seen = 0
-        while seen < limit:
+        while True:
             page = await self.read_statements(
-                filter_scopes(
-                    [scope_moderation(space_hex)], cursor=cursor, limit=min(limit - seen, 500)
-                )
+                filter_scopes([scope_moderation(space_hex)], cursor=cursor, limit=500)
             )
             for item in await self._open_mod_batch(page.statements, genesis, space_hex, cache):
-                seen += 1
                 if item.action.get("kind") == "ban" and item.action.get("active"):
                     banned.append(str(item.action["account"]))
             if not page.truncated or page.next_cursor is None or page.next_cursor == cursor:
@@ -1111,7 +1131,7 @@ class Messaging:
         raws: Sequence[str],
         genesis: str,
         kp: Any,
-        cache: dict[tuple[str, str], bool],
+        cache: dict[tuple[str, str], float],
         *,
         outgoing_recipients: Sequence[str] = (),
         expected_incoming_author: Optional[str] = None,
@@ -1344,7 +1364,7 @@ class Messaging:
         raws: Sequence[str],
         genesis: str,
         key_hex: str,
-        cache: dict[tuple[str, str], bool],
+        cache: dict[tuple[str, str], float],
     ) -> list[VerifiedMessage]:
         out: list[VerifiedMessage] = []
         for raw in raws:
@@ -1398,7 +1418,7 @@ class Messaging:
         ):
             yield ev
 
-    # --- Replaceable slot records, self-sync, profiles & chat-UI helpers ------
+    # --- Replaceable slot records --------------------------------------------
 
     @staticmethod
     def slot_id(name_or_hex: BytesLike) -> str:
@@ -1411,15 +1431,7 @@ class Messaging:
                 return _to_hex(s, expected_len=32, label="slot")
             except ValueError:
                 pass
-        return str(_call_core("derive.topic", {"kind": "slot", "name": s})["hash"])
-
-    async def _derived_topic(self, kind: str, **kwargs: str) -> str:
-        return str(
-            _call_core(
-                "derive.topic",
-                {"kind": kind, "genesis": await self.genesis_hash(), **kwargs},
-            )["hash"]
-        )
+        return str(_call_core("derive.slot", {"name": s})["hash"])
 
     async def put_record(
         self,
@@ -1472,7 +1484,7 @@ class Messaging:
         want_topic = _to_hex(topic, expected_len=32, label="topic")
         want_slot = self.slot_id(slot) if slot is not None else None
         allowed_authors = set(_normalize_authors(authors)) if authors is not None else None
-        cache: dict[tuple[str, str], bool] = {}
+        cache: dict[tuple[str, str], float] = {}
         latest: dict[tuple[str, str], VerifiedRecord] = {}
         cursor: Optional[tuple[int, str]] = None
         scanned = 0
@@ -1512,267 +1524,3 @@ class Messaging:
                 break
             cursor = page.next_cursor
         return sorted(latest.values(), key=lambda r: (r.time_ms, r.id), reverse=True)
-
-    async def put_self_record(
-        self,
-        signer: Any,
-        slot: BytesLike,
-        data: Union[str, bytes, bytearray],
-        *,
-        author: Optional[BytesLike] = None,
-        time_ms: Optional[int] = None,
-        use_hotkey: bool = False,
-        check: bool = True,
-    ) -> SentStatement:
-        """Store or replace an encrypted self-synced record readable only by ``signer``."""
-        kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        payload: dict[str, Any] = {
-            "genesis": await self.genesis_hash(),
-            "slot": self.slot_id(slot),
-            "timeMs": self._next_time_ms(time_ms),
-            "data": _payload_hex(data),
-        }
-        if author is not None:
-            payload["author"] = _account_hex(author)
-        built = _call_core("record.build_self", payload, kp)
-        res = await self.submit_statement(built["raw"])
-        _check_submit(res, built["hash"], check)
-        return SentStatement(id=built["hash"], raw=built["raw"], result=res)
-
-    async def read_self_record(
-        self,
-        signer: Any,
-        slot: BytesLike,
-        *,
-        author: Optional[BytesLike] = None,
-        use_hotkey: bool = False,
-    ) -> Optional[VerifiedRecord]:
-        """Decrypt the latest self-synced record for ``slot``."""
-        kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        genesis = await self.genesis_hash()
-        want_slot = self.slot_id(slot)
-        me_pub = _account_hex(kp.ss58_address)
-        topic = await self._derived_topic("selfRecord", account=me_pub)
-        auth_hex = _account_hex(author if author is not None else kp.ss58_address)
-        page = await self.read_statements(
-            filter_scopes([scope_private(topic)], authors=[auth_hex], limit=50)
-        )
-        cache: dict[tuple[str, str], bool] = {}
-        best: Optional[VerifiedRecord] = None
-        for raw in page.statements:
-            try:
-                opened = _call_core(
-                    "record.open_self",
-                    {"genesis": genesis, "raw": raw, "slot": want_slot},
-                    kp,
-                )
-            except MessagingError:
-                continue
-            a_hex, s_hex = str(opened["author"]), str(opened["signer"])
-            if a_hex != auth_hex or s_hex != me_pub:
-                continue
-            if not await self._check_signer(a_hex, s_hex, cache):
-                continue
-            rec = self._to_record(opened, want_slot)
-            if best is None or (rec.time_ms, rec.id) > (best.time_ms, best.id):
-                best = rec
-        return best
-
-    async def save_groups(
-        self,
-        signer: Any,
-        groups: dict[str, Union[BytesLike, GroupInfo]],
-        *,
-        author: Optional[BytesLike] = None,
-        time_ms: Optional[int] = None,
-        use_hotkey: bool = False,
-        check: bool = True,
-    ) -> SentStatement:
-        """Persist a ``{name: group_key_hex}`` map into your encrypted ``groups`` self-sync slot."""
-        normalized = {str(name): _group_key_hex(key) for name, key in groups.items()}
-        return await self.put_self_record(
-            signer,
-            "groups",
-            json.dumps({"v": 1, "groups": normalized}, separators=(",", ":")),
-            author=author,
-            time_ms=time_ms,
-            use_hotkey=use_hotkey,
-            check=check,
-        )
-
-    async def load_groups(
-        self,
-        signer: Any,
-        *,
-        author: Optional[BytesLike] = None,
-        use_hotkey: bool = False,
-    ) -> dict[str, str]:
-        """Load the ``{name: group_key_hex}`` map from your encrypted ``groups`` self-sync slot."""
-        rec = await self.read_self_record(signer, "groups", author=author, use_hotkey=use_hotkey)
-        if rec is None:
-            return {}
-        if not isinstance(rec.json, dict) or not isinstance(rec.json.get("groups"), dict):
-            raise MessagingError("corrupted groups self-sync record", kind="invalid_payload")
-        out: dict[str, str] = {}
-        for name, key in rec.json["groups"].items():
-            if isinstance(name, str) and isinstance(key, str):
-                try:
-                    out[name] = _to_hex(key, expected_len=32, label="group_key")
-                except ValueError:
-                    continue
-        return out
-
-    async def set_profile(
-        self,
-        signer: Any,
-        profile: dict[str, Any],
-        *,
-        author: Optional[BytesLike] = None,
-        time_ms: Optional[int] = None,
-        use_hotkey: bool = False,
-        check: bool = True,
-    ) -> SentStatement:
-        """Publish a replaceable public profile / agent card (e.g. ``{"name", "bio", "url"}``)."""
-        kp = _resolve_keypair(signer, use_hotkey=use_hotkey)
-        acc_hex = _account_hex(author if author is not None else kp.ss58_address)
-        topic = await self._derived_topic("profile", account=acc_hex)
-        return await self.put_record(
-            signer,
-            topic,
-            "profile",
-            json.dumps(profile, separators=(",", ":")),
-            author=author,
-            time_ms=time_ms,
-            use_hotkey=use_hotkey,
-            check=check,
-        )
-
-    async def get_profile(self, account: BytesLike) -> Optional[dict[str, Any]]:
-        """Read ``account``'s latest verified profile / agent card, or ``None``."""
-        acc_hex = _account_hex(account)
-        topic = await self._derived_topic("profile", account=acc_hex)
-        recs = await self.read_records(topic, authors=[acc_hex], slot="profile", limit=4)
-        return recs[0].json if recs and isinstance(recs[0].json, dict) else None
-
-    async def pin_message(
-        self,
-        signer: Any,
-        space: SpaceRef,
-        message_id: BytesLike,
-        *,
-        channel_id: int = 0,
-        note: Optional[str] = None,
-        author: Optional[BytesLike] = None,
-        time_ms: Optional[int] = None,
-        use_hotkey: bool = False,
-        check: bool = True,
-    ) -> SentStatement:
-        """Pin a message in a public channel's replaceable metadata slot (for owner/moderators)."""
-        space_hex = await self._resolve_space_id(space)
-        topic = await self._derived_topic("spaceMeta", space=space_hex)
-        body: dict[str, Any] = {
-            "messageId": _to_hex(message_id, expected_len=32, label="message_id"),
-            "channelId": int(channel_id),
-        }
-        if note is not None:
-            body["note"] = note
-        return await self.put_record(
-            signer,
-            topic,
-            f"pin:{int(channel_id)}",
-            json.dumps(body, separators=(",", ":")),
-            author=author,
-            time_ms=time_ms,
-            use_hotkey=use_hotkey,
-            check=check,
-        )
-
-    async def get_pin(self, space: SpaceRef, *, channel_id: int = 0) -> Optional[dict[str, Any]]:
-        """Read the latest pin by an active owner or moderator of ``space`` for ``channel_id``."""
-        space_hex = await self._resolve_space_id(space)
-        allowed: list[str] = []
-        for sp in await self.spaces():
-            if sp.id == space_hex:
-                if sp.owner:
-                    allowed.append(sp.owner)
-                allowed.extend(sp.moderators)
-                break
-        if not allowed:
-            return None
-        topic = await self._derived_topic("spaceMeta", space=space_hex)
-        recs = await self.read_records(
-            topic, authors=list(dict.fromkeys(allowed)), slot=f"pin:{int(channel_id)}", limit=16
-        )
-        if not recs or not isinstance(recs[0].json, dict):
-            return None
-        return {**recs[0].json, "pinnedBy": recs[0].author, "timeMs": recs[0].time_ms}
-
-    async def list_conversations(
-        self,
-        signer: Any,
-        *,
-        limit: int = 200,
-        use_hotkey: bool = False,
-    ) -> list[ConversationSummary]:
-        """Group recent incoming DMs by peer, sorted newest-first."""
-        page = await self.read_inbox(signer, limit=limit, use_hotkey=use_hotkey)
-        grouped: dict[str, list[VerifiedMessage]] = {}
-        for msg in page.messages:
-            grouped.setdefault(msg.author_hex, []).append(msg)
-        out = [
-            ConversationSummary(
-                peer=msgs[0].author,
-                peer_hex=peer_hex,
-                last_message=max(msgs, key=lambda m: (m.time_ms, m.id)),
-                message_count=len(msgs),
-            )
-            for peer_hex, msgs in grouped.items()
-        ]
-        out.sort(key=lambda c: (c.last_message.time_ms, c.last_message.id), reverse=True)
-        return out
-
-    async def resolve_authors(self, accounts: Sequence[BytesLike]) -> dict[str, AuthorProfile]:
-        """Batch-resolve display names, profiles, and subnet owner/moderator roles."""
-        unique_hex = list(dict.fromkeys(_account_hex(a) for a in accounts))
-        if not unique_hex:
-            return {}
-        spaces_list = await self.spaces()
-        owned: dict[str, list[int]] = {}
-        moderated: dict[str, list[Optional[int]]] = {}
-        for sp in spaces_list:
-            if sp.owner and sp.netuid is not None:
-                owned.setdefault(_account_hex(sp.owner), []).append(sp.netuid)
-            for mod in sp.moderators:
-                moderated.setdefault(_account_hex(mod), []).append(sp.netuid)
-        profiles = await asyncio.gather(*(self.get_profile(a) for a in unique_hex))
-        result: dict[str, AuthorProfile] = {}
-        for acc_hex, prof in zip(unique_hex, profiles):
-            ss58 = _account_ss58(acc_hex)
-            name = (
-                (prof.get("name") or prof.get("display_name")) if isinstance(prof, dict) else None
-            )
-            bio = prof.get("bio") if isinstance(prof, dict) else None
-            if not name:
-                try:
-                    ident = await self._client._substrate.query(
-                        "SubtensorModule", "IdentitiesV2", [ss58]
-                    )
-                    if isinstance(ident, dict) and ident.get("name"):
-                        raw_name = ident["name"]
-                        name = (
-                            bytes(raw_name).decode("utf-8", errors="ignore")
-                            if isinstance(raw_name, (bytes, bytearray, list))
-                            else str(raw_name)
-                        ) or None
-                except Exception:
-                    pass
-            result[ss58] = AuthorProfile(
-                account=ss58,
-                account_hex=acc_hex,
-                display_name=name if isinstance(name, str) and name else None,
-                bio=bio if isinstance(bio, str) and bio else None,
-                owned_subnets=tuple(sorted(set(owned.get(acc_hex, ())))),
-                moderated_subnets=tuple(moderated.get(acc_hex, ())),
-                profile=prof,
-            )
-        return result

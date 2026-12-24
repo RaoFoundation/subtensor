@@ -82,8 +82,6 @@ async def messaging_spaces(view) -> list[MessagingSpaceInfo]:
 )
 async def messaging_can_sign(view, author_ss58: str, signer_ss58: str) -> bool:
     """Whether signer may sign messaging statements on behalf of author."""
-    if author_ss58 == signer_ss58:
-        return True
     value = await view.runtime(
         st.Item("MessagingRuntimeApi", "messaging_can_sign"), [author_ss58, signer_ss58]
     )

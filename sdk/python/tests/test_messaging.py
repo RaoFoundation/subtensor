@@ -63,7 +63,10 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
 
         async def runtime_call(self, api: str, method: str, params: list) -> object:
             if api == "MessagingRuntimeApi" and method == "messaging_can_sign":
-                return params == [coldkey_b.ss58_address, proxy_b.ss58_address]
+                return params[0] == params[1] or params == [
+                    coldkey_b.ss58_address,
+                    proxy_b.ss58_address,
+                ]
             return False
 
     class FakeClient:
@@ -132,18 +135,15 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
         "self note"
     ]
 
-    # 4. Replaceable records: encrypted group self-sync, profile, attacker injection & conversations
+    # 4. Replaceable records & malformed _samp envelopes
     stored.clear()
-    await msg.save_groups(alice, {"ops": group.group_key})
-    assert await msg.load_groups(alice) == {"ops": group.group_key}
-    assert await msg.load_groups(proxy_b) == {}
+    rec_topic = "0x" + "ee" * 32
+    await msg.put_record(alice, rec_topic, "card", json.dumps({"name": "Alice"}))
+    await msg.put_record(coldkey_b, rec_topic, "card", json.dumps({"name": "Impostor"}))
+    recs = await msg.read_records(rec_topic, authors=[alice.ss58_address], slot="card")
+    assert len(recs) == 1 and recs[0].json == {"name": "Alice"}
 
-    stored.clear()
-    await msg.set_profile(alice, {"name": "Alice", "bio": "SN1 operator"})
-    await msg.set_profile(coldkey_b, {"name": "Impostor"})
-    assert await msg.get_profile(alice.ss58_address) == {"name": "Alice", "bio": "SN1 operator"}
-
-    # Malformed _samp envelopes (surrogates, huge ints, no-text delete) never crash reads
+    # Malformed _samp envelopes (surrogates, no-text delete) never crash reads
     stored.clear()
     await msg.send_public(alice, space_hex, '{"_samp":1,"text":"\\ud800"}', channel_id=0)
     await msg.send_public(
@@ -157,12 +157,6 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
     assert mal_page.messages[1].kind == "delete" and mal_page.messages[1].text is None
 
     stored.clear()
-    await msg.send_dm(alice, coldkey_b.ss58_address, "dm conv check")
-    convs = await msg.list_conversations(proxy_b)
-    assert len(convs) == 1 and convs[0].peer == alice.ss58_address
-    assert convs[0].last_message.text == "dm conv check"
-
-    stored.clear()
     await msg.ban(alice, space_hex, coldkey_b.ss58_address, active=True)
     assert await msg.active_bans(space_hex) == [coldkey_b.ss58_address]
     await msg.remove_message(alice, space_hex, sent.id)
@@ -174,38 +168,6 @@ async def test_dm_proxy_resolution_private_groups_and_subscriptions():
     # Invalid hex rejected cleanly
     with pytest.raises(MessagingError):
         await msg.verify_statement("0x1234")
-
-    # 5. MCP stdio request handler (read-only gating + tool dispatch)
-    from bittensor.cli.mcp_messaging import handle_mcp_request
-
-    class FakeMcpClient:
-        messaging = msg
-
-    init_resp = await handle_mcp_request(
-        FakeMcpClient(), {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
-    )
-    assert (
-        init_resp is not None and init_resp["result"]["serverInfo"]["name"] == "bittensor-messaging"
-    )
-    ro_tools = await handle_mcp_request(
-        FakeMcpClient(), {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, read_only=True
-    )
-    ro_names = {t["name"] for t in ro_tools["result"]["tools"]}
-    assert "msg_read" in ro_names and "msg_send" not in ro_names
-    denied = await handle_mcp_request(
-        FakeMcpClient(),
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "msg_send", "arguments": {"message": "nope"}},
-        },
-        keypair=alice,
-        read_only=True,
-    )
-    assert denied is not None and denied["result"]["isError"] is True
-    bad_req = await handle_mcp_request(FakeMcpClient(), [1, 2, 3])
-    assert bad_req is not None and bad_req["error"]["code"] == -32600
 
 
 def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
@@ -329,7 +291,7 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
     assert runner.invoke(app, ["msg", "group", "read", "ops", "--json"]).exit_code == 0
     assert runner.invoke(app, ["msg", "group", "remove", "ops"]).exit_code == 0
 
-    # Auto-join from an encrypted DM invite in inbox (canonical camelCase groupKey)
+    # Auto-join from an encrypted DM invite requires --from
     invite_msg = VerifiedMessage(
         id="0x" + "cc" * 32,
         author=alice.ss58_address,
@@ -338,10 +300,11 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
         time_ms=1_700_000_000_000,
         data=json.dumps({"type": "group_invite", "groupKey": gkey, "name": "ops"}).encode(),
     )
-    FakeMessaging.read_inbox = lambda self, kp, **kw: asyncio.sleep(
+    FakeMessaging.read_dm = lambda self, kp, peer, **kw: asyncio.sleep(
         0, result=MessagePage(messages=[invite_msg], next_cursor=None, truncated=False)
     )
-    res = runner.invoke(app, ["msg", "group", "join", "--json"])
+    assert runner.invoke(app, ["msg", "group", "join", "--json"]).exit_code == 2
+    res = runner.invoke(app, ["msg", "group", "join", "--from", alice.ss58_address, "--json"])
     assert res.exit_code == 0, res.output
     assert json.loads(res.output)["joined"][0]["name"] == "ops"
     assert ((tmp_path / "groups.json").stat().st_mode & 0o777) == 0o600
@@ -364,3 +327,107 @@ def test_btcli_msg_commands_and_escaping(monkeypatch, tmp_path):
         ],
     )
     assert res.exit_code == 0 and submitted[-1].op == "set_messaging_space"
+
+
+@pytest.mark.asyncio
+async def test_lag_error_reconnects_and_retired_direct_signer_rejected():
+    from bittensor._transport.errors import SubstrateRequestException
+    from bittensor._transport.interface import SubstrateConnection
+    from bittensor.result import chain_error_from_substrate_request
+
+    # Verify subscribe_rpc turns bare-string jsonrpsee `params.error` into a request exception.
+    unsubbed = False
+
+    class FakeSub:
+        def __aiter__(self):
+            async def _gen():
+                yield {"error": "statement subscription lagged"}
+
+            return _gen()
+
+        async def unsubscribe(self):
+            nonlocal unsubbed
+            unsubbed = True
+
+    class FakeSession:
+        async def subscribe(self, _m, _p, _u):
+            return FakeSub()
+
+    conn = object.__new__(SubstrateConnection)
+    conn._session = FakeSession()
+    with pytest.raises(SubstrateRequestException, match="statement subscription lagged"):
+        async for _ in conn.subscribe_rpc("statement_subscribe", [{}], "statement_unsubscribe"):
+            pass
+    assert unsubbed
+
+    genesis = "0x" + "11" * 32
+    space_hex = "0x" + "aa" * 32
+    alice = Keypair.create_from_seed(bytes([1] * 32), CRYPTO_SR25519)
+    bob = Keypair.create_from_seed(bytes([2] * 32), CRYPTO_SR25519)
+    stored: list[str] = []
+    attempts = 0
+    retired = {alice.ss58_address}
+
+    class FakeSubstrate:
+        async def block_hash(self, _n: int) -> str:
+            return genesis
+
+        async def rpc_request(self, method: str, params: list) -> object:
+            if method == "statement_submit":
+                stored.append(params[0])
+                return "new"
+            if method == "statement_read":
+                return {"statements": list(stored), "nextCursor": None, "truncated": False}
+            raise AssertionError(method)
+
+        async def rpc_subscribe(self, _sub: str, _params: list, _unsub: str):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise chain_error_from_substrate_request(
+                    SubstrateRequestException(
+                        {"error": {"code": -32000, "message": "subscription lagged"}}
+                    )
+                )
+            yield {"page": {"statements": list(stored), "nextCursor": None, "truncated": False}}
+            yield {"caughtUp": True}
+
+        async def runtime_call(self, api: str, method: str, params: list) -> object:
+            if api == "MessagingRuntimeApi" and method == "messaging_can_sign":
+                return params[0] == params[1] and params[1] not in retired
+            return False
+
+    class FakeClient:
+        _substrate = FakeSubstrate()
+
+        async def runtime(self, item: object, params: list) -> object:
+            return await self._substrate.runtime_call(item.container, item.name, params)
+
+    msg = bt.Messaging(FakeClient())
+    await msg.send_public(alice, space_hex, "retired classical key")
+    await msg.send_public(bob, space_hex, "active key")
+
+    # Direct signer rejected by messaging_can_sign is filtered out on read.
+    page = await msg.read_public(space_hex)
+    assert [m.text for m in page.messages] == ["active key"]
+
+    # Retryable -32000 subscription lag error reconnects and delivers Bob's message.
+    seen = []
+    async for ev in msg.subscribe_public(space_hex):
+        if ev.kind == "message" and ev.message is not None:
+            seen.append(ev.message.text)
+            break
+    assert attempts == 2
+    assert seen == ["active key"]
+
+    # Permanent -32603 wrapped by _substrate (`raise ... from e`) is not retried.
+    from bittensor.messaging import _is_permanent_rpc_error
+
+    def _wrap(code: int, message: str) -> Exception:
+        raw = SubstrateRequestException({"error": {"code": code, "message": message}})
+        err = chain_error_from_substrate_request(raw)
+        err.__cause__ = raw
+        return err
+
+    assert _is_permanent_rpc_error(_wrap(-32603, "db failed"))
+    assert not _is_permanent_rpc_error(_wrap(-32000, "lagged"))

@@ -2662,6 +2662,8 @@ class SubstrateConnection:
         subscription = await self._session.subscribe(method, params or [], unsubscribe_method)
         try:
             async for update in subscription:
+                if isinstance(update, dict) and "error" in update and "result" not in update:
+                    raise SubstrateRequestException({"error": update["error"]})
                 yield update.get("result")
         finally:
             await subscription.unsubscribe()

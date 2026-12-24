@@ -28,7 +28,7 @@ test('TS messaging: proxy DM, private groups, moderation, and live subscriptions
     },
     async runtime([api, method], params) {
       if (api === 'MessagingRuntimeApi' && method === 'messaging_can_sign') {
-        return params[0] === coldkeyB.ss58Address && params[1] === proxyB.ss58Address
+        return params[0] === params[1] || (params[0] === coldkeyB.ss58Address && params[1] === proxyB.ss58Address)
       }
       return false
     },
@@ -134,29 +134,20 @@ test('TS messaging: proxy DM, private groups, moderation, and live subscriptions
   assert.deepEqual(readPub.messages[2].meta, { bin: true })
   await assert.rejects(() => msg.sendPublic(alice, spaceHex, { bad: 1 }), /string or Uint8Array/)
 
-  // 4. Encrypted self-sync groups, replaceable profiles, and conversation list
+  // 4. Replaceable private records and envelope delete kind
   stored.length = 0
-  await msg.saveGroups(alice, { ops: group.groupKey })
-  assert.deepEqual(await msg.loadGroups(alice), { ops: group.groupKey })
-  assert.deepEqual(await msg.loadGroups(proxyB), {})
-
-  stored.length = 0
-  await msg.setProfile(alice, { name: 'Alice', bio: 'SN1 operator' })
-  await msg.setProfile(coldkeyB, { name: 'Impostor' })
-  assert.deepEqual(await msg.getProfile(alice.ss58Address), { name: 'Alice', bio: 'SN1 operator' })
+  const recTopic = '0x' + 'ee'.repeat(32)
+  await msg.putRecord(alice, recTopic, 'card', JSON.stringify({ name: 'Alice' }))
+  await msg.putRecord(coldkeyB, recTopic, 'card', JSON.stringify({ name: 'Impostor' }))
+  const recs = await msg.readRecords(recTopic, { authors: [alice.ss58Address], slot: 'card' })
+  assert.equal(recs.length, 1)
+  assert.deepEqual(recs[0].json, { name: 'Alice' })
 
   stored.length = 0
   await msg.sendPublic(alice, spaceHex, '{"_samp":1,"kind":"delete","meta":{"target":"0x' + '11'.repeat(32) + '"}}', { channelId: 0 })
   const delPage = await msg.readPublic(spaceHex, { channelId: 0 })
   assert.equal(delPage.messages[0].kind, 'delete')
   assert.equal(delPage.messages[0].text, null)
-
-  stored.length = 0
-  await msg.sendDm(alice, coldkeyB.ss58Address, 'dm conv check')
-  const convs = await msg.listConversations(proxyB)
-  assert.equal(convs.length, 1)
-  assert.equal(convs[0].peer, alice.ss58Address)
-  assert.equal(convs[0].lastMessage.text, 'dm conv check')
 
   stored.length = 0
   await msg.ban(alice, spaceHex, coldkeyB.ss58Address, { active: true })
@@ -251,7 +242,7 @@ function createMockFeedHost(genesis, spacesList, proxies = new Map(), canSignMap
     async runtime([api, method], params) {
       if (api === 'MessagingRuntimeApi' && method === 'messaging_spaces') return spacesList
       if (api === 'MessagingRuntimeApi' && method === 'messaging_can_sign') {
-        return canSignMap.get(`${params[0]}:${params[1]}`) ?? false
+        return canSignMap.get(`${params[0]}:${params[1]}`) ?? (params[0] === params[1])
       }
       return false
     },
@@ -553,4 +544,105 @@ test('TS messaging: openFeed handles per-stream cursors, replay > 100, failed ad
   const events5 = []
   for await (const ev of feed5) events5.push(ev)
   assert.ok(events5.some(e => e.kind === 'error' && e.retrying === false && e.error.message === 'transport closed'))
+})
+
+test('TS messaging: subscription error notification isolates lagged stream and drops retired direct signers', async (t) => {
+  const { JsonRpcTransport } = require('../dist/transport.js')
+  const prevWs = globalThis.WebSocket
+  let seq = 0
+  let socketClosed = false
+  let lastSocket = null
+  class FakeWs {
+    constructor() {
+      this.readyState = 1
+      this.listeners = new Map()
+      lastSocket = this
+      queueMicrotask(() => this.emit('open', {}))
+    }
+    addEventListener(ev, fn) {
+      if (!this.listeners.has(ev)) this.listeners.set(ev, new Set())
+      this.listeners.get(ev).add(fn)
+    }
+    removeEventListener(ev, fn) {
+      this.listeners.get(ev)?.delete(fn)
+    }
+    emit(ev, payload) {
+      for (const fn of this.listeners.get(ev) ?? []) fn(payload)
+    }
+    send(raw) {
+      const msg = JSON.parse(raw)
+      if (msg.method === 'statement_subscribe') {
+        const subId = `sub-${++seq}`
+        queueMicrotask(() => this.emit('message', { data: JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: subId }) }))
+      } else if (msg.method === 'statement_unsubscribe') {
+        queueMicrotask(() => this.emit('message', { data: JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: true }) }))
+      }
+    }
+    close() {
+      socketClosed = true
+      this.readyState = 3
+    }
+  }
+  FakeWs.OPEN = 1
+  FakeWs.CLOSED = 3
+  globalThis.WebSocket = FakeWs
+  t.after(() => {
+    globalThis.WebSocket = prevWs
+  })
+
+  const transport = new JsonRpcTransport('ws://127.0.0.1:1', [], false, {
+    requestTimeoutMs: 1_000,
+    maxRequestRetries: 0,
+  })
+  const subA = await transport.subscribe('statement_subscribe', [{}], 'statement_unsubscribe', { resubscribe: false })
+  const subB = await transport.subscribe('statement_subscribe', [{}], 'statement_unsubscribe', { resubscribe: false })
+  const iterA = subA[Symbol.asyncIterator]()
+  const iterB = subB[Symbol.asyncIterator]()
+
+  // Node sends jsonrpsee SubscriptionCloseResponse::NotifErr (`params.error` bare string, no `result`).
+  lastSocket.emit('message', {
+    data: JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'statement_subscription',
+      params: { subscription: 'sub-1', error: 'statement subscription lagged' },
+    }),
+  })
+  lastSocket.emit('message', {
+    data: JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'statement_subscription',
+      params: { subscription: 'sub-2', result: { caughtUp: true } },
+    }),
+  })
+  await assert.rejects(() => iterA.next(), err => /statement subscription lagged/.test(err.message))
+  const nextB = await iterB.next()
+  assert.deepEqual(nextB.value, { caughtUp: true })
+  assert.equal(socketClosed, false)
+  await transport.close()
+
+  // Retired direct signer (`messaging_can_sign(alice, alice) === false`) is rejected on both readPublic and openFeed.
+  const genesis = '0x' + '11'.repeat(32)
+  const spaceHex = '0x' + 'aa'.repeat(32)
+  const alice = makeSeedKey(1, CRYPTO_SR25519)
+  const bob = makeSeedKey(2, CRYPTO_SR25519)
+  const host = createMockFeedHost(
+    genesis,
+    [{ netuid: 1, id: spaceHex, owner: alice.ss58Address, channels: [{ id: 0, name: 'general', post: 'Staked' }], moderators: [] }],
+    new Map(),
+    new Map([[`${alice.ss58Address}:${alice.ss58Address}`, false]]),
+  )
+  const msg = createMessagingClient(host, { publicKeyFromSs58, ss58FromPublic })
+  await msg.sendPublic(alice, spaceHex, 'forged by retired classical key')
+  await msg.sendPublic(bob, spaceHex, 'valid active key')
+  const page = await msg.readPublic(spaceHex)
+  assert.deepEqual(page.messages.map(m => m.text), ['valid active key'])
+
+  const feed = await msg.openFeed([{ kind: 'public', space: spaceHex, channelId: 0 }])
+  const seenFeed = []
+  for await (const ev of feed) {
+    if (ev.kind === 'message') seenFeed.push(ev.message.text)
+    if (ev.kind === 'caughtUp') break
+  }
+  await feed.close()
+  assert.deepEqual(seenFeed, ['valid active key'])
 })

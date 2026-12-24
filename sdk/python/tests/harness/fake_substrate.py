@@ -77,6 +77,10 @@ DEFAULT_CONSTANTS: dict[tuple[str, str], Any] = {
 # slippage-protection limit) work offline.
 DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
     ("SwapRuntimeApi", "current_alpha_price"): 10**9,  # 1 TAO per alpha
+    ("MessagingRuntimeApi", "messaging_spaces"): [],
+    ("MessagingRuntimeApi", "messaging_can_sign"): True,
+    ("MessagingRuntimeApi", "messaging_budget"): 256 * 1024,
+    ("MessagingRuntimeApi", "messaging_can_post"): True,
     ("SubnetRegistrationRuntimeApi", "get_network_registration_cost"): 10**9,
     ("BetaBasketRuntimeApi", "get_validator_basket"): [],
     # 1 TAO buys 1 alpha worth 1 TAO, minting 400 gamma.

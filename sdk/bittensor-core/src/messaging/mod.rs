@@ -5,17 +5,16 @@ pub(crate) mod crypto;
 pub(crate) mod statement;
 
 pub use bridge::dispatch_json;
-pub use crypto::{dm_topic, group_topic, verify_signature, DmEnvelope, GroupEnvelope, WalletKey};
+pub use crypto::{dm_topic, group_topic, verify_signature, WalletKey};
 pub use statement::{
     build_dm_message, build_group_message, build_public_message, build_public_mod_action,
-    build_self_record, decode_and_verify, open_dm_message, open_group_message,
-    open_public_mod_action, open_self_record, profile_topic, self_record_topic, sign_statement,
-    slot_id, space_meta_topic, VerifiedStatement,
+    decode_and_verify, open_dm_message, open_group_message, open_public_mod_action, sign_statement,
+    slot_id, VerifiedStatement,
 };
 pub use subtensor_statement::{
     blake2_256, AccountId, Channel, Hash, ModAction, Scope, SpaceId, Statement, StatementBody,
     StatementSignature, Topic, CLOCK_SKEW_MS, CLOCK_SKEW_SECS, MAX_MESSAGE_SIZE, MAX_RECORD_SIZE,
-    RETENTION_MS, RETENTION_SECS, SPACE_MOD_BUDGET, STATEMENT_OVERHEAD,
+    RETENTION_MS, RETENTION_SECS,
 };
 
 /// Errors returned by the messaging engine.
