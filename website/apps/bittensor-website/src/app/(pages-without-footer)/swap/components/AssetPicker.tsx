@@ -3,6 +3,7 @@
 import clsx from 'clsx';
 import {useMemo, useState} from 'react';
 import styles from '../page.module.css';
+import {serviceKey} from '../config';
 import type {Holding} from '../rails/client';
 import {formatUnits9, percentChange, ZERO} from '../rails/units';
 import {assetKey, assetName, type Asset} from '../trade';
@@ -129,7 +130,7 @@ function heldOf(
       };
     }
     case 'credits': {
-      const bought = credits[asset.service.account] ?? ZERO;
+      const bought = credits[serviceKey(asset.service)] ?? ZERO;
       if (bought === ZERO) return null;
       return {amount: `${formatUnits9(bought, 2)} bought`, worth: null, change: null};
     }

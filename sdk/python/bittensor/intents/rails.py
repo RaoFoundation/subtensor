@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, ClassVar, Optional
 
 from .._generated import calls
@@ -56,6 +57,10 @@ def _positive_tao(value: Money, label: str) -> Balance:
     if not amount.rao:
         raise BittensorError(f"{label}: the TAO amount must be above 0")
     return amount
+
+
+# The most bins that one `LiquidityBook.remove_liquidity` redeems (`MaxBinsPerCall`).
+MAX_REMOVED_BINS = 64
 
 
 def _less(amount: int, tolerance: float) -> int:
@@ -310,8 +315,9 @@ class RemovePoolLiquidity(Intent):
         self.part = text
         _check_rate_tolerance(self.rate_tolerance, can_disable=False)
 
-    def _fraction(self) -> float:
-        return 1.0 if self.part == ALL else float(self.part)
+    def _fraction(self) -> Fraction:
+        # Exact: a float of the part rounds a large share count up past what is held.
+        return Fraction(1) if self.part == ALL else Fraction(self.part)
 
     async def _positions(self, substrate, holder: str) -> list[tuple[int, int, int, int]]:
         """(bin, shares to redeem, tao they redeem, tusd they redeem)."""
@@ -321,7 +327,8 @@ class RemovePoolLiquidity(Intent):
             if not shares:
                 continue
             bin_id = int(key[-1] if isinstance(key, (list, tuple)) else key)
-            take = shares if self.part == ALL else int(shares * self._fraction())
+            fraction = self._fraction()
+            take = min(shares, shares * fraction.numerator // fraction.denominator)
             record = await substrate.query(*st.LiquidityBook.Bins, [bin_id])
             total = int(record["shares"]) if record else 0
             if not take or not total:
@@ -340,13 +347,23 @@ class RemovePoolLiquidity(Intent):
         positions = await self._positions(substrate, self.coldkey_address(wallet))
         if not positions:
             raise BittensorError("there is no liquidity to redeem")
-        return await substrate.compose(
-            calls.LiquidityBook.remove_liquidity(
-                bins=[(bin_id, shares) for bin_id, shares, _, _ in positions][:64],
-                min_tao=_less(sum(p[2] for p in positions[:64]), self.rate_tolerance),
-                min_tusd=_less(sum(p[3] for p in positions[:64]), self.rate_tolerance),
+        # One call redeems at most MAX_REMOVED_BINS bins: more go as several calls in one
+        # batch, all or none, so that no position is left behind.
+        composed = []
+        for start in range(0, len(positions), MAX_REMOVED_BINS):
+            chunk = positions[start : start + MAX_REMOVED_BINS]
+            composed.append(
+                await substrate.compose(
+                    calls.LiquidityBook.remove_liquidity(
+                        bins=[(bin_id, shares) for bin_id, shares, _, _ in chunk],
+                        min_tao=_less(sum(p[2] for p in chunk), self.rate_tolerance),
+                        min_tusd=_less(sum(p[3] for p in chunk), self.rate_tolerance),
+                    )
+                )
             )
-        )
+        if len(composed) == 1:
+            return composed[0]
+        return await substrate.compose(calls.Utility.batch_all(calls=composed))
 
     async def blocks(self, substrate, signer_address: str) -> list[str]:
         if not await self._positions(substrate, signer_address):
@@ -354,7 +371,7 @@ class RemovePoolLiquidity(Intent):
         return []
 
     def summary(self) -> str:
-        part = "all" if self.part == ALL else f"{self._fraction():.0%}"
+        part = "all" if self.part == ALL else f"{float(self._fraction()):.0%}"
         return (
             f"redeem {part} of the liquidity in the canonical pool"
             f" (fails if the payout falls >{self.rate_tolerance:.2%})"

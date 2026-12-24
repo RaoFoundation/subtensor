@@ -23,6 +23,12 @@ export type Service = {
   account: `0x${string}`;
 };
 
+/** A service's id on the page: one hotkey can serve several subnets, so the subnet is part
+ * of it. */
+export function serviceKey(service: Pick<Service, 'netuid' | 'account'>): string {
+  return `${service.netuid}:${service.account}`;
+}
+
 /** Governance and transport addresses shown in the trust panel. Optional on local. */
 export type TrustAddresses = {
   mailbox: Address;

@@ -500,7 +500,15 @@ def status(
         rpc = evm_rpc.EvmRpc(spoke.rpc_url)
         answers = _find_answers(app_ctx, rpc, spoke, order)
         for answer in answers:
-            if answer["asset"] != "stable":
+            # A credit to an AML-listed address logs `Credited` and pays nothing.
+            receipt = _run_evm(
+                app_ctx,
+                lambda answer=answer: rpc.call("eth_getTransactionReceipt", [answer["tx_hash"]]),
+            )
+            answer["frozen"] = bool(receipt) and rails.frozen_in(
+                receipt, spoke.portal, answer["nonce"]
+            )
+            if answer["asset"] != "stable" or answer["frozen"]:
                 continue
             # A vault pays a large amount in parts: show what is still to come.
             read = {"to": spoke.portal, "data": rails.encode_owed(answer["to"])}
@@ -523,6 +531,12 @@ def status(
         + (f" {a['basket']}" if a["basket"] is not None else "")
         + f" to {a['to']}"
         + (" (refund)" if a["refund"] else "")
+        + (
+            " (frozen, not paid: an AML oracle lists the recipient; only the portal's owner "
+            "can release it)"
+            if a.get("frozen")
+            else ""
+        )
         + (
             f" (the vault still owes this address ${tusd_from_units(a['recipient_owed'])}: "
             "`btcli bridge claim`)"

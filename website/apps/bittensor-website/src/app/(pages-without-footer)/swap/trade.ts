@@ -29,7 +29,7 @@ export function assetKey(asset: Asset): string {
     case 'token':
       return `token:${asset.token.address}`;
     case 'credits':
-      return `credits:${asset.service.account}`;
+      return `credits:${asset.service.netuid}:${asset.service.account}`;
     case 'tusd':
       return 'tusd';
     default: {

@@ -36,6 +36,8 @@ _ORDER_SENT = keccak(
     text=f"OrderSent(uint64,address,uint8,uint16,uint64,{_DESTINATION},uint64,uint64)"
 )
 _CREDITED = keccak(text="Credited(uint64,address,uint8,uint16,uint64,bool,uint64,bool)")
+# The portal emits it after `Credited` when the recipient is AML-listed: nothing was paid.
+_FROZEN = keccak(text="Frozen(uint64,address,uint8,uint16,uint64)")
 
 
 @dataclass(frozen=True)
@@ -431,6 +433,20 @@ def order_destination_kind(log: dict) -> int:
         bytes.fromhex(log["data"][2:]),
     )
     return int(destination[0])
+
+
+def frozen_in(receipt: dict, portal: str, nonce: int) -> bool:
+    """Whether the transaction of ``receipt`` froze the portal's credit ``nonce``: the
+    recipient is listed by an AML oracle, and its ``Credited`` log paid nothing."""
+    topic = "0x" + _FROZEN.hex()
+    want = "0x" + nonce.to_bytes(32, "big").hex()
+    return any(
+        str(log.get("address", "")).lower() == portal.lower()
+        and len(log.get("topics", [])) > 1
+        and str(log["topics"][0]).lower() == topic
+        and str(log["topics"][1]).lower() == want
+        for log in receipt.get("logs", [])
+    )
 
 
 def decode_credited(log: dict) -> dict:

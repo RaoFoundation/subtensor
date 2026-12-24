@@ -597,6 +597,7 @@ export function createMockBackend(
         to: order.account,
         // Mock payouts are USDC credits (or refunds); token stays skip Base payout.
         asset: 0,
+        frozen: false,
       };
     },
     getActiveOrder: () => state.activeOrder,

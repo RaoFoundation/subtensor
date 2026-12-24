@@ -82,6 +82,8 @@ export type Answer = {
   to: string;
   /** Wire asset kind (0 = USDC, others mint tokens directly). */
   asset: number;
+  /** An AML oracle lists the recipient: the portal froze the credit and paid nothing. */
+  frozen: boolean;
 };
 
 export type Rails = {
@@ -556,7 +558,15 @@ export async function findAnswer(
     for (const log of logs) {
       const parsed = PORTAL.parseLog({topics: [...log.topics], data: log.data});
       if (parsed?.args.answersOrder) {
+        // The portal logs `Frozen` in the same transaction when it pays nothing.
+        const receipt = await rails.spoke.getTransactionReceipt(log.transactionHash);
+        const frozen = (receipt?.logs ?? []).some((entry) => {
+          if (entry.address.toLowerCase() !== log.address.toLowerCase()) return false;
+          const event = PORTAL.parseLog({topics: [...entry.topics], data: entry.data});
+          return event?.name === 'Frozen' && event.args.nonce === parsed.args.nonce;
+        });
         return {
+          frozen,
           amount: parsed.args.amount,
           refund: parsed.args.refund,
           hash: log.transactionHash,

@@ -81,13 +81,16 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
   }
   const positions = async (holder: string) => {
     if (!reader.queryMap) throw new Error(`${op} needs a reader that can list storage maps`)
-    const fraction = args.part === 'all' ? null : Number(args.part)
+    // In whole 1e-18ths, not a float of the shares: a float rounds a large count up past
+    // what is held.
+    const scaled = args.part === 'all' ? null : BigInt(Number(args.part).toFixed(18).replace('.', ''))
     const out: Array<[number, bigint, bigint, bigint]> = []
     for (const [key, value] of await reader.queryMap('LiquidityBook', 'Positions', [holder])) {
       const shares = integerOf(value)
       if (!shares) continue
       const bin = Number(Array.isArray(key) ? key[key.length - 1] : key)
-      const take = fraction == null ? shares : BigInt(Math.floor(Number(shares) * fraction))
+      const part = scaled == null ? shares : shares * scaled / 10n ** 18n
+      const take = part < shares ? part : shares
       const record = await query('LiquidityBook', 'Bins', [bin]) as Record<string, unknown> | null
       const total = record ? integerOf(record.shares) : 0n
       if (!take || !total) continue
@@ -133,10 +136,17 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
       break
     }
     case 'remove_pool_liquidity': {
-      const held = (await positions(context.coldkey)).slice(0, MAX_REMOVED_BINS)
+      const held = await positions(context.coldkey)
       if (!held.length) throw new Error('there is no liquidity to redeem')
-      const sum = (i: 2 | 3) => held.reduce((total, row) => total + row[i], 0n)
-      plan.call = { pallet: 'LiquidityBook', call: 'remove_liquidity', params: { bins: held.map(([bin, shares]) => [bin, shares]), min_tao: less(sum(2), args.rate_tolerance), min_tusd: less(sum(3), args.rate_tolerance) } }
+      // One call redeems at most MAX_REMOVED_BINS bins: more go as several calls in one
+      // batch, all or none, so that no position is left behind.
+      const removals: IntentDescriptor[] = []
+      for (let start = 0; start < held.length; start += MAX_REMOVED_BINS) {
+        const chunk = held.slice(start, start + MAX_REMOVED_BINS)
+        const sum = (i: 2 | 3) => chunk.reduce((total, row) => total + row[i], 0n)
+        removals.push({ pallet: 'LiquidityBook', call: 'remove_liquidity', params: { bins: chunk.map(([bin, shares]) => [bin, shares]), min_tao: less(sum(2), args.rate_tolerance), min_tusd: less(sum(3), args.rate_tolerance) } })
+      }
+      plan.call = removals.length === 1 ? removals[0] : { pallet: 'Utility', call: 'batch_all', params: { calls: removals } }
       plan.spendRao = null
       break
     }

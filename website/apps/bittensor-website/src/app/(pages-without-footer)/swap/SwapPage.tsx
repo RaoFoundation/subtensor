@@ -13,6 +13,7 @@ import {
   DEFAULT_SLIPPAGE_BPS,
   ORDER_TTL_SECONDS,
   type Address,
+  serviceKey,
   stablesOf,
   type RailsConfig,
   type Service,
@@ -128,7 +129,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const [side, setSide] = useState<Side>('buy');
   const [netuid, setNetuid] = useState<number | null>(null);
   const [basketId, setBasketId] = useState<number | null>(null);
-  const [serviceAccount, setServiceAccount] = useState<string | null>(null);
+  const [serviceId, setServiceId] = useState<string | null>(null);
   const [tusdAddress, setTusdAddress] = useState('');
   const [amountText, setAmountText] = useState('');
   const [minimumText, setMinimumText] = useState('');
@@ -170,8 +171,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
     if (basketId === null && basketTokens.length > 0) setBasketId(basketTokens[0].netuid);
   }, [basketTokens, basketId]);
   useEffect(() => {
-    if (serviceAccount === null && services.length > 0) setServiceAccount(services[0].account);
-  }, [services, serviceAccount]);
+    if (serviceId === null && services.length > 0) setServiceId(serviceKey(services[0]));
+  }, [services, serviceId]);
 
   const token = chosenToken(mode, taoToken, alphaTokens, basketTokens, netuid, basketId);
   // The stablecoin that a purchase pays with. The page counts all of them as dollars.
@@ -194,7 +195,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   );
   const notInBeta =
     kind !== 'mock' && account !== null && beta?.account === account && !beta.allowed;
-  const service: Service | null = services.find((s) => s.account === serviceAccount) ?? null;
+  const service: Service | null = services.find((s) => serviceKey(s) === serviceId) ?? null;
   const holding: Holding | null = token ? (holdings[token.address] ?? null) : null;
   // The tracker of a new order, or of one picked from the history, comes into view: it
   // is below the form, out of sight on a small screen.
@@ -343,7 +344,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           const creditStart = loaded.length;
           setCredits(
             Object.fromEntries(
-              services.map((s, i) => [s.account, held[creditStart + i] as bigint]),
+              services.map((s, i) => [serviceKey(s), held[creditStart + i] as bigint]),
             ),
           );
         } else {
@@ -402,7 +403,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               heldAlpha.flatMap((t, i) => (pools[i] ? [[t.netuid, pools[i]]] : [])),
             ),
           );
-          setCredits(Object.fromEntries(services.map((s, i) => [s.account, spent[i]])));
+          setCredits(Object.fromEntries(services.map((s, i) => [serviceKey(s), spent[i]])));
           setHistory(loadOrders(account).map((o) => storedToMockRecord(o, config)));
         } else {
           setStable(null);
@@ -490,6 +491,44 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 }
               : prev,
           );
+          return;
+        }
+
+        // The hub rejected or passed over the order: it sends nothing back, and what the
+        // payer locked stays in the portal until governance returns it.
+        if (current.status === 'rejected' || current.status === 'skipped') {
+          const finishedAt = Date.now();
+          setActiveOrder((prev) => {
+            if (!prev || prev.nonce !== String(nonce)) return prev;
+            return {
+              ...prev,
+              status: current.status,
+              amountOut: ZERO,
+              amountOutRaw: '0',
+              finishedAt,
+              steps: {
+                ...prev.steps,
+                confirmations: 'done',
+                messageId: 'done',
+                signerQuorum: 'done',
+                hubSettlement: 'failed',
+                returnMessage: 'skipped',
+                payoutTx: 'skipped',
+              },
+              proofs: {
+                ...prev.proofs,
+                hubSettlement: {
+                  status: current.status,
+                  detail:
+                    current.status === 'rejected'
+                      ? 'Rejected on hub — nothing is sent back; the locked funds stay in the portal for governance to return'
+                      : 'Passed over on hub — nothing is sent back; the locked funds stay in the portal for governance to return',
+                },
+              },
+            };
+          });
+          updateOrder(orderOwner, String(nonce), {status: current.status, amountOut: '0', finishedAt});
+          void refresh();
           return;
         }
 
@@ -590,6 +629,44 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 ? 'Refund token mint on Base'
                 : 'Token mint on Base',
         };
+
+        // An AML oracle lists the recipient: the portal froze the credit and paid nothing.
+        if (answer.frozen) {
+          const finishedAt = Date.now();
+          setActiveOrder((prev) => {
+            if (!prev || prev.nonce !== String(nonce)) return prev;
+            return {
+              ...prev,
+              status: current.status,
+              amountOut: current.amountOut,
+              amountOutRaw: current.amountOut.toString(),
+              finishedAt,
+              steps: {
+                ...prev.steps,
+                confirmations: 'done',
+                messageId: 'done',
+                signerQuorum: 'done',
+                hubSettlement: current.status === 'refunded' ? 'failed' : 'done',
+                returnMessage: 'done',
+                payoutTx: 'failed',
+              },
+              proofs: {
+                ...prev.proofs,
+                payoutTx: {
+                  ...creditLink,
+                  label: `Frozen on Base, not paid: an AML oracle lists ${answer.to.slice(0, 6)}…${answer.to.slice(-4)}`,
+                },
+              },
+            };
+          });
+          updateOrder(orderOwner, String(nonce), {
+            status: current.status,
+            amountOut: current.amountOut.toString(),
+            finishedAt,
+          });
+          void refresh();
+          return;
+        }
 
         // Only USDC credits can leave vault debt. Token assets mint directly.
         // Always check owed for the Credited recipient — never the currently connected wallet.
@@ -1044,8 +1121,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               basketId={basketId}
               setBasketId={setBasketId}
               services={services}
-              serviceAccount={serviceAccount}
-              setServiceAccount={setServiceAccount}
+              serviceId={serviceId}
+              setServiceId={setServiceId}
               tusdAddress={tusdAddress}
               setTusdAddress={setTusdAddress}
               tusdAccount={tusdAccount}
@@ -1064,7 +1141,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 token={token}
                 holding={holding}
                 service={service}
-                credits={service ? (credits[service.account] ?? null) : null}
+                credits={service ? (credits[serviceKey(service)] ?? null) : null}
                 tusd={tusdHeld}
               />
               <CapsMeter caps={caps} />
@@ -1509,8 +1586,8 @@ function ModeFields(props: {
   basketId: number | null;
   setBasketId: (n: number) => void;
   services: Service[];
-  serviceAccount: string | null;
-  setServiceAccount: (s: string) => void;
+  serviceId: string | null;
+  setServiceId: (s: string) => void;
   tusdAddress: string;
   setTusdAddress: (s: string) => void;
   tusdAccount: string | null;
@@ -1530,8 +1607,8 @@ function ModeFields(props: {
     basketId,
     setBasketId,
     services,
-    serviceAccount,
-    setServiceAccount,
+    serviceId,
+    setServiceId,
     tusdAddress,
     setTusdAddress,
     tusdAccount,
@@ -1676,11 +1753,11 @@ function ModeFields(props: {
       <span className={styles.label}>Service</span>
       <select
         className={styles.select}
-        value={serviceAccount ?? ''}
-        onChange={(event) => setServiceAccount(event.target.value)}
+        value={serviceId ?? ''}
+        onChange={(event) => setServiceId(event.target.value)}
       >
         {services.map((option) => (
-          <option key={option.account} value={option.account}>
+          <option key={serviceKey(option)} value={serviceKey(option)}>
             {option.name} credits · subnet {option.netuid}
           </option>
         ))}
