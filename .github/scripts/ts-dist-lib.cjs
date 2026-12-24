@@ -5,9 +5,9 @@
  * TypeScript SDK npm release library: isolated npm context, safe tar helpers
  * (`ts-archive.py`), tarball packer, and manifest validator.
  *
- * SemVer 2.0.0, target resolution, and optionalDependencies policy are owned
- * solely by `check-ts-release.py` (L21, L22); `ts-targets.json` owns target
- * metadata and `maxTarballBytes` (L13).
+ * SemVer 2.0.0, dist-tag, registry URL, target resolution, and
+ * optionalDependencies policy are owned solely by `check-ts-release.py`;
+ * `ts-targets.json` owns target metadata, `maxTarballBytes`, and `maxDistributionBytes`.
  */
 
 const crypto = require('node:crypto')
@@ -21,11 +21,13 @@ const CHECK_TS_PY = path.join(__dirname, 'check-ts-release.py')
 const TARGET_CATALOG = JSON.parse(fs.readFileSync(path.join(__dirname, 'ts-targets.json'), 'utf8'))
 const EXPECTED_REPOSITORY_URL = TARGET_CATALOG.repositoryUrl
 const MAX_TARBALL_BYTES = TARGET_CATALOG.maxTarballBytes
+const MAX_DISTRIBUTION_BYTES = TARGET_CATALOG.maxDistributionBytes
 const EXPECTED_TARGETS = TARGET_CATALOG.targets
 const MAX_EXEC_BUFFER = 32 * 1024 * 1024
 
 const SHA256_RE = /^[0-9a-f]{64}$/
 const COMMIT_RE = /^[0-9a-f]{40}$/
+const REPO_ID_RE = /^[0-9]+$/
 const SCRUB_ENV_RE = /^(npm_token|node_auth_token|npm_config_|npm_id_token|sigstore_id_token)/i
 const SOURCE_MAP_COMMENT_RE = /\r?\n\/\/# sourceMappingURL=[^\r\n]*\s*$/
 
@@ -38,8 +40,11 @@ const REQUIRED_MAIN_FILES = [
   'package/README.md', 'package/SHARED_POLICY.md',
 ]
 
+// L5: honor PYTHON_BIN when set by callers such as publish-ts-npm.cjs --python-bin.
+const getPythonBin = () => process.env.PYTHON_BIN || 'python3'
+
 function runCheckHelper(args, { input } = {}) {
-  const res = spawnSync('python3', [CHECK_TS_PY, ...args], {
+  const res = spawnSync(getPythonBin(), [CHECK_TS_PY, ...args], {
     encoding: 'utf8',
     maxBuffer: MAX_EXEC_BUFFER,
     ...(input !== undefined ? { input } : {}),
@@ -68,6 +73,12 @@ function compareSemver(a, b) {
   return Number(res.stdout.trim())
 }
 
+function validatePublishArgs(payload) {
+  const res = runCheckHelper(['--validate-publish-args'], { input: JSON.stringify(payload) })
+  if (res.status !== 0) throw new Error((res.stderr || res.stdout || `validatePublishArgs exited ${res.status}`).trim())
+  return JSON.parse(res.stdout)
+}
+
 function collectErrorText(err) {
   const seen = new Set(), parts = []
   const visit = (v) => {
@@ -87,11 +98,15 @@ function collectErrorText(err) {
   return parts.join('\n')
 }
 
-function resolveTargets(pkgJsonPath = null) {
-  if (!pkgJsonPath) return EXPECTED_TARGETS
-  const res = runCheckHelper(['--resolve-targets', '--package-json', pkgJsonPath])
+function resolveTargetsInfo(pkgJsonPath = null) {
+  const args = ['--resolve-targets', ...(pkgJsonPath ? ['--package-json', pkgJsonPath] : [])]
+  const res = runCheckHelper(args)
   if (res.status !== 0) throw new Error((res.stderr || res.stdout || `resolveTargets failed (${res.status})`).trim())
-  return JSON.parse(res.stdout).targets
+  return JSON.parse(res.stdout)
+}
+
+function resolveTargets(pkgJsonPath = null) {
+  return pkgJsonPath ? resolveTargetsInfo(pkgJsonPath).targets : EXPECTED_TARGETS
 }
 
 function assertOptionalDependencies(pkg, targets, version, label = 'package.json') {
@@ -122,14 +137,19 @@ function assertArraysEqual(actual, expected, label) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
 }
 
-function commitStagedFiles(stageOutDir, outDir, expectedFilenames) {
+function tarballSlugForName(pkgName) {
+  return pkgName.replace(/^@/, '').replace(/\//g, '-')
+}
+
+function commitStagedFiles(stageOutDir, outDir, expectedFilenames, targets = EXPECTED_TARGETS) {
   fs.mkdirSync(outDir, { recursive: true })
   const resolvedStage = fs.realpathSync(stageOutDir)
   const resolvedOut = fs.realpathSync(outDir)
   if (resolvedStage === resolvedOut) throw new Error('Stage directory must differ from output directory')
   const keepNames = new Set([...expectedFilenames, 'manifest.json'])
-  // L14: remove stale `@bittensor/sdk` tarballs and prior manifest entries when reusing a staging
-  // output directory, while preserving truly unrelated files (e.g. `unrelated-0.0.1.tgz`).
+  // L9: remove only previously recorded manifest filenames and tarballs matching exact
+  // package slugs from `packageSpecsFor` followed by a valid SemVer version suffix —
+  // preserving unrelated same-prefix files such as `bittensor-sdk-utils-1.0.0.tgz`.
   const priorManifestPath = path.join(resolvedOut, 'manifest.json')
   if (fs.existsSync(priorManifestPath)) {
     try {
@@ -143,10 +163,12 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames) {
       }
     } catch {}
   }
+  const slugPrefixes = packageSpecsFor(targets).map((s) => `${tarballSlugForName(s.name)}-`)
   for (const name of fs.readdirSync(resolvedOut)) {
-    if (/^bittensor-sdk-.*\.tgz$/.test(name) && !keepNames.has(name)) {
-      fs.rmSync(path.join(resolvedOut, name), { force: true })
-    }
+    if (!name.endsWith('.tgz') || keepNames.has(name)) continue
+    const stem = name.slice(0, -4)
+    const matchedPrefix = slugPrefixes.find((pfx) => stem.startsWith(pfx) && isStrictSemver(stem.slice(pfx.length)))
+    if (matchedPrefix) fs.rmSync(path.join(resolvedOut, name), { force: true })
   }
   for (const name of keepNames) {
     if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
@@ -184,9 +206,9 @@ function createIsolatedNpmContext(registry, { prefix = 'bittensor-ts-npm-' } = {
   return { root, workDir, userConfig, globalConfig, env, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 
-const assertSafeTarball = (tgz) => JSON.parse(execFileSync('python3', [ARCHIVE_PY, 'inspect-tar', tgz], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER }))
-const readTarballFile = (tgz, member) => execFileSync('python3', [ARCHIVE_PY, 'read-tar', tgz, member], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
-const extractSafeTarball = (tgz, dest) => execFileSync('python3', [ARCHIVE_PY, 'extract-tar', tgz, dest], { stdio: 'inherit' })
+const assertSafeTarball = (tgz) => JSON.parse(execFileSync(getPythonBin(), [ARCHIVE_PY, 'inspect-tar', tgz], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER }))
+const readTarballFile = (tgz, member) => execFileSync(getPythonBin(), [ARCHIVE_PY, 'read-tar', tgz, member], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
+const extractSafeTarball = (tgz, dest) => execFileSync(getPythonBin(), [ARCHIVE_PY, 'extract-tar', tgz, dest], { stdio: 'inherit' })
 
 function stripSourceMapComments(distDir) {
   for (const entry of fs.readdirSync(distDir, { withFileTypes: true })) {
@@ -206,6 +228,30 @@ function assertStrictPublishConfig(pkg, label) {
   }
 }
 
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function assertLoaderVersionBeforeRequire(source, targets, version, label = 'native.cjs') {
+  if (source.includes('NAPI_RS_ENFORCE_VERSION_CHECK')) {
+    throw new Error(`${label} must enforce version checks unconditionally`)
+  }
+  if (!source.includes(`bindingPackageVersion !== '${version}'`) || !source.includes(`expected ${version} but got`)) {
+    throw new Error(`${label} missing version check for ${version}`)
+  }
+  for (const t of targets) {
+    const pkg = t.name
+    if (source.includes(`const binding = require('${pkg}')`)) {
+      throw new Error(`${label} must check ${pkg}/package.json version before requiring ${pkg}`)
+    }
+    const verIdx = source.indexOf(`require('${pkg}/package.json').version`)
+    const reqIdx = source.indexOf(`return require('${pkg}')`)
+    if (verIdx < 0 || reqIdx < 0 || verIdx > reqIdx) {
+      throw new Error(`${label} must validate ${pkg}/package.json version before requiring ${pkg}`)
+    }
+  }
+}
+
 function hardenNativeLoader(loaderPath, fromVersion, toVersion, targets = EXPECTED_TARGETS) {
   let source = fs.readFileSync(loaderPath, 'utf8').replaceAll(
     " && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0'", '',
@@ -215,7 +261,19 @@ function hardenNativeLoader(loaderPath, fromVersion, toVersion, targets = EXPECT
     if (!source.includes(checkNeedle) || !source.includes(msgNeedle)) throw new Error(`native.cjs is missing expected version checks for ${fromVersion}`)
     source = source.replaceAll(checkNeedle, `bindingPackageVersion !== '${toVersion}'`).replaceAll(msgNeedle, `expected ${toVersion} but got`)
   }
-  if (source.includes('NAPI_RS_ENFORCE_VERSION_CHECK')) throw new Error('native.cjs still gates version check on NAPI_RS_ENFORCE_VERSION_CHECK')
+  // L15: reorder each @napi-rs/cli platform block so `package.json` version check runs
+  // BEFORE `require('@bittensor/sdk-<abi>')` initializes the native addon.
+  for (const t of targets) {
+    const esc = escapeRe(t.name)
+    const re = new RegExp(
+      `const binding = require\\('${esc}'\\)\\r?\\n([ \\t]*)const bindingPackageVersion = require\\('${esc}/package\\.json'\\)\\.version\\r?\\n([\\s\\S]*?)return binding\\b`,
+      'g',
+    )
+    source = source.replace(re, (_m, indent, checkBody) => (
+      `const bindingPackageVersion = require('${t.name}/package.json').version\n${checkBody}return require('${t.name}')`
+    ))
+  }
+  assertLoaderVersionBeforeRequire(source, targets, toVersion, 'native.cjs')
   const matches = source.split(`bindingPackageVersion !== '${toVersion}'`).length - 1
   if (matches < targets.length) throw new Error(`native.cjs has ${matches} version checks for ${toVersion}, expected >= ${targets.length}`)
   fs.writeFileSync(loaderPath, source)
@@ -227,7 +285,6 @@ function verifyTarball(tarballPath, spec, version, { expectLicense = false, chec
   if (size > maxTarballBytes) throw new Error(`${base}: tarball size ${size} exceeds limit (${maxTarballBytes} bytes)`)
   const entries = assertSafeTarball(tarballPath), entrySet = new Set(entries)
   const pkg = JSON.parse(readTarballFile(tarballPath, 'package/package.json'))
-  const platformNames = targets.map((t) => t.name)
   if (pkg.name !== spec.name || pkg.version !== version) throw new Error(`${base}: metadata ${pkg.name}@${pkg.version} != ${spec.name}@${version}`)
   if (pkg.private) throw new Error(`${base}: package must not have private: true`)
   if ('tag' in pkg) throw new Error(`${base}: package.json must not declare top-level "tag"`)
@@ -250,11 +307,7 @@ function verifyTarball(tarballPath, spec, version, { expectLicense = false, chec
     if (stray.length > 0) throw new Error(`${base}: must not bundle .node/.map files: ${stray.join(', ')}`)
     assertOptionalDependencies(pkg, targets, version, base)
     const loader = readTarballFile(tarballPath, 'package/native.cjs')
-    if (loader.includes('NAPI_RS_ENFORCE_VERSION_CHECK')) throw new Error(`${base}: package/native.cjs must enforce version checks unconditionally`)
-    if (!loader.includes(`bindingPackageVersion !== '${version}'`) || !loader.includes(`expected ${version} but got`)) {
-      throw new Error(`${base}: package/native.cjs missing version check for ${version}`)
-    }
-    for (const p of platformNames) if (!loader.includes(p)) throw new Error(`${base}: package/native.cjs missing reference to ${p}`)
+    assertLoaderVersionBeforeRequire(loader, targets, version, `${base}: package/native.cjs`)
   } else {
     const bin = `bittensor_sdk.${spec.platformArchABI}.node`
     for (const req of ['package/package.json', 'package/README.md', `package/${bin}`]) {
@@ -285,7 +338,11 @@ function packAndRecord(pkgDir, outDir, spec, version, opts = {}) {
   return { name: spec.name, version, platformArchABI: spec.platformArchABI, filename: path.basename(tgz), sha256: sha256File(tgz), bytes: fs.statSync(tgz).size }
 }
 
-function writeManifest(outDir, { version, sourceCommit = null, workflowCommit = null, packages }) {
+function writeManifest(outDir, { version, sourceCommit = null, workflowCommit = null, packages, maxDistributionBytes = MAX_DISTRIBUTION_BYTES }) {
+  const totalBytes = packages.reduce((acc, p) => acc + p.bytes, 0)
+  if (totalBytes > maxDistributionBytes) {
+    throw new Error(`Total TS distribution size (${totalBytes} bytes) exceeds limit (${maxDistributionBytes} bytes)`)
+  }
   const manifest = { schema: 1, version, ...(sourceCommit ? { sourceCommit } : {}), ...(workflowCommit ? { workflowCommit } : {}), packages }
   fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   return manifest
@@ -296,7 +353,7 @@ function verifyManifestAndTarballs(
   {
     expectedVersion = null, expectedManifestSha256 = null, expectedSourceCommit = null,
     expectLicense = false, targets = EXPECTED_TARGETS, skipTarballInspect = false, onlyPackage = null,
-    maxTarballBytes = MAX_TARBALL_BYTES,
+    maxTarballBytes = MAX_TARBALL_BYTES, maxDistributionBytes = MAX_DISTRIBUTION_BYTES,
   } = {},
 ) {
   if (skipTarballInspect && expectedManifestSha256 == null) {
@@ -323,6 +380,7 @@ function verifyManifestAndTarballs(
   }
   if (manifest.packages.some((p) => !p || typeof p !== 'object' || Array.isArray(p))) throw new Error('Invalid manifest.json package entry')
   assertArraysEqual(manifest.packages.map((p) => p.name), specs.map((s) => s.name), 'manifest.json package order')
+  let totalBytes = 0
   for (let i = 0; i < manifest.packages.length; i += 1) {
     const entry = manifest.packages[i], spec = specs[i]
     if (entry.version !== manifest.version || entry.platformArchABI !== spec.platformArchABI) throw new Error(`manifest entry ${entry.name} version/ABI mismatch`)
@@ -331,6 +389,10 @@ function verifyManifestAndTarballs(
     }
     if (typeof entry.bytes !== 'number' || !Number.isInteger(entry.bytes) || entry.bytes < 0 || entry.bytes > maxTarballBytes) {
       throw new Error(`Invalid bytes in manifest for ${entry.name}: ${JSON.stringify(entry.bytes)}`)
+    }
+    totalBytes += entry.bytes
+    if (totalBytes > maxDistributionBytes) {
+      throw new Error(`Total TS distribution size (${totalBytes} bytes) exceeds limit (${maxDistributionBytes} bytes)`)
     }
     if (typeof entry.sha256 !== 'string' || !SHA256_RE.test(entry.sha256)) {
       throw new Error(`Invalid sha256 in manifest for ${entry.name}: ${JSON.stringify(entry.sha256)}`)
@@ -375,9 +437,7 @@ function runCli(argv) {
   }
   if (cmd === 'targets') {
     const idx = rest.indexOf('--package-json')
-    const targets = resolveTargets(idx >= 0 ? rest[idx + 1] : null)
-    const platformPackages = targets.map((t) => t.name)
-    console.log(JSON.stringify({ targets, platformPackages, packages: [...platformPackages, '@bittensor/sdk'] }))
+    console.log(JSON.stringify(resolveTargetsInfo(idx >= 0 ? rest[idx + 1] : null)))
     return
   }
   if (cmd === 'verify-manifest') {
@@ -406,10 +466,12 @@ if (require.main === module) {
 }
 
 module.exports = {
-  COMMIT_RE, EXPECTED_REPOSITORY_URL, EXPECTED_TARGETS, MAX_TARBALL_BYTES, REQUIRED_MAIN_FILES, SHA256_RE,
-  assertArraysEqual, assertOptionalDependencies, assertSafeTarball, assertStrictPublishConfig,
-  collectErrorText, commitStagedFiles, compareSemver, createIsolatedNpmContext, extractSafeTarball,
-  hardenNativeLoader, inspectPackage, isPrereleaseSemver, isSemverGte, isStableSemver, isStrictSemver,
-  packAndRecord, packDirectory, packageSpecsFor, readTarballFile,
-  resolveTargets, sha256File, stripSourceMapComments, verifyManifestAndTarballs, verifyTarball, writeManifest,
+  COMMIT_RE, EXPECTED_REPOSITORY_URL, EXPECTED_TARGETS, MAX_DISTRIBUTION_BYTES, MAX_TARBALL_BYTES,
+  REPO_ID_RE, REQUIRED_MAIN_FILES, SHA256_RE,
+  assertArraysEqual, assertLoaderVersionBeforeRequire, assertOptionalDependencies, assertSafeTarball,
+  assertStrictPublishConfig, collectErrorText, commitStagedFiles, compareSemver, createIsolatedNpmContext,
+  extractSafeTarball, hardenNativeLoader, inspectPackage, isPrereleaseSemver, isSemverGte, isStableSemver,
+  isStrictSemver, packAndRecord, packDirectory, packageSpecsFor, readTarballFile, resolveTargets,
+  resolveTargetsInfo, sha256File, stripSourceMapComments, validatePublishArgs, verifyManifestAndTarballs,
+  verifyTarball, writeManifest,
 }

@@ -54,9 +54,10 @@ name: Release Train
 # reaches a protected environment after the click, so everything that needs
 # `mainnet` credentials is a job that becomes ready at the same moment as
 # propose-mainnet: they share one `needs` list and one approval releases them
-# together. The stable Python dist is built beside devnet/testnet, in jobs
-# with no environment and no id-token, and is not a dependency of the
-# proposal, so a Python failure neither blocks nor re-runs propose-mainnet.
+# together. The stable Python and TypeScript dists are built beside
+# devnet/testnet, in jobs with no environment and no id-token, and are not
+# dependencies of the proposal, so an SDK build failure neither blocks nor
+# re-runs propose-mainnet.
 # The publishing jobs wait inside the approved job until the triumvirate
 # executes the multisig and the finalized runtime is this train's exact wasm
 # under the immutable v<spec> tag (await-mainnet-enactment.sh). They stop
@@ -70,14 +71,15 @@ name: Release Train
 # A late upgrade never makes publishing impossible. When the runtime goes
 # live and these jobs are no longer on it (they gave up, stopped for a newer
 # spec, or failed), the scheduled watch-mainnet-release.yml run that
-# finalizes the release asks for the PyPI and docs approval itself, exactly
-# as before this train published. Also, once the runtime is live:
-#   - dispatch watch-mainnet-release.yml: rebuilds from the v<spec> tag and
-#     publishes, for as long as that runtime is the one on mainnet; or
+# finalizes the release asks for the PyPI, npm, and docs approval itself,
+# exactly as before this train published. Also, once the runtime is live:
+#   - dispatch watch-mainnet-release.yml: reuses attested TS artifacts or
+#     rebuilds from the v<spec> tag and publishes, for as long as that
+#     runtime is the one on mainnet; or
 #   - re-run this run's failed jobs: within GitHub's 30-day re-run window
-#     (the stable dist is kept as long), when no newer train is running.
+#     (the stable dists are kept as long), when no newer train is running.
 # Each asks for one fresh `mainnet` approval; re-run publishing jobs start
-# together, so one click covers PyPI and docs.
+# together, so one click covers PyPI, npm, and docs.
 #
 # The whole run, including the wait, holds the release-train concurrency
 # group, so a newer train queues until this runtime is live. That is why the
@@ -175,8 +177,7 @@ jobs:
       - name: Read spec_version
         id: spec
         run: |
-          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
-          : "${spec:?could not parse spec_version}"
+          spec=$(python3 .github/scripts/check-release-notes.py spec)
           echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
 
       # The digest-pinned image from srtool-image.yml when it matches the
@@ -255,8 +256,7 @@ jobs:
       - name: Read spec_version
         id: spec
         run: |
-          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
-          : "${spec:?could not parse spec_version}"
+          spec=$(python3 .github/scripts/check-release-notes.py spec)
           echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
 
       # Never the prebuilt registry image: a tampered image must not be able
@@ -590,15 +590,41 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      exact_runtime_match: ${{ steps.exact.outputs.exact_runtime_match }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime-${{ needs.build.outputs.spec_version }}
+          path: wasm
+      - name: Check the runtime artifact
+        env:
+          WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
+        run: .github/scripts/check-train-runtime.sh wasm
       - name: Check that testnet finalizes blocks built by this runtime
         env:
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: .github/scripts/check-chain-progress.sh https://test.finney.opentensor.ai "$SPEC"
+      # M5: confirm testnet finalized this exact train's wasm bytes (not merely
+      # spec >= built spec or a different build of the same spec) before RC npm
+      # relabeling/publishing proceeds.
+      - name: Check exact testnet runtime match for RC publish
+        id: exact
+        env:
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: |
+          set -euo pipefail
+          if WAIT_SECONDS=15 .github/scripts/await-chain-runtime.sh https://test.finney.opentensor.ai "$SPEC" wasm/subtensor.wasm 2>exact-runtime.err; then
+            echo "exact_runtime_match=true" >> "$GITHUB_OUTPUT"
+          else
+            sed 's/^::error::/::notice::/' exact-runtime.err
+            echo "::notice::testnet is not running this exact train wasm (spec $SPEC); skipping RC npm publish."
+            echo "exact_runtime_match=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # Notes are required only when this build would propose a new mainnet spec.
   # A missing file stops the tag, the multisig, and the pre-release. Runs at the
@@ -612,8 +638,7 @@ jobs:
       - name: Read spec_version
         id: spec
         run: |
-          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
-          : "${spec:?could not parse spec_version}"
+          spec=$(python3 .github/scripts/check-release-notes.py spec)
           echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
       - name: Require notes before a mainnet proposal
         env:
@@ -728,27 +753,35 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  publish-sdk-rc:
-    name: Publish SDK rc to PyPI
+  # H2: build and verify the Python RC wheel/sdist outside `environment: testnet`
+  # with no `id-token`, pinning exact file digests in `sums_sha256` so
+  # `publish-sdk-rc` only verifies digests, generates PEP 740 attestations, and uploads.
+  build-sdk-rc:
+    name: Build SDK rc distribution (no secrets)
     needs: [rc-versions, relabel-core-rc, check-python-notes]
     runs-on: ubuntu-latest
-    environment: testnet
+    timeout-minutes: 30
     permissions:
-      id-token: write
       contents: read
+    outputs:
+      sums_sha256: ${{ steps.digest.outputs.sums_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install uv
         run: .github/scripts/install-tool.sh uv
       - name: Set rc versions and pin native packages
+        env:
+          SDK_VERSION: ${{ needs.rc-versions.outputs.sdk }}
+          CORE_VERSION: ${{ needs.rc-versions.outputs.core }}
         run: |
-          sdk_version="${{ needs.rc-versions.outputs.sdk }}"
-          core_version="${{ needs.rc-versions.outputs.core }}"
-          sed -i "0,/^version = \".*\"/s//version = \"${sdk_version}\"/" sdk/python/pyproject.toml
-          sed -i "s/\"bittensor-core>=[^\"]*\"/\"bittensor-core==${core_version}\"/" sdk/python/pyproject.toml
-          grep -q "bittensor-core==${core_version}" sdk/python/pyproject.toml \
+          set -euo pipefail
+          sed -i "0,/^version = \".*\"/s//version = \"${SDK_VERSION}\"/" sdk/python/pyproject.toml
+          sed -i "s/\"bittensor-core>=[^\"]*\"/\"bittensor-core==${CORE_VERSION}\"/" sdk/python/pyproject.toml
+          grep -q "bittensor-core==${CORE_VERSION}" sdk/python/pyproject.toml \
             || { echo "failed to pin bittensor-core in sdk/python/pyproject.toml"; exit 1; }
-          echo "Publishing bittensor-core ${core_version} and bittensor ${sdk_version} to PyPI"
+          echo "Building bittensor-core ${CORE_VERSION} and bittensor ${SDK_VERSION} rc distribution"
       - name: Download bittensor-core wheels
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -756,13 +789,73 @@ jobs:
           path: dist
       - name: Build SDK wheel and sdist
         working-directory: sdk/python
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
         run: >-
           uv build --out-dir ../../dist
           --build-constraints ../../.github/scripts/deploy/sdk-build-requirements.txt --require-hashes
       # The pinned rc core must export every native helper sp_core needs,
       # both installed fresh and as an upgrade over an older published core.
       - name: Check SDK against its minimum bittensor-core
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
         run: .github/scripts/check-sdk-core-floor.sh dist
+      - name: Pin distribution SHA-256 digests
+        id: digest
+        run: |
+          set -euo pipefail
+          rm -f dist/SHA256SUMS
+          test -z "$(cd dist && find . -mindepth 1 ! -type f)"
+          (cd dist && find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum) > SHA256SUMS
+          test -s SHA256SUMS
+          mv SHA256SUMS dist/SHA256SUMS
+          echo "sums_sha256=$(sha256sum dist/SHA256SUMS | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdk-rc-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-sdk-rc:
+    name: Publish SDK rc to PyPI
+    needs: [rc-versions, build-sdk-rc]
+    runs-on: ubuntu-latest
+    environment: testnet
+    timeout-minutes: 30
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Install uv
+        run: .github/scripts/install-tool.sh uv
+      - name: Download built rc distribution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-rc-dist
+          path: dist
+      - name: Verify rc distribution digests
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.build-sdk-rc.outputs.sums_sha256 }}
+        run: |
+          set -euo pipefail
+          test -f dist/SHA256SUMS
+          test -z "$(cd dist && find . -mindepth 1 ! -type f)"
+          actual_sums=$(sha256sum dist/SHA256SUMS | awk '{print $1}')
+          [ "$actual_sums" = "$EXPECTED_SUMS_SHA256" ] \
+            || { echo "::error::dist/SHA256SUMS digest mismatch"; exit 1; }
+          expected_files=$(awk '{print $2}' dist/SHA256SUMS | LC_ALL=C sort)
+          actual_files=$(cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort)
+          [ "$actual_files" = "$expected_files" ] \
+            || { echo "::error::dist/ file set does not match SHA256SUMS"; exit 1; }
+          (cd dist && sha256sum -c SHA256SUMS)
+          rm -f dist/SHA256SUMS
       # PEP 740 provenance: sign every dist with this job's OIDC identity
       # (must match the trusted publisher, so it runs here rather than in
       # build-core-wheels.yml). uv publish uploads the resulting
@@ -804,8 +897,7 @@ jobs:
       - name: Read spec_version
         id: spec
         run: |
-          spec=$(grep -Eo 'spec_version: *[0-9]+' runtime/src/lib.rs | head -n 1 | grep -Eo '[0-9]+')
-          : "${spec:?could not parse spec_version}"
+          spec=$(python3 .github/scripts/check-release-notes.py spec)
           echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
       - name: Decide whether this runtime ships new stable packages
         id: plan
@@ -956,17 +1048,24 @@ jobs:
   #   - Trusted publisher configurations created after September 3, 2026
   #     default to stage-only unless **Allow npm publish** is checked, and
   #     newly created configs expire if unused for 2 days (per package, per
-  #     workflow, per environment). Configure `release-train.yml` right before
-  #     the first publish so it activates within 2 days; for infrequently used
-  #     backup/standalone workflows (`watch-mainnet-release.yml`,
-  #     `publish-ts-stable.yml`), add or re-enable their npmjs.com row right
-  #     before dispatching a manual recovery or standalone publish if unused.
+  #     workflow, per environment). Expired configs cannot simply be re-enabled —
+  #     delete and recreate them on npmjs.com and validate them with a real
+  #     publish within 2 days. Configure `release-train.yml` right before the
+  #     first publish; for infrequently used backup/standalone workflows
+  #     (`watch-mainnet-release.yml`, `publish-ts-stable.yml`), delete and
+  #     recreate their npmjs.com row right before dispatching a recovery or
+  #     standalone publish if expired.
+  #   - Before enabling `ENABLE_NPM_PUBLISH` or `ENABLE_NPM_RC`, run
+  #     `publish-ts-stable.yml` with `dry_run: true` at the candidate commit to
+  #     verify the full 4-platform native matrix, WASM build, and tarball smoke
+  #     tests without entering `mainnet`.
   #   - Shared OIDC identity note: `publish-ts-on-enactment` shares
   #     `environment: mainnet` with `publish-python-on-enactment` (and
   #     `publish-ts-rc` shares `environment: testnet` with `publish-sdk-rc`) so
-  #     every train keeps a single human approval click on `mainnet`. The Python
-  #     jobs run only on protected `main` under that same approval and PyPI
-  #     trust boundary; separating npm into `mainnet-npm` with required
+  #     every train keeps a single human approval click on `mainnet`. All
+  #     Python and TypeScript publishers isolate untrusted build/import code
+  #     into unprivileged jobs before entering `mainnet` or `testnet` on
+  #     protected `main`; separating npm into `mainnet-npm` with required
   #     reviewers would add a second manual approval click per release.
   # ------------------------------------------------------------------
   stable-ts-plan:
@@ -1011,33 +1110,36 @@ jobs:
             : "${chain:?could not read the mainnet spec_version}"
             if [ "$SPEC" -le "$chain" ]; then
               echo "spec $SPEC is not newer than mainnet's $chain; this train skips building TS tarballs (use watch-mainnet-release.yml with retry_target=ts for already-live recovery)."
-            elif python3 .github/scripts/check-ts-release.py \
-                --version "$version" \
-                --repository "$GITHUB_REPOSITORY" \
-                --repository-id "$GITHUB_REPOSITORY_ID" \
-                --environment mainnet \
-                --expected-tag latest \
-                --package-json sdk/bittensor-ts/package.json \
-                --allow-superseded; then
-              echo "::warning::@bittensor/sdk $version is already live or superseded on npm (latest), so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
             else
-              status=$?
-              [ "$status" -eq 1 ] || exit "$status"
-              [ "$ENABLE_NPM_PUBLISH" = "true" ] && needed=true
-              if [ "$ENABLE_NPM_RC" = "true" ]; then
-                # Never ship an RC on `next` if any package already exists at this base version
-                # or already has a strictly newer stable version on `latest` (M1).
-                rc_status=0
-                python3 .github/scripts/check-ts-release.py \
+              .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
+              if python3 .github/scripts/check-ts-release.py \
                   --version "$version" \
+                  --repository "$GITHUB_REPOSITORY" \
+                  --repository-id "$GITHUB_REPOSITORY_ID" \
+                  --environment mainnet \
+                  --expected-tag latest \
                   --package-json sdk/bittensor-ts/package.json \
-                  --rc-eligible || rc_status=$?
-                if [ "$rc_status" -eq 0 ]; then
-                  rc_needed=true
-                elif [ "$rc_status" -eq 1 ]; then
-                  echo "::warning::Skipping npm RC channel for @bittensor/sdk $version (base version exists or a newer stable version is already on latest)."
-                else
-                  exit "$rc_status"
+                  --allow-superseded; then
+                echo "::warning::@bittensor/sdk $version is already live or superseded on npm (latest), so spec $SPEC ships no new TypeScript SDK. Bump sdk/bittensor-ts/package.json version."
+              else
+                status=$?
+                [ "$status" -eq 1 ] || exit "$status"
+                [ "$ENABLE_NPM_PUBLISH" = "true" ] && needed=true
+                if [ "$ENABLE_NPM_RC" = "true" ]; then
+                  # Never ship an RC on `next` if any package already exists at this base version
+                  # or already has a strictly newer stable version on `latest` (M1).
+                  rc_status=0
+                  python3 .github/scripts/check-ts-release.py \
+                    --version "$version" \
+                    --package-json sdk/bittensor-ts/package.json \
+                    --rc-eligible || rc_status=$?
+                  if [ "$rc_status" -eq 0 ]; then
+                    rc_needed=true
+                  elif [ "$rc_status" -eq 1 ]; then
+                    echo "::warning::Skipping npm RC channel for @bittensor/sdk $version (base version exists or a newer stable version is already on latest)."
+                  else
+                    exit "$rc_status"
+                  fi
                 fi
               fi
             fi
@@ -1117,7 +1219,7 @@ jobs:
   relabel-ts-rc:
     name: Label the stable TypeScript SDK tarballs as the rc
     needs: [check-testnet, stable-ts-plan, build-ts-stable]
-    if: needs.stable-ts-plan.outputs.rc_needed == 'true'
+    if: needs.stable-ts-plan.outputs.rc_needed == 'true' && needs.check-testnet.outputs.exact_runtime_match == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1155,8 +1257,13 @@ jobs:
             --version "$RC_VERSION" \
             --expected-manifest-sha256 "$STABLE_MANIFEST_SHA256" \
             --package-json sdk/bittensor-ts/package.json
-          manifest_sha256=$(sha256sum rc-ts-dist/manifest.json | awk '{print $1}')
-          jq -r '.packages[] | "\(.sha256)  rc-ts-dist/\(.filename)"' rc-ts-dist/manifest.json | sha256sum -c -
+          manifest_sha256=$(node .github/scripts/ts-dist-lib.cjs sha256 rc-ts-dist/manifest.json)
+          node .github/scripts/ts-dist-lib.cjs verify-manifest \
+            --dist-dir rc-ts-dist \
+            --expected-version "$RC_VERSION" \
+            --expected-manifest-sha256 "$manifest_sha256" \
+            --package-json sdk/bittensor-ts/package.json \
+            --skip-tarball-inspect >/dev/null
           echo "manifest_sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -1171,7 +1278,7 @@ jobs:
   publish-ts-rc:
     name: Publish TypeScript SDK rc to npm
     needs: [stable-ts-plan, relabel-ts-rc]
-    if: vars.ENABLE_NPM_RC == 'true' && needs.stable-ts-plan.outputs.rc_needed == 'true'
+    if: vars.ENABLE_NPM_RC == 'true' && needs.stable-ts-plan.outputs.rc_needed == 'true' && needs.relabel-ts-rc.result == 'success'
     runs-on: ubuntu-latest
     concurrency:
       group: testnet-ts-npm
@@ -1215,6 +1322,7 @@ jobs:
           BASE_VERSION: ${{ needs.stable-ts-plan.outputs.version }}
         run: |
           set -euo pipefail
+          .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
           status=0
           python3 .github/scripts/check-ts-release.py \
             --version "$BASE_VERSION" \
@@ -1867,7 +1975,8 @@ jobs:
     # platform packages) need a one-time `0.0.0-placeholder.0` publish (`--tag
     # placeholder`) plus a trusted-publisher row for release-train.yml on the
     # `mainnet` environment (check **Allow npm publish**; configs expire if
-    # unused for 2 days).
+    # unused for 2 days and must be deleted, recreated, and validated with a
+    # publish within 2 days).
     environment: mainnet
     timeout-minutes: 360
     # No concurrency lock on this job (matching publish-python-on-enactment):
@@ -1938,6 +2047,7 @@ jobs:
             exit 0
           fi
           version=$(jq -er '.version' <<<"$pkg_info")
+          .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
           should_upload=true
           if python3 .github/scripts/check-ts-release.py \
               --version "$version" \
@@ -1963,12 +2073,12 @@ jobs:
         if: steps.state.outputs.should_upload == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUILD_JOB: Attest the stable TypeScript SDK distribution
           SPEC: ${{ needs.build.outputs.spec_version }}
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
           source .github/scripts/gh-api-retry.sh
+          BUILD_JOB="$TS_TRAIN_ATTEST_JOB"
           for attempt in $(seq 1 150); do
             jobs_json=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100") \
               || jobs_json=""
@@ -1982,9 +2092,9 @@ jobs:
                 exit 0
                 ;;
               "completed skipped")
-                failed_upstream=$(jq -r "${JQ_PAGES} "'
+                failed_upstream=$(jq -r --arg upstream_re "$TS_TRAIN_UPSTREAM_PREFIXES" "${JQ_PAGES} "'
                   [pages | .jobs[]?
-                    | select(.name | test("^(Plan stable TypeScript for this runtime|Build the stable TypeScript SDK distribution|Build bittensor-ts native addons|Linux linux-|macOS darwin-)"))
+                    | select(.name | test($upstream_re))
                     | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
                     | "\(.name)=\(.conclusion)"] | join(", ")' <<<"${jobs_json:-[]}")
                 if [ -n "$failed_upstream" ]; then
@@ -2039,7 +2149,7 @@ jobs:
         run: |
           set -euo pipefail
           .github/scripts/gh-api-retry.sh --verify-manifest-attestation ts-dist/manifest.json "$GITHUB_SHA"
-          echo "manifest_sha256=$(sha256sum ts-dist/manifest.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "manifest_sha256=$(node .github/scripts/ts-dist-lib.cjs sha256 ts-dist/manifest.json)" >> "$GITHUB_OUTPUT"
 
       - name: Acquire npm publish turn
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'

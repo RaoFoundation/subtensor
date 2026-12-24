@@ -107,10 +107,10 @@
   "module": "dist/index.mjs",
   "dependencies": {
     "ethers": "6.16.0",
-    "ws": "8.23.2"
+    "ws": "8.23.4"
   },
   "overrides": {
-    "ws": "8.23.2"
+    "ws": "8.23.4"
   },
   "browser": "dist/browser.mjs"
 }

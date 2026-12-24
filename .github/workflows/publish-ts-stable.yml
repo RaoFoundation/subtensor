@@ -16,16 +16,22 @@ name: Publish stable TypeScript
 #     `watch-mainnet-release.yml`, and `publish-ts-stable.yml`.
 #   - Trusted publisher configurations created after September 3, 2026 default
 #     to stage-only unless **Allow npm publish** is checked, and newly created
-#     configs expire if no publish uses them within 2 days. Because standalone
-#     and watcher backup publishers run infrequently, add or re-enable their
-#     npmjs.com trusted-publisher row right before dispatching a manual publish
-#     or recovery if it expired unused.
+#     configs expire if no publish uses them within 2 days. Expired configs
+#     cannot simply be re-enabled — delete and recreate them on npmjs.com right
+#     before dispatching a manual publish or recovery so they are validated by
+#     a real publish within 2 days.
+#   - Before enabling `ENABLE_NPM_PUBLISH` (or publishing a new version), run
+#     this workflow with `dry_run: true` at the candidate commit to validate
+#     the 4-platform native matrix, WASM build, and tarball smoke tests end to
+#     end without entering `mainnet`.
 #   - Shared OIDC identity note: `release-train.yml` and
 #     `watch-mainnet-release.yml` share `environment: mainnet` with the Python
-#     PyPI publishers (which also run on protected `main` under the same human
-#     approval) to preserve the single-approval mainnet release design. A
-#     dedicated `mainnet-npm` environment with required reviewers would isolate
-#     npm OIDC claims from Python jobs at the cost of a second manual approval.
+#     PyPI publishers (which isolate all untrusted build/import code into
+#     unprivileged jobs before entering `mainnet` on protected `main` under the
+#     same human approval) to preserve the single-approval mainnet release
+#     design. A dedicated `mainnet-npm` environment with required reviewers
+#     would isolate npm OIDC claims from Python jobs at the cost of a second
+#     manual approval.
 #
 # Use `dry_run: true` to run the full 4-platform native matrix, WASM build,
 # tarball packing, and clean-tarball smoke test without entering `mainnet`.
@@ -71,6 +77,7 @@ jobs:
 
           already=false
           if [ "$DRY_RUN" != "true" ]; then
+            .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography
             # L6: --reject-older fails fast before building 4 native addons if npm latest is newer.
             if python3 .github/scripts/check-ts-release.py \
                 --version "$version" \

@@ -96,7 +96,7 @@ function main() {
       workflowCommit: inputManifest.workflowCommit,
       packages: outPackages,
     })
-    commitStagedFiles(stageOutDir, outDir, outPackages.map((e) => e.filename))
+    commitStagedFiles(stageOutDir, outDir, outPackages.map((e) => e.filename), targets)
   } finally {
     fs.rmSync(stageRoot, { recursive: true, force: true })
   }

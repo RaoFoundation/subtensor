@@ -62,13 +62,10 @@ function resolveSdkScript(esbuildFrom, scriptName) {
 
 function findNodeFiles(dir) {
   if (!fs.existsSync(dir)) return []
-  const out = []
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, e.name)
-    if (e.isDirectory()) out.push(...findNodeFiles(full))
-    else if (e.name.endsWith('.node')) out.push(full)
-  }
-  return out
+  return fs.readdirSync(dir, { recursive: true })
+    .map(String)
+    .filter((rel) => rel.endsWith('.node'))
+    .map((rel) => path.join(dir, rel))
 }
 
 function runCommandAsync(command, args, options) {
@@ -253,6 +250,31 @@ assertNativeCapabilities({ native, expectPq: ${JSON.stringify(expectPq)} })
   }
 }
 
+async function runAddonFreeBrowserImportTest(distDir, mainEntry, manifest) {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-browser-only-'))
+  try {
+    await installFromLocalRegistry(
+      projectDir, distDir, manifest, false,
+      ['--omit=optional', path.join(distDir, mainEntry.filename)],
+      'browser-only-smoke',
+    )
+    assert.deepEqual(findNodeFiles(path.join(projectDir, 'node_modules', '@bittensor')), [])
+    const checkScript = `
+import assert from 'node:assert/strict'
+import * as browser from '@bittensor/sdk/browser'
+assert.equal(typeof browser.initBrowser, 'function')
+assert.equal(typeof browser.evaluatePolicy, 'function')
+assert.equal(typeof browser.Keypair, 'function')
+`
+    // L10: verify addon-free import works both with `--conditions=browser` AND in plain Node (SSR).
+    execFileSync(process.execPath, ['--conditions=browser', '--input-type=module', '-e', checkScript], { cwd: projectDir, stdio: 'inherit' })
+    execFileSync(process.execPath, ['--input-type=module', '-e', checkScript], { cwd: projectDir, stdio: 'inherit' })
+    console.log('addon-free @bittensor/sdk/browser import check passed (with and without --conditions=browser)')
+  } finally {
+    fs.rmSync(projectDir, { recursive: true, force: true })
+  }
+}
+
 function assertVersionMismatchGuard(consumerDir, platPkgDir, expectedVersion, cleanNodeEnv) {
   // H1: walk the full cause/errors chain because @napi-rs/cli@3.7.2 nests loadErrors under error.cause.
   const platPkgJson = path.join(platPkgDir, 'package.json')
@@ -355,6 +377,7 @@ console.log('clean-tarball Node ESM smoke passed:', { binding: BINDING_VERSION }
     execFileSync(process.execPath, [esm], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
 
     if (!args['skip-browser']) {
+      await runAddonFreeBrowserImportTest(distDir, mainEntry, manifest)
       const esbuild = require(args['esbuild-from'] ? require.resolve('esbuild', { paths: [path.resolve(args['esbuild-from'])] }) : require.resolve('esbuild'))
       await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk', 'main')
       await runBrowserSmokeForSpecifier(consumerDir, opaqueMetadataHex, esbuild, browserLib, '@bittensor/sdk/browser', 'browser-subpath')

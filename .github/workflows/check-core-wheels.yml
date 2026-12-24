@@ -80,7 +80,12 @@ jobs:
         run: |
           set -euo pipefail
           inputs=$(python3 .github/scripts/sdk-build-key.py wheel)
-          workflows=$(cat .github/workflows/build-core-wheels.yml .github/workflows/check-core-wheels.yml .github/scripts/target-source-mtimes.py | sha256sum | cut -c1-16)
+          workflows=$(
+            {
+              cat .github/workflows/build-core-wheels.yml .github/workflows/check-core-wheels.yml .github/scripts/target-source-mtimes.py .github/scripts/run-in-manylinux.sh .github/scripts/install-rust-toolchain.sh
+              jq -r '.targets[] | select(.os[0] == "linux") | "\(.platformArchABI)=\(.manylinuxImage)"' .github/scripts/ts-targets.json | LC_ALL=C sort
+            } | sha256sum | cut -c1-16
+          )
           echo "marker=core-wheel-built-v1-${inputs#bittensor-core-wheel-v1-}-$workflows" >> "$GITHUB_OUTPUT"
 
   wheels:

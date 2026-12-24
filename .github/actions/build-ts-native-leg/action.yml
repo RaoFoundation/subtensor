@@ -37,6 +37,7 @@ runs:
           echo "triple=$(jq -er '.triple' <<<"$meta")"
           echo "elf_floors=$(jq -r '.elfFloors // ""' <<<"$meta")"
           echo "macho_arch=$(jq -r '.machoArch // ""' <<<"$meta")"
+          echo "macos_deployment_target=$(jq -er '.macosDeploymentTarget' "$RUNNER_TEMP/ts-native-scripts/ts-targets.json")"
           echo "pq_prover=$(jq -er '.pqProver | tostring' <<<"$meta")"
         } >> "$GITHUB_OUTPUT"
 
@@ -54,7 +55,7 @@ runs:
         PLATFORM_ABI: ${{ inputs.platform-abi }}
         EMIT_BINDINGS: ${{ inputs.emit-bindings }}
         PQ_PROVER: ${{ steps.target.outputs.pq_prover }}
-        MACOSX_DEPLOYMENT_TARGET: "11.0"
+        MACOSX_DEPLOYMENT_TARGET: ${{ steps.target.outputs.macos_deployment_target }}
         CARGO_INCREMENTAL: "0"
         CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
         CARGO_PROFILE_RELEASE_STRIP: "symbols"
@@ -105,6 +106,7 @@ runs:
         PLATFORM_ABI: ${{ inputs.platform-abi }}
         ELF_FLOORS: ${{ steps.target.outputs.elf_floors }}
         MACHO_ARCH: ${{ steps.target.outputs.macho_arch }}
+        MACOSX_DEPLOYMENT_TARGET: ${{ steps.target.outputs.macos_deployment_target }}
         PQ_PROVER: ${{ steps.target.outputs.pq_prover }}
         EMIT_BINDINGS: ${{ inputs.emit-bindings }}
       run: |
@@ -117,7 +119,7 @@ runs:
           echo "sha256=$(sha256sum "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
         else
           [ "$MACHO_ARCH" != "x86_64" ] || [ "$(node -p process.arch)" = "x64" ] || { echo "::error::expected x64 Node for darwin-x64 Rosetta test"; exit 1; }
-          "$RUNNER_TEMP/ts-native-scripts/verify-ts-native.sh" macho "$addon" "$MACHO_ARCH" 11.0 "$PQ_PROVER" "$cap_helper" true
+          "$RUNNER_TEMP/ts-native-scripts/verify-ts-native.sh" macho "$addon" "$MACHO_ARCH" "$MACOSX_DEPLOYMENT_TARGET" "$PQ_PROVER" "$cap_helper" true
           echo "sha256=$(shasum -a 256 "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           if [ "$EMIT_BINDINGS" = "true" ]; then
             echo "native_cjs_sha256=$(shasum -a 256 ts-bindings-out/native.cjs | awk '{print $1}')" >> "$GITHUB_OUTPUT"

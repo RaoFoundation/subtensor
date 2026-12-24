@@ -57,6 +57,111 @@ def _require_equal(actual: object, expected: object, name: str) -> None:
         raise ValidationError(f"{name} is {actual!r}, expected {expected!r}")
 
 
+def _verify_identity(
+    *,
+    wasm: bytes,
+    pending: dict[str, Any] | None,
+    deployment: dict[str, Any] | None,
+    digest: dict[str, Any],
+    manifest: dict[str, Any] | None,
+    expected_spec: int,
+    expected_commit: str,
+    code_hash: str,
+) -> dict[str, object]:
+    if pending is None and deployment is None:
+        raise ValidationError("release assets missing pending-release.json and deployment.json")
+    if pending is not None:
+        _require_equal(
+            pending.get("expected_spec_version"),
+            expected_spec,
+            "pending release spec_version",
+        )
+        _require_equal(pending.get("commit"), expected_commit, "pending release commit")
+    if deployment is not None:
+        _require_equal(deployment.get("spec_version"), expected_spec, "deployment spec_version")
+        _require_equal(deployment.get("commit"), expected_commit, "deployment commit")
+        _require_equal(
+            _hash(str(deployment.get("code_hash", "")), "deployment code hash"),
+            code_hash,
+            "deployment code hash",
+        )
+
+    wasm_sha256 = hashlib.sha256(wasm).hexdigest()
+    wasm_code_hash = hashlib.blake2b(wasm, digest_size=32).hexdigest()
+    _require_equal(wasm_code_hash, code_hash, "runtime code hash")
+    _require_equal(
+        _hash(str(digest.get("sha256", "")), "srtool sha256"),
+        wasm_sha256,
+        "srtool sha256",
+    )
+
+    if manifest is not None:
+        _require_equal(manifest.get("spec_version"), expected_spec, "manifest spec_version")
+        _require_equal(manifest.get("commit"), expected_commit, "manifest commit")
+        _require_equal(
+            _hash(str(manifest.get("wasm_sha256", "")), "manifest wasm_sha256"),
+            wasm_sha256,
+            "manifest wasm_sha256",
+        )
+
+    return {
+        "spec_version": expected_spec,
+        "commit": expected_commit,
+        "code_hash": f"0x{wasm_code_hash}",
+        "wasm_sha256": wasm_sha256,
+    }
+
+
+def verify_release_dir(
+    release_dir: Path,
+    *,
+    expected_spec: int,
+    expected_commit: str,
+    expected_code_hash: str,
+) -> dict[str, object]:
+    """Validate downloaded finalized GitHub release assets against the finalized on-chain runtime."""
+    if expected_spec < 0:
+        raise ValidationError("expected spec_version must be non-negative")
+    if SHA_RE.fullmatch(expected_commit) is None:
+        raise ValidationError("expected commit must be a lowercase 40-byte Git SHA")
+    code_hash = _hash(expected_code_hash, "expected code hash")
+
+    def read_file(name: str, limit: int, *, required: bool = True) -> bytes | None:
+        path = release_dir / name
+        if not path.is_file():
+            if required:
+                raise ValidationError(f"release assets missing {name}")
+            return None
+        size = path.stat().st_size
+        if not 0 < size <= limit:
+            raise ValidationError(f"{name} has an invalid size")
+        try:
+            with path.open("rb") as fh:
+                return _read_bounded(fh, limit, label=name)
+        except (OSError, ValueError) as error:
+            raise ValidationError(str(error)) from error
+
+    wasm = read_file("subtensor.wasm", MAX_WASM_SIZE)
+    assert wasm is not None
+    digest = _object(read_file("subtensor-digest.json", MAX_JSON_SIZE) or b"", "subtensor-digest.json")
+    pending_raw = read_file("pending-release.json", MAX_JSON_SIZE, required=False)
+    pending = _object(pending_raw, "pending-release.json") if pending_raw is not None else None
+    deployment_raw = read_file("deployment.json", MAX_JSON_SIZE, required=False)
+    deployment = _object(deployment_raw, "deployment.json") if deployment_raw is not None else None
+    manifest_raw = read_file("upgrade-manifest.json", MAX_JSON_SIZE, required=False)
+    manifest = _object(manifest_raw, "upgrade-manifest.json") if manifest_raw is not None else None
+    return _verify_identity(
+        wasm=wasm,
+        pending=pending,
+        deployment=deployment,
+        digest=digest,
+        manifest=manifest,
+        expected_spec=expected_spec,
+        expected_commit=expected_commit,
+        code_hash=code_hash,
+    )
+
+
 def verify_archive(
     archive: Path,
     *,
@@ -125,52 +230,44 @@ def verify_archive(
             read_member(files["upgrade-manifest.json"], MAX_JSON_SIZE), "upgrade-manifest.json"
         )
 
-    _require_equal(
-        pending.get("expected_spec_version"),
-        expected_spec,
-        "pending release spec_version",
+    return _verify_identity(
+        wasm=wasm,
+        pending=pending,
+        deployment=None,
+        digest=digest,
+        manifest=manifest,
+        expected_spec=expected_spec,
+        expected_commit=expected_commit,
+        code_hash=code_hash,
     )
-    _require_equal(pending.get("commit"), expected_commit, "pending release commit")
-
-    wasm_sha256 = hashlib.sha256(wasm).hexdigest()
-    wasm_code_hash = hashlib.blake2b(wasm, digest_size=32).hexdigest()
-    _require_equal(wasm_code_hash, code_hash, "runtime code hash")
-    _require_equal(
-        _hash(str(digest.get("sha256", "")), "srtool sha256"),
-        wasm_sha256,
-        "srtool sha256",
-    )
-
-    _require_equal(manifest.get("spec_version"), expected_spec, "manifest spec_version")
-    _require_equal(manifest.get("commit"), expected_commit, "manifest commit")
-    _require_equal(
-        _hash(str(manifest.get("wasm_sha256", "")), "manifest wasm_sha256"),
-        wasm_sha256,
-        "manifest wasm_sha256",
-    )
-
-    return {
-        "spec_version": expected_spec,
-        "commit": expected_commit,
-        "code_hash": f"0x{wasm_code_hash}",
-        "wasm_sha256": wasm_sha256,
-    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("archive", type=Path)
+    parser.add_argument("archive", nargs="?", type=Path)
+    parser.add_argument("--release-dir", type=Path, default=None)
     parser.add_argument("--spec", type=int, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--code-hash", required=True)
     arguments = parser.parse_args()
+    if bool(arguments.archive) == bool(arguments.release_dir):
+        print("specify exactly one of archive or --release-dir", file=sys.stderr)
+        return 2
     try:
-        result = verify_archive(
-            arguments.archive,
-            expected_spec=arguments.spec,
-            expected_commit=arguments.commit,
-            expected_code_hash=arguments.code_hash,
-        )
+        if arguments.release_dir is not None:
+            result = verify_release_dir(
+                arguments.release_dir,
+                expected_spec=arguments.spec,
+                expected_commit=arguments.commit,
+                expected_code_hash=arguments.code_hash,
+            )
+        else:
+            result = verify_archive(
+                arguments.archive,
+                expected_spec=arguments.spec,
+                expected_commit=arguments.commit,
+                expected_code_hash=arguments.code_hash,
+            )
     except ValidationError as error:
         print(f"invalid release artifact: {error}", file=sys.stderr)
         return 1

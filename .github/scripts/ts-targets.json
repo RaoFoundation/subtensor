@@ -1,6 +1,8 @@
 {
   "repositoryUrl": "git+https://github.com/RaoFoundation/subtensor.git",
+  "macosDeploymentTarget": "11.0",
   "maxTarballBytes": 134217728,
+  "maxDistributionBytes": 402653184,
   "targets": [
     {
       "triple": "x86_64-unknown-linux-gnu",

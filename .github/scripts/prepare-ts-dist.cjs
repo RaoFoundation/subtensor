@@ -140,7 +140,7 @@ function main() {
       workflowCommit: values['workflow-commit'],
       packages: manifestEntries,
     })
-    commitStagedFiles(stageOutDir, outDir, manifestEntries.map((e) => e.filename))
+    commitStagedFiles(stageOutDir, outDir, manifestEntries.map((e) => e.filename), targets)
     for (const e of manifestEntries) {
       console.log(`packed ${e.name}@${e.version} -> ${e.filename} (${(e.bytes / 1048576).toFixed(2)} MiB)`)
     }

@@ -1053,11 +1053,7 @@ jobs:
         run: npm --prefix sdk/bittensor-ts ci --ignore-scripts
 
       - name: Ensure Python release test dependencies (cryptography, PyYAML)
-        run: |
-          if ! python3 -c 'import cryptography, yaml' 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends python3-cryptography python3-yaml
-          fi
+        run: .github/scripts/gh-api-retry.sh --ensure-python-modules cryptography yaml
 
       - name: Test release tooling
         run: |

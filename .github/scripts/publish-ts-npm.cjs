@@ -7,15 +7,11 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { parseArgs } = require('node:util')
 const {
-  COMMIT_RE, SHA256_RE, createIsolatedNpmContext, isPrereleaseSemver,
-  isSemverGte, isStrictSemver, resolveTargets, sha256File, verifyManifestAndTarballs,
+  COMMIT_RE, SHA256_RE, createIsolatedNpmContext, isSemverGte, isStrictSemver,
+  resolveTargets, sha256File, validatePublishArgs, verifyManifestAndTarballs,
 } = require('./ts-dist-lib.cjs')
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
-const TAG_RE = /^[A-Za-z0-9._-]+$/
-const REPO_ID_RE = /^[0-9]+$/
-// L8 + L11: npm refuses dist-tags that parse as valid SemVer versions or SemVer ranges (`v1.4`, `1.2.3`, `1.x`, `x`).
-const SEMVER_LIKE_TAG_RE = /^v?(?:x(?:\.(?:x|\d+)){0,2}|\d+(?:\.(?:\d+|x)){0,2}(?:[-+].*)?)$/i
 
 function parseIntOption(raw, name, min) {
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) throw new Error(`Invalid --${name}: ${JSON.stringify(raw)} (expected integer >= ${min})`)
@@ -58,29 +54,29 @@ function parseCli(argv) {
   })
   const expectedVersion = values['expected-version']
   if (!values['dist-dir'] || !expectedVersion) throw new Error('Usage: publish-ts-npm.cjs --dist-dir DIR --expected-version VER [...]')
-  if (!isStrictSemver(expectedVersion)) throw new Error(`--expected-version must be valid SemVer 2.0.0 (got ${expectedVersion})`)
-  const isPrerelease = isPrereleaseSemver(expectedVersion)
-  const tag = isPrerelease ? values.tag : (values.tag ?? 'latest')
-  if (!tag || !TAG_RE.test(tag) || SEMVER_LIKE_TAG_RE.test(tag) || (isPrerelease && tag === 'latest')) {
-    throw new Error(`Invalid or disallowed --tag ${JSON.stringify(tag)} for ${expectedVersion}`)
-  }
+  // L5: propagate --python-bin to ts-dist-lib.cjs helpers before delegating validation.
+  process.env.PYTHON_BIN = values['python-bin']
+  // L3: delegate version, dist-tag, registry URL, environment default, and repository-id validation to check-ts-release.py.
+  const validated = validatePublishArgs({
+    version: expectedVersion,
+    tag: values.tag ?? null,
+    registry: values.registry,
+    environment: values.environment ?? null,
+    repositoryId: values['repository-id'] ?? null,
+  })
   if (values['expected-manifest-sha256'] != null && !SHA256_RE.test(values['expected-manifest-sha256'])) throw new Error('Invalid --expected-manifest-sha256')
   if (values['expected-source-commit'] != null && !COMMIT_RE.test(values['expected-source-commit'])) throw new Error('Invalid --expected-source-commit')
-  if (values['repository-id'] != null && !REPO_ID_RE.test(values['repository-id'])) throw new Error(`Invalid --repository-id: ${values['repository-id']}`)
   const expectedCommits = values['expected-commit'] ?? []
   for (const c of expectedCommits) if (!COMMIT_RE.test(c)) throw new Error(`Invalid --expected-commit: ${c}`)
-  const parsedReg = new URL(values.registry)
-  if (parsedReg.protocol !== 'https:' && !(parsedReg.protocol === 'http:' && (parsedReg.hostname === '127.0.0.1' || parsedReg.hostname === 'localhost'))) {
-    throw new Error(`Refusing non-HTTPS npm registry: ${values.registry}`)
-  }
   return {
     distDir: path.resolve(values['dist-dir']), expectedVersion,
+    isPrerelease: validated.isPrerelease,
     expectedManifestSha256: values['expected-manifest-sha256'] ?? null,
     expectedSourceCommit: values['expected-source-commit'] ?? null,
     expectedCommits, expectedRef: values['expected-ref'], packageJson: values['package-json'] ?? null,
-    tag, registry: values.registry.replace(/\/+$/, ''), repository: values.repository,
+    tag: validated.tag, registry: validated.registry, repository: values.repository,
     repositoryId: values['repository-id'] ?? null,
-    environment: values.environment ?? (isPrerelease ? 'testnet' : 'mainnet'),
+    environment: validated.environment,
     allowedWorkflows: values['allowed-workflow'] ?? [], npmBin: values['npm-bin'], pythonBin: values['python-bin'],
     conflictRetries: parseIntOption(values['conflict-retries'], 'conflict-retries', 1),
     conflictRetryMs: parseIntOption(values['conflict-retry-ms'], 'conflict-retry-ms', 0),
@@ -118,7 +114,7 @@ function runPreflight(args, { onlyPackage = null, expectPublished = false } = {}
     ...(expectPublished ? ['--expect-published'] : []),
     ...(args.deadline != null ? ['--deadline', String(args.deadline)] : []),
     ...args.allowedWorkflows.flatMap((w) => ['--workflow', w]),
-    ...(isPrereleaseSemver(args.expectedVersion) ? ['--allow-prerelease'] : []),
+    ...(args.isPrerelease ? ['--allow-prerelease'] : []),
     ...args.expectedCommits.flatMap((c) => ['--expected-commit', c]),
   ], { encoding: 'utf8', timeout: remainingTimeoutMs(args.deadline, 300_000) })
   if (res.error) throw res.error

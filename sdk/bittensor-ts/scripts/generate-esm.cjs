@@ -9,9 +9,9 @@ const root = join(__dirname, '..')
 const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
 function generate(entry) {
-  const cjsPath = join(root, 'dist', `${entry}.js`)
+  const srcPath = join(root, 'src', `${entry}.ts`)
   const esmPath = join(root, 'dist', `${entry}.mjs`)
-  const names = collectModuleExports(cjsPath, ts)
+  const names = collectModuleExports(srcPath, ts)
   names.delete('default')
 
   const sorted = [...names].sort()

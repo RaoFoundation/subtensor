@@ -52,7 +52,7 @@ rm -f sdk/bittensor-ts/*.node
 prepare_args=(--sdk-dir sdk/bittensor-ts --native-dir "$native_dir" --out-dir "$out_dir" --license LICENSE --version "$TS_VERSION" --source-commit "$SOURCE_COMMIT")
 [ -n "${WORKFLOW_COMMIT:-}" ] && prepare_args+=(--workflow-commit "$WORKFLOW_COMMIT")
 node "$scripts_dir/prepare-ts-dist.cjs" "${prepare_args[@]}"
-manifest_sha256=$(sha256sum "${out_dir}/manifest.json" | awk '{print $1}')
+manifest_sha256=$(node "$scripts_dir/ts-dist-lib.cjs" sha256 "${out_dir}/manifest.json")
 
 # 6. Smoke-test clean consumer install (Node + nested-route browser + local registry).
 node "$scripts_dir/smoke-test-ts-tarballs.cjs" \
@@ -64,19 +64,22 @@ rm -f sdk/bittensor-ts/*.node sdk/bittensor-ts/native.cjs sdk/bittensor-ts/nativ
 rm -rf sdk/bittensor-ts/dist sdk/bittensor-ts/node_modules/@bittensor
 extract_tmp=$(mktemp -d)
 trap 'rm -rf "$extract_tmp"' EXIT
-python3 "$scripts_dir/ts-archive.py" extract-tar "${out_dir}/bittensor-sdk-${TS_VERSION}.tgz" "$extract_tmp/main"
+main_tgz=$(jq -er '.packages[] | select(.name == "@bittensor/sdk") | .filename' "${out_dir}/manifest.json")
+linux_tgz=$(jq -er '.packages[] | select(.platformArchABI == "linux-x64-gnu") | .filename' "${out_dir}/manifest.json")
+python3 "$scripts_dir/ts-archive.py" extract-tar "${out_dir}/${main_tgz}" "$extract_tmp/main"
 cp -R "$extract_tmp/main/package/dist" sdk/bittensor-ts/dist
 cp "$extract_tmp/main/package/native.cjs" "$extract_tmp/main/package/native.generated.d.ts" sdk/bittensor-ts/
-python3 "$scripts_dir/ts-archive.py" extract-tar "${out_dir}/bittensor-sdk-linux-x64-gnu-${TS_VERSION}.tgz" "$extract_tmp/plat"
+python3 "$scripts_dir/ts-archive.py" extract-tar "${out_dir}/${linux_tgz}" "$extract_tmp/plat"
 mkdir -p sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
 cp -R "$extract_tmp/plat/package/." sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu/
 test -z "$(find sdk/bittensor-ts -maxdepth 1 -name '*.node')"
 node --test sdk/bittensor-ts/test/*.test.cjs
 
-# 8. Re-verify manifest.json and all 5 tarballs immediately before upload.
-[ "$(sha256sum "${out_dir}/manifest.json" | awk '{print $1}')" = "$manifest_sha256" ] \
-  || { echo "::error::${out_dir}/manifest.json changed before upload"; exit 1; }
-jq -r --arg d "$out_dir" '.packages[] | "\(.sha256)  \($d)/\(.filename)"' "${out_dir}/manifest.json" | sha256sum -c -
+# 8. Re-verify manifest.json and all 5 tarballs via ts-dist-lib.cjs before upload (L8).
+node "$scripts_dir/ts-dist-lib.cjs" verify-manifest \
+  --dist-dir "$out_dir" --expected-version "$TS_VERSION" \
+  --expected-manifest-sha256 "$manifest_sha256" --expected-source-commit "$SOURCE_COMMIT" \
+  --package-json sdk/bittensor-ts/package.json --expect-license --skip-tarball-inspect >/dev/null
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   echo "manifest_sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
 fi

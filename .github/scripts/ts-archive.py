@@ -8,8 +8,16 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
+_CATALOG = json.loads((SCRIPTS_DIR / "ts-targets.json").read_text(encoding="utf-8"))
+MAX_TARBALL_BYTES = int(_CATALOG["maxTarballBytes"])
+MAX_DIST_BYTES = int(_CATALOG["maxDistributionBytes"])
+EXPECTED_DIST_TARBALLS = len(_CATALOG["targets"]) + 1
+
 MAX_MEMBER, MAX_TOTAL, CHUNK = 256 * 1024 * 1024, 512 * 1024 * 1024, 65536
 MAX_ZIP_MEMBER, MAX_ZIP_TOTAL = MAX_MEMBER, MAX_TOTAL
+MAX_ENTRIES = 10_000
+MAX_FILENAME_BYTES = 1024 * 1024
 
 
 def copy_bounded(
@@ -44,19 +52,29 @@ def validate_flat_zip(
     *,
     max_member: int = MAX_ZIP_MEMBER,
     max_total: int = MAX_ZIP_TOTAL,
+    max_entries: int = MAX_ENTRIES,
+    max_filename_bytes: int = MAX_FILENAME_BYTES,
     allow_dirs: bool = False,
     reject_names: tuple[str, ...] = (),
 ) -> dict[str, zipfile.ZipInfo]:
-    """Validate a flat zip archive (no subdirectories, symlinks, duplicates, or size overflows)."""
+    """Validate a flat zip archive (no subdirectories, symlinks, duplicates, or count/name/size overflows)."""
     files: dict[str, zipfile.ZipInfo] = {}
     rejected = {n.lower() for n in reject_names}
     total = 0
+    entries = 0
+    filename_bytes = 0
     for info in zf.infolist():
+        entries += 1
+        if entries > max_entries:
+            raise ValueError(f"Zip entry count exceeds limit ({max_entries})")
+        name = info.filename
+        filename_bytes += len(name.encode("utf-8", errors="surrogateescape"))
+        if filename_bytes > max_filename_bytes:
+            raise ValueError(f"Zip encoded filename bytes exceed limit ({max_filename_bytes})")
         if info.is_dir():
             if allow_dirs:
                 continue
-            raise ValueError(f"Refusing unsafe/duplicate zip entry: {info.filename!r}")
-        name = info.filename
+            raise ValueError(f"Refusing unsafe/duplicate zip entry: {name!r}")
         if (
             stat.S_ISLNK(info.external_attr >> 16)
             or "/" in name
@@ -74,14 +92,44 @@ def validate_flat_zip(
     return files
 
 
+def validate_strict_ts_dist_zip(files: dict[str, zipfile.ZipInfo]) -> None:
+    """Enforce closed TS distribution ZIP layout (manifest.json + exact 5 tarballs within shared limits)."""
+    if "manifest.json" not in files:
+        raise ValueError("TS distribution zip missing manifest.json")
+    tgzs = [name for name in files if name != "manifest.json"]
+    if len(tgzs) != EXPECTED_DIST_TARBALLS or any(not name.endswith(".tgz") for name in tgzs):
+        raise ValueError(
+            f"TS distribution zip must contain manifest.json plus exactly {EXPECTED_DIST_TARBALLS} .tgz files, "
+            f"got {sorted(files)}"
+        )
+    if files["manifest.json"].file_size > 1024 * 1024:
+        raise ValueError("TS distribution manifest.json exceeds size limit")
+    total_tgz = 0
+    for name in tgzs:
+        sz = files[name].file_size
+        if sz > MAX_TARBALL_BYTES:
+            raise ValueError(f"TS distribution tarball {name!r} exceeds size limit ({MAX_TARBALL_BYTES} bytes)")
+        total_tgz += sz
+    if total_tgz > MAX_DIST_BYTES:
+        raise ValueError(f"TS distribution total size ({total_tgz} bytes) exceeds limit ({MAX_DIST_BYTES} bytes)")
+
+
 def _iter_validated_tar(tf: tarfile.TarFile, base: str) -> Iterator[tuple[tarfile.TarInfo, str]]:
     """Lazily stream and validate tar headers so oversized/unsafe entries abort before decompression."""
     seen: set[str] = set()
     total = 0
+    entries = 0
+    filename_bytes = 0
     while (m := tf.next()) is not None:
-        if m.issym() or m.islnk() or not (m.isreg() or m.isdir()):
-            raise ValueError(f"Refusing non-regular tar entry in {base}: {m.name}")
+        entries += 1
+        if entries > MAX_ENTRIES:
+            raise ValueError(f"Tar entry count in {base} exceeds limit ({MAX_ENTRIES})")
         raw = m.name
+        filename_bytes += len(raw.encode("utf-8", errors="surrogateescape"))
+        if filename_bytes > MAX_FILENAME_BYTES:
+            raise ValueError(f"Tar encoded filename bytes in {base} exceed limit ({MAX_FILENAME_BYTES})")
+        if m.issym() or m.islnk() or not (m.isreg() or m.isdir()):
+            raise ValueError(f"Refusing non-regular tar entry in {base}: {raw}")
         if raw.startswith("/") or "\\" in raw or "\x00" in raw:
             raise ValueError(f"Refusing unsafe tar path in {base}: {raw}")
         segs = [s for s in raw.removeprefix("./").rstrip("/").split("/") if s]
@@ -94,7 +142,7 @@ def _iter_validated_tar(tf: tarfile.TarFile, base: str) -> Iterator[tuple[tarfil
             raise ValueError(f"Refusing duplicate tar entry in {base}: {norm}")
         if m.isreg():
             if m.size < 0 or m.size > MAX_MEMBER or total + m.size > MAX_TOTAL:
-                raise ValueError(f"Tar entry exceeds size limit in {base}: {m.name}")
+                raise ValueError(f"Tar entry exceeds size limit in {base}: {raw}")
             total += m.size
         seen.add(norm)
         yield m, norm
@@ -137,17 +185,24 @@ def main() -> int:
                         with tf.extractfile(m) as fh, t.open("wb") as out:
                             total = copy_bounded(fh, out, max_member=MAX_MEMBER, max_total=MAX_TOTAL, total=total, label=f"tar {src.name}:{n}")
                         t.chmod(m.mode & 0o777 or 0o644)
-        elif cmd == "extract-zip" and len(sys.argv) == 4:
+        elif cmd == "extract-zip" and len(sys.argv) in (4, 5):
+            strict_ts = len(sys.argv) == 5 and sys.argv[4] == "--strict-ts-dist"
+            if len(sys.argv) == 5 and not strict_ts:
+                raise SystemExit(f"Unknown extract-zip option: {sys.argv[4]!r}")
             dest = Path(sys.argv[3]); dest.mkdir(parents=True, exist_ok=True); root = dest.resolve()
+            max_mem = MAX_TARBALL_BYTES if strict_ts else MAX_ZIP_MEMBER
+            max_tot = (MAX_DIST_BYTES + 1024 * 1024) if strict_ts else MAX_ZIP_TOTAL
             total = 0
             with zipfile.ZipFile(src) as zf:
-                files = validate_flat_zip(zf, max_member=MAX_ZIP_MEMBER, max_total=MAX_ZIP_TOTAL, allow_dirs=False, reject_names=(".npmrc",))
+                files = validate_flat_zip(zf, max_member=max_mem, max_total=max_tot, allow_dirs=False, reject_names=(".npmrc",))
+                if strict_ts:
+                    validate_strict_ts_dist_zip(files)
                 for name, info in files.items():
                     t = (root / name).resolve()
                     if t.parent != root:
                         raise SystemExit(f"Zip entry escapes destination: {name!r}")
                     with zf.open(info, "r") as fh, t.open("wb") as out:
-                        total = copy_bounded(fh, out, max_member=MAX_ZIP_MEMBER, max_total=MAX_ZIP_TOTAL, total=total, label=f"zip {name!r}")
+                        total = copy_bounded(fh, out, max_member=max_mem, max_total=max_tot, total=total, label=f"zip {name!r}")
         else:
             raise SystemExit(f"Invalid arguments for {cmd!r}")
     except ValueError as err:

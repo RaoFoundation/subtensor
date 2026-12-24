@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify @bittensor/sdk releases, preflight npm publishes, and own SemVer/target policy.
+"""Verify @bittensor/sdk releases, preflight npm publishes, and own SemVer/target/tag policy.
 
 Trust boundary:
   Reuses check-python-release.py's bounded no-redirect HTTPS fetcher; runs
@@ -14,7 +14,7 @@ Exit codes: 0 ok | 1 incomplete/policy mismatch | 2 invalid args or registry/ver
 
 from __future__ import annotations
 
-import argparse, base64, binascii, hashlib, importlib.util, json, re, shutil, subprocess, sys, tempfile, time
+import argparse, base64, binascii, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -26,11 +26,19 @@ TARGETS_JSON = SCRIPTS_DIR / "ts-targets.json"
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 REPO_ID_RE = re.compile(r"^[0-9]+$")
-SEMVER_RE = re.compile(
-    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+TAG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+# npm refuses dist-tags that parse as valid SemVer versions or SemVer ranges (`v1.4`, `1.2.3`, `1.x`, `x`).
+SEMVER_LIKE_TAG_RE = re.compile(r"^v?(?:x(?:\.(?:x|\d+)){0,2}|\d+(?:\.(?:\d+|x)){0,2}(?:[-+].*)?)$", re.I)
+MAX_SEMVER_LEN = 256
+MAX_SAFE_INT = (1 << 53) - 1
+_SEMVER_CORE = (
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$"
+    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?"
 )
+SEMVER_RE = re.compile(rf"^{_SEMVER_CORE}$")
+SEMVER_WITH_BUILD_RE = re.compile(rf"^{_SEMVER_CORE}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
+
 STABLE_PUBLISHER_WORKFLOWS = ("release-train.yml", "watch-mainnet-release.yml", "publish-ts-stable.yml")
 RC_PUBLISHER_WORKFLOWS = ("release-train.yml",)
 STATEMENT_TYPE, SLSA_PREDICATE = "https://in-toto.io/Statement/v1", "https://slsa.dev/provenance/v1"
@@ -38,8 +46,9 @@ GH_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 OID_DEPLOY_ENV, OID_OIDC_SUB = "1.3.6.1.4.1.57264.1.23", "1.3.6.1.4.1.57264.1.24"
 _TARGET_CATALOG = json.loads(TARGETS_JSON.read_text(encoding="utf-8"))
 MAX_TARBALL_SIZE = int(_TARGET_CATALOG["maxTarballBytes"])
+MAX_CACHE_ENTRIES = 64
 
-# M2: anchor HTTP status codes so commit SHAs containing `503`/`429` never trigger transient classification.
+# Anchor HTTP status codes so commit SHAs containing `503`/`429` never trigger transient classification.
 _GH_TRANSIENT_RE = re.compile(
     r"tuf|trusted root|timeout|timed out|connection|network|dial tcp|no such host|tls|eof|"
     r"\bHTTP\s+50[0-9]\b|\bstatus(?:\s+code)?\s+50[0-9]\b|\b50[0-9]\s+(?:Bad Gateway|Service Unavailable|Gateway Timeout|Internal Server Error)\b|"
@@ -70,7 +79,7 @@ class IncompleteRelease(RuntimeError):
 
 
 class PendingConflict(IncompleteRelease):
-    """Transient npm propagation lag (e.g. attestation 404 or dist-tag catch-up)."""
+    """Transient npm propagation lag (e.g. absent/404 attestations or dist-tag catch-up -> exit 2)."""
 
 
 class Policy(NamedTuple):
@@ -84,28 +93,43 @@ class Policy(NamedTuple):
     platform_packages: tuple[str, ...]
 
 
-def parse_strict_semver(version: str) -> tuple[int, int, int, tuple[int | str, ...]] | None:
-    if not isinstance(version, str):
+def parse_strict_semver(
+    version: str, *, allow_build: bool = False
+) -> tuple[int, int, int, tuple[int | str, ...]] | None:
+    if not isinstance(version, str) or len(version) > MAX_SEMVER_LEN:
         return None
-    m = SEMVER_RE.fullmatch(version)
+    m = (SEMVER_WITH_BUILD_RE if allow_build else SEMVER_RE).fullmatch(version)
     if not m:
         return None
-    pre = tuple(int(p) if p.isdigit() else p for p in m.group(4).split(".")) if m.group(4) else ()
-    return int(m.group(1)), int(m.group(2)), int(m.group(3)), pre
+    nums = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    if any(n > MAX_SAFE_INT for n in nums):
+        return None
+    pre_list: list[int | str] = []
+    if m.group(4):
+        for p in m.group(4).split("."):
+            if p.isdigit():
+                val = int(p)
+                if val > MAX_SAFE_INT:
+                    return None
+                pre_list.append(val)
+            else:
+                pre_list.append(p)
+    return nums[0], nums[1], nums[2], tuple(pre_list)
 
 
-def is_valid_semver(version: str, *, stable_only: bool = False) -> bool:
-    p = parse_strict_semver(version)
+def is_valid_semver(version: str, *, stable_only: bool = False, allow_build: bool = False) -> bool:
+    p = parse_strict_semver(version, allow_build=allow_build)
     return p is not None and (not stable_only or not p[3])
 
 
-def is_prerelease_semver(version: str) -> bool:
-    p = parse_strict_semver(version)
+def is_prerelease_semver(version: str, *, allow_build: bool = False) -> bool:
+    p = parse_strict_semver(version, allow_build=allow_build)
     return p is not None and bool(p[3])
 
 
-def compare_semver(a: str, b: str) -> int:
-    pa, pb = parse_strict_semver(a), parse_strict_semver(b)
+def compare_semver(a: str, b: str, *, allow_build: bool = False) -> int:
+    pa = parse_strict_semver(a, allow_build=allow_build)
+    pb = parse_strict_semver(b, allow_build=allow_build)
     if pa is None or pb is None:
         raise ValueError(f"Cannot compare non-SemVer versions: {a!r} vs {b!r}")
     if pa[:3] != pb[:3]:
@@ -134,8 +158,32 @@ def compare_semver(a: str, b: str) -> int:
     return 0
 
 
-def is_semver_gte(actual: str, minimum: str) -> bool:
-    return is_valid_semver(actual) and is_valid_semver(minimum) and compare_semver(actual, minimum) >= 0
+def is_semver_gte(actual: str, minimum: str, *, allow_build: bool = False) -> bool:
+    return (
+        is_valid_semver(actual, allow_build=allow_build)
+        and is_valid_semver(minimum, allow_build=allow_build)
+        and compare_semver(actual, minimum, allow_build=allow_build) >= 0
+    )
+
+
+def validate_registry_url(registry: str) -> str:
+    base = registry.rstrip("/")
+    parts = urlsplit(base)
+    if not parts.netloc or (parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost"))):
+        raise ValueError(f"invalid or non-HTTPS npm registry URL: {registry!r}")
+    return base
+
+
+def validate_dist_tag(tag: str | None, version: str) -> str:
+    is_pre = is_prerelease_semver(version)
+    eff = tag if is_pre else (tag if tag is not None else "latest")
+    if not eff or not TAG_RE.fullmatch(eff) or SEMVER_LIKE_TAG_RE.fullmatch(eff) or (is_pre and eff == "latest"):
+        raise ValueError(f"Invalid or disallowed --tag {eff!r} for {version}")
+    return eff
+
+
+def default_environment(version: str) -> str:
+    return "testnet" if is_prerelease_semver(version) else "mainnet"
 
 
 def resolve_targets(package_json: Path | None = None) -> list[dict[str, Any]]:
@@ -237,6 +285,10 @@ def _call_get_bytes(get_bytes: Callable[..., bytes | None], url: str, *, deadlin
 
 def _fetch_packument(get_json: Callable[..., dict[str, Any] | None], url: str, *, deadline: float | None = None) -> dict[str, Any] | None:
     return _call_get_json(get_json, url, accept="application/vnd.npm.install-v1+json", deadline=deadline)
+
+
+def _local_tarball_sri(tgz_path: Path) -> str:
+    return "sha512-" + base64.b64encode(hashlib.sha512(tgz_path.read_bytes()).digest()).decode("ascii")
 
 
 def _decode_canonical_der_utf8(raw: bytes) -> str:
@@ -441,8 +493,90 @@ def _matching_slsa_provenance(
             cached_tmp.unlink(missing_ok=True)
 
 
+def _attestation_cache_key(
+    policy: Policy, *, package: str, version: str, sha512_hex: str, tarball_url: str, att_url: str,
+) -> str:
+    payload = json.dumps(
+        {
+            "schema": 1,
+            "package": package,
+            "version": version,
+            "sha512_hex": sha512_hex,
+            "tarball_url": tarball_url,
+            "att_url": att_url,
+            "repository": policy.repository,
+            "repository_id": policy.repository_id,
+            "environment": policy.environment,
+            "workflows": sorted(policy.workflows),
+            "expected_ref": policy.expected_ref,
+            "expected_commits": sorted(policy.expected_commits) if policy.expected_commits is not None else None,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _attestation_cache_hit(cache_dir: Path | None, key: str, ttl_seconds: float) -> bool:
+    if cache_dir is None or ttl_seconds <= 0:
+        return False
+    stamp = cache_dir / f"{key}.json"
+    if not stamp.is_file():
+        return False
+    try:
+        data = json.loads(stamp.read_text(encoding="utf-8"))
+        verified_at = float(data["verified_at"])
+        return data.get("key") == key and (time.time() - verified_at) < ttl_seconds and verified_at <= time.time() + 60
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _attestation_cache_store(cache_dir: Path | None, key: str) -> None:
+    if cache_dir is None:
+        return
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache_dir / f".{key}.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps({"key": key, "verified_at": time.time()}) + "\n", encoding="utf-8")
+        tmp.replace(cache_dir / f"{key}.json")
+        stamps = sorted(cache_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in stamps[MAX_CACHE_ENTRIES:]:
+            stale.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _fetch_and_verify_attestations(
+    policy: Policy, *, package: str, version: str, sha512_hex: str, tarball_url: str, att_url: str,
+    tarball_path: Path | None, deadline: float | None,
+    get_json: Callable[..., dict[str, Any] | None], get_bytes: Callable[..., bytes | None],
+    verify_bundle: Callable[..., list[dict[str, Any]] | None],
+    cache_dir: Path | None = None, cache_ttl: float = 86400.0,
+) -> bool:
+    """Shared attestation fetch & verification helper for check_release and preflight_manifest (M2, L19).
+
+    Returns True when a new cache stamp was written (False on cache hit or no cache).
+    """
+    cache_key = _attestation_cache_key(
+        policy, package=package, version=version, sha512_hex=sha512_hex, tarball_url=tarball_url, att_url=att_url,
+    )
+    if _attestation_cache_hit(cache_dir, cache_key, cache_ttl):
+        return False
+    att_doc = _call_get_json(get_json, att_url, deadline=deadline)
+    if att_doc is None:
+        raise PendingConflict(f"{package}@{version} attestation URL returned 404")
+    if not _matching_slsa_provenance(
+        att_doc, policy, package=package, version=version, sha512_hex=sha512_hex,
+        tarball_url=tarball_url, tarball_path=tarball_path, deadline=deadline,
+        get_bytes=get_bytes, verify_bundle=verify_bundle,
+    ):
+        raise IncompleteRelease(f"{package}@{version} has no matching npm provenance attestation for {policy.repository} ({policy.environment})")
+    _attestation_cache_store(cache_dir, cache_key)
+    return cache_dir is not None
+
+
 def _check_metadata_lightweight(
-    policy: Policy, *, package: str, version: str, metadata: dict[str, Any], expected_sri: str | None, allow_pending: bool,
+    policy: Policy, *, package: str, version: str, metadata: dict[str, Any], expected_sri: str | None,
 ) -> tuple[str, str, str]:
     if metadata.get("name") != package or metadata.get("version") != version:
         raise RegistryError(f"unexpected npm metadata for {package}@{version}")
@@ -466,7 +600,9 @@ def _check_metadata_lightweight(
     if att_meta is not None and not isinstance(att_meta, dict):
         raise RegistryError(f"{package}@{version} dist.attestations is not an object")
     att_url = att_meta.get("url") if isinstance(att_meta, dict) else None
-    if att_url is None and allow_pending:
+    # M2: absent dist.attestations.url is always PendingConflict (retryable exit 2),
+    # distinct from a present-but-invalid/off-origin URL (policy mismatch exit 1).
+    if att_url is None:
         raise PendingConflict(f"{package}@{version} dist.attestations not yet visible")
     if not isinstance(att_url, str) or not _same_origin(att_url, policy.base) or not urlsplit(att_url).path.startswith("/-/npm/v1/attestations/"):
         raise IncompleteRelease(f"{package}@{version} is missing a same-origin npm attestations URL")
@@ -488,11 +624,8 @@ def _build_policy(
         commits = (expected_commit,) if isinstance(expected_commit, str) else tuple(expected_commit)
         if any(not COMMIT_RE.fullmatch(c) for c in commits):
             raise ValueError(f"invalid --expected-commit: {commits!r}")
-    base = registry.rstrip("/")
-    parts = urlsplit(base)
-    if not parts.netloc or (parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost"))):
-        raise ValueError(f"invalid or non-HTTPS npm registry URL: {registry!r}")
-    env = environment or ("testnet" if is_prerelease_semver(version) else "mainnet")
+    base = validate_registry_url(registry)
+    env = environment or default_environment(version)
     wfs = workflows or (RC_PUBLISHER_WORKFLOWS if env == "testnet" else STABLE_PUBLISHER_WORKFLOWS)
     plats, all_pkgs = (platform_packages_override, (*platform_packages_override, "@bittensor/sdk")) if platform_packages_override is not None else resolve_packages(package_json)
     return Policy(base, repository, repository_id, wfs, env, expected_ref, commits, plats), all_pkgs
@@ -527,17 +660,38 @@ def check_rc_eligible(
     package_json: Path | None = None, get_json: Callable[..., dict[str, Any] | None] = fetch_json,
     deadline: float | None = None,
 ) -> tuple[bool, str]:
+    """Check whether base `version` is eligible for a new RC on `next` (M4).
+
+    Retains each packument and reuses `_packument_lists_version`:
+    - returns `(False, ...)` if any package has stable `latest > version` or exact `/{pkg}/{version}` exists;
+    - raises `RegistryError` (exit 2) if packument positively lists `version` while exact endpoint returns 404.
+    """
     pol, all_pkgs = _build_policy(
         version, allow_prerelease=False, repository="RaoFoundation/subtensor", repository_id=None, environment="mainnet",
         workflows=None, expected_ref="refs/heads/main", expected_commit=None,
         registry=registry, package_json=package_json,
     )
+    enc_ver = quote(version, safe="")
+    packuments: dict[str, dict[str, Any] | None] = {}
     for pkg in all_pkgs:
-        tags = _extract_dist_tags(_fetch_packument(get_json, f"{pol.base}/{quote(pkg, safe='@')}", deadline=deadline), pkg)
+        enc_pkg = quote(pkg, safe="@")
+        pack = _fetch_packument(get_json, f"{pol.base}/{enc_pkg}", deadline=deadline)
+        packuments[pkg] = pack
+        tags = _extract_dist_tags(pack, pkg)
         latest = tags.get("latest") if isinstance(tags, dict) else None
-        if isinstance(latest, str) and is_valid_semver(latest, stable_only=True) and compare_semver(latest, version) > 0:
+        if isinstance(latest, str) and is_valid_semver(latest, stable_only=True, allow_build=True) and compare_semver(latest, version, allow_build=True) > 0:
             return False, f"npm {pkg} dist-tag 'latest' is already {latest}, newer than base version {version}"
-    found = any_package_exists(version=version, registry=registry, packages=all_pkgs, get_json=get_json, deadline=deadline)
+    found: list[str] = []
+    for pkg in all_pkgs:
+        enc_pkg = quote(pkg, safe="@")
+        meta = _call_get_json(get_json, f"{pol.base}/{enc_pkg}/{enc_ver}", deadline=deadline)
+        if meta is not None:
+            found.append(f"{pkg}@{version}")
+        elif _packument_lists_version(packuments[pkg], version, pkg):
+            raise RegistryError(
+                f"contradictory npm metadata for {pkg}@{version}: packument lists {version} "
+                f"but version endpoint returned 404"
+            )
     if found:
         return False, f"found existing npm packages at base version {version}: {', '.join(found)}"
     return True, f"RC eligible for base version {version}"
@@ -550,6 +704,7 @@ def check_release(
     expected_commit: str | tuple[str, ...] | None = None, expected_tag: str | None = None,
     allow_superseded: bool = False, reject_older: bool = False,
     expected_manifest: Path | None = None, verified_manifest_sha256: str | None = None,
+    attestation_cache_dir: Path | None = None, attestation_cache_ttl: float = 86400.0,
     registry: str = "https://registry.npmjs.org", package_json: Path | None = None,
     platform_packages_override: tuple[str, ...] | None = None, deadline: float | None = None,
     get_json: Callable[..., dict[str, Any] | None] = fetch_json,
@@ -582,26 +737,22 @@ def check_release(
             expected_manifest, version=version, package_json=package_json,
             only_package=None, verified_manifest_sha256=verified_manifest_sha256, deadline=deadline,
         )
-        expected_sris = {
-            e["name"]: "sha512-" + base64.b64encode(hashlib.sha512((dist_dir / e["filename"]).read_bytes()).digest()).decode("ascii")
-            for e in manifest["packages"]
-        }
+        expected_sris = {e["name"]: _local_tarball_sri(dist_dir / e["filename"]) for e in manifest["packages"]}
 
     if (allow_superseded or reject_older) and expected_tag == "latest" and is_valid_semver(version, stable_only=True):
         newer_pkgs: list[tuple[str, str]] = []
         for pkg in all_pkgs:
             tags = _extract_dist_tags(cached_packument(f"{policy.base}/{quote(pkg, safe='@')}"), pkg)
             latest = tags.get("latest") if isinstance(tags, dict) else None
-            if isinstance(latest, str) and is_valid_semver(latest, stable_only=True) and compare_semver(latest, version) > 0:
+            if isinstance(latest, str) and is_valid_semver(latest, stable_only=True, allow_build=True) and compare_semver(latest, version, allow_build=True) > 0:
                 if reject_older:
                     raise RegistryError(f"npm {pkg} dist-tag 'latest' is already {latest}, newer than target {version}")
                 newer_pkgs.append((pkg, latest))
         if allow_superseded and newer_pkgs:
             main_latest = next((v for p, v in newer_pkgs if p == "@bittensor/sdk"), None)
-            if main_latest is not None:
+            if main_latest is not None and is_valid_semver(main_latest, stable_only=True):
                 newer_meta = cached_json(f"{policy.base}/{quote('@bittensor/sdk', safe='@')}/{quote(main_latest, safe='')}")
                 newer_opt = newer_meta.get("optionalDependencies") if isinstance(newer_meta, dict) else None
-                # M8: newer release must still include at least every expected catalog platform.
                 if (
                     isinstance(newer_opt, dict)
                     and newer_opt
@@ -613,6 +764,7 @@ def check_release(
                             version=main_latest, repository=repository, repository_id=repository_id,
                             environment=policy.environment, workflows=policy.workflows,
                             expected_ref=expected_ref, expected_tag="latest", registry=registry,
+                            attestation_cache_dir=attestation_cache_dir, attestation_cache_ttl=attestation_cache_ttl,
                             platform_packages_override=tuple(sorted(newer_opt)), deadline=deadline,
                             get_json=get_json, get_bytes=get_bytes, verify_bundle=verify_bundle,
                             _packument_cache=pack_cache, _json_cache=json_cache,
@@ -635,7 +787,7 @@ def check_release(
             missing.append(pkg); continue
         sha512_hex, tarball, att_url = _check_metadata_lightweight(
             policy, package=pkg, version=version, metadata=meta,
-            expected_sri=expected_sris.get(pkg) if expected_sris else None, allow_pending=False,
+            expected_sri=expected_sris.get(pkg) if expected_sris else None,
         )
         if expected_tag is not None:
             tags = _extract_dist_tags(cached_packument(f"{policy.base}/{enc_pkg}"), pkg)
@@ -645,12 +797,15 @@ def check_release(
     if missing:
         raise IncompleteRelease(f"missing npm packages at {version}: {', '.join(missing)}")
 
+    # Never use cache when verifying against an explicit approved manifest (upload/recovery path).
+    eff_cache = None if expected_manifest is not None else attestation_cache_dir
     for pkg, sha512_hex, tarball, att_url in checked:
-        att_doc = cached_json(att_url)
-        if att_doc is None:
-            raise PendingConflict(f"{pkg}@{version} attestation URL returned 404")
-        if not _matching_slsa_provenance(att_doc, policy, package=pkg, version=version, sha512_hex=sha512_hex, tarball_url=tarball, tarball_path=None, deadline=deadline, get_bytes=get_bytes, verify_bundle=verify_bundle):
-            raise IncompleteRelease(f"{pkg}@{version} has no matching npm provenance attestation for {policy.repository} ({policy.environment})")
+        _fetch_and_verify_attestations(
+            policy, package=pkg, version=version, sha512_hex=sha512_hex, tarball_url=tarball,
+            att_url=att_url, tarball_path=None, deadline=deadline,
+            get_json=cached_json, get_bytes=get_bytes, verify_bundle=verify_bundle,
+            cache_dir=eff_cache, cache_ttl=attestation_cache_ttl,
+        )
     return [f"{pkg}@{version}" for pkg, *_ in checked]
 
 
@@ -670,6 +825,7 @@ def preflight_manifest(
         environment=environment, workflows=workflows, expected_ref=expected_ref, expected_commit=expected_commit,
         registry=registry, package_json=package_json,
     )
+    validate_dist_tag(tag, version)
     dist_dir, manifest = _load_verified_manifest(
         manifest_path, version=version, package_json=package_json,
         only_package=only_package, verified_manifest_sha256=verified_manifest_sha256, deadline=deadline,
@@ -685,24 +841,25 @@ def preflight_manifest(
         packument = _fetch_packument(get_json, f"{policy.base}/{enc_pkg}", deadline=deadline)
         tags = _extract_dist_tags(packument, pkg)
         cur_tag = tags.get(tag) if isinstance(tags, dict) else None
-        if isinstance(cur_tag, str) and is_valid_semver(cur_tag) and compare_semver(cur_tag, version) > 0:
+        if isinstance(cur_tag, str) and is_valid_semver(cur_tag, allow_build=True) and compare_semver(cur_tag, version, allow_build=True) > 0:
             raise IncompleteRelease(f"refusing to move {pkg} dist-tag {tag!r} backward from newer version {cur_tag} to {version}")
         meta = _call_get_json(get_json, f"{policy.base}/{enc_pkg}/{enc_ver}", deadline=deadline)
         if meta is None:
-            # M5: never classify contradictory packument/version metadata as absent (`publish`).
             if _packument_lists_version(packument, version, pkg):
                 if allow_pending:
                     pending.append(pkg); continue
                 raise RegistryError(f"contradictory npm metadata for {pkg}@{version}: packument lists {version} but version endpoint returned 404")
             publish.append(pkg); continue
-        local_sri = "sha512-" + base64.b64encode(hashlib.sha512(tgz_path.read_bytes()).digest()).decode("ascii")
+        local_sri = _local_tarball_sri(tgz_path)
         try:
-            sha512_hex, tarball, att_url = _check_metadata_lightweight(policy, package=pkg, version=version, metadata=meta, expected_sri=local_sri, allow_pending=allow_pending)
-            att_doc = _call_get_json(get_json, att_url, deadline=deadline)
-            if att_doc is None:
-                raise PendingConflict(f"{pkg}@{version} attestation URL returned 404")
-            if not _matching_slsa_provenance(att_doc, policy, package=pkg, version=version, sha512_hex=sha512_hex, tarball_url=tarball, tarball_path=tgz_path, deadline=deadline, get_bytes=fetch_tarball_bytes, verify_bundle=verify_bundle):
-                raise IncompleteRelease(f"{pkg}@{version} has no matching npm provenance attestation for {policy.repository} ({policy.environment})")
+            sha512_hex, tarball, att_url = _check_metadata_lightweight(
+                policy, package=pkg, version=version, metadata=meta, expected_sri=local_sri,
+            )
+            _fetch_and_verify_attestations(
+                policy, package=pkg, version=version, sha512_hex=sha512_hex, tarball_url=tarball,
+                att_url=att_url, tarball_path=tgz_path, deadline=deadline,
+                get_json=get_json, get_bytes=fetch_tarball_bytes, verify_bundle=verify_bundle,
+            )
         except PendingConflict:
             if allow_pending:
                 pending.append(pkg); continue
@@ -710,7 +867,11 @@ def preflight_manifest(
         if cur_tag != version:
             if allow_pending:
                 pending.append(pkg); continue
-            raise IncompleteRelease(f"{pkg}@{version} matches bytes/provenance, but dist-tag {tag!r} is {cur_tag!r}; repair with: npm dist-tag add {pkg}@{version} {tag}")
+            raise IncompleteRelease(
+                f"{pkg}@{version} matches bytes/provenance, but dist-tag {tag!r} is {cur_tag!r}; "
+                f"repair with: npm dist-tag add {pkg}@{version} {tag} "
+                f"(requires separate maintainer auth, or Allow npm dist-tag with npm >= 11.21.0)"
+            )
         skip.append(pkg)
     return {"publish": publish, "skip": skip, **({"pending": pending} if pending else {})}
 
@@ -782,6 +943,22 @@ def _run_helper_cli(argv: list[str]) -> int | None:
             return 0 if is_semver_gte(a, argv[3]) else 1
         print(f"Unknown or invalid --semver op: {argv[1:]}", file=sys.stderr)
         return 2
+    if argv[0] == "--validate-publish-args":
+        try:
+            payload = json.loads(sys.stdin.read())
+            ver = payload["version"]
+            if not is_valid_semver(ver):
+                raise ValueError(f"--expected-version must be valid SemVer 2.0.0 (got {ver})")
+            tag = validate_dist_tag(payload.get("tag"), ver)
+            reg = validate_registry_url(payload["registry"])
+            env = payload.get("environment") or default_environment(ver)
+            repo_id = payload.get("repositoryId")
+            if repo_id is not None and not REPO_ID_RE.fullmatch(repo_id):
+                raise ValueError(f"Invalid --repository-id: {repo_id}")
+            print(json.dumps({"tag": tag, "registry": reg, "environment": env, "isPrerelease": is_prerelease_semver(ver)}))
+            return 0
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as err:
+            print(str(err), file=sys.stderr); return 2
     if argv[0] == "--resolve-targets":
         p = argparse.ArgumentParser(add_help=False)
         p.add_argument("--package-json", default=None)
@@ -813,7 +990,7 @@ def main() -> int:
 
     p = argparse.ArgumentParser(description=__doc__)
     defaults = {"--repository": "RaoFoundation/subtensor", "--expected-ref": "refs/heads/main", "--tag": "latest", "--registry": "https://registry.npmjs.org"}
-    for flag in ("--version", "--repository", "--repository-id", "--environment", "--expected-ref", "--expected-tag", "--expected-manifest", "--package-json", "--preflight-manifest", "--match-published-dir", "--verified-manifest-sha256", "--package", "--tag", "--registry"):
+    for flag in ("--version", "--repository", "--repository-id", "--environment", "--expected-ref", "--expected-tag", "--expected-manifest", "--package-json", "--preflight-manifest", "--match-published-dir", "--verified-manifest-sha256", "--package", "--tag", "--registry", "--attestation-cache-dir"):
         p.add_argument(flag, required=(flag == "--version"), default=defaults.get(flag))
     for flag in ("--allow-prerelease", "--allow-superseded", "--reject-older", "--any-exists", "--rc-eligible", "--allow-pending", "--expect-published"):
         p.add_argument(flag, action="store_true")
@@ -821,6 +998,7 @@ def main() -> int:
     p.add_argument("--expected-commit", action="append", default=None)
     p.add_argument("--wait-attempts", type=int, default=1)
     p.add_argument("--wait-interval-seconds", type=float, default=10.0)
+    p.add_argument("--attestation-cache-ttl-seconds", type=float, default=86400.0)
     p.add_argument("--deadline", type=float, default=None, help="Unix epoch deadline after which retry loops and subprocesses abort cleanly (exit 2).")
     args = p.parse_args()
     if args.wait_attempts < 1:
@@ -862,6 +1040,8 @@ def main() -> int:
             if rc == 0 and plan is not None:
                 print(json.dumps(plan))
             return rc
+    except PendingConflict as err:
+        print(f"could not verify npm release: {err}", file=sys.stderr); return 2
     except IncompleteRelease as err:
         print(f"npm release incomplete: {err}", file=sys.stderr); return 1
     except (RegistryError, ValueError, OSError) as err:
@@ -878,9 +1058,13 @@ def main() -> int:
                 reject_older=args.reject_older,
                 expected_manifest=Path(args.expected_manifest) if args.expected_manifest else None,
                 verified_manifest_sha256=args.verified_manifest_sha256,
+                attestation_cache_dir=Path(args.attestation_cache_dir) if args.attestation_cache_dir else None,
+                attestation_cache_ttl=args.attestation_cache_ttl_seconds,
                 deadline=args.deadline, **common,
             )
             print(f"verified {len(verified)} attested npm packages at {verified[0].rsplit('@', 1)[1]}"); return 0
+        except PendingConflict as err:
+            code, msg = 2, f"could not verify npm release: {err}"
         except IncompleteRelease as err:
             code, msg = 1, f"npm release incomplete: {err}"
         except (RegistryError, ValueError, OSError) as err:

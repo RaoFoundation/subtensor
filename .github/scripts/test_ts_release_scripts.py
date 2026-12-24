@@ -42,11 +42,28 @@ def sha512_sri_and_hex(data: bytes) -> tuple[str, str]:
     return "sha512-" + base64.b64encode(d).decode("ascii"), d.hex()
 
 
-def _der_utf8_oracle(text: str) -> bytes:
-    """Independent DER UTF8String oracle produced by OpenSSL/cryptography (L30/R21)."""
-    der = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, text)]).public_bytes()
-    oid_cn = bytes.fromhex("0603550403")
-    return der[der.index(oid_cn) + len(oid_cn) :]
+def _encode_der_utf8(text: str) -> bytes:
+    """Canonical X.690 DER UTF8String encoder for Fulcio extension fixtures (M1)."""
+    payload = text.encode("utf-8")
+    n = len(payload)
+    if n < 0x80:
+        length = bytes([n])
+    else:
+        len_bytes = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        length = bytes([0x80 | len(len_bytes)]) + len_bytes
+    return b"\x0c" + length + payload
+
+
+# Independent RFC/X.690 canonical DER UTF8String hex test vectors across length boundaries (M1).
+_DER_UTF8_VECTORS: tuple[tuple[str, bytes], ...] = (
+    ("", bytes.fromhex("0c00")),
+    ("mainnet", bytes.fromhex("0c076d61696e6e6574")),
+    ("a" * 127, bytes.fromhex("0c7f") + b"a" * 127),
+    ("b" * 128, bytes.fromhex("0c8180") + b"b" * 128),
+    ("c" * 255, bytes.fromhex("0c81ff") + b"c" * 255),
+    ("d" * 256, bytes.fromhex("0c820100") + b"d" * 256),
+    ("y" * 300, bytes.fromhex("0c82012c") + b"y" * 300),
+)
 
 
 def make_env_cert_b64(extensions: dict[str, bytes]) -> str:
@@ -74,9 +91,9 @@ def make_slsa_attestations(
 ) -> dict:
     exts: dict[str, bytes] = dict(extra_exts or {})
     if include_env_oid:
-        exts["1.3.6.1.4.1.57264.1.23"] = raw_env_override if raw_env_override is not None else _der_utf8_oracle(environment)
+        exts["1.3.6.1.4.1.57264.1.23"] = raw_env_override if raw_env_override is not None else _encode_der_utf8(environment)
     if include_sub_oid:
-        exts["1.3.6.1.4.1.57264.1.24"] = _der_utf8_oracle(sub_override or f"repo:{repository}:environment:{environment}")
+        exts["1.3.6.1.4.1.57264.1.24"] = _encode_der_utf8(sub_override or f"repo:{repository}:environment:{environment}")
     purl = f"pkg:npm/{package.replace('@', '%40')}@{version}"
     gh_json = [{
         "verificationResult": {
@@ -307,19 +324,93 @@ class TsReleaseScriptsTest(unittest.TestCase):
         extra_ok, extra_tgz = build_registry_fixture(mod, TEST_VERSION, sub_override="repo_id:12345:environment:mainnet", extra_exts={"1.3.6.1.4.1.57264.1.99": b"\x04\x02\xff\xfe"})
         self.assertEqual(len(mod.check_release(version=TEST_VERSION, repository_id=TEST_REPO_ID, expected_tag="latest", get_json=extra_ok.get, get_bytes=extra_tgz.get, verify_bundle=mock_verify)), 5)
 
-        # L30/R21: canonical DER UTF8String decoder verified against independent OpenSSL/cryptography oracle.
-        for sample in ("mainnet", "x" * 130, "y" * 300):
-            self.assertEqual(mod._decode_canonical_der_utf8(_der_utf8_oracle(sample)), sample)
+        # M1: verify canonical DER UTF8String decoder against independent X.690 hex vectors
+        # (including 0, 7, 127, 128, 255, 256, 300 bytes), plus <=64-char cryptography CN oracle.
+        cn_der = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "mainnet")]).public_bytes()
+        oid_cn = bytes.fromhex("0603550403")
+        self.assertEqual(cn_der[cn_der.index(oid_cn) + len(oid_cn) :], bytes.fromhex("0c076d61696e6e6574"))
+        for expected_str, der_vec in _DER_UTF8_VECTORS:
+            self.assertEqual(_encode_der_utf8(expected_str), der_vec)
+            self.assertEqual(mod._decode_canonical_der_utf8(der_vec), expected_str)
+        for bad_der in (b"\x0c\x81\x07mainnet", b"\x0c\x82\x00\x80" + b"a" * 128, b"\x0c\x80mainnet\x00\x00", b"\x13\x07mainnet"):
+            with self.assertRaises(ValueError):
+                mod._decode_canonical_der_utf8(bad_der)
 
-        # L21: single SemVer 2.0.0 source of truth (Python + ts-dist-lib.cjs delegating to it).
+        # L19: bounded attestation verification cache skips repeated tarball downloads + verify_bundle
+        # on identical policy/digest while still checking live metadata, tags, deprecation, and TTL.
+        with tempfile.TemporaryDirectory() as cdir:
+            cache_path = Path(cdir)
+            dl_counts.clear()
+            json_counts.clear()
+            verify_calls = {"n": 0}
+            def counting_verify(tarball_path, bundle, **kw):
+                verify_calls["n"] += 1
+                return mock_verify(tarball_path, bundle, **kw)
+            self.assertEqual(
+                len(mod.check_release(
+                    version=TEST_VERSION, repository_id=TEST_REPO_ID, expected_tag="latest",
+                    get_json=counting_json, get_bytes=counting_bytes, verify_bundle=counting_verify,
+                    attestation_cache_dir=cache_path,
+                )),
+                5,
+            )
+            self.assertEqual(sum(dl_counts.values()), 5)
+            self.assertEqual(verify_calls["n"], 5)
+            self.assertEqual(len(list(cache_path.glob("*.json"))), 5)
+            # 2nd call hits cache: 0 tarball downloads, 0 verify_bundle calls, live metadata still fetched!
+            dl_counts.clear(); json_counts.clear(); verify_calls["n"] = 0
+            self.assertEqual(
+                len(mod.check_release(
+                    version=TEST_VERSION, repository_id=TEST_REPO_ID, expected_tag="latest",
+                    get_json=counting_json, get_bytes=counting_bytes, verify_bundle=counting_verify,
+                    attestation_cache_dir=cache_path,
+                )),
+                5,
+            )
+            self.assertEqual(sum(dl_counts.values()), 0)
+            self.assertEqual(verify_calls["n"], 0)
+            self.assertEqual(json_counts[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"], 1)
+            # Mutated deprecation or dist.integrity or repository_id or expired TTL busts cache!
+            dep_copy = json.loads(json.dumps(present))
+            dep_copy[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"]["deprecated"] = "yanked"
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version=TEST_VERSION, repository_id=TEST_REPO_ID, expected_tag="latest", get_json=dep_copy.get, get_bytes=counting_bytes, verify_bundle=counting_verify, attestation_cache_dir=cache_path)
+            sri_copy = json.loads(json.dumps(present))
+            sri_copy[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"]["dist"]["integrity"] = "sha512-" + "A" * 86 + "=="
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version=TEST_VERSION, repository_id=TEST_REPO_ID, expected_tag="latest", get_json=sri_copy.get, get_bytes=counting_bytes, verify_bundle=counting_verify, attestation_cache_dir=cache_path)
+            # Different repository_id misses cache and re-verifies (failing on repo_id mismatch).
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version=TEST_VERSION, repository_id="999999", expected_tag="latest", get_json=present.get, get_bytes=counting_bytes, verify_bundle=counting_verify, attestation_cache_dir=cache_path)
+            # TTL=0 expires stamps and re-verifies all 5 packages.
+            dl_counts.clear(); verify_calls["n"] = 0
+            self.assertEqual(
+                len(mod.check_release(
+                    version=TEST_VERSION, repository_id=TEST_REPO_ID, expected_tag="latest",
+                    get_json=present.get, get_bytes=counting_bytes, verify_bundle=counting_verify,
+                    attestation_cache_dir=cache_path, attestation_cache_ttl=0,
+                )),
+                5,
+            )
+            self.assertEqual(sum(dl_counts.values()), 5)
+            self.assertEqual(verify_calls["n"], 5)
+
+        # L3 + L21: single SemVer 2.0.0 source of truth (bounds, build metadata on registry tags vs strict candidates).
         ordered = ["1.0.0-1", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "11.5.1-beta.0", "11.5.1"]
         for i in range(len(ordered) - 1):
             a, b = ordered[i], ordered[i + 1]
             self.assertEqual(mod.compare_semver(a, b), -1)
             self.assertEqual(subprocess.check_output(["node", str(SCRIPTS_DIR / "ts-dist-lib.cjs"), "semver", "compare", a, b], text=True).strip(), "-1")
-        for bad_v in ("01.2.3", "1.2.3-rc.01", "1.2.3-rc..1", "1.2.3+build", "v1.2.3"):
-            self.assertFalse(mod.is_valid_semver(bad_v))
+        for bad_v in ("01.2.3", "1.2.3-rc.01", "1.2.3-rc..1", "1.2.3+build", "v1.2.3", "1." + "0" * 260, f"{(1 << 53)}.0.0", f"1.0.0-rc.{(1 << 53)}"):
+            self.assertFalse(mod.is_valid_semver(bad_v), msg=f"expected invalid: {bad_v}")
             self.assertEqual(subprocess.run(["node", str(SCRIPTS_DIR / "ts-dist-lib.cjs"), "semver", "valid", bad_v], capture_output=True).returncode, 1)
+        self.assertTrue(mod.is_valid_semver("2.5.0+build.1", stable_only=True, allow_build=True))
+        self.assertEqual(mod.compare_semver("2.5.0+build.1", "2.4.7", allow_build=True), 1)
+        self.assertEqual(mod.compare_semver("2.5.0+build.1", "2.5.0+build.2", allow_build=True), 0)
+        # Registry dist-tag carrying SemVer build metadata compares cleanly without crashing!
+        build_meta_newer = {**present, "https://registry.npmjs.org/@bittensor%2Fsdk": {"name": "@bittensor/sdk", "dist-tags": {"latest": "2.5.0+build.1"}}}
+        with self.assertRaises(mod.RegistryError):
+            mod.check_release(version=TEST_VERSION, expected_tag="latest", reject_older=True, get_json=build_meta_newer.get, get_bytes=tarballs.get, verify_bundle=mock_verify)
 
         # Superseded release with added platform passes; M8 superseded release MISSING a required catalog platform raises RegistryError!
         newer, newer_tgz = build_registry_fixture(mod, "2.5.0", platform_packages=(*mod.PLATFORM_PACKAGES, "@bittensor/sdk-win32-x64-msvc"))
@@ -336,11 +427,28 @@ class TsReleaseScriptsTest(unittest.TestCase):
         with self.assertRaisesRegex(mod.RegistryError, "already advanced to 2.5.0"):
             mod.check_release(version=TEST_VERSION, expected_tag="latest", allow_superseded=True, get_json=plat_newer.get, get_bytes=tarballs.get, verify_bundle=mock_verify)
 
-        # check_rc_eligible & any_package_exists
+        # check_rc_eligible (including M4 packument contradiction) & any_package_exists
         self.assertTrue(mod.check_rc_eligible(version=TEST_VERSION, get_json=lambda _u: None)[0])
         self.assertTrue(mod.check_rc_eligible(version=TEST_VERSION, get_json={"https://registry.npmjs.org/@bittensor%2Fsdk": {"name": "@bittensor/sdk", "dist-tags": {"latest": "0.0.0-placeholder.0"}}}.get)[0])
         self.assertFalse(mod.check_rc_eligible(version=TEST_VERSION, get_json={"https://registry.npmjs.org/@bittensor%2Fsdk-linux-x64-gnu": {"name": "@bittensor/sdk-linux-x64-gnu", "dist-tags": {"latest": "2.5.0"}}}.get)[0])
         self.assertFalse(mod.check_rc_eligible(version=TEST_VERSION, get_json={f"https://registry.npmjs.org/@bittensor%2Fsdk-linux-x64-gnu/{TEST_VERSION}": {"name": "@bittensor/sdk-linux-x64-gnu"}}.get)[0])
+        # M4: packument lists base version (via latest==base OR versions) while exact version endpoint returns 404 -> RegistryError!
+        for contra_rc in (
+            {"https://registry.npmjs.org/@bittensor%2Fsdk": {"name": "@bittensor/sdk", "dist-tags": {"latest": TEST_VERSION}}},
+            {"https://registry.npmjs.org/@bittensor%2Fsdk-linux-x64-gnu": {"name": "@bittensor/sdk-linux-x64-gnu", "dist-tags": {"latest": "2.4.6"}, "versions": {TEST_VERSION: {}}}},
+        ):
+            with self.assertRaisesRegex(mod.RegistryError, "contradictory npm metadata"):
+                mod.check_rc_eligible(version=TEST_VERSION, get_json=contra_rc.get)
+        # M2: absent dist.attestations is PendingConflict (exit 2), distinct from off-origin URL (IncompleteRelease, exit 1).
+        no_att = json.loads(json.dumps(present))
+        no_att[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"]["dist"].pop("attestations")
+        with self.assertRaises(mod.PendingConflict):
+            mod.check_release(version=TEST_VERSION, expected_tag="latest", get_json=no_att.get, get_bytes=tarballs.get, verify_bundle=mock_verify)
+        bad_att_url = json.loads(json.dumps(present))
+        bad_att_url[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"]["dist"]["attestations"] = {"url": "https://evil.example/-/npm/v1/attestations/x"}
+        with self.assertRaises(mod.IncompleteRelease) as ctx_att:
+            mod.check_release(version=TEST_VERSION, expected_tag="latest", get_json=bad_att_url.get, get_bytes=tarballs.get, verify_bundle=mock_verify)
+        self.assertNotIsInstance(ctx_att.exception, mod.PendingConflict)
         self.assertEqual(len(mod.any_package_exists(version=TEST_VERSION, get_json={f"https://registry.npmjs.org/@bittensor%2Fsdk-linux-x64-gnu/{TEST_VERSION}": {"name": "@bittensor/sdk-linux-x64-gnu"}}.get)), 1)
         self.assertEqual(mod.any_package_exists(version=TEST_VERSION, get_json=lambda _u: None), [])
 
@@ -401,23 +509,30 @@ class TsReleaseScriptsTest(unittest.TestCase):
         self.assertEqual(res_dl.returncode, 2); self.assertIn("deadline reached", res_dl.stderr)
 
     def test_napi_loader_template_and_browser_helpers(self) -> None:
-        # L29: test our loader template fixture via assertVersionMismatchGuard, and verify
-        # the real pinned @napi-rs/cli template matches it in CI.
+        # L15 + L29: verify version check runs BEFORE require('@bittensor/sdk-<abi>') so
+        # a mismatched platform addon NEVER initializes its binary / module side effects!
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sdk_nm, plat_nm = root / "node_modules" / "@bittensor" / "sdk", root / "node_modules" / "@bittensor" / "sdk-linux-x64-gnu"
+            init_marker = root / "addon-initialized"
             sdk_nm.mkdir(parents=True); plat_nm.mkdir(parents=True)
             (sdk_nm / "package.json").write_text(json.dumps({"name": "@bittensor/sdk", "version": TEST_VERSION, "exports": {"./native": "./native.cjs"}}))
             (sdk_nm / "native.cjs").write_text(make_napi_cli_loader_fixture(TEST_VERSION))
             (plat_nm / "package.json").write_text(json.dumps({"name": "@bittensor/sdk-linux-x64-gnu", "version": TEST_VERSION, "main": "index.js"}))
-            (plat_nm / "index.js").write_text("module.exports = { bindingVersion: () => '1.0.0' }\n")
+            (plat_nm / "index.js").write_text(f"require('node:fs').writeFileSync({json.dumps(str(init_marker))}, 'INIT'); module.exports = {{ bindingVersion: () => '1.0.0' }}\n")
             subprocess.run(["node", "-e", f"""
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
 const {{ hardenNativeLoader }} = require({json.dumps(str(SCRIPTS_DIR / "ts-dist-lib.cjs"))})
 const {{ assertVersionMismatchGuard }} = require({json.dumps(str(SCRIPTS_DIR / "smoke-test-ts-tarballs.cjs"))})
 hardenNativeLoader({json.dumps(str(sdk_nm / "native.cjs"))}, {json.dumps(TEST_VERSION)}, {json.dumps(TEST_VERSION)})
 const env = {{ ...process.env }}; delete env.NAPI_RS_ENFORCE_VERSION_CHECK
 assertVersionMismatchGuard({json.dumps(str(root))}, {json.dumps(str(plat_nm))}, {json.dumps(TEST_VERSION)}, env)
+assert.equal(fs.existsSync({json.dumps(str(init_marker))}), false, 'mismatched platform package must NOT be initialized before version check')
 """], check=True)
+            # With matching version restored, loading succeeds and executes the addon.
+            subprocess.run(["node", "-e", "const n = require('@bittensor/sdk/native'); if (n.bindingVersion() !== '1.0.0') process.exit(1)"], cwd=root, check=True)
+            self.assertTrue(init_marker.exists())
 
         napi_cli_js = REPO_ROOT / "sdk" / "bittensor-ts" / "node_modules" / "@napi-rs" / "cli" / "dist" / "cli.js"
         if napi_cli_js.is_file():
@@ -480,18 +595,27 @@ console.log(JSON.stringify([...collectModuleExports({json.dumps(str(browser_ts))
         self.assertTrue(referenced)
         self.assertEqual(sorted(referenced - exports), [])
         self.assertIn("decodeOptionalOpaqueMetadata", referenced)
-        # L20: CJS __exportStar(require('./sub'), exports) resolves sub/index.js.
+        # L12: TypeChecker resolves `export *` (directory index), `export * as ns`,
+        # `export type * as`, `export type { ClassVal }`, renamed & destructured exports.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "sub").mkdir()
-            (root / "sub" / "index.js").write_text("exports.fromIndex = 42;\n")
-            (root / "entry.js").write_text("__exportStar(require('./sub'), exports);\n")
-            cjs_out = subprocess.check_output(["node", "-e", f"""
+            (root / "sub" / "index.ts").write_text("export const fromIndex = 42\nexport interface OnlyIface { a: number }\n")
+            (root / "mod.ts").write_text("export class ModClass {}\nexport type ModAlias = string\nexport function modFn() { return 1 }\n")
+            (root / "entry.ts").write_text(
+                "export * from './sub'\n"
+                "export * as modNs from './mod'\n"
+                "export type * as typeOnlyNs from './mod'\n"
+                "export type { ModClass } from './mod'\n"
+                "export { modFn as renamedFn, type ModAlias } from './mod'\n"
+                "export const { x: destrX } = { x: 1 }\n"
+            )
+            tc_out = subprocess.check_output(["node", "-e", f"""
 const ts = require({json.dumps(str(ts_mod))})
 const {{ collectModuleExports }} = require({json.dumps(str(smoke_lib))})
-console.log(JSON.stringify([...collectModuleExports({json.dumps(str(root / 'entry.js'))}, ts)]))
+console.log(JSON.stringify([...collectModuleExports({json.dumps(str(root / 'entry.ts'))}, ts)].sort()))
 """], text=True)
-            self.assertIn("fromIndex", json.loads(cjs_out))
+            self.assertEqual(json.loads(tc_out), ["destrX", "fromIndex", "modNs", "renamedFn"])
 
     def test_verify_ts_native_turn_lock_fallback_and_candidate_selection(self) -> None:
         # L18 (no SIGPIPE on long nm output), L19 (elf expect_pq), L26 (single version comparator), L27 (tomllib).
@@ -535,7 +659,7 @@ console.log(JSON.stringify([...collectModuleExports({json.dumps(str(root / 'entr
             tc_out = subprocess.check_output([str(SCRIPTS_DIR / "install-rust-toolchain.sh"), "--override-only", "--toolchain-file", str(tc_file)], env=env, text=True)
             self.assertIn("RUSTUP:override set 1.88.0", tc_out)
 
-        # Workflow structural invariants (M3, M6, M9, L10, L23, L25).
+        # Workflow structural invariants (H2, M5, M6, M7, M8, L1, L4, L7, L10, L13, L14, L19).
         wf_dir = REPO_ROOT / ".github" / "workflows"
         wf_jobs = {f: yaml.safe_load((wf_dir / f).read_text())["jobs"] for f in ("release-train.yml", "build-ts-native.yml", "publish-ts-stable.yml", "watch-mainnet-release.yml")}
         for f, jobs in wf_jobs.items():
@@ -547,10 +671,39 @@ console.log(JSON.stringify([...collectModuleExports({json.dumps(str(root / 'entr
             self.assertNotIn("quay.io/pypa/manylinux", (wf_dir / wf_name).read_text())
         self.assertIn("run-in-manylinux.sh\" --print-image", (wf_dir / "build-core-wheels.yml").read_text())
         self.assertIn("--verify-manifest-attestation", (wf_dir / "release-train.yml").read_text())
-        # M6: finalize_only!=true gates finalizing TS auto-publish branch in watch-mainnet-release.yml.
+        # H2: untrusted Python builds are isolated from OIDC environments (testnet & mainnet).
+        for wf_name, build_jid, pub_jid in (
+            ("release-train.yml", "build-sdk-rc", "publish-sdk-rc"),
+            ("watch-mainnet-release.yml", "build-python-sdk", "publish-sdk"),
+        ):
+            b_job = wf_jobs[wf_name][build_jid]
+            p_job = wf_jobs[wf_name][pub_jid]
+            self.assertNotIn("environment", b_job)
+            self.assertNotEqual((b_job.get("permissions") or {}).get("id-token"), "write")
+            self.assertIn(build_jid, p_job["needs"])
+            p_runs = "\n".join(s.get("run", "") for s in p_job["steps"])
+            for forbidden in ("uv build", "prepare-sdk-dist.py", "check-sdk-core-floor.sh"):
+                self.assertNotIn(forbidden, p_runs, f"{wf_name}:{pub_jid} must not run {forbidden}")
+            self.assertIn("sha256sum -c SHA256SUMS", p_runs)
+        # M5: check-testnet exports exact_runtime_match and gates relabel-ts-rc.
+        self.assertIn("exact_runtime_match", wf_jobs["release-train.yml"]["check-testnet"]["outputs"])
+        self.assertIn("needs.check-testnet.outputs.exact_runtime_match == 'true'", wf_jobs["release-train.yml"]["relabel-ts-rc"]["if"])
+        # L13 + M6 + L19: watch-mainnet-release uses ts_mode/ts_trigger, verifies finalized release assets,
+        # and uses bounded attestation cache ONLY in check (never in publish-ts).
         watch_raw = (wf_dir / "watch-mainnet-release.yml").read_text()
-        for jid in ("build-ts-native", "publish-ts"):
-            self.assertIn("inputs.finalize_only != true && needs.release.result == 'success'", wf_jobs["watch-mainnet-release.yml"][jid]["if"])
+        self.assertIn("verify-release-artifact.py --release-dir", watch_raw)
+        self.assertIn("ts_mode == 'build'", wf_jobs["watch-mainnet-release.yml"]["build-ts-native"]["if"])
+        self.assertIn("ts_mode == 'reuse'", wf_jobs["watch-mainnet-release.yml"]["publish-ts"]["if"])
+        check_runs = "\n".join(s.get("run", "") for s in wf_jobs["watch-mainnet-release.yml"]["check"]["steps"])
+        pub_ts_runs = "\n".join(s.get("run", "") for s in wf_jobs["watch-mainnet-release.yml"]["publish-ts"]["steps"])
+        self.assertIn("FINALIZE_ONLY", check_runs)
+        self.assertIn("ts_trigger=on_finalize", check_runs)
+        self.assertIn("--attestation-cache-dir", check_runs)
+        self.assertNotIn("--attestation-cache-dir", pub_ts_runs)
+        self.assertEqual(
+            next(s for s in wf_jobs["watch-mainnet-release.yml"]["publish-ts"]["steps"] if s.get("name") == "Publish to npm")["env"].get("SKIP_PRECHECK"),
+            "true",
+        )
         # M3: publish-ts acquires turn BEFORE selecting artifact and rechecks completion post-turn.
         pub_ts_steps = [s.get("name", "") for s in wf_jobs["watch-mainnet-release.yml"]["publish-ts"]["steps"]]
         self.assertLess(pub_ts_steps.index("Acquire npm publish turn"), pub_ts_steps.index("Recheck npm completion after acquiring turn"))
@@ -560,36 +713,125 @@ console.log(JSON.stringify([...collectModuleExports({json.dumps(str(root / 'entr
         self.assertIn("target_sha", watch_inputs); self.assertIn("target_spec", watch_inputs)
         rt_raw = (wf_dir / "release-train.yml").read_text()
         self.assertEqual(rt_raw.count("-f retry_target=ts -f force_ts_retry=true -f target_sha=\"$GITHUB_SHA\" -f target_spec=\"$SPEC\""), 2)
-        # L23: check-release-notes.py spec is used instead of ad hoc spec-version regex.
+        # L7 + L23: check-release-notes.py spec replaces ALL ad-hoc spec_version greps in release-train.yml.
         self.assertEqual(subprocess.check_output(["python3", str(SCRIPTS_DIR / "check-release-notes.py"), "spec", "--file", str(REPO_ROOT / "runtime/src/lib.rs")], text=True).strip().isdigit(), True)
         self.assertIn("check-release-notes.py spec", rt_raw); self.assertIn("check-release-notes.py spec", watch_raw)
+        self.assertNotIn("grep -Eo 'spec_version:", rt_raw)
+        # L1: shared ensure_python_modules helper used across workflows (no inline apt-get in runtime-checks.yml).
+        rc_wf = (wf_dir / "runtime-checks.yml").read_text()
+        self.assertIn("gh-api-retry.sh --ensure-python-modules cryptography yaml", rc_wf)
+        self.assertNotIn("apt-get install -y --no-install-recommends python3-cryptography", rc_wf)
+        for wf_name in ("release-train.yml", "publish-ts-stable.yml", "watch-mainnet-release.yml"):
+            self.assertIn("gh-api-retry.sh --ensure-python-modules cryptography", (wf_dir / wf_name).read_text())
+        subprocess.run([str(SCRIPTS_DIR / "gh-api-retry.sh"), "--ensure-python-modules", "json"], check=True, capture_output=True)
+        self.assertNotEqual(subprocess.run([str(SCRIPTS_DIR / "gh-api-retry.sh"), "--ensure-python-modules", "nonexistent_mod_xyz"], capture_output=True).returncode, 0)
         # L25: run-in-manylinux.sh --print-image resolves catalog image cleanly.
         self.assertIn("manylinux2014_x86_64@sha256:", subprocess.check_output([str(SCRIPTS_DIR / "run-in-manylinux.sh"), "--print-image", "linux-x64-gnu"], text=True))
 
+        # M7: sdk-build-key.py wheel key stays decoupled from Darwin ts-targets.json edits, while
+        # build-core-wheels.yml and check-core-wheels.yml hash Linux manylinux images & helper scripts.
         wheel_wf = (wf_dir / "check-core-wheels.yml").read_text()
-        self.assertEqual(wheel_wf.count(".github/scripts/run-in-manylinux.sh"), 2)
-        self.assertIn(".github/scripts/run-in-manylinux.sh", (SCRIPTS_DIR / "sdk-build-key.py").read_text())
-        self.assertIn(".github/scripts/ts-targets.json", (SCRIPTS_DIR / "sdk-build-key.py").read_text())
+        core_wf = (wf_dir / "build-core-wheels.yml").read_text()
+        sdk_key_mod = load_script_module("sdk_build_key", "sdk-build-key.py")
+        self.assertNotIn(".github/scripts/ts-targets.json", sdk_key_mod.BUILDS["wheel"])
+        self.assertNotIn(".github/scripts/run-in-manylinux.sh", sdk_key_mod.BUILDS["wheel"])
+        self.assertEqual(wheel_wf.count(".github/scripts/run-in-manylinux.sh"), 3)
+        self.assertIn('select(.os[0] == "linux")', wheel_wf)
+        self.assertIn("steps.tools.outputs.image_hash", core_wf)
+        self.assertIn(".github/scripts/install-rust-toolchain.sh", core_wf)
+        # M8 + L10: ws bumped to 8.23.4; policy-native.ts lazy-loads ./native and falls back to getPolicyWasm.
+        sdk_pkg = json.loads((REPO_ROOT / "sdk/bittensor-ts/package.json").read_text())
+        sdk_lock = json.loads((REPO_ROOT / "sdk/bittensor-ts/package-lock.json").read_text())
+        self.assertEqual(sdk_pkg["dependencies"]["ws"], "8.23.4")
+        self.assertEqual(sdk_pkg["overrides"]["ws"], "8.23.4")
+        self.assertEqual(sdk_lock["packages"]["node_modules/ws"]["version"], "8.23.4")
+        policy_native_src = (REPO_ROOT / "sdk/bittensor-ts/src/policy-native.ts").read_text()
+        self.assertNotIn("import nativeBinding from './native'", policy_native_src)
+        self.assertIn("getPolicyWasm", policy_native_src)
+        self.assertIn("runAddonFreeBrowserImportTest", (SCRIPTS_DIR / "smoke-test-ts-tarballs.cjs").read_text())
+
         build_sh = (SCRIPTS_DIR / "build-and-smoke-ts-dist.sh").read_text()
         self.assertIn('[ -x .github/scripts/install-tool.sh ] && tool_installer=".github/scripts/install-tool.sh"', build_sh)
         self.assertIn('browser_lib="${scripts_dir}/browser-smoke-lib.cjs"', build_sh)
-        all_rt = {j.get("name", "") for j in (*wf_jobs["release-train.yml"].values(), *wf_jobs["build-ts-native.yml"].values())}
-        m = re.search(r'test\("\^\(([^)]+)\)"\)', next(s["run"] for s in wf_jobs["release-train.yml"]["publish-ts-on-enactment"]["steps"] if s.get("id") == "build_check"))
-        self.assertIsNotNone(m)
-        for prefix in m.group(1).split("|"):
-            self.assertTrue(any(n.startswith(prefix) for n in all_rt))
-        watch_names = {j.get("name", "") for j in wf_jobs["watch-mainnet-release.yml"].values()}
+        # L4 + L14: full parity between gh-api-retry.sh job/step constants, workflows, and ts-targets.json.
         gh_retry_src = (SCRIPTS_DIR / "gh-api-retry.sh").read_text()
-        for needed in ("Compare chain spec_version with main", "Build bittensor-ts native addons", "Build the stable TypeScript SDK distribution", "Publish TypeScript packages to npm"):
-            self.assertTrue(any(n.startswith(needed) for n in watch_names), f"missing {needed} in watch-mainnet-release.yml")
-            self.assertIn(needed, gh_retry_src)
+        all_rt = {j.get("name", "") for j in (*wf_jobs["release-train.yml"].values(), *wf_jobs["build-ts-native.yml"].values())}
+        build_check_run = next(s["run"] for s in wf_jobs["release-train.yml"]["publish-ts-on-enactment"]["steps"] if s.get("id") == "build_check")
+        self.assertIn("$TS_TRAIN_ATTEST_JOB", build_check_run)
+        self.assertIn("$TS_TRAIN_UPSTREAM_PREFIXES", build_check_run)
+        watch_names = {j.get("name", "") for j in wf_jobs["watch-mainnet-release.yml"].values()}
+        pub_stable_names = {j.get("name", "") for j in wf_jobs["publish-ts-stable.yml"].values()}
+        const_vals = dict(re.findall(r'^(TS_[A-Z0-9_]+)="([^"]+)"', gh_retry_src, re.M))
+        for k in ("TS_TRAIN_PLAN_JOB", "TS_TRAIN_NATIVE_JOB", "TS_TRAIN_BUILD_JOB", "TS_TRAIN_ATTEST_JOB", "TS_TRAIN_PUBLISH_JOB", "TS_RC_PUBLISH_JOB"):
+            self.assertIn(const_vals[k], all_rt, f"{k}={const_vals[k]!r} missing from release-train.yml")
+        self.assertIn(const_vals["TS_STABLE_PUBLISH_JOB"], pub_stable_names)
+        for k in ("TS_WATCH_CHECK_JOB", "TS_WATCH_RELEASE_JOB_PREFIX", "TS_WATCH_NATIVE_JOB_PREFIX", "TS_WATCH_BUILD_JOB_PREFIX", "TS_WATCH_PUBLISH_JOB_PREFIX"):
+            self.assertTrue(any(n.startswith(const_vals[k]) for n in watch_names), f"{k}={const_vals[k]!r} missing from watch-mainnet-release.yml")
+        # L14: build-ts-native.yml jobs/outputs/runners and action.yml macosDeploymentTarget match ts-targets.json.
+        catalog = json.loads((SCRIPTS_DIR / "ts-targets.json").read_text())
+        self.assertEqual(catalog["macosDeploymentTarget"], "11.0")
+        leg_action = (REPO_ROOT / ".github/actions/build-ts-native-leg/action.yml").read_text()
+        self.assertIn(".macosDeploymentTarget", leg_action)
+        self.assertNotIn('MACOSX_DEPLOYMENT_TARGET: "11.0"', leg_action)
+        native_wf = yaml.safe_load((wf_dir / "build-ts-native.yml").read_text())
+        native_outputs = native_wf[True]["workflow_call"]["outputs"]
+        for t in TARGETS:
+            self.assertIn(t["digestKey"], native_outputs)
+            matching_jobs = [j for j in native_wf["jobs"].values() if any(s.get("with", {}).get("platform-abi") == t["platformArchABI"] for s in j["steps"])]
+            self.assertEqual(len(matching_jobs), 1, f"expected 1 job for {t['platformArchABI']}")
+            self.assertEqual(matching_jobs[0]["runs-on"], t["runner"])
 
-        # L6: gh-api-retry.sh never retries HTTP 404 and emits only final attempt's stderr.
+        # M5: await-chain-runtime.sh verifies exact spec_version AND blake2b(wasm) hash!
+        with tempfile.TemporaryDirectory() as tmp:
+            wasm_a = Path(tmp) / "a.wasm"; wasm_a.write_bytes(b"runtime-bytes-a")
+            wasm_b = Path(tmp) / "b.wasm"; wasm_b.write_bytes(b"runtime-bytes-b")
+            hash_a = "0x" + hashlib.blake2b(b"runtime-bytes-a", digest_size=32).hexdigest()
+            rpc_state = {"spec": 509, "hash": hash_a}
+            class RpcHandler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):  # noqa: N802
+                    req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    m = req["method"]
+                    res = "0xhead" if m == "chain_getFinalizedHead" else ({"specVersion": rpc_state["spec"]} if m == "state_getRuntimeVersion" else rpc_state["hash"])
+                    body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": res}).encode()
+                    self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                def log_message(self, format, *args):  # noqa: A002
+                    return
+            rpc_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RpcHandler)
+            threading.Thread(target=rpc_srv.serve_forever, daemon=True).start()
+            self.addCleanup(lambda: (rpc_srv.shutdown(), rpc_srv.server_close()))
+            rpc_url = f"http://127.0.0.1:{rpc_srv.server_address[1]}"
+            r_env = dict(os.environ, WAIT_SECONDS="0", POLL_SECONDS="0")
+            self.assertEqual(subprocess.run([str(SCRIPTS_DIR / "await-chain-runtime.sh"), rpc_url, "509", str(wasm_a)], env=r_env, capture_output=True).returncode, 0)
+            self.assertNotEqual(subprocess.run([str(SCRIPTS_DIR / "await-chain-runtime.sh"), rpc_url, "509", str(wasm_b)], env=r_env, capture_output=True).returncode, 0)
+            rpc_state["spec"] = 510
+            self.assertNotEqual(subprocess.run([str(SCRIPTS_DIR / "await-chain-runtime.sh"), rpc_url, "509", str(wasm_a)], env=r_env, capture_output=True).returncode, 0)
+
+        # M6: verify-release-artifact.py --release-dir verifies both release-train and publish-deployed-runtime formats.
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp) / "rel"; rdir.mkdir()
+            wasm_raw = b"finalized-mainnet-wasm"
+            w_sha = hashlib.sha256(wasm_raw).hexdigest()
+            w_code = "0x" + hashlib.blake2b(wasm_raw, digest_size=32).hexdigest()
+            (rdir / "subtensor.wasm").write_bytes(wasm_raw)
+            (rdir / "subtensor-digest.json").write_text(json.dumps({"sha256": f"0x{w_sha}"}))
+            (rdir / "pending-release.json").write_text(json.dumps({"expected_spec_version": 509, "commit": TEST_COMMIT}))
+            subprocess.run(["python3", str(SCRIPTS_DIR / "verify-release-artifact.py"), "--release-dir", str(rdir), "--spec", "509", "--commit", TEST_COMMIT, "--code-hash", w_code], check=True, capture_output=True)
+            # publish-deployed-runtime.yml format (deployment.json without pending-release.json) also passes!
+            (rdir / "pending-release.json").unlink()
+            (rdir / "deployment.json").write_text(json.dumps({"spec_version": 509, "commit": TEST_COMMIT, "code_hash": w_code}))
+            subprocess.run(["python3", str(SCRIPTS_DIR / "verify-release-artifact.py"), "--release-dir", str(rdir), "--spec", "509", "--commit", TEST_COMMIT, "--code-hash", w_code], check=True, capture_output=True)
+            # Same spec with different on-chain code hash MUST fail!
+            bad_code = "0x" + hashlib.blake2b(b"different-wasm", digest_size=32).hexdigest()
+            self.assertNotEqual(subprocess.run(["python3", str(SCRIPTS_DIR / "verify-release-artifact.py"), "--release-dir", str(rdir), "--spec", "509", "--commit", TEST_COMMIT, "--code-hash", bad_code], capture_output=True).returncode, 0)
+
+        # L6 + L11: gh-api-retry.sh never retries HTTP 404, emits only final attempt's stderr,
+        # and enforces absolute GH_API_DEADLINE across slow retries!
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); mock_bin = root / "bin"; mock_bin.mkdir(); count_file = root / "calls"
             (mock_bin / "gh").write_text(f"""#!/usr/bin/env bash
 c=$(cat "{count_file}" 2>/dev/null || echo 0); c=$((c + 1)); echo "$c" > "{count_file}"
 if [ "${{MOCK_SEQ:-404}}" = "404" ]; then echo "gh: HTTP 404 Not Found" >&2; exit 1; fi
+if [ "${{MOCK_SEQ:-404}}" = "slow" ]; then sleep 2; echo "gh: HTTP 503 slow" >&2; exit 1; fi
 if [ "$c" -eq 1 ]; then echo "gh: HTTP 500 first" >&2; exit 1
 elif [ "$c" -eq 2 ]; then echo "gh: HTTP 429 second" >&2; exit 1
 else echo "gh: HTTP 503 final" >&2; exit 1; fi
@@ -602,12 +844,19 @@ else echo "gh: HTTP 503 final" >&2; exit 1; fi
             r503 = subprocess.run([str(SCRIPTS_DIR / "gh-api-retry.sh"), "repos/a/b"], env=dict(g_env, MOCK_SEQ="503"), capture_output=True, text=True)
             self.assertNotEqual(r503.returncode, 0); self.assertEqual(count_file.read_text().strip(), "3")
             self.assertIn("HTTP 503 final", r503.stderr); self.assertNotIn("HTTP 500 first", r503.stderr); self.assertNotIn("HTTP 429 second", r503.stderr)
+            count_file.unlink()
+            t0 = time.monotonic()
+            rslow = subprocess.run([str(SCRIPTS_DIR / "gh-api-retry.sh"), "repos/a/b"], env=dict(g_env, MOCK_SEQ="slow", GH_API_RETRY_DELAY="5", GH_API_DEADLINE=str(int(time.time()) + 1)), capture_output=True, text=True)
+            self.assertEqual(rslow.returncode, 124)
+            self.assertEqual(count_file.read_text().strip(), "1")
+            self.assertLess(time.monotonic() - t0, 4.0)
 
-        # M3 + L12: publish-and-verify-ts.sh skips uploading if npm is already complete post-turn,
-        # and passes --expected-manifest + --deadline during upload/post-publish verification.
+        # M3 + L8 + L12: publish-and-verify-ts.sh skips uploading if npm is already complete post-turn,
+        # honors SKIP_PRECHECK=true, and passes --expected-manifest + --deadline during upload/post-publish verification.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); p_scripts = root / "scripts"; p_scripts.mkdir(); call_log = root / "pub.log"
             shutil.copy2(SCRIPTS_DIR / "publish-and-verify-ts.sh", p_scripts / "publish-and-verify-ts.sh")
+            shutil.copy2(SCRIPTS_DIR / "gh-api-retry.sh", p_scripts / "gh-api-retry.sh")
             (p_scripts / "check-ts-release.py").write_text(f"""#!/usr/bin/env python3
 import os, sys
 if len(sys.argv) > 1 and sys.argv[1] == "--semver": sys.exit(1)
@@ -626,50 +875,85 @@ require('node:fs').appendFileSync({json.dumps(str(call_log))}, 'publish ' + proc
             subprocess.run([str(p_scripts / "publish-and-verify-ts.sh")], env=dict(p_env, MOCK_PRE_RC="1"), check=True, capture_output=True)
             log1 = call_log.read_text()
             self.assertIn("publish ", log1); self.assertIn("--deadline", log1); self.assertIn("--expected-manifest", log1); self.assertIn(f"--repository-id {TEST_REPO_ID}", log1)
+            # L8: SKIP_PRECHECK=true goes directly to publish + post-publish verification without duplicate precheck.
+            call_log.write_text("")
+            subprocess.run([str(p_scripts / "publish-and-verify-ts.sh")], env=dict(p_env, SKIP_PRECHECK="true", MOCK_PRE_RC="0"), check=True, capture_output=True)
+            lines_skip = call_log.read_text().splitlines()
+            self.assertTrue(lines_skip[0].startswith("publish "))
+            self.assertEqual(len([l for l in lines_skip if l.startswith("check ")]), 1)
+            self.assertIn("--expected-manifest", lines_skip[1])
 
-        # H1 + M4 + M7: wait-ts-publish-turn.sh takes ONE unfiltered snapshot (no status=),
-        # blocks on versioned watcher job `Publish TypeScript packages to npm (v602)`, respects settle deadline, fails closed on HTTP 503.
+        # H1 + M4 + M7: wait-ts-publish-turn.sh queries active statuses directly (avoiding the 1,000-result
+        # completed-cron cap), fails closed on saturation, blocks on versioned watcher job `(v602)`, respects settle window & HTTP 503.
         with tempfile.TemporaryDirectory() as tmp:
             mock_bin = Path(tmp) / "bin"; mock_bin.mkdir(); turn_log = Path(tmp) / "turn.log"
             (mock_bin / "gh").write_text(f"""#!/usr/bin/env bash
-ep="${{!#}}"; echo "$ep" >> "{turn_log}"; empty='[{{"workflow_runs":[]}}]'
+ep="${{!#}}"; echo "$ep" >> "{turn_log}"; empty='[{{"total_count":0,"workflow_runs":[]}}]'
 [ "${{MOCK_GH_FAIL:-false}}" != "true" ] || {{ echo "HTTP 503" >&2; exit 1; }}
+if [ "${{MOCK_SATURATED:-false}}" = "true" ] && [[ "$ep" == *status=in_progress* ]]; then
+  echo '[{{"total_count":1000,"workflow_runs":[]}}]'; exit 0
+fi
 case "$ep" in
-  *status=*) echo "UNEXPECTED_PER_STATUS_QUERY:$ep" >&2; exit 99 ;;
-  *release-train.yml/runs*) echo "${{MOCK_TRAIN_RUNS:-$empty}}" ;;
-  *publish-ts-stable.yml/runs*) echo '[{{"workflow_runs":[{{"id":99,"head_branch":"main","status":"in_progress"}}]}}]' ;;
-  *watch-mainnet-release.yml/runs*) echo "${{MOCK_WATCH_RUNS:-$empty}}" ;;
+  *release-train.yml/runs*status=in_progress*) echo "${{MOCK_TRAIN_INPROG:-$empty}}" ;;
+  *release-train.yml/runs*status=waiting*) echo "${{MOCK_TRAIN_WAITING:-$empty}}" ;;
+  *release-train.yml/runs*status=*) echo "$empty" ;;
+  *publish-ts-stable.yml/runs*status=in_progress*) echo '[{{"total_count":1,"workflow_runs":[{{"id":99,"head_branch":"main","status":"in_progress"}}]}}]' ;;
+  *publish-ts-stable.yml/runs*status=*) echo "$empty" ;;
+  *watch-mainnet-release.yml/runs*status=in_progress*) echo "${{MOCK_WATCH_INPROG:-$empty}}" ;;
+  *watch-mainnet-release.yml/runs*status=*) echo "$empty" ;;
   *actions/runs/99/jobs*) echo '[{{"jobs":[{{"id":990,"name":"Publish stable TypeScript packages to npm","status":"in_progress","steps":[{{"name":"Acquire npm publish turn","started_at":"2026-12-24T01:00:10Z"}},{{"name":"Publish to npm","status":"queued"}}]}}]}}]' ;;
   *actions/runs/50/jobs*) ts=$([ "${{MOCK_EARLIER_TURN:-false}}" = "true" ] && echo '"2026-12-24T01:00:05Z"' || echo 'null'); echo '[{{"jobs":[{{"id":500,"name":"Publish stable TypeScript once mainnet runs this upgrade","status":"in_progress","steps":[{{"name":"Acquire npm publish turn","started_at":'"$ts"'}},{{"name":"Publish to npm","status":"queued"}}]}}]}}]' ;;
   *actions/runs/60/jobs*) echo '[{{"jobs":[{{"id":600,"name":"Publish TypeScript packages to npm (v602)","status":"in_progress","steps":[{{"name":"Acquire npm publish turn","started_at":"2026-12-24T01:00:01Z"}},{{"name":"Publish to npm","status":"in_progress"}}]}}]}}]' ;;
+  *) echo "UNEXPECTED:$ep" >&2; exit 99 ;;
 esac
 """)
             (mock_bin / "gh").chmod(0o755)
             b_env = dict(os.environ, PATH=f"{mock_bin}:{os.environ.get('PATH', '')}", GITHUB_REPOSITORY="RaoFoundation/subtensor", GITHUB_RUN_ID="99", TS_PUBLISH_JOB_NAME="Publish stable TypeScript packages to npm", TS_PUBLISH_TURN_TIMEOUT_SECONDS="5", TS_PUBLISH_TURN_POLL_SECONDS="5", TS_PUBLISH_TURN_SETTLE_SECONDS="0", GH_API_RETRY_DELAY="0")
-            # Completed run in unfiltered snapshot does not block.
-            subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=dict(b_env, MOCK_TRAIN_RUNS='[{"workflow_runs":[{"id":50,"head_branch":"main","status":"completed"}]}]'), check=True, capture_output=True)
-            self.assertNotIn("status=", turn_log.read_text())
-            # H1: watcher job WITH `(v602)` suffix MUST block!
-            res_watch = subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=dict(b_env, MOCK_WATCH_RUNS='[{"workflow_runs":[{"id":60,"head_branch":"main","status":"in_progress"}]}]'), capture_output=True, text=True)
+            subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=b_env, check=True, capture_output=True)
+            self.assertIn("status=in_progress", turn_log.read_text())
+            self.assertIn("status=waiting", turn_log.read_text())
+            # H1: saturated active-status response fails closed!
+            res_sat = subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=dict(b_env, MOCK_SATURATED="true"), capture_output=True, text=True)
+            self.assertNotEqual(res_sat.returncode, 0); self.assertIn("saturated", res_sat.stderr)
+            # Watcher job WITH `(v602)` suffix MUST block!
+            res_watch = subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=dict(b_env, MOCK_WATCH_INPROG='[{"total_count":1,"workflow_runs":[{"id":60,"head_branch":"main","status":"in_progress"}]}]'), capture_output=True, text=True)
             self.assertNotEqual(res_watch.returncode, 0); self.assertIn("watch-mainnet-release.yml (60#600)", res_watch.stderr)
             # Waiting run with active earlier turn blocks.
-            res_wait = subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=dict(b_env, MOCK_TRAIN_RUNS='[{"workflow_runs":[{"id":50,"head_branch":"main","status":"waiting"}]}]', MOCK_EARLIER_TURN="true"), capture_output=True, text=True)
+            res_wait = subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=dict(b_env, MOCK_TRAIN_WAITING='[{"total_count":1,"workflow_runs":[{"id":50,"head_branch":"main","status":"waiting"}]}]', MOCK_EARLIER_TURN="true"), capture_output=True, text=True)
             self.assertNotEqual(res_wait.returncode, 0); self.assertIn("release-train.yml (50#500)", res_wait.stderr)
-            # Settle window larger than deadline fails immediately.
             res_settle = subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=dict(b_env, TS_PUBLISH_TURN_TIMEOUT_SECONDS="5", TS_PUBLISH_TURN_SETTLE_SECONDS="20"), capture_output=True, text=True)
             self.assertNotEqual(res_settle.returncode, 0); self.assertIn("settle window", res_settle.stderr)
             self.assertNotEqual(subprocess.run([str(SCRIPTS_DIR / "wait-ts-publish-turn.sh")], env=dict(b_env, MOCK_GH_FAIL="true"), capture_output=True).returncode, 0)
 
-        # M4 + L2: ts-watcher-fallback-state.sh takes ONE unfiltered snapshot (no status=) and
-        # anchors created>= to published_at - 48h (never forgets failures after 14 days).
+        # H1 + M3 + L2: ts-watcher-fallback-state.sh queries active statuses directly, recursively
+        # bisects >1,000-run completed windows with frozen upper bound, treats active `Cut GitHub release`
+        # as active (M3), and fails closed on 1s saturation!
         with tempfile.TemporaryDirectory() as tmp:
             mock_bin = Path(tmp) / "bin"; mock_bin.mkdir(); req_log = Path(tmp) / "fb-requests.log"
             (mock_bin / "gh").write_text(f"""#!/usr/bin/env bash
 ep="${{!#}}"; echo "$ep" >> "{req_log}"
-empty='[{{"workflow_runs":[]}}]'; [ "${{MOCK_FB_FAIL:-false}}" != "true" ] || {{ echo "HTTP 503" >&2; exit 1; }}
+empty='[{{"total_count":0,"workflow_runs":[]}}]'; [ "${{MOCK_FB_FAIL:-false}}" != "true" ] || {{ echo "HTTP 503" >&2; exit 1; }}
 case "$ep" in
-  *status=*) echo "UNEXPECTED_PER_STATUS_QUERY:$ep" >&2; exit 99 ;;
-  *watch-mainnet-release.yml/runs*) echo "${{MOCK_RUNS:-$empty}}" ;;
+  *watch-mainnet-release.yml/runs*status=in_progress*) echo "${{MOCK_ACT_INPROG:-$empty}}" ;;
+  *watch-mainnet-release.yml/runs*status=waiting*) echo "${{MOCK_ACT_WAITING:-$empty}}" ;;
+  *watch-mainnet-release.yml/runs*status=requested*) echo "${{MOCK_ACT_REQ:-$empty}}" ;;
+  *watch-mainnet-release.yml/runs*status=*) echo "$empty" ;;
+  *watch-mainnet-release.yml/runs*created=*)
+    if [ "${{MOCK_BISECT:-false}}" = "true" ]; then
+      # First full-span call has wide window -> return saturated total_count=1500 so bisection triggers;
+      # subsequent narrowed half calls return non-saturated halves sharing boundary run 205!
+      if [ ! -f "{tmp}/bisect-hit" ]; then
+        touch "{tmp}/bisect-hit"
+        echo '[{{"total_count":1500,"workflow_runs":[]}}]'
+      else
+        echo '[{{"total_count":1,"workflow_runs":[{{"id":205,"head_branch":"main","status":"completed","conclusion":"failure","created_at":"2026-11-29T03:00:00Z","updated_at":"2026-11-29T03:05:00Z"}}]}}]'
+      fi
+    elif [ "${{MOCK_1S_SAT:-false}}" = "true" ]; then
+      echo '[{{"total_count":1000,"workflow_runs":[]}}]'
+    else
+      echo "${{MOCK_HIST_RUNS:-$empty}}"
+    fi
+    ;;
   *runs/201/jobs*) echo '[{{"jobs":[{{"name":"Compare chain spec_version with main","status":"completed"}},{{"name":"Publish TypeScript packages to npm (v509)","status":"completed","conclusion":"skipped"}}]}}]' ;;
   *runs/202/jobs*) echo '[{{"jobs":[{{"name":"Compare chain spec_version with main","status":"completed"}},{{"name":"Publish TypeScript packages to npm (v509)","status":"waiting","conclusion":null}}]}}]' ;;
   *runs/203/jobs*) echo '[{{"jobs":[{{"name":"Compare chain spec_version with main","status":"completed"}},{{"name":"Publish TypeScript packages to npm (v508)","status":"completed","conclusion":"failure"}}]}}]' ;;
@@ -677,21 +961,28 @@ case "$ep" in
   *runs/205/jobs*) echo '[{{"jobs":[{{"name":"Compare chain spec_version with main","status":"completed"}},{{"name":"Build bittensor-ts native addons (v509) / macOS darwin-x64","status":"completed","conclusion":"failure"}}]}}]' ;;
   *runs/206/jobs*) echo '[{{"jobs":[]}}]' ;;
   *runs/207/jobs*) echo '[{{"jobs":[{{"name":"Compare chain spec_version with main","status":"completed"}},{{"name":"Publish TypeScript packages to npm (v509)","status":"completed","conclusion":"failure"}},{{"name":"Publish Python packages to PyPI","status":"waiting","conclusion":null}}]}}]' ;;
+  *runs/208/jobs*) echo '[{{"jobs":[{{"name":"Compare chain spec_version with main","status":"completed"}},{{"name":"Cut GitHub release v509","status":"in_progress","conclusion":null}}]}}]' ;;
 esac
 """)
             (mock_bin / "gh").chmod(0o755)
             fb_env = dict(os.environ, PATH=f"{mock_bin}:{os.environ.get('PATH', '')}", GITHUB_REPOSITORY="RaoFoundation/subtensor", GITHUB_RUN_ID="300", GH_API_RETRY_DELAY="0")
-            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_RUNS='[{"workflow_runs":[{"id":201,"head_branch":"main","status":"waiting"}]}]'), text=True).strip(), "ts_auto_fallback=true")
-            self.assertNotIn("status=", req_log.read_text())
-            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_RUNS='[{"workflow_runs":[{"id":202,"head_branch":"main","status":"waiting"}]}]'), text=True).strip(), "ts_auto_fallback=false")
-            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_RUNS='[{"workflow_runs":[{"id":207,"head_branch":"main","status":"waiting"}]}]'), text=True).strip(), "ts_auto_fallback=false")
-            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_RUNS='[{"workflow_runs":[{"id":204,"head_branch":"main","status":"in_progress"}]}]'), text=True).strip(), "ts_auto_fallback=false")
-            # L2: 25-day-old release uses published_at - 48h (2026-11-27), never forgetting after 14 days!
+            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_ACT_WAITING='[{"total_count":1,"workflow_runs":[{"id":201,"head_branch":"main","status":"waiting"}]}]'), text=True).strip(), "ts_auto_fallback=true")
+            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_ACT_WAITING='[{"total_count":1,"workflow_runs":[{"id":202,"head_branch":"main","status":"waiting"}]}]'), text=True).strip(), "ts_auto_fallback=false")
+            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_ACT_WAITING='[{"total_count":1,"workflow_runs":[{"id":207,"head_branch":"main","status":"waiting"}]}]'), text=True).strip(), "ts_auto_fallback=false")
+            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_ACT_INPROG='[{"total_count":1,"workflow_runs":[{"id":204,"head_branch":"main","status":"in_progress"}]}]'), text=True).strip(), "ts_auto_fallback=false")
+            # M3: active `Cut GitHub release v509` prevents duplicate concurrent fallback!
+            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_ACT_INPROG='[{"total_count":1,"workflow_runs":[{"id":208,"head_branch":"main","status":"in_progress"}]}]'), text=True).strip(), "ts_auto_fallback=false")
+            # H1 + L2: 25-day-old release with >1,000 cron runs bisects saturated created= window and finds failure 205!
             req_log.write_text("")
-            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-11-29T02:00:00Z"], env=dict(fb_env, MOCK_RUNS='[{"workflow_runs":[{"id":205,"head_branch":"main","status":"completed","conclusion":"failure","created_at":"2026-11-29T03:00:00Z","updated_at":"2026-11-29T03:05:00Z"}]}]'), text=True).strip(), "ts_auto_fallback=false")
-            self.assertIn("created=%3E%3D2026-11-27T02:00:00Z", req_log.read_text())
-            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_RUNS='[{"workflow_runs":[{"id":203,"head_branch":"main","status":"completed","conclusion":"failure","created_at":"2026-12-24T01:55:00Z","updated_at":"2026-12-24T02:05:00Z"}]}]'), text=True).strip(), "ts_auto_fallback=true")
-            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_RUNS='[{"workflow_runs":[{"id":206,"head_branch":"main","status":"requested"}]}]'), text=True).strip(), "ts_auto_fallback=false")
+            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-11-29T02:00:00Z"], env=dict(fb_env, MOCK_BISECT="true"), text=True).strip(), "ts_auto_fallback=false")
+            bisect_reqs = [l for l in req_log.read_text().splitlines() if "created=" in l]
+            self.assertGreaterEqual(len(bisect_reqs), 3)
+            self.assertIn("2026-11-27T02:00:00Z..", bisect_reqs[0])
+            # H1: permanently saturated window fails closed (non-zero exit)!
+            res_1s = subprocess.run([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_1S_SAT="true"), capture_output=True, text=True)
+            self.assertNotEqual(res_1s.returncode, 0); self.assertIn("saturated", res_1s.stderr)
+            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_HIST_RUNS='[{"total_count":1,"workflow_runs":[{"id":203,"head_branch":"main","status":"completed","conclusion":"failure","created_at":"2026-12-24T01:55:00Z","updated_at":"2026-12-24T02:05:00Z"}]}]'), text=True).strip(), "ts_auto_fallback=true")
+            self.assertEqual(subprocess.check_output([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509", "2026-12-24T02:00:00Z"], env=dict(fb_env, MOCK_ACT_REQ='[{"total_count":1,"workflow_runs":[{"id":206,"head_branch":"main","status":"requested"}]}]'), text=True).strip(), "ts_auto_fallback=false")
             self.assertNotEqual(subprocess.run([str(SCRIPTS_DIR / "ts-watcher-fallback-state.sh"), "v509"], env=dict(fb_env, MOCK_FB_FAIL="true"), capture_output=True).returncode, 0)
 
         # L1 (lazy streaming rejects gzip bomb before decompression), L4 + L25 (verify_train_manifest_attestation repo ID),
@@ -723,10 +1014,31 @@ esac
             with zipfile.ZipFile(good_zip, "w") as zf:
                 for f in sorted(good_dist.iterdir()):
                     zf.write(f, f.name)
+            # L16 + L17: --strict-ts-dist accepts exact 6-file layout, rejects extra/missing files,
+            # and validate_flat_zip enforces entry-count & filename-bytes ceilings.
+            subprocess.run(["python3", str(SCRIPTS_DIR / "ts-archive.py"), "extract-zip", str(good_zip), str(root / "strict-ok"), "--strict-ts-dist"], check=True, capture_output=True)
+            extra_zip = root / "extra.zip"
+            with zipfile.ZipFile(extra_zip, "w") as zf:
+                for f in sorted(good_dist.iterdir()):
+                    zf.write(f, f.name)
+                zf.writestr("extra.txt", b"unexpected")
+            res_extra_zip = subprocess.run(["python3", str(SCRIPTS_DIR / "ts-archive.py"), "extract-zip", str(extra_zip), str(root / "strict-bad"), "--strict-ts-dist"], capture_output=True, text=True)
+            self.assertNotEqual(res_extra_zip.returncode, 0); self.assertIn("must contain manifest.json plus exactly", res_extra_zip.stderr)
+            missing_zip = root / "missing.zip"
+            with zipfile.ZipFile(missing_zip, "w") as zf:
+                for f in sorted(good_dist.iterdir())[:-1]:
+                    zf.write(f, f.name)
+            self.assertNotEqual(subprocess.run(["python3", str(SCRIPTS_DIR / "ts-archive.py"), "extract-zip", str(missing_zip), str(root / "strict-miss"), "--strict-ts-dist"], capture_output=True).returncode, 0)
+            arch_mod = load_script_module("ts_archive_test", "ts-archive.py")
+            with zipfile.ZipFile(good_zip) as zf:
+                with self.assertRaisesRegex(ValueError, "entry count exceeds limit"):
+                    arch_mod.validate_flat_zip(zf, max_entries=2)
+                with self.assertRaisesRegex(ValueError, "filename bytes exceed limit"):
+                    arch_mod.validate_flat_zip(zf, max_filename_bytes=10)
             sel_scripts = root / "scripts"; shutil.copytree(SCRIPTS_DIR, sel_scripts)
             (sel_scripts / "check-ts-release.py").write_text(f"""#!/usr/bin/env python3
 import os, subprocess, sys
-if len(sys.argv) > 1 and sys.argv[1] in ("--semver", "--resolve-targets", "--validate-optional-deps"):
+if len(sys.argv) > 1 and sys.argv[1] in ("--semver", "--resolve-targets", "--validate-optional-deps", "--validate-publish-args"):
     sys.exit(subprocess.run([sys.executable, {json.dumps(str(SCRIPTS_DIR / "check-ts-release.py"))}, *sys.argv[1:]]).returncode)
 sys.stderr.write(os.environ.get("MOCK_CHECK_MSG", ""))
 sys.exit(int(os.environ.get("MOCK_CHECK_RC", "0")))
@@ -796,19 +1108,23 @@ case "${{!#}}" in *artifacts/111/zip*) echo corrupt ;; *artifacts/222/zip*) cat 
             (native_dir / "native.generated.d.ts").write_text("export function bindingVersion(): string\n" + "// pad\n" * 240_000)
             stable_dist, rc_dist = root / "stable-dist", root / "rc-dist"
             stable_dist.mkdir(); (stable_dist / "unrelated-0.0.1.tgz").write_bytes(b"keep-me")
-            # L14: stale `@bittensor/sdk` tarball from an earlier version is cleaned on commit, while unrelated .tgz stays.
+            # L9: preserve sibling-named tarballs like bittensor-sdk-utils-1.0.0.tgz while cleaning exact stale packages!
+            (stable_dist / "bittensor-sdk-utils-1.0.0.tgz").write_bytes(b"keep-sibling")
             (stable_dist / "bittensor-sdk-0.0.1.tgz").write_bytes(b"stale")
             subprocess.run(["node", str(SCRIPTS_DIR / "prepare-ts-dist.cjs"), "--sdk-dir", str(sdk_dir), "--native-dir", str(native_dir), "--out-dir", str(stable_dist), "--license", str(license_path), "--source-commit", TEST_COMMIT], check=True)
             self.assertTrue((stable_dist / "unrelated-0.0.1.tgz").exists())
+            self.assertTrue((stable_dist / "bittensor-sdk-utils-1.0.0.tgz").exists())
             self.assertFalse((stable_dist / "bittensor-sdk-0.0.1.tgz").exists())
             manifest_bytes = (stable_dist / "manifest.json").read_bytes()
             manifest_sha256, manifest = hashlib.sha256(manifest_bytes).hexdigest(), json.loads(manifest_bytes)
             # L15: verify readTarballFile succeeds on >1.5 MiB member!
             dts_len = int(subprocess.check_output(["node", "-e", f"console.log(require({json.dumps(str(SCRIPTS_DIR / 'ts-dist-lib.cjs'))}).readTarballFile({json.dumps(str(stable_dist / manifest['packages'][-1]['filename']))}, 'package/native.generated.d.ts').length)"], text=True).strip())
             self.assertGreater(dts_len, 1_500_000)
-            # L13: verifyTarball rejects tarballs exceeding maxTarballBytes.
+            # L13 + L17: verifyTarball rejects tarballs exceeding maxTarballBytes AND total > maxDistributionBytes.
             res_sz = subprocess.run(["node", "-e", f"const l = require({json.dumps(str(SCRIPTS_DIR / 'ts-dist-lib.cjs'))}); l.verifyManifestAndTarballs({json.dumps(str(stable_dist))}, {{ maxTarballBytes: 10 }})"], capture_output=True, text=True)
             self.assertNotEqual(res_sz.returncode, 0); self.assertIn("Invalid bytes", res_sz.stderr)
+            res_tot = subprocess.run(["node", "-e", f"const l = require({json.dumps(str(SCRIPTS_DIR / 'ts-dist-lib.cjs'))}); l.verifyManifestAndTarballs({json.dumps(str(stable_dist))}, {{ maxDistributionBytes: 10 }})"], capture_output=True, text=True)
+            self.assertNotEqual(res_tot.returncode, 0); self.assertIn("exceeds limit", res_tot.stderr)
 
             with tarfile.open(stable_dist / manifest["packages"][-1]["filename"], "r:gz") as tf:
                 loader_src = tf.extractfile("package/native.cjs").read().decode()
@@ -925,7 +1241,14 @@ case "${{!#}}" in *artifacts/111/zip*) echo corrupt ;; *artifacts/222/zip*) cat 
             poison_cwd = root / "poison-cwd"; poison_cwd.mkdir()
             (poison_cwd / ".npmrc").write_text("@bittensor:registry=https://evil.example/\nregistry=https://evil.example/\n")
             real_npm_env = dict(os.environ, PATH=gh_path, NPM_TOKEN="leak", NODE_AUTH_TOKEN="leak", npm_config_registry="https://evil.example", NPM_ID_TOKEN="leak", SIGSTORE_ID_TOKEN="leak")
-            subprocess.run(["node", str(SCRIPTS_DIR / "publish-ts-npm.cjs"), "--dist-dir", str(stable_dist), "--expected-version", TEST_VERSION, "--expected-manifest-sha256", manifest_sha256, "--expected-source-commit", TEST_COMMIT, "--expected-commit", TEST_COMMIT, "--repository-id", TEST_REPO_ID, "--registry", reg.origin, "--dry-run", "--allow-old-npm"], cwd=poison_cwd, env=real_npm_env, check=True)
+            # L5: verify --python-bin propagates PYTHON_BIN cleanly to ts-dist-lib.cjs helpers!
+            py_marker = root / "custom-py-used"
+            custom_py = root / "custom-python"
+            custom_py.write_text(f"#!/usr/bin/env bash\necho used >> {json.dumps(str(py_marker))}\nexec {json.dumps(sys.executable)} \"$@\"\n")
+            custom_py.chmod(0o755)
+            subprocess.run(["node", str(SCRIPTS_DIR / "publish-ts-npm.cjs"), "--dist-dir", str(stable_dist), "--expected-version", TEST_VERSION, "--expected-manifest-sha256", manifest_sha256, "--expected-source-commit", TEST_COMMIT, "--expected-commit", TEST_COMMIT, "--repository-id", TEST_REPO_ID, "--registry", reg.origin, "--python-bin", str(custom_py), "--dry-run", "--allow-old-npm"], cwd=poison_cwd, env=real_npm_env, check=True)
+            self.assertTrue(py_marker.exists())
+            self.assertGreaterEqual(len(py_marker.read_text().splitlines()), 2)
 
             log_file, mock_npm = root / "npm-calls.log", root / "mock-npm"
             mock_npm.write_text(f"""#!/usr/bin/env bash
@@ -982,6 +1305,10 @@ fi
             m_cmd = ["python3", str(SCRIPTS_DIR / "check-ts-release.py"), "--version", TEST_VERSION, "--match-published-dir", str(stable_dist), "--registry", match_reg.origin, "--wait-attempts", "3", "--wait-interval-seconds", "0.01"]
             self.assertEqual(subprocess.run(m_cmd, env=gh_env, capture_output=True).returncode, 0)
             self.assertEqual(match_polls["n"], 2)
+            # M2: absent dist.attestations on final attempt of --match-published-dir returns exit 2 (transient), NEVER exit 1!
+            match_polls["n"], match_polls["mode"] = 0, "att_absent"
+            self.assertEqual(subprocess.run(m_cmd, env=gh_env, capture_output=True).returncode, 2)
+            self.assertEqual(match_polls["n"], 3)
             match_polls["n"], match_polls["mode"] = 0, "att_404"
             self.assertEqual(subprocess.run(m_cmd, env=gh_env, capture_output=True).returncode, 2)
             self.assertEqual(match_polls["n"], 3)

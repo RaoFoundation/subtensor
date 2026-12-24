@@ -96,10 +96,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.built.outputs.cache-hit != 'true'
       - name: Install maturin
+        id: tools
         if: steps.built.outputs.cache-hit != 'true'
+        env:
+          ABI: ${{ matrix.abi }}
         run: |
           .github/scripts/install-tool.sh maturin
           cp .github/scripts/{install-rust-toolchain.sh,run-in-manylinux.sh,ts-targets.json} "$RUNNER_TEMP/"
+          image_hash=$("$RUNNER_TEMP/run-in-manylinux.sh" --print-image "$ABI" | sed 's/.*sha256://' | cut -c1-16)
+          [ -n "$image_hash" ] || { echo "::error::Could not determine manylinux image hash for $ABI"; exit 1; }
+          echo "image_hash=$image_hash" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: inputs.ref != '' && steps.built.outputs.cache-hit != 'true'
@@ -139,9 +145,9 @@ jobs:
             .cargo-home/registry/index
             .cargo-home/registry/cache
             .cargo-home/git/db
-          key: core-wheel-target-linux-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml') }}
+          key: core-wheel-target-linux-${{ matrix.target }}-${{ steps.tools.outputs.image_hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml', '.github/scripts/run-in-manylinux.sh', '.github/scripts/install-rust-toolchain.sh') }}
           restore-keys: |
-            core-wheel-target-linux-${{ matrix.target }}-
+            core-wheel-target-linux-${{ matrix.target }}-${{ steps.tools.outputs.image_hash }}-
 
       - name: Mark the unchanged sources as unchanged
         if: inputs.cache-build && steps.built.outputs.cache-hit != 'true'
@@ -354,7 +360,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: core-wheel-target-macos-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml') }}
+          key: core-wheel-target-macos-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/build-core-wheels.yml', '.github/scripts/install-rust-toolchain.sh') }}
           restore-keys: |
             core-wheel-target-macos-${{ matrix.target }}-
 

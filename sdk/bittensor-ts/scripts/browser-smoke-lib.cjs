@@ -39,101 +39,67 @@ function wasmInstantiateBodyLines(bindingsIdent = 'wasmBindings', bytesExpr = 'a
   return [`  return (${instantiateWasmBindings.toString()})(${bindingsIdent}, ${bytesExpr})`]
 }
 
-// L20: single TypeScript compiler AST export collector for both `.ts` sources
-// and compiled CJS `.js` entry files (`generate-esm.cjs`, `test_ts_release_scripts.py`).
+// L12: use TypeScript's real TypeChecker to resolve runtime value exports across
+// `export *`, `export * as ns`, `export type`, re-exports, and directory index files.
 function collectModuleExports(entryPath, ts) {
-  const visited = new Set()
-  const names = new Set()
-  const hasExport = (node) =>
-    (ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined)?.some(
-      (m) => m.kind === ts.SyntaxKind.ExportKeyword,
-    ) ?? false
-
-  function visitFile(filePath) {
-    const resolved = path.resolve(filePath)
-    if (visited.has(resolved) || !fs.existsSync(resolved)) return
-    visited.add(resolved)
-    const isJs = resolved.endsWith('.js') || resolved.endsWith('.cjs')
-    const sf = ts.createSourceFile(
-      resolved,
-      fs.readFileSync(resolved, 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-      isJs ? ts.ScriptKind.JS : ts.ScriptKind.TS,
-    )
-
-    if (!isJs) {
-      for (const st of sf.statements) {
-        if (ts.isExportDeclaration(st)) {
-          if (st.isTypeOnly) continue
-          if (st.exportClause && ts.isNamedExports(st.exportClause)) {
-            for (const el of st.exportClause.elements) if (!el.isTypeOnly) names.add(el.name.text)
-          } else if (!st.exportClause && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier)) {
-            const base = path.resolve(path.dirname(resolved), st.moduleSpecifier.text)
-            visitFile(fs.existsSync(`${base}.ts`) ? `${base}.ts` : path.join(base, 'index.ts'))
-          }
-        } else if (hasExport(st)) {
-          if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name) {
-            names.add(st.name.text)
-          } else if (ts.isVariableStatement(st)) {
-            for (const decl of st.declarationList.declarations) {
-              if (ts.isIdentifier(decl.name)) names.add(decl.name.text)
-            }
-          }
-        }
-      }
-      return
+  const resolved = path.resolve(entryPath)
+  let compilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS,
+    moduleResolution: ts.ModuleResolutionKind.Node10,
+    esModuleInterop: true,
+    allowJs: true,
+    skipLibCheck: true,
+    noEmit: true,
+  }
+  const configPath = ts.findConfigFile(path.dirname(resolved), ts.sys.fileExists, 'tsconfig.json')
+  if (configPath) {
+    const read = ts.readConfigFile(configPath, ts.sys.readFile)
+    if (!read.error && read.config) {
+      const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(configPath))
+      compilerOptions = { ...parsed.options, allowJs: true, noEmit: true }
     }
-
-    const walkJs = (node) => {
-      if (
-        ts.isBinaryExpression(node) &&
-        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        ts.isPropertyAccessExpression(node.left) &&
-        ts.isIdentifier(node.left.expression) &&
-        node.left.expression.text === 'exports'
-      ) {
-        names.add(node.left.name.text)
-      } else if (ts.isCallExpression(node)) {
-        const expr = node.expression
-        if (
-          ts.isPropertyAccessExpression(expr) &&
-          ts.isIdentifier(expr.expression) &&
-          expr.expression.text === 'Object' &&
-          expr.name.text === 'defineProperty' &&
-          node.arguments.length >= 2 &&
-          ts.isIdentifier(node.arguments[0]) &&
-          node.arguments[0].text === 'exports' &&
-          ts.isStringLiteral(node.arguments[1]) &&
-          node.arguments[1].text !== '__esModule'
-        ) {
-          names.add(node.arguments[1].text)
-        } else if (
-          ts.isIdentifier(expr) &&
-          expr.text === '__exportStar' &&
-          node.arguments.length >= 2 &&
-          ts.isCallExpression(node.arguments[0]) &&
-          ts.isIdentifier(node.arguments[0].expression) &&
-          node.arguments[0].expression.text === 'require' &&
-          node.arguments[0].arguments.length === 1 &&
-          ts.isStringLiteral(node.arguments[0].arguments[0]) &&
-          ts.isIdentifier(node.arguments[1]) &&
-          node.arguments[1].text === 'exports'
-        ) {
-          const rel = node.arguments[0].arguments[0].text
-          const base = path.resolve(path.dirname(resolved), rel)
-          const target = rel.endsWith('.js')
-            ? base
-            : fs.existsSync(`${base}.js`) ? `${base}.js` : path.join(base, 'index.js')
-          visitFile(target)
-        }
-      }
-      ts.forEachChild(node, walkJs)
-    }
-    walkJs(sf)
   }
 
-  visitFile(entryPath)
+  const program = ts.createProgram([resolved], compilerOptions)
+  const checker = program.getTypeChecker()
+  const sf = program.getSourceFile(resolved)
+  if (!sf) throw new Error(`TypeScript could not load source file: ${resolved}`)
+  const moduleSymbol = checker.getSymbolAtLocation(sf)
+  if (!moduleSymbol) return new Set()
+
+  const isTypeOnlyDecl = (decl) => {
+    if (typeof ts.isTypeOnlyImportOrExportDeclaration === 'function' && ts.isTypeOnlyImportOrExportDeclaration(decl)) {
+      return true
+    }
+    if (ts.isExportSpecifier(decl) && (decl.isTypeOnly || decl.parent?.parent?.isTypeOnly)) return true
+    if (ts.isNamespaceExport(decl) && decl.parent?.isTypeOnly) return true
+    return false
+  }
+
+  const hasRuntimeValue = (sym, seen = new Set()) => {
+    if (!sym || seen.has(sym)) return false
+    seen.add(sym)
+    const decls = sym.declarations ?? []
+    if (decls.length > 0 && decls.every(isTypeOnlyDecl)) return false
+    let target = sym
+    while ((target.flags & ts.SymbolFlags.Alias) !== 0) {
+      const next = checker.getAliasedSymbol(target)
+      if (!next || next === target || next.escapedName === 'unknown') return false
+      if ((next.declarations ?? []).length > 0 && next.declarations.every(isTypeOnlyDecl)) return false
+      target = next
+    }
+    if ((target.flags & ts.SymbolFlags.Value) !== 0) return true
+    if ((target.flags & ts.SymbolFlags.NamespaceModule) !== 0) {
+      return checker.getExportsOfModule(target).some((child) => hasRuntimeValue(child, seen))
+    }
+    return false
+  }
+
+  const names = new Set()
+  for (const sym of checker.getExportsOfModule(moduleSymbol)) {
+    if (hasRuntimeValue(sym)) names.add(sym.getName())
+  }
   return names
 }
 

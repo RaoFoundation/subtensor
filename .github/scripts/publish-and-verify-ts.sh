@@ -4,20 +4,16 @@
 #
 # Required env: DIST_DIR, TS_VERSION, MANIFEST_SHA256, SOURCE_COMMIT, NPM_ENV, NPM_TAG
 # Optional env: EXPECTED_COMMIT, PACKAGE_JSON, JOB_DEADLINE (unix epoch seconds),
-#               ALLOW_SUPERSEDED (true|false), GITHUB_REPOSITORY_ID
+#               ALLOW_SUPERSEDED (true|false), SKIP_PRECHECK (true|false), GITHUB_REPOSITORY_ID
 
 set -euo pipefail
 
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$scripts_dir/gh-api-retry.sh"
 : "${DIST_DIR:?}" "${TS_VERSION:?}" "${MANIFEST_SHA256:?}" "${SOURCE_COMMIT:?}" "${NPM_ENV:?}" "${NPM_TAG:?}"
 
-# L3: ensure python3-cryptography (needed for Fulcio env OID verification) is available on CI runners.
-if ! python3 -c 'import cryptography' 2>/dev/null; then
-  if [ "${GITHUB_ACTIONS:-}" = "true" ] && command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update -qq
-    sudo apt-get install -y --no-install-recommends python3-cryptography
-  fi
-fi
+# L1: ensure python3-cryptography is available in the active python3 interpreter.
+ensure_python_modules cryptography
 
 upload_deadline=""
 verify_deadline=""
@@ -49,25 +45,26 @@ common_check_args=(
 [ -n "${EXPECTED_COMMIT:-}" ] && common_check_args+=(--expected-commit "$EXPECTED_COMMIT")
 [ -n "${PACKAGE_JSON:-}" ] && common_check_args+=(--package-json "$PACKAGE_JSON")
 
-# M3: recheck npm completion right after acquiring the publish turn (before uploading)
-# so if a concurrent publisher already completed or superseded this release while we
-# waited for the turn, we exit 0 cleanly instead of failing on different build bytes.
-precheck_args=("${common_check_args[@]}")
-if [ "$is_prerelease" = false ] && [ "$NPM_TAG" = "latest" ]; then
-  if [ "${ALLOW_SUPERSEDED:-false}" = "true" ]; then
-    precheck_args+=(--allow-superseded)
-  else
-    precheck_args+=(--reject-older)
+# M3 + L8: recheck npm completion right after acquiring the publish turn (unless
+# the caller already ran this exact post-turn check while holding the turn).
+if [ "${SKIP_PRECHECK:-false}" != "true" ]; then
+  precheck_args=("${common_check_args[@]}")
+  if [ "$is_prerelease" = false ] && [ "$NPM_TAG" = "latest" ]; then
+    if [ "${ALLOW_SUPERSEDED:-false}" = "true" ]; then
+      precheck_args+=(--allow-superseded)
+    else
+      precheck_args+=(--reject-older)
+    fi
   fi
-fi
-[ -n "$upload_deadline" ] && precheck_args+=(--deadline "$upload_deadline")
-pre_rc=0
-python3 "$scripts_dir/check-ts-release.py" "${precheck_args[@]}" || pre_rc=$?
-if [ "$pre_rc" -eq 0 ]; then
-  echo "@bittensor/sdk $TS_VERSION is already complete on npm after acquiring turn; skipping upload."
-  exit 0
-elif [ "$pre_rc" -ne 1 ]; then
-  exit "$pre_rc"
+  [ -n "$upload_deadline" ] && precheck_args+=(--deadline "$upload_deadline")
+  pre_rc=0
+  python3 "$scripts_dir/check-ts-release.py" "${precheck_args[@]}" || pre_rc=$?
+  if [ "$pre_rc" -eq 0 ]; then
+    echo "@bittensor/sdk $TS_VERSION is already complete on npm after acquiring turn; skipping upload."
+    exit 0
+  elif [ "$pre_rc" -ne 1 ]; then
+    exit "$pre_rc"
+  fi
 fi
 
 pub_args=(

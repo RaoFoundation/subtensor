@@ -1,31 +1,75 @@
 #!/usr/bin/env bash
-# Binary-safe bounded retry wrapper, paginated jq helper, manifest attestation
-# verifier, and shared TS release workflow/job/step constants for `gh api` scripts.
+# Binary-safe bounded retry wrapper (with absolute deadline support), complete
+# workflow-run enumerator (splitting saturated >1,000-result intervals), Python
+# dependency bootstrapper, manifest attestation verifier, and authoritative TS
+# release workflow/job/step display names.
 
 JQ_PAGES='def pages: if type == "array" then .[] else . end;'
 
-# Authoritative TS workflow job & step names shared by wait-ts-publish-turn.sh,
-# ts-watcher-fallback-state.sh, and release-train-enactment-state.sh.
+# L4: authoritative TS workflow job & step names shared by wait-ts-publish-turn.sh,
+# ts-watcher-fallback-state.sh, release-train-enactment-state.sh, release-train.yml,
+# and watch-mainnet-release.yml.
+TS_TRAIN_PLAN_JOB="Plan stable TypeScript for this runtime"
+TS_TRAIN_NATIVE_JOB="Build bittensor-ts native addons"
+TS_TRAIN_BUILD_JOB="Build the stable TypeScript SDK distribution"
+TS_TRAIN_ATTEST_JOB="Attest the stable TypeScript SDK distribution"
 TS_TRAIN_PUBLISH_JOB="Publish stable TypeScript once mainnet runs this upgrade"
 TS_RC_PUBLISH_JOB="Publish TypeScript SDK rc to npm"
 TS_STABLE_PUBLISH_JOB="Publish stable TypeScript packages to npm"
 TS_WATCH_CHECK_JOB="Compare chain spec_version with main"
+TS_WATCH_RELEASE_JOB_PREFIX="Cut GitHub release"
 TS_WATCH_NATIVE_JOB_PREFIX="Build bittensor-ts native addons"
 TS_WATCH_BUILD_JOB_PREFIX="Build the stable TypeScript SDK distribution"
 TS_WATCH_PUBLISH_JOB_PREFIX="Publish TypeScript packages to npm"
+TS_TRAIN_UPSTREAM_PREFIXES="^(${TS_TRAIN_PLAN_JOB}|${TS_TRAIN_BUILD_JOB}|${TS_TRAIN_NATIVE_JOB}|Linux linux-|macOS darwin-)"
 TS_TURN_STEP="Acquire npm publish turn"
 TS_PUBLISH_STEP="Publish to npm"
 
+# L1: verify required Python modules in the active python3 interpreter; install
+# OS-signed apt packages on GitHub Actions ubuntu runners only if absent.
+ensure_python_modules() {
+  local mods=("$@") apt_pkgs=() m
+  [ "${#mods[@]}" -gt 0 ] || return 0
+  if python3 -c 'import importlib, sys; [importlib.import_module(m) for m in sys.argv[1:]]' "${mods[@]}" 2>/dev/null; then
+    return 0
+  fi
+  if [ "${GITHUB_ACTIONS:-}" = "true" ] && command -v apt-get >/dev/null 2>&1; then
+    for m in "${mods[@]}"; do
+      case "$m" in
+        cryptography) apt_pkgs+=(python3-cryptography) ;;
+        yaml) apt_pkgs+=(python3-yaml) ;;
+        *) echo "::error::Unknown bootstrap Python module: $m" >&2; return 1 ;;
+      esac
+    done
+    sudo apt-get update -qq
+    sudo apt-get install -y --no-install-recommends "${apt_pkgs[@]}"
+  fi
+  python3 -c 'import importlib, sys; [importlib.import_module(m) for m in sys.argv[1:]]' "${mods[@]}"
+}
+
+# L6 + L11: bounded retries with per-attempt stderr isolation, immediate stop on
+# HTTP 404, and absolute GH_API_DEADLINE (unix epoch seconds) bounding attempts + sleeps.
 gh_api() {
-  local delay="${GH_API_RETRY_DELAY:-2}" api_timeout="${GH_API_TIMEOUT:-60}" attempt tmp_out tmp_err rc
+  local delay="${GH_API_RETRY_DELAY:-2}" api_timeout="${GH_API_TIMEOUT:-60}" dl="${GH_API_DEADLINE:-}"
+  local attempt tmp_out tmp_err rc eff_timeout rem sleep_for
   tmp_out=$(mktemp)
   tmp_err=$(mktemp)
   for attempt in 1 2 3; do
+    eff_timeout="$api_timeout"
+    if [ -n "$dl" ]; then
+      rem=$(( dl - $(date +%s) ))
+      if [ "$rem" -le 0 ]; then
+        rm -f "$tmp_out" "$tmp_err"
+        echo "gh_api: deadline reached before attempt $attempt" >&2
+        return 124
+      fi
+      [ "$rem" -lt "$eff_timeout" ] && eff_timeout="$rem"
+    fi
     : >"$tmp_out"
     : >"$tmp_err"
     rc=0
     if command -v timeout >/dev/null 2>&1; then
-      timeout "$api_timeout" gh api "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
+      timeout "$eff_timeout" gh api "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
     else
       gh api "$@" >"$tmp_out" 2>"$tmp_err" || rc=$?
     fi
@@ -35,14 +79,31 @@ gh_api() {
       rm -f "$tmp_out" "$tmp_err"
       return 0
     fi
-    # L6: never retry permanent HTTP 404 and emit only the final attempt's stderr
-    # so an earlier 404 can never mask a later transient GitHub outage.
     if grep -q 'HTTP 404' "$tmp_err"; then
       cat "$tmp_err" >&2
       rm -f "$tmp_out" "$tmp_err"
       return "$rc"
     fi
-    [ "$attempt" -lt 3 ] && [ "$delay" -gt 0 ] && sleep "$delay"
+    if [ -n "$dl" ]; then
+      rem=$(( dl - $(date +%s) ))
+      if [ "$rem" -le 0 ]; then
+        cat "$tmp_err" >&2
+        rm -f "$tmp_out" "$tmp_err"
+        return 124
+      fi
+    fi
+    if [ "$attempt" -lt 3 ] && [ "$delay" -gt 0 ]; then
+      sleep_for="$delay"
+      if [ -n "$dl" ]; then
+        rem=$(( dl - $(date +%s) ))
+        if [ "$rem" -le "$sleep_for" ]; then
+          cat "$tmp_err" >&2
+          rm -f "$tmp_out" "$tmp_err"
+          return 124
+        fi
+      fi
+      sleep "$sleep_for"
+    fi
   done
   cat "$tmp_err" >&2
   rm -f "$tmp_out" "$tmp_err"
@@ -52,13 +113,114 @@ gh_api() {
 # Fetch all pages of ENDPOINT (with --paginate --slurp) and run jq with `pages`
 # flattened via `$JQ_PAGES`.
 gh_api_jq() {
-  local endpoint="$1" filter="$2" raw
+  local endpoint="$1" filter="$2" raw rc=0
   shift 2
-  raw=$(gh_api --paginate --slurp "$endpoint") || return $?
+  raw=$(gh_api --paginate --slurp "$endpoint") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
   jq -r "$@" "${JQ_PAGES} ${filter}" <<<"$raw"
 }
 
-# L25 + L4: single shared verifier for release-train `stable-ts-dist/manifest.json`
+# H1: enumerate all active (non-completed) runs for WORKFLOW on BRANCH by querying
+# active statuses directly (avoids completed cron volume and the 1,000-result cap),
+# failing closed if any active-status query saturates GitHub's 1,000-result limit.
+gh_list_active_workflow_runs() {
+  local wf="${1:?workflow required}" branch="${2:-main}"
+  local st raw rc out_ndjson meta saturated
+  : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+  out_ndjson=$(mktemp)
+  for st in in_progress queued waiting pending requested; do
+    rc=0
+    raw=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?branch=${branch}&status=${st}&per_page=100") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      rm -f "$out_ndjson"
+      return "$rc"
+    fi
+    meta=$(jq -r "${JQ_PAGES} "'
+      ([pages | .total_count // 0] | max // 0) as $tc
+      | ([pages | .workflow_runs[]?] | length) as $rc
+      | if ($tc > $rc) or ($tc >= 1000) or ($rc >= 1000) then "saturated \($tc) \($rc)" else "ok" end
+    ' <<<"$raw") || { rm -f "$out_ndjson"; return 2; }
+    case "$meta" in
+      saturated*)
+        echo "::error::Active workflow run query for ${wf} (status=${st}) saturated GitHub REST 1,000-result cap ($meta); failing closed." >&2
+        rm -f "$out_ndjson"
+        return 2
+        ;;
+    esac
+    jq -c --arg br "$branch" "${JQ_PAGES} pages | .workflow_runs[]? | select(.head_branch == \$br)" <<<"$raw" >>"$out_ndjson" || { rm -f "$out_ndjson"; return 2; }
+  done
+  jq -s 'unique_by(.id)' "$out_ndjson"
+  rm -f "$out_ndjson"
+}
+
+_iso_to_epoch() {
+  python3 -c 'import datetime, sys; print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")).timestamp()))' "$1"
+}
+
+_epoch_to_iso() {
+  python3 -c 'import datetime, sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
+}
+
+_gh_fetch_runs_window() {
+  local wf="$1" branch="$2" start_ep="$3" end_ep="$4" depth="$5" out_ndjson="$6"
+  local start_iso end_iso raw rc=0 meta mid_ep
+  if [ "$depth" -gt 24 ]; then
+    echo "::error::Workflow run interval bisection exceeded max depth for ${wf}; failing closed." >&2
+    return 2
+  fi
+  start_iso=$(_epoch_to_iso "$start_ep")
+  end_iso=$(_epoch_to_iso "$end_ep")
+  raw=$(gh_api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/${wf}/runs?branch=${branch}&per_page=100&created=${start_iso}..${end_iso}") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  meta=$(jq -r "${JQ_PAGES} "'
+    ([pages | .total_count // 0] | max // 0) as $tc
+    | ([pages | .workflow_runs[]?] | length) as $rc
+    | if ($tc > $rc) or ($tc >= 1000) or ($rc >= 1000) then "saturated \($tc) \($rc)" else "ok" end
+  ' <<<"$raw") || return 2
+  case "$meta" in
+    saturated*)
+      if [ "$start_ep" -ge "$end_ep" ]; then
+        echo "::error::Workflow run query for ${wf} at ${start_iso} saturated 1,000-result cap within 1 second ($meta); failing closed." >&2
+        return 2
+      fi
+      mid_ep=$(( (start_ep + end_ep) / 2 ))
+      if [ "$mid_ep" -eq "$start_ep" ]; then
+        _gh_fetch_runs_window "$wf" "$branch" "$start_ep" "$start_ep" $(( depth + 1 )) "$out_ndjson" || return $?
+        _gh_fetch_runs_window "$wf" "$branch" $(( start_ep + 1 )) "$end_ep" $(( depth + 1 )) "$out_ndjson" || return $?
+      else
+        _gh_fetch_runs_window "$wf" "$branch" "$start_ep" "$mid_ep" $(( depth + 1 )) "$out_ndjson" || return $?
+        _gh_fetch_runs_window "$wf" "$branch" "$mid_ep" "$end_ep" $(( depth + 1 )) "$out_ndjson" || return $?
+      fi
+      return 0
+      ;;
+  esac
+  jq -c --arg br "$branch" "${JQ_PAGES} pages | .workflow_runs[]? | select(.head_branch == \$br)" <<<"$raw" >>"$out_ndjson"
+}
+
+# H1: complete workflow-run enumerator across [START_ISO, END_ISO] with frozen
+# upper bound, automatic interval bisection when GitHub's 1,000-result cap is
+# reached, boundary deduplication, and fail-closed error handling.
+gh_list_workflow_runs_complete() {
+  local wf="${1:?workflow required}" branch="${2:-main}" start_iso="${3:?start iso required}" end_iso="${4:?end iso required}"
+  local start_ep end_ep out_ndjson rc=0
+  : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+  start_ep=$(_iso_to_epoch "$start_iso")
+  end_ep=$(_iso_to_epoch "$end_iso")
+  if [ "$start_ep" -gt "$end_ep" ]; then
+    echo "[]"
+    return 0
+  fi
+  out_ndjson=$(mktemp)
+  _gh_fetch_runs_window "$wf" "$branch" "$start_ep" "$end_ep" 0 "$out_ndjson" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$out_ndjson"
+    return "$rc"
+  fi
+  jq -s 'unique_by(.id)' "$out_ndjson"
+  rm -f "$out_ndjson"
+}
+
+# Single shared verifier for release-train `stable-ts-dist/manifest.json`
 # build-provenance attestations, also checking immutable `GITHUB_REPOSITORY_ID` when set.
 verify_train_manifest_attestation() {
   local manifest_path="${1:?manifest path required}"
@@ -87,13 +249,12 @@ verify_train_manifest_attestation() {
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   set -euo pipefail
-  if [ "${1:-}" = "--jq" ]; then
-    shift
-    gh_api_jq "$@"
-  elif [ "${1:-}" = "--verify-manifest-attestation" ]; then
-    shift
-    verify_train_manifest_attestation "$@"
-  else
-    gh_api "$@"
-  fi
+  case "${1:-}" in
+    --jq) shift; gh_api_jq "$@" ;;
+    --verify-manifest-attestation) shift; verify_train_manifest_attestation "$@" ;;
+    --ensure-python-modules) shift; ensure_python_modules "$@" ;;
+    --list-active-runs) shift; gh_list_active_workflow_runs "$@" ;;
+    --list-runs-complete) shift; gh_list_workflow_runs_complete "$@" ;;
+    *) gh_api "$@" ;;
+  esac
 fi

@@ -5,6 +5,7 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/gh-api-retry.sh"
+ensure_python_modules cryptography
 
 : "${GITHUB_REPOSITORY:?}" "${TS_ARTIFACT_IDS:?}" "${TS_VERSION:?}" "${RELEASE_SHA:?}" "${PACKAGE_JSON:?}"
 out_dir="${OUT_DIR:-ts-dist}"
@@ -22,7 +23,7 @@ for aid in "${ids[@]}"; do
   cand=$(mktemp -d)
   if ! {
     gh_api "repos/$GITHUB_REPOSITORY/actions/artifacts/${aid}/zip" > "$cand/ts-dist.zip" \
-      && python3 "$script_dir/ts-archive.py" extract-zip "$cand/ts-dist.zip" "$cand/dist" \
+      && python3 "$script_dir/ts-archive.py" extract-zip "$cand/ts-dist.zip" "$cand/dist" --strict-ts-dist \
       && verify_train_manifest_attestation "$cand/dist/manifest.json" "$RELEASE_SHA" \
       && node "$script_dir/ts-dist-lib.cjs" verify-manifest \
            --dist-dir "$cand/dist" --expected-version "$TS_VERSION" \
