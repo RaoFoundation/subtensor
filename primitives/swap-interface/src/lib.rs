@@ -103,6 +103,11 @@ pub trait SwapHandler {
 
     /// Returns `(price, tao_reserve, alpha_reserve)` using whatever reserves were already
     /// loaded while computing the spot price (`None` if the reserve was not read).
+    ///
+    /// Callers that reuse a returned `Some(tao_reserve)` / `Some(alpha_reserve)` in place of
+    /// reading `SubnetTAO` / `SubnetAlphaIn` rely on the swap implementation's configured
+    /// `TaoReserve` / `AlphaReserve` sharing the same backing storage (as in Subtensor's
+    /// runtime wiring).
     fn current_alpha_price_with_reserves(
         netuid: NetUid,
     ) -> (U64F64, Option<TaoBalance>, Option<AlphaBalance>) {
@@ -110,11 +115,19 @@ pub trait SwapHandler {
     }
 
     /// Same as [`Self::current_alpha_price`], reusing an already-loaded subnet mechanism.
+    ///
+    /// Precondition: `mechanism` must match the value returned by the swap implementation's
+    /// `SubnetInfo::mechanism(netuid)` (in Subtensor's runtime wiring,
+    /// `SubnetMechanism::<T>::get(netuid)`).
     fn current_alpha_price_with_mechanism(netuid: NetUid, _mechanism: u16) -> U64F64 {
         Self::current_alpha_price(netuid)
     }
 
     /// Same as [`Self::current_alpha_price`], reusing an already-loaded alpha reserve.
+    ///
+    /// Precondition: `alpha_reserve` must match the value returned by the swap
+    /// implementation's `AlphaReserve::reserve(netuid)` (in Subtensor's runtime wiring,
+    /// `SubnetAlphaIn::<T>::get(netuid)`).
     fn current_alpha_price_with_alpha_reserve(
         netuid: NetUid,
         _alpha_reserve: AlphaBalance,

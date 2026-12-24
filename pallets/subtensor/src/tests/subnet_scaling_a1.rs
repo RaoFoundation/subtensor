@@ -565,3 +565,483 @@ fn a1_10_emission_gate_live_vs_reporting_parity_and_underflow_restore() {
         );
     });
 }
+
+/// A1.3 (F1): Nonzero-block paths where `LastEpochBlock == current_block` before `block_step`
+/// (`migrate_dynamic_tempo`, `apply_tempo_with_cycle_reset`, `init_new_network` with stagger 0,
+/// same-block `drain_pending` + `block_step`, `tempo == 0`, and cap-deferred subnets with
+/// pre-set `LastEpochBlock == current_block`) must still trigger `try_set_pending_children`.
+#[test]
+fn a1_3_nonzero_block_preseeded_last_epoch_block_paths() {
+    // (a) `migrate_dynamic_tempo` at nonzero block 9:
+    //     n_mig = 1, tempo = 10 -> (9 + 1 + 1) % 11 == 0 -> LastEpochBlock = 9 == current_block.
+    //     n_other = 2, tempo = 10 -> (9 + 2 + 1) % 11 == 1 -> LastEpochBlock = 8 != current_block.
+    new_test_ext(9).execute_with(|| {
+        StakeThreshold::<Test>::set(0);
+        let n_mig = NetUid::from(1);
+        let n_other = NetUid::from(2);
+        add_network(n_mig, 10, 0);
+        add_network(n_other, 10, 0);
+
+        let p1 = U256::from(1001);
+        let c1 = U256::from(1002);
+        Owner::<Test>::insert(p1, U256::from(1000));
+        PendingChildKeys::<Test>::insert(n_mig, p1, (vec![(1_000, c1)], 0u64));
+
+        let p2 = U256::from(1003);
+        let c2 = U256::from(1004);
+        Owner::<Test>::insert(p2, U256::from(1000));
+        PendingChildKeys::<Test>::insert(n_other, p2, (vec![(2_000, c2)], 0u64));
+
+        let _ = crate::migrations::migrate_dynamic_tempo::migrate_dynamic_tempo::<Test>();
+        assert_eq!(LastEpochBlock::<Test>::get(n_mig), 9);
+        assert_eq!(LastEpochBlock::<Test>::get(n_other), 8);
+
+        assert_ok!(SubtensorModule::block_step());
+        // No epoch ran on n_mig (BlocksSinceLastStep incremented from 0 -> 1), yet pending
+        // children MUST be applied because `LastEpochBlock == current_block`.
+        assert_eq!(BlocksSinceLastStep::<Test>::get(n_mig), 1);
+        assert!(!PendingChildKeys::<Test>::contains_key(n_mig, p1));
+        assert_eq!(SubtensorModule::get_children(&p1, n_mig), vec![(1_000, c1)]);
+        // n_other had LastEpochBlock == 8 != 9 -> stayed pending.
+        assert!(PendingChildKeys::<Test>::contains_key(n_other, p2));
+        assert!(SubtensorModule::get_children(&p2, n_other).is_empty());
+    });
+
+    // (b) `apply_tempo_with_cycle_reset` at nonzero block 30 before direct `block_step()`.
+    new_test_ext(30).execute_with(|| {
+        StakeThreshold::<Test>::set(0);
+        let net = NetUid::from(1);
+        add_network(net, 10, 0);
+        LastEpochBlock::<Test>::insert(net, 25);
+
+        let p = U256::from(1101);
+        let c = U256::from(1102);
+        Owner::<Test>::insert(p, U256::from(1100));
+        PendingChildKeys::<Test>::insert(net, p, (vec![(1_500, c)], 0u64));
+
+        SubtensorModule::apply_tempo_with_cycle_reset(net, 20);
+        assert_eq!(LastEpochBlock::<Test>::get(net), 30);
+
+        assert_ok!(SubtensorModule::block_step());
+        assert!(!PendingChildKeys::<Test>::contains_key(net, p));
+        assert_eq!(SubtensorModule::get_children(&p, net), vec![(1_500, c)]);
+    });
+
+    // (c) `init_new_network` with stagger == 0 (`netuid % tempo == 0`) vs non-zero stagger
+    //     at nonzero block 35 before direct `block_step()`.
+    new_test_ext(35).execute_with(|| {
+        StakeThreshold::<Test>::set(0);
+        let n_zero_stagger = NetUid::from(10);
+        let n_nonzero_stagger = NetUid::from(11);
+        SubtensorModule::init_new_network(n_zero_stagger, 10);
+        SubtensorModule::init_new_network(n_nonzero_stagger, 10);
+        assert_eq!(LastEpochBlock::<Test>::get(n_zero_stagger), 35);
+        assert_eq!(LastEpochBlock::<Test>::get(n_nonzero_stagger), 34);
+
+        let p1 = U256::from(1201);
+        let c1 = U256::from(1202);
+        Owner::<Test>::insert(p1, U256::from(1200));
+        PendingChildKeys::<Test>::insert(n_zero_stagger, p1, (vec![(2_500, c1)], 0u64));
+
+        let p2 = U256::from(1203);
+        let c2 = U256::from(1204);
+        Owner::<Test>::insert(p2, U256::from(1200));
+        PendingChildKeys::<Test>::insert(n_nonzero_stagger, p2, (vec![(2_600, c2)], 0u64));
+
+        assert_ok!(SubtensorModule::block_step());
+        assert!(!PendingChildKeys::<Test>::contains_key(n_zero_stagger, p1));
+        assert_eq!(
+            SubtensorModule::get_children(&p1, n_zero_stagger),
+            vec![(2_500, c1)]
+        );
+        assert!(PendingChildKeys::<Test>::contains_key(
+            n_nonzero_stagger,
+            p2
+        ));
+    });
+
+    // (d) Same-block `drain_pending` followed by direct `block_step()`.
+    new_test_ext(40).execute_with(|| {
+        StakeThreshold::<Test>::set(0);
+        let net = NetUid::from(1);
+        add_network(net, 10, 0);
+        LastEpochBlock::<Test>::insert(net, 30);
+
+        let drained = SubtensorModule::drain_pending(&[net], 40);
+        assert!(drained.contains_key(&net));
+        assert_eq!(LastEpochBlock::<Test>::get(net), 40);
+
+        let p = U256::from(1301);
+        let c = U256::from(1302);
+        Owner::<Test>::insert(p, U256::from(1300));
+        PendingChildKeys::<Test>::insert(net, p, (vec![(3_500, c)], 0u64));
+
+        assert_ok!(SubtensorModule::block_step());
+        assert!(!PendingChildKeys::<Test>::contains_key(net, p));
+        assert_eq!(SubtensorModule::get_children(&p, net), vec![(3_500, c)]);
+    });
+
+    // (e) `tempo == 0` subnets at nonzero block 50 (fallback read when `observed_last == None`).
+    new_test_ext(50).execute_with(|| {
+        StakeThreshold::<Test>::set(0);
+        let n_match = NetUid::from(1);
+        let n_miss = NetUid::from(2);
+        add_network(n_match, 0, 0);
+        add_network(n_miss, 0, 0);
+        LastEpochBlock::<Test>::insert(n_match, 50);
+        LastEpochBlock::<Test>::insert(n_miss, 49);
+
+        let p1 = U256::from(1401);
+        let c1 = U256::from(1402);
+        Owner::<Test>::insert(p1, U256::from(1400));
+        PendingChildKeys::<Test>::insert(n_match, p1, (vec![(4_100, c1)], 0u64));
+
+        let p2 = U256::from(1403);
+        let c2 = U256::from(1404);
+        Owner::<Test>::insert(p2, U256::from(1400));
+        PendingChildKeys::<Test>::insert(n_miss, p2, (vec![(4_200, c2)], 0u64));
+
+        assert_ok!(SubtensorModule::block_step());
+        assert!(!PendingChildKeys::<Test>::contains_key(n_match, p1));
+        assert_eq!(
+            SubtensorModule::get_children(&p1, n_match),
+            vec![(4_100, c1)]
+        );
+        assert!(PendingChildKeys::<Test>::contains_key(n_miss, p2));
+    });
+
+    // (f) Cap-deferred subnets with pre-set `LastEpochBlock == current_block` via
+    //     `PendingEpochAt` and `BlocksSinceLastStep > tempo`, vs normal cap-deferred.
+    new_test_ext(60).execute_with(|| {
+        StakeThreshold::<Test>::set(0);
+        crate::MaxEpochsPerBlock::<Test>::set(1);
+
+        let n_blocker = NetUid::from(1);
+        let n_def_pending = NetUid::from(2);
+        let n_def_safety = NetUid::from(3);
+        let n_def_normal = NetUid::from(4);
+        for net in [n_blocker, n_def_pending, n_def_safety, n_def_normal] {
+            add_network(net, 10, 0);
+            BlocksSinceLastStep::<Test>::insert(net, 0);
+            PendingEpochAt::<Test>::insert(net, 0);
+        }
+
+        // n_blocker runs and consumes the single cap slot.
+        LastEpochBlock::<Test>::insert(n_blocker, 50);
+        // n_def_pending triggers via PendingEpochAt (observed_last == None) and has LastEpochBlock == 60.
+        LastEpochBlock::<Test>::insert(n_def_pending, 60);
+        PendingEpochAt::<Test>::insert(n_def_pending, 60);
+        // n_def_safety triggers via BlocksSinceLastStep (10 -> 11 > 10, observed_last == None)
+        // and has LastEpochBlock == 60.
+        LastEpochBlock::<Test>::insert(n_def_safety, 60);
+        BlocksSinceLastStep::<Test>::insert(n_def_safety, 10);
+        // n_def_normal triggers via LastEpochBlock (observed_last == Some(50) != Some(60)).
+        LastEpochBlock::<Test>::insert(n_def_normal, 50);
+
+        let pairs = [
+            (n_blocker, U256::from(1501), U256::from(1502), 5_100u64),
+            (n_def_pending, U256::from(1503), U256::from(1504), 5_200u64),
+            (n_def_safety, U256::from(1505), U256::from(1506), 5_300u64),
+            (n_def_normal, U256::from(1507), U256::from(1508), 5_400u64),
+        ];
+        for (net, p, c, prop) in pairs {
+            Owner::<Test>::insert(p, U256::from(1500));
+            PendingChildKeys::<Test>::insert(net, p, (vec![(prop, c)], 0u64));
+        }
+
+        System::reset_events();
+        assert_ok!(SubtensorModule::block_step_for(&[
+            n_blocker,
+            n_def_pending,
+            n_def_safety,
+            n_def_normal,
+        ]));
+
+        // All three deferred subnets emit EpochDeferred.
+        let events = System::events();
+        for net in [n_def_pending, n_def_safety, n_def_normal] {
+            assert!(events.iter().any(|rec| matches!(
+                rec.event,
+                RuntimeEvent::SubtensorModule(Event::EpochDeferred {
+                    netuid,
+                    from_block: 60,
+                    to_block: 61,
+                }) if netuid == net
+            )));
+        }
+
+        // n_blocker, n_def_pending, and n_def_safety all had final LastEpochBlock == 60;
+        // n_def_normal remained at 50 and stayed pending.
+        assert!(!PendingChildKeys::<Test>::contains_key(
+            n_blocker, pairs[0].1
+        ));
+        assert!(!PendingChildKeys::<Test>::contains_key(
+            n_def_pending,
+            pairs[1].1
+        ));
+        assert!(!PendingChildKeys::<Test>::contains_key(
+            n_def_safety,
+            pairs[2].1
+        ));
+        assert!(PendingChildKeys::<Test>::contains_key(
+            n_def_normal,
+            pairs[3].1
+        ));
+
+        let set_children_netuids: Vec<NetUid> = events
+            .into_iter()
+            .filter_map(|rec| match rec.event {
+                RuntimeEvent::SubtensorModule(Event::SetChildren(_, netuid, _)) => Some(netuid),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            set_children_netuids,
+            vec![n_blocker, n_def_pending, n_def_safety]
+        );
+    });
+}
+
+/// A1.3 (F1): `NetUid::ROOT` and `block_number == 0` preserve exact `LastEpochBlock == block_number`
+/// semantics and `all_netuids` ordering (including explicit nonzero `LastEpochBlock` at block 0).
+#[test]
+fn a1_3_root_and_block_zero_exact_semantics() {
+    // (a) `NetUid::ROOT` at nonzero block 25: ignored when LastEpochBlock != 25,
+    //     applied in exact `all_netuids` position when LastEpochBlock == 25.
+    for root_matches in [false, true] {
+        new_test_ext(25).execute_with(|| {
+            StakeThreshold::<Test>::set(0);
+            let n1 = NetUid::from(1);
+            let n2 = NetUid::from(2);
+            add_network(n1, 10, 0);
+            add_network(n2, 10, 0);
+            LastEpochBlock::<Test>::insert(n1, 15);
+            LastEpochBlock::<Test>::insert(n2, 15);
+            LastEpochBlock::<Test>::insert(NetUid::ROOT, if root_matches { 25 } else { 24 });
+
+            let p1 = U256::from(2001);
+            let c1 = U256::from(2002);
+            Owner::<Test>::insert(p1, U256::from(2000));
+            PendingChildKeys::<Test>::insert(n1, p1, (vec![(1_000, c1)], 0u64));
+
+            let p_root = U256::from(2003);
+            let c_root = U256::from(2004);
+            Owner::<Test>::insert(p_root, U256::from(2000));
+            PendingChildKeys::<Test>::insert(NetUid::ROOT, p_root, (vec![(2_000, c_root)], 0u64));
+
+            let p2 = U256::from(2005);
+            let c2 = U256::from(2006);
+            Owner::<Test>::insert(p2, U256::from(2000));
+            PendingChildKeys::<Test>::insert(n2, p2, (vec![(3_000, c2)], 0u64));
+
+            System::reset_events();
+            // Place NetUid::ROOT between n1 and n2 to verify exact `all_netuids` order.
+            assert_ok!(SubtensorModule::block_step_for(&[n1, NetUid::ROOT, n2]));
+
+            assert!(!PendingChildKeys::<Test>::contains_key(n1, p1));
+            assert!(!PendingChildKeys::<Test>::contains_key(n2, p2));
+            assert_eq!(
+                !PendingChildKeys::<Test>::contains_key(NetUid::ROOT, p_root),
+                root_matches
+            );
+
+            let set_children_netuids: Vec<NetUid> = System::events()
+                .into_iter()
+                .filter_map(|rec| match rec.event {
+                    RuntimeEvent::SubtensorModule(Event::SetChildren(_, netuid, _)) => Some(netuid),
+                    _ => None,
+                })
+                .collect();
+            let expected = if root_matches {
+                vec![n1, NetUid::ROOT, n2]
+            } else {
+                vec![n1, n2]
+            };
+            assert_eq!(set_children_netuids, expected);
+        });
+    }
+
+    // (b) `block_number == 0`: default `0` anchor triggers (including ROOT and tempo == 0),
+    //     while an explicit nonzero anchor MUST NOT trigger.
+    new_test_ext(0).execute_with(|| {
+        StakeThreshold::<Test>::set(0);
+        let n_default = NetUid::from(1);
+        let n_tempo0_default = NetUid::from(2);
+        let n_explicit_nonzero = NetUid::from(3);
+        let n_tempo0_nonzero = NetUid::from(4);
+
+        add_network(n_default, 100, 0);
+        add_network(n_tempo0_default, 0, 0);
+        add_network(n_explicit_nonzero, 100, 0);
+        add_network(n_tempo0_nonzero, 0, 0);
+
+        LastEpochBlock::<Test>::remove(NetUid::ROOT);
+        LastEpochBlock::<Test>::remove(n_default);
+        LastEpochBlock::<Test>::remove(n_tempo0_default);
+        LastEpochBlock::<Test>::insert(n_explicit_nonzero, 5);
+        LastEpochBlock::<Test>::insert(n_tempo0_nonzero, 5);
+
+        let entries = [
+            (NetUid::ROOT, U256::from(2101), U256::from(2102), true),
+            (n_default, U256::from(2103), U256::from(2104), true),
+            (n_tempo0_default, U256::from(2105), U256::from(2106), true),
+            (
+                n_explicit_nonzero,
+                U256::from(2107),
+                U256::from(2108),
+                false,
+            ),
+            (n_tempo0_nonzero, U256::from(2109), U256::from(2110), false),
+        ];
+        for (net, p, c, _) in entries {
+            Owner::<Test>::insert(p, U256::from(2100));
+            PendingChildKeys::<Test>::insert(net, p, (vec![(1_000, c)], 0u64));
+        }
+
+        assert_ok!(SubtensorModule::block_step_for(&[
+            NetUid::ROOT,
+            n_default,
+            n_tempo0_default,
+            n_explicit_nonzero,
+            n_tempo0_nonzero,
+        ]));
+
+        for (net, p, _, should_apply) in entries {
+            assert_eq!(
+                !PendingChildKeys::<Test>::contains_key(net, p),
+                should_apply,
+                "block-0 mismatch for {net:?}"
+            );
+        }
+    });
+
+    // (c) `NetUid::ROOT` at block 0 with explicit nonzero `LastEpochBlock` must NOT trigger.
+    new_test_ext(0).execute_with(|| {
+        StakeThreshold::<Test>::set(0);
+        LastEpochBlock::<Test>::insert(NetUid::ROOT, 5);
+        let p = U256::from(2201);
+        let c = U256::from(2202);
+        Owner::<Test>::insert(p, U256::from(2200));
+        PendingChildKeys::<Test>::insert(NetUid::ROOT, p, (vec![(1_000, c)], 0u64));
+
+        assert_ok!(SubtensorModule::block_step_for(&[NetUid::ROOT]));
+        assert!(PendingChildKeys::<Test>::contains_key(NetUid::ROOT, p));
+    });
+}
+
+/// A1.3 (F1 + skeptic): `should_run_epoch_with_tempo` exposes `observed_last_epoch_block` for
+/// reuse without redundant reads, and `drain_pending_weighing_with_epoch_set` returns the exact
+/// `BTreeSet<NetUid>` of `{netuid | LastEpochBlock::get(netuid) == current_block}` across a
+/// mixed batch of non-due, pre-seeded, due, skipped inconsistent, `tempo == 0`, and cap-deferred
+/// subnets.
+#[test]
+fn a1_3_should_run_epoch_with_tempo_and_epoch_set_equivalence() {
+    new_test_ext(100).execute_with(|| {
+        let net = NetUid::from(1);
+        add_network(net, 10, 0);
+
+        // tempo == 0 -> (false, None)
+        assert_eq!(
+            SubtensorModule::should_run_epoch_with_tempo(net, 100, 0, Some(0)),
+            (false, None)
+        );
+
+        // PendingEpochAt due -> (true, None)
+        PendingEpochAt::<Test>::insert(net, 100);
+        assert_eq!(
+            SubtensorModule::should_run_epoch_with_tempo(net, 100, 10, Some(0)),
+            (true, None)
+        );
+        PendingEpochAt::<Test>::insert(net, 0);
+
+        // Safety-net blocks_since_last_step > tempo -> (true, None)
+        assert_eq!(
+            SubtensorModule::should_run_epoch_with_tempo(net, 100, 10, Some(11)),
+            (true, None)
+        );
+
+        // Normal non-due tempo > 0 -> (false, Some(last)) (read reused!)
+        LastEpochBlock::<Test>::insert(net, 95);
+        assert_eq!(
+            SubtensorModule::should_run_epoch_with_tempo(net, 100, 10, Some(5)),
+            (false, Some(95))
+        );
+
+        // Normal pre-seeded LastEpochBlock == current_block -> (false, Some(current_block))
+        LastEpochBlock::<Test>::insert(net, 100);
+        assert_eq!(
+            SubtensorModule::should_run_epoch_with_tempo(net, 100, 10, Some(1)),
+            (false, Some(100))
+        );
+
+        // Normal due via LastEpochBlock -> (true, Some(last))
+        LastEpochBlock::<Test>::insert(net, 90);
+        assert_eq!(
+            SubtensorModule::should_run_epoch_with_tempo(net, 100, 10, Some(5)),
+            (true, Some(90))
+        );
+
+        // Mixed 20-subnet batch verifying exact set equality with final storage state.
+        crate::MaxEpochsPerBlock::<Test>::set(2);
+        let mut subnets = Vec::new();
+        for id in 2u16..=21u16 {
+            let n = NetUid::from(id);
+            let tempo = if id == 18 || id == 19 { 0 } else { 10 };
+            add_network(n, tempo, 0);
+            BlocksSinceLastStep::<Test>::insert(n, 0);
+            PendingEpochAt::<Test>::insert(n, 0);
+            match id {
+                // Due skipped inconsistent BEFORE the cap is filled (4 subnets: do not consume
+                // cap, DO write LastEpochBlock = 100)
+                2..=5 => {
+                    LastEpochBlock::<Test>::insert(n, 90);
+                    let dup = U256::from(9000 + u64::from(id));
+                    Keys::<Test>::insert(n, 0, dup);
+                    Keys::<Test>::insert(n, 1, dup);
+                }
+                // Due consistent (take the 2 cap slots)
+                6 | 7 => LastEpochBlock::<Test>::insert(n, 90),
+                // Cap-deferred via PendingEpochAt with LastEpochBlock == 100
+                8 => {
+                    LastEpochBlock::<Test>::insert(n, 100);
+                    PendingEpochAt::<Test>::insert(n, 100);
+                }
+                // Cap-deferred via normal LastEpochBlock == 90
+                9 => LastEpochBlock::<Test>::insert(n, 90),
+                // Pre-seeded non-due (LastEpochBlock == 100)
+                10 | 11 => LastEpochBlock::<Test>::insert(n, 100),
+                // Normal non-due (LastEpochBlock == 95)
+                12..=17 => LastEpochBlock::<Test>::insert(n, 95),
+                // tempo == 0 with LastEpochBlock == 100 vs 95
+                18 => LastEpochBlock::<Test>::insert(n, 100),
+                19 => LastEpochBlock::<Test>::insert(n, 95),
+                // Cap-deferred via safety net with LastEpochBlock == 100
+                20 => {
+                    LastEpochBlock::<Test>::insert(n, 100);
+                    BlocksSinceLastStep::<Test>::insert(n, 10);
+                }
+                // Normal non-due
+                _ => LastEpochBlock::<Test>::insert(n, 98),
+            }
+            subnets.push(n);
+        }
+
+        let (_, _, epoch_set) =
+            SubtensorModule::drain_pending_weighing_with_epoch_set(&subnets, 100);
+        let expected_from_storage: BTreeSet<NetUid> = subnets
+            .iter()
+            .copied()
+            .filter(|&n| LastEpochBlock::<Test>::get(n) == 100)
+            .collect();
+        assert_eq!(epoch_set, expected_from_storage);
+        // Sanity check: includes skipped (2..=5), running (6,7), deferred-matching (8,20),
+        // pre-seeded (10,11), and tempo==0 matching (18); excludes deferred-non-matching (9)
+        // and non-due (12..=17, 19, 21).
+        for expected_id in [2u16, 3, 4, 5, 6, 7, 8, 10, 11, 18, 20] {
+            assert!(epoch_set.contains(&NetUid::from(expected_id)));
+        }
+        for excluded_id in [9u16, 12, 13, 14, 15, 16, 17, 19, 21] {
+            assert!(!epoch_set.contains(&NetUid::from(excluded_id)));
+        }
+    });
+}

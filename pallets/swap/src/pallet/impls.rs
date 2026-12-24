@@ -38,6 +38,11 @@ impl<T: Config> Pallet<T> {
         Self::current_price_with_reserves(netuid).0
     }
 
+    /// Returns `(price, tao_reserve, alpha_reserve)` from `T::TaoReserve` / `T::AlphaReserve`
+    /// whenever those reserves were read (`None` when short-circuited on a non-dynamic
+    /// mechanism or zero alpha reserve). Callers substituting these reserves for `SubnetTAO`
+    /// / `SubnetAlphaIn` rely on `T::TaoReserve` and `T::AlphaReserve` using the same backing
+    /// storage (as in Subtensor's runtime wiring).
     pub fn current_price_with_reserves(
         netuid: NetUid,
     ) -> (U64F64, Option<TaoBalance>, Option<AlphaBalance>) {
@@ -57,6 +62,10 @@ impl<T: Config> Pallet<T> {
         )
     }
 
+    /// Same as [`Self::current_price`], reusing an already-loaded `mechanism`.
+    ///
+    /// Precondition: `mechanism` must equal `T::SubnetInfo::mechanism(netuid)` (in
+    /// Subtensor's runtime wiring, `SubnetMechanism::<T>::get(netuid)`).
     pub fn current_price_with_mechanism(netuid: NetUid, mechanism: u16) -> U64F64 {
         if mechanism != 1 {
             return U64F64::saturating_from_num(1);
@@ -65,6 +74,10 @@ impl<T: Config> Pallet<T> {
         Self::current_price_for_dynamic_alpha_reserve(netuid, alpha_reserve)
     }
 
+    /// Same as [`Self::current_price`], reusing an already-loaded `alpha_reserve`.
+    ///
+    /// Precondition: `alpha_reserve` must equal `T::AlphaReserve::reserve(netuid)` (in
+    /// Subtensor's runtime wiring, `SubnetAlphaIn::<T>::get(netuid)`).
     pub fn current_price_with_alpha_reserve(netuid: NetUid, alpha_reserve: AlphaBalance) -> U64F64 {
         if T::SubnetInfo::mechanism(netuid.into()) != 1 {
             return U64F64::saturating_from_num(1);

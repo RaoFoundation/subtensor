@@ -99,7 +99,7 @@ impl<T: Config> Pallet<T> {
         subnets_to_emit_to: &[NetUid],
         current_block: u64,
         block_emission_credit: CreditOf<T>,
-    ) -> (Weight, Vec<NetUid>) {
+    ) -> (Weight, BTreeSet<NetUid>) {
         let block_emission = U96F32::saturating_from_num(block_emission_credit.peek());
         log::debug!(
             "Running coinbase for block {current_block:?} with block emission: {block_emission:?}"
@@ -129,8 +129,8 @@ impl<T: Config> Pallet<T> {
         );
 
         // --- 5. Drain pending emissions.
-        let (emissions_to_distribute, owner_change_weight, consumed_epoch_slots) =
-            Self::drain_pending_weighing(subnets, current_block);
+        let (emissions_to_distribute, owner_change_weight, epoch_block_eq_current) =
+            Self::drain_pending_weighing_with_epoch_set(subnets, current_block);
 
         // --- 6. Distribute the emissions to the subnets.
         Self::distribute_emissions_to_subnets(&emissions_to_distribute);
@@ -149,7 +149,7 @@ impl<T: Config> Pallet<T> {
         let weight = Self::null_epochs_weight(emissions_to_distribute.keys().copied())
             .saturating_add(owner_change_weight)
             .saturating_add(auto_lock_weight);
-        (weight, consumed_epoch_slots)
+        (weight, epoch_block_eq_current)
     }
 
     /// Weight of one Null epoch for each Null subnet in `netuids`, by its
@@ -275,6 +275,9 @@ impl<T: Config> Pallet<T> {
                 // price-active portion to the pool reserve. The price-active
                 // portion may include alpha that was materialized in an earlier
                 // block and held in the reservoir.
+                // Skip redundant zero-to-zero writes via `try_get` (preserving absent-key
+                // materialization; intentional suppression of unchanged overlay writes,
+                // matching `SubnetFastMovingPrice` / `SubnetGammaPrice`).
                 let _ = Self::mint_alpha(*netuid_i, alpha_in_i);
                 if !price_active_alpha.is_zero()
                     || SubnetAlphaInEmission::<T>::try_get(*netuid_i).ok()
@@ -455,6 +458,8 @@ impl<T: Config> Pallet<T> {
                 pending_server_alpha,
                 gamma_alpha,
             ]: [AlphaBalance; 6] = payouts.try_into().unwrap_or_default();
+            // Skip redundant equal-value writes while still materializing absent keys
+            // (matches the unchanged-write suppression pattern of `SubnetFastMovingPrice`).
             if SubnetAlphaOutEmission::<T>::try_get(*netuid_i).ok() != Some(alpha_created) {
                 SubnetAlphaOutEmission::<T>::insert(*netuid_i, alpha_created);
             }
@@ -585,9 +590,10 @@ impl<T: Config> Pallet<T> {
         subnets: &[NetUid],
         current_block: u64,
     ) -> BTreeMap<NetUid, (AlphaBalance, AlphaBalance, AlphaBalance, AlphaBalance)> {
-        Self::drain_pending_weighing(subnets, current_block).0
+        Self::drain_pending_weighing_with_epoch_set(subnets, current_block).0
     }
 
+    #[cfg(test)]
     pub(crate) fn drain_pending_weighing(
         subnets: &[NetUid],
         current_block: u64,
@@ -596,13 +602,33 @@ impl<T: Config> Pallet<T> {
         Weight,
         Vec<NetUid>,
     ) {
+        let (emissions_to_distribute, owner_change_weight, epoch_block_eq_current) =
+            Self::drain_pending_weighing_with_epoch_set(subnets, current_block);
+        (
+            emissions_to_distribute,
+            owner_change_weight,
+            epoch_block_eq_current.into_iter().collect(),
+        )
+    }
+
+    pub(crate) fn drain_pending_weighing_with_epoch_set(
+        subnets: &[NetUid],
+        current_block: u64,
+    ) -> (
+        BTreeMap<NetUid, (AlphaBalance, AlphaBalance, AlphaBalance, AlphaBalance)>,
+        Weight,
+        BTreeSet<NetUid>,
+    ) {
         // Map of netuid to (pending_server_alpha, pending_validator_alpha, pending_root_alpha, pending_owner_cut).
         let mut emissions_to_distribute: BTreeMap<
             NetUid,
             (AlphaBalance, AlphaBalance, AlphaBalance, AlphaBalance),
         > = BTreeMap::new();
         let mut owner_change_weight = Weight::zero();
-        let mut consumed_epoch_slots: Vec<NetUid> = Vec::new();
+        // Exact set of subnets in `subnets` whose final `LastEpochBlock` equals `current_block`
+        // after this loop (consumed/skipped epoch slots plus any pre-seeded `LastEpochBlock ==
+        // current_block`, e.g. block 0, `migrate_dynamic_tempo`, or same-block direct calls).
+        let mut epoch_block_eq_current: BTreeSet<NetUid> = BTreeSet::new();
         // Per-block cap on number of epochs that may run; the rest are deferred 1 block forward
         // by setting `PendingEpochAt`.
         let (max_epochs_per_block, slot_order) =
@@ -620,12 +646,22 @@ impl<T: Config> Pallet<T> {
                 *total
             });
 
-            if !Self::should_run_epoch_with_tempo(
+            let (should_run, observed_last_epoch_block) = Self::should_run_epoch_with_tempo(
                 netuid,
                 current_block,
                 tempo,
                 Some(blocks_since_last_step),
-            ) {
+            );
+            if !should_run {
+                // Normal non-due `tempo > 0` subnets already read `LastEpochBlock` above
+                // (`Some(last)`); only `tempo == 0` falls back to a storage read.
+                let last_eq_current = observed_last_epoch_block.map_or_else(
+                    || LastEpochBlock::<T>::get(netuid) == current_block,
+                    |last| last == current_block,
+                );
+                if last_eq_current {
+                    epoch_block_eq_current.insert(netuid);
+                }
                 continue;
             }
 
@@ -638,6 +674,13 @@ impl<T: Config> Pallet<T> {
                     from_block: current_block,
                     to_block: next_block,
                 });
+                let last_eq_current = observed_last_epoch_block.map_or_else(
+                    || LastEpochBlock::<T>::get(netuid) == current_block,
+                    |last| last == current_block,
+                );
+                if last_eq_current {
+                    epoch_block_eq_current.insert(netuid);
+                }
                 continue;
             }
 
@@ -693,12 +736,12 @@ impl<T: Config> Pallet<T> {
             LastEpochBlock::<T>::insert(netuid, current_block);
             PendingEpochAt::<T>::insert(netuid, 0);
             SubnetEpochIndex::<T>::mutate(netuid, |idx| *idx = idx.saturating_add(1));
-            consumed_epoch_slots.push(netuid);
+            epoch_block_eq_current.insert(netuid);
         }
         (
             emissions_to_distribute,
             owner_change_weight,
-            consumed_epoch_slots,
+            epoch_block_eq_current,
         )
     }
 
@@ -1334,32 +1377,36 @@ impl<T: Config> Pallet<T> {
     /// * `bool`: True if the epoch should run, false otherwise.
     pub fn should_run_epoch(netuid: NetUid, current_block: u64) -> bool {
         let tempo = Self::get_tempo(netuid);
-        Self::should_run_epoch_with_tempo(netuid, current_block, tempo, None)
+        Self::should_run_epoch_with_tempo(netuid, current_block, tempo, None).0
     }
 
     /// Same predicate as `should_run_epoch`, using an already-loaded tempo (and optional
     /// post-increment `BlocksSinceLastStep`) so callers do not charge duplicate reads.
-    fn should_run_epoch_with_tempo(
+    ///
+    /// Returns `(should_run, observed_last_epoch_block)`, where `observed_last_epoch_block`
+    /// is `Some(last)` whenever `LastEpochBlock` was read, letting `drain_pending_weighing`
+    /// track `LastEpochBlock == current_block` without a second read.
+    pub(crate) fn should_run_epoch_with_tempo(
         netuid: NetUid,
         current_block: u64,
         tempo: u16,
         blocks_since_last_step: Option<u64>,
-    ) -> bool {
+    ) -> (bool, Option<u64>) {
         if tempo == 0 {
-            return false;
+            return (false, None);
         }
         let pending = PendingEpochAt::<T>::get(netuid);
         if pending > 0 && current_block >= pending {
-            return true;
+            return (true, None);
         }
         let blocks_since_step =
             blocks_since_last_step.unwrap_or_else(|| BlocksSinceLastStep::<T>::get(netuid));
         if blocks_since_step > u64::from(tempo) {
-            return true;
+            return (true, None);
         }
         let last = LastEpochBlock::<T>::get(netuid);
         let blocks_since = current_block.saturating_sub(last);
-        blocks_since >= tempo as u64
+        (blocks_since >= tempo as u64, Some(last))
     }
 
     /// Returns the number of blocks remaining before the next automatic epoch under the

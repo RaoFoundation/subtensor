@@ -1,4 +1,5 @@
 use super::*;
+use alloc::collections::BTreeSet;
 use substrate_fixed::types::{U64F64, U96F32};
 use subtensor_runtime_common::NetUid;
 use subtensor_swap_interface::SwapHandler;
@@ -29,7 +30,7 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         // --- 4. Run emission through network. A Null epoch reports its own weight,
         // which depends on the subnet's mechanism and UID counts.
         let subnets_to_emit_to = Self::get_subnets_to_emit_to(&non_root_subnets);
-        let (null_epoch_weight, consumed_epoch_slots) = Self::run_coinbase_for(
+        let (null_epoch_weight, epoch_block_eq_current) = Self::run_coinbase_for(
             &non_root_subnets,
             &subnets_to_emit_to,
             block_number,
@@ -51,7 +52,7 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         // --- 6. Update roop prop AFTER using them for emissions.
         Self::update_root_prop_for(&subnets_to_emit_to);
         // --- 7. Set pending children on the epoch; but only after the coinbase has been run.
-        Self::try_set_pending_children(all_netuids, &consumed_epoch_slots, block_number);
+        Self::try_set_pending_children(all_netuids, &epoch_block_eq_current, block_number);
         // --- 8. Beta baskets are redeemed on-demand by stakers via `claim_root`; no auto-swap.
         // --- 9. Populate root coldkey maps.
         // Keep claimant-discovery storage immutable while the seed migration iterates it.
@@ -89,28 +90,22 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
 
     fn try_set_pending_children(
         all_netuids: &[NetUid],
-        consumed_epoch_slots: &[NetUid],
+        epoch_block_eq_current: &BTreeSet<NetUid>,
         block_number: u64,
     ) {
-        // At genesis / block 0, `LastEpochBlock` defaults to `0 == block_number` for
-        // every subnet even without an epoch firing; preserve that exact check.
-        if block_number == 0 {
-            for &netuid in all_netuids {
-                if LastEpochBlock::<T>::get(netuid) == 0 {
-                    Self::do_set_pending_children(netuid);
-                }
-            }
-            return;
-        }
         // Called *after* `run_coinbase` has advanced `LastEpochBlock` for every
-        // subnet whose epoch slot was consumed this block (including skipped
-        // inconsistent slots). Use that list directly instead of re-reading
-        // `LastEpochBlock` for every subnet, while preserving `all_netuids` order.
-        if consumed_epoch_slots.is_empty() {
-            return;
-        }
+        // non-root subnet whose epoch slot was consumed this block (including skipped
+        // inconsistent slots) and recorded every non-root subnet whose final
+        // `LastEpochBlock == block_number` (reusing the read already performed by
+        // `should_run_epoch_with_tempo`). `NetUid::ROOT` is excluded from
+        // `non_root_subnets`, so check it directly while preserving `all_netuids` order.
         for &netuid in all_netuids {
-            if consumed_epoch_slots.contains(&netuid) {
+            let should_set = if netuid.is_root() {
+                LastEpochBlock::<T>::get(netuid) == block_number
+            } else {
+                epoch_block_eq_current.contains(&netuid)
+            };
+            if should_set {
                 Self::do_set_pending_children(netuid);
             }
         }
@@ -169,7 +164,9 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
             );
 
             // When `weighted_root_tao > 0`, `root_prop` changes every block as alpha issuance
-            // grows, so only guard against redundant zero writes (preserving absent keys).
+            // grows, so only guard against redundant zero-to-zero writes (preserving absent-key
+            // materialization; intentional suppression of unchanged overlay writes, matching
+            // `SubnetFastMovingPrice` / `SubnetGammaPrice`).
             if root_prop != U96F32::from_num(0)
                 || RootProp::<T>::try_get(netuid_i).ok() != Some(root_prop)
             {

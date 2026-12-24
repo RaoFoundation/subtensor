@@ -139,6 +139,9 @@ impl<T: Config> Pallet<T> {
         // Convert batch to signed I96F32 to avoid migration of SubnetMovingPrice for now``
         let new_moving: I96F32 =
             I96F32::saturating_from_num(current_price.saturating_add(current_moving));
+        // Skip redundant equal-value writes while still materializing absent keys
+        // (matches the unchanged-write suppression pattern of `SubnetFastMovingPrice` /
+        // `SubnetGammaPrice`).
         if stored_moving != Some(new_moving) {
             SubnetMovingPrice::<T>::insert(netuid, new_moving);
         }

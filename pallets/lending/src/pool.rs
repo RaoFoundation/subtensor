@@ -33,22 +33,31 @@ use crate::{
     types::BlockStartPool,
 };
 
-/// Storage reads of one subnet's block-start pool record: the subnet in the list of
-/// subnets, its dissolution state, its two reserves, and the four reads of the swap's
-/// price (the mechanism, the two reserves and the pool's weights). The slow cover price
-/// is weighed separately ([`SHORT_SLOW_PRICE_READS_PER_SUBNET`]).
+/// Conservative storage-read weight constant for one subnet's block-start pool record:
+/// covers the subnet in the list of subnets, the swap spot price reads (mechanism, both
+/// reserves, and pool weights), and fallback reserve reads when the swap short-circuits.
+/// The per-subnet dissolution-state read was removed because live subnets in
+/// `NetworksAdded` are never dissolving (checked in `try_state`), while the numeric
+/// weight constant is intentionally kept unchanged (`[NON-BREAKING]`). The slow cover
+/// price is weighed separately ([`SHORT_SLOW_PRICE_READS_PER_SUBNET`]).
 pub const BLOCK_START_READS_PER_SUBNET: u64 = 8;
 
-/// Storage reads of one subnet's [`ShortSlowPrice`] step: the subnet in the list, its
-/// dissolution state, the four swap price reads, and the stored slow cover price.
+/// Conservative storage-read weight constant for one subnet's [`ShortSlowPrice`] step:
+/// covers the subnet in the list, the four swap price reads, and the stored slow cover
+/// price. The per-subnet dissolution-state read was removed (live `NetworksAdded`
+/// subnets are never dissolving), while the numeric weight constant is intentionally
+/// kept unchanged (`[NON-BREAKING]`).
 ///
 /// FILL-IN: DbWeight estimate until a dedicated `step_pools_and_averages` benchmark lands
 /// on reference hardware. Matches the established `block_start_weight` style.
 pub const SHORT_SLOW_PRICE_READS_PER_SUBNET: u64 = 6;
 
-/// Per trading subnet already holding a settle snapshot: dissolving check, both settle
-/// maps, `SubnetAlphaIn`, `moving_price_step` (FirstEmission + halving + moving alpha), and
-/// the swap spot (~4). Position books are not scanned.
+/// Conservative storage-read weight constant per trading subnet already holding a settle
+/// snapshot: covers both settle maps, `SubnetAlphaIn` (reused from swap spot when
+/// available), `moving_price_step` (FirstEmission + halving + moving alpha), and the swap
+/// spot (~4). Position books are not scanned. The per-subnet dissolving check was removed
+/// (live `NetworksAdded` subnets are never dissolving), while the numeric weight constant
+/// is intentionally kept unchanged (`[NON-BREAKING]`).
 pub const SETTLE_STEP_READS_PER_SUBNET: u64 = 11;
 
 /// Writes of one settle step: [`ShortSettlePrice`] and [`ShortSettleAlpha`].
@@ -133,6 +142,8 @@ impl<T: Config> Pallet<T> {
                 )
             }
         };
+        // Always materialize absent keys (`None != Some(next)`); intentionally skip
+        // redundant equal-value overlay writes (matching `SubnetFastMovingPrice`).
         if current != Some(next) {
             ShortSlowPrice::<T>::insert(netuid, next);
         }
@@ -217,6 +228,8 @@ impl<T: Config> Pallet<T> {
         let next_alpha = alpha_step
             .saturating_add(retained_alpha)
             .saturating_to_num::<u64>();
+        // Both settle keys are guaranteed present above; intentionally skip redundant
+        // equal-value overlay writes (matching `SubnetFastMovingPrice`).
         if next != old {
             ShortSettlePrice::<T>::insert(netuid, next);
         }
