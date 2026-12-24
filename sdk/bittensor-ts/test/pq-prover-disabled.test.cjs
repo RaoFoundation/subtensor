@@ -1,7 +1,7 @@
 'use strict'
 
-const assert = require('node:assert/strict')
 const test = require('node:test')
+const { assertPqProverDisabled } = require('../scripts/check-pq-prover-disabled.cjs')
 
 test('pq-migration wrappers and native stubs reject cleanly when pqProverEnabled() is false (darwin-x64)', async () => {
   const nativeCjsPath = require.resolve('../native.cjs')
@@ -29,33 +29,12 @@ test('pq-migration wrappers and native stubs reject cleanly when pqProverEnabled
     proveLedgerMnemonicMigration: stubReject('proveLedgerMnemonicMigration'),
     proveEvmMnemonicMigration: stubReject('proveEvmMnemonicMigration'),
   }
-  require.cache[nativeCjsPath] = {
-    id: nativeCjsPath,
-    filename: nativeCjsPath,
-    loaded: true,
-    exports: fakeNative,
-  }
+  require.cache[nativeCjsPath] = { id: nativeCjsPath, filename: nativeCjsPath, loaded: true, exports: fakeNative }
 
   try {
     const { CryptoError } = require(errorsPath)
     const pq = require(pqPath)
-    const z32 = Buffer.alloc(32)
-    const z64 = Buffer.alloc(64)
-    const z20 = Buffer.alloc(20)
-    const mnemonic = 'abandon '.repeat(11) + 'about'
-    const calls = [
-      ['migrateProof', [z32, z32, 0, z32]],
-      ['proveMnemonicMigration', [mnemonic, z32, 0, z32]],
-      ['proveLedgerMigration', [z64, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
-      ['proveEvmMigration', [z64, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
-      ['proveLedgerMnemonicMigration', [mnemonic, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
-      ['proveEvmMnemonicMigration', [mnemonic, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
-    ]
-    assert.equal(pq.PQ_PROVER_ENABLED, false)
-    for (const [fn, args] of calls) {
-      await assert.rejects(() => pq[fn](...args), (err) => err instanceof CryptoError)
-      await assert.rejects(() => fakeNative[fn](...args), /\[BITTENSOR_CORE:CRYPTO\]/)
-    }
+    await assertPqProverDisabled({ native: fakeNative, sdk: pq, CryptoError })
   } finally {
     for (const [key, entry] of saved.entries()) {
       if (entry) require.cache[key] = entry

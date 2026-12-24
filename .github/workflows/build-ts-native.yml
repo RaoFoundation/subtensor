@@ -1,39 +1,20 @@
 name: Build bittensor-ts native addons
 
-# Reusable cross-platform native addon builds for `@bittensor/sdk` (producing
-# `bittensor_sdk.<platform>.node` plus `native.cjs` and `native.generated.d.ts`).
-# Uses 4 explicit GitHub-hosted jobs (never self-hosted) so every output SHA-256
-# is uniquely pinned across the workflow boundary:
-#
-#   - linux-x64    (ubuntu-latest, manylinux2014_x86_64)
-#   - linux-arm64  (ubuntu-24.04-arm, manylinux_2_28_aarch64)
-#   - darwin-arm64 (macos-15, native full features + JS/DTS bindings)
-#   - darwin-x64   (macos-15, cross-compiled without `pq-prover`, matching wheels)
+# Reusable cross-platform native addon builds for `@bittensor/sdk`. Uses 4
+# GitHub-hosted jobs so every output SHA-256 is uniquely pinned across callers.
 
 on:
   workflow_call:
     inputs:
-      ref:
-        description: Git ref to build (empty = the caller's commit)
-        type: string
-        default: ""
-      artifact-prefix:
-        description: Artifact name prefix
-        type: string
-        default: ts-native
+      ref: { description: "Git ref to build (empty = caller commit)", type: string, default: "" }
+      artifact-prefix: { description: "Artifact name prefix", type: string, default: ts-native }
     outputs:
-      linux_x64_sha256:
-        value: ${{ jobs.linux-x64.outputs.sha256 }}
-      linux_arm64_sha256:
-        value: ${{ jobs.linux-arm64.outputs.sha256 }}
-      darwin_arm64_sha256:
-        value: ${{ jobs.darwin-arm64.outputs.sha256 }}
-      darwin_x64_sha256:
-        value: ${{ jobs.darwin-x64.outputs.sha256 }}
-      native_cjs_sha256:
-        value: ${{ jobs.darwin-arm64.outputs.native_cjs_sha256 }}
-      native_dts_sha256:
-        value: ${{ jobs.darwin-arm64.outputs.native_dts_sha256 }}
+      linux_x64_sha256: { value: "${{ jobs.linux-x64.outputs.sha256 }}" }
+      linux_arm64_sha256: { value: "${{ jobs.linux-arm64.outputs.sha256 }}" }
+      darwin_arm64_sha256: { value: "${{ jobs.darwin-arm64.outputs.sha256 }}" }
+      darwin_x64_sha256: { value: "${{ jobs.darwin-x64.outputs.sha256 }}" }
+      native_cjs_sha256: { value: "${{ jobs.darwin-arm64.outputs.native_cjs_sha256 }}" }
+      native_dts_sha256: { value: "${{ jobs.darwin-arm64.outputs.native_dts_sha256 }}" }
 
 permissions:
   contents: read
@@ -43,247 +24,79 @@ jobs:
     name: Linux linux-x64-gnu
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    outputs:
-      sha256: ${{ steps.verify.outputs.sha256 }}
+    outputs: { sha256: "${{ steps.leg.outputs.sha256 }}" }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { sparse-checkout: ".github\nsdk/bittensor-ts/scripts", fetch-depth: 1, persist-credentials: false }
+      - id: leg
+        uses: ./.github/actions/build-ts-native-leg
         with:
-          sparse-checkout: .github/scripts
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Preserve workflow native build and verification scripts
-        run: |
-          mkdir -p "$RUNNER_TEMP/ts-native-scripts"
-          cp .github/scripts/build-ts-native-linux.sh .github/scripts/verify-ts-native.sh "$RUNNER_TEMP/ts-native-scripts/"
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
+          os: linux
+          target: x86_64-unknown-linux-gnu
+          platform-abi: linux-x64-gnu
+          artifact-prefix: ${{ inputs.artifact-prefix }}
           ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - name: Build native addon (manylinux2014 x86_64)
-        run: >-
-          "$RUNNER_TEMP/ts-native-scripts/build-ts-native-linux.sh"
-          quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
-          x86_64-unknown-linux-gnu linux-x64-gnu
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - name: Verify ELF linkage, symbol floors, and load
-        id: verify
-        run: |
-          set -euo pipefail
-          addon="ts-native-out/bittensor_sdk.linux-x64-gnu.node"
-          "$RUNNER_TEMP/ts-native-scripts/verify-ts-native.sh" elf "$addon" 2.17 3.4.19 1.3.7
-          node -e 'const a = require("./ts-native-out/bittensor_sdk.linux-x64-gnu.node"); if (!a.ledgerEnabled() || !a.pqProverEnabled() || typeof a.bindingVersion() !== "string") process.exit(1); console.log("Loaded linux-x64-gnu", a.bindingVersion())'
-          echo "sha256=$(sha256sum "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ inputs.artifact-prefix }}-linux-x64-gnu
-          path: ts-native-out/
-          if-no-files-found: error
-          retention-days: 30
+          manylinux-image: quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
+          elf-floors: "2.17 3.4.19 1.3.7"
 
   linux-arm64:
     name: Linux linux-arm64-gnu
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
-    outputs:
-      sha256: ${{ steps.verify.outputs.sha256 }}
+    outputs: { sha256: "${{ steps.leg.outputs.sha256 }}" }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { sparse-checkout: ".github\nsdk/bittensor-ts/scripts", fetch-depth: 1, persist-credentials: false }
+      - id: leg
+        uses: ./.github/actions/build-ts-native-leg
         with:
-          sparse-checkout: .github/scripts
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Preserve workflow native build and verification scripts
-        run: |
-          mkdir -p "$RUNNER_TEMP/ts-native-scripts"
-          cp .github/scripts/build-ts-native-linux.sh .github/scripts/verify-ts-native.sh "$RUNNER_TEMP/ts-native-scripts/"
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
+          os: linux
+          target: aarch64-unknown-linux-gnu
+          platform-abi: linux-arm64-gnu
+          artifact-prefix: ${{ inputs.artifact-prefix }}
           ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - name: Build native addon (manylinux_2_28 aarch64)
-        run: >-
-          "$RUNNER_TEMP/ts-native-scripts/build-ts-native-linux.sh"
-          quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
-          aarch64-unknown-linux-gnu linux-arm64-gnu
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - name: Verify ELF linkage, symbol floors, and load
-        id: verify
-        run: |
-          set -euo pipefail
-          addon="ts-native-out/bittensor_sdk.linux-arm64-gnu.node"
-          "$RUNNER_TEMP/ts-native-scripts/verify-ts-native.sh" elf "$addon" 2.28 3.4.25 1.3.11
-          node -e 'const a = require("./ts-native-out/bittensor_sdk.linux-arm64-gnu.node"); if (!a.ledgerEnabled() || !a.pqProverEnabled() || typeof a.bindingVersion() !== "string") process.exit(1); console.log("Loaded linux-arm64-gnu", a.bindingVersion())'
-          echo "sha256=$(sha256sum "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ inputs.artifact-prefix }}-linux-arm64-gnu
-          path: ts-native-out/
-          if-no-files-found: error
-          retention-days: 30
+          manylinux-image: quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
+          elf-floors: "2.28 3.4.25 1.3.11"
 
   darwin-arm64:
     name: macOS darwin-arm64
     runs-on: macos-15
     timeout-minutes: 90
     outputs:
-      sha256: ${{ steps.verify.outputs.sha256 }}
-      native_cjs_sha256: ${{ steps.verify.outputs.native_cjs_sha256 }}
-      native_dts_sha256: ${{ steps.verify.outputs.native_dts_sha256 }}
+      sha256: ${{ steps.leg.outputs.sha256 }}
+      native_cjs_sha256: ${{ steps.leg.outputs.native_cjs_sha256 }}
+      native_dts_sha256: ${{ steps.leg.outputs.native_dts_sha256 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { sparse-checkout: ".github\nsdk/bittensor-ts/scripts", fetch-depth: 1, persist-credentials: false }
+      - id: leg
+        uses: ./.github/actions/build-ts-native-leg
         with:
-          sparse-checkout: .github/scripts
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Preserve workflow verification script
-        run: |
-          mkdir -p "$RUNNER_TEMP/ts-native-scripts"
-          cp .github/scripts/verify-ts-native.sh "$RUNNER_TEMP/ts-native-scripts/"
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
+          os: macos
+          target: aarch64-apple-darwin
+          platform-abi: darwin-arm64
+          artifact-prefix: ${{ inputs.artifact-prefix }}
           ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - name: Install Rust
-        run: |
-          set -euo pipefail
-          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
-          [[ -n "$channel" ]]
-          rustup toolchain install "$channel" --profile minimal --no-self-update --target aarch64-apple-darwin
-          rustup override set "$channel"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - run: npm --prefix sdk/bittensor-ts ci
-      - name: Build native addon and bindings (darwin-arm64)
-        working-directory: sdk/bittensor-ts
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
-          CARGO_PROFILE_RELEASE_STRIP: "symbols"
-        run: |
-          set -euo pipefail
-          ./node_modules/.bin/napi build --manifest-path native/Cargo.toml --output-dir . --platform --release \
-            --all-features --target aarch64-apple-darwin --js native.cjs --dts native.generated.d.ts -- --locked
-          mkdir -p "$GITHUB_WORKSPACE/ts-native-out" "$GITHUB_WORKSPACE/ts-bindings-out"
-          cp bittensor_sdk.darwin-arm64.node "$GITHUB_WORKSPACE/ts-native-out/"
-          cp native.cjs native.generated.d.ts "$GITHUB_WORKSPACE/ts-bindings-out/"
-      - name: Verify Mach-O linkage, load, and digests
-        id: verify
-        run: |
-          set -euo pipefail
-          addon="ts-native-out/bittensor_sdk.darwin-arm64.node"
-          "$RUNNER_TEMP/ts-native-scripts/verify-ts-native.sh" macho "$addon" arm64 11.0 true
-          {
-            echo "sha256=$(shasum -a 256 "$addon" | awk '{print $1}')"
-            echo "native_cjs_sha256=$(shasum -a 256 ts-bindings-out/native.cjs | awk '{print $1}')"
-            echo "native_dts_sha256=$(shasum -a 256 ts-bindings-out/native.generated.d.ts | awk '{print $1}')"
-          } >> "$GITHUB_OUTPUT"
-      # Exercise the real compiled disabled-prover Rust stubs (M9) natively using warm Cargo deps.
-      - name: Verify disabled-pq-prover native stubs (ledger-only build)
-        working-directory: sdk/bittensor-ts
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
-        run: |
-          set -euo pipefail
-          ./node_modules/.bin/napi build --manifest-path native/Cargo.toml --output-dir "$RUNNER_TEMP/ledger-only" \
-            --platform --release --no-default-features --features ledger --no-js --target aarch64-apple-darwin -- --locked
-          node -e '
-            const assert = require("node:assert/strict")
-            const path = require("node:path")
-            const a = require(path.resolve(process.argv[1]))
-            assert.equal(a.ledgerEnabled(), true)
-            assert.equal(a.pqProverEnabled(), false)
-            const z32 = Buffer.alloc(32), z64 = Buffer.alloc(64), z20 = Buffer.alloc(20)
-            const m = "abandon ".repeat(11) + "about"
-            ;(async () => {
-              for (const [fn, args] of [
-                ["migrateProof", [z32, z32, 0, z32]],
-                ["proveMnemonicMigration", [m, z32, 0, z32]],
-                ["proveLedgerMigration", [z64, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
-                ["proveEvmMigration", [z64, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
-                ["proveLedgerMnemonicMigration", [m, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
-                ["proveEvmMnemonicMigration", [m, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
-              ]) {
-                await assert.rejects(() => a[fn](...args), (e) => String(e?.message ?? e).includes("[BITTENSOR_CORE:CRYPTO]"))
-              }
-              console.log("Verified all 6 real disabled-pq-prover Rust stubs")
-            })().catch((e) => { console.error(e); process.exit(1) })
-          ' "$RUNNER_TEMP/ledger-only/bittensor_sdk.darwin-arm64.node"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ inputs.artifact-prefix }}-darwin-arm64
-          path: ts-native-out/
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ inputs.artifact-prefix }}-bindings
-          path: ts-bindings-out/
-          if-no-files-found: error
-          retention-days: 30
+          macho-arch: arm64
+          emit-bindings: "true"
+          pq-prover: "true"
 
   darwin-x64:
     name: macOS darwin-x64
     runs-on: macos-15
     timeout-minutes: 90
-    outputs:
-      sha256: ${{ steps.verify.outputs.sha256 }}
+    outputs: { sha256: "${{ steps.leg.outputs.sha256 }}" }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { sparse-checkout: ".github\nsdk/bittensor-ts/scripts", fetch-depth: 1, persist-credentials: false }
+      - id: leg
+        uses: ./.github/actions/build-ts-native-leg
         with:
-          sparse-checkout: .github/scripts
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Preserve workflow verification script
-        run: |
-          mkdir -p "$RUNNER_TEMP/ts-native-scripts"
-          cp .github/scripts/verify-ts-native.sh "$RUNNER_TEMP/ts-native-scripts/"
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
+          os: macos
+          target: x86_64-apple-darwin
+          platform-abi: darwin-x64
+          artifact-prefix: ${{ inputs.artifact-prefix }}
           ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - name: Install Rust
-        run: |
-          set -euo pipefail
-          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
-          [[ -n "$channel" ]]
-          rustup toolchain install "$channel" --profile minimal --no-self-update --target x86_64-apple-darwin
-          rustup override set "$channel"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - run: npm --prefix sdk/bittensor-ts ci
-      # Apple clang rejects risc0-sys C++ for x86_64, matching build-core-wheels.yml.
-      - name: Build native addon (darwin-x64)
-        working-directory: sdk/bittensor-ts
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
-          CARGO_PROFILE_RELEASE_STRIP: "symbols"
-        run: |
-          set -euo pipefail
-          ./node_modules/.bin/napi build --manifest-path native/Cargo.toml --output-dir . --platform --release \
-            --no-default-features --features ledger --no-js --target x86_64-apple-darwin -- --locked
-          mkdir -p "$GITHUB_WORKSPACE/ts-native-out"
-          cp bittensor_sdk.darwin-x64.node "$GITHUB_WORKSPACE/ts-native-out/"
-      - name: Verify Mach-O linkage and digest
-        id: verify
-        run: |
-          set -euo pipefail
-          addon="ts-native-out/bittensor_sdk.darwin-x64.node"
-          "$RUNNER_TEMP/ts-native-scripts/verify-ts-native.sh" macho "$addon" x86_64 11.0 false
-          echo "sha256=$(shasum -a 256 "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ inputs.artifact-prefix }}-darwin-x64
-          path: ts-native-out/
-          if-no-files-found: error
-          retention-days: 30
+          macho-arch: x86_64
+          emit-bindings: "false"
+          pq-prover: "false"

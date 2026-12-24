@@ -8,14 +8,11 @@ const path = require('node:path')
 const esbuild = require('esbuild')
 const { pythonCatalogSnapshot } = require('../test/python-catalog-snapshot.cjs')
 const {
-  cdp,
   findChrome: findChromeShared,
   goldenMetadataHex: goldenMetadataHexFromPath,
-  launchChrome: launchChromeShared,
-  pageWebSocketUrl,
+  runBrowserSmokePage,
   serveStatic,
-  stopChrome,
-  waitForBrowserResult: waitForBrowserResultShared,
+  withChromeSession,
 } = require('./browser-smoke-lib.cjs')
 
 const root = path.join(__dirname, '..')
@@ -591,6 +588,8 @@ async function bundleBrowserEntry() {
     '<!doctype html><meta charset="utf-8"><title>Bittensor SDK Browser Smoke</title><script type="module" src="/default-entry.js"></script>',
   )
   fs.writeFileSync(path.join(outdir, 'package.html'), '<!doctype html><meta charset="utf-8"><title>Bittensor Package Browser Smoke</title><script type="module" src="/package-entry.js"></script>')
+  fs.mkdirSync(path.join(outdir, 'nested', 'route'), { recursive: true })
+  fs.writeFileSync(path.join(outdir, 'nested', 'route', 'package.html'), '<!doctype html><meta charset="utf-8"><title>Bittensor Nested Package Browser Smoke</title><script type="module" src="/package-entry.js"></script>')
   return outdir
 }
 
@@ -598,29 +597,16 @@ function serve(directory) {
   return serveStatic(directory, { extraConnectSrc: liveEndpoint ? new URL(liveEndpoint).origin : '' })
 }
 const findChrome = () => findChromeShared({ required: isCi })
-const launchChrome = (chrome, url) => launchChromeShared(chrome, url, path.join(tmp, 'chrome-profile'))
-const waitForBrowserResult = (client) => waitForBrowserResultShared(client, liveEndpoint ? 90_000 : 30_000)
 
 async function runBrowserPage(chromePath, url, mode) {
-  let chrome
-  let client
-  try {
-    chrome = launchChrome(chromePath, url)
-    const browserWsUrl = await chrome.devtools
-    client = cdp(await pageWebSocketUrl(browserWsUrl))
-    await client.ready
-    await client.send('Runtime.enable')
-    await client.send('Page.enable')
-    const result = await waitForBrowserResult(client)
-    assert.equal(result.ok, true)
-    assert.equal(result.mode, mode)
-    assert.equal(typeof result.address, 'string')
-    assert.ok(result.callLength > 0)
-    assert.ok(result.extrinsicLength > result.callLength)
-  } finally {
-    client?.close()
-    await stopChrome(chrome?.child)
-  }
+  const result = await runBrowserSmokePage(chromePath, url, path.join(tmp, 'chrome-profile'), {
+    timeoutMs: liveEndpoint ? 90_000 : 30_000,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.mode, mode)
+  assert.equal(typeof result.address, 'string')
+  assert.ok(result.callLength > 0)
+  assert.ok(result.extrinsicLength > result.callLength)
 }
 
 async function runWalletBridge(chromePath) {
@@ -628,31 +614,27 @@ async function runWalletBridge(chromePath) {
   const { Keypair } = require('../dist')
   const address = Keypair.fromUri('//Alice').ss58Address
   const bridge = new BridgeServer({ port: 0, requestTimeoutMs: 10000 })
-  let chrome, client
   try {
     await bridge.start()
-    chrome = launchChrome(chromePath, 'about:blank')
-    client = cdp(await pageWebSocketUrl(await chrome.devtools))
-    await client.ready
-    await client.send('Network.enable')
-    await client.send('Page.enable')
-    await client.send('Page.addScriptToEvaluateOnNewDocument', { source: `
-      window.injectedWeb3 = { fixture: { version: '1', enable: async () => ({
-        accounts: { get: async () => [{ address: ${JSON.stringify(address)}, type: 'sr25519' }] },
-        signer: { signRaw: async ({ data }) => ({ signature: data }) },
-      }) } }
-    ` })
-    await client.send('Page.navigate', { url: bridge.browserUrl })
-    await bridge.waitUntilReady(10000)
-    const { accounts } = await bridge.request('accounts.list', {})
-    assert.equal(accounts[0]?.address, address)
-    assert.deepEqual(await bridge.request('bytes.sign', { address, data: '0x1234' }), { signature: '0x1234' })
-    const requests = client.events.filter(e => e.method === 'Network.requestWillBeSent').map(e => new URL(e.params.request.url))
-    assert.ok(requests.some(url => url.pathname === '/extension-dapp.js'))
-    for (const url of requests) assert.equal(url.origin, new URL(bridge.httpUrl).origin)
+    await withChromeSession(chromePath, 'about:blank', path.join(tmp, 'chrome-profile'), async (client) => {
+      await client.send('Network.enable')
+      await client.send('Page.enable')
+      await client.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+        window.injectedWeb3 = { fixture: { version: '1', enable: async () => ({
+          accounts: { get: async () => [{ address: ${JSON.stringify(address)}, type: 'sr25519' }] },
+          signer: { signRaw: async ({ data }) => ({ signature: data }) },
+        }) } }
+      ` })
+      await client.send('Page.navigate', { url: bridge.browserUrl })
+      await bridge.waitUntilReady(10000)
+      const { accounts } = await bridge.request('accounts.list', {})
+      assert.equal(accounts[0]?.address, address)
+      assert.deepEqual(await bridge.request('bytes.sign', { address, data: '0x1234' }), { signature: '0x1234' })
+      const requests = client.events.filter(e => e.method === 'Network.requestWillBeSent').map(e => new URL(e.params.request.url))
+      assert.ok(requests.some(url => url.pathname === '/extension-dapp.js'))
+      for (const url of requests) assert.equal(url.origin, new URL(bridge.httpUrl).origin)
+    })
   } finally {
-    client?.close()
-    await stopChrome(chrome?.child)
     await bridge.stop()
   }
 }
@@ -689,6 +671,7 @@ async function main() {
     await runBrowserPage(chromePath, new URL('/custom.html', served.url).href, 'custom')
     await runBrowserPage(chromePath, new URL('/default.html', served.url).href, 'default')
     await runBrowserPage(chromePath, new URL('/package.html', served.url).href, 'package')
+    await runBrowserPage(chromePath, new URL('/nested/route/package.html', served.url).href, 'package')
     await runWalletBridge(chromePath)
     console.log('Chromium smoke passed: offline wallet bridge; custom, default and package loaders; all wallet profiles')
   } finally {

@@ -4,7 +4,7 @@
 /**
  * Clean-consumer smoke test for packed `@bittensor/sdk` tarballs:
  *  1. Direct isolated install (Node CJS + ESM + unconditional version-mismatch check)
- *  2. Headless Chromium CSP/WASM check on `@bittensor/sdk` and `@bittensor/sdk/browser`
+ *  2. Headless Chromium nested-route CSP/WASM check on `@bittensor/sdk` and `@bittensor/sdk/browser`
  *  3. Ephemeral local npm registry check verifying automatic `optionalDependencies` selection
  */
 
@@ -16,7 +16,14 @@ const os = require('node:os')
 const path = require('node:path')
 const { execFileSync, spawn } = require('node:child_process')
 const { parseArgs } = require('node:util')
-const { createIsolatedNpmContext, readTarballFile } = require('./ts-dist-lib.cjs')
+const {
+  createIsolatedNpmContext,
+  extractSafeTarball,
+  packDirectory,
+  readTarballFile,
+} = require('./ts-dist-lib.cjs')
+
+const DIST_LIB_PATH = path.resolve(__dirname, 'ts-dist-lib.cjs')
 
 function parseCli(argv) {
   const { values } = parseArgs({
@@ -40,15 +47,16 @@ function parseCli(argv) {
   return values
 }
 
-function loadBrowserLib(esbuildFrom) {
+function resolveSdkScript(esbuildFrom, scriptName) {
   const candidates = [
-    esbuildFrom && path.resolve(esbuildFrom, 'scripts/browser-smoke-lib.cjs'),
-    path.resolve(__dirname, '../../sdk/bittensor-ts/scripts/browser-smoke-lib.cjs'),
+    esbuildFrom && path.resolve(esbuildFrom, 'scripts', scriptName),
+    path.resolve(__dirname, '../../sdk/bittensor-ts/scripts', scriptName),
+    path.resolve(__dirname, scriptName),
   ].filter(Boolean)
   for (const p of candidates) {
-    if (fs.existsSync(p)) return require(p)
+    if (fs.existsSync(p)) return p
   }
-  throw new Error(`Could not find browser-smoke-lib.cjs in ${candidates.join(', ')}`)
+  throw new Error(`Could not find ${scriptName} in ${candidates.join(', ')}`)
 }
 
 function findNodeFiles(dir) {
@@ -73,27 +81,32 @@ function runCommandAsync(command, args, options) {
   })
 }
 
-async function runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, browserLib, specifier, label) {
-  const outdir = path.join(consumerDir, `browser-dist-${label}`)
-  fs.mkdirSync(outdir, { recursive: true })
-  const entryPath = path.join(consumerDir, `browser-entry-${label}.mjs`)
-  fs.writeFileSync(entryPath, `
+function buildBrowserSmokeEntry(specifier, metadataHex) {
+  return `
 import * as sdk from ${JSON.stringify(specifier)}
 const assert = (c, m) => { if (!c) throw new Error(m) }
 const hexToBytes = (h) => Uint8Array.from({ length: h.length / 2 }, (_, i) => Number.parseInt(h.slice(i * 2, i * 2 + 2), 16))
 ;(async () => {
   await sdk.initBrowser()
+  assert(typeof sdk.coreVersion() === 'string' && sdk.coreVersion().length > 0, 'coreVersion')
   const alice = sdk.Keypair.fromUri('//Alice')
   assert(alice.verify(new TextEncoder().encode('smoke'), alice.sign(new TextEncoder().encode('smoke'))), 'sign/verify')
-  const intent = sdk.IntentCall.transfer(alice.ss58Address, 100n)
-  assert(new sdk.Policy({ maxSpendRao: 100n }).check(intent).length === 0, 'policy allow')
-  assert(new sdk.Policy({ maxSpendRao: 50n }).check(intent).length > 0, 'policy reject')
+  assert(sdk.evaluatePolicy('protected.delay', { raw: '30s', block_time: 12 }) === 2, 'evaluatePolicy 30s')
+  assert(sdk.evaluatePolicy('protected.delay', { raw: '42s', block_time: 12 }) === 4, 'evaluatePolicy 42s')
   const rt = new sdk.Runtime(hexToBytes(${JSON.stringify(metadataHex)}), 419, 1, 42)
   const dec = rt.decodeCall(rt.composeCall('System', 'remark', { remark: new Uint8Array([1, 2, 3]) }))
   assert(dec.call_module === 'System' && dec.call_function === 'remark', 'runtime decode')
   window.__SDK_BROWSER_RESULT__ = { ok: true, address: alice.ss58Address }
 })().catch((e) => { window.__SDK_BROWSER_ERROR__ = { message: String(e?.message ?? e), stack: String(e?.stack ?? '') } })
-`)
+`
+}
+
+async function runBrowserSmokeForSpecifier(consumerDir, metadataHex, esbuild, browserLib, specifier, label) {
+  const outdir = path.join(consumerDir, `browser-dist-${label}`)
+  const nestedDir = path.join(outdir, 'nested', 'route')
+  fs.mkdirSync(nestedDir, { recursive: true })
+  const entryPath = path.join(consumerDir, `browser-entry-${label}.mjs`)
+  fs.writeFileSync(entryPath, buildBrowserSmokeEntry(specifier, metadataHex))
   await esbuild.build({
     entryPoints: [entryPath],
     bundle: true,
@@ -101,25 +114,26 @@ const hexToBytes = (h) => Uint8Array.from({ length: h.length / 2 }, (_, i) => Nu
     platform: 'browser',
     conditions: ['browser', 'import'],
     loader: { '.wasm': 'file' },
-    publicPath: '/',
+    assetNames: 'assets/[name]-[hash]',
     outfile: path.join(outdir, 'entry.js'),
     absWorkingDir: consumerDir,
   })
-  fs.writeFileSync(path.join(outdir, 'index.html'), '<!doctype html><meta charset="utf-8"><script type="module" src="/entry.js"></script>')
+  // L10: load from a nested route without publicPath so import.meta.url WASM resolution is exercised.
+  fs.writeFileSync(
+    path.join(nestedDir, 'index.html'),
+    '<!doctype html><meta charset="utf-8"><script type="module" src="/entry.js"></script>',
+  )
   const { server, url } = await browserLib.serveStatic(outdir)
-  let chrome, client
   try {
-    chrome = browserLib.launchChrome(browserLib.findChrome(), url, path.join(consumerDir, `chrome-${label}`))
-    client = browserLib.cdp(await browserLib.pageWebSocketUrl(await chrome.devtools))
-    await client.ready
-    await client.send('Runtime.enable')
-    await client.send('Page.enable')
-    const result = await browserLib.waitForBrowserResult(client, 30_000)
+    const result = await browserLib.runBrowserSmokePage(
+      browserLib.findChrome(),
+      new URL('/nested/route/index.html', url).href,
+      path.join(consumerDir, `chrome-${label}`),
+      { timeoutMs: 30_000 },
+    )
     assert.equal(result.ok, true)
-    console.log(`clean-tarball browser smoke (${label}) passed:`, result)
+    console.log(`clean-tarball nested-route browser smoke (${label}) passed:`, result)
   } finally {
-    client?.close()
-    await browserLib.stopChrome(chrome?.child)
     await new Promise((r) => server.close(r))
   }
 }
@@ -134,14 +148,11 @@ async function withLocalRegistry(distDir, manifest, stubExternalDeps, fn) {
     let bytes = fs.readFileSync(tgzPath)
     if (stubExternalDeps && pkg.name === '@bittensor/sdk' && pkg.dependencies) {
       const stage = path.join(stageDir, 'repack-main')
-      fs.mkdirSync(stage, { recursive: true })
-      execFileSync('tar', ['-xzf', tgzPath, '-C', stage])
+      extractSafeTarball(tgzPath, stage)
       const pkgDir = path.join(stage, 'package')
       delete pkg.dependencies
-      delete pkg.overrides
       fs.writeFileSync(path.join(pkgDir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
-      const out = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', stageDir], { cwd: pkgDir, encoding: 'utf8' }))
-      bytes = fs.readFileSync(path.join(stageDir, out[0].filename))
+      bytes = fs.readFileSync(packDirectory(pkgDir, stageDir))
     }
     tarballs.set(entry.filename, bytes)
     packuments.set(pkg.name, {
@@ -233,6 +244,28 @@ console.log('automatic optionalDependency selection passed:', { abi: ${JSON.stri
   }
 }
 
+function assertVersionMismatchGuard(consumerDir, platPkgDir, expectedVersion, cleanNodeEnv) {
+  // H1: walk the full cause/errors chain because @napi-rs/cli@3.7.2 nests loadErrors under error.cause.
+  const platPkgJson = path.join(platPkgDir, 'package.json')
+  const origPlatPkg = fs.readFileSync(platPkgJson, 'utf8')
+  try {
+    const mutated = JSON.parse(origPlatPkg)
+    mutated.version = '99.99.99'
+    fs.writeFileSync(platPkgJson, `${JSON.stringify(mutated, null, 2)}\n`)
+    execFileSync(process.execPath, ['-e', `
+const assert = require('node:assert/strict')
+const { collectErrorText } = require(${JSON.stringify(DIST_LIB_PATH)})
+assert.throws(
+  () => require('@bittensor/sdk/native'),
+  (e) => collectErrorText(e).includes('expected ${expectedVersion} but got 99.99.99'),
+)
+console.log('unconditional version-mismatch guard passed (NAPI_RS_ENFORCE_VERSION_CHECK unset)')
+`], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
+  } finally {
+    fs.writeFileSync(platPkgJson, origPlatPkg)
+  }
+}
+
 async function main() {
   const args = parseCli(process.argv.slice(2))
   const distDir = path.resolve(args['dist-dir'])
@@ -246,7 +279,8 @@ async function main() {
   const mainEntry = manifest.packages.find((p) => p.name === '@bittensor/sdk')
   if (!platformEntry || !mainEntry) throw new Error(`manifest.json missing @bittensor/sdk or ${platformAbi}`)
 
-  const browserLib = loadBrowserLib(args['esbuild-from'])
+  const browserLib = require(resolveSdkScript(args['esbuild-from'], 'browser-smoke-lib.cjs'))
+  const pqDisabledHelper = resolveSdkScript(args['esbuild-from'], 'check-pq-prover-disabled.cjs')
   const expectPq = platformAbi !== 'darwin-x64'
   const metadataHex = browserLib.goldenMetadataHex(path.resolve(args['golden-json']))
   const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-tarball-smoke-'))
@@ -254,7 +288,6 @@ async function main() {
   delete cleanNodeEnv.NAPI_RS_ENFORCE_VERSION_CHECK
 
   try {
-    // Install against our isolated local registry so npm never queries live npm for @bittensor/* optionalDeps (L6).
     await withLocalRegistry(distDir, manifest, args['stub-external-deps'], async (regOrigin, npmCtx, cacheDir) => {
       fs.writeFileSync(path.join(consumerDir, 'package.json'), '{"name":"tarball-smoke","private":true,"version":"0.0.0"}\n')
       await runCommandAsync('npm', [
@@ -274,6 +307,7 @@ const assert = require('node:assert/strict')
 const sdk = require('@bittensor/sdk')
 const native = require('@bittensor/sdk/native')
 const pkg = require('@bittensor/sdk/package.json')
+const { assertPqProverDisabled } = require(${JSON.stringify(pqDisabledHelper)})
 const expectPq = ${JSON.stringify(expectPq)}
 ;(async () => {
   assert.equal(pkg.name, '@bittensor/sdk')
@@ -283,22 +317,7 @@ const expectPq = ${JSON.stringify(expectPq)}
   assert.equal(native.pqProverEnabled(), expectPq)
   assert.equal(sdk.PQ_PROVER_ENABLED, expectPq)
   assert.equal(sdk.pqProverEnabled(), expectPq)
-  if (!expectPq) {
-    const z32 = Buffer.alloc(32), z64 = Buffer.alloc(64), z20 = Buffer.alloc(20)
-    const m = 'abandon '.repeat(11) + 'about'
-    const calls = [
-      ['migrateProof', [z32, z32, 0, z32]],
-      ['proveMnemonicMigration', [m, z32, 0, z32]],
-      ['proveLedgerMigration', [z64, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
-      ['proveEvmMigration', [z64, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
-      ['proveLedgerMnemonicMigration', [m, [44, 354, 0, 0, 0], z32, z32, 0, z32]],
-      ['proveEvmMnemonicMigration', [m, [44, 60, 0, 0, 0], z20, z32, 0, z32]],
-    ]
-    for (const [fn, fnArgs] of calls) {
-      await assert.rejects(() => sdk[fn](...fnArgs), (e) => e instanceof sdk.CryptoError)
-      await assert.rejects(() => native[fn](...fnArgs), (e) => String(e?.message ?? e).includes('[BITTENSOR_CORE:CRYPTO]'))
-    }
-  }
+  if (!expectPq) await assertPqProverDisabled({ native, sdk })
   const alice = sdk.Keypair.fromUri('//Alice')
   const msg = Buffer.from('tarball-node-smoke')
   assert.equal(alice.verify(msg, alice.sign(msg)), true)
@@ -316,21 +335,7 @@ const expectPq = ${JSON.stringify(expectPq)}
 `)
     execFileSync(process.execPath, [cjs], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
 
-    // M13: verify unconditional version-mismatch check fails with NAPI_RS_ENFORCE_VERSION_CHECK unset!
-    const platPkgJson = path.join(platPkgDir, 'package.json')
-    const origPlatPkg = fs.readFileSync(platPkgJson, 'utf8')
-    try {
-      const mutated = JSON.parse(origPlatPkg)
-      mutated.version = '99.99.99'
-      fs.writeFileSync(platPkgJson, `${JSON.stringify(mutated, null, 2)}\n`)
-      execFileSync(process.execPath, ['-e', `
-const assert = require('node:assert/strict')
-assert.throws(() => require('@bittensor/sdk/native'), (e) => String(e?.message ?? e).includes('expected ${manifest.version} but got 99.99.99'))
-console.log('unconditional version-mismatch guard passed (NAPI_RS_ENFORCE_VERSION_CHECK unset)')
-`], { cwd: consumerDir, stdio: 'inherit', env: cleanNodeEnv })
-    } finally {
-      fs.writeFileSync(platPkgJson, origPlatPkg)
-    }
+    assertVersionMismatchGuard(consumerDir, platPkgDir, manifest.version, cleanNodeEnv)
 
     const esm = path.join(consumerDir, 'smoke.mjs')
     fs.writeFileSync(esm, `
@@ -357,4 +362,8 @@ console.log('clean-tarball Node ESM smoke passed:', { binding: BINDING_VERSION }
   }
 }
 
-main().catch((err) => { console.error(err instanceof Error ? err.message : err); process.exitCode = 1 })
+if (require.main === module) {
+  main().catch((err) => { console.error(err instanceof Error ? err.message : err); process.exitCode = 1 })
+}
+
+module.exports = { assertVersionMismatchGuard, buildBrowserSmokeEntry }

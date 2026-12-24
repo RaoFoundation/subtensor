@@ -991,7 +991,7 @@ jobs:
           elif [ "$is_private" = "true" ]; then
             echo "::warning::sdk/bittensor-ts/package.json is private; skipping npm TS SDK build."
           else
-            [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            node .github/scripts/ts-dist-lib.cjs semver stable "$version" \
               || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
             runtime=$(.github/scripts/mainnet-finalized-runtime.sh)
             chain=$(sed -n 's/^spec_version=//p' <<<"$runtime")
@@ -1053,39 +1053,14 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - id: pack
+        uses: ./.github/actions/build-ts-dist
         with:
-          node-version: 24
-
-      - name: Download native addons and bindings
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: ts-stable-native-*
-          path: ts-native-artifacts
-          merge-multiple: true
-
-      - name: Build, verify, pack, and smoke-test all 5 tarballs
-        id: pack
-        env:
-          TS_VERSION: ${{ needs.stable-ts-plan.outputs.version }}
-          SOURCE_COMMIT: ${{ github.sha }}
-          LINUX_X64_SHA256: ${{ needs.build-ts-native-stable.outputs.linux_x64_sha256 }}
-          LINUX_ARM64_SHA256: ${{ needs.build-ts-native-stable.outputs.linux_arm64_sha256 }}
-          DARWIN_ARM64_SHA256: ${{ needs.build-ts-native-stable.outputs.darwin_arm64_sha256 }}
-          DARWIN_X64_SHA256: ${{ needs.build-ts-native-stable.outputs.darwin_x64_sha256 }}
-          NATIVE_CJS_SHA256: ${{ needs.build-ts-native-stable.outputs.native_cjs_sha256 }}
-          NATIVE_DTS_SHA256: ${{ needs.build-ts-native-stable.outputs.native_dts_sha256 }}
-        run: .github/scripts/build-and-smoke-ts-dist.sh
-
-      - name: Upload the distribution
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: stable-ts-dist
-          path: ts-dist/
-          if-no-files-found: error
-          retention-days: 30
+          ts-version: ${{ needs.stable-ts-plan.outputs.version }}
+          source-commit: ${{ github.sha }}
+          native-artifact-pattern: ts-stable-native-*
+          upload-artifact-name: stable-ts-dist
+          native-digests: ${{ toJSON(needs.build-ts-native-stable.outputs) }}
 
   # Cryptographically binds `stable-ts-dist/manifest.json` to a GitHub-hosted
   # build in this workflow run so `publish-ts-on-enactment` (and watcher reuse)
@@ -1137,7 +1112,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            sdk/bittensor-ts/package.json
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -1157,7 +1134,8 @@ jobs:
             --in-dir stable-ts-dist \
             --out-dir rc-ts-dist \
             --version "$RC_VERSION" \
-            --expected-manifest-sha256 "$STABLE_MANIFEST_SHA256"
+            --expected-manifest-sha256 "$STABLE_MANIFEST_SHA256" \
+            --package-json sdk/bittensor-ts/package.json
           manifest_sha256=$(sha256sum rc-ts-dist/manifest.json | awk '{print $1}')
           jq -r '.packages[] | "\(.sha256)  rc-ts-dist/\(.filename)"' rc-ts-dist/manifest.json | sha256sum -c -
           echo "manifest_sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
@@ -1184,6 +1162,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
+      actions: read
     steps:
       - name: Require the main branch
         run: |
@@ -1191,7 +1170,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            sdk/bittensor-ts/package.json
       # Omit registry-url so setup-node does not write an empty _authToken
       # placeholder into .npmrc; npm >= 11.5.1 uses GitHub OIDC automatically.
       - name: Set up Node.js
@@ -1202,6 +1183,13 @@ jobs:
         with:
           name: rc-ts-dist
           path: rc-ts-dist
+      # M7: coordinate with stable publishers before checking --any-exists so a
+      # stable upload of the same base version cannot race RC writes.
+      - name: Acquire npm publish turn
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TS_PUBLISH_JOB_NAME: Publish TypeScript SDK rc to npm
+        run: .github/scripts/wait-ts-publish-turn.sh
       - name: Recheck that stable base version is still unpublished
         id: rc_guard
         env:
@@ -1209,7 +1197,7 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          python3 .github/scripts/check-ts-release.py --version "$BASE_VERSION" --any-exists || status=$?
+          python3 .github/scripts/check-ts-release.py --version "$BASE_VERSION" --package-json sdk/bittensor-ts/package.json --any-exists || status=$?
           if [ "$status" -eq 0 ]; then
             echo "::warning::Stable @bittensor/sdk $BASE_VERSION already exists on npm; skipping RC upload."
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -1218,7 +1206,7 @@ jobs:
           else
             exit "$status"
           fi
-      - name: Publish rc to npm
+      - name: Publish to npm
         if: steps.rc_guard.outputs.skip != 'true'
         env:
           DIST_DIR: rc-ts-dist
@@ -1226,6 +1214,7 @@ jobs:
           MANIFEST_SHA256: ${{ needs.relabel-ts-rc.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ github.sha }}
           EXPECTED_COMMIT: ${{ github.sha }}
+          PACKAGE_JSON: sdk/bittensor-ts/package.json
           NPM_ENV: testnet
           NPM_TAG: next
         run: .github/scripts/publish-and-verify-ts.sh
@@ -1922,7 +1911,7 @@ jobs:
             exit 0
           fi
           version=$(jq -er '.version' sdk/bittensor-ts/package.json)
-          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+          node .github/scripts/ts-dist-lib.cjs semver stable "$version" \
             || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
           should_upload=true
           if python3 .github/scripts/check-ts-release.py \
@@ -2021,19 +2010,20 @@ jobs:
             --source-digest "$GITHUB_SHA"
           echo "manifest_sha256=$(sha256sum ts-dist/manifest.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
-      # Never upload for a runtime mainnet replaced while waiting on the build.
+      - name: Acquire npm publish turn
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TS_PUBLISH_JOB_NAME: Publish stable TypeScript once mainnet runs this upgrade
+        run: .github/scripts/wait-ts-publish-turn.sh
+
+      # M2: recheck exact mainnet runtime AFTER acquiring the publish turn, right before uploading.
       - name: Recheck that mainnet still runs this runtime
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
           EXPECTED_SPEC: ${{ needs.build.outputs.spec_version }}
           EXPECTED_CODE_HASH: ${{ steps.wait.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
-
-      - name: Acquire stable npm publish turn
-        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: .github/scripts/wait-ts-publish-turn.sh
 
       # Step name is matched by release-train-enactment-state.sh and wait-ts-publish-turn.sh.
       - name: Publish to npm

@@ -9,29 +9,17 @@ name: Publish stable TypeScript
 # `watch-mainnet-release.yml` retries any missed or incomplete upload.
 #
 # npm Trusted Publishing setup (one-time per package on npmjs.com):
-#   - Each of the 5 packages (`@bittensor/sdk`, `@bittensor/sdk-linux-x64-gnu`,
-#     `@bittensor/sdk-linux-arm64-gnu`, `@bittensor/sdk-darwin-arm64`,
-#     `@bittensor/sdk-darwin-x64`) needs a one-time placeholder publish at
-#     `0.0.0-placeholder.0` using `--tag placeholder` (never at `0.1.0` or
-#     `latest`) plus GitHub Actions Trusted Publisher rows on environment
-#     `mainnet` for `release-train.yml`, `watch-mainnet-release.yml`, and (for
-#     standalone TS-only releases) `publish-ts-stable.yml`.
+#   - Each of the 5 packages (`@bittensor/sdk` + 4 platform packages) needs a
+#     one-time placeholder publish at `0.0.0-placeholder.0` (`--tag placeholder`,
+#     never at `0.1.0` or `latest`) plus GitHub Actions Trusted Publisher rows
+#     on environment `mainnet` for `release-train.yml`,
+#     `watch-mainnet-release.yml`, and `publish-ts-stable.yml`.
 #   - Trusted publisher configurations created after September 3, 2026 default
-#     to stage-only unless **Allow npm publish** is checked on npmjs.com.
-#   - Each newly created trusted-publisher configuration expires if no publish
-#     uses it within 2 days (per package, per workflow, per environment), so
-#     configure each row shortly before its first publish. Note also that
-#     `publish-ts-stable.yml` cannot be dispatched via GitHub Actions until
-#     this workflow file is merged to `main`.
-#
-# Building and smoke-testing run with no environment and no `id-token`. Only
-# the publish job enters `environment: mainnet` with `id-token: write`, runs on
-# GitHub-hosted `ubuntu-latest` with Node 24 / npm >= 11.5.1, and publishes
-# platform packages before `@bittensor/sdk` using tokenless OIDC provenance.
+#     to stage-only unless **Allow npm publish** is checked, and expire if no
+#     publish uses them within 2 days.
 #
 # Use `dry_run: true` to run the full 4-platform native matrix, WASM build,
-# tarball packing, and clean-tarball smoke test without entering `mainnet` or
-# publishing to npm.
+# tarball packing, and clean-tarball smoke test without entering `mainnet`.
 
 on:
   workflow_dispatch:
@@ -73,16 +61,18 @@ jobs:
           is_private=$(jq -r '.private // false' sdk/bittensor-ts/package.json)
           [ "$is_private" != "true" ] || { echo "sdk/bittensor-ts/package.json has private=true"; exit 1; }
           version=$(jq -er '.version' sdk/bittensor-ts/package.json)
-          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+          node .github/scripts/ts-dist-lib.cjs semver stable "$version" \
             || { echo "TS SDK version is not stable X.Y.Z: $version"; exit 1; }
 
           already=false
           if [ "$DRY_RUN" != "true" ]; then
+            # L6: --reject-older fails fast before building 4 native addons if npm latest is newer.
             if python3 .github/scripts/check-ts-release.py \
                 --version "$version" \
                 --repository "$GITHUB_REPOSITORY" \
                 --environment mainnet \
-                --expected-tag latest; then
+                --expected-tag latest \
+                --reject-older; then
               echo "@bittensor/sdk $version and all 4 platform packages are already live on npm (latest)."
               already=true
             else
@@ -105,8 +95,7 @@ jobs:
       ref: ${{ needs.plan.outputs.sha }}
       artifact-prefix: ts-native
 
-  # No environment and no id-token. Builds browser WASM + TS, packs all 5
-  # tarballs, and smoke-tests the packed tarballs in a clean consumer project.
+  # No environment and no id-token.
   build-sdk:
     name: Build the stable TypeScript SDK distribution
     needs: [plan, build-native]
@@ -122,39 +111,14 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - id: pack
+        uses: ./.github/actions/build-ts-dist
         with:
-          node-version: 24
-
-      - name: Download native addons and bindings
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: ts-native-*
-          path: ts-native-artifacts
-          merge-multiple: true
-
-      - name: Build, verify, pack, and smoke-test all 5 tarballs
-        id: pack
-        env:
-          TS_VERSION: ${{ needs.plan.outputs.version }}
-          SOURCE_COMMIT: ${{ needs.plan.outputs.sha }}
-          LINUX_X64_SHA256: ${{ needs.build-native.outputs.linux_x64_sha256 }}
-          LINUX_ARM64_SHA256: ${{ needs.build-native.outputs.linux_arm64_sha256 }}
-          DARWIN_ARM64_SHA256: ${{ needs.build-native.outputs.darwin_arm64_sha256 }}
-          DARWIN_X64_SHA256: ${{ needs.build-native.outputs.darwin_x64_sha256 }}
-          NATIVE_CJS_SHA256: ${{ needs.build-native.outputs.native_cjs_sha256 }}
-          NATIVE_DTS_SHA256: ${{ needs.build-native.outputs.native_dts_sha256 }}
-        run: .github/scripts/build-and-smoke-ts-dist.sh
-
-      - name: Upload the distribution
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: stable-ts-dist
-          path: ts-dist/
-          if-no-files-found: error
-          retention-days: 30
+          ts-version: ${{ needs.plan.outputs.version }}
+          source-commit: ${{ needs.plan.outputs.sha }}
+          native-artifact-pattern: ts-native-*
+          upload-artifact-name: stable-ts-dist
+          native-digests: ${{ toJSON(needs.build-native.outputs) }}
 
   publish:
     name: Publish stable TypeScript packages to npm
@@ -162,7 +126,6 @@ jobs:
     if: inputs.dry_run != true && needs.plan.outputs.already_published != 'true' && needs.build-sdk.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # One stable npm upload at a time, shared with watch-mainnet-release.yml.
     concurrency:
       group: stable-ts-npm
       cancel-in-progress: false
@@ -180,13 +143,9 @@ jobs:
 
       - name: Require the main branch
         run: |
-          [ "$GITHUB_REF" = "refs/heads/main" ] || {
-            echo "publish-ts-stable only publishes from main"
-            exit 1
-          }
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "publish-ts-stable only publishes from main"; exit 1; }
 
-      # Omit registry-url so setup-node does not write an empty _authToken
-      # placeholder into .npmrc; npm >= 11.5.1 uses GitHub OIDC automatically.
+      # Omit registry-url so setup-node does not write an empty _authToken placeholder.
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -198,9 +157,10 @@ jobs:
           name: stable-ts-dist
           path: ts-dist
 
-      - name: Acquire stable npm publish turn
+      - name: Acquire npm publish turn
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TS_PUBLISH_JOB_NAME: Publish stable TypeScript packages to npm
         run: .github/scripts/wait-ts-publish-turn.sh
 
       - name: Publish to npm

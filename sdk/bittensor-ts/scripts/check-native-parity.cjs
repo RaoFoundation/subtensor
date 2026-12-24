@@ -5,6 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const ts = require('typescript')
+const { goldenMetadataHex } = require('./browser-smoke-lib.cjs')
 
 const root = path.resolve(__dirname, '..')
 const sdkRoot = path.resolve(root, '..')
@@ -693,31 +694,11 @@ function compareCoreCoverage(nativeExpected, wasmExpected, browserWrapperExpecte
   return failures
 }
 
-function compactLength(buffer, offset) {
-  const first = buffer[offset]
-  const mode = first & 0b11
-  if (mode === 0) return { length: first >> 2, offset: offset + 1 }
-  if (mode === 1) return { length: buffer.readUInt16LE(offset) >> 2, offset: offset + 2 }
-  if (mode === 2) return { length: buffer.readUInt32LE(offset) >>> 2, offset: offset + 4 }
-  const bytes = (first >> 2) + 4
-  let length = 0
-  for (let i = 0; i < bytes; i += 1) {
-    length += buffer[offset + 1 + i] * (256 ** i)
-  }
-  return { length, offset: offset + 1 + bytes }
-}
-
 function goldenMetadataBytes() {
-  const golden = JSON.parse(
-    fs.readFileSync(
-      path.join(root, '..', 'python', 'tests', 'fixtures', 'golden.json'),
-      'utf8',
-    ),
+  return Buffer.from(
+    goldenMetadataHex(path.join(root, '..', 'python', 'tests', 'fixtures', 'golden.json')),
+    'hex',
   )
-  const raw = Buffer.from(golden.metadata.v15_hex.slice(2), 'hex')
-  if (raw[0] !== 1) throw new Error('golden metadata fixture is not an opaque metadata wrapper')
-  const decoded = compactLength(raw, 1)
-  return raw.subarray(decoded.offset, decoded.offset + decoded.length)
 }
 
 function bytesHex(value) {

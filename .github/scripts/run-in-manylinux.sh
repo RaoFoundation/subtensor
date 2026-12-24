@@ -1,22 +1,35 @@
 #!/usr/bin/env bash
-# Build a manylinux-compatible `@bittensor/sdk` native `.node` addon inside the
-# pinned manylinux container (mirroring build-core-wheels.yml).
+# Shared manylinux Rust + Perl-for-OpenSSL Docker runner used by
+# build-core-wheels.yml and build-ts-native.yml.
 #
-# Usage: build-ts-native-linux.sh IMAGE TARGET PLATFORM_ABI
+# Usage:
+#   run-in-manylinux.sh IMAGE [extra docker run args ...] -- <bash -c script>
 
 set -euo pipefail
 
 image="${1:?container image digest required}"
-target="${2:?rust target triple required}"
-platform_abi="${3:?platform ABI required}"
+shift
+docker_args=()
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then
+    shift
+    break
+  fi
+  docker_args+=("$1")
+  shift
+done
+container_script="${1:?container script required}"
 
-channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' "$GITHUB_WORKSPACE/rust-toolchain.toml")
 [[ -n "$channel" ]]
+# Otherwise the next command installs every component of rust-toolchain.toml.
 export RUSTUP_AUTO_INSTALL=0
 grep -q "^$channel-" <<< "$(rustup toolchain list)" \
   || rustup toolchain install "$channel" --profile minimal --no-self-update
 toolchain=$(rustc "+$channel" --print sysroot)
 
+# openssl-src needs Perl modules omitted from manylinux images; install only
+# when OpenSSL compiles, skipping EPEL whose metadata is slow.
 cat > "$RUNNER_TEMP/perl-for-openssl" <<'EOF'
 #!/bin/bash
 set -euo pipefail
@@ -31,24 +44,16 @@ exec perl "$@"
 EOF
 chmod +x "$RUNNER_TEMP/perl-for-openssl"
 
-mkdir -p ts-native-out
 docker run --rm \
   --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
-  --workdir "$GITHUB_WORKSPACE" \
+  --workdir "$PWD" \
   --volume "$toolchain:/opt/rust:ro" \
   --volume "$RUNNER_TEMP/perl-for-openssl:/usr/local/bin/perl-for-openssl:ro" \
   --env OPENSSL_SRC_PERL=/usr/local/bin/perl-for-openssl \
-  --env TARGET="$target" \
-  --env PLATFORM_ABI="$platform_abi" \
   --env GITHUB_WORKSPACE \
-  --env CARGO_INCREMENTAL=0 \
-  --env CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL=0 \
-  --env CARGO_PROFILE_RELEASE_STRIP=symbols \
+  "${docker_args[@]}" \
   "$image" bash -euo pipefail -c '
     export PATH="/opt/rust/bin:$PATH"
     export LD_LIBRARY_PATH="/opt/rust/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    mkdir -p "$GITHUB_WORKSPACE"/{ts-native-out,target}
-    trap "chown -R --reference=\"$GITHUB_WORKSPACE\" \"$GITHUB_WORKSPACE\"/{ts-native-out,target}" EXIT
-    cargo build --release --locked --manifest-path sdk/bittensor-ts/native/Cargo.toml --target "$TARGET" --all-features
-    cp "target/$TARGET/release/libbittensor_ts_native.so" "ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
-  '
+    eval "$1"
+  ' _ "$container_script"

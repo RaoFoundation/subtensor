@@ -1120,12 +1120,12 @@ pub fn prove_mnemonic_migration(
     }
     #[cfg(not(feature = "pq-prover"))]
     {
+        let _mnemonic = Zeroizing::new(mnemonic);
+        let _password = password.map(Zeroizing::new);
         let _ = (
-            mnemonic,
             pq_public,
             key_alg,
             genesis_hash,
-            password,
             suri_path,
             expected_address,
             classical_scheme,
@@ -1227,15 +1227,9 @@ pub fn prove_ledger_mnemonic_migration(
     }
     #[cfg(not(feature = "pq-prover"))]
     {
-        let _ = (
-            mnemonic,
-            path,
-            addr,
-            pq_public,
-            key_alg,
-            genesis_hash,
-            passphrase,
-        );
+        let _mnemonic = Zeroizing::new(mnemonic);
+        let _passphrase = passphrase.map(Zeroizing::new);
+        let _ = (path, addr, pq_public, key_alg, genesis_hash);
         pq_prover_unavailable("proveLedgerMnemonicMigration")
     }
 }
@@ -1273,15 +1267,9 @@ pub fn prove_evm_mnemonic_migration(
     }
     #[cfg(not(feature = "pq-prover"))]
     {
-        let _ = (
-            mnemonic,
-            path,
-            addr,
-            pq_public,
-            key_alg,
-            genesis_hash,
-            passphrase,
-        );
+        let _mnemonic = Zeroizing::new(mnemonic);
+        let _passphrase = passphrase.map(Zeroizing::new);
+        let _ = (path, addr, pq_public, key_alg, genesis_hash);
         pq_prover_unavailable("proveEvmMnemonicMigration")
     }
 }

@@ -2,7 +2,7 @@
 # Shared publish + post-publish verification driver for `@bittensor/sdk` npm uploads.
 #
 # Required env: DIST_DIR, TS_VERSION, MANIFEST_SHA256, SOURCE_COMMIT, NPM_ENV, NPM_TAG
-# Optional env: EXPECTED_COMMIT, PACKAGE_JSON, SKIP_TURN_LOCK
+# Optional env: EXPECTED_COMMIT, PACKAGE_JSON
 
 set -euo pipefail
 
@@ -26,9 +26,7 @@ verify_args=(
   --wait-attempts 12
   --wait-interval-seconds 10
 )
-if [[ "$TS_VERSION" == *-* ]]; then
-  verify_args+=(--allow-prerelease)
-fi
+[[ "$TS_VERSION" == *-* ]] && verify_args+=(--allow-prerelease)
 if [ -n "${EXPECTED_COMMIT:-}" ]; then
   pub_args+=(--expected-commit "$EXPECTED_COMMIT")
   verify_args+=(--expected-commit "$EXPECTED_COMMIT")

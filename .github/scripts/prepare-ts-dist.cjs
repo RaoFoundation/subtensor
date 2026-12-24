@@ -14,14 +14,13 @@ const { parseArgs } = require('node:util')
 const {
   COMMIT_RE,
   REQUIRED_MAIN_FILES,
-  SEMVER_RE,
   assertStrictPublishConfig,
   cleanOutDir,
   hardenNativeLoader,
-  packDirectory,
+  isStrictSemver,
+  packAndRecord,
   resolveTargets,
-  sha256File,
-  verifyTarball,
+  stripSourceMapComments,
   writeManifest,
 } = require('./ts-dist-lib.cjs')
 
@@ -66,7 +65,7 @@ function main() {
   const targets = resolveTargets(rootPkgPath)
   const baseVersion = rootPkg.version
   const version = values.version ?? baseVersion
-  if (!SEMVER_RE.test(baseVersion) || !SEMVER_RE.test(version)) {
+  if (!isStrictSemver(baseVersion) || !isStrictSemver(version)) {
     throw new Error(`Invalid package version: base=${baseVersion}, target=${version}`)
   }
 
@@ -96,8 +95,11 @@ function main() {
   try {
     const stagedRootPkg = structuredClone(rootPkg)
     stagedRootPkg.version = version
+    // Root-only npm `overrides` are ignored by downstream consumers; strip from published metadata (L11).
+    delete stagedRootPkg.overrides
     fs.writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`)
     fs.cpSync(path.join(sdkDir, 'dist'), path.join(stageDir, 'dist'), { recursive: true })
+    stripSourceMapComments(path.join(stageDir, 'dist'))
     fs.copyFileSync(path.join(nativeDir, 'native.cjs'), path.join(stageDir, 'native.cjs'))
     fs.copyFileSync(path.join(nativeDir, 'native.generated.d.ts'), path.join(stageDir, 'native.generated.d.ts'))
     fs.copyFileSync(path.join(sdkDir, 'README.md'), path.join(stageDir, 'README.md'))
@@ -113,40 +115,21 @@ function main() {
 
     const optionalDependencies = {}
     const manifestEntries = []
+    const packOpts = { expectLicense: Boolean(licensePath), targets }
     for (const target of targets) {
       optionalDependencies[target.name] = version
       const platformDir = path.join(npmDir, target.platformArchABI)
       const bin = `bittensor_sdk.${target.platformArchABI}.node`
       fs.copyFileSync(path.join(nativeDir, bin), path.join(platformDir, bin))
       if (licensePath) fs.copyFileSync(licensePath, path.join(platformDir, 'LICENSE'))
-      const tgz = packDirectory(platformDir, outDir)
-      verifyTarball(tgz, target, version, { expectLicense: Boolean(licensePath), targets })
-      manifestEntries.push({
-        name: target.name,
-        version,
-        platformArchABI: target.platformArchABI,
-        filename: path.basename(tgz),
-        sha256: sha256File(tgz),
-        bytes: fs.statSync(tgz).size,
-      })
+      manifestEntries.push(packAndRecord(platformDir, outDir, target, version, packOpts))
     }
 
     stagedRootPkg.optionalDependencies = optionalDependencies
     fs.writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`)
-    const mainTgz = packDirectory(stageDir, outDir)
-    verifyTarball(mainTgz, { name: '@bittensor/sdk', platformArchABI: null }, version, {
-      expectLicense: Boolean(licensePath),
-      checkMainFiles: true,
-      targets,
-    })
-    manifestEntries.push({
-      name: '@bittensor/sdk',
-      version,
-      platformArchABI: null,
-      filename: path.basename(mainTgz),
-      sha256: sha256File(mainTgz),
-      bytes: fs.statSync(mainTgz).size,
-    })
+    manifestEntries.push(
+      packAndRecord(stageDir, outDir, { name: '@bittensor/sdk', platformArchABI: null }, version, packOpts),
+    )
 
     writeManifest(outDir, {
       version,

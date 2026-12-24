@@ -3,8 +3,8 @@
 # native addon loadability for `@bittensor/sdk` native `.node` binaries.
 #
 # Usage:
-#   verify-ts-native.sh elf   ADDON MAX_GLIBC MAX_GLIBCXX MAX_CXXABI
-#   verify-ts-native.sh macho ADDON EXPECTED_ARCH MAX_MINOS LOAD_IN_NODE(true|false)
+#   verify-ts-native.sh elf   ADDON MAX_GLIBC MAX_GLIBCXX MAX_CXXABI [LOAD_IN_NODE(true|false)]
+#   verify-ts-native.sh macho ADDON EXPECTED_ARCH MAX_MINOS EXPECT_PQ(true|false) [PQ_DISABLED_HELPER] [LOAD_IN_NODE(true|false)]
 
 set -euo pipefail
 
@@ -26,6 +26,17 @@ check_max_version() {
   fi
 }
 
+load_enabled_addon() {
+  node -e '
+    const path = require("node:path");
+    const addon = require(path.resolve(process.argv[1]));
+    if (typeof addon.bindingVersion !== "function" || typeof addon.bindingVersion() !== "string") throw new Error("missing bindingVersion");
+    if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
+    if (!addon.pqProverEnabled()) throw new Error("expected pqProverEnabled() === true");
+    console.log("Loaded", process.argv[1], "arch=", process.arch, "bindingVersion=", addon.bindingVersion());
+  ' "$1"
+}
+
 ls -lh "$addon"
 
 case "$mode" in
@@ -33,11 +44,10 @@ case "$mode" in
     max_glibc="${3:?MAX_GLIBC required}"
     max_glibcxx="${4:?MAX_GLIBCXX required}"
     max_cxxabi="${5:?MAX_CXXABI required}"
+    load_in_node="${6:-true}"
     file "$addon"
     ldd "$addon"
 
-    # PEP 599 (manylinux2014) / PEP 600 (manylinux_2_28) allowlist, including
-    # libstdc++.so.6 required by risc0-sys C++ kernels under --all-features.
     needed_libs=$(readelf -d "$addon" | sed -nE 's/.*\(NEEDED\).*\[([^]]+)\].*/\1/p')
     echo "ELF NEEDED libraries:"
     [ -n "$needed_libs" ] || { echo "::error::could not parse ELF NEEDED libraries from $addon"; exit 1; }
@@ -63,12 +73,15 @@ case "$mode" in
     check_max_version "GLIBC" "GLIBC_" "$max_glibc" "true" "$dynsym"
     check_max_version "GLIBCXX" "GLIBCXX_" "$max_glibcxx" "false" "$dynsym"
     check_max_version "CXXABI" "CXXABI_" "$max_cxxabi" "false" "$dynsym"
+    [ "$load_in_node" = "true" ] && load_enabled_addon "$addon"
     ;;
 
   macho)
     expected_arch="${3:?EXPECTED_ARCH required}"
     max_minos="${4:?MAX_MINOS required}"
-    load_in_node="${5:-false}"
+    expect_pq="${5:-true}"
+    pq_helper="${6:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
+    load_in_node="${7:-true}"
     file "$addon" | grep -q "Mach-O"
     lipo -info "$addon"
     lipo -archs "$addon" | grep -qx "$expected_arch"
@@ -76,9 +89,7 @@ case "$mode" in
     install_name=$(otool -D "$addon" | sed -n '2p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     while IFS= read -r dylib; do
       [ -n "$dylib" ] || continue
-      if [ -n "$install_name" ] && [ "$dylib" = "$install_name" ]; then
-        continue
-      fi
+      [ -n "$install_name" ] && [ "$dylib" = "$install_name" ] && continue
       case "$dylib" in
         /usr/lib/*|/System/Library/Frameworks/*) ;;
         *) echo "::error::unexpected Mach-O dylib linkage '$dylib' in $addon (outside macOS system allowlist)"; exit 1 ;;
@@ -102,14 +113,11 @@ case "$mode" in
       exit 1
     fi
     if [ "$load_in_node" = "true" ]; then
-      node -e '
-        const path = require("node:path");
-        const addon = require(path.resolve(process.argv[1]));
-        if (typeof addon.bindingVersion !== "function") throw new Error("missing bindingVersion");
-        if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
-        if (!addon.pqProverEnabled()) throw new Error("expected pqProverEnabled() === true");
-        console.log("Loaded", process.argv[1], "bindingVersion=", addon.bindingVersion());
-      ' "$addon"
+      if [ "$expect_pq" = "true" ]; then
+        load_enabled_addon "$addon"
+      else
+        node "$pq_helper" "$addon"
+      fi
     fi
     ;;
 
