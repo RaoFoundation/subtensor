@@ -1,5 +1,6 @@
-import { nativeAsync, nativeCall } from './errors'
+import { CryptoError, nativeAsync, nativeCall } from './errors'
 import native, {
+  type NativeBinding,
   type NativeEvmPqDerivation,
   type NativeLoadedMlDsa44PqKeypairHandle,
   type NativeLoadedPqKeypairHandle,
@@ -336,21 +337,39 @@ export function evmBindFromPrivateKey(privateKey: ByteLike, pqKey: PqMigrationKe
   return nativeCall(() => native.evmBindFromPrivateKey(toBuffer(privateKey, 'privateKey'), unwrapHandle<NativePqMigrationKeypairHandle>(pqKey), toBuffer(genesisHash, 'genesisHash')))
 }
 
+type PqProverMethod =
+  | 'migrateProof'
+  | 'proveMnemonicMigration'
+  | 'proveLedgerMigration'
+  | 'proveEvmMigration'
+  | 'proveLedgerMnemonicMigration'
+  | 'proveEvmMnemonicMigration'
+
+function requirePqProver<K extends PqProverMethod>(method: K): NativeBinding[K] {
+  const fn = native[method]
+  if (!pqProverEnabled() || typeof fn !== 'function') {
+    throw new CryptoError(
+      `${method} requires the native pq-prover feature, which is unavailable in this build (prebuilt darwin-x64 addons omit the RISC Zero prover)`,
+    )
+  }
+  return fn
+}
+
 export function migrateProof(miniSecret: ByteLike, pqPublic: ByteLike, keyAlg: number, genesisHash: ByteLike, classicalScheme?: number | null): Promise<unknown> {
-  return nativeAsync(() => native.migrateProof(toBuffer(miniSecret, 'miniSecret'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash'), classicalScheme))
+  return nativeAsync(() => requirePqProver('migrateProof')(toBuffer(miniSecret, 'miniSecret'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash'), classicalScheme))
 }
 export function proveMnemonicMigration(mnemonic: string, pqPublic: ByteLike, keyAlg: number, genesisHash: ByteLike, password?: string | null, suriPath?: string | null, expectedAddress?: ByteLike | null, classicalScheme?: number | null): Promise<unknown> {
-  return nativeAsync(() => native.proveMnemonicMigration(mnemonic, toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash'), password, suriPath, expectedAddress == null ? undefined : toBuffer(expectedAddress, 'expectedAddress'), classicalScheme))
+  return nativeAsync(() => requirePqProver('proveMnemonicMigration')(mnemonic, toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash'), password, suriPath, expectedAddress == null ? undefined : toBuffer(expectedAddress, 'expectedAddress'), classicalScheme))
 }
 export function proveLedgerMigration(seed: ByteLike, path: number[], addr: ByteLike, pqPublic: ByteLike, keyAlg: number, genesisHash: ByteLike): Promise<unknown> {
-  return nativeAsync(() => native.proveLedgerMigration(toBuffer(seed, 'seed'), path, toBuffer(addr, 'addr'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash')))
+  return nativeAsync(() => requirePqProver('proveLedgerMigration')(toBuffer(seed, 'seed'), path, toBuffer(addr, 'addr'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash')))
 }
 export function proveEvmMigration(seed: ByteLike, path: number[], addr: ByteLike, pqPublic: ByteLike, keyAlg: number, genesisHash: ByteLike): Promise<unknown> {
-  return nativeAsync(() => native.proveEvmMigration(toBuffer(seed, 'seed'), path, toBuffer(addr, 'addr'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash')))
+  return nativeAsync(() => requirePqProver('proveEvmMigration')(toBuffer(seed, 'seed'), path, toBuffer(addr, 'addr'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash')))
 }
 export function proveLedgerMnemonicMigration(mnemonic: string, path: number[], addr: ByteLike, pqPublic: ByteLike, keyAlg: number, genesisHash: ByteLike, passphrase?: string | null): Promise<unknown> {
-  return nativeAsync(() => native.proveLedgerMnemonicMigration(mnemonic, path, toBuffer(addr, 'addr'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash'), passphrase))
+  return nativeAsync(() => requirePqProver('proveLedgerMnemonicMigration')(mnemonic, path, toBuffer(addr, 'addr'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash'), passphrase))
 }
 export function proveEvmMnemonicMigration(mnemonic: string, path: number[], addr: ByteLike, pqPublic: ByteLike, keyAlg: number, genesisHash: ByteLike, passphrase?: string | null): Promise<unknown> {
-  return nativeAsync(() => native.proveEvmMnemonicMigration(mnemonic, path, toBuffer(addr, 'addr'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash'), passphrase))
+  return nativeAsync(() => requirePqProver('proveEvmMnemonicMigration')(mnemonic, path, toBuffer(addr, 'addr'), toBuffer(pqPublic, 'pqPublic'), keyAlg, toBuffer(genesisHash, 'genesisHash'), passphrase))
 }

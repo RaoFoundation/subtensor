@@ -10,8 +10,11 @@
  *     last), exact expected version, SHA-256 of every tarball, and tarball
  *     metadata (no `private: true`, `publishConfig.access === "public"`, zero
  *     `*.node` binaries inside `@bittensor/sdk`).
- *   - Checks `npm view <pkg>@<version> version` before each publish, handling
- *     404 cleanly and skipping already-published packages idempotently.
+ *   - Checks `npm view <pkg>@<version> --json` before each publish, handling
+ *     404 cleanly and skipping an already-published package only when its
+ *     registry `dist.integrity` matches the local tarball's SHA-512 SRI
+ *     (failing closed on missing or mismatched integrity, including on publish
+ *     conflict races).
  *   - Runs `npm publish <tarball> --access public --provenance` with NO
  *     `NPM_TOKEN` or `NODE_AUTH_TOKEN` in the child environment.
  */
@@ -103,6 +106,12 @@ function sha256File(filePath) {
   return hash.digest('hex')
 }
 
+function sha512Integrity(filePath) {
+  const hash = crypto.createHash('sha512')
+  hash.update(fs.readFileSync(filePath))
+  return `sha512-${hash.digest('base64')}`
+}
+
 function verifyDist(distDir, expectedVersion) {
   const manifestPath = path.join(distDir, 'manifest.json')
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
@@ -166,24 +175,74 @@ function verifyDist(distDir, expectedVersion) {
   return manifest.packages
 }
 
-function isAlreadyPublished(npmBin, env, name, version) {
+const PUBLISH_CONFLICT_RE =
+  /\bEPUBLISHCONFLICT\b|cannot publish over (?:existing|the previously published) versions?/i
+
+function isNotFoundView(stdout, stderr) {
+  try {
+    const parsed = JSON.parse(stdout)
+    if (parsed?.error?.code === 'E404') return true
+  } catch {
+    // Fall through to text matching for non-JSON npm errors.
+  }
+  return /\bE404\b|HTTP 404|\b404 Not Found\b|not in this registry|No match found/i.test(
+    `${stdout}\n${stderr}`,
+  )
+}
+
+function isAlreadyPublished(npmBin, env, name, version, localIntegrity) {
   const spec = `${name}@${version}`
-  const result = spawnSync(npmBin, ['view', spec, 'version'], {
+  const result = spawnSync(npmBin, ['view', spec, '--json'], {
     env,
     encoding: 'utf8',
   })
+  if (result.error) {
+    throw result.error
+  }
   const stdout = (result.stdout ?? '').trim()
   const stderr = (result.stderr ?? '').trim()
-  if (result.status === 0) {
-    // Handle both exact version output and empty output (missing version on existing pkg).
-    return stdout === version
+  if (result.status !== 0) {
+    if (isNotFoundView(stdout, stderr)) {
+      return false
+    }
+    throw new Error(
+      `npm view ${spec} --json failed with status ${result.status}: ${stderr || stdout}`,
+    )
   }
-  if (/\bE404\b|\b404\b|not in this registry|No match found/i.test(`${stdout}\n${stderr}`)) {
+  if (!stdout) {
+    // Missing version on an existing package can return exit 0 with empty stdout.
     return false
   }
-  throw new Error(
-    `npm view ${spec} version failed with status ${result.status}: ${stderr || stdout}`,
-  )
+  let meta
+  try {
+    meta = JSON.parse(stdout)
+  } catch (error) {
+    throw new Error(
+      `npm view ${spec} --json returned non-JSON output while verifying dist.integrity: ${error.message}`,
+    )
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    throw new Error(
+      `npm view ${spec} --json returned unexpected metadata; refusing to skip ${spec}`,
+    )
+  }
+  if (meta.name !== name || meta.version !== version) {
+    throw new Error(
+      `npm view ${spec} --json returned unexpected package metadata (${meta.name}@${meta.version}); refusing to skip`,
+    )
+  }
+  const registryIntegrity = meta.dist?.integrity
+  if (typeof registryIntegrity !== 'string' || !registryIntegrity.startsWith('sha512-')) {
+    throw new Error(
+      `${spec} is already published on npm but missing sha512 dist.integrity; refusing to skip`,
+    )
+  }
+  if (registryIntegrity !== localIntegrity) {
+    throw new Error(
+      `${spec} is already published on npm with mismatched dist.integrity (registry=${registryIntegrity}, local=${localIntegrity}); refusing to skip`,
+    )
+  }
+  return true
 }
 
 function main() {
@@ -201,11 +260,12 @@ function main() {
 
   for (const entry of packages) {
     const spec = `${entry.name}@${entry.version}`
-    if (isAlreadyPublished(args.npmBin, env, entry.name, entry.version)) {
-      console.log(`skipping ${spec}: already published on npm`)
+    const tarballPath = path.join(distDir, entry.filename)
+    const localIntegrity = sha512Integrity(tarballPath)
+    if (isAlreadyPublished(args.npmBin, env, entry.name, entry.version, localIntegrity)) {
+      console.log(`skipping ${spec}: already published on npm with matching dist.integrity`)
       continue
     }
-    const tarballPath = path.join(distDir, entry.filename)
     const publishArgs = ['publish', tarballPath, '--access', 'public', '--provenance']
     if (args.tag) {
       publishArgs.push('--tag', args.tag)
@@ -214,7 +274,27 @@ function main() {
       publishArgs.push('--dry-run')
     }
     console.log(`publishing ${spec} (${entry.filename}) via npm OIDC Trusted Publishing`)
-    execFileSync(args.npmBin, publishArgs, { env, stdio: 'inherit' })
+    const pub = spawnSync(args.npmBin, publishArgs, { env, encoding: 'utf8' })
+    if (pub.stdout) process.stdout.write(pub.stdout)
+    if (pub.stderr) process.stderr.write(pub.stderr)
+    if (pub.error) {
+      throw pub.error
+    }
+    if (pub.status === 0) {
+      continue
+    }
+    if (!args.dryRun && PUBLISH_CONFLICT_RE.test(`${pub.stdout ?? ''}\n${pub.stderr ?? ''}`)) {
+      if (isAlreadyPublished(args.npmBin, env, entry.name, entry.version, localIntegrity)) {
+        console.log(
+          `skipping ${spec}: published concurrently with verified matching dist.integrity`,
+        )
+        continue
+      }
+      throw new Error(
+        `npm publish reported existing version for ${spec}, but registry did not expose matching dist.integrity`,
+      )
+    }
+    throw new Error(`npm publish failed for ${spec} with status ${pub.status}`)
   }
 }
 

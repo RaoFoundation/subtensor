@@ -411,6 +411,7 @@ async function main() {
     )
 
     // Run Node CJS + ESM + ./native verification strictly from the clean temp project.
+    const expectedPqProver = args.platformAbi !== 'darwin-x64'
     const cjsScript = path.join(consumerDir, 'smoke.cjs')
     fs.writeFileSync(
       cjsScript,
@@ -424,7 +425,8 @@ assert.equal(pkg.name, '@bittensor/sdk')
 assert.equal(pkg.version, ${JSON.stringify(manifest.version)})
 assert.equal(typeof native.bindingVersion(), 'string')
 assert.equal(native.ledgerEnabled(), true)
-assert.equal(native.pqProverEnabled(), true)
+assert.equal(native.pqProverEnabled(), ${JSON.stringify(expectedPqProver)})
+assert.equal(sdk.pqProverEnabled(), ${JSON.stringify(expectedPqProver)})
 
 const alice = sdk.Keypair.fromUri('//Alice')
 const msg = Buffer.from('tarball-node-smoke')

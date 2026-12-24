@@ -175,6 +175,7 @@ jobs:
             platform_abi: darwin-arm64
             arch: arm64
             emit_bindings: true
+            pq_prover: true
           # Apple clang rejects risc0-sys's C++ when targeting x86_64, so Intel
           # macOS ships without the RISC Zero `pq-prover` feature (exact mirror
           # of build-core-wheels.yml).
@@ -182,6 +183,7 @@ jobs:
             platform_abi: darwin-x64
             arch: x86_64
             emit_bindings: false
+            pq_prover: false
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -246,11 +248,18 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/ts-native-out"
           cp "bittensor_sdk.${PLATFORM_ABI}.node" "$GITHUB_WORKSPACE/ts-native-out/"
 
+      - name: Set up x64 Node.js for darwin-x64 load test (Rosetta 2)
+        if: matrix.platform_abi == 'darwin-x64'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          architecture: x64
+
       - name: Verify Mach-O linkage and load
         env:
           PLATFORM_ABI: ${{ matrix.platform_abi }}
           EXPECTED_ARCH: ${{ matrix.arch }}
-          EMIT_BINDINGS: ${{ matrix.emit_bindings }}
+          EXPECTED_PQ_PROVER: ${{ matrix.pq_prover }}
         run: |
           set -euo pipefail
           addon="ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
@@ -262,15 +271,23 @@ jobs:
             echo "::error::unexpected Homebrew/local dylib linkage in $addon"
             exit 1
           fi
-          if [ "$EMIT_BINDINGS" = "true" ]; then
-            node -e '
-              const addon = require(`./ts-native-out/bittensor_sdk.${process.env.PLATFORM_ABI}.node`);
-              if (typeof addon.bindingVersion !== "function") throw new Error("missing bindingVersion");
-              if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
-              if (!addon.pqProverEnabled()) throw new Error("expected pqProverEnabled() === true");
-              console.log("Loaded", process.env.PLATFORM_ABI, "bindingVersion=", addon.bindingVersion());
-            '
-          fi
+          node -e '
+            const expectedPqProver = process.env.EXPECTED_PQ_PROVER === "true";
+            const expectedNodeArch = process.env.EXPECTED_ARCH === "x86_64" ? "x64" : process.env.EXPECTED_ARCH;
+            if (process.arch !== expectedNodeArch) {
+              throw new Error(`expected node arch ${expectedNodeArch}, got ${process.arch}`);
+            }
+            const addon = require(`./ts-native-out/bittensor_sdk.${process.env.PLATFORM_ABI}.node`);
+            if (typeof addon.bindingVersion !== "function") throw new Error("missing bindingVersion");
+            if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
+            if (addon.pqProverEnabled() !== expectedPqProver) {
+              throw new Error(`expected pqProverEnabled() === ${expectedPqProver}, got ${addon.pqProverEnabled()}`);
+            }
+            if (expectedPqProver && typeof addon.migrateProof !== "function") {
+              throw new Error("expected migrateProof export when pqProverEnabled() === true");
+            }
+            console.log("Loaded", process.env.PLATFORM_ABI, "arch=", process.arch, "bindingVersion=", addon.bindingVersion(), "pqProverEnabled=", addon.pqProverEnabled());
+          '
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
