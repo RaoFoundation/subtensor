@@ -287,6 +287,13 @@ pub struct PalletCmd {
 	#[arg(long)]
 	disable_proof_recording: bool,
 
+	/// Write the results of the other benchmarks even if some fail.
+	///
+	/// The exit status is still an error. An output file then lacks the failed benchmarks, so do
+	/// not let it replace a `weights.rs` that is in use.
+	#[arg(long)]
+	partial_results: bool,
+
 	/// Keep the compiled runtime in this directory and reuse it from there.
 	///
 	/// Each process otherwise compiles the runtime again before it measures anything. The

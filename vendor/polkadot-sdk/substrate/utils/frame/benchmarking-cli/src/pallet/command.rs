@@ -576,6 +576,20 @@ impl PalletCmd {
 				failed.len(),
 				failed.iter().map(|(p, e)| format!("- {p}::{e}")).collect::<Vec<_>>().join("\n")
 			);
+			if self.partial_results {
+				let mut batches = combine_batches(batches, batches_db);
+				batches.retain(|batch| {
+					!failed.iter().any(|(pallet, extrinsic)| {
+						batch.pallet == pallet.as_bytes() && batch.benchmark == extrinsic.as_bytes()
+					})
+				});
+				if batches.is_empty() {
+					// There is nothing to write weights from, but the JSON says so.
+					self.jsonify(&batches)?;
+				} else {
+					self.output(&batches, &storage_info, &component_ranges, pov_modes)?;
+				}
+			}
 			return Err(format!("{} benchmarks failed", failed.len()).into())
 		}
 
