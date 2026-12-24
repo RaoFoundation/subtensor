@@ -300,6 +300,11 @@ pub struct PalletCmd {
 	/// directory holds native code: use one that nobody else can write to.
 	#[arg(long, value_name = "DIR")]
 	wasm_cache: Option<PathBuf>,
+
+	/// Share the selected benchmarks with all processes that are given the same empty directory:
+	/// each runs only those that no other one has taken yet.
+	#[arg(long, value_name = "DIR")]
+	shared_work: Option<PathBuf>,
 }
 
 /// How the genesis state for benchmarking should be built.

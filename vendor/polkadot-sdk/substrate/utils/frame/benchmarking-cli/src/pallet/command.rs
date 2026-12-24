@@ -366,6 +366,13 @@ impl PalletCmd {
 		'outer: for (i, SelectedBenchmark { pallet, instance, extrinsic, components, .. }) in
 			benchmarks_to_run.clone().into_iter().enumerate()
 		{
+			if let Some(dir) = &self.shared_work {
+				match fs::File::create_new(dir.join(format!("{pallet}.{extrinsic}"))) {
+					Ok(_) => {},
+					Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+					Err(e) => return Err(format!("Failed to use {}: {e}", dir.display()).into()),
+				}
+			}
 			log::info!(
 				target: LOG_TARGET,
 				"[{: >3} % ] Starting benchmark: {pallet}::{extrinsic}",
