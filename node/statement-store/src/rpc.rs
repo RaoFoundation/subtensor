@@ -1,21 +1,40 @@
 //! JSON-RPC API (`statement_submit`, `statement_read`, `statement_subscribe`, `statement_status`).
 
-use crate::{ReadPage, StatementStatus, Store};
+use crate::{MAX_FILTER_IDS, MAX_FILTER_SCOPES, ReadPage, StatementStatus, Store};
 use jsonrpsee::{
-    PendingSubscriptionSink, SubscriptionMessage,
+    ConnectionId, PendingSubscriptionSink, SubscriptionMessage,
     core::{RpcResult, SubscriptionResult, async_trait},
     proc_macros::rpc,
     types::{ErrorCode, ErrorObjectOwned},
 };
+use parking_lot::Mutex;
 use sp_core::Bytes;
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use subtensor_statement::{Filter, HexBytes32, StatementSource, SubmitResult};
-use tokio::sync::{Semaphore, broadcast::error::RecvError};
+use tokio::sync::Semaphore;
 
 /// Maximum concurrent disk scans across `statement_read` and `statement_subscribe`.
 const MAX_CONCURRENT_SCANS: usize = 8;
-/// Maximum concurrent active `statement_subscribe` sessions.
-const MAX_SUBSCRIPTIONS: usize = 256;
+/// Maximum concurrent active `statement_subscribe` sessions across the node.
+pub const MAX_SUBSCRIPTIONS: usize = 4_096;
+/// Maximum concurrent active `statement_subscribe` sessions per WebSocket connection.
+pub const MAX_SUBSCRIPTIONS_PER_CONNECTION: usize = 32;
+/// Maximum total indexed scope/author filter keys across all active subscriptions on the node.
+pub const MAX_INDEXED_KEYS: usize = 262_144;
+/// Maximum indexed scope/author filter keys per WebSocket connection.
+pub const MAX_INDEXED_KEYS_PER_CONNECTION: usize = 1_024;
+/// Retryable server-capacity JSON-RPC error code (outside `-32600..=-32603` permanent range).
+const ERR_SUBSCRIPTION_LIMIT: i32 = -32000;
+
+fn serialize_arc_bytes<S: serde::Serializer>(
+    bytes: &Arc<[u8]>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    sp_core::bytes::serialize(bytes.as_ref(), serializer)
+}
 
 /// Event pushed over `statement_subscribe`.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -23,7 +42,114 @@ const MAX_SUBSCRIPTIONS: usize = 256;
 pub enum SubscribeEvent {
     Page(ReadPage),
     CaughtUp(bool),
-    Statement(Bytes),
+    Statement(#[serde(serialize_with = "serialize_arc_bytes")] Arc<[u8]>),
+}
+
+#[derive(Default)]
+struct ConnUsage {
+    subs: usize,
+    keys: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct SubTracker {
+    total_subs: usize,
+    total_keys: usize,
+    per_conn: HashMap<ConnectionId, ConnUsage>,
+}
+
+pub(crate) struct SubGuard {
+    tracker: Arc<Mutex<SubTracker>>,
+    conn_id: ConnectionId,
+    keys: usize,
+}
+
+impl SubTracker {
+    pub(crate) fn try_acquire(
+        tracker: &Arc<Mutex<Self>>,
+        conn_id: ConnectionId,
+        keys: usize,
+        max_subs: usize,
+        max_subs_per_conn: usize,
+        max_keys: usize,
+        max_keys_per_conn: usize,
+    ) -> Result<SubGuard, &'static str> {
+        let mut inner = tracker.lock();
+        let conn = inner.per_conn.get(&conn_id);
+        let conn_subs = conn.map_or(0, |u| u.subs);
+        let conn_keys = conn.map_or(0, |u| u.keys);
+        if conn_subs >= max_subs_per_conn {
+            return Err(
+                "too many active statement subscriptions on this connection (multiplex scopes in one filter)",
+            );
+        }
+        if conn_keys.saturating_add(keys) > max_keys_per_conn {
+            return Err("too many indexed subscription scopes/authors on this connection");
+        }
+        if inner.total_subs >= max_subs || inner.total_keys.saturating_add(keys) > max_keys {
+            return Err("too many active statement subscriptions");
+        }
+        inner.total_subs = inner.total_subs.saturating_add(1);
+        inner.total_keys = inner.total_keys.saturating_add(keys);
+        let usage = inner.per_conn.entry(conn_id).or_default();
+        usage.subs = usage.subs.saturating_add(1);
+        usage.keys = usage.keys.saturating_add(keys);
+        Ok(SubGuard {
+            tracker: tracker.clone(),
+            conn_id,
+            keys,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.total_subs == 0 && self.total_keys == 0 && self.per_conn.is_empty()
+    }
+}
+
+impl Drop for SubGuard {
+    fn drop(&mut self) {
+        let mut inner = self.tracker.lock();
+        inner.total_subs = inner.total_subs.saturating_sub(1);
+        inner.total_keys = inner.total_keys.saturating_sub(self.keys);
+        if let Some(usage) = inner.per_conn.get_mut(&self.conn_id) {
+            usage.subs = usage.subs.saturating_sub(1);
+            usage.keys = usage.keys.saturating_sub(self.keys);
+            if usage.subs == 0 {
+                inner.per_conn.remove(&self.conn_id);
+            }
+        }
+    }
+}
+
+fn filter_key_count(filter: &Filter) -> Result<usize, crate::Error> {
+    match filter {
+        Filter::Scopes { scopes, .. } => {
+            if scopes.is_empty() || scopes.len() > MAX_FILTER_SCOPES {
+                return Err(crate::Error::InvalidFilter(
+                    "scopes must contain 1..=512 entries",
+                ));
+            }
+            let unique: HashSet<_> = scopes.iter().copied().collect();
+            Ok(unique.len())
+        }
+        Filter::Authors { authors, .. } => {
+            if authors.is_empty() || authors.len() > MAX_FILTER_IDS {
+                return Err(crate::Error::InvalidFilter(
+                    "authors must contain 1..=128 entries",
+                ));
+            }
+            let unique: HashSet<_> = authors.iter().map(|h| h.0).collect();
+            Ok(unique.len())
+        }
+        Filter::Ids { .. } => Err(crate::Error::InvalidFilter(
+            "statement_subscribe requires a Scopes or Authors filter",
+        )),
+    }
+}
+
+fn limit_error(msg: &'static str) -> ErrorObjectOwned {
+    ErrorObjectOwned::owned(ERR_SUBSCRIPTION_LIMIT, msg, None::<()>)
 }
 
 #[rpc(server)]
@@ -49,7 +175,7 @@ pub trait StatementApi {
 pub struct StatementRpc {
     store: Arc<Store>,
     scan_permits: Arc<Semaphore>,
-    sub_permits: Arc<Semaphore>,
+    subs: Arc<Mutex<SubTracker>>,
 }
 
 impl StatementRpc {
@@ -57,7 +183,7 @@ impl StatementRpc {
         Self {
             store,
             scan_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SCANS)),
-            sub_permits: Arc::new(Semaphore::new(MAX_SUBSCRIPTIONS)),
+            subs: Arc::new(Mutex::new(SubTracker::default())),
         }
     }
 }
@@ -112,19 +238,35 @@ impl StatementApiServer for StatementRpc {
         pending: PendingSubscriptionSink,
         filter: Filter,
     ) -> SubscriptionResult {
-        let Ok(sub_permit) = self.sub_permits.clone().try_acquire_owned() else {
-            pending
-                .reject(internal_error("too many active statement subscriptions"))
-                .await;
-            return Ok(());
+        let key_count = match filter_key_count(&filter) {
+            Ok(n) => n,
+            Err(err) => {
+                pending.reject(map_store_error(err)).await;
+                return Ok(());
+            }
         };
-        let (page, matcher, mut live_rx) = {
+        let _sub_guard = match SubTracker::try_acquire(
+            &self.subs,
+            pending.connection_id(),
+            key_count,
+            MAX_SUBSCRIPTIONS,
+            MAX_SUBSCRIPTIONS_PER_CONNECTION,
+            MAX_INDEXED_KEYS,
+            MAX_INDEXED_KEYS_PER_CONNECTION,
+        ) {
+            Ok(guard) => guard,
+            Err(msg) => {
+                pending.reject(limit_error(msg)).await;
+                return Ok(());
+            }
+        };
+        let (page, mut live_sub) = {
             let Ok(_permit) = self.scan_permits.clone().acquire_owned().await else {
                 return Err(internal_error("server shutting down").into());
             };
             let store = self.store.clone();
             match tokio::task::spawn_blocking(move || store.subscribe(&filter)).await {
-                Ok(Ok(triple)) => triple,
+                Ok(Ok(pair)) => pair,
                 Ok(Err(err)) => {
                     pending.reject(map_store_error(err)).await;
                     return Ok(());
@@ -144,7 +286,6 @@ impl StatementApiServer for StatementRpc {
         if let Ok(fut) = send(&SubscribeEvent::Page(page))
             && fut.await.is_err()
         {
-            drop(sub_permit);
             return Ok(());
         }
 
@@ -154,7 +295,6 @@ impl StatementApiServer for StatementRpc {
             if let Ok(fut) = send(&SubscribeEvent::CaughtUp(true))
                 && fut.await.is_err()
             {
-                drop(sub_permit);
                 return Ok(());
             }
             caught_up_sent = true;
@@ -173,23 +313,21 @@ impl StatementApiServer for StatementRpc {
                         }
                     }
                 }
-                ev = live_rx.recv() => {
+                ev = live_sub.recv() => {
                     match ev {
-                        Ok(item) => {
-                            if matcher.matches(&item)
-                                && let Ok(fut) = send(&SubscribeEvent::Statement(Bytes::from(item.raw)))
+                        Some(raw) => {
+                            if let Ok(fut) = send(&SubscribeEvent::Statement(raw))
                                 && fut.await.is_err()
                             {
                                 break;
                             }
                         }
-                        Err(RecvError::Lagged(_)) | Err(RecvError::Closed) => break,
+                        None => return Err("statement subscription lagged".into()),
                     }
                 }
             }
         }
 
-        drop(sub_permit);
         Ok(())
     }
 }

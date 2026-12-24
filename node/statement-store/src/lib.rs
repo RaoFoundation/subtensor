@@ -20,7 +20,7 @@ use subtensor_statement::{
     RETENTION_MS, RefusalReason, SPACE_MOD_BUDGET, STATEMENT_OVERHEAD, Scope, SpaceId, Statement,
     StatementSignature, StatementSource, SubmitResult,
 };
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 // parity-db columns (6 columns; BTree on index/totals columns for zero O(N) RAM index).
 // Active bans and removals live in `COL_SLOTS` -> `COL_OBJECTS` so moderation never outlives its statement.
@@ -52,8 +52,8 @@ pub const MAX_SCAN_ENTRIES: usize = 16_384;
 pub const MAX_FILTER_SCOPES: usize = 512;
 /// Maximum IDs in `Filter::Ids` or authors in `Filter::Scopes`/`Filter::Authors`.
 pub const MAX_FILTER_IDS: usize = 128;
-/// Bounded live broadcast capacity (slow subscribers disconnect on lag).
-pub const SUBSCRIBER_QUEUE_CAP: usize = 1024;
+/// Per-subscriber bounded queue capacity for matching live statements.
+pub const SUBSCRIBER_QUEUE_CAP: usize = 512;
 /// Bounded refused-hash sync skip cache capacity and TTLs.
 const MAX_REFUSED_CACHE: usize = 65_536;
 const REFUSED_TTL_LONG_MS: u64 = 10 * 60_000;
@@ -187,49 +187,163 @@ pub struct StatementStatus {
     pub account: Option<AccountStatus>,
 }
 
-/// Broadcast notification for live `statement_subscribe` tasks.
-#[derive(Clone, Debug)]
-pub struct LiveItem {
-    pub scope: Scope,
-    pub author: AccountId,
-    pub time: u64,
-    pub raw: Vec<u8>,
+/// Indexed live subscription hub (`O(matching subscribers)` fan-out with shared payload buffers).
+#[derive(Default)]
+struct SubscriptionHub {
+    inner: Mutex<HubInner>,
 }
 
-/// Compiled subscription filter evaluated by each RPC subscriber task.
-#[derive(Clone, Debug)]
-pub enum LiveMatcher {
-    Scopes {
-        scopes: HashSet<Scope>,
+#[derive(Default)]
+struct HubInner {
+    next_id: u64,
+    subs: HashMap<u64, SubscriberEntry>,
+    by_scope: HashMap<Scope, HashSet<u64>>,
+    by_public_author: HashMap<AccountId, HashSet<u64>>,
+}
+
+struct SubscriberEntry {
+    tx: mpsc::Sender<Arc<[u8]>>,
+    authors: Option<HashSet<AccountId>>,
+    since: Option<u64>,
+    scopes: Vec<Scope>,
+    public_authors: Vec<AccountId>,
+}
+
+/// Active live statement subscription; unregisters automatically when dropped.
+pub struct LiveSubscription {
+    id: u64,
+    rx: mpsc::Receiver<Arc<[u8]>>,
+    hub: Arc<SubscriptionHub>,
+}
+
+impl LiveSubscription {
+    /// Receives the next matching statement, returning `None` once closed due to lag.
+    pub async fn recv(&mut self) -> Option<Arc<[u8]>> {
+        self.rx.recv().await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_recv(&mut self) -> std::result::Result<Arc<[u8]>, mpsc::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+}
+
+impl Drop for LiveSubscription {
+    fn drop(&mut self) {
+        self.hub.unsubscribe(self.id);
+    }
+}
+
+impl SubscriptionHub {
+    fn register(
+        self: &Arc<Self>,
+        scopes: Vec<Scope>,
+        public_authors: Vec<AccountId>,
         authors: Option<HashSet<AccountId>>,
         since: Option<u64>,
-    },
-    PublicAuthors {
-        authors: HashSet<AccountId>,
-        since: Option<u64>,
-    },
-}
-
-impl LiveMatcher {
-    pub fn matches(&self, item: &LiveItem) -> bool {
-        match self {
-            Self::Scopes {
-                scopes,
+    ) -> LiveSubscription {
+        let (tx, rx) = mpsc::channel(SUBSCRIBER_QUEUE_CAP);
+        let mut inner = self.inner.lock();
+        let id = inner.next_id;
+        inner.next_id = inner.next_id.wrapping_add(1);
+        for &scope in &scopes {
+            inner.by_scope.entry(scope).or_default().insert(id);
+        }
+        for &author in &public_authors {
+            inner.by_public_author.entry(author).or_default().insert(id);
+        }
+        inner.subs.insert(
+            id,
+            SubscriberEntry {
+                tx,
                 authors,
                 since,
-            } => {
-                since.is_none_or(|s| item.time >= s)
-                    && scopes.contains(&item.scope)
-                    && authors
-                        .as_ref()
-                        .is_none_or(|set| set.contains(&item.author))
-            }
-            Self::PublicAuthors { authors, since } => {
-                since.is_none_or(|s| item.time >= s)
-                    && matches!(item.scope, Scope::Public { .. })
-                    && authors.contains(&item.author)
+                scopes,
+                public_authors,
+            },
+        );
+        LiveSubscription {
+            id,
+            rx,
+            hub: self.clone(),
+        }
+    }
+
+    fn maybe_shrink<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+        if map.capacity() > 1024 && map.len().saturating_mul(4) < map.capacity() {
+            map.shrink_to_fit();
+        }
+    }
+
+    fn remove_locked(inner: &mut HubInner, id: u64) {
+        let Some(entry) = inner.subs.remove(&id) else {
+            return;
+        };
+        for scope in entry.scopes {
+            if let Some(set) = inner.by_scope.get_mut(&scope) {
+                set.remove(&id);
+                if set.is_empty() {
+                    inner.by_scope.remove(&scope);
+                }
             }
         }
+        for author in entry.public_authors {
+            if let Some(set) = inner.by_public_author.get_mut(&author) {
+                set.remove(&id);
+                if set.is_empty() {
+                    inner.by_public_author.remove(&author);
+                }
+            }
+        }
+        Self::maybe_shrink(&mut inner.by_scope);
+        Self::maybe_shrink(&mut inner.by_public_author);
+    }
+
+    fn unsubscribe(&self, id: u64) {
+        let mut inner = self.inner.lock();
+        Self::remove_locked(&mut inner, id);
+    }
+
+    fn publish(&self, scope: Scope, author: AccountId, time: u64, raw: &[u8]) {
+        let mut inner = self.inner.lock();
+        let mut shared: Option<Arc<[u8]>> = None;
+        let mut dead = Vec::new();
+
+        let mut deliver = |ids: &HashSet<u64>, check_authors: bool| {
+            for &id in ids {
+                if let Some(entry) = inner.subs.get(&id)
+                    && entry.since.is_none_or(|s| time >= s)
+                    && (!check_authors
+                        || entry
+                            .authors
+                            .as_ref()
+                            .is_none_or(|set| set.contains(&author)))
+                {
+                    let buf = shared.get_or_insert_with(|| Arc::from(raw)).clone();
+                    if entry.tx.try_send(buf).is_err() {
+                        dead.push(id);
+                    }
+                }
+            }
+        };
+
+        if let Some(ids) = inner.by_scope.get(&scope) {
+            deliver(ids, true);
+        }
+        if matches!(scope, Scope::Public { .. })
+            && let Some(ids) = inner.by_public_author.get(&author)
+        {
+            deliver(ids, false);
+        }
+
+        for id in dead {
+            Self::remove_locked(&mut inner, id);
+        }
+    }
+
+    #[cfg(test)]
+    fn active_count(&self) -> usize {
+        self.inner.lock().subs.len()
     }
 }
 
@@ -340,7 +454,7 @@ pub struct Store {
     chain: Arc<dyn Chain>,
     writer: Mutex<()>,
     ingress: Mutex<IngressState>,
-    live_tx: broadcast::Sender<LiveItem>,
+    live_hub: Arc<SubscriptionHub>,
     gossip_tx: mpsc::Sender<(Hash, Vec<u8>)>,
     gossip_rx: Mutex<Option<mpsc::Receiver<(Hash, Vec<u8>)>>>,
     caught_up_tx: watch::Sender<bool>,
@@ -528,7 +642,6 @@ impl Store {
         }
         let db = Db::open_or_create(&opts).map_err(db_err)?;
         let (caught_up_tx, _) = watch::channel(config.initially_caught_up);
-        let (live_tx, _) = broadcast::channel(SUBSCRIBER_QUEUE_CAP);
         let (gossip_tx, gossip_rx) = mpsc::channel(MAX_RECENT_QUEUE);
         Ok(Self {
             db,
@@ -536,7 +649,7 @@ impl Store {
             chain,
             writer: Mutex::new(()),
             ingress: Mutex::new(IngressState::default()),
-            live_tx,
+            live_hub: Arc::new(SubscriptionHub::default()),
             gossip_tx,
             gossip_rx: Mutex::new(Some(gossip_rx)),
             caught_up_tx,
@@ -836,7 +949,7 @@ impl Store {
         let eff_size = Statement::effective_size(raw.len());
 
         // 5. Serialized DB checks & mutation under single writer lock.
-        let _guard = self.writer.lock();
+        let guard = self.writer.lock();
         if self.db.get(COL_OBJECTS, &id).map_err(db_err)?.is_some() {
             return Ok(SubmitResult::Known);
         }
@@ -1036,13 +1149,11 @@ impl Store {
             log::warn!(target: "statement-store", "Global disk cap enforcement failed: {err}");
         }
 
-        // 7. Broadcast to live subscribers & enqueue for live gossip (skip gossip on sync).
-        let _ = self.live_tx.send(LiveItem {
-            scope: stmt.body.scope,
-            author: stmt.body.author,
-            time: stmt.body.time,
-            raw: raw.clone(),
-        });
+        drop(guard);
+
+        // 7. Fan out to matching live subscribers & enqueue for live gossip (skip gossip on sync).
+        self.live_hub
+            .publish(stmt.body.scope, stmt.body.author, stmt.body.time, &raw);
         if source != StatementSource::Sync {
             let _ = self.gossip_tx.try_send((id, raw));
         }
@@ -1344,12 +1455,9 @@ impl Store {
         }
     }
 
-    /// Subscribes to live broadcasts BEFORE reading the bounded replay page (prevents gaps).
-    pub fn subscribe(
-        &self,
-        filter: &Filter,
-    ) -> Result<(ReadPage, LiveMatcher, broadcast::Receiver<LiveItem>)> {
-        let matcher = match filter {
+    /// Registers in the live hub BEFORE reading the bounded replay page (prevents gaps).
+    pub fn subscribe(&self, filter: &Filter) -> Result<(ReadPage, LiveSubscription)> {
+        let sub = match filter {
             Filter::Scopes {
                 scopes,
                 authors,
@@ -1373,11 +1481,7 @@ impl Store {
                     ),
                     None => None,
                 };
-                LiveMatcher::Scopes {
-                    scopes: unique.into_iter().collect(),
-                    authors: set,
-                    since: *since,
-                }
+                self.live_hub.register(unique, Vec::new(), set, *since)
             }
             Filter::Authors { authors, since, .. } => {
                 let unique = dedup_limited(
@@ -1385,10 +1489,7 @@ impl Store {
                     MAX_FILTER_IDS,
                     "authors must contain 1..=128 entries",
                 )?;
-                LiveMatcher::PublicAuthors {
-                    authors: unique.into_iter().collect(),
-                    since: *since,
-                }
+                self.live_hub.register(Vec::new(), unique, None, *since)
             }
             Filter::Ids { .. } => {
                 return Err(Error::InvalidFilter(
@@ -1396,9 +1497,8 @@ impl Store {
                 ));
             }
         };
-        let rx = self.live_tx.subscribe();
         let page = self.read(filter)?;
-        Ok((page, matcher, rx))
+        Ok((page, sub))
     }
 
     /// Incremental background sweep (sweeps up to `MAX_AUTHORS_PER_SWEEP` authors per 30 s tick).

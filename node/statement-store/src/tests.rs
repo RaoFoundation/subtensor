@@ -531,6 +531,9 @@ fn caught_up_watch_and_multi_scope_subscriber_disconnect() {
     let s2 = Scope::Private {
         topic: blake2_256(&[b"sub2"]),
     };
+    let s_other = Scope::Private {
+        topic: blake2_256(&[b"sub-unrelated"]),
+    };
     let filter = Filter::Scopes {
         scopes: vec![s1, s2],
         authors: None,
@@ -538,10 +541,42 @@ fn caught_up_watch_and_multi_scope_subscriber_disconnect() {
         before: None,
         limit: Some(10),
     };
-    let (_, matcher, mut rx) = store.subscribe(&filter).unwrap();
+    let (_, mut sub_slow) = store.subscribe(&filter).unwrap();
+    let (_, mut sub_quiet) = store
+        .subscribe(&Filter::Scopes {
+            scopes: vec![s2],
+            authors: None,
+            since: None,
+            before: None,
+            limit: Some(10),
+        })
+        .unwrap();
+    assert_eq!(store.live_hub.active_count(), 2);
 
     let now = 1_800_000_000_000u64;
-    // Overflow the broadcast ring without draining rx -> slow subscriber receives Lagged.
+    // Unrelated scope traffic never touches or lags subscribers on s1/s2.
+    for i in 0..=(SUBSCRIBER_QUEUE_CAP as u64) {
+        let raw = make_stmt(
+            &chain.genesis,
+            &pair,
+            author,
+            s_other,
+            None,
+            now - 20_000 + i,
+            i.to_le_bytes().to_vec(),
+        );
+        assert_eq!(
+            store.submit_bytes_at(raw, StatementSource::Sync, now),
+            SubmitResult::New
+        );
+    }
+    assert!(matches!(
+        sub_quiet.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+
+    // Overflow sub_slow's matching queue -> sub_slow is unregistered and closes after buffered items,
+    // while sub_quiet stays live.
     for i in 0..=(SUBSCRIBER_QUEUE_CAP as u64) {
         let raw = make_stmt(
             &chain.genesis,
@@ -557,11 +592,15 @@ fn caught_up_watch_and_multi_scope_subscriber_disconnect() {
             SubmitResult::New
         );
     }
+    assert_eq!(store.live_hub.active_count(), 1);
+    for _ in 0..SUBSCRIBER_QUEUE_CAP {
+        assert!(sub_slow.try_recv().is_ok());
+    }
     assert!(matches!(
-        rx.try_recv(),
-        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        sub_slow.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
     ));
-    let (_, matcher2, mut rx2) = store.subscribe(&filter).unwrap();
+
     let raw_s2 = make_stmt(
         &chain.genesis,
         &pair,
@@ -575,9 +614,37 @@ fn caught_up_watch_and_multi_scope_subscriber_disconnect() {
         store.submit_bytes_at(raw_s2.clone(), StatementSource::Sync, now),
         SubmitResult::New
     );
-    let item = rx2.try_recv().expect("healthy subscriber receives s2");
-    assert!(matcher2.matches(&item) && item.raw == raw_s2);
-    let _ = matcher;
+    let item = sub_quiet
+        .try_recv()
+        .expect("unaffected subscriber receives s2");
+    assert_eq!(item.as_ref(), raw_s2.as_slice());
+
+    drop(sub_slow);
+    drop(sub_quiet);
+    assert_eq!(store.live_hub.active_count(), 0);
+}
+
+#[test]
+fn rpc_subscription_tracker_enforces_per_connection_and_global_limits() {
+    use crate::rpc::SubTracker;
+    use jsonrpsee::ConnectionId;
+    use parking_lot::Mutex;
+
+    let tracker = Arc::new(Mutex::new(SubTracker::default()));
+    // Limits: max_subs=3, max_subs_per_conn=2, max_keys=10, max_keys_per_conn=6.
+    let g1 = SubTracker::try_acquire(&tracker, ConnectionId(1), 4, 3, 2, 10, 6).unwrap();
+    // Connection 1 cannot exceed per-connection key budget (4 + 3 > 6).
+    assert!(SubTracker::try_acquire(&tracker, ConnectionId(1), 3, 3, 2, 10, 6).is_err());
+    let g2 = SubTracker::try_acquire(&tracker, ConnectionId(1), 2, 3, 2, 10, 6).unwrap();
+    // Connection 1 hits per-connection sub cap (2) while global caps still allow connection 2.
+    assert!(SubTracker::try_acquire(&tracker, ConnectionId(1), 1, 3, 2, 10, 6).is_err());
+    let g3 = SubTracker::try_acquire(&tracker, ConnectionId(2), 4, 3, 2, 10, 6).unwrap();
+    // Global caps (3 subs, 10 keys) now block connection 3.
+    assert!(SubTracker::try_acquire(&tracker, ConnectionId(3), 1, 3, 2, 10, 6).is_err());
+    drop(g1);
+    let g4 = SubTracker::try_acquire(&tracker, ConnectionId(1), 2, 3, 2, 10, 6).unwrap();
+    drop((g2, g3, g4));
+    assert!(tracker.lock().is_empty());
 }
 
 #[test]
@@ -1113,7 +1180,7 @@ fn filter_authors_public_only_live_follow_and_status() {
     assert_eq!(scoped.statements[0].0, pub1);
 
     // Live subscription via Filter::Authors delivers public posts only (ignores private).
-    let (init_page, matcher, mut rx) = store.subscribe(&flt).unwrap();
+    let (init_page, mut sub) = store.subscribe(&flt).unwrap();
     assert_eq!(init_page.statements.len(), 2);
     let priv_live = make_stmt(
         &chain.genesis,
@@ -1146,9 +1213,8 @@ fn filter_authors_public_only_live_follow_and_status() {
         store.submit_bytes_at(pub_live.clone(), StatementSource::Local, now + 11),
         SubmitResult::New
     );
-    let matched: Vec<Vec<u8>> = std::iter::from_fn(|| rx.try_recv().ok())
-        .filter(|ev| matcher.matches(ev))
-        .map(|ev| ev.raw)
+    let matched: Vec<Vec<u8>> = std::iter::from_fn(|| sub.try_recv().ok())
+        .map(|raw| raw.to_vec())
         .collect();
     assert_eq!(matched, vec![pub_live]);
 
