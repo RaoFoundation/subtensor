@@ -15,8 +15,17 @@ name: Publish stable TypeScript
 #     on environment `mainnet` for `release-train.yml`,
 #     `watch-mainnet-release.yml`, and `publish-ts-stable.yml`.
 #   - Trusted publisher configurations created after September 3, 2026 default
-#     to stage-only unless **Allow npm publish** is checked, and expire if no
-#     publish uses them within 2 days.
+#     to stage-only unless **Allow npm publish** is checked, and newly created
+#     configs expire if no publish uses them within 2 days. Because standalone
+#     and watcher backup publishers run infrequently, add or re-enable their
+#     npmjs.com trusted-publisher row right before dispatching a manual publish
+#     or recovery if it expired unused.
+#   - Shared OIDC identity note: `release-train.yml` and
+#     `watch-mainnet-release.yml` share `environment: mainnet` with the Python
+#     PyPI publishers (which also run on protected `main` under the same human
+#     approval) to preserve the single-approval mainnet release design. A
+#     dedicated `mainnet-npm` environment with required reviewers would isolate
+#     npm OIDC claims from Python jobs at the cost of a second manual approval.
 #
 # Use `dry_run: true` to run the full 4-platform native matrix, WASM build,
 # tarball packing, and clean-tarball smoke test without entering `mainnet`.
@@ -66,6 +75,7 @@ jobs:
             if python3 .github/scripts/check-ts-release.py \
                 --version "$version" \
                 --repository "$GITHUB_REPOSITORY" \
+                --repository-id "$GITHUB_REPOSITORY_ID" \
                 --environment mainnet \
                 --expected-tag latest \
                 --package-json sdk/bittensor-ts/package.json \

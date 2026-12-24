@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fail-closed, paginated check for single scheduled watch-mainnet-release TS fallback
-# (H1, H3, M4, L3, L6).
+# Fail-closed, single-snapshot paginated check for single scheduled
+# watch-mainnet-release TS fallback (M4, L2).
 # Usage: ts-watcher-fallback-state.sh [RELEASE_TAG] [RELEASE_PUBLISHED_AT_ISO]
 
 set -euo pipefail
@@ -17,9 +17,9 @@ if [ -n "$release_tag" ] && [ -z "$published_at" ] && [[ "$release_tag" == *T*Z 
 fi
 wf_runs="repos/$GITHUB_REPOSITORY/actions/workflows/watch-mainnet-release.yml/runs"
 
-# H1 + M4(b) + L3: key TS watcher jobs by release tag `(v<spec>)` so failures from
-# another release never suppress this release's fallback, while still handling
-# legacy untagged job names via `($legacy_ok)` when migrating.
+# Key TS watcher jobs by release tag `(v<spec>)` so failures from another
+# release never suppress this release's fallback, while still handling legacy
+# untagged job names via `($legacy_ok)` when migrating.
 ts_job_def='
 def is_legacy_ts_job:
   (.name == $native_pfx) or (.name | startswith($native_pfx + " / "))
@@ -49,17 +49,39 @@ jq_common=(
   --arg pub_pfx "$TS_WATCH_PUBLISH_JOB_PREFIX"
 )
 
-# 1. Active runs across all non-completed statuses (H3 + M4(a)):
-#    - fail closed if jobs have not materialized yet or Compare job is still running;
-#    - yield if a target TS job is unfinished OR already failed/cancelled/timed_out in this active run!
-seen_active=""
-for status in waiting in_progress queued requested pending; do
-  run_ids=$(gh_api_jq "${wf_runs}?status=${status}&per_page=100" \
-    'pages | .workflow_runs[]? | select(.head_branch == "main" and .id != $self) | .id' \
-    --argjson self "$GITHUB_RUN_ID")
-  for run_id in $run_ids; do
-    case " $seen_active " in *" $run_id "*) continue ;; esac
-    seen_active="$seen_active $run_id"
+# L2: anchor `created>=` to `published_at - 48h` (never capped to `now - 14d`)
+# so a failed fallback for an active release is never forgotten after 14 days.
+# When `published_at` is unknown, omit `created=` so nothing is missed.
+query="branch=main&per_page=100"
+if [ -n "$published_at" ]; then
+  created_floor=$(python3 - "$published_at" <<'PY'
+import datetime, sys
+dt = datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")) - datetime.timedelta(hours=48)
+print(dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+PY
+  )
+  query="${query}&created=%3E%3D${created_floor}"
+fi
+
+# M4: take one unfiltered run snapshot and classify both active and terminal failed runs in jq
+# so runs transitioning status mid-scan can never slip between per-status queries.
+run_rows=$(gh_api_jq "${wf_runs}?${query}" \
+  'pages | .workflow_runs[]?
+   | select(.head_branch == "main" and .id != $self)
+   | if .status != "completed" then
+       "active\t\(.id)\t\(.status)\t\(.updated_at // "")"
+     elif (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+          and ($tag != "" or $pub == "" or (.updated_at // "") >= $pub) then
+       "failed\t\(.id)\t\(.conclusion)\t\(.updated_at // "")"
+     else empty end' \
+  --argjson self "$GITHUB_RUN_ID" --arg tag "$release_tag" --arg pub "$published_at")
+
+seen=""
+while IFS=$'\t' read -r kind run_id state_val run_updated; do
+  [ -n "$run_id" ] || continue
+  case " $seen " in *" $run_id "*) continue ;; esac
+  seen="$seen $run_id"
+  if [ "$kind" = "active" ]; then
     verdict=$(gh_api_jq "repos/$GITHUB_REPOSITORY/actions/runs/${run_id}/jobs?filter=latest&per_page=100" \
       "${ts_job_def} [pages | .jobs[]?] as \$all
        | if (\$all | length) == 0 then \"empty\"
@@ -68,42 +90,11 @@ for status in waiting in_progress queued requested pending; do
          else \"\" end" \
       "${jq_common[@]}" --argjson legacy_ok true)
     if [ -n "$verdict" ]; then
-      echo "Another watcher run ($run_id, status=$status, state=$verdict) already owns or attempted TypeScript recovery; skipping duplicate fallback." >&2
+      echo "Another watcher run ($run_id, status=$state_val, state=$verdict) already owns or attempted TypeScript recovery; skipping duplicate fallback." >&2
       echo "ts_auto_fallback=false"
       exit 0
     fi
-  done
-done
-
-# 2. Terminal failed/cancelled/timed_out runs (H3 + M4(b)):
-#    When keyed by release_tag, look back 14 days so multi-hour finalizing runs
-#    created well before release.published_at are always caught, while failures
-#    from other releases (different `(v<spec>)`) are ignored.
-created_floor=$(python3 - "$release_tag" "$published_at" <<'PY'
-import datetime, sys
-tag, raw = sys.argv[1], sys.argv[2]
-now = datetime.datetime.now(datetime.timezone.utc)
-if tag:
-    dt = now - datetime.timedelta(days=14)
-elif raw:
-    dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")) - datetime.timedelta(hours=2)
-else:
-    dt = now - datetime.timedelta(days=7)
-print(dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-PY
-)
-
-seen_failed=""
-for status in failure cancelled timed_out; do
-  run_rows=$(gh_api_jq "${wf_runs}?status=${status}&per_page=100&created=%3E%3D${created_floor}" \
-    'pages | .workflow_runs[]?
-     | select(.head_branch == "main" and .id != $self and ($tag != "" or $pub == "" or (.updated_at // "") >= $pub))
-     | "\(.id)\t\(.updated_at // "")"' \
-    --argjson self "$GITHUB_RUN_ID" --arg tag "$release_tag" --arg pub "$published_at")
-  while IFS=$'\t' read -r run_id run_updated; do
-    [ -n "$run_id" ] || continue
-    case " $seen_failed " in *" $run_id "*) continue ;; esac
-    seen_failed="$seen_failed $run_id"
+  else
     legacy_ok=false
     if [ -z "$published_at" ] || [ -z "$run_updated" ] || [[ ! "$run_updated" < "$published_at" ]]; then
       legacy_ok=true
@@ -116,7 +107,7 @@ for status in failure cancelled timed_out; do
       echo "ts_auto_fallback=false"
       exit 0
     fi
-  done <<< "$run_rows"
-done
+  fi
+done <<< "$run_rows"
 
 echo "ts_auto_fallback=true"

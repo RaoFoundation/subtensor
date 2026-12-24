@@ -512,7 +512,8 @@ try {
 
   await client.close()
 
-  if (liveEndpoint && mode === 'package') {
+  const skipLive = new URLSearchParams(window.location.search).get('skipLive') === '1'
+  if (liveEndpoint && mode === 'package' && !skipLive) {
     const live = new sdk.Client('local', { endpoint: liveEndpoint })
     try {
       await live.connect()
@@ -663,7 +664,7 @@ async function main() {
     await runBrowserPage(chromePath, new URL('/custom.html', served.url).href, 'custom')
     await runBrowserPage(chromePath, new URL('/default.html', served.url).href, 'default')
     await runBrowserPage(chromePath, new URL('/package.html', served.url).href, 'package')
-    await runBrowserPage(chromePath, new URL('/nested/route/package.html', served.url).href, 'package')
+    await runBrowserPage(chromePath, new URL('/nested/route/package.html?skipLive=1', served.url).href, 'package')
     await runWalletBridge(chromePath)
     console.log('Chromium smoke passed: offline wallet bridge; custom, default and package loaders; all wallet profiles')
   } finally {

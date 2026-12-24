@@ -84,6 +84,14 @@ on:
         description: "Force rebuilding TS tarballs instead of reusing an attested release-train artifact."
         type: boolean
         default: false
+      target_sha:
+        description: "Optional 40-char release commit SHA; skip forced TS retry if mainnet now runs a different commit."
+        type: string
+        default: ""
+      target_spec:
+        description: "Optional runtime spec_version integer; skip forced TS retry if mainnet now runs a different spec."
+        type: string
+        default: ""
 
 env:
   MAINNET_HTTP: https://entrypoint-finney.opentensor.ai:443
@@ -127,19 +135,30 @@ jobs:
         id: compare
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
+          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH == 'true' }}
           EVENT_NAME: ${{ github.event_name }}
           FINALIZE_ONLY: ${{ inputs.finalize_only }}
           RETRY_TARGET: ${{ inputs.retry_target }}
           FORCE_TS_RETRY: ${{ inputs.force_ts_retry }}
           REBUILD_TS: ${{ inputs.rebuild_ts }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          TARGET_SPEC: ${{ inputs.target_spec }}
           RETRY_ANNOUNCE: ${{ inputs.retry_announce }}
           ANNOUNCE_DRY_RUN: ${{ inputs.announce_dry_run }}
           TWEET: ${{ inputs.tweet }}
         run: |
           set -euo pipefail
 
-          local_spec=$(node .github/scripts/ts-dist-lib.cjs spec-version runtime/src/lib.rs)
+          if [ -n "${TARGET_SHA:-}" ] && [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid target_sha input: $TARGET_SHA (expected 40 lowercase hex chars)" >&2
+            exit 1
+          fi
+          if [ -n "${TARGET_SPEC:-}" ] && [[ ! "$TARGET_SPEC" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid target_spec input: $TARGET_SPEC (expected integer spec_version)" >&2
+            exit 1
+          fi
+
+          local_spec=$(python3 .github/scripts/check-release-notes.py spec)
 
           runtime=$(.github/scripts/mainnet-finalized-runtime.sh)
           finalized_head=$(sed -n 's/^finalized_head=//p' <<<"$runtime")
@@ -261,36 +280,65 @@ jobs:
               || { echo "protected mainnet mirror $mainnet_sha does not match release commit $release_sha"; exit 1; }
           fi
 
+          # M9: bind automated forced TS retries to the exact release commit/spec so
+          # a stale handoff never applies force_ts_retry=true to a newer mainnet runtime.
+          target_mismatch=false
+          if [ -n "${TARGET_SHA:-}" ] && [ "$TARGET_SHA" != "$release_sha" ]; then
+            echo "::notice::Mainnet now runs commit $release_sha (v${chain_spec}), not requested target_sha $TARGET_SHA; skipping stale TS retry dispatch."
+            target_mismatch=true
+          fi
+          if [ -n "${TARGET_SPEC:-}" ] && [ "$TARGET_SPEC" != "$chain_spec" ]; then
+            echo "::notice::Mainnet now runs spec v${chain_spec} ($release_sha), not requested target_spec v${TARGET_SPEC}; skipping stale TS retry dispatch."
+            target_mismatch=true
+          fi
+
           # Derive Python sdk_version/core_version from the immutable release tag
           # whenever Python publishing, release finalization, or announcements/tweets need them;
-          # skip on pure TS-only retries once already final (L1).
+          # skip on pure TS-only retries once already final. When release_needed=false and no
+          # announcements/tweets are requested (L16), record metadata fetch errors in
+          # pypi_check_error instead of aborting independent scheduled npm recovery.
           sdk_version=""
           core_version=""
-          if [ "$release_needed" = true ] || [ "$RETRY_TARGET" != "ts" ] || [ "$RETRY_ANNOUNCE" = "true" ] || [ "$ANNOUNCE_DRY_RUN" = "true" ] || [ "$TWEET" = "true" ]; then
-            gh api -H "Accept: application/vnd.github.raw+json" \
+          pypi_check_error=false
+          python_needed=false
+          python_verified=false
+          if [ "$release_needed" = true ] || [ "$RETRY_ANNOUNCE" = "true" ] || [ "$ANNOUNCE_DRY_RUN" = "true" ] || [ "$TWEET" = "true" ]; then
+            .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
               "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
               > /tmp/release-sdk-pyproject.toml
-            gh api -H "Accept: application/vnd.github.raw+json" \
+            .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
               "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
               > /tmp/release-core-pyproject.toml
             versions=$(python3 .github/scripts/release-python-versions.py \
               /tmp/release-sdk-pyproject.toml /tmp/release-core-pyproject.toml)
             sdk_version=$(jq -er '.sdk' <<<"$versions")
             core_version=$(jq -er '.core' <<<"$versions")
+          elif [ "$RETRY_TARGET" != "ts" ]; then
+            if .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
+                "repos/$GITHUB_REPOSITORY/contents/sdk/python/pyproject.toml?ref=${release_sha}" \
+                > /tmp/release-sdk-pyproject.toml \
+              && .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
+                "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-core-py/pyproject.toml?ref=${release_sha}" \
+                > /tmp/release-core-pyproject.toml \
+              && versions=$(python3 .github/scripts/release-python-versions.py \
+                /tmp/release-sdk-pyproject.toml /tmp/release-core-pyproject.toml); then
+              sdk_version=$(jq -er '.sdk' <<<"$versions")
+              core_version=$(jq -er '.core' <<<"$versions")
+            else
+              echo "::warning::Could not fetch or parse Python pyproject.toml at $release_sha; deferring PyPI check error so independent npm checks still run." >&2
+              pypi_check_error=true
+            fi
           fi
           echo "sdk_version=$sdk_version" >> "$GITHUB_OUTPUT"
           echo "core_version=$core_version" >> "$GITHUB_OUTPUT"
 
-          pypi_check_error=false
-          python_needed=false
-          python_verified=false
           if [ "$release_needed" = true ]; then
             artifact_id=$(.github/scripts/resolve-release-artifact.sh \
               "$chain_spec" "$release_sha" "$chain_code_hash")
             : ${artifact_id:?no artifact matches the immutable tag and finalized runtime}
             echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$RETRY_TARGET" != "ts" ] || [ "$release_needed" = true ]; then
+          if { [ "$RETRY_TARGET" != "ts" ] || [ "$release_needed" = true ]; } && [ -n "$sdk_version" ] && [ -n "$core_version" ]; then
             python_status=0
             python3 .github/scripts/check-python-release.py \
               --sdk-version "$sdk_version" \
@@ -312,14 +360,13 @@ jobs:
           fi
 
           # Derive the TypeScript SDK version and target matrix from the immutable release commit
-          # (skipped on Python-only retries once already final, L5; case-insensitive var check, L6).
-          enable_npm_publish=$(printf '%s' "${ENABLE_NPM_PUBLISH:-}" | tr '[:upper:]' '[:lower:]')
+          # (skipped on Python-only retries once already final or on a stale target_sha/target_spec dispatch).
           ts_version=""
           ts_needed=false
           ts_check_error=false
           ts_artifact_id=""
           ts_artifact_ids=""
-          if [ "$enable_npm_publish" = "true" ] && { [ "$RETRY_TARGET" != "python" ] || [ "$release_needed" = true ]; }; then
+          if [ "$ENABLE_NPM_PUBLISH" = "true" ] && [ "$target_mismatch" != "true" ] && { [ "$RETRY_TARGET" != "python" ] || [ "$release_needed" = true ]; }; then
             if .github/scripts/gh-api-retry.sh -H "Accept: application/vnd.github.raw+json" \
                 "repos/$GITHUB_REPOSITORY/contents/sdk/bittensor-ts/package.json?ref=${release_sha}" \
                 > /tmp/release-ts-package.json 2>/tmp/release-ts-package.err; then
@@ -336,6 +383,7 @@ jobs:
                   python3 .github/scripts/check-ts-release.py \
                     --version "$ts_version" \
                     --repository "$GITHUB_REPOSITORY" \
+                    --repository-id "$GITHUB_REPOSITORY_ID" \
                     --environment mainnet \
                     --expected-tag latest \
                     --allow-superseded \
@@ -433,13 +481,15 @@ jobs:
           fi
 
           ts_dispatch_eligible=false
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ] \
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ] && [ "$target_mismatch" != "true" ] \
               && { [ "$train_publishes_ts" != "true" ] || [ "$FORCE_TS_RETRY" = "true" ]; }; then
             ts_dispatch_eligible=true
           fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FINALIZE_ONLY" != "true" ] && [ "$RETRY_TARGET" != "python" ]; then
-            if [ "$enable_npm_publish" != "true" ]; then
+            if [ "$ENABLE_NPM_PUBLISH" != "true" ]; then
               echo "::notice::TypeScript npm publish skipped: repository variable ENABLE_NPM_PUBLISH is not 'true'."
+            elif [ "$target_mismatch" = "true" ]; then
+              echo "::notice::TypeScript npm publish skipped: mainnet runtime no longer matches requested target_sha/target_spec."
             elif [ "$ts_needed" != "true" ] && [ "$ts_check_error" != "true" ]; then
               echo "::notice::TypeScript npm publish skipped: @bittensor/sdk ${ts_version:-"(private/unavailable)"} is already complete on npm or not publishable at $release_sha."
             elif [ "$ts_needed" = "true" ] && [ "$ts_dispatch_eligible" != "true" ]; then
@@ -881,7 +931,7 @@ jobs:
       needs.check.outputs.ts_needed == 'true' &&
       needs.check.outputs.ts_artifact_id == '' &&
       (
-        (needs.release.result == 'success' && needs.release.outputs.finalized == 'true' && needs.check.outputs.train_publishes_ts != 'true') ||
+        (inputs.finalize_only != true && needs.release.result == 'success' && needs.release.outputs.finalized == 'true' && needs.check.outputs.train_publishes_ts != 'true') ||
         needs.check.outputs.ts_auto_fallback == 'true' ||
         (needs.check.outputs.ts_dispatch_eligible == 'true' &&
          (needs.release.result == 'success' || (needs.check.outputs.release_needed == 'false' && needs.release.result == 'skipped')))
@@ -941,7 +991,7 @@ jobs:
           needs.check.outputs.ts_artifact_id != '' &&
           needs.build-ts-sdk.result == 'skipped' &&
           (
-            (needs.release.result == 'success' && needs.release.outputs.finalized == 'true' && needs.check.outputs.train_publishes_ts != 'true') ||
+            (inputs.finalize_only != true && needs.release.result == 'success' && needs.release.outputs.finalized == 'true' && needs.check.outputs.train_publishes_ts != 'true') ||
             needs.check.outputs.ts_auto_fallback == 'true' ||
             (needs.check.outputs.ts_dispatch_eligible == 'true' &&
              (needs.release.result == 'success' || (needs.check.outputs.release_needed == 'false' && needs.release.result == 'skipped')))
@@ -955,8 +1005,13 @@ jobs:
     # npm Trusted Publishing (OIDC). All 5 packages (`@bittensor/sdk` and its 4
     # platform packages) need a one-time `0.0.0-placeholder.0` publish (`--tag
     # placeholder`) plus a trusted-publisher row for watch-mainnet-release.yml
-    # on the `mainnet` environment (check **Allow npm publish**; configs expire
-    # if unused for 2 days).
+    # on the `mainnet` environment (check **Allow npm publish**; newly created
+    # configs expire if unused for 2 days, so add or re-enable this backup
+    # workflow's row right before dispatching a manual recovery if expired).
+    # Shared OIDC identity note: `publish-ts` shares `environment: mainnet`
+    # with `publish-sdk` (matching `release-train.yml`'s single-approval
+    # `mainnet` trust boundary, where both jobs run only on protected `main`
+    # after human approval and finalized on-chain runtime verification).
     environment: mainnet
     permissions:
       id-token: write
@@ -1004,11 +1059,45 @@ jobs:
           name: ts-dist
           path: ts-dist
 
+      # M3: acquire the publish turn BEFORE inspecting npm to select a recovery artifact
+      # so a concurrent publisher cannot change npm state between selection and upload.
+      - name: Acquire npm publish turn
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TS_PUBLISH_JOB_NAME: Publish TypeScript packages to npm (v${{ needs.check.outputs.spec_version }})
+        run: .github/scripts/wait-ts-publish-turn.sh
+
+      # M3: if another publisher completed or superseded this release while we waited
+      # for the turn, exit cleanly without selecting artifacts or uploading.
+      - name: Recheck npm completion after acquiring turn
+        id: post_turn
+        env:
+          TS_VERSION: ${{ needs.check.outputs.ts_version }}
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 .github/scripts/check-ts-release.py \
+            --version "$TS_VERSION" \
+            --repository "$GITHUB_REPOSITORY" \
+            --repository-id "$GITHUB_REPOSITORY_ID" \
+            --environment mainnet \
+            --expected-tag latest \
+            --package-json /tmp/release-ts-package.json \
+            --allow-superseded || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "@bittensor/sdk $TS_VERSION is already complete or superseded on npm after acquiring turn; skipping upload."
+            echo "already_complete=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 1 ]; then
+            echo "already_complete=false" >> "$GITHUB_OUTPUT"
+          else
+            exit "$rc"
+          fi
+
       # Select the attested release-train artifact whose verified manifest + tarballs
-      # match every already-published package on npm (M5, L2, L15).
+      # match every already-published package on npm while holding the publish turn.
       - name: Download and verify matching attested release-train distribution
         id: reuse
-        if: needs.build-ts-sdk.result != 'success'
+        if: steps.post_turn.outputs.already_complete != 'true' && needs.build-ts-sdk.result != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TS_ARTIFACT_IDS: ${{ needs.check.outputs.ts_artifact_ids }}
@@ -1017,14 +1106,9 @@ jobs:
           PACKAGE_JSON: /tmp/release-ts-package.json
         run: .github/scripts/select-ts-dist-artifact.sh
 
-      - name: Acquire npm publish turn
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TS_PUBLISH_JOB_NAME: Publish TypeScript packages to npm (v${{ needs.check.outputs.spec_version }})
-        run: .github/scripts/wait-ts-publish-turn.sh
-
       # M2: recheck exact mainnet runtime AFTER acquiring the publish turn, right before uploading.
       - name: Recheck that mainnet still runs this runtime
+        if: steps.post_turn.outputs.already_complete != 'true'
         env:
           EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
@@ -1034,12 +1118,14 @@ jobs:
       # published a subset from an earlier main commit; exact release commit
       # binding stays enforced via --expected-source-commit on manifest.json.
       - name: Publish to npm
+        if: steps.post_turn.outputs.already_complete != 'true'
         env:
           DIST_DIR: ts-dist
           TS_VERSION: ${{ needs.check.outputs.ts_version }}
           MANIFEST_SHA256: ${{ needs.build-ts-sdk.outputs.manifest_sha256 || steps.reuse.outputs.manifest_sha256 }}
           SOURCE_COMMIT: ${{ needs.check.outputs.sha }}
           PACKAGE_JSON: /tmp/release-ts-package.json
+          ALLOW_SUPERSEDED: "true"
           NPM_ENV: mainnet
           NPM_TAG: latest
         run: .github/scripts/publish-and-verify-ts.sh

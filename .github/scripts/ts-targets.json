@@ -1,5 +1,6 @@
 {
   "repositoryUrl": "git+https://github.com/RaoFoundation/subtensor.git",
+  "maxTarballBytes": 134217728,
   "targets": [
     {
       "triple": "x86_64-unknown-linux-gnu",

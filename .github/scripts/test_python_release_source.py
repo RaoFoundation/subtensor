@@ -97,7 +97,11 @@ class ReleaseSourceTests(unittest.TestCase):
             download.__globals__,
             MAX_RESPONSE_SIZE=3,
             MAX_SDIST_SIZE=len(data),
-            urlopen=lambda *args, **kwargs: io.BytesIO(data),
+            _OPENER=type(
+                "_FakeOpener",
+                (),
+                {"open": staticmethod(lambda *args, **kwargs: io.BytesIO(data))},
+            )(),
         ):
             self.assertEqual(download(entry), data)
             with patch.dict(download.__globals__, MAX_SDIST_SIZE=len(data) - 1):

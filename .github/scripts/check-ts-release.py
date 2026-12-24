@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Verify @bittensor/sdk releases and preflight npm publishes (single source of truth).
+"""Verify @bittensor/sdk releases, preflight npm publishes, and own SemVer/target policy.
 
 Trust boundary:
   Reuses check-python-release.py's bounded no-redirect HTTPS fetcher; runs
   `gh attestation verify --bundle --format json` (fail-closed) as cryptographic
   authority (Fulcio CA chain, Rekor log, DSSE signature, SHA-512 tarball digest,
-  repo, ref, runner, signer workflow); reads only Fulcio .1.23/.1.24 (omitted
-  from `gh` JSON) via `cryptography.x509` with canonical DER decoding.
+  repo, immutable repo ID, ref, runner, signer workflow); reads only Fulcio
+  .1.23/.1.24 (omitted from `gh` JSON) via `cryptography.x509` with canonical
+  DER decoding.
 
 Exit codes: 0 ok | 1 incomplete/policy mismatch | 2 invalid args or registry/verifier error.
 """
@@ -24,6 +25,7 @@ DIST_LIB_JS = SCRIPTS_DIR / "ts-dist-lib.cjs"
 TARGETS_JSON = SCRIPTS_DIR / "ts-targets.json"
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+REPO_ID_RE = re.compile(r"^[0-9]+$")
 SEMVER_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -34,7 +36,9 @@ RC_PUBLISHER_WORKFLOWS = ("release-train.yml",)
 STATEMENT_TYPE, SLSA_PREDICATE = "https://in-toto.io/Statement/v1", "https://slsa.dev/provenance/v1"
 GH_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 OID_DEPLOY_ENV, OID_OIDC_SUB = "1.3.6.1.4.1.57264.1.23", "1.3.6.1.4.1.57264.1.24"
-MAX_TARBALL_SIZE = 128 * 1024 * 1024
+_TARGET_CATALOG = json.loads(TARGETS_JSON.read_text(encoding="utf-8"))
+MAX_TARBALL_SIZE = int(_TARGET_CATALOG["maxTarballBytes"])
+
 # M2: anchor HTTP status codes so commit SHAs containing `503`/`429` never trigger transient classification.
 _GH_TRANSIENT_RE = re.compile(
     r"tuf|trusted root|timeout|timed out|connection|network|dial tcp|no such host|tls|eof|"
@@ -49,7 +53,7 @@ _GH_REJECT_RE = re.compile(
     re.I,
 )
 
-# L15: reuse check-python-release.py's single bounded no-redirect HTTPS fetcher.
+# Reuse check-python-release.py's single bounded no-redirect HTTPS fetcher.
 _PY_SPEC = importlib.util.spec_from_file_location("check_python_release_shared", SCRIPTS_DIR / "check-python-release.py")
 assert _PY_SPEC and _PY_SPEC.loader
 _PY_HTTP = importlib.util.module_from_spec(_PY_SPEC)
@@ -72,6 +76,7 @@ class PendingConflict(IncompleteRelease):
 class Policy(NamedTuple):
     base: str
     repository: str
+    repository_id: str | None
     workflows: tuple[str, ...]
     environment: str
     expected_ref: str
@@ -129,21 +134,20 @@ def compare_semver(a: str, b: str) -> int:
     return 0
 
 
-def _load_target_catalog() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    targets = json.loads(TARGETS_JSON.read_text(encoding="utf-8"))["targets"]
-    return {t["triple"]: t for t in targets}, targets
+def is_semver_gte(actual: str, minimum: str) -> bool:
+    return is_valid_semver(actual) and is_valid_semver(minimum) and compare_semver(actual, minimum) >= 0
 
 
-def resolve_packages(package_json: Path | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    by_triple, expected = _load_target_catalog()
+def resolve_targets(package_json: Path | None = None) -> list[dict[str, Any]]:
+    expected = _TARGET_CATALOG["targets"]
     if package_json is None:
-        plats = tuple(t["name"] for t in expected)
-        return plats, (*plats, "@bittensor/sdk")
+        return list(expected)
+    by_triple = {t["triple"]: t for t in expected}
     triples = json.loads(package_json.read_text(encoding="utf-8")).get("napi", {}).get("targets")
     if not isinstance(triples, list) or not triples:
         raise ValueError(f"Missing napi.targets in {package_json}")
     seen: set[str] = set()
-    plats_list: list[str] = []
+    resolved: list[dict[str, Any]] = []
     for triple in triples:
         target = by_triple.get(triple)
         if target is None:
@@ -151,20 +155,41 @@ def resolve_packages(package_json: Path | None = None) -> tuple[tuple[str, ...],
         if triple in seen:
             raise ValueError(f"Duplicate napi target triple {triple!r} in {package_json}")
         seen.add(triple)
-        plats_list.append(target["name"])
+        resolved.append(target)
     missing = [t["triple"] for t in expected if t["triple"] not in seen]
     if missing:
         raise ValueError(f"napi.targets in {package_json} is missing expected catalog targets: {', '.join(missing)}")
-    plats = tuple(plats_list)
+    return resolved
+
+
+def resolve_packages(package_json: Path | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    plats = tuple(t["name"] for t in resolve_targets(package_json))
     return plats, (*plats, "@bittensor/sdk")
+
+
+def validate_optional_dependencies(opt: Any, platform_packages: tuple[str, ...], version: str, label: str) -> None:
+    if opt is not None and not isinstance(opt, dict):
+        raise RegistryError(f"{label} optionalDependencies is not an object")
+    if opt != {plat: version for plat in platform_packages}:
+        raise IncompleteRelease(f"{label} optionalDependencies mismatch: {opt!r}")
 
 
 PLATFORM_PACKAGES, PACKAGES = resolve_packages()
 
 
-def _run_dist_lib(*args: str) -> subprocess.CompletedProcess[str]:
+def _remaining_timeout(deadline: float | None, cap: int = 30) -> int:
+    if deadline is None:
+        return cap
+    rem = deadline - time.time()
+    if rem <= 0:
+        raise RegistryError("job deadline reached")
+    return max(1, min(cap, int(rem)))
+
+
+def _run_dist_lib(*args: str, deadline: float | None = None) -> subprocess.CompletedProcess[str]:
+    timeout = _remaining_timeout(deadline, 60)
     try:
-        res = subprocess.run(["node", str(DIST_LIB_JS), *args], capture_output=True, text=True, timeout=30)
+        res = subprocess.run(["node", str(DIST_LIB_JS), *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise RegistryError(f"ts-dist-lib.cjs failed to run: {err}") from err
     if res.returncode != 0:
@@ -175,22 +200,43 @@ def _run_dist_lib(*args: str) -> subprocess.CompletedProcess[str]:
     return res
 
 
-def fetch_json(url: str, *, timeout: int = 30, accept: str = "application/json") -> dict[str, Any] | None:
+def fetch_json(url: str, *, timeout: int = 30, accept: str = "application/json", deadline: float | None = None) -> dict[str, Any] | None:
+    eff_timeout = _remaining_timeout(deadline, timeout)
     try:
-        return _PY_HTTP.fetch_json(url, timeout=timeout, accept=accept, user_agent="subtensor-ts-release-check/1")
+        return _PY_HTTP.fetch_json(url, timeout=eff_timeout, accept=accept, user_agent="subtensor-ts-release-check/1")
     except _PY_HTTP.ApiError as err:
         raise RegistryError(str(err)) from err
 
 
-def fetch_tarball_bytes(url: str) -> bytes | None:
+def fetch_tarball_bytes(url: str, *, timeout: int = 60, deadline: float | None = None) -> bytes | None:
+    eff_timeout = _remaining_timeout(deadline, timeout)
     try:
-        return _PY_HTTP.fetch_bytes(url, max_bytes=MAX_TARBALL_SIZE, accept="application/octet-stream", user_agent="subtensor-ts-release-check/1")
+        return _PY_HTTP.fetch_bytes(
+            url, max_bytes=MAX_TARBALL_SIZE, accept="application/octet-stream",
+            timeout=eff_timeout, user_agent="subtensor-ts-release-check/1",
+        )
     except _PY_HTTP.ApiError as err:
         raise RegistryError(str(err)) from err
 
 
-def _fetch_packument(get_json: Callable[..., dict[str, Any] | None], url: str) -> dict[str, Any] | None:
-    return fetch_json(url, accept="application/vnd.npm.install-v1+json") if get_json is fetch_json else get_json(url)
+def _call_get_json(get_json: Callable[..., dict[str, Any] | None], url: str, *, accept: str | None = None, deadline: float | None = None) -> dict[str, Any] | None:
+    if deadline is not None and time.time() >= deadline:
+        raise RegistryError("job deadline reached")
+    if get_json is fetch_json:
+        return fetch_json(url, accept=accept or "application/json", deadline=deadline)
+    return get_json(url)
+
+
+def _call_get_bytes(get_bytes: Callable[..., bytes | None], url: str, *, deadline: float | None = None) -> bytes | None:
+    if deadline is not None and time.time() >= deadline:
+        raise RegistryError("job deadline reached")
+    if get_bytes is fetch_tarball_bytes:
+        return fetch_tarball_bytes(url, deadline=deadline)
+    return get_bytes(url)
+
+
+def _fetch_packument(get_json: Callable[..., dict[str, Any] | None], url: str, *, deadline: float | None = None) -> dict[str, Any] | None:
+    return _call_get_json(get_json, url, accept="application/vnd.npm.install-v1+json", deadline=deadline)
 
 
 def _decode_canonical_der_utf8(raw: bytes) -> str:
@@ -301,6 +347,18 @@ def _extract_dist_tags(packument: dict[str, Any] | None, package: str) -> dict[s
     return dt
 
 
+def _packument_lists_version(packument: dict[str, Any] | None, version: str, package: str) -> bool:
+    if packument is None:
+        return False
+    versions_map = packument.get("versions")
+    if versions_map is not None and not isinstance(versions_map, dict):
+        raise RegistryError(f"malformed versions map in packument for {package}")
+    tags = _extract_dist_tags(packument, package)
+    return (isinstance(versions_map, dict) and version in versions_map) or (
+        isinstance(tags, dict) and version in tags.values()
+    )
+
+
 def _gh_result_matches(results: list[dict[str, Any]], policy: Policy, *, expected_purl: str, sha512_hex: str) -> bool:
     repo_url = f"https://github.com/{policy.repository}"
     allowed = {f"{repo_url}/.github/workflows/{wf}@{policy.expected_ref}" for wf in policy.workflows}
@@ -315,6 +373,8 @@ def _gh_result_matches(results: list[dict[str, Any]], policy: Policy, *, expecte
             or cert.get("sourceRepositoryURI") != repo_url or cert.get("sourceRepositoryRef") != policy.expected_ref
             or cert.get("githubWorkflowRepository") != policy.repository or cert.get("buildSignerURI") not in allowed
         ):
+            continue
+        if policy.repository_id is not None and cert.get("sourceRepositoryIdentifier") != policy.repository_id:
             continue
         if policy.expected_commits is not None and not all(
             isinstance(cert.get(k), str) and cert.get(k) in policy.expected_commits for k in ("buildSignerDigest", "sourceRepositoryDigest")
@@ -331,8 +391,8 @@ def _gh_result_matches(results: list[dict[str, Any]], policy: Policy, *, expecte
 
 def _matching_slsa_provenance(
     att_doc: dict[str, Any], policy: Policy, *, package: str, version: str, sha512_hex: str,
-    tarball_url: str, tarball_path: Path | None,
-    get_bytes: Callable[[str], bytes | None], verify_bundle: Callable[..., list[dict[str, Any]] | None],
+    tarball_url: str, tarball_path: Path | None, deadline: float | None,
+    get_bytes: Callable[..., bytes | None], verify_bundle: Callable[..., list[dict[str, Any]] | None],
 ) -> bool:
     items = att_doc.get("attestations")
     if not isinstance(items, list):
@@ -359,7 +419,7 @@ def _matching_slsa_provenance(
 
             target = tarball_path or cached_tmp
             if target is None:
-                raw = get_bytes(tarball_url)
+                raw = _call_get_bytes(get_bytes, tarball_url, deadline=deadline)
                 if raw is None:
                     raise RegistryError(f"tarball URL returned 404: {tarball_url}")
                 if hashlib.sha512(raw).hexdigest() != sha512_hex:
@@ -367,7 +427,12 @@ def _matching_slsa_provenance(
                 with tempfile.NamedTemporaryFile(suffix=".tgz", delete=False) as tf:
                     tf.write(raw); cached_tmp = Path(tf.name)
                 target = cached_tmp
-            verified = verify_bundle(target, bundle, repository=policy.repository, expected_ref=policy.expected_ref, expected_commits=policy.expected_commits)
+            vb_kw: dict[str, Any] = dict(repository=policy.repository, expected_ref=policy.expected_ref, expected_commits=policy.expected_commits)
+            if verify_bundle is verify_bundle_with_gh:
+                vb_kw["timeout"] = _remaining_timeout(deadline, 30)
+            elif deadline is not None and time.time() >= deadline:
+                raise RegistryError("job deadline reached")
+            verified = verify_bundle(target, bundle, **vb_kw)
             if verified and _gh_result_matches(verified, policy, expected_purl=expected_purl, sha512_hex=sha512_hex):
                 return True
         return False
@@ -396,11 +461,7 @@ def _check_metadata_lightweight(
     if not isinstance(tarball, str) or not _same_origin(tarball, policy.base):
         raise IncompleteRelease(f"{package}@{version} has missing or off-origin dist.tarball")
     if package == "@bittensor/sdk":
-        opt = metadata.get("optionalDependencies")
-        if opt is not None and not isinstance(opt, dict):
-            raise RegistryError(f"@bittensor/sdk@{version} optionalDependencies is not an object")
-        if opt != {plat: version for plat in policy.platform_packages}:
-            raise IncompleteRelease(f"@bittensor/sdk@{version} optionalDependencies mismatch: {opt!r}")
+        validate_optional_dependencies(metadata.get("optionalDependencies"), policy.platform_packages, version, f"@bittensor/sdk@{version}")
     att_meta = dist.get("attestations")
     if att_meta is not None and not isinstance(att_meta, dict):
         raise RegistryError(f"{package}@{version} dist.attestations is not an object")
@@ -413,12 +474,15 @@ def _check_metadata_lightweight(
 
 
 def _build_policy(
-    version: str, *, allow_prerelease: bool, repository: str, environment: str | None,
-    workflows: tuple[str, ...] | None, expected_ref: str, expected_commit: str | tuple[str, ...] | None,
-    registry: str, package_json: Path | None, platform_packages_override: tuple[str, ...] | None = None,
+    version: str, *, allow_prerelease: bool, repository: str, repository_id: str | None,
+    environment: str | None, workflows: tuple[str, ...] | None, expected_ref: str,
+    expected_commit: str | tuple[str, ...] | None, registry: str, package_json: Path | None,
+    platform_packages_override: tuple[str, ...] | None = None,
 ) -> tuple[Policy, tuple[str, ...]]:
     if not is_valid_semver(version, stable_only=not allow_prerelease):
         raise ValueError(f"{version!r} is not a valid {'semver' if allow_prerelease else 'stable X.Y.Z'} version")
+    if repository_id is not None and not REPO_ID_RE.fullmatch(repository_id):
+        raise ValueError(f"invalid --repository-id: {repository_id!r}")
     commits = None
     if expected_commit is not None:
         commits = (expected_commit,) if isinstance(expected_commit, str) else tuple(expected_commit)
@@ -431,33 +495,49 @@ def _build_policy(
     env = environment or ("testnet" if is_prerelease_semver(version) else "mainnet")
     wfs = workflows or (RC_PUBLISHER_WORKFLOWS if env == "testnet" else STABLE_PUBLISHER_WORKFLOWS)
     plats, all_pkgs = (platform_packages_override, (*platform_packages_override, "@bittensor/sdk")) if platform_packages_override is not None else resolve_packages(package_json)
-    return Policy(base, repository, wfs, env, expected_ref, commits, plats), all_pkgs
+    return Policy(base, repository, repository_id, wfs, env, expected_ref, commits, plats), all_pkgs
+
+
+def _load_verified_manifest(
+    manifest_path: Path, *, version: str, package_json: Path | None,
+    only_package: str | None, verified_manifest_sha256: str | None, deadline: float | None,
+) -> tuple[Path, dict[str, Any]]:
+    dist_dir = manifest_path.resolve().parent
+    v_args = [
+        "verify-manifest", "--dist-dir", str(dist_dir), "--expected-version", version,
+        *(["--package-json", str(package_json)] if package_json else []),
+        *(["--only-package", only_package] if only_package else []),
+        *(["--expected-manifest-sha256", verified_manifest_sha256, "--skip-tarball-inspect"] if verified_manifest_sha256 else []),
+    ]
+    return dist_dir, json.loads(_run_dist_lib(*v_args, deadline=deadline).stdout)
 
 
 def any_package_exists(
     *, version: str, registry: str = "https://registry.npmjs.org",
     packages: tuple[str, ...] = PACKAGES, get_json: Callable[..., dict[str, Any] | None] = fetch_json,
+    deadline: float | None = None,
 ) -> list[str]:
-    pol, _ = _build_policy(version, allow_prerelease=False, repository="RaoFoundation/subtensor", environment="mainnet", workflows=None, expected_ref="refs/heads/main", expected_commit=None, registry=registry, package_json=None)
+    pol, _ = _build_policy(version, allow_prerelease=False, repository="RaoFoundation/subtensor", repository_id=None, environment="mainnet", workflows=None, expected_ref="refs/heads/main", expected_commit=None, registry=registry, package_json=None)
     enc_ver = quote(version, safe="")
-    return [f"{p}@{version}" for p in packages if get_json(f"{pol.base}/{quote(p, safe='@')}/{enc_ver}") is not None]
+    return [f"{p}@{version}" for p in packages if _call_get_json(get_json, f"{pol.base}/{quote(p, safe='@')}/{enc_ver}", deadline=deadline) is not None]
 
 
 def check_rc_eligible(
     *, version: str, registry: str = "https://registry.npmjs.org",
     package_json: Path | None = None, get_json: Callable[..., dict[str, Any] | None] = fetch_json,
+    deadline: float | None = None,
 ) -> tuple[bool, str]:
     pol, all_pkgs = _build_policy(
-        version, allow_prerelease=False, repository="RaoFoundation/subtensor", environment="mainnet",
+        version, allow_prerelease=False, repository="RaoFoundation/subtensor", repository_id=None, environment="mainnet",
         workflows=None, expected_ref="refs/heads/main", expected_commit=None,
         registry=registry, package_json=package_json,
     )
     for pkg in all_pkgs:
-        tags = _extract_dist_tags(_fetch_packument(get_json, f"{pol.base}/{quote(pkg, safe='@')}"), pkg)
+        tags = _extract_dist_tags(_fetch_packument(get_json, f"{pol.base}/{quote(pkg, safe='@')}", deadline=deadline), pkg)
         latest = tags.get("latest") if isinstance(tags, dict) else None
         if isinstance(latest, str) and is_valid_semver(latest, stable_only=True) and compare_semver(latest, version) > 0:
             return False, f"npm {pkg} dist-tag 'latest' is already {latest}, newer than base version {version}"
-    found = any_package_exists(version=version, registry=registry, packages=all_pkgs, get_json=get_json)
+    found = any_package_exists(version=version, registry=registry, packages=all_pkgs, get_json=get_json, deadline=deadline)
     if found:
         return False, f"found existing npm packages at base version {version}: {', '.join(found)}"
     return True, f"RC eligible for base version {version}"
@@ -465,24 +545,52 @@ def check_rc_eligible(
 
 def check_release(
     *, version: str, allow_prerelease: bool = False, repository: str = "RaoFoundation/subtensor",
-    environment: str | None = None, workflows: tuple[str, ...] | None = None, expected_ref: str = "refs/heads/main",
+    repository_id: str | None = None, environment: str | None = None,
+    workflows: tuple[str, ...] | None = None, expected_ref: str = "refs/heads/main",
     expected_commit: str | tuple[str, ...] | None = None, expected_tag: str | None = None,
     allow_superseded: bool = False, reject_older: bool = False,
+    expected_manifest: Path | None = None, verified_manifest_sha256: str | None = None,
     registry: str = "https://registry.npmjs.org", package_json: Path | None = None,
-    platform_packages_override: tuple[str, ...] | None = None,
+    platform_packages_override: tuple[str, ...] | None = None, deadline: float | None = None,
     get_json: Callable[..., dict[str, Any] | None] = fetch_json,
-    get_bytes: Callable[[str], bytes | None] = fetch_tarball_bytes,
+    get_bytes: Callable[..., bytes | None] = fetch_tarball_bytes,
     verify_bundle: Callable[..., list[dict[str, Any]] | None] = verify_bundle_with_gh,
+    _packument_cache: dict[str, dict[str, Any] | None] | None = None,
+    _json_cache: dict[str, dict[str, Any] | None] | None = None,
 ) -> list[str]:
     policy, all_pkgs = _build_policy(
-        version, allow_prerelease=allow_prerelease, repository=repository, environment=environment,
-        workflows=workflows, expected_ref=expected_ref, expected_commit=expected_commit,
+        version, allow_prerelease=allow_prerelease, repository=repository, repository_id=repository_id,
+        environment=environment, workflows=workflows, expected_ref=expected_ref, expected_commit=expected_commit,
         registry=registry, package_json=package_json, platform_packages_override=platform_packages_override,
     )
+    pack_cache = {} if _packument_cache is None else _packument_cache
+    json_cache = {} if _json_cache is None else _json_cache
+
+    def cached_packument(url: str) -> dict[str, Any] | None:
+        if url not in pack_cache:
+            pack_cache[url] = _fetch_packument(get_json, url, deadline=deadline)
+        return pack_cache[url]
+
+    def cached_json(url: str) -> dict[str, Any] | None:
+        if url not in json_cache:
+            json_cache[url] = _call_get_json(get_json, url, deadline=deadline)
+        return json_cache[url]
+
+    expected_sris: dict[str, str] | None = None
+    if expected_manifest is not None:
+        dist_dir, manifest = _load_verified_manifest(
+            expected_manifest, version=version, package_json=package_json,
+            only_package=None, verified_manifest_sha256=verified_manifest_sha256, deadline=deadline,
+        )
+        expected_sris = {
+            e["name"]: "sha512-" + base64.b64encode(hashlib.sha512((dist_dir / e["filename"]).read_bytes()).digest()).decode("ascii")
+            for e in manifest["packages"]
+        }
+
     if (allow_superseded or reject_older) and expected_tag == "latest" and is_valid_semver(version, stable_only=True):
         newer_pkgs: list[tuple[str, str]] = []
         for pkg in all_pkgs:
-            tags = _extract_dist_tags(_fetch_packument(get_json, f"{policy.base}/{quote(pkg, safe='@')}"), pkg)
+            tags = _extract_dist_tags(cached_packument(f"{policy.base}/{quote(pkg, safe='@')}"), pkg)
             latest = tags.get("latest") if isinstance(tags, dict) else None
             if isinstance(latest, str) and is_valid_semver(latest, stable_only=True) and compare_semver(latest, version) > 0:
                 if reject_older:
@@ -491,20 +599,26 @@ def check_release(
         if allow_superseded and newer_pkgs:
             main_latest = next((v for p, v in newer_pkgs if p == "@bittensor/sdk"), None)
             if main_latest is not None:
-                newer_meta = get_json(f"{policy.base}/{quote('@bittensor/sdk', safe='@')}/{quote(main_latest, safe='')}")
+                newer_meta = cached_json(f"{policy.base}/{quote('@bittensor/sdk', safe='@')}/{quote(main_latest, safe='')}")
                 newer_opt = newer_meta.get("optionalDependencies") if isinstance(newer_meta, dict) else None
-                if isinstance(newer_opt, dict) and newer_opt and all(isinstance(k, str) and k.startswith("@bittensor/sdk-") and v == main_latest for k, v in newer_opt.items()):
+                # M8: newer release must still include at least every expected catalog platform.
+                if (
+                    isinstance(newer_opt, dict)
+                    and newer_opt
+                    and set(policy.platform_packages).issubset(newer_opt.keys())
+                    and all(isinstance(k, str) and k.startswith("@bittensor/sdk-") and v == main_latest for k, v in newer_opt.items())
+                ):
                     try:
                         return check_release(
-                            version=main_latest, repository=repository, environment=policy.environment, workflows=policy.workflows,
+                            version=main_latest, repository=repository, repository_id=repository_id,
+                            environment=policy.environment, workflows=policy.workflows,
                             expected_ref=expected_ref, expected_tag="latest", registry=registry,
-                            platform_packages_override=tuple(sorted(newer_opt)),
+                            platform_packages_override=tuple(sorted(newer_opt)), deadline=deadline,
                             get_json=get_json, get_bytes=get_bytes, verify_bundle=verify_bundle,
+                            _packument_cache=pack_cache, _json_cache=json_cache,
                         )
                     except IncompleteRelease:
                         pass
-            # M8: at least one package already advanced `latest` past `version`, so recovering `version`
-            # would be blocked by downgrade protection; fail closed (exit 2) instead of triggering a doomed retry.
             adv_pkg, adv_ver = newer_pkgs[0]
             raise RegistryError(
                 f"npm {adv_pkg} dist-tag 'latest' has already advanced to {adv_ver} (> {version}), "
@@ -514,12 +628,17 @@ def check_release(
     missing, checked, enc_ver = [], [], quote(version, safe="")
     for pkg in all_pkgs:
         enc_pkg = quote(pkg, safe="@")
-        meta = get_json(f"{policy.base}/{enc_pkg}/{enc_ver}")
+        meta = cached_json(f"{policy.base}/{enc_pkg}/{enc_ver}")
         if meta is None:
+            if expected_tag is not None and _packument_lists_version(cached_packument(f"{policy.base}/{enc_pkg}"), version, pkg):
+                raise RegistryError(f"contradictory npm metadata for {pkg}@{version}: packument lists {version} but version endpoint returned 404")
             missing.append(pkg); continue
-        sha512_hex, tarball, att_url = _check_metadata_lightweight(policy, package=pkg, version=version, metadata=meta, expected_sri=None, allow_pending=False)
+        sha512_hex, tarball, att_url = _check_metadata_lightweight(
+            policy, package=pkg, version=version, metadata=meta,
+            expected_sri=expected_sris.get(pkg) if expected_sris else None, allow_pending=False,
+        )
         if expected_tag is not None:
-            tags = _extract_dist_tags(_fetch_packument(get_json, f"{policy.base}/{enc_pkg}"), pkg)
+            tags = _extract_dist_tags(cached_packument(f"{policy.base}/{enc_pkg}"), pkg)
             if not isinstance(tags, dict) or tags.get(expected_tag) != version:
                 raise IncompleteRelease(f"{pkg} dist-tags[{expected_tag!r}] != {version!r}")
         checked.append((pkg, sha512_hex, tarball, att_url))
@@ -527,58 +646,62 @@ def check_release(
         raise IncompleteRelease(f"missing npm packages at {version}: {', '.join(missing)}")
 
     for pkg, sha512_hex, tarball, att_url in checked:
-        att_doc = get_json(att_url)
+        att_doc = cached_json(att_url)
         if att_doc is None:
             raise PendingConflict(f"{pkg}@{version} attestation URL returned 404")
-        if not _matching_slsa_provenance(att_doc, policy, package=pkg, version=version, sha512_hex=sha512_hex, tarball_url=tarball, tarball_path=None, get_bytes=get_bytes, verify_bundle=verify_bundle):
+        if not _matching_slsa_provenance(att_doc, policy, package=pkg, version=version, sha512_hex=sha512_hex, tarball_url=tarball, tarball_path=None, deadline=deadline, get_bytes=get_bytes, verify_bundle=verify_bundle):
             raise IncompleteRelease(f"{pkg}@{version} has no matching npm provenance attestation for {policy.repository} ({policy.environment})")
     return [f"{pkg}@{version}" for pkg, *_ in checked]
 
 
 def preflight_manifest(
     *, manifest_path: Path, version: str, tag: str, allow_prerelease: bool = False,
-    repository: str = "RaoFoundation/subtensor", environment: str | None = None,
-    workflows: tuple[str, ...] | None = None, expected_ref: str = "refs/heads/main",
-    expected_commit: str | tuple[str, ...] | None = None, only_package: str | None = None,
-    allow_pending: bool = False, verified_manifest_sha256: str | None = None,
-    registry: str = "https://registry.npmjs.org", package_json: Path | None = None,
+    repository: str = "RaoFoundation/subtensor", repository_id: str | None = None,
+    environment: str | None = None, workflows: tuple[str, ...] | None = None,
+    expected_ref: str = "refs/heads/main", expected_commit: str | tuple[str, ...] | None = None,
+    only_package: str | None = None, allow_pending: bool = False,
+    verified_manifest_sha256: str | None = None, registry: str = "https://registry.npmjs.org",
+    package_json: Path | None = None, deadline: float | None = None,
     get_json: Callable[..., dict[str, Any] | None] = fetch_json,
     verify_bundle: Callable[..., list[dict[str, Any]] | None] = verify_bundle_with_gh,
 ) -> dict[str, list[str]]:
     policy, _ = _build_policy(
-        version, allow_prerelease=allow_prerelease, repository=repository, environment=environment,
-        workflows=workflows, expected_ref=expected_ref, expected_commit=expected_commit,
+        version, allow_prerelease=allow_prerelease, repository=repository, repository_id=repository_id,
+        environment=environment, workflows=workflows, expected_ref=expected_ref, expected_commit=expected_commit,
         registry=registry, package_json=package_json,
     )
-    dist_dir = manifest_path.resolve().parent
-    # L1: always delegate manifest/tarball validation to ts-dist-lib.cjs (never duplicate schema checks in Python).
-    v_args = [
-        "verify-manifest", "--dist-dir", str(dist_dir), "--expected-version", version,
-        *(["--package-json", str(package_json)] if package_json else []),
-        *(["--only-package", only_package] if only_package else []),
-        *(["--expected-manifest-sha256", verified_manifest_sha256, "--skip-tarball-inspect"] if verified_manifest_sha256 else []),
-    ]
-    manifest = json.loads(_run_dist_lib(*v_args).stdout)
+    dist_dir, manifest = _load_verified_manifest(
+        manifest_path, version=version, package_json=package_json,
+        only_package=only_package, verified_manifest_sha256=verified_manifest_sha256, deadline=deadline,
+    )
+    if only_package is not None and not any(e["name"] == only_package for e in manifest["packages"]):
+        raise ValueError(f"Unknown --package {only_package!r} not in manifest")
     enc_ver, publish, skip, pending = quote(version, safe=""), [], [], []
     for entry in manifest["packages"]:
         pkg = entry["name"]
         if only_package is not None and pkg != only_package:
             continue
         tgz_path, enc_pkg = dist_dir / entry["filename"], quote(pkg, safe="@")
-        tags = _extract_dist_tags(_fetch_packument(get_json, f"{policy.base}/{enc_pkg}"), pkg)
+        packument = _fetch_packument(get_json, f"{policy.base}/{enc_pkg}", deadline=deadline)
+        tags = _extract_dist_tags(packument, pkg)
         cur_tag = tags.get(tag) if isinstance(tags, dict) else None
         if isinstance(cur_tag, str) and is_valid_semver(cur_tag) and compare_semver(cur_tag, version) > 0:
             raise IncompleteRelease(f"refusing to move {pkg} dist-tag {tag!r} backward from newer version {cur_tag} to {version}")
-        meta = get_json(f"{policy.base}/{enc_pkg}/{enc_ver}")
+        meta = _call_get_json(get_json, f"{policy.base}/{enc_pkg}/{enc_ver}", deadline=deadline)
         if meta is None:
+            # M5: never classify contradictory packument/version metadata as absent (`publish`).
+            if _packument_lists_version(packument, version, pkg):
+                if allow_pending:
+                    pending.append(pkg); continue
+                raise RegistryError(f"contradictory npm metadata for {pkg}@{version}: packument lists {version} but version endpoint returned 404")
             publish.append(pkg); continue
         local_sri = "sha512-" + base64.b64encode(hashlib.sha512(tgz_path.read_bytes()).digest()).decode("ascii")
         try:
             sha512_hex, tarball, att_url = _check_metadata_lightweight(policy, package=pkg, version=version, metadata=meta, expected_sri=local_sri, allow_pending=allow_pending)
-            att_doc = get_json(att_url)
+            att_doc = _call_get_json(get_json, att_url, deadline=deadline)
             if att_doc is None:
                 raise PendingConflict(f"{pkg}@{version} attestation URL returned 404")
-            if not _matching_slsa_provenance(att_doc, policy, package=pkg, version=version, sha512_hex=sha512_hex, tarball_url=tarball, tarball_path=tgz_path, get_bytes=fetch_tarball_bytes, verify_bundle=verify_bundle):
+            if not _matching_slsa_provenance(att_doc, policy, package=pkg, version=version, sha512_hex=sha512_hex, tarball_url=tarball, tarball_path=tgz_path, deadline=deadline, get_bytes=fetch_tarball_bytes, verify_bundle=verify_bundle):
                 raise IncompleteRelease(f"{pkg}@{version} has no matching npm provenance attestation for {policy.repository} ({policy.environment})")
         except PendingConflict:
             if allow_pending:
@@ -592,75 +715,153 @@ def preflight_manifest(
     return {"publish": publish, "skip": skip, **({"pending": pending} if pending else {})}
 
 
+def _preflight_with_wait(
+    *, manifest_path: Path, tag: str, only_package: str | None,
+    verified_manifest_sha256: str | None, wait_attempts: int, wait_interval_seconds: float,
+    deadline: float | None, allow_pending_single: bool = False, expect_published: bool = False,
+    common: dict[str, Any],
+) -> tuple[int, dict[str, list[str]] | None]:
+    """Single bounded retry loop shared by --match-published-dir, --preflight-manifest, and conflict backoff."""
+    verified_sha = verified_manifest_sha256
+    for attempt in range(1, wait_attempts + 1):
+        if deadline is not None and time.time() >= deadline:
+            print("could not verify npm release: job deadline reached while waiting for propagation", file=sys.stderr)
+            return 2, None
+        is_final = attempt == wait_attempts
+        allow_pending = allow_pending_single if wait_attempts == 1 else (not is_final)
+        try:
+            plan = preflight_manifest(
+                manifest_path=manifest_path, tag=tag, only_package=only_package,
+                allow_pending=allow_pending, verified_manifest_sha256=verified_sha,
+                deadline=deadline, **common,
+            )
+        except PendingConflict as err:
+            print(f"could not verify npm release: {err}", file=sys.stderr)
+            return 2, None
+        pending = list(plan.get("pending") or [])
+        if expect_published and plan.get("publish"):
+            if not is_final:
+                pending.extend(plan["publish"])
+            else:
+                print(f"could not verify npm release: conflicting publish not yet visible for {', '.join(plan['publish'])}", file=sys.stderr)
+                return 2, None
+        if not pending or (wait_attempts == 1 and allow_pending_single):
+            return 0, plan
+        if verified_sha is None:
+            verified_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        msg = f"npm publication metadata/attestations still pending for: {', '.join(pending)}"
+        print(f"{msg} (attempt {attempt}/{wait_attempts}); retrying.", file=sys.stderr)
+        if deadline is not None and time.time() + wait_interval_seconds >= deadline:
+            print(f"could not verify npm release: {msg} (deadline reached)", file=sys.stderr)
+            return 2, None
+        time.sleep(wait_interval_seconds)
+    return 2, None
+
+
+def _run_helper_cli(argv: list[str]) -> int | None:
+    if not argv:
+        return None
+    if argv[0] == "--semver":
+        if len(argv) < 3:
+            print("Usage: check-ts-release.py --semver <stable|valid|prerelease|compare|gte> <a> [b]", file=sys.stderr)
+            return 2
+        op, a = argv[1], argv[2]
+        if op == "stable":
+            return 0 if is_valid_semver(a, stable_only=True) else 1
+        if op == "valid":
+            return 0 if is_valid_semver(a) else 1
+        if op == "prerelease":
+            return 0 if is_prerelease_semver(a) else 1
+        if op == "compare" and len(argv) == 4:
+            try:
+                print(compare_semver(a, argv[3]))
+                return 0
+            except ValueError as err:
+                print(str(err), file=sys.stderr); return 2
+        if op == "gte" and len(argv) == 4:
+            return 0 if is_semver_gte(a, argv[3]) else 1
+        print(f"Unknown or invalid --semver op: {argv[1:]}", file=sys.stderr)
+        return 2
+    if argv[0] == "--resolve-targets":
+        p = argparse.ArgumentParser(add_help=False)
+        p.add_argument("--package-json", default=None)
+        ns = p.parse_args(argv[1:])
+        try:
+            targets = resolve_targets(Path(ns.package_json) if ns.package_json else None)
+        except (ValueError, OSError, json.JSONDecodeError) as err:
+            print(str(err), file=sys.stderr); return 2
+        plats = [t["name"] for t in targets]
+        print(json.dumps({"targets": targets, "platformPackages": plats, "packages": [*plats, "@bittensor/sdk"]}))
+        return 0
+    if argv[0] == "--validate-optional-deps":
+        try:
+            payload = json.loads(sys.stdin.read())
+            plats = tuple(payload["platformPackages"])
+            validate_optional_dependencies(
+                payload.get("optionalDependencies"), plats, payload["version"], payload.get("label", "package.json")
+            )
+        except (IncompleteRelease, RegistryError, ValueError, KeyError, TypeError, json.JSONDecodeError) as err:
+            print(str(err), file=sys.stderr); return 2
+        return 0
+    return None
+
+
 def main() -> int:
+    helper_rc = _run_helper_cli(sys.argv[1:])
+    if helper_rc is not None:
+        return helper_rc
+
     p = argparse.ArgumentParser(description=__doc__)
     defaults = {"--repository": "RaoFoundation/subtensor", "--expected-ref": "refs/heads/main", "--tag": "latest", "--registry": "https://registry.npmjs.org"}
-    for flag in ("--version", "--repository", "--environment", "--expected-ref", "--expected-tag", "--package-json", "--preflight-manifest", "--match-published-dir", "--verified-manifest-sha256", "--package", "--tag", "--registry"):
+    for flag in ("--version", "--repository", "--repository-id", "--environment", "--expected-ref", "--expected-tag", "--expected-manifest", "--package-json", "--preflight-manifest", "--match-published-dir", "--verified-manifest-sha256", "--package", "--tag", "--registry"):
         p.add_argument(flag, required=(flag == "--version"), default=defaults.get(flag))
-    for flag in ("--allow-prerelease", "--allow-superseded", "--reject-older", "--any-exists", "--rc-eligible", "--allow-pending"):
+    for flag in ("--allow-prerelease", "--allow-superseded", "--reject-older", "--any-exists", "--rc-eligible", "--allow-pending", "--expect-published"):
         p.add_argument(flag, action="store_true")
     p.add_argument("--workflow", action="append", default=None)
     p.add_argument("--expected-commit", action="append", default=None)
     p.add_argument("--wait-attempts", type=int, default=1)
     p.add_argument("--wait-interval-seconds", type=float, default=10.0)
-    p.add_argument("--deadline", type=float, default=None, help="Unix epoch deadline after which retry loops abort cleanly (exit 2).")
+    p.add_argument("--deadline", type=float, default=None, help="Unix epoch deadline after which retry loops and subprocesses abort cleanly (exit 2).")
     args = p.parse_args()
     if args.wait_attempts < 1:
         print("--wait-attempts must be >= 1", file=sys.stderr); return 2
     common = dict(
         version=args.version, allow_prerelease=args.allow_prerelease, repository=args.repository,
-        environment=args.environment, workflows=tuple(args.workflow) if args.workflow else None,
-        expected_ref=args.expected_ref, expected_commit=tuple(args.expected_commit) if args.expected_commit else None,
+        repository_id=args.repository_id or None, environment=args.environment,
+        workflows=tuple(args.workflow) if args.workflow else None, expected_ref=args.expected_ref,
+        expected_commit=tuple(args.expected_commit) if args.expected_commit else None,
         registry=args.registry, package_json=Path(args.package_json) if args.package_json else None,
     )
     try:
         if args.rc_eligible:
-            eligible, reason = check_rc_eligible(version=args.version, registry=args.registry, package_json=common["package_json"])
+            eligible, reason = check_rc_eligible(version=args.version, registry=args.registry, package_json=common["package_json"], deadline=args.deadline)
             print(reason, file=sys.stdout if eligible else sys.stderr)
             return 0 if eligible else 1
         if args.any_exists:
             _, all_pkgs = resolve_packages(common["package_json"])
-            found = any_package_exists(version=args.version, registry=args.registry, packages=all_pkgs)
+            found = any_package_exists(version=args.version, registry=args.registry, packages=all_pkgs, deadline=args.deadline)
             if found:
                 print(f"found existing npm packages: {', '.join(found)}"); return 0
             return 1
         if args.match_published_dir:
-            mpath = Path(args.match_published_dir) / "manifest.json"
-            verified_sha = args.verified_manifest_sha256
-            for attempt in range(1, args.wait_attempts + 1):
-                if args.deadline is not None and time.time() >= args.deadline:
-                    print("could not verify npm release: job deadline reached while waiting for propagation", file=sys.stderr)
-                    return 2
-                # M6: disable allow_pending on final attempt so permanent dist-tag mismatch surfaces exit 1 + repair command,
-                # while genuine attestation 404 (PendingConflict) stays retryable (exit 2).
-                is_final = attempt == args.wait_attempts
-                try:
-                    plan = preflight_manifest(
-                        manifest_path=mpath, tag=args.tag, allow_pending=not is_final,
-                        verified_manifest_sha256=verified_sha, **common,
-                    )
-                except PendingConflict as err:
-                    print(f"could not verify npm release: {err}", file=sys.stderr)
-                    return 2
-                pending = plan.get("pending") or []
-                if not pending:
-                    return 0
-                if verified_sha is None:
-                    verified_sha = hashlib.sha256(mpath.read_bytes()).hexdigest()
-                msg = f"npm publication metadata/attestations still pending for: {', '.join(pending)}"
-                print(f"{msg} (attempt {attempt}/{args.wait_attempts}); retrying.", file=sys.stderr)
-                if args.deadline is not None and time.time() + args.wait_interval_seconds >= args.deadline:
-                    print(f"could not verify npm release: {msg} (deadline reached)", file=sys.stderr)
-                    return 2
-                time.sleep(args.wait_interval_seconds)
-            return 2
+            rc, _ = _preflight_with_wait(
+                manifest_path=Path(args.match_published_dir) / "manifest.json", tag=args.tag,
+                only_package=None, verified_manifest_sha256=args.verified_manifest_sha256,
+                wait_attempts=args.wait_attempts, wait_interval_seconds=args.wait_interval_seconds,
+                deadline=args.deadline, common=common,
+            )
+            return rc
         if args.preflight_manifest:
-            print(json.dumps(preflight_manifest(
+            rc, plan = _preflight_with_wait(
                 manifest_path=Path(args.preflight_manifest), tag=args.tag,
-                only_package=args.package, allow_pending=args.allow_pending,
-                verified_manifest_sha256=args.verified_manifest_sha256, **common,
-            )))
-            return 0
+                only_package=args.package, verified_manifest_sha256=args.verified_manifest_sha256,
+                wait_attempts=args.wait_attempts, wait_interval_seconds=args.wait_interval_seconds,
+                deadline=args.deadline, allow_pending_single=args.allow_pending,
+                expect_published=args.expect_published, common=common,
+            )
+            if rc == 0 and plan is not None:
+                print(json.dumps(plan))
+            return rc
     except IncompleteRelease as err:
         print(f"npm release incomplete: {err}", file=sys.stderr); return 1
     except (RegistryError, ValueError, OSError) as err:
@@ -672,7 +873,13 @@ def main() -> int:
             print("could not verify npm release: job deadline reached before post-publish verification completed", file=sys.stderr)
             return 2
         try:
-            verified = check_release(expected_tag=args.expected_tag, allow_superseded=args.allow_superseded, reject_older=args.reject_older, **common)
+            verified = check_release(
+                expected_tag=args.expected_tag, allow_superseded=args.allow_superseded,
+                reject_older=args.reject_older,
+                expected_manifest=Path(args.expected_manifest) if args.expected_manifest else None,
+                verified_manifest_sha256=args.verified_manifest_sha256,
+                deadline=args.deadline, **common,
+            )
             print(f"verified {len(verified)} attested npm packages at {verified[0].rsplit('@', 1)[1]}"); return 0
         except IncompleteRelease as err:
             code, msg = 1, f"npm release incomplete: {err}"

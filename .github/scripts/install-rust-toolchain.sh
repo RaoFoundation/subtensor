@@ -35,13 +35,15 @@ while [ "$#" -gt 0 ]; do
 done
 
 parse_channel() {
-  local ch
-  ch=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' "$toolchain_file" | head -n 1)
-  if [ -z "$ch" ]; then
-    echo "could not parse channel from $toolchain_file" >&2
-    exit 1
-  fi
-  printf '%s\n' "$ch"
+  python3 - "$toolchain_file" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], "rb") as fh:
+    data = tomllib.load(fh)
+ch = (data.get("toolchain") or {}).get("channel")
+if not isinstance(ch, str) or not ch.strip():
+    sys.exit(f"could not parse toolchain.channel from {sys.argv[1]}")
+print(ch.strip())
+PY
 }
 
 if [ "$mode" = "override-only" ]; then

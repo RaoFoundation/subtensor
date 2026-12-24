@@ -122,7 +122,7 @@ jobs:
         env:
           ABI: ${{ matrix.abi }}
         run: |
-          image=$(jq -er --arg abi "$ABI" '.targets[] | select(.platformArchABI == $abi) | .manylinuxImage' "$RUNNER_TEMP/ts-targets.json")
+          image=$("$RUNNER_TEMP/run-in-manylinux.sh" --print-image "$ABI")
           nohup docker pull --quiet "$image" > "$RUNNER_TEMP/image-pull.log" 2>&1 &
 
       # Manylinux builds run inside an isolated container without R2 sccache

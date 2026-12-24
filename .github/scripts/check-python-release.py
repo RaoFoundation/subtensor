@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
@@ -390,10 +390,9 @@ def download_sdist(entry: dict[str, Any]) -> bytes:
         or urlsplit(url).scheme != "https"
     ):
         raise ApiError("invalid PyPI source distribution URL")
-    with urlopen(url, timeout=30) as response:
-        data = response.read(MAX_SDIST_SIZE + 1)
+    data = fetch_bytes(url, max_bytes=MAX_SDIST_SIZE)
     if (
-        len(data) > MAX_SDIST_SIZE
+        data is None
         or hashlib.sha256(data).hexdigest() != entry["digests"]["sha256"]
     ):
         raise ApiError("PyPI source distribution size or digest mismatch")
@@ -449,7 +448,10 @@ def source_matches(data: bytes, filename: str, *, sdk: bool) -> bool:
             if path in published or member.size > MAX_RESPONSE_SIZE:
                 raise ApiError("invalid member in PyPI source distribution")
             with archive.extractfile(member) as stream:
-                published[path] = stream.read()
+                content = stream.read(MAX_RESPONSE_SIZE + 1)
+            if len(content) > MAX_RESPONSE_SIZE:
+                raise ApiError("invalid member in PyPI source distribution")
+            published[path] = content
     for path in manifests:
         current = (
             "sdk/bittensor-core-py/pyproject.toml"

@@ -58,6 +58,7 @@ function main() {
   const rootPkgPath = path.join(sdkDir, 'package.json')
   const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'))
   if (rootPkg.private) throw new Error(`${rootPkgPath} has "private": true`)
+  if ('tag' in rootPkg) throw new Error(`${rootPkgPath} must not declare top-level "tag"`)
   assertStrictPublishConfig(rootPkg, rootPkgPath)
   if ((rootPkg.napi?.packageName ?? rootPkg.name) !== '@bittensor/sdk' || rootPkg.napi?.binaryName !== 'bittensor_sdk') {
     throw new Error(`Unexpected napi config in ${rootPkgPath}`)

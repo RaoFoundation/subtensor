@@ -36,16 +36,7 @@ async function instantiateWasmBindings(wasmBindings, wasmBytes) {
 }
 
 function wasmInstantiateBodyLines(bindingsIdent = 'wasmBindings', bytesExpr = 'await response.arrayBuffer()') {
-  return [
-    `  const { instance } = await WebAssembly.instantiate(${bytesExpr}, {`,
-    `    './bittensor_core_wasm_bg.js': ${bindingsIdent},`,
-    '  })',
-    `  ${bindingsIdent}.__wbg_set_wasm(instance.exports)`,
-    "  if (typeof instance.exports.__wbindgen_start === 'function') instance.exports.__wbindgen_start()",
-    `  const module = { ...${bindingsIdent} }`,
-    '  delete module.default',
-    '  return module',
-  ]
+  return [`  return (${instantiateWasmBindings.toString()})(${bindingsIdent}, ${bytesExpr})`]
 }
 
 // L20: single TypeScript compiler AST export collector for both `.ts` sources
@@ -130,7 +121,10 @@ function collectModuleExports(entryPath, ts) {
           node.arguments[1].text === 'exports'
         ) {
           const rel = node.arguments[0].arguments[0].text
-          const target = path.resolve(path.dirname(resolved), rel.endsWith('.js') ? rel : `${rel}.js`)
+          const base = path.resolve(path.dirname(resolved), rel)
+          const target = rel.endsWith('.js')
+            ? base
+            : fs.existsSync(`${base}.js`) ? `${base}.js` : path.join(base, 'index.js')
           visitFile(target)
         }
       }

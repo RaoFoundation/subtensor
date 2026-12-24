@@ -18,6 +18,7 @@ assert _ARCHIVE_SPEC and _ARCHIVE_SPEC.loader
 _ARCHIVE_MOD = importlib.util.module_from_spec(_ARCHIVE_SPEC)
 _ARCHIVE_SPEC.loader.exec_module(_ARCHIVE_MOD)
 _read_bounded = _ARCHIVE_MOD.read_bounded
+_validate_flat_zip = _ARCHIVE_MOD.validate_flat_zip
 
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -76,26 +77,15 @@ def verify_archive(
         raise ValidationError("artifact is not a readable zip file") from error
 
     with artifact:
-        files: dict[str, zipfile.ZipInfo] = {}
-        total_size = 0
-        for member in artifact.infolist():
-            if member.is_dir():
-                continue
-            name = member.filename
-            parts = Path(name).parts
-            if (
-                name.startswith(("/", "\\"))
-                or "\\" in name
-                or ".." in parts
-                or len(parts) != 1
-            ):
-                raise ValidationError(f"artifact contains unsafe member {name!r}")
-            if name in files:
-                raise ValidationError(f"artifact contains duplicate member {name!r}")
-            total_size += member.file_size
-            files[name] = member
-        if total_size > MAX_ARCHIVE_SIZE:
-            raise ValidationError("artifact expands beyond the size limit")
+        try:
+            files = _validate_flat_zip(
+                artifact,
+                max_member=MAX_ARCHIVE_SIZE,
+                max_total=MAX_ARCHIVE_SIZE,
+                allow_dirs=True,
+            )
+        except ValueError as error:
+            raise ValidationError(str(error)) from error
 
         required = {
             "subtensor.wasm",

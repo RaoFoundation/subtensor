@@ -3,7 +3,7 @@
 # native addon loadability for `@bittensor/sdk` native `.node` binaries.
 #
 # Usage:
-#   verify-ts-native.sh elf   ADDON MAX_GLIBC MAX_GLIBCXX MAX_CXXABI [LOAD_IN_NODE(true|false)] [CAPABILITY_HELPER]
+#   verify-ts-native.sh elf   ADDON MAX_GLIBC MAX_GLIBCXX MAX_CXXABI [EXPECT_PQ(true|false)] [CAPABILITY_HELPER] [LOAD_IN_NODE(true|false)]
 #   verify-ts-native.sh macho ADDON EXPECTED_ARCH MAX_MINOS EXPECT_PQ(true|false) [CAPABILITY_HELPER] [LOAD_IN_NODE(true|false)]
 
 set -euo pipefail
@@ -11,45 +11,35 @@ set -euo pipefail
 mode="${1:?mode (elf|macho) required}"
 addon="${2:?addon path required}"
 
-# L2: numeric dotted-version comparison treating trailing `.0` components as equal (11.0.0 == 11.0).
-version_le() {
-  python3 - "$1" "$2" <<'PY'
-import sys
-def parts(v: str) -> list[int]:
-    return [int(x) for x in v.split(".")]
-a, b = parts(sys.argv[1]), parts(sys.argv[2])
-n = max(len(a), len(b))
-a.extend([0] * (n - len(a)))
-b.extend([0] * (n - len(b)))
-raise SystemExit(0 if a <= b else 1)
-PY
-}
-
-check_max_version() {
-  local label="$1" prefix="$2" limit="$3" required="$4" file="$5"
-  local max_seen
-  max_seen=$(python3 - "$prefix" "$file" <<'PY'
+# L26: single numeric dotted-version helper (treats trailing `.0` components as equal: 11.0.0 == 11.0).
+check_version_floor() {
+  python3 - "$@" <<'PY'
 import re, sys
-prefix, path = sys.argv[1], sys.argv[2]
-vers = re.findall(re.escape(prefix) + r"([0-9]+(?:\.[0-9]+)+)", open(path, encoding="utf-8", errors="ignore").read())
-if vers:
-    def key(v: str) -> list[int]:
-        p = [int(x) for x in v.split(".")]
-        while len(p) > 1 and p[-1] == 0:
-            p.pop()
-        return p
-    print(max(vers, key=key))
+
+def norm(v: str) -> list[int]:
+    parts = [int(x) for x in v.split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return parts
+
+kind = sys.argv[1]
+if kind == "le":
+    a, limit = sys.argv[2], sys.argv[3]
+    raise SystemExit(0 if norm(a) <= norm(limit) else 1)
+if kind == "max-in-file":
+    label, prefix, limit, required, path, addon = sys.argv[2:8]
+    vers = re.findall(re.escape(prefix) + r"([0-9]+(?:\.[0-9]+)+)", open(path, encoding="utf-8", errors="ignore").read())
+    max_seen = max(vers, key=norm) if vers else ""
+    print(f"Max {label} symbol version in {addon}: {max_seen or 'none'} (limit: {limit})")
+    if required == "true" and not max_seen:
+        print(f"::error::no {prefix}* symbol versions found in objdump -T output for {addon}")
+        raise SystemExit(1)
+    if max_seen and norm(max_seen) > norm(limit):
+        print(f"::error::{addon} requires {prefix}{max_seen}, exceeding floor {prefix}{limit}")
+        raise SystemExit(1)
+    raise SystemExit(0)
+raise SystemExit(2)
 PY
-  )
-  echo "Max ${label} symbol version in $addon: ${max_seen:-none} (limit: $limit)"
-  if [ "$required" = "true" ] && [ -z "$max_seen" ]; then
-    echo "::error::no ${prefix}* symbol versions found in objdump -T output for $addon"
-    exit 1
-  fi
-  if [ -n "$max_seen" ] && ! version_le "$max_seen" "$limit"; then
-    echo "::error::$addon requires ${prefix}${max_seen}, exceeding floor ${prefix}${limit}"
-    exit 1
-  fi
 }
 
 ls -lh "$addon"
@@ -59,8 +49,9 @@ case "$mode" in
     max_glibc="${3:?MAX_GLIBC required}"
     max_glibcxx="${4:?MAX_GLIBCXX required}"
     max_cxxabi="${5:?MAX_CXXABI required}"
-    load_in_node="${6:-true}"
+    expect_pq="${6:-true}"
     cap_helper="${7:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
+    load_in_node="${8:-true}"
     file "$addon"
     ldd "$addon"
 
@@ -86,11 +77,11 @@ case "$mode" in
       echo "::error::$addon references private glibc symbols (GLIBC_PRIVATE)"
       exit 1
     fi
-    check_max_version "GLIBC" "GLIBC_" "$max_glibc" "true" "$dynsym"
-    check_max_version "GLIBCXX" "GLIBCXX_" "$max_glibcxx" "false" "$dynsym"
-    check_max_version "CXXABI" "CXXABI_" "$max_cxxabi" "false" "$dynsym"
+    check_version_floor max-in-file "GLIBC" "GLIBC_" "$max_glibc" "true" "$dynsym" "$addon"
+    check_version_floor max-in-file "GLIBCXX" "GLIBCXX_" "$max_glibcxx" "false" "$dynsym" "$addon"
+    check_version_floor max-in-file "CXXABI" "CXXABI_" "$max_cxxabi" "false" "$dynsym" "$addon"
     if [ "$load_in_node" = "true" ]; then
-      node "$cap_helper" "$addon" true
+      node "$cap_helper" "$addon" "$expect_pq"
     fi
     ;;
 
@@ -100,9 +91,13 @@ case "$mode" in
     expect_pq="${5:-true}"
     cap_helper="${6:-sdk/bittensor-ts/scripts/check-pq-prover-disabled.cjs}"
     load_in_node="${7:-true}"
-    file "$addon" | grep -q "Mach-O"
+    # L18: capture command outputs before grepping so `grep -q` closing stdin early
+    # never triggers SIGPIPE (exit 141) under `set -o pipefail`.
+    file_out=$(file "$addon")
+    grep -q "Mach-O" <<<"$file_out" || { echo "::error::$addon is not a Mach-O binary: $file_out"; exit 1; }
     lipo -info "$addon"
-    lipo -archs "$addon" | grep -qx "$expected_arch"
+    archs_out=$(lipo -archs "$addon")
+    grep -qx "$expected_arch" <<<"$archs_out" || { echo "::error::unexpected Mach-O architecture '$archs_out' (expected $expected_arch)"; exit 1; }
     otool -L "$addon"
     install_name=$(otool -D "$addon" | sed -n '2p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     while IFS= read -r dylib; do
@@ -122,11 +117,12 @@ case "$mode" in
     ')
     echo "Mach-O minimum macOS version (minos) for $addon: ${minos:-none} (limit: $max_minos)"
     [ -n "$minos" ] || { echo "::error::could not parse Mach-O LC_BUILD_VERSION minos from $addon"; exit 1; }
-    if ! version_le "$minos" "$max_minos"; then
+    if ! check_version_floor le "$minos" "$max_minos"; then
       echo "::error::$addon requires macOS $minos, exceeding deployment target $max_minos"
       exit 1
     fi
-    if ! nm -gU "$addon" | grep -qE '(^|[[:space:]])_?napi_register_module_v1$'; then
+    nm_out=$(nm -gU "$addon")
+    if ! grep -qE '(^|[[:space:]])_?napi_register_module_v1$' <<<"$nm_out"; then
       echo "::error::$addon does not export napi_register_module_v1"
       exit 1
     fi

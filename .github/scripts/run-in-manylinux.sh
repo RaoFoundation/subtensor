@@ -3,17 +3,27 @@
 # build-core-wheels.yml and build-ts-native.yml.
 #
 # Usage:
+#   run-in-manylinux.sh --print-image <PLATFORM_ABI>
 #   run-in-manylinux.sh <IMAGE|PLATFORM_ABI> [extra docker run args ...] -- <bash -c script>
 
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+resolve_image() {
+  jq -er --arg abi "$1" \
+    '.targets[] | select(.platformArchABI == $abi) | .manylinuxImage' \
+    "$script_dir/ts-targets.json"
+}
+
+if [ "${1:-}" = "--print-image" ]; then
+  resolve_image "${2:?platform ABI required}"
+  exit 0
+fi
+
 image_or_abi="${1:?container image digest or platform ABI required}"
 shift
 if [[ "$image_or_abi" != */* ]]; then
-  image=$(jq -er --arg abi "$image_or_abi" \
-    '.targets[] | select(.platformArchABI == $abi) | .manylinuxImage' \
-    "$script_dir/ts-targets.json")
+  image=$(resolve_image "$image_or_abi")
 else
   image="$image_or_abi"
 fi

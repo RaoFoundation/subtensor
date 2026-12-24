@@ -2,29 +2,32 @@
 'use strict'
 
 /**
- * Authoritative TypeScript SDK npm release contract:
- * pure SemVer 2.0.0 parser/comparator, shared `ts-targets.json`, isolated npm
- * context, safe tar helpers (`ts-archive.py`), tarball packer, and manifest validator.
+ * TypeScript SDK npm release library: isolated npm context, safe tar helpers
+ * (`ts-archive.py`), tarball packer, and manifest validator.
+ *
+ * SemVer 2.0.0, target resolution, and optionalDependencies policy are owned
+ * solely by `check-ts-release.py` (L21, L22); `ts-targets.json` owns target
+ * metadata and `maxTarballBytes` (L13).
  */
 
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, spawnSync } = require('node:child_process')
 
 const ARCHIVE_PY = path.join(__dirname, 'ts-archive.py')
+const CHECK_TS_PY = path.join(__dirname, 'check-ts-release.py')
 const TARGET_CATALOG = JSON.parse(fs.readFileSync(path.join(__dirname, 'ts-targets.json'), 'utf8'))
 const EXPECTED_REPOSITORY_URL = TARGET_CATALOG.repositoryUrl
-const TARGETS_BY_TRIPLE = Object.fromEntries(TARGET_CATALOG.targets.map((t) => [t.triple, t]))
+const MAX_TARBALL_BYTES = TARGET_CATALOG.maxTarballBytes
 const EXPECTED_TARGETS = TARGET_CATALOG.targets
+const MAX_EXEC_BUFFER = 32 * 1024 * 1024
 
 const SHA256_RE = /^[0-9a-f]{64}$/
 const COMMIT_RE = /^[0-9a-f]{40}$/
 const SCRUB_ENV_RE = /^(npm_token|node_auth_token|npm_config_|npm_id_token|sigstore_id_token)/i
 const SOURCE_MAP_COMMENT_RE = /\r?\n\/\/# sourceMappingURL=[^\r\n]*\s*$/
-const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$/
-const NUM_IDENT_RE = /^\d+$/
 
 const REQUIRED_MAIN_FILES = [
   'package/package.json', 'package/native.cjs', 'package/native.generated.d.ts',
@@ -35,44 +38,34 @@ const REQUIRED_MAIN_FILES = [
   'package/README.md', 'package/SHARED_POLICY.md',
 ]
 
-function parseStrictSemver(v) {
-  if (typeof v !== 'string') return null
-  const m = SEMVER_RE.exec(v)
-  if (!m) return null
-  return {
-    major: BigInt(m[1]), minor: BigInt(m[2]), patch: BigInt(m[3]),
-    prerelease: m[4] ? m[4].split('.').map((id) => (NUM_IDENT_RE.test(id) ? BigInt(id) : id)) : [],
-    version: v,
-  }
+function runCheckHelper(args, { input } = {}) {
+  const res = spawnSync('python3', [CHECK_TS_PY, ...args], {
+    encoding: 'utf8',
+    maxBuffer: MAX_EXEC_BUFFER,
+    ...(input !== undefined ? { input } : {}),
+  })
+  if (res.error) throw res.error
+  return res
 }
-const isStrictSemver = (v) => parseStrictSemver(v) !== null
-const isStableSemver = (v) => { const p = parseStrictSemver(v); return p !== null && p.prerelease.length === 0 }
-const isPrereleaseSemver = (v) => { const p = parseStrictSemver(v); return p !== null && p.prerelease.length > 0 }
+
+function semverPredicate(op, ...args) {
+  if (args.some((a) => typeof a !== 'string')) return false
+  const res = runCheckHelper(['--semver', op, ...args])
+  if (res.status === 0) return true
+  if (res.status === 1) return false
+  throw new Error((res.stderr || res.stdout || `check-ts-release.py --semver ${op} exited ${res.status}`).trim())
+}
+const isStrictSemver = (v) => semverPredicate('valid', v)
+const isStableSemver = (v) => semverPredicate('stable', v)
+const isPrereleaseSemver = (v) => semverPredicate('prerelease', v)
+const isSemverGte = (actual, minimum) => semverPredicate('gte', actual, minimum)
 function compareSemver(a, b) {
-  const pa = parseStrictSemver(a), pb = parseStrictSemver(b)
-  if (!pa || !pb) throw new Error(`Cannot compare non-SemVer versions: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`)
-  for (const k of ['major', 'minor', 'patch']) {
-    if (pa[k] !== pb[k]) return pa[k] < pb[k] ? -1 : 1
+  if (typeof a !== 'string' || typeof b !== 'string') {
+    throw new Error(`Cannot compare non-SemVer versions: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`)
   }
-  const ap = pa.prerelease, bp = pb.prerelease
-  if (ap.length === 0 && bp.length === 0) return 0
-  if (ap.length === 0) return 1
-  if (bp.length === 0) return -1
-  for (let i = 0; i < Math.max(ap.length, bp.length); i += 1) {
-    if (i >= ap.length) return -1
-    if (i >= bp.length) return 1
-    const ai = ap[i], bi = bp[i]
-    if (ai === bi) continue
-    const an = typeof ai === 'bigint', bn = typeof bi === 'bigint'
-    if (an && bn) return ai < bi ? -1 : 1
-    if (an !== bn) return an ? -1 : 1
-    return ai < bi ? -1 : 1
-  }
-  return 0
-}
-function isSemverGte(actual, minimum) {
-  if (!isStrictSemver(actual) || !isStrictSemver(minimum)) return false
-  return compareSemver(actual, minimum) >= 0
+  const res = runCheckHelper(['--semver', 'compare', a, b])
+  if (res.status !== 0) throw new Error((res.stderr || res.stdout || `compareSemver exited ${res.status}`).trim())
+  return Number(res.stdout.trim())
 }
 
 function collectErrorText(err) {
@@ -96,35 +89,20 @@ function collectErrorText(err) {
 
 function resolveTargets(pkgJsonPath = null) {
   if (!pkgJsonPath) return EXPECTED_TARGETS
-  const triples = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')).napi?.targets
-  if (!Array.isArray(triples) || triples.length === 0) throw new Error(`Missing napi.targets in ${pkgJsonPath}`)
-  const seen = new Set()
-  const resolved = triples.map((triple) => {
-    const target = TARGETS_BY_TRIPLE[triple]
-    if (!target) throw new Error(`Unknown napi target triple ${JSON.stringify(triple)} in ${pkgJsonPath}`)
-    if (seen.has(triple)) throw new Error(`Duplicate napi target triple ${JSON.stringify(triple)} in ${pkgJsonPath}`)
-    seen.add(triple)
-    return target
-  })
-  const missing = EXPECTED_TARGETS.map((t) => t.triple).filter((triple) => !seen.has(triple))
-  if (missing.length > 0) {
-    throw new Error(`napi.targets in ${pkgJsonPath} is missing expected catalog targets: ${missing.join(', ')}`)
-  }
-  return resolved
+  const res = runCheckHelper(['--resolve-targets', '--package-json', pkgJsonPath])
+  if (res.status !== 0) throw new Error((res.stderr || res.stdout || `resolveTargets failed (${res.status})`).trim())
+  return JSON.parse(res.stdout).targets
 }
 
 function assertOptionalDependencies(pkg, targets, version, label = 'package.json') {
-  const platformNames = targets.map((t) => t.name)
-  const optDeps = pkg?.optionalDependencies
-  if (!optDeps || typeof optDeps !== 'object' || Array.isArray(optDeps)) {
-    throw new Error(`${label}: missing optionalDependencies`)
-  }
-  if (
-    JSON.stringify(Object.keys(optDeps).sort()) !== JSON.stringify([...platformNames].sort()) ||
-    platformNames.some((p) => optDeps[p] !== version)
-  ) {
-    throw new Error(`${label}: optionalDependencies mismatch: ${JSON.stringify(optDeps)}`)
-  }
+  const payload = JSON.stringify({
+    optionalDependencies: pkg?.optionalDependencies ?? null,
+    platformPackages: targets.map((t) => t.name),
+    version,
+    label,
+  })
+  const res = runCheckHelper(['--validate-optional-deps'], { input: payload })
+  if (res.status !== 0) throw new Error((res.stderr || res.stdout || `${label}: optionalDependencies mismatch`).trim())
 }
 
 function inspectPackage(pkgJsonPath, { allowPrivate = false } = {}) {
@@ -138,13 +116,6 @@ function inspectPackage(pkgJsonPath, { allowPrivate = false } = {}) {
   return { private: isPrivate, version }
 }
 
-function readSpecVersion(runtimeLibPath = 'runtime/src/lib.rs') {
-  const text = fs.readFileSync(runtimeLibPath, 'utf8')
-  const match = /\bspec_version:\s*([0-9]+)\b/.exec(text)
-  if (!match) throw new Error(`Could not parse spec_version from ${runtimeLibPath}`)
-  return match[1]
-}
-
 const packageSpecsFor = (targets = EXPECTED_TARGETS) => [...targets, { name: '@bittensor/sdk', platformArchABI: null }]
 const sha256File = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
 function assertArraysEqual(actual, expected, label) {
@@ -156,7 +127,28 @@ function commitStagedFiles(stageOutDir, outDir, expectedFilenames) {
   const resolvedStage = fs.realpathSync(stageOutDir)
   const resolvedOut = fs.realpathSync(outDir)
   if (resolvedStage === resolvedOut) throw new Error('Stage directory must differ from output directory')
-  for (const name of new Set([...expectedFilenames, 'manifest.json'])) {
+  const keepNames = new Set([...expectedFilenames, 'manifest.json'])
+  // L14: remove stale `@bittensor/sdk` tarballs and prior manifest entries when reusing a staging
+  // output directory, while preserving truly unrelated files (e.g. `unrelated-0.0.1.tgz`).
+  const priorManifestPath = path.join(resolvedOut, 'manifest.json')
+  if (fs.existsSync(priorManifestPath)) {
+    try {
+      const prior = JSON.parse(fs.readFileSync(priorManifestPath, 'utf8'))
+      if (prior?.schema === 1 && Array.isArray(prior.packages)) {
+        for (const p of prior.packages) {
+          if (typeof p?.filename === 'string' && !p.filename.includes('/') && !p.filename.includes('\\') && !keepNames.has(p.filename)) {
+            fs.rmSync(path.join(resolvedOut, p.filename), { force: true })
+          }
+        }
+      }
+    } catch {}
+  }
+  for (const name of fs.readdirSync(resolvedOut)) {
+    if (/^bittensor-sdk-.*\.tgz$/.test(name) && !keepNames.has(name)) {
+      fs.rmSync(path.join(resolvedOut, name), { force: true })
+    }
+  }
+  for (const name of keepNames) {
     if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
       throw new Error(`Invalid staged output filename: ${JSON.stringify(name)}`)
     }
@@ -192,8 +184,8 @@ function createIsolatedNpmContext(registry, { prefix = 'bittensor-ts-npm-' } = {
   return { root, workDir, userConfig, globalConfig, env, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 
-const assertSafeTarball = (tgz) => JSON.parse(execFileSync('python3', [ARCHIVE_PY, 'inspect-tar', tgz], { encoding: 'utf8' }))
-const readTarballFile = (tgz, member) => execFileSync('python3', [ARCHIVE_PY, 'read-tar', tgz, member], { encoding: 'utf8' })
+const assertSafeTarball = (tgz) => JSON.parse(execFileSync('python3', [ARCHIVE_PY, 'inspect-tar', tgz], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER }))
+const readTarballFile = (tgz, member) => execFileSync('python3', [ARCHIVE_PY, 'read-tar', tgz, member], { encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
 const extractSafeTarball = (tgz, dest) => execFileSync('python3', [ARCHIVE_PY, 'extract-tar', tgz, dest], { stdio: 'inherit' })
 
 function stripSourceMapComments(distDir) {
@@ -229,12 +221,17 @@ function hardenNativeLoader(loaderPath, fromVersion, toVersion, targets = EXPECT
   fs.writeFileSync(loaderPath, source)
 }
 
-function verifyTarball(tarballPath, spec, version, { expectLicense = false, checkMainFiles = false, targets = EXPECTED_TARGETS } = {}) {
-  const base = path.basename(tarballPath), entries = assertSafeTarball(tarballPath), entrySet = new Set(entries)
+function verifyTarball(tarballPath, spec, version, { expectLicense = false, checkMainFiles = false, targets = EXPECTED_TARGETS, maxTarballBytes = MAX_TARBALL_BYTES } = {}) {
+  const base = path.basename(tarballPath)
+  const size = fs.statSync(tarballPath).size
+  if (size > maxTarballBytes) throw new Error(`${base}: tarball size ${size} exceeds limit (${maxTarballBytes} bytes)`)
+  const entries = assertSafeTarball(tarballPath), entrySet = new Set(entries)
   const pkg = JSON.parse(readTarballFile(tarballPath, 'package/package.json'))
   const platformNames = targets.map((t) => t.name)
   if (pkg.name !== spec.name || pkg.version !== version) throw new Error(`${base}: metadata ${pkg.name}@${pkg.version} != ${spec.name}@${version}`)
   if (pkg.private) throw new Error(`${base}: package must not have private: true`)
+  if ('tag' in pkg) throw new Error(`${base}: package.json must not declare top-level "tag"`)
+  if (pkg.scripts !== undefined) throw new Error(`${base}: published package.json must not contain scripts`)
   assertStrictPublishConfig(pkg, base)
   if (pkg.repository?.url !== EXPECTED_REPOSITORY_URL) throw new Error(`${base}: unexpected repository.url ${JSON.stringify(pkg.repository)}`)
   if (expectLicense && !entrySet.has('package/LICENSE')) throw new Error(`${base}: missing package/LICENSE`)
@@ -274,7 +271,7 @@ function verifyTarball(tarballPath, spec, version, { expectLicense = false, chec
 }
 
 function packDirectory(pkgDir, outDir) {
-  const stdout = execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], { cwd: pkgDir, encoding: 'utf8' })
+  const stdout = execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], { cwd: pkgDir, encoding: 'utf8', maxBuffer: MAX_EXEC_BUFFER })
   const parsed = JSON.parse(stdout)
   if (!Array.isArray(parsed) || parsed.length !== 1 || typeof parsed[0]?.filename !== 'string') {
     throw new Error(`Unexpected npm pack --json output from ${pkgDir}: ${stdout}`)
@@ -299,6 +296,7 @@ function verifyManifestAndTarballs(
   {
     expectedVersion = null, expectedManifestSha256 = null, expectedSourceCommit = null,
     expectLicense = false, targets = EXPECTED_TARGETS, skipTarballInspect = false, onlyPackage = null,
+    maxTarballBytes = MAX_TARBALL_BYTES,
   } = {},
 ) {
   if (skipTarballInspect && expectedManifestSha256 == null) {
@@ -320,6 +318,9 @@ function verifyManifestAndTarballs(
     throw new Error(`manifest.json sourceCommit ${manifest.sourceCommit ?? 'missing'} != expected ${expectedSourceCommit}`)
   }
   const specs = packageSpecsFor(targets)
+  if (onlyPackage != null && !specs.some((s) => s.name === onlyPackage)) {
+    throw new Error(`Unknown --only-package: ${onlyPackage}`)
+  }
   if (manifest.packages.some((p) => !p || typeof p !== 'object' || Array.isArray(p))) throw new Error('Invalid manifest.json package entry')
   assertArraysEqual(manifest.packages.map((p) => p.name), specs.map((s) => s.name), 'manifest.json package order')
   for (let i = 0; i < manifest.packages.length; i += 1) {
@@ -328,7 +329,7 @@ function verifyManifestAndTarballs(
     if (typeof entry.filename !== 'string' || !entry.filename || entry.filename.includes('/') || entry.filename.includes('\\') || entry.filename === '.' || entry.filename === '..') {
       throw new Error(`Invalid filename in manifest: ${JSON.stringify(entry.filename)}`)
     }
-    if (typeof entry.bytes !== 'number' || !Number.isInteger(entry.bytes) || entry.bytes < 0) {
+    if (typeof entry.bytes !== 'number' || !Number.isInteger(entry.bytes) || entry.bytes < 0 || entry.bytes > maxTarballBytes) {
       throw new Error(`Invalid bytes in manifest for ${entry.name}: ${JSON.stringify(entry.bytes)}`)
     }
     if (typeof entry.sha256 !== 'string' || !SHA256_RE.test(entry.sha256)) {
@@ -343,7 +344,7 @@ function verifyManifestAndTarballs(
     const sha = sha256File(tgzPath)
     if (entry.sha256 !== sha) throw new Error(`Checksum mismatch for ${entry.filename}: ${sha} != ${entry.sha256}`)
     if (!skipTarballInspect) {
-      verifyTarball(tgzPath, spec, manifest.version, { expectLicense, checkMainFiles: spec.name === '@bittensor/sdk', targets })
+      verifyTarball(tgzPath, spec, manifest.version, { expectLicense, checkMainFiles: spec.name === '@bittensor/sdk', targets, maxTarballBytes })
     }
   }
   return manifest
@@ -372,10 +373,6 @@ function runCli(argv) {
     console.log(JSON.stringify(inspectPackage(pkgPath, { allowPrivate })))
     return
   }
-  if (cmd === 'spec-version') {
-    console.log(readSpecVersion(rest[0] || 'runtime/src/lib.rs'))
-    return
-  }
   if (cmd === 'targets') {
     const idx = rest.indexOf('--package-json')
     const targets = resolveTargets(idx >= 0 ? rest[idx + 1] : null)
@@ -400,7 +397,7 @@ function runCli(argv) {
     })))
     return
   }
-  throw new Error('Usage: ts-dist-lib.cjs <semver|sha256|inspect-package|spec-version|targets|verify-manifest> ...')
+  throw new Error('Usage: ts-dist-lib.cjs <semver|sha256|inspect-package|targets|verify-manifest> ...')
 }
 
 if (require.main === module) {
@@ -409,10 +406,10 @@ if (require.main === module) {
 }
 
 module.exports = {
-  COMMIT_RE, EXPECTED_REPOSITORY_URL, EXPECTED_TARGETS, REQUIRED_MAIN_FILES, SHA256_RE,
+  COMMIT_RE, EXPECTED_REPOSITORY_URL, EXPECTED_TARGETS, MAX_TARBALL_BYTES, REQUIRED_MAIN_FILES, SHA256_RE,
   assertArraysEqual, assertOptionalDependencies, assertSafeTarball, assertStrictPublishConfig,
   collectErrorText, commitStagedFiles, compareSemver, createIsolatedNpmContext, extractSafeTarball,
   hardenNativeLoader, inspectPackage, isPrereleaseSemver, isSemverGte, isStableSemver, isStrictSemver,
-  packAndRecord, packDirectory, packageSpecsFor, parseStrictSemver, readSpecVersion, readTarballFile,
+  packAndRecord, packDirectory, packageSpecsFor, readTarballFile,
   resolveTargets, sha256File, stripSourceMapComments, verifyManifestAndTarballs, verifyTarball, writeManifest,
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Select an attested release-train `stable-ts-dist` artifact whose verified
-# manifest + tarballs match all already-published packages on npm (M3, M4, M5, L7, L28).
+# manifest + tarballs match all already-published packages on npm.
 
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,10 +23,7 @@ for aid in "${ids[@]}"; do
   if ! {
     gh_api "repos/$GITHUB_REPOSITORY/actions/artifacts/${aid}/zip" > "$cand/ts-dist.zip" \
       && python3 "$script_dir/ts-archive.py" extract-zip "$cand/ts-dist.zip" "$cand/dist" \
-      && gh attestation verify "$cand/dist/manifest.json" \
-           --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
-           --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-train.yml" \
-           --source-ref refs/heads/main --source-digest "$RELEASE_SHA" \
+      && verify_train_manifest_attestation "$cand/dist/manifest.json" "$RELEASE_SHA" \
       && node "$script_dir/ts-dist-lib.cjs" verify-manifest \
            --dist-dir "$cand/dist" --expected-version "$TS_VERSION" \
            --expected-source-commit "$RELEASE_SHA" --package-json "$PACKAGE_JSON" \
@@ -38,17 +35,19 @@ for aid in "${ids[@]}"; do
     continue
   fi
 
-  # L28: pin the just-verified manifest SHA-256 so check-ts-release.py skips redundant tarball decompression.
   cand_sha=$(node "$script_dir/ts-dist-lib.cjs" sha256 "$cand/dist/manifest.json")
+  check_args=(
+    --version "$TS_VERSION" --repository "$GITHUB_REPOSITORY" --environment mainnet
+    --package-json "$PACKAGE_JSON" --match-published-dir "$cand/dist"
+    --verified-manifest-sha256 "$cand_sha"
+    --wait-attempts "$wait_attempts" --wait-interval-seconds "$wait_interval"
+  )
+  [ -n "${GITHUB_REPOSITORY_ID:-}" ] && check_args+=(--repository-id "$GITHUB_REPOSITORY_ID")
+  [ -n "${JOB_DEADLINE:-}" ] && check_args+=(--deadline "$JOB_DEADLINE")
   match_rc=0
-  match_err=$(python3 "$script_dir/check-ts-release.py" \
-    --version "$TS_VERSION" --repository "$GITHUB_REPOSITORY" --environment mainnet \
-    --package-json "$PACKAGE_JSON" --match-published-dir "$cand/dist" \
-    --verified-manifest-sha256 "$cand_sha" \
-    --wait-attempts "$wait_attempts" --wait-interval-seconds "$wait_interval" 2>&1) || match_rc=$?
+  match_err=$(python3 "$script_dir/check-ts-release.py" "${check_args[@]}" 2>&1) || match_rc=$?
   [ -z "$match_err" ] || printf '%s\n' "$match_err" >&2
   if [ "$match_rc" -eq 0 ]; then
-    # L7: only mark selected after moving the verified distribution into place succeeds.
     rm -rf "$out_dir"
     mv "$cand/dist" "$out_dir"
     rm -rf "$cand"
@@ -68,7 +67,6 @@ for aid in "${ids[@]}"; do
 done
 
 if [ -z "$matched" ]; then
-  # M5: if any candidate could not be fetched/verified, the search is inconclusive -> exit 2 (retryable).
   if [ "$saw_fetch_or_verify_err" = "true" ]; then
     echo "::error::Artifact search was inconclusive because one or more candidate stable-ts-dist artifacts failed download/API/verification. Retry later or dispatch with rebuild_ts=true." >&2
     exit 2

@@ -956,7 +956,18 @@ jobs:
   #   - Trusted publisher configurations created after September 3, 2026
   #     default to stage-only unless **Allow npm publish** is checked, and
   #     newly created configs expire if unused for 2 days (per package, per
-  #     workflow, per environment).
+  #     workflow, per environment). Configure `release-train.yml` right before
+  #     the first publish so it activates within 2 days; for infrequently used
+  #     backup/standalone workflows (`watch-mainnet-release.yml`,
+  #     `publish-ts-stable.yml`), add or re-enable their npmjs.com row right
+  #     before dispatching a manual recovery or standalone publish if unused.
+  #   - Shared OIDC identity note: `publish-ts-on-enactment` shares
+  #     `environment: mainnet` with `publish-python-on-enactment` (and
+  #     `publish-ts-rc` shares `environment: testnet` with `publish-sdk-rc`) so
+  #     every train keeps a single human approval click on `mainnet`. The Python
+  #     jobs run only on protected `main` under that same approval and PyPI
+  #     trust boundary; separating npm into `mainnet-npm` with required
+  #     reviewers would add a second manual approval click per release.
   # ------------------------------------------------------------------
   stable-ts-plan:
     name: Plan stable TypeScript for this runtime
@@ -975,24 +986,22 @@ jobs:
       - name: Read spec_version
         id: spec
         run: |
-          spec=$(node .github/scripts/ts-dist-lib.cjs spec-version runtime/src/lib.rs)
+          spec=$(python3 .github/scripts/check-release-notes.py spec)
           echo "spec_version=$spec" >> "$GITHUB_OUTPUT"
       - name: Decide whether this runtime ships new TypeScript npm packages
         id: plan
         env:
           SPEC: ${{ steps.spec.outputs.spec_version }}
-          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
-          ENABLE_NPM_RC: ${{ vars.ENABLE_NPM_RC }}
+          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH == 'true' }}
+          ENABLE_NPM_RC: ${{ vars.ENABLE_NPM_RC == 'true' }}
         run: |
           set -euo pipefail
-          enable_npm_publish=$(printf '%s' "${ENABLE_NPM_PUBLISH:-}" | tr '[:upper:]' '[:lower:]')
-          enable_npm_rc=$(printf '%s' "${ENABLE_NPM_RC:-}" | tr '[:upper:]' '[:lower:]')
           pkg_info=$(node .github/scripts/ts-dist-lib.cjs inspect-package sdk/bittensor-ts/package.json --allow-private)
           is_private=$(jq -er '.private | tostring' <<<"$pkg_info")
           version=$(jq -r '.version' <<<"$pkg_info")
           needed=false
           rc_needed=false
-          if [ "$enable_npm_publish" != "true" ] && [ "$enable_npm_rc" != "true" ]; then
+          if [ "$ENABLE_NPM_PUBLISH" != "true" ] && [ "$ENABLE_NPM_RC" != "true" ]; then
             echo "ENABLE_NPM_PUBLISH and ENABLE_NPM_RC are not 'true'; skipping npm TS SDK build."
           elif [ "$is_private" = "true" ]; then
             echo "::warning::sdk/bittensor-ts/package.json is private; skipping npm TS SDK build."
@@ -1005,6 +1014,7 @@ jobs:
             elif python3 .github/scripts/check-ts-release.py \
                 --version "$version" \
                 --repository "$GITHUB_REPOSITORY" \
+                --repository-id "$GITHUB_REPOSITORY_ID" \
                 --environment mainnet \
                 --expected-tag latest \
                 --package-json sdk/bittensor-ts/package.json \
@@ -1013,8 +1023,8 @@ jobs:
             else
               status=$?
               [ "$status" -eq 1 ] || exit "$status"
-              [ "$enable_npm_publish" = "true" ] && needed=true
-              if [ "$enable_npm_rc" = "true" ]; then
+              [ "$ENABLE_NPM_PUBLISH" = "true" ] && needed=true
+              if [ "$ENABLE_NPM_RC" = "true" ]; then
                 # Never ship an RC on `next` if any package already exists at this base version
                 # or already has a strictly newer stable version on `latest` (M1).
                 rc_status=0
@@ -1932,6 +1942,7 @@ jobs:
           if python3 .github/scripts/check-ts-release.py \
               --version "$version" \
               --repository "$GITHUB_REPOSITORY" \
+              --repository-id "$GITHUB_REPOSITORY_ID" \
               --environment mainnet \
               --expected-tag latest \
               --package-json sdk/bittensor-ts/package.json \
@@ -1953,6 +1964,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUILD_JOB: Attest the stable TypeScript SDK distribution
+          SPEC: ${{ needs.build.outputs.spec_version }}
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
         run: |
           set -euo pipefail
@@ -1979,8 +1991,9 @@ jobs:
                   echo "::error::$BUILD_JOB was skipped because upstream TS build job(s) failed ($failed_upstream). Failing so the watcher retry handoff dispatches."
                   exit 1
                 fi
-                echo "::warning::$BUILD_JOB was skipped in this run (for example, spec was already live when stable-ts-plan ran or ENABLE_NPM_PUBLISH was toggled mid-run). Dispatching watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true) to recover cleanly."
-                gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry_target=ts -f force_ts_retry=true
+                echo "::warning::$BUILD_JOB was skipped in this run (for example, spec was already live when stable-ts-plan ran or ENABLE_NPM_PUBLISH was toggled mid-run). Dispatching watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=$SPEC) to recover cleanly."
+                gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+                  -f retry_target=ts -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
                 echo "ready=false" >> "$GITHUB_OUTPUT"
                 exit 0
                 ;;
@@ -2025,12 +2038,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh attestation verify ts-dist/manifest.json \
-            --repo "$GITHUB_REPOSITORY" \
-            --deny-self-hosted-runners \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-train.yml" \
-            --source-ref refs/heads/main \
-            --source-digest "$GITHUB_SHA"
+          .github/scripts/gh-api-retry.sh --verify-manifest-attestation ts-dist/manifest.json "$GITHUB_SHA"
           echo "manifest_sha256=$(sha256sum ts-dist/manifest.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
       - name: Acquire npm publish turn
@@ -2070,6 +2078,7 @@ jobs:
           SOURCE_COMMIT: ${{ github.sha }}
           PACKAGE_JSON: sdk/bittensor-ts/package.json
           JOB_DEADLINE: ${{ steps.budget.outputs.job_deadline }}
+          ALLOW_SUPERSEDED: "true"
           NPM_ENV: mainnet
           NPM_TAG: latest
         run: .github/scripts/publish-and-verify-ts.sh
@@ -2080,8 +2089,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SPEC: ${{ needs.build.outputs.spec_version }}
         run: |
-          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry_target=ts -f force_ts_retry=true
-          echo "::error::The stable TypeScript npm upload failed after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true), which asks for one mainnet approval to retry it."
+          gh workflow run watch-mainnet-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f retry_target=ts -f force_ts_retry=true -f target_sha="$GITHUB_SHA" -f target_spec="$SPEC"
+          echo "::error::The stable TypeScript npm upload failed after spec ${SPEC} went live. Dispatched watch-mainnet-release.yml (retry_target=ts, force_ts_retry=true, target_spec=${SPEC}), which asks for one mainnet approval to retry it."
 
   deploy-docs-on-enactment:
     name: Deploy production docs once mainnet runs this upgrade

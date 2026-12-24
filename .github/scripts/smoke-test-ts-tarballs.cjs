@@ -17,6 +17,7 @@ const path = require('node:path')
 const { execFileSync, spawn } = require('node:child_process')
 const { parseArgs } = require('node:util')
 const {
+  EXPECTED_TARGETS,
   createIsolatedNpmContext,
   extractSafeTarball,
   packDirectory,
@@ -232,7 +233,9 @@ async function runAutoOptionalDependencyTest(distDir, manifest, platformAbi, stu
     assert.deepEqual(findNodeFiles(path.join(scopeDir, 'sdk')), [])
     assert.ok(fs.existsSync(path.join(scopeDir, `sdk-${platformAbi}`, `bittensor_sdk.${platformAbi}.node`)))
     if (!stubExternalDeps) {
-      const expectPq = platformAbi !== 'darwin-x64'
+      const targetMeta = EXPECTED_TARGETS.find((t) => t.platformArchABI === platformAbi)
+      if (!targetMeta) throw new Error(`Unknown platform ABI: ${platformAbi}`)
+      const expectPq = Boolean(targetMeta.pqProver)
       const cleanNodeEnv = { ...process.env }
       delete cleanNodeEnv.NAPI_RS_ENFORCE_VERSION_CHECK
       execFileSync(process.execPath, ['-e', `
@@ -287,7 +290,9 @@ async function main() {
   if (!platformEntry || !mainEntry) throw new Error(`manifest.json missing @bittensor/sdk or ${platformAbi}`)
 
   const browserLib = require(resolveSdkScript(args['esbuild-from'], 'browser-smoke-lib.cjs'))
-  const expectPq = platformAbi !== 'darwin-x64'
+  const targetMeta = EXPECTED_TARGETS.find((t) => t.platformArchABI === platformAbi)
+  if (!targetMeta) throw new Error(`Unknown platform ABI: ${platformAbi}`)
+  const expectPq = Boolean(targetMeta.pqProver)
   const opaqueMetadataHex = browserLib.goldenOpaqueMetadataHex(path.resolve(args['golden-json']))
   const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-ts-tarball-smoke-'))
   const cleanNodeEnv = { ...process.env }
