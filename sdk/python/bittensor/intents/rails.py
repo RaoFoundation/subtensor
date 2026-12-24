@@ -174,7 +174,8 @@ class SwapPool(Intent):
     ) -> IntentPreflight:
         preview = await super().preflight(substrate, dispatch_origin, fee_payer, call=call)
         quote = await self._quote(substrate)
-        minimum = _less(quote, self.rate_tolerance)
+        sent = _sent_min_out(call)
+        minimum = _less(quote, self.rate_tolerance) if sent is None else sent
         preview.facts = [
             ("receive", f"~{self._out_text(quote)}"),
             ("minimum", self._out_text(minimum)),
@@ -190,6 +191,12 @@ class SwapPool(Intent):
             else format(Balance.from_rao(minimum).decimal, "f"),
         }
         return preview
+
+    async def blocks(self, substrate, signer_address: str) -> list[str]:
+        # The chain refuses a swap while the pool is stopped; its quote does not say so.
+        if not await substrate.query(*st.LiquidityBook.Enabled):
+            return ["the pool is disabled"]
+        return []
 
     def summary(self) -> str:
         sold = str(self.amount) if self.sell == TAO else f"{self.amount} tUSD"
@@ -211,9 +218,13 @@ class AddPoolLiquidity(Intent):
     The pool is a Liquidity Book: each bin holds liquidity at one price. The
     tUSD goes evenly into the ``bins`` bins below the price, and the TAO
     evenly into the ``bins`` bins above it, so both sides earn the swap fees
-    as the price moves through them. Fails if the price moved more than
-    ``bins`` bins before the deposit lands. The first deposit of the pool
-    opens it at the oracle's price; root makes it.
+    as the price moves through them. Fails if the price moved at all before
+    the deposit lands: the bins are placed about the price that was read, and
+    a TAO bin that the price reached would take the wrong side. The first
+    deposit of the pool opens it at the oracle's price; any account may make
+    it, with a raw ``LiquidityBook.add_liquidity`` call, since this intent
+    places its bins about a price that the pool does not have yet. Each bin
+    must be worth at least $10 (``MIN_BIN_VALUE``).
     """
 
     op = "add_pool_liquidity"
@@ -248,10 +259,13 @@ class AddPoolLiquidity(Intent):
     async def build(self, substrate, wallet: Any):
         active = int(await substrate.query(*st.LiquidityBook.ActiveId) or 0)
         if not active:
-            raise BittensorError("the pool is empty: its first deposit opens it, and root makes it")
+            raise BittensorError(
+                "the pool is empty: its first deposit opens it at the oracle's price; "
+                "make it with a raw LiquidityBook.add_liquidity call"
+            )
         return await substrate.compose(
             calls.LiquidityBook.add_liquidity(
-                bins=self._deposits(active), expected_active=active, max_drift=self.bins
+                bins=self._deposits(active), expected_active=active, max_drift=0
             )
         )
 
@@ -261,6 +275,16 @@ class AddPoolLiquidity(Intent):
             return ["the pool is disabled"]
         if tusd_units(self.amount_tusd) > held:
             return [f"the account holds {_tusd_text(held)}"]
+        # The chain refuses a bin worth less than $10, at the lower of its price and the
+        # market's: TAO above the price is worth the market's price.
+        tusd_bin = tusd_units(self.amount_tusd) // self.bins
+        if 0 < tusd_bin < MIN_BIN_VALUE:
+            return [f"each tUSD bin would hold {_tusd_text(tusd_bin)}: a bin needs $10"]
+        price = await substrate.runtime_call(*LiquidityBookApi.spot_price, [])
+        tao_bin = self.amount_tao.rao // self.bins
+        worth = tao_bin * int(price) // 10**9 if price is not None else None
+        if worth is not None and tao_bin and worth < MIN_BIN_VALUE:
+            return [f"each TAO bin would be worth {_tusd_text(worth)}: a bin needs $10"]
         return []
 
     def summary(self) -> str:
@@ -276,8 +300,25 @@ class AddPoolLiquidity(Intent):
         return self.amount_tao
 
 
+def _sent_min_out(call) -> Optional[int]:
+    """The `min_out` that a composed call carries, if it can be read: the preview shows
+    what the transaction will hold, not a second quote's minimum."""
+    value = getattr(call, "value", call)
+    if not isinstance(value, dict):
+        return None
+    for arg in value.get("call_args") or []:
+        if isinstance(arg, dict) and arg.get("name") == "min_out":
+            try:
+                return int(arg["value"])
+            except (TypeError, ValueError, KeyError):
+                return None
+    return None
+
+
 # The virtual shares of every bin of the pool: a bin pays out as if they were held too.
 VIRTUAL_SHARES = 1_000_000
+# The least a position in a bin is worth, in tUSD units (`pallet_liquidity_book::MIN_BIN_VALUE`).
+MIN_BIN_VALUE = 10_000_000_000
 
 
 @register
@@ -386,7 +427,8 @@ class BridgeOut(Intent):
     Pays ``amount`` of ``pay_with`` (``tusd`` or ``tao``) and has the bridge
     deliver ``receive`` to ``to_address`` on its chain: ``stable`` (the
     stablecoin the bridge locked, one for one against tUSD), ``tao``
-    (canonical TAO, one for one against TAO the hub reserves), ``alpha`` (the
+    (sTAO, a share of the TAO vault that grows with its root yield: worth
+    more than one TAO once the vault has earned), ``alpha`` (the
     alpha token of ``netuid``, a share of the stake the hub holds at the
     subnet's index hotkey) or ``basket`` (the token of the validator basket
     ``basket``, a share of TAO staked on root at the basket's validators). TAO
@@ -508,7 +550,8 @@ class BridgeOut(Intent):
         except BittensorError as error:
             preview.blocks.append(f"the hub would refuse this payment: {error}")
             return preview
-        minimum = _less(quote, self.rate_tolerance)
+        sent = _sent_min_out(call)
+        minimum = _less(quote, self.rate_tolerance) if sent is None else sent
         preview.facts = [
             ("receive", f"~{self._out_text(quote)}"),
             ("minimum", self._out_text(minimum)),

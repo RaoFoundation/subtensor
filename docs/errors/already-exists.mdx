@@ -27,6 +27,7 @@ The exact chain error names (from the extrinsic receipt) that classify to `alrea
 | [`AlreadyFinalized`](/docs/errors/chain/AlreadyFinalized) | The crowdloan's `finalized` flag is already true, so withdraw, finalize, refund, dissolve, and the update calls are all rejected. Check the `finalized` field of the `Crowdloans` entry for the given `crowdloan_id`. |
 | [`AlreadyFinalizing`](/docs/errors/chain/AlreadyFinalizing) | A `finalize` call was made while another finalization is still in progress, i.e. the dispatched call from a previous finalize has not cleared. Check that the `CurrentCrowdloanId` storage value is empty before retrying. |
 | [`AlreadyNoted`](/docs/errors/chain/AlreadyNoted) | The preimage for this hash has already been noted on-chain, so `note_preimage` has nothing to add. Check `RequestStatusFor` (or legacy `StatusFor`) for the hash before submitting the bytes again. |
+| [`AlreadyRetired`](/docs/errors/chain/AlreadyRetired) | These epochs are retired already: a retirement only reaches above the last one. |
 | [`AlreadyStarted`](/docs/errors/chain/AlreadyStarted) | The bridge was started already: its portal takes orders. Nothing changed. |
 | [`AlreadyStored`](/docs/errors/chain/AlreadyStored) | The call data supplied for storage is already stored on-chain for this multisig operation. Check whether the call bytes were previously stored for this call hash before submitting them again. |
 | [`AuthorityExists`](/docs/errors/chain/AuthorityExists) | That bridge key is a bridge validator already. Nothing changed. |

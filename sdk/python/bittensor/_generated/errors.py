@@ -575,6 +575,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (38, 14): ErrorInfo('LiquidityBook', 'InvalidCaps', ''),
     (38, 15): ErrorInfo('LiquidityBook', 'Overflow', ''),
     (38, 16): ErrorInfo('LiquidityBook', 'NoProtocolShares', 'The protocol holds no shares in the bin.'),
+    (38, 17): ErrorInfo('LiquidityBook', 'TooFarFromPrice', 'The bin is further from the price than a deposit may be ([`Pallet::max_deposit_distance`]).'),
     (39, 0): ErrorInfo('Rails', 'Paused', 'The hub is paused.'),
     (39, 1): ErrorInfo('Rails', 'UnknownPortal', 'No bridge has this portal on this domain.'),
     (39, 2): ErrorInfo('Rails', 'BridgeDisabled', 'The bridge is unknown or disabled.'),

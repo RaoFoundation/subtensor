@@ -1,5 +1,5 @@
 import { chainErrorFromDispatch } from '../chain-errors'
-import { tusdFromUnits, tusdUnits } from '../rails'
+import { VIRTUAL_SHARES, tusdFromUnits, tusdUnits } from '../rails'
 import { Balance } from '../balance'
 import type { ScaleValue } from '../types'
 import { type ReadView, type ReadDescriptor, integer, num, utf8Text } from './base'
@@ -79,7 +79,9 @@ async function positions(view: ReadView, coldkey: string): Promise<Array<{ bin: 
     const bin = num(lastKey(key))
     const record = await view.query(book('Bins'), [bin])
     const total = record ? integer(record.shares) : 0n
-    out.push({ bin, shares, tao: total ? integer(record.tao) * shares / total : 0n, tusd: total ? integer(record.tusd) * shares / total : 0n })
+    // The bin pays out as if its virtual shares were held too, as the chain does.
+    const all = total + VIRTUAL_SHARES
+    out.push({ bin, shares, tao: total ? integer(record.tao) * shares / all : 0n, tusd: total ? integer(record.tusd) * shares / all : 0n })
   }
   return out.sort((a, b) => a.bin - b.bin)
 }

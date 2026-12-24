@@ -620,6 +620,40 @@ fn a_lower_threshold_releases_an_order_that_waits() {
     });
 }
 
+/// A skipped order leaves nothing behind: its votes, voters and bodies go with it.
+#[test]
+fn a_skipped_order_leaves_no_votes_behind() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Rails::add_bridge_authority(
+            RuntimeOrigin::root(),
+            validator(1)
+        ));
+        assert_ok!(Rails::set_bridge_threshold(RuntimeOrigin::root(), 2));
+        let one = order(
+            SpokeAsset::Stable,
+            UNIT,
+            Destination::NativeTusd { to: ALICE },
+        );
+        assert_ok!(attest(
+            0,
+            Attestation::Order {
+                bridge: BASE,
+                nonce: 0,
+                body: wire::encode_order(&one).try_into().unwrap(),
+            }
+        ));
+        assert_eq!(crate::OrderVotes::<Test>::iter_prefix((BASE, 0)).count(), 1);
+        assert_ok!(Rails::skip_order(RuntimeOrigin::root(), BASE, 0));
+        assert_eq!(crate::OrderVotes::<Test>::iter_prefix((BASE, 0)).count(), 0);
+        assert_eq!(
+            crate::OrderBodies::<Test>::iter_prefix((BASE, 0)).count(),
+            0
+        );
+        assert!(crate::OrderVoters::<Test>::get(BASE, 0).is_empty());
+        assert!(crate::ReadyOrders::<Test>::get(BASE, 0).is_none());
+    });
+}
+
 /// The last validator stays: no set would sign the message that removes it.
 #[test]
 fn the_last_validator_cannot_be_removed() {

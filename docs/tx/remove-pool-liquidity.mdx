@@ -13,7 +13,7 @@ the bins now give, less `rate_tolerance`.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.remove_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L503-L513) |
+| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.remove_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L519-L529) |
 
 ## Parameters
 
@@ -61,7 +61,7 @@ result = sub.execute_tool("remove_pool_liquidity", {...}, wallet)
 
 ## On-chain implementation
 
-`LiquidityBook.remove_liquidity` — [`pallets/liquidity-book/src/lib.rs#L505`](/code/pallets/liquidity-book/src/lib.rs#L503-L513):
+`LiquidityBook.remove_liquidity` — [`pallets/liquidity-book/src/lib.rs#L521`](/code/pallets/liquidity-book/src/lib.rs#L519-L529):
 
 ```rust
 #[pallet::call_index(1)]
@@ -77,6 +77,6 @@ pub fn remove_liquidity(
 }
 ```
 
-Delegates to [`do_remove_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L956).
+Delegates to [`do_remove_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L1091).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

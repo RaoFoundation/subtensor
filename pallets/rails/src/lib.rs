@@ -1446,6 +1446,8 @@ pub mod pallet {
             );
             // The portal used an order slot for the order. No answer needs its room.
             NextOrder::<T>::insert(bridge, nonce.saturating_add(1));
+            // What the validators sent for it would otherwise stay: no order settles it.
+            Self::forget_order(bridge, nonce);
             Self::record(bridge, nonce, Outcome::Skipped);
             Ok(())
         }

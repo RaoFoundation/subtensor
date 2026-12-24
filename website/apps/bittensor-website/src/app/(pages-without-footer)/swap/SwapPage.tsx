@@ -258,7 +258,9 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         tradeAccount,
         amountText,
         tradeSymbol,
-        payoutCoin || 1,
+        // Zero is the coin that the wallet chose at the vault, or the vault's first:
+        // a sale names no other coin unless the person picked one.
+        payoutCoin,
       ),
     [
       mode,
@@ -1040,6 +1042,13 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           config,
         })
       : null;
+
+  // A refreshed quote that the hub refuses leaves nothing to review: back to the form,
+  // which shows why, rather than an empty page.
+  const reviewGone = screen === 'review' && review === null && busy === null;
+  useEffect(() => {
+    if (reviewGone) setScreen('form');
+  }, [reviewGone]);
 
   return (
     <div className={styles.page}>

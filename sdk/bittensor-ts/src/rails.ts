@@ -38,7 +38,9 @@ function less(amount: bigint, tolerance: number): bigint {
   return amount * keep / 1_000_000_000_000n
 }
 /** The virtual shares of every bin of the pool. */
-const VIRTUAL_SHARES = 1_000_000n
+export const VIRTUAL_SHARES = 1_000_000n
+/** The least a position in a bin is worth, in tUSD units (`pallet_liquidity_book::MIN_BIN_VALUE`). */
+const MIN_BIN_VALUE = 10_000_000_000n
 const tusdText = (units: bigint) => `${tusdFromUnits(units)} tUSD`
 const integerOf = (value: unknown): bigint => value == null ? 0n : BigInt(value as bigint | number | string)
 
@@ -141,22 +143,27 @@ export async function prepareRailsIntent(op: string, args: Record<string, any>, 
       plan.spendRao = sellsTao ? amount : 'unbounded'
       const show = (units: bigint) => sellsTao ? tusdFromUnits(units) : Balance.fromRao(units).taoString
       plan.preview = { receive: show(received), minimum: show(minimum) }
+      // The chain refuses a swap while the pool is stopped; its quote does not say so.
+      if (!await query('LiquidityBook', 'Enabled')) plan.violations.push('the pool is disabled')
       break
     }
     case 'add_pool_liquidity': {
       const tao = positive(args.amount_tao, op, true), tusd = positive(args.amount_tusd, op), n = Number(args.bins)
       const active = Number(integerOf(await query('LiquidityBook', 'ActiveId')))
-      if (!active) throw new Error('the pool is empty: its first deposit opens it, and root makes it')
+      if (!active) throw new Error("the pool is empty: its first deposit opens it at the oracle's price; make it with a raw LiquidityBook.add_liquidity call")
       const share = (total: bigint, i: number) => total / BigInt(n) + (BigInt(i) < total % BigInt(n) ? 1n : 0n)
       const bins = [
         ...Array.from({ length: n }, (_, i) => ({ id: active - n + i, tao: 0n, tusd: share(tusd, i) })),
         ...Array.from({ length: n }, (_, i) => ({ id: active + 1 + i, tao: share(tao, i), tusd: 0n })),
       ].filter(bin => bin.tao || bin.tusd)
-      plan.call = { pallet: 'LiquidityBook', call: 'add_liquidity', params: { bins, expected_active: active, max_drift: n } }
+      plan.call = { pallet: 'LiquidityBook', call: 'add_liquidity', params: { bins, expected_active: active, max_drift: 0 } }
       // tUSD leaves the signer too: a TAO spend cap cannot bound it.
       plan.spendRao = tusd ? 'unbounded' : tao
       if (!await query('LiquidityBook', 'Enabled')) plan.violations.push('the pool is disabled')
       else await holds(context.coldkey, tusd)
+      // The chain refuses a bin worth less than $10; TAO above the price counts at the
+      // market's price, which the planner does not read: the tUSD side is checked here.
+      if (tusd && tusd / BigInt(n) < MIN_BIN_VALUE) plan.violations.push(`each tUSD bin would hold ${tusdText(tusd / BigInt(n))}: a bin needs $10`)
       break
     }
     case 'remove_pool_liquidity': {

@@ -204,7 +204,11 @@ impl<T: Config> Pallet<T> {
                     hotkeys.push(hotkey.clone());
                 }
             });
-            // The children that a squatter gave the hotkey: the index sets its own.
+        }
+        // The children that a squatter gave the hotkey: the index sets its own. Also when
+        // the owner has the hotkey already, as after a swap of the squatter's coldkey into
+        // the vault: until the index is open, no child of the hotkey is the index's.
+        if taken || !open {
             Self::clear_index_children(hotkey);
         }
         // What a squatter left before the upgrade, even for the owner that has the hotkey
@@ -231,8 +235,14 @@ impl<T: Config> Pallet<T> {
             ChildKeys::<T>::iter_prefix(hotkey).collect();
         for (netuid, children) in given {
             for (_, child) in children {
-                ParentKeys::<T>::mutate(&child, netuid, |parents| {
-                    parents.retain(|(_, parent)| parent != hotkey)
+                // A child left with no parent keeps no empty row.
+                ParentKeys::<T>::mutate_exists(&child, netuid, |parents| {
+                    if let Some(list) = parents {
+                        list.retain(|(_, parent)| parent != hotkey);
+                        if list.is_empty() {
+                            *parents = None;
+                        }
+                    }
                 });
             }
             ChildKeys::<T>::remove(hotkey, netuid);

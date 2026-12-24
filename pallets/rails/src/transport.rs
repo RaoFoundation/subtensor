@@ -563,12 +563,18 @@ impl<T: Config> Pallet<T> {
         })
         .is_ok();
         if settled {
-            ReadyOrders::<T>::remove(bridge, nonce);
-            let _ = OrderVotes::<T>::clear_prefix((bridge, nonce), MAX_AUTHORITIES, None);
-            let _ = OrderBodies::<T>::clear_prefix((bridge, nonce), MAX_AUTHORITIES, None);
-            OrderVoters::<T>::remove(bridge, nonce);
+            Self::forget_order(bridge, nonce);
         }
         settled
+    }
+
+    /// Drops what the bridge validators sent for order `nonce` of `bridge`: its votes,
+    /// voters and bodies, and its place among the ready orders.
+    pub(crate) fn forget_order(bridge: BridgeId, nonce: u64) {
+        ReadyOrders::<T>::remove(bridge, nonce);
+        let _ = OrderVotes::<T>::clear_prefix((bridge, nonce), MAX_AUTHORITIES, None);
+        let _ = OrderBodies::<T>::clear_prefix((bridge, nonce), MAX_AUTHORITIES, None);
+        OrderVoters::<T>::remove(bridge, nonce);
     }
 
     /// Takes `order`, the next of `bridge`, settles it and keeps its receipt.

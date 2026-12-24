@@ -1155,6 +1155,13 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
             | "set_short_params"
             | "set_long_params"
             | "set_lending_params"
+            // The rails' canonical pool and tUSD belong to no subnet, and an exit leaves
+            // the chain: a subnet allowlist alone does not allow them.
+            | "transfer_tusd"
+            | "swap_pool"
+            | "add_pool_liquidity"
+            | "remove_pool_liquidity"
+            | "bridge_out"
     ) || op.contains("coldkey_swap")
         || op.contains("crowdloan")
         || op.contains("proxy");
@@ -1191,6 +1198,8 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
                 | "open_buy_long"
                 | "close_long"
                 | "open_short_with_root_stake"
+                // tUSD leaves the signer: a TAO spend cap cannot bound it.
+                | "transfer_tusd"
         )
         || (op == "burned_register" && args["max_burn_tao"].is_null())
         || (op == "open_short" && args["collateral"].is_null());
@@ -1720,6 +1729,29 @@ mod tests {
             evaluate(
                 "transaction.intent_metadata",
                 json!({"op":"transfer_stake","args":{"origin_netuid":2,"dest_netuid":3}})
+            )?["spend_rao"],
+            "unbounded"
+        );
+        // The rails' pool, tUSD and exits are global: a subnet allowlist does not pass them.
+        for op in [
+            "transfer_tusd",
+            "swap_pool",
+            "add_pool_liquidity",
+            "remove_pool_liquidity",
+            "bridge_out",
+        ] {
+            let metadata = evaluate("transaction.intent_metadata", json!({"op":op,"args":{}}))?;
+            assert_eq!(metadata["global"], true, "{op}");
+            let checked = evaluate(
+                "transaction.intent_policy",
+                json!({"allowed_netuids":[1],"global":true,"netuids":[]}),
+            )?;
+            assert_eq!(checked["violations"][0]["code"], "global", "{op}");
+        }
+        assert_eq!(
+            evaluate(
+                "transaction.intent_metadata",
+                json!({"op":"transfer_tusd","args":{}})
             )?["spend_rao"],
             "unbounded"
         );

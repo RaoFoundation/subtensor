@@ -146,6 +146,8 @@ function sample(tool) {
     case 'set_long_params': args.dump_cover_bps = 5000; break
     case 'set_lending_params': args.apr_bps = 500; break
     case 'swap_pool': args.sell = 'tao'; break
+    // A bin needs $10: the sample's tUSD covers every bin.
+    case 'add_pool_liquidity': args.amount_tusd = '10'; args.bins = 1; break
     case 'bridge_out': args.pay_with = 'tao'; args.receive = 'tao'; args.to_address = '0x' + '11'.repeat(20); break
     case 'set_weights': case 'commit_weights': case 'reveal_weights': args.uids = [0, 1]; args.weights = [0.5, 1]; if (tool.name === 'reveal_weights') args.salt = [1, 2]; break
   }

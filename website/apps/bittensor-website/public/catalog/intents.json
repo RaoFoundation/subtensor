@@ -72,7 +72,7 @@
   {
     "name": "add_pool_liquidity",
     "summary": "Add TAO and tUSD to the canonical pool, spread over bins around the price.",
-    "description": "Add TAO and tUSD to the canonical pool, spread over bins around the price.\n\nThe pool is a Liquidity Book: each bin holds liquidity at one price. The\ntUSD goes evenly into the `bins` bins below the price, and the TAO\nevenly into the `bins` bins above it, so both sides earn the swap fees\nas the price moves through them. Fails if the price moved more than\n`bins` bins before the deposit lands. The first deposit of the pool\nopens it at the oracle's price; root makes it.",
+    "description": "Add TAO and tUSD to the canonical pool, spread over bins around the price.\n\nThe pool is a Liquidity Book: each bin holds liquidity at one price. The\ntUSD goes evenly into the `bins` bins below the price, and the TAO\nevenly into the `bins` bins above it, so both sides earn the swap fees\nas the price moves through them. Fails if the price moved at all before\nthe deposit lands: the bins are placed about the price that was read, and\na TAO bin that the price reached would take the wrong side. The first\ndeposit of the pool opens it at the oracle's price; any account may make\nit, with a raw `LiquidityBook.add_liquidity` call, since this intent\nplaces its bins about a price that the pool does not have yet. Each bin\nmust be worth at least $10 (`MIN_BIN_VALUE`).",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -131,9 +131,9 @@
         "pallet": "LiquidityBook",
         "call": "add_liquidity",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 491,
-        "end_line": 499,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L489-L499",
+        "line": 507,
+        "end_line": 515,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L505-L515",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       }
     ]
@@ -596,7 +596,7 @@
   {
     "name": "bridge_out",
     "summary": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.",
-    "description": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.\n\nPays `amount` of `pay_with` (`tusd` or `tao`) and has the bridge\ndeliver `receive` to `to_address` on its chain: `stable` (the\nstablecoin the bridge locked, one for one against tUSD), `tao`\n(canonical TAO, one for one against TAO the hub reserves), `alpha` (the\nalpha token of `netuid`, a share of the stake the hub holds at the\nsubnet's index hotkey) or `basket` (the token of the validator basket\n`basket`, a share of TAO staked on root at the basket's validators). TAO\nand tUSD trade through the canonical pool on\nthe way when the route needs it. The payment settles in this extrinsic or\nfails as a whole; the asset arrives on the other chain once the bridge has\nrelayed the hub's message, usually within a minute. A bridge releases only\nthe stablecoin it brought in. Fails rather than delivering less than the\ncurrent quote less `rate_tolerance`. With `stable`, `coin` names the\nstablecoin by its place in the vault's list (1 is the first); 0 pays in the\ncoin that the recipient chose at the vault. The bridge takes no fee: the\nprotocol pays to deliver the hub's message. A plan's `preview` holds the\nquote as `receive` and `minimum`, in units of the delivered asset.",
+    "description": "Pay TAO or tUSD on Bittensor for an asset delivered on another chain.\n\nPays `amount` of `pay_with` (`tusd` or `tao`) and has the bridge\ndeliver `receive` to `to_address` on its chain: `stable` (the\nstablecoin the bridge locked, one for one against tUSD), `tao`\n(sTAO, a share of the TAO vault that grows with its root yield: worth\nmore than one TAO once the vault has earned), `alpha` (the\nalpha token of `netuid`, a share of the stake the hub holds at the\nsubnet's index hotkey) or `basket` (the token of the validator basket\n`basket`, a share of TAO staked on root at the basket's validators). TAO\nand tUSD trade through the canonical pool on\nthe way when the route needs it. The payment settles in this extrinsic or\nfails as a whole; the asset arrives on the other chain once the bridge has\nrelayed the hub's message, usually within a minute. A bridge releases only\nthe stablecoin it brought in. Fails rather than delivering less than the\ncurrent quote less `rate_tolerance`. With `stable`, `coin` names the\nstablecoin by its place in the vault's list (1 is the first); 0 pays in the\ncoin that the recipient chose at the vault. The bridge takes no fee: the\nprotocol pays to deliver the hub's message. A plan's `preview` holds the\nquote as `receive` and `minimum`, in units of the delivered asset.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -673,9 +673,9 @@
         "pallet": "Rails",
         "call": "bridge_out",
         "path": "pallets/rails/src/lib.rs",
-        "line": 1243,
-        "end_line": 1265,
-        "url": "/code/pallets/rails/src/lib.rs#L1241-L1265",
+        "line": 1282,
+        "end_line": 1304,
+        "url": "/code/pallets/rails/src/lib.rs#L1280-L1304",
         "raw_url": "/code/raw/pallets/rails/src/lib.rs"
       }
     ]
@@ -3774,9 +3774,9 @@
         "pallet": "LiquidityBook",
         "call": "remove_liquidity",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 505,
-        "end_line": 513,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L503-L513",
+        "line": 521,
+        "end_line": 529,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L519-L529",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       }
     ]
@@ -7368,18 +7368,18 @@
         "pallet": "LiquidityBook",
         "call": "swap_tusd_for_tao",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 518,
-        "end_line": 525,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L516-L525",
+        "line": 534,
+        "end_line": 541,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L532-L541",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       },
       {
         "pallet": "LiquidityBook",
         "call": "swap_tao_for_tusd",
         "path": "pallets/liquidity-book/src/lib.rs",
-        "line": 530,
-        "end_line": 537,
-        "url": "/code/pallets/liquidity-book/src/lib.rs#L528-L537",
+        "line": 546,
+        "end_line": 553,
+        "url": "/code/pallets/liquidity-book/src/lib.rs#L544-L553",
         "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
       }
     ]
@@ -7841,9 +7841,9 @@
         "pallet": "Tusd",
         "call": "transfer",
         "path": "pallets/tusd/src/lib.rs",
-        "line": 215,
-        "end_line": 223,
-        "url": "/code/pallets/tusd/src/lib.rs#L213-L223",
+        "line": 216,
+        "end_line": 224,
+        "url": "/code/pallets/tusd/src/lib.rs#L214-L224",
         "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
       }
     ]

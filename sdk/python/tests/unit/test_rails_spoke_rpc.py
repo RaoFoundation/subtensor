@@ -47,3 +47,14 @@ def test_the_least_accepted_is_exact_for_large_quotes():
     quote = 123_456_789_012_345_678_901
     assert bridge._min_out(quote, 0.05) == quote * 950_000 // 1_000_000
     assert bridge._min_out(quote, 0.0) == quote
+
+
+def test_the_preview_shows_the_minimum_that_the_call_carries():
+    from bittensor.intents.rails import _sent_min_out
+
+    call = SimpleNamespace(
+        value={"call_args": [{"name": "amount_in", "value": 5}, {"name": "min_out", "value": 7}]}
+    )
+    assert _sent_min_out(call) == 7
+    assert _sent_min_out(None) is None
+    assert _sent_min_out(SimpleNamespace(value={"call_args": []})) is None

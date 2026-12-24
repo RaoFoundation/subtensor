@@ -473,7 +473,22 @@ fn tao_far_above_the_price_is_worth_the_markets_price() {
     new_test_ext().execute_with(|| {
         let active = open(3, 10 * UNIT);
         fund(BOB);
-        let far = active + 400;
+        // No deposit beyond the distance from the price: 2 rao a bin there would fill the
+        // list of bins that all providers share.
+        let limit = Pool::max_deposit_distance();
+        assert_eq!(limit, 128);
+        for beyond in [active + limit + 1, active - limit - 1] {
+            assert_noop!(
+                Pool::add_liquidity(
+                    RuntimeOrigin::signed(BOB),
+                    deposits(&[(beyond, 2, 0)]),
+                    active,
+                    0
+                ),
+                Error::<Test>::TooFarFromPrice
+            );
+        }
+        let far = active + limit;
         // A few rao in a far bin would be worth more than $10 at the bin's own price.
         assert_noop!(
             Pool::add_liquidity(

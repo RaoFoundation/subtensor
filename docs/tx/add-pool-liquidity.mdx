@@ -8,13 +8,17 @@ description: "Add TAO and tUSD to the canonical pool, spread over bins around th
 The pool is a Liquidity Book: each bin holds liquidity at one price. The
 tUSD goes evenly into the `bins` bins below the price, and the TAO
 evenly into the `bins` bins above it, so both sides earn the swap fees
-as the price moves through them. Fails if the price moved more than
-`bins` bins before the deposit lands. The first deposit of the pool
-opens it at the oracle's price; root makes it.
+as the price moves through them. Fails if the price moved at all before
+the deposit lands: the bins are placed about the price that was read, and
+a TAO bin that the price reached would take the wrong side. The first
+deposit of the pool opens it at the oracle's price; any account may make
+it, with a raw `LiquidityBook.add_liquidity` call, since this intent
+places its bins about a price that the pool does not have yet. Each bin
+must be worth at least $10 (`MIN_BIN_VALUE`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L489-L499) |
+| `coldkey` | signed account (pallet role may apply) | LiquidityBook | [`LiquidityBook.add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L505-L515) |
 
 ## Parameters
 
@@ -67,7 +71,7 @@ result = sub.execute_tool("add_pool_liquidity", {...}, wallet)
 
 ## On-chain implementation
 
-`LiquidityBook.add_liquidity` — [`pallets/liquidity-book/src/lib.rs#L491`](/code/pallets/liquidity-book/src/lib.rs#L489-L499):
+`LiquidityBook.add_liquidity` — [`pallets/liquidity-book/src/lib.rs#L507`](/code/pallets/liquidity-book/src/lib.rs#L505-L515):
 
 ```rust
 #[pallet::call_index(0)]
@@ -83,6 +87,6 @@ pub fn add_liquidity(
 }
 ```
 
-Delegates to [`do_add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L783).
+Delegates to [`do_add_liquidity`](/code/pallets/liquidity-book/src/lib.rs#L832).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

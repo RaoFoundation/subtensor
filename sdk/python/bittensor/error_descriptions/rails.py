@@ -307,6 +307,10 @@ DESCRIPTIONS: dict[str, str] = {
     "InvalidAuthority": (
         "A bridge validator's key is the zero address, or is in the set twice. Nothing changed."
     ),
+    "TooFarFromPrice": (
+        "The bin is further from the pool's price than a deposit may be: a quarter of the "
+        "pool's list of bins. Deposit nearer the price."
+    ),
     "NoProtocolShares": (
         "The protocol holds no liquidity in the bins named, so there is nothing to take out."
     ),

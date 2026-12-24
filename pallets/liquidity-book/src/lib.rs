@@ -483,6 +483,9 @@ pub mod pallet {
         Overflow,
         /// The protocol holds no shares in the bin.
         NoProtocolShares,
+        /// The bin is further from the price than a deposit may be
+        /// ([`Pallet::max_deposit_distance`]).
+        TooFarFromPrice,
     }
 
     #[pallet::hooks]
@@ -949,6 +952,12 @@ impl<T: Config> Pallet<T> {
 
     /// Puts `deposit` into its bin, for shares of `owner`, and returns what it costs. The
     /// caller takes the cost from the payer ([`Pallet::take`]).
+    /// How many bins from the active one a deposit may be: a quarter of
+    /// [`Config::MaxBins`], so that the bins about the price hold at most half of the list.
+    pub fn max_deposit_distance() -> u32 {
+        T::MaxBins::get() / 4
+    }
+
     fn deposit_into(
         owner: &T::AccountId,
         deposit: &BinDeposit,
@@ -958,6 +967,13 @@ impl<T: Config> Pallet<T> {
             tao: deposit.tao.to_u64(),
             tusd: deposit.tusd.to_u64(),
         };
+        // A deposit far from the price pays nobody's swap, and holds a place of the list
+        // of bins that all providers share: within this distance, a griefer cannot fill
+        // the list at once, and $10 at the bin's price is near $10 at the market's.
+        ensure!(
+            deposit.id.abs_diff(active) <= Self::max_deposit_distance(),
+            Error::<T>::TooFarFromPrice
+        );
         let mut bin = Bins::<T>::get(deposit.id).unwrap_or_default();
         let cost = if deposit.id > active {
             ensure!(offered.tusd == 0, Error::<T>::WrongSide);

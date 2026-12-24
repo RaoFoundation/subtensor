@@ -8,7 +8,8 @@ description: "Pay TAO or tUSD on Bittensor for an asset delivered on another cha
 Pays `amount` of `pay_with` (`tusd` or `tao`) and has the bridge
 deliver `receive` to `to_address` on its chain: `stable` (the
 stablecoin the bridge locked, one for one against tUSD), `tao`
-(canonical TAO, one for one against TAO the hub reserves), `alpha` (the
+(sTAO, a share of the TAO vault that grows with its root yield: worth
+more than one TAO once the vault has earned), `alpha` (the
 alpha token of `netuid`, a share of the stake the hub holds at the
 subnet's index hotkey) or `basket` (the token of the validator basket
 `basket`, a share of TAO staked on root at the basket's validators). TAO
@@ -25,7 +26,7 @@ quote as `receive` and `minimum`, in units of the delivered asset.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Rails | [`Rails.bridge_out`](/code/pallets/rails/src/lib.rs#L1241-L1265) |
+| `coldkey` | signed account (pallet role may apply) | Rails | [`Rails.bridge_out`](/code/pallets/rails/src/lib.rs#L1280-L1304) |
 
 ## Parameters
 
@@ -90,7 +91,7 @@ result = sub.execute_tool("bridge_out", {...}, wallet)
 
 ## On-chain implementation
 
-`Rails.bridge_out` — [`pallets/rails/src/lib.rs#L1243`](/code/pallets/rails/src/lib.rs#L1241-L1265):
+`Rails.bridge_out` — [`pallets/rails/src/lib.rs#L1282`](/code/pallets/rails/src/lib.rs#L1280-L1304):
 
 ```rust
 #[pallet::call_index(2)]

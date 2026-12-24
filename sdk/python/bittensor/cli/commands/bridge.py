@@ -614,7 +614,17 @@ def status(
             "hub block": record["block"] or "none",
             "paid on the spoke": paid
             or (f"nothing: {on_hub} on Bittensor" if on_hub else None)
-            or ("not yet" if spoke is not None else "unknown"),
+            or (
+                # The spoke is read back only `_LOG_DEPTH` blocks: an older answer is out of
+                # sight, not missing.
+                (
+                    "not found in the spoke's recent blocks: an older payment is out of sight"
+                    if record["block"]
+                    else "not yet"
+                )
+                if spoke is not None
+                else "unknown: no spoke RPC to read the payment"
+            ),
         },
         record,
     )

@@ -12,6 +12,9 @@ from ..intents._money import tusd_amount, tusd_from_units, tusd_units
 from ..result import BittensorError, chain_error_from_dispatch
 from .base import read, utf8_text
 
+# The virtual shares of every bin of the pool (`pallet_liquidity_book::VIRTUAL_SHARES`).
+VIRTUAL_SHARES = 1_000_000
+
 # The scale of prices (tUSD per TAO) and of an alpha token's rate.
 _PRICE_SCALE = 10**9
 _RATE_SCALE = 10**18
@@ -111,8 +114,9 @@ async def pool_positions(view, coldkey_ss58: str) -> list[dict]:
             {
                 "bin": bin_id,
                 "shares": shares,
-                "tao": int(record["tao"]) * shares // total if total else 0,
-                "tusd": int(record["tusd"]) * shares // total if total else 0,
+                # The bin pays out as if its virtual shares were held too, as the chain does.
+                "tao": int(record["tao"]) * shares // (total + VIRTUAL_SHARES) if total else 0,
+                "tusd": int(record["tusd"]) * shares // (total + VIRTUAL_SHARES) if total else 0,
             }
         )
     return sorted(positions, key=lambda p: p["bin"])

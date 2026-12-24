@@ -1066,3 +1066,44 @@ fn the_owner_position_is_not_swept_as_a_small_nomination() {
         assert_eq!(stake_at_index(nominator, netuid), AlphaBalance::ZERO);
     });
 }
+
+/// A squatter that claimed the TAO hotkey, gave it a child and swapped its coldkey into
+/// the vault leaves the vault owning the hotkey: opening the index still ends the child.
+#[test]
+fn opening_the_tao_index_clears_a_child_left_by_a_swap_into_the_vault() {
+    new_chain().execute_with(|| {
+        let netuid = subnet();
+        let hotkey = SubtensorModule::tao_hotkey();
+        let vault = U256::from(VAULT + 1);
+        let child = U256::from(0xBAD + 2);
+        Owner::<Test>::insert(hotkey, vault);
+        OwnedHotkeys::<Test>::insert(vault, vec![hotkey]);
+        ChildKeys::<Test>::insert(hotkey, netuid, vec![(u64::MAX, child)]);
+        ParentKeys::<Test>::insert(child, netuid, vec![(u64::MAX, hotkey)]);
+        ChildkeyThresholdSuspended::<Test>::insert(hotkey, ());
+
+        assert_ok!(SubtensorModule::do_open_tao_index(&vault));
+        assert!(ChildKeys::<Test>::get(hotkey, netuid).is_empty());
+        assert!(ParentKeys::<Test>::get(child, netuid).is_empty());
+        assert!(!ChildkeyThresholdSuspended::<Test>::contains_key(hotkey));
+    });
+}
+
+/// The vaults of the rails have no cap on their hotkey list: a list that a swap filled
+/// before the rails, and that emission grew, still takes the vault's own hotkey.
+#[test]
+fn the_vaults_of_the_rails_have_no_cap_on_their_hotkeys() {
+    new_chain().execute_with(|| {
+        for vault in [
+            subtensor_runtime_common::rails::TAO_VAULT_ACCOUNT,
+            subtensor_runtime_common::rails::ALPHA_VAULT_ACCOUNT,
+        ] {
+            let account = U256::from_little_endian(&vault);
+            assert_eq!(SubtensorModule::max_staking_hotkeys(&account), u32::MAX);
+        }
+        assert_eq!(
+            SubtensorModule::max_staking_hotkeys(&U256::from(0xBAD)),
+            MAX_STAKING_HOTKEYS
+        );
+    });
+}

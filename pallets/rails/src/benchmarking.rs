@@ -648,7 +648,10 @@ mod benchmarks {
         rails::<T>()?;
         // The start needs validators to sign it.
         if BridgeAuthorities::<T>::get().is_empty() {
-            Pallet::<T>::change_authorities(BoundedVec::truncate_from(vec![bridge_address(0)]), 1)?;
+            Pallet::<T>::change_authorities(
+                BoundedVec::truncate_from(alloc::vec![bridge_address(0)]),
+                1,
+            )?;
         }
         let portals = ChainPortals::<T>::take(CHAIN);
         for bridge in portals.iter().copied() {

@@ -105,8 +105,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1080,
-          "url": "/code/pallets/rails/src/lib.rs#L1080",
+          "line": 1112,
+          "url": "/code/pallets/rails/src/lib.rs#L1112",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -462,6 +462,24 @@
         "Preimage"
       ]
     },
+    "AlreadyRetired": {
+      "code": "already_exists",
+      "description": "These epochs are retired already: a retirement only reaches above the last one.",
+      "docs_url": "/docs/errors/chain/AlreadyRetired",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AlreadyRetired/content.md",
+      "pallets": [
+        "Rails"
+      ],
+      "sources": [
+        {
+          "pallet": "Rails",
+          "path": "pallets/rails/src/lib.rs",
+          "line": 1198,
+          "url": "/code/pallets/rails/src/lib.rs#L1198",
+          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+        }
+      ]
+    },
     "AlreadyStarted": {
       "code": "already_exists",
       "description": "The bridge was started already: its portal takes orders. Nothing changed.",
@@ -474,8 +492,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1138,
-          "url": "/code/pallets/rails/src/lib.rs#L1138",
+          "line": 1170,
+          "url": "/code/pallets/rails/src/lib.rs#L1170",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -510,15 +528,15 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 454,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L454",
+          "line": 465,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L465",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         },
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1040,
-          "url": "/code/pallets/rails/src/lib.rs#L1040",
+          "line": 1072,
+          "url": "/code/pallets/rails/src/lib.rs#L1072",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -607,8 +625,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1130,
-          "url": "/code/pallets/rails/src/lib.rs#L1130",
+          "line": 1162,
+          "url": "/code/pallets/rails/src/lib.rs#L1162",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -625,8 +643,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1132,
-          "url": "/code/pallets/rails/src/lib.rs#L1132",
+          "line": 1164,
+          "url": "/code/pallets/rails/src/lib.rs#L1164",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -715,8 +733,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1122,
-          "url": "/code/pallets/rails/src/lib.rs#L1122",
+          "line": 1154,
+          "url": "/code/pallets/rails/src/lib.rs#L1154",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -733,8 +751,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1110,
-          "url": "/code/pallets/rails/src/lib.rs#L1110",
+          "line": 1142,
+          "url": "/code/pallets/rails/src/lib.rs#L1142",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -751,8 +769,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1149,
-          "url": "/code/pallets/rails/src/lib.rs#L1149",
+          "line": 1181,
+          "url": "/code/pallets/rails/src/lib.rs#L1181",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -805,8 +823,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1099,
-          "url": "/code/pallets/rails/src/lib.rs#L1099",
+          "line": 1131,
+          "url": "/code/pallets/rails/src/lib.rs#L1131",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -823,8 +841,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1107,
-          "url": "/code/pallets/rails/src/lib.rs#L1107",
+          "line": 1139,
+          "url": "/code/pallets/rails/src/lib.rs#L1139",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -859,8 +877,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1119,
-          "url": "/code/pallets/rails/src/lib.rs#L1119",
+          "line": 1151,
+          "url": "/code/pallets/rails/src/lib.rs#L1151",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -1021,8 +1039,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1097,
-          "url": "/code/pallets/rails/src/lib.rs#L1097",
+          "line": 1129,
+          "url": "/code/pallets/rails/src/lib.rs#L1129",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -1057,8 +1075,8 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 183,
-          "url": "/code/pallets/tusd/src/lib.rs#L183",
+          "line": 184,
+          "url": "/code/pallets/tusd/src/lib.rs#L184",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
@@ -1075,8 +1093,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1095,
-          "url": "/code/pallets/rails/src/lib.rs#L1095",
+          "line": 1127,
+          "url": "/code/pallets/rails/src/lib.rs#L1127",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -1129,8 +1147,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 469,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L469",
+          "line": 480,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L480",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -1220,15 +1238,15 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 187,
-          "url": "/code/pallets/tusd/src/lib.rs#L187",
+          "line": 188,
+          "url": "/code/pallets/tusd/src/lib.rs#L188",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         },
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1029,
-          "url": "/code/pallets/rails/src/lib.rs#L1029",
+          "line": 1061,
+          "url": "/code/pallets/rails/src/lib.rs#L1061",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -1245,8 +1263,8 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 185,
-          "url": "/code/pallets/tusd/src/lib.rs#L185",
+          "line": 186,
+          "url": "/code/pallets/tusd/src/lib.rs#L186",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
@@ -2755,8 +2773,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1086,
-          "url": "/code/pallets/rails/src/lib.rs#L1086",
+          "line": 1118,
+          "url": "/code/pallets/rails/src/lib.rs#L1118",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -2863,8 +2881,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1036,
-          "url": "/code/pallets/rails/src/lib.rs#L1036",
+          "line": 1068,
+          "url": "/code/pallets/rails/src/lib.rs#L1068",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3259,8 +3277,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1126,
-          "url": "/code/pallets/rails/src/lib.rs#L1126",
+          "line": 1158,
+          "url": "/code/pallets/rails/src/lib.rs#L1158",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3277,8 +3295,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1156,
-          "url": "/code/pallets/rails/src/lib.rs#L1156",
+          "line": 1188,
+          "url": "/code/pallets/rails/src/lib.rs#L1188",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3617,8 +3635,8 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 181,
-          "url": "/code/pallets/tusd/src/lib.rs#L181",
+          "line": 182,
+          "url": "/code/pallets/tusd/src/lib.rs#L182",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
@@ -3697,8 +3715,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 458,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L458",
+          "line": 469,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L469",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -3787,8 +3805,26 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1143,
-          "url": "/code/pallets/rails/src/lib.rs#L1143",
+          "line": 1175,
+          "url": "/code/pallets/rails/src/lib.rs#L1175",
+          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+        }
+      ]
+    },
+    "InvalidAuthority": {
+      "code": "invalid_argument",
+      "description": "A bridge validator's key is the zero address, or is in the set twice. Nothing changed.",
+      "docs_url": "/docs/errors/chain/InvalidAuthority",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidAuthority/content.md",
+      "pallets": [
+        "Rails"
+      ],
+      "sources": [
+        {
+          "pallet": "Rails",
+          "path": "pallets/rails/src/lib.rs",
+          "line": 1200,
+          "url": "/code/pallets/rails/src/lib.rs#L1200",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3823,8 +3859,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1103,
-          "url": "/code/pallets/rails/src/lib.rs#L1103",
+          "line": 1135,
+          "url": "/code/pallets/rails/src/lib.rs#L1135",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3868,8 +3904,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 471,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L471",
+          "line": 482,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L482",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -4039,8 +4075,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 470,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L470",
+          "line": 481,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L481",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -4426,8 +4462,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1034,
-          "url": "/code/pallets/rails/src/lib.rs#L1034",
+          "line": 1066,
+          "url": "/code/pallets/rails/src/lib.rs#L1066",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -4535,8 +4571,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1128,
-          "url": "/code/pallets/rails/src/lib.rs#L1128",
+          "line": 1160,
+          "url": "/code/pallets/rails/src/lib.rs#L1160",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -4660,8 +4696,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1152,
-          "url": "/code/pallets/rails/src/lib.rs#L1152",
+          "line": 1184,
+          "url": "/code/pallets/rails/src/lib.rs#L1184",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -4939,8 +4975,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1093,
-          "url": "/code/pallets/rails/src/lib.rs#L1093",
+          "line": 1125,
+          "url": "/code/pallets/rails/src/lib.rs#L1125",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5029,8 +5065,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1061,
-          "url": "/code/pallets/rails/src/lib.rs#L1061",
+          "line": 1093,
+          "url": "/code/pallets/rails/src/lib.rs#L1093",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5047,8 +5083,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1054,
-          "url": "/code/pallets/rails/src/lib.rs#L1054",
+          "line": 1086,
+          "url": "/code/pallets/rails/src/lib.rs#L1086",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5065,8 +5101,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1052,
-          "url": "/code/pallets/rails/src/lib.rs#L1052",
+          "line": 1084,
+          "url": "/code/pallets/rails/src/lib.rs#L1084",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5083,8 +5119,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1057,
-          "url": "/code/pallets/rails/src/lib.rs#L1057",
+          "line": 1089,
+          "url": "/code/pallets/rails/src/lib.rs#L1089",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5101,8 +5137,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1059,
-          "url": "/code/pallets/rails/src/lib.rs#L1059",
+          "line": 1091,
+          "url": "/code/pallets/rails/src/lib.rs#L1091",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5119,8 +5155,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1050,
-          "url": "/code/pallets/rails/src/lib.rs#L1050",
+          "line": 1082,
+          "url": "/code/pallets/rails/src/lib.rs#L1082",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5468,8 +5504,8 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 189,
-          "url": "/code/pallets/tusd/src/lib.rs#L189",
+          "line": 190,
+          "url": "/code/pallets/tusd/src/lib.rs#L190",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
@@ -5486,8 +5522,8 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 191,
-          "url": "/code/pallets/tusd/src/lib.rs#L191",
+          "line": 192,
+          "url": "/code/pallets/tusd/src/lib.rs#L192",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
@@ -5693,8 +5729,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1154,
-          "url": "/code/pallets/rails/src/lib.rs#L1154",
+          "line": 1186,
+          "url": "/code/pallets/rails/src/lib.rs#L1186",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5783,8 +5819,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 453,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L453",
+          "line": 464,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L464",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -5801,8 +5837,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1161,
-          "url": "/code/pallets/rails/src/lib.rs#L1161",
+          "line": 1193,
+          "url": "/code/pallets/rails/src/lib.rs#L1193",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5870,6 +5906,24 @@
         }
       ]
     },
+    "NoProtocolShares": {
+      "code": "not_found",
+      "description": "The protocol holds no liquidity in the bins named, so there is nothing to take out.",
+      "docs_url": "/docs/errors/chain/NoProtocolShares",
+      "markdown_url": "/llms.mdx/docs/errors/chain/NoProtocolShares/content.md",
+      "pallets": [
+        "LiquidityBook"
+      ],
+      "sources": [
+        {
+          "pallet": "LiquidityBook",
+          "path": "pallets/liquidity-book/src/lib.rs",
+          "line": 485,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L485",
+          "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
+        }
+      ]
+    },
     "NoSelfProxy": {
       "code": "invalid_argument",
       "description": "An account attempted to register itself as its own proxy, which is not allowed. Check the `delegate` argument to `add_proxy` and ensure it differs from the calling (delegator) account.",
@@ -5900,8 +5954,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1074,
-          "url": "/code/pallets/rails/src/lib.rs#L1074",
+          "line": 1106,
+          "url": "/code/pallets/rails/src/lib.rs#L1106",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -5999,8 +6053,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1105,
-          "url": "/code/pallets/rails/src/lib.rs#L1105",
+          "line": 1137,
+          "url": "/code/pallets/rails/src/lib.rs#L1137",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6026,8 +6080,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1145,
-          "url": "/code/pallets/rails/src/lib.rs#L1145",
+          "line": 1177,
+          "url": "/code/pallets/rails/src/lib.rs#L1177",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6406,8 +6460,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 459,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L459",
+          "line": 470,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L470",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -6568,8 +6622,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1032,
-          "url": "/code/pallets/rails/src/lib.rs#L1032",
+          "line": 1064,
+          "url": "/code/pallets/rails/src/lib.rs#L1064",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6631,8 +6685,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1068,
-          "url": "/code/pallets/rails/src/lib.rs#L1068",
+          "line": 1100,
+          "url": "/code/pallets/rails/src/lib.rs#L1100",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6683,15 +6737,15 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 472,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L472",
+          "line": 483,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L483",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         },
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1070,
-          "url": "/code/pallets/rails/src/lib.rs#L1070",
+          "line": 1102,
+          "url": "/code/pallets/rails/src/lib.rs#L1102",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6843,8 +6897,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1025,
-          "url": "/code/pallets/rails/src/lib.rs#L1025",
+          "line": 1057,
+          "url": "/code/pallets/rails/src/lib.rs#L1057",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -6870,8 +6924,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 452,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L452",
+          "line": 463,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L463",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -6888,8 +6942,8 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 195,
-          "url": "/code/pallets/tusd/src/lib.rs#L195",
+          "line": 196,
+          "url": "/code/pallets/tusd/src/lib.rs#L196",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
@@ -7032,8 +7086,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1159,
-          "url": "/code/pallets/rails/src/lib.rs#L1159",
+          "line": 1191,
+          "url": "/code/pallets/rails/src/lib.rs#L1191",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7095,8 +7149,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 465,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L465",
+          "line": 476,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L476",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -7113,8 +7167,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 461,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L461",
+          "line": 472,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L472",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -7131,8 +7185,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1089,
-          "url": "/code/pallets/rails/src/lib.rs#L1089",
+          "line": 1121,
+          "url": "/code/pallets/rails/src/lib.rs#L1121",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7194,8 +7248,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1083,
-          "url": "/code/pallets/rails/src/lib.rs#L1083",
+          "line": 1115,
+          "url": "/code/pallets/rails/src/lib.rs#L1115",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7212,8 +7266,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1114,
-          "url": "/code/pallets/rails/src/lib.rs#L1114",
+          "line": 1146,
+          "url": "/code/pallets/rails/src/lib.rs#L1146",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7230,8 +7284,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1112,
-          "url": "/code/pallets/rails/src/lib.rs#L1112",
+          "line": 1144,
+          "url": "/code/pallets/rails/src/lib.rs#L1144",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7266,8 +7320,8 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 193,
-          "url": "/code/pallets/tusd/src/lib.rs#L193",
+          "line": 194,
+          "url": "/code/pallets/tusd/src/lib.rs#L194",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
@@ -7428,8 +7482,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1048,
-          "url": "/code/pallets/rails/src/lib.rs#L1048",
+          "line": 1080,
+          "url": "/code/pallets/rails/src/lib.rs#L1080",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -7671,8 +7725,8 @@
         {
           "pallet": "Tusd",
           "path": "pallets/tusd/src/lib.rs",
-          "line": 197,
-          "url": "/code/pallets/tusd/src/lib.rs#L197",
+          "line": 198,
+          "url": "/code/pallets/tusd/src/lib.rs#L198",
           "raw_url": "/code/raw/pallets/tusd/src/lib.rs"
         }
       ]
@@ -7785,6 +7839,24 @@
         }
       ]
     },
+    "SetChangePending": {
+      "code": "too_early",
+      "description": "A change of the bridge validator set has not reached this portal yet. Deliver it first: the portal must know the heir before the hub has it sign older messages.",
+      "docs_url": "/docs/errors/chain/SetChangePending",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SetChangePending/content.md",
+      "pallets": [
+        "Rails"
+      ],
+      "sources": [
+        {
+          "pallet": "Rails",
+          "path": "pallets/rails/src/lib.rs",
+          "line": 1196,
+          "url": "/code/pallets/rails/src/lib.rs#L1196",
+          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+        }
+      ]
+    },
     "SettingWeightsTooFast": {
       "code": "rate_limited",
       "description": "The neuron set weights again before `WeightsSetRateLimit` blocks elapsed since its last weight update on that subnet. Check the weights_rate_limit hyperparameter and the neuron's `LastUpdate` entry, then wait the remaining blocks.",
@@ -7869,15 +7941,15 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 455,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L455",
+          "line": 466,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L466",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         },
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1038,
-          "url": "/code/pallets/rails/src/lib.rs#L1038",
+          "line": 1070,
+          "url": "/code/pallets/rails/src/lib.rs#L1070",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8200,8 +8272,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1063,
-          "url": "/code/pallets/rails/src/lib.rs#L1063",
+          "line": 1095,
+          "url": "/code/pallets/rails/src/lib.rs#L1095",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8280,8 +8352,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 457,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L457",
+          "line": 468,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L468",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -8316,8 +8388,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 456,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L456",
+          "line": 467,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L467",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -8370,8 +8442,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1046,
-          "url": "/code/pallets/rails/src/lib.rs#L1046",
+          "line": 1078,
+          "url": "/code/pallets/rails/src/lib.rs#L1078",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8388,8 +8460,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1140,
-          "url": "/code/pallets/rails/src/lib.rs#L1140",
+          "line": 1172,
+          "url": "/code/pallets/rails/src/lib.rs#L1172",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8496,8 +8568,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1044,
-          "url": "/code/pallets/rails/src/lib.rs#L1044",
+          "line": 1076,
+          "url": "/code/pallets/rails/src/lib.rs#L1076",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8509,6 +8581,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/TooBig/content.md",
       "pallets": [
         "Preimage"
+      ]
+    },
+    "TooFarFromPrice": {
+      "code": "invalid_argument",
+      "description": "The bin is further from the pool's price than a deposit may be: a quarter of the pool's list of bins. Deposit nearer the price.",
+      "docs_url": "/docs/errors/chain/TooFarFromPrice",
+      "markdown_url": "/llms.mdx/docs/errors/chain/TooFarFromPrice/content.md",
+      "pallets": [
+        "LiquidityBook"
+      ],
+      "sources": [
+        {
+          "pallet": "LiquidityBook",
+          "path": "pallets/liquidity-book/src/lib.rs",
+          "line": 488,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L488",
+          "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
+        }
       ]
     },
     "TooFew": {
@@ -8578,8 +8668,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1134,
-          "url": "/code/pallets/rails/src/lib.rs#L1134",
+          "line": 1166,
+          "url": "/code/pallets/rails/src/lib.rs#L1166",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8596,8 +8686,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 467,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L467",
+          "line": 478,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L478",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]
@@ -8740,8 +8830,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1078,
-          "url": "/code/pallets/rails/src/lib.rs#L1078",
+          "line": 1110,
+          "url": "/code/pallets/rails/src/lib.rs#L1110",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -8776,8 +8866,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1091,
-          "url": "/code/pallets/rails/src/lib.rs#L1091",
+          "line": 1123,
+          "url": "/code/pallets/rails/src/lib.rs#L1123",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9010,8 +9100,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1136,
-          "url": "/code/pallets/rails/src/lib.rs#L1136",
+          "line": 1168,
+          "url": "/code/pallets/rails/src/lib.rs#L1168",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9046,8 +9136,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1065,
-          "url": "/code/pallets/rails/src/lib.rs#L1065",
+          "line": 1097,
+          "url": "/code/pallets/rails/src/lib.rs#L1097",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9209,8 +9299,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1042,
-          "url": "/code/pallets/rails/src/lib.rs#L1042",
+          "line": 1074,
+          "url": "/code/pallets/rails/src/lib.rs#L1074",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9290,8 +9380,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 1027,
-          "url": "/code/pallets/rails/src/lib.rs#L1027",
+          "line": 1059,
+          "url": "/code/pallets/rails/src/lib.rs#L1059",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -9614,8 +9704,8 @@
         {
           "pallet": "LiquidityBook",
           "path": "pallets/liquidity-book/src/lib.rs",
-          "line": 463,
-          "url": "/code/pallets/liquidity-book/src/lib.rs#L463",
+          "line": 474,
+          "url": "/code/pallets/liquidity-book/src/lib.rs#L474",
           "raw_url": "/code/raw/pallets/liquidity-book/src/lib.rs"
         }
       ]

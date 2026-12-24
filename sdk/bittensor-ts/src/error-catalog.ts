@@ -574,6 +574,7 @@ export const CHAIN_ERROR_CODES = {
   "AlreadyRetired": "already_exists",
   "InvalidAuthority": "invalid_argument",
   "NoProtocolShares": "not_found",
+  "TooFarFromPrice": "invalid_argument",
   "ShortingDisabled": "disabled",
   "LongingDisabled": "disabled",
   "DissolutionInProgress": "disabled",
@@ -4716,6 +4717,13 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "LiquidityBook",
     "name": "NoProtocolShares",
     "docs": "The protocol holds no shares in the bin."
+  },
+  {
+    "palletIndex": 38,
+    "errorIndex": 17,
+    "pallet": "LiquidityBook",
+    "name": "TooFarFromPrice",
+    "docs": "The bin is further from the price than a deposit may be ([`Pallet::max_deposit_distance`])."
   },
   {
     "palletIndex": 39,
