@@ -473,7 +473,7 @@
     },
     "AnnouncedColdkeyHashDoesNotMatch": {
       "code": "invalid_argument",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/AnnouncedColdkeyHashDoesNotMatch",
       "markdown_url": "/llms.mdx/docs/errors/chain/AnnouncedColdkeyHashDoesNotMatch/content.md",
       "pallets": [
@@ -1436,7 +1436,7 @@
     },
     "ColdkeySwapAlreadyDisputed": {
       "code": "already_exists",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapAlreadyDisputed",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapAlreadyDisputed/content.md",
       "pallets": [
@@ -1454,7 +1454,7 @@
     },
     "ColdkeySwapAnnounced": {
       "code": "disabled",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapAnnounced",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapAnnounced/content.md",
       "pallets": [
@@ -1472,7 +1472,7 @@
     },
     "ColdkeySwapAnnouncementNotFound": {
       "code": "not_found",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapAnnouncementNotFound",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapAnnouncementNotFound/content.md",
       "pallets": [
@@ -1490,7 +1490,7 @@
     },
     "ColdkeySwapClearTooEarly": {
       "code": "too_early",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapClearTooEarly",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapClearTooEarly/content.md",
       "pallets": [
@@ -1526,7 +1526,7 @@
     },
     "ColdkeySwapDestinationReservationNotFound": {
       "code": "not_found",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapDestinationReservationNotFound",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationReservationNotFound/content.md",
       "pallets": [
@@ -1544,7 +1544,7 @@
     },
     "ColdkeySwapDestinationReserved": {
       "code": "already_exists",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapDestinationReserved",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationReserved/content.md",
       "pallets": [
@@ -1562,7 +1562,7 @@
     },
     "ColdkeySwapDisputed": {
       "code": "disabled",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapDisputed",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDisputed/content.md",
       "pallets": [
@@ -1580,7 +1580,7 @@
     },
     "ColdkeySwapReannouncedTooEarly": {
       "code": "too_early",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapReannouncedTooEarly",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapReannouncedTooEarly/content.md",
       "pallets": [
@@ -1598,7 +1598,7 @@
     },
     "ColdkeySwapTooEarly": {
       "code": "too_early",
-      "description": "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
+      "description": "Deprecated. Coldkey swap announcements were removed: swap in one call with `swap_coldkey` (`btcli wallet swap-coldkey`).",
       "docs_url": "/docs/errors/chain/ColdkeySwapTooEarly",
       "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapTooEarly/content.md",
       "pallets": [
