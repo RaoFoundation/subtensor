@@ -89,6 +89,10 @@ check gave-up false false false
 jobs_file 11 "$(python_job completed failure success)" "$(docs_job completed failure success)" "$(ts_job completed failure success)"
 check publish-step-succeeded-but-job-failed false false false
 
+# Publish step already failed while job is still in_progress running failure handoff.
+jobs_file 11 "$(python_job in_progress "" failure)" "$(docs_job in_progress "" failure)" "$(ts_job in_progress "" failure)"
+check in-progress-after-publish-step-failed false false false
+
 # Older train before TS publish job existed (or ENABLE_NPM_PUBLISH=false).
 jobs_file 11 "$(python_job completed success success)" "$(docs_job completed success success)"
 check python-and-docs-without-ts true true false

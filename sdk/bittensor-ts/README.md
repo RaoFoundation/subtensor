@@ -274,16 +274,18 @@ npm install @bittensor/sdk
 
 Requires **Node.js `>= 22`** (or a modern browser with WebAssembly via `@bittensor/sdk/browser`).
 
+For browser bundles, configure your bundler to emit `.wasm` assets as served files (for example, `loader: { '.wasm': 'file' }` in esbuild), serve the emitted `.wasm` file with `Content-Type: application/wasm`, and allow WebAssembly instantiation and same-origin/RPC fetches in your Content Security Policy (for example, `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<your-rpc-endpoint>`). See [Browser example](#browser-example) for custom loader options.
+
 Supported prebuilt native addon platforms (installed automatically via `optionalDependencies`):
 
-| Package | OS / Arch | Runtime floor | Notes |
+| Package | OS / Arch | Addon build target | Notes |
 | --- | --- | --- | --- |
 | `@bittensor/sdk-linux-x64-gnu` | Linux x86_64 (`glibc`) | `manylinux2014` (`glibc >= 2.17`) | Full features (`ledger`, `pq-prover`); `musl`/Alpine unsupported |
 | `@bittensor/sdk-linux-arm64-gnu` | Linux arm64 (`glibc`) | `manylinux_2_28` (`glibc >= 2.28`) | Full features (`ledger`, `pq-prover`); `musl`/Alpine unsupported |
 | `@bittensor/sdk-darwin-arm64` | macOS Apple Silicon | macOS `>= 11.0` | Full features (`ledger`, `pq-prover`) |
 | `@bittensor/sdk-darwin-x64` | macOS Intel | macOS `>= 11.0` | `ledger` enabled; no local RISC Zero `pq-prover` |
 
-Windows and Linux `musl` (Alpine) are not currently packaged with prebuilt native addons. On Intel macOS (`darwin-x64`), check `PQ_PROVER_ENABLED` or `pqProverEnabled()` before calling local PQ migration proving functions (`migrateProof`, `proveMnemonicMigration`, `proveLedgerMigration`, `proveEvmMigration`, `proveLedgerMnemonicMigration`, `proveEvmMnemonicMigration`), which otherwise reject with a `CryptoError`.
+Hosts must also meet official Node.js runtime requirements (for example, official Node.js 22/24 Linux binaries require `glibc >= 2.28`, and Node.js 24 macOS binaries require macOS `>= 13.5`). Windows and Linux `musl` (Alpine) are not currently packaged with prebuilt native addons. On Intel macOS (`darwin-x64`), check `PQ_PROVER_ENABLED` or `pqProverEnabled()` before calling local PQ migration proving functions (`migrateProof`, `proveMnemonicMigration`, `proveLedgerMigration`, `proveEvmMigration`, `proveLedgerMnemonicMigration`, `proveEvmMnemonicMigration`), which otherwise reject with a `CryptoError`.
 
 ## Build locally
 

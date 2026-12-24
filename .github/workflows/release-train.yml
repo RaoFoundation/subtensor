@@ -950,7 +950,9 @@ jobs:
   #       * `watch-mainnet-release.yml` on environment `mainnet`
   #       * `publish-ts-stable.yml` on environment `mainnet` (optional standalone)
   #   - Trusted publisher configurations created after September 3, 2026
-  #     default to stage-only unless **Allow npm publish** is checked.
+  #     default to stage-only unless **Allow npm publish** is checked, and
+  #     newly created configs expire if unused for 2 days (per package, per
+  #     workflow, per environment).
   # ------------------------------------------------------------------
   stable-ts-plan:
     name: Plan stable TypeScript for this runtime
@@ -1039,39 +1041,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify preinstalled browser
-        run: |
-          set -euo pipefail
-          chrome_bin=""
-          for candidate in "${CHROME_BIN:-}" "${CHROMIUM_BIN:-}" /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /opt/google/chrome/chrome; do
-            [[ "$candidate" == /* ]] || continue
-            if [ -f "$candidate" ] && [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
-              chrome_bin="$candidate"
-              break
-            fi
-          done
-          : "${chrome_bin:?No runnable preinstalled browser was found on ubuntu-latest}"
-          "$chrome_bin" --version
-          echo "CHROME_BIN=$chrome_bin" >> "$GITHUB_ENV"
-
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-
-      - name: Install Rust wasm32 target
-        run: |
-          set -euo pipefail
-          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
-          [[ -n "$channel" ]]
-          rustup toolchain install "$channel" --profile minimal --no-self-update --target wasm32-unknown-unknown
-          rustup override set "$channel"
-
-      - name: Install wasm-pack, wasm-bindgen and wasm-opt
-        run: .github/scripts/install-tool.sh wasm-pack wasm-bindgen wasm-opt
-
-      - name: Install bittensor-ts dependencies
-        run: npm --prefix sdk/bittensor-ts ci
 
       - name: Download native addons and bindings
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1080,74 +1053,18 @@ jobs:
           path: ts-native-artifacts
           merge-multiple: true
 
-      - name: Build TypeScript and browser WASM
-        env:
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-        run: |
-          set -euo pipefail
-          npm --prefix sdk/bittensor-ts run build:ts
-          npm --prefix sdk/bittensor-ts run build:wasm
-          cp ts-native-artifacts/native.cjs ts-native-artifacts/native.generated.d.ts \
-            ts-native-artifacts/bittensor_sdk.linux-x64-gnu.node sdk/bittensor-ts/
-          npm --prefix sdk/bittensor-ts run check:policy-catalog
-          npm --prefix sdk/bittensor-ts run check:binding-parity
-          rm -f sdk/bittensor-ts/*.node
-
-      - name: Stage and pack all 5 npm tarballs
+      - name: Build, verify, pack, and smoke-test all 5 tarballs
         id: pack
         env:
           TS_VERSION: ${{ needs.stable-ts-plan.outputs.version }}
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-        run: |
-          set -euo pipefail
-          node .github/scripts/prepare-ts-dist.cjs \
-            --sdk-dir sdk/bittensor-ts \
-            --native-dir ts-native-artifacts \
-            --out-dir ts-dist \
-            --license LICENSE \
-            --version "$TS_VERSION"
-          manifest_sha256=$(sha256sum ts-dist/manifest.json | awk '{print $1}')
-          echo "manifest_sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
-
-      - name: Smoke-test clean consumer tarball install (Node + browser)
-        env:
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-        run: |
-          node .github/scripts/smoke-test-ts-tarballs.cjs \
-            --dist-dir ts-dist \
-            --platform-abi linux-x64-gnu \
-            --golden-json sdk/python/tests/fixtures/golden.json \
-            --esbuild-from sdk/bittensor-ts
-
-      - name: Run full Node test suite against optionalDependency layout
-        env:
-          TS_VERSION: ${{ needs.stable-ts-plan.outputs.version }}
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-        run: |
-          set -euo pipefail
-          rm -f sdk/bittensor-ts/*.node sdk/bittensor-ts/native.cjs sdk/bittensor-ts/native.generated.d.ts
-          rm -rf sdk/bittensor-ts/dist sdk/bittensor-ts/node_modules/@bittensor
-          tar -xzf "ts-dist/bittensor-sdk-${TS_VERSION}.tgz" --strip-components=1 -C sdk/bittensor-ts \
-            package/dist package/native.cjs package/native.generated.d.ts
-          mkdir -p sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
-          tar -xzf "ts-dist/bittensor-sdk-linux-x64-gnu-${TS_VERSION}.tgz" --strip-components=1 \
-            -C sdk/bittensor-ts/node_modules/@bittensor/sdk-linux-x64-gnu
-          test -z "$(find sdk/bittensor-ts -maxdepth 1 -name '*.node')"
-          NAPI_RS_ENFORCE_VERSION_CHECK=1 node --test sdk/bittensor-ts/test/*.test.cjs
-
-      - name: Verify distribution integrity before upload
-        env:
-          EXPECTED_MANIFEST_SHA256: ${{ steps.pack.outputs.manifest_sha256 }}
-        run: |
-          set -euo pipefail
-          actual_manifest_sha256=$(sha256sum ts-dist/manifest.json | awk '{print $1}')
-          [ "$actual_manifest_sha256" = "$EXPECTED_MANIFEST_SHA256" ] \
-            || { echo "::error::ts-dist/manifest.json changed before upload"; exit 1; }
-          jq -r '.packages[] | "\(.sha256)  ts-dist/\(.filename)"' ts-dist/manifest.json | sha256sum -c -
+          SOURCE_COMMIT: ${{ github.sha }}
+          LINUX_X64_SHA256: ${{ needs.build-ts-native-stable.outputs.linux_x64_sha256 }}
+          LINUX_ARM64_SHA256: ${{ needs.build-ts-native-stable.outputs.linux_arm64_sha256 }}
+          DARWIN_ARM64_SHA256: ${{ needs.build-ts-native-stable.outputs.darwin_arm64_sha256 }}
+          DARWIN_X64_SHA256: ${{ needs.build-ts-native-stable.outputs.darwin_x64_sha256 }}
+          NATIVE_CJS_SHA256: ${{ needs.build-ts-native-stable.outputs.native_cjs_sha256 }}
+          NATIVE_DTS_SHA256: ${{ needs.build-ts-native-stable.outputs.native_dts_sha256 }}
+        run: .github/scripts/build-and-smoke-ts-dist.sh
 
       - name: Upload the distribution
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1156,6 +1073,37 @@ jobs:
           path: ts-dist/
           if-no-files-found: error
           retention-days: 30
+
+  # Cryptographically binds `stable-ts-dist/manifest.json` to a GitHub-hosted
+  # build in this workflow run so `publish-ts-on-enactment` (and watcher reuse)
+  # can verify it without adding `build-ts-stable` to `mainnet`'s `needs:`.
+  # publish-ts-on-enactment looks this job up by name.
+  attest-ts-stable:
+    name: Attest the stable TypeScript SDK distribution
+    needs: [stable-ts-plan, build-ts-stable]
+    if: needs.stable-ts-plan.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stable-ts-dist
+          path: ts-dist
+      - name: Verify manifest digest before attesting
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.build-ts-stable.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          actual=$(sha256sum ts-dist/manifest.json | awk '{print $1}')
+          [ "$actual" = "$EXPECTED_MANIFEST_SHA256" ] \
+            || { echo "::error::ts-dist/manifest.json digest mismatch before attestation"; exit 1; }
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ts-dist/manifest.json
 
   # Relabels the already-built stable TS tarballs to `<version>-rc.<run>` with
   # no environment and no id-token (mirroring relabel-core-rc).
@@ -1170,6 +1118,9 @@ jobs:
     outputs:
       manifest_sha256: ${{ steps.relabel.outputs.manifest_sha256 }}
     steps:
+      - name: Require the main branch
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "relabel-ts-rc only runs on main"; exit 1; }
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
@@ -1218,6 +1169,9 @@ jobs:
       id-token: write
       contents: read
     steps:
+      - name: Require the main branch
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "publish-ts-rc only publishes from main"; exit 1; }
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
@@ -1241,9 +1195,24 @@ jobs:
             --dist-dir rc-ts-dist \
             --expected-version "$RC_VERSION" \
             --expected-manifest-sha256 "$RC_MANIFEST_SHA256" \
+            --expected-source-commit "$GITHUB_SHA" \
+            --expected-commit "$GITHUB_SHA" \
             --tag next \
             --repository "$GITHUB_REPOSITORY" \
             --environment testnet
+      - name: Verify complete rc publication on npm
+        env:
+          RC_VERSION: ${{ needs.stable-ts-plan.outputs.version }}-rc.${{ github.run_number }}
+        run: |
+          python3 .github/scripts/check-ts-release.py \
+            --version "$RC_VERSION" \
+            --allow-prerelease \
+            --repository "$GITHUB_REPOSITORY" \
+            --environment testnet \
+            --expected-tag next \
+            --expected-commit "$GITHUB_SHA" \
+            --wait-attempts 12 \
+            --wait-interval-seconds 10
 
   # ------------------------------------------------------------------
   # Stage 3: mainnet — the human gate, approved once.
@@ -1860,10 +1829,9 @@ jobs:
     # Exact same `needs` list as propose-mainnet, publish-python-on-enactment,
     # and deploy-docs-on-enactment so one `mainnet` approval starts them all.
     # `build-ts-stable` is intentionally omitted from `needs:` (adding it would
-    # split the single `mainnet` approval); instead, this job polls
-    # `build-ts-stable` in `$GITHUB_RUN_ID`, checks the `stable-ts-dist`
-    # artifact record on this run, and verifies every tarball SHA-256 and
-    # metadata invariant in `publish-ts-npm.cjs` before publishing.
+    # split the single `mainnet` approval); instead, this job waits for
+    # `attest-ts-stable` in `$GITHUB_RUN_ID` and cryptographically verifies
+    # `ts-dist/manifest.json` with `gh attestation verify` before publishing.
     needs: [build, signing-tool, check-testnet, check-runtime-notes]
     if: vars.ENABLE_NPM_PUBLISH == 'true'
     # GitHub-hosted runner is required by npm Trusted Publishing (OIDC).
@@ -1871,17 +1839,20 @@ jobs:
     # npm Trusted Publishing (OIDC). All 5 packages (`@bittensor/sdk` and its 4
     # platform packages) need a one-time `0.0.0-placeholder.0` publish plus a
     # trusted-publisher row for release-train.yml on the `mainnet` environment
-    # (and configs created after Sep 3, 2026 must check **Allow npm publish** on
-    # npmjs.com instead of stage-only).
+    # (check **Allow npm publish**; configs expire if unused for 2 days).
     environment: mainnet
     timeout-minutes: 360
-    # No stable-ts-npm concurrency group: it would be held for the whole wait.
-    # check-ts-release.py runs right before upload and publish-ts-npm.cjs skips
-    # already-published packages only when SHA-512 integrity + provenance match.
+    # No stable-ts-npm concurrency group here: holding it across the 330m
+    # enactment wait would starve standalone/watcher runs, and adding a second
+    # `environment: mainnet` job would split the single approval. Instead,
+    # watch-mainnet-release.yml refuses to overlap an active train job (unless
+    # force_ts_retry=true), and publish-ts-npm.cjs preflights all 5 packages
+    # before upload + handles EPUBLISHCONFLICT races with integrity-checked backoff.
     permissions:
       id-token: write
       contents: read
-      # Read this run's build job/artifacts while waiting; dispatch the watcher
+      attestations: read
+      # Read this run's attest job/artifacts while waiting; dispatch the watcher
       # if the upload fails after the upgrade is live.
       actions: write
     steps:
@@ -1953,12 +1924,12 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Require the stable TypeScript build from this run
+      - name: Require the attested stable TypeScript build from this run
         id: build_check
         if: steps.state.outputs.should_upload == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUILD_JOB: Build the stable TypeScript SDK distribution
+          BUILD_JOB: Attest the stable TypeScript SDK distribution
         run: |
           set -euo pipefail
           for attempt in $(seq 1 150); do
@@ -1968,13 +1939,7 @@ jobs:
               || state=""
             case "$state" in
               "completed success")
-                artifact_info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=stable-ts-dist" \
-                  | jq -r 'first(.artifacts[]? | select(.expired == false) | "\(.id) \(.digest // "none")") // ""')
-                if [ -z "$artifact_info" ]; then
-                  echo "::error::$BUILD_JOB succeeded, but no non-expired stable-ts-dist artifact exists in run $GITHUB_RUN_ID."
-                  exit 1
-                fi
-                echo "$BUILD_JOB succeeded (artifact $artifact_info)."
+                echo "$BUILD_JOB succeeded."
                 echo "ready=true" >> "$GITHUB_OUTPUT"
                 exit 0
                 ;;
@@ -2010,6 +1975,24 @@ jobs:
           name: stable-ts-dist
           path: ts-dist
 
+      # Cryptographically verify ts-dist/manifest.json was attested by a
+      # GitHub-hosted job in release-train.yml on main at this exact commit,
+      # closing same-run self-hosted runner tampering across the artifact hop.
+      - name: Verify build provenance attestation of stable-ts-dist
+        id: attest
+        if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh attestation verify ts-dist/manifest.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --deny-self-hosted-runners \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-train.yml" \
+            --source-ref refs/heads/main \
+            --source-digest "$GITHUB_SHA"
+          echo "manifest_sha256=$(sha256sum ts-dist/manifest.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
       # Never upload for a runtime mainnet replaced while waiting on the build.
       - name: Recheck that mainnet still runs this runtime
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
@@ -2023,10 +2006,14 @@ jobs:
         if: steps.state.outputs.should_upload == 'true' && steps.build_check.outputs.ready == 'true'
         env:
           TS_VERSION: ${{ steps.state.outputs.version }}
+          MANIFEST_SHA256: ${{ steps.attest.outputs.manifest_sha256 }}
         run: |
           node .github/scripts/publish-ts-npm.cjs \
             --dist-dir ts-dist \
             --expected-version "$TS_VERSION" \
+            --expected-manifest-sha256 "$MANIFEST_SHA256" \
+            --expected-source-commit "$GITHUB_SHA" \
+            --expected-commit "$GITHUB_SHA" \
             --repository "$GITHUB_REPOSITORY" \
             --environment mainnet
 
@@ -2035,23 +2022,14 @@ jobs:
         env:
           TS_VERSION: ${{ steps.state.outputs.version }}
         run: |
-          set -euo pipefail
-          for attempt in $(seq 1 12); do
-            status=0
-            python3 .github/scripts/check-ts-release.py \
-              --version "$TS_VERSION" \
-              --repository "$GITHUB_REPOSITORY" \
-              --environment mainnet || status=$?
-            if [ "$status" -eq 0 ]; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 12 ]; then
-              echo "npm registry does not expose all 5 packages yet (attempt $attempt/12); retrying."
-              sleep 10
-            fi
-          done
-          echo "npm did not expose all 5 packages at $TS_VERSION within two minutes."
-          exit 1
+          python3 .github/scripts/check-ts-release.py \
+            --version "$TS_VERSION" \
+            --repository "$GITHUB_REPOSITORY" \
+            --environment mainnet \
+            --expected-tag latest \
+            --expected-commit "$GITHUB_SHA" \
+            --wait-attempts 12 \
+            --wait-interval-seconds 10
 
       - name: Hand the upload to the release watcher
         if: failure() && steps.wait.outputs.live == 'true'

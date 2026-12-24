@@ -1,24 +1,14 @@
 name: Build bittensor-ts native addons
 
-# Reusable cross-platform native addon matrix for `@bittensor/sdk` (the N-API
-# crate is `sdk/bittensor-ts/native`, producing `bittensor_sdk.<platform>.node`
-# plus the platform-independent `native.cjs` loader and `native.generated.d.ts`
-# declarations). Mirrors `build-core-wheels.yml` on GitHub-hosted runners only
-# (never self-hosted `ci-standard`, matching npm Trusted Publishing isolation):
+# Reusable cross-platform native addon builds for `@bittensor/sdk` (producing
+# `bittensor_sdk.<platform>.node` plus `native.cjs` and `native.generated.d.ts`).
+# Uses 4 explicit GitHub-hosted jobs (never self-hosted) so every output SHA-256
+# is uniquely pinned across the workflow boundary:
 #
-#   - ubuntu-latest     -> linux-x64-gnu   (inside manylinux2014_x86_64)
-#   - ubuntu-24.04-arm  -> linux-arm64-gnu (inside manylinux_2_28_aarch64)
-#   - macos-15          -> darwin-arm64 (native, full features) +
-#                          darwin-x64   (cross-compiled, without `pq-prover`)
-#
-# Windows is intentionally excluded for now to match `bittensor-core` wheels
-# and can be added as an extra matrix entry later.
-#
-# Size optimization: `CARGO_PROFILE_RELEASE_STRIP=symbols` is set strictly in
-# this workflow's environment so debug/local symbol tables are stripped from
-# the `.node` cdylibs without modifying root `Cargo.toml` profiles (keeping
-# `node-subtensor` consensus/wasm builds untouched) and without adding LTO
-# memory pressure on `macos-15`.
+#   - linux-x64    (ubuntu-latest, manylinux2014_x86_64)
+#   - linux-arm64  (ubuntu-24.04-arm, manylinux_2_28_aarch64)
+#   - darwin-arm64 (macos-15, native full features + JS/DTS bindings)
+#   - darwin-x64   (macos-15, cross-compiled without `pq-prover`, matching wheels)
 
 on:
   workflow_call:
@@ -31,310 +21,200 @@ on:
         description: Artifact name prefix
         type: string
         default: ts-native
+    outputs:
+      linux_x64_sha256:
+        value: ${{ jobs.linux-x64.outputs.sha256 }}
+      linux_arm64_sha256:
+        value: ${{ jobs.linux-arm64.outputs.sha256 }}
+      darwin_arm64_sha256:
+        value: ${{ jobs.darwin-arm64.outputs.sha256 }}
+      darwin_x64_sha256:
+        value: ${{ jobs.darwin-x64.outputs.sha256 }}
+      native_cjs_sha256:
+        value: ${{ jobs.darwin-arm64.outputs.native_cjs_sha256 }}
+      native_dts_sha256:
+        value: ${{ jobs.darwin-arm64.outputs.native_dts_sha256 }}
 
 permissions:
   contents: read
 
 jobs:
-  linux:
-    name: Linux ${{ matrix.platform_abi }}
-    runs-on: ${{ matrix.runner }}
+  linux-x64:
+    name: Linux linux-x64-gnu
+    runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Same pinned manylinux digests as build-core-wheels.yml so published
-          # Linux `.node` addons carry the same glibc compatibility floor.
-          - target: x86_64-unknown-linux-gnu
-            platform_abi: linux-x64-gnu
-            runner: ubuntu-latest
-            image: quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
-            max_glibc: "2.17"
-          - target: aarch64-unknown-linux-gnu
-            platform_abi: linux-arm64-gnu
-            runner: ubuntu-24.04-arm
-            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
-            max_glibc: "2.28"
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-
-      - name: Build native addon (manylinux)
-        env:
-          IMAGE: ${{ matrix.image }}
-          TARGET: ${{ matrix.target }}
-          PLATFORM_ABI: ${{ matrix.platform_abi }}
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
-          CARGO_PROFILE_RELEASE_STRIP: "symbols"
-        run: |
-          set -euo pipefail
-          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
-          [[ -n "$channel" ]]
-          export RUSTUP_AUTO_INSTALL=0
-          grep -q "^$channel-" <<< "$(rustup toolchain list)" ||
-            rustup toolchain install "$channel" --profile minimal --no-self-update
-          toolchain=$(rustc "+$channel" --print sysroot)
-
-          # openssl-src (vendored OpenSSL for fernet) needs Perl modules omitted
-          # from the manylinux base images; same helper as build-core-wheels.yml.
-          cat > "$RUNNER_TEMP/perl-for-openssl" <<'EOF'
-          #!/bin/bash
-          set -euo pipefail
-          if ! perl -MIPC::Cmd -e 1 2>/dev/null; then
-            for attempt in 1 2 3; do
-              yum install -y --disablerepo='epel*' perl-core >&2 && break
-              [ "$attempt" -lt 3 ] || exit 1
-              sleep $((attempt * 10))
-            done
-          fi
-          exec perl "$@"
-          EOF
-          chmod +x "$RUNNER_TEMP/perl-for-openssl"
-
-          mkdir -p ts-native-out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE" \
-            --volume "$toolchain:/opt/rust:ro" \
-            --volume "$RUNNER_TEMP/perl-for-openssl:/usr/local/bin/perl-for-openssl:ro" \
-            --env OPENSSL_SRC_PERL=/usr/local/bin/perl-for-openssl \
-            --env TARGET --env PLATFORM_ABI --env GITHUB_WORKSPACE \
-            --env CARGO_INCREMENTAL \
-            --env CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL \
-            --env CARGO_PROFILE_RELEASE_STRIP \
-            "$IMAGE" bash -euo pipefail -c '
-              export PATH="/opt/rust/bin:$PATH"
-              export LD_LIBRARY_PATH="/opt/rust/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-              mkdir -p "$GITHUB_WORKSPACE"/{ts-native-out,target}
-              trap "chown -R --reference=\"$GITHUB_WORKSPACE\" \"$GITHUB_WORKSPACE\"/{ts-native-out,target}" EXIT
-              cargo build --release --locked \
-                --manifest-path sdk/bittensor-ts/native/Cargo.toml \
-                --target "$TARGET" \
-                --all-features
-              cp "target/$TARGET/release/libbittensor_ts_native.so" \
-                "ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
-            '
-
-      - name: Verify ELF linkage and glibc floor
-        env:
-          PLATFORM_ABI: ${{ matrix.platform_abi }}
-          MAX_GLIBC: ${{ matrix.max_glibc }}
-        run: |
-          set -euo pipefail
-          addon="ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
-          ls -lh "$addon"
-          file "$addon"
-          ldd "$addon"
-
-          # Verify every NEEDED shared library is within the manylinux allowlist
-          # (no external libstdc++.so.6, libssl, libcrypto, libudev, etc.).
-          needed_libs=$(readelf -d "$addon" | sed -nE 's/.*\(NEEDED\).*\[([^]]+)\].*/\1/p')
-          echo "ELF NEEDED libraries:"
-          printf '  %s\n' $needed_libs
-          if [ -z "$needed_libs" ]; then
-            echo "::error::could not parse ELF NEEDED libraries from $addon"
-            exit 1
-          fi
-          saw_libc=false
-          for lib in $needed_libs; do
-            case "$lib" in
-              libc.so.6)
-                saw_libc=true
-                ;;
-              libm.so.6|libdl.so.2|librt.so.1|libpthread.so.0|libgcc_s.so.1|ld-linux-x86-64.so.2|ld-linux-aarch64.so.1)
-                ;;
-              *)
-                echo "::error::unexpected ELF NEEDED library '$lib' in $addon (outside manylinux allowlist)"
-                exit 1
-                ;;
-            esac
-          done
-          if [ "$saw_libc" != "true" ]; then
-            echo "::error::expected libc.so.6 in ELF NEEDED libraries of $addon"
-            exit 1
-          fi
-
-          objdump -T "$addon" > "$RUNNER_TEMP/dynsym.txt"
-          max_seen=$(grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' "$RUNNER_TEMP/dynsym.txt" | sed 's/GLIBC_//' | sort -V | tail -n 1 || true)
-          echo "Max GLIBC symbol version in $addon: ${max_seen:-none} (limit: $MAX_GLIBC)"
-          if [ -z "$max_seen" ]; then
-            echo "::error::no GLIBC_* symbol versions found in objdump -T output for $addon"
-            exit 1
-          fi
-          if [ "$(printf '%s\n%s\n' "$MAX_GLIBC" "$max_seen" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]; then
-            echo "::error::$addon requires GLIBC_$max_seen, exceeding manylinux floor GLIBC_$MAX_GLIBC"
-            exit 1
-          fi
-
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - name: Build native addon (manylinux2014 x86_64)
+        run: >-
+          .github/scripts/build-ts-native-linux.sh
+          quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
+          x86_64-unknown-linux-gnu linux-x64-gnu
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-
-      - name: Smoke-test native addon load
-        env:
-          PLATFORM_ABI: ${{ matrix.platform_abi }}
+      - name: Verify ELF linkage, symbol floors, and load
+        id: verify
         run: |
-          node -e '
-            const addon = require(`./ts-native-out/bittensor_sdk.${process.env.PLATFORM_ABI}.node`);
-            if (typeof addon.bindingVersion !== "function") throw new Error("missing bindingVersion");
-            if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
-            if (!addon.pqProverEnabled()) throw new Error("expected pqProverEnabled() === true");
-            console.log("Loaded", process.env.PLATFORM_ABI, "bindingVersion=", addon.bindingVersion());
-          '
-
+          set -euo pipefail
+          addon="ts-native-out/bittensor_sdk.linux-x64-gnu.node"
+          .github/scripts/verify-ts-native.sh elf "$addon" 2.17 3.4.19 1.3.7
+          node -e 'const a = require("./ts-native-out/bittensor_sdk.linux-x64-gnu.node"); if (!a.ledgerEnabled() || !a.pqProverEnabled() || typeof a.bindingVersion() !== "string") process.exit(1); console.log("Loaded linux-x64-gnu", a.bindingVersion())'
+          echo "sha256=$(sha256sum "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ inputs.artifact-prefix }}-${{ matrix.platform_abi }}
+          name: ${{ inputs.artifact-prefix }}-linux-x64-gnu
           path: ts-native-out/
           if-no-files-found: error
           retention-days: 30
 
-  macos:
-    name: macOS ${{ matrix.platform_abi }}
-    runs-on: macos-15
+  linux-arm64:
+    name: Linux linux-arm64-gnu
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            platform_abi: darwin-arm64
-            arch: arm64
-            emit_bindings: true
-          # Apple clang rejects risc0-sys's C++ when targeting x86_64, so Intel
-          # macOS ships without the RISC Zero `pq-prover` feature (exact mirror
-          # of build-core-wheels.yml).
-          - target: x86_64-apple-darwin
-            platform_abi: darwin-x64
-            arch: x86_64
-            emit_bindings: false
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      - name: Build native addon (manylinux_2_28 aarch64)
+        run: >-
+          .github/scripts/build-ts-native-linux.sh
+          quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
+          aarch64-unknown-linux-gnu linux-arm64-gnu
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Verify ELF linkage, symbol floors, and load
+        id: verify
+        run: |
+          set -euo pipefail
+          addon="ts-native-out/bittensor_sdk.linux-arm64-gnu.node"
+          .github/scripts/verify-ts-native.sh elf "$addon" 2.28 3.4.25 1.3.11
+          node -e 'const a = require("./ts-native-out/bittensor_sdk.linux-arm64-gnu.node"); if (!a.ledgerEnabled() || !a.pqProverEnabled() || typeof a.bindingVersion() !== "string") process.exit(1); console.log("Loaded linux-arm64-gnu", a.bindingVersion())'
+          echo "sha256=$(sha256sum "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.artifact-prefix }}-linux-arm64-gnu
+          path: ts-native-out/
+          if-no-files-found: error
+          retention-days: 30
 
+  darwin-arm64:
+    name: macOS darwin-arm64
+    runs-on: macos-15
+    timeout-minutes: 90
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+      native_cjs_sha256: ${{ steps.verify.outputs.native_cjs_sha256 }}
+      native_dts_sha256: ${{ steps.verify.outputs.native_dts_sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
       - name: Install Rust
-        env:
-          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
           [[ -n "$channel" ]]
-          rustup toolchain install "$channel" --profile minimal --no-self-update --target "$TARGET"
+          rustup toolchain install "$channel" --profile minimal --no-self-update --target aarch64-apple-darwin
           rustup override set "$channel"
-
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-
-      - name: Install bittensor-ts dependencies
-        run: npm --prefix sdk/bittensor-ts ci
-
-      - name: Build native addon (macOS)
+      - run: npm --prefix sdk/bittensor-ts ci
+      - name: Build native addon and bindings (darwin-arm64)
         working-directory: sdk/bittensor-ts
         env:
-          TARGET: ${{ matrix.target }}
-          PLATFORM_ABI: ${{ matrix.platform_abi }}
-          EMIT_BINDINGS: ${{ matrix.emit_bindings }}
           MACOSX_DEPLOYMENT_TARGET: "11.0"
           CARGO_INCREMENTAL: "0"
           CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
           CARGO_PROFILE_RELEASE_STRIP: "symbols"
         run: |
           set -euo pipefail
-          if [ "$EMIT_BINDINGS" = "true" ]; then
-            ./node_modules/.bin/napi build \
-              --manifest-path native/Cargo.toml \
-              --output-dir . \
-              --platform \
-              --release \
-              --all-features \
-              --target "$TARGET" \
-              --js native.cjs \
-              --dts native.generated.d.ts \
-              -- --locked
-            mkdir -p "$GITHUB_WORKSPACE/ts-bindings-out"
-            cp native.cjs native.generated.d.ts "$GITHUB_WORKSPACE/ts-bindings-out/"
-          else
-            ./node_modules/.bin/napi build \
-              --manifest-path native/Cargo.toml \
-              --output-dir . \
-              --platform \
-              --release \
-              --no-default-features \
-              --features ledger \
-              --no-js \
-              --target "$TARGET" \
-              -- --locked
-          fi
-          mkdir -p "$GITHUB_WORKSPACE/ts-native-out"
-          cp "bittensor_sdk.${PLATFORM_ABI}.node" "$GITHUB_WORKSPACE/ts-native-out/"
-
-      - name: Verify Mach-O linkage and load
-        env:
-          PLATFORM_ABI: ${{ matrix.platform_abi }}
-          EXPECTED_ARCH: ${{ matrix.arch }}
-          EMIT_BINDINGS: ${{ matrix.emit_bindings }}
-          MAX_MACOS_MINOS: "11.0"
+          ./node_modules/.bin/napi build --manifest-path native/Cargo.toml --output-dir . --platform --release \
+            --all-features --target aarch64-apple-darwin --js native.cjs --dts native.generated.d.ts -- --locked
+          mkdir -p "$GITHUB_WORKSPACE/ts-native-out" "$GITHUB_WORKSPACE/ts-bindings-out"
+          cp bittensor_sdk.darwin-arm64.node "$GITHUB_WORKSPACE/ts-native-out/"
+          cp native.cjs native.generated.d.ts "$GITHUB_WORKSPACE/ts-bindings-out/"
+      - name: Verify Mach-O linkage, load, and digests
+        id: verify
         run: |
           set -euo pipefail
-          addon="ts-native-out/bittensor_sdk.${PLATFORM_ABI}.node"
-          ls -lh "$addon"
-          file "$addon" | grep -q "Mach-O"
-          lipo -info "$addon"
-          lipo -archs "$addon" | grep -qx "$EXPECTED_ARCH"
-          otool -L "$addon"
-          if otool -L "$addon" | grep -qE '/opt/homebrew/|/usr/local/'; then
-            echo "::error::unexpected Homebrew/local dylib linkage in $addon"
-            exit 1
-          fi
-          minos=$(otool -l "$addon" | awk '
-            /cmd LC_BUILD_VERSION/ { in_bv=1; next }
-            /cmd LC_VERSION_MIN_MACOSX/ { in_min=1; next }
-            /cmd LC_/ { in_bv=0; in_min=0 }
-            in_bv && $1 == "minos" { print $2; exit }
-            in_min && $1 == "version" { print $2; exit }
-          ')
-          echo "Mach-O minimum macOS version (minos) for $addon: ${minos:-none} (limit: $MAX_MACOS_MINOS)"
-          if [ -z "$minos" ]; then
-            echo "::error::could not parse Mach-O LC_BUILD_VERSION minos from $addon"
-            exit 1
-          fi
-          if [ "$(printf '%s\n%s\n' "$MAX_MACOS_MINOS" "$minos" | sort -V | tail -n 1)" != "$MAX_MACOS_MINOS" ]; then
-            echo "::error::$addon requires macOS $minos, exceeding deployment target $MAX_MACOS_MINOS"
-            exit 1
-          fi
-          if ! nm -gU "$addon" | grep -qE '(^|[[:space:]])_?napi_register_module_v1$'; then
-            echo "::error::$addon does not export napi_register_module_v1"
-            exit 1
-          fi
-          if [ "$EMIT_BINDINGS" = "true" ]; then
-            node -e '
-              const addon = require(`./ts-native-out/bittensor_sdk.${process.env.PLATFORM_ABI}.node`);
-              if (typeof addon.bindingVersion !== "function") throw new Error("missing bindingVersion");
-              if (!addon.ledgerEnabled()) throw new Error("expected ledgerEnabled() === true");
-              if (!addon.pqProverEnabled()) throw new Error("expected pqProverEnabled() === true");
-              console.log("Loaded", process.env.PLATFORM_ABI, "bindingVersion=", addon.bindingVersion());
-            '
-          fi
-
+          addon="ts-native-out/bittensor_sdk.darwin-arm64.node"
+          .github/scripts/verify-ts-native.sh macho "$addon" arm64 11.0 true
+          {
+            echo "sha256=$(shasum -a 256 "$addon" | awk '{print $1}')"
+            echo "native_cjs_sha256=$(shasum -a 256 ts-bindings-out/native.cjs | awk '{print $1}')"
+            echo "native_dts_sha256=$(shasum -a 256 ts-bindings-out/native.generated.d.ts | awk '{print $1}')"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ inputs.artifact-prefix }}-${{ matrix.platform_abi }}
+          name: ${{ inputs.artifact-prefix }}-darwin-arm64
           path: ts-native-out/
           if-no-files-found: error
           retention-days: 30
-
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: matrix.emit_bindings
         with:
           name: ${{ inputs.artifact-prefix }}-bindings
           path: ts-bindings-out/
+          if-no-files-found: error
+          retention-days: 30
+
+  darwin-x64:
+    name: macOS darwin-x64
+    runs-on: macos-15
+    timeout-minutes: 90
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          [[ -n "$channel" ]]
+          rustup toolchain install "$channel" --profile minimal --no-self-update --target x86_64-apple-darwin
+          rustup override set "$channel"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: npm --prefix sdk/bittensor-ts ci
+      # Apple clang rejects risc0-sys C++ for x86_64, matching build-core-wheels.yml.
+      - name: Build native addon (darwin-x64)
+        working-directory: sdk/bittensor-ts
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: "0"
+          CARGO_PROFILE_RELEASE_STRIP: "symbols"
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/napi build --manifest-path native/Cargo.toml --output-dir . --platform --release \
+            --no-default-features --features ledger --no-js --target x86_64-apple-darwin -- --locked
+          mkdir -p "$GITHUB_WORKSPACE/ts-native-out"
+          cp bittensor_sdk.darwin-x64.node "$GITHUB_WORKSPACE/ts-native-out/"
+      - name: Verify Mach-O linkage and digest
+        id: verify
+        run: |
+          set -euo pipefail
+          addon="ts-native-out/bittensor_sdk.darwin-x64.node"
+          .github/scripts/verify-ts-native.sh macho "$addon" x86_64 11.0 false
+          echo "sha256=$(shasum -a 256 "$addon" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.artifact-prefix }}-darwin-x64
+          path: ts-native-out/
           if-no-files-found: error
           retention-days: 30

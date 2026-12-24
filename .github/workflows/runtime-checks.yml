@@ -1044,6 +1044,11 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
       - name: Test release tooling
         run: |
           python3 .github/scripts/test_announce_summary.py

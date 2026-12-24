@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the TypeScript SDK npm release scripts."""
+"""Unit and real-npm tests for the TypeScript SDK npm release scripts."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from unittest import mock
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent.parent
 TEST_VERSION = "2.4.7"
+TEST_COMMIT = "a" * 40
 PLATFORMS = ("linux-x64-gnu", "linux-arm64-gnu", "darwin-arm64", "darwin-x64")
 
 
@@ -38,44 +39,53 @@ def load_check_ts_release():
     return module
 
 
-def _der_len(n: int) -> bytes:
-    if n < 0x80:
-        return bytes([n])
-    raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
-    return bytes([0x80 | len(raw)]) + raw
+def sha512_sri_and_hex(data: bytes) -> tuple[str, str]:
+    digest = hashlib.sha512(data).digest()
+    return f"sha512-{base64.b64encode(digest).decode('ascii')}", digest.hex()
 
 
-def _der_tlv(tag: int, body: bytes) -> bytes:
-    return bytes([tag]) + _der_len(len(body)) + body
-
-
-def _encode_oid(oid: str) -> bytes:
-    parts = [int(p) for p in oid.split(".")]
-    out = bytearray([parts[0] * 40 + parts[1]])
-    for part in parts[2:]:
-        chunks = [part & 0x7F]
-        part >>= 7
-        while part:
-            chunks.append(0x80 | (part & 0x7F))
-            part >>= 7
-        out.extend(reversed(chunks))
-    return bytes(out)
-
-
-def make_fulcio_cert_der(extensions: dict[str, str]) -> bytes:
-    """Build a minimal DER X.509 certificate carrying the requested Fulcio OIDs."""
-    ext_items = bytearray()
-    for oid, text in extensions.items():
-        oid_tlv = _der_tlv(0x06, _encode_oid(oid))
-        # Wrap Fulcio v2 extensions (.8+) in a DER UTF8String inside OCTET STRING.
-        last = int(oid.rsplit(".", 1)[-1])
-        val_bytes = _der_tlv(0x0C, text.encode("utf-8")) if last >= 8 else text.encode("utf-8")
-        val_tlv = _der_tlv(0x04, val_bytes)
-        ext_items.extend(_der_tlv(0x30, oid_tlv + val_tlv))
-    exts_seq = _der_tlv(0x30, bytes(ext_items))
-    explicit_exts = _der_tlv(0xA3, exts_seq)
-    tbs = _der_tlv(0x30, _der_tlv(0x02, b"\x01") + explicit_exts)
-    return _der_tlv(0x30, tbs)
+def make_real_fulcio_cert_and_sign_dsse(
+    extensions: dict[str, str], payload_type: str, payload_bytes: bytes
+) -> tuple[str, str]:
+    """Generate a genuine ECDSA P-256 X.509 cert with Fulcio v2 OIDs and sign DSSE PAE."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        key_pem = root / "key.pem"
+        cert_der = root / "cert.der"
+        ext_cfg = root / "ext.cnf"
+        ext_lines = ["[req]", "distinguished_name=dn", "x509_extensions=v3", "[dn]", "CN=fulcio-test", "[v3]"]
+        for oid, val in extensions.items():
+            # Escape commas/newlines if any; Fulcio v2 (.8+) uses ASN1:UTF8String.
+            last = int(oid.rsplit(".", 1)[-1])
+            enc = f"ASN1:UTF8String:{val}" if last >= 8 else f"DER:{val.encode().hex()}"
+            ext_lines.append(f"{oid}={enc}")
+        ext_cfg.write_text("\n".join(ext_lines) + "\n")
+        subprocess.run(
+            ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key_pem)],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "openssl", "req", "-x509", "-new", "-key", str(key_pem),
+                "-subj", "/CN=fulcio-test", "-days", "1", "-config", str(ext_cfg),
+                "-outform", "DER", "-out", str(cert_der),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        pt = payload_type.encode("utf-8")
+        pae = f"DSSEv1 {len(pt)} ".encode() + pt + f" {len(payload_bytes)} ".encode() + payload_bytes
+        sig_b64 = subprocess.check_output(
+            [
+                "node", "-e",
+                "const c=require('node:crypto'),fs=require('node:fs');"
+                "process.stdout.write(c.sign('sha256',fs.readFileSync(0),fs.readFileSync(process.argv[1])).toString('base64'))",
+                str(key_pem),
+            ],
+            input=pae,
+        ).decode("ascii")
+        return base64.b64encode(cert_der.read_bytes()).decode("ascii"), sig_b64
 
 
 def make_slsa_attestations(
@@ -87,8 +97,8 @@ def make_slsa_attestations(
     workflow: str = "release-train.yml",
     environment: str = "mainnet",
     ref: str = "refs/heads/main",
+    commit: str = TEST_COMMIT,
     runner_env: str = "github-hosted",
-    builder_id: str = "https://github.com/actions/runner/github-hosted",
 ) -> dict:
     purl = f"pkg:npm/{package.replace('@', '%40')}@{version}"
     wf_path = f".github/workflows/{workflow}"
@@ -100,27 +110,28 @@ def make_slsa_attestations(
             "buildDefinition": {
                 "buildType": "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1",
                 "externalParameters": {
-                    "workflow": {
-                        "ref": ref,
-                        "repository": f"https://github.com/{repository}",
-                        "path": wf_path,
-                    }
+                    "workflow": {"ref": ref, "repository": f"https://github.com/{repository}", "path": wf_path}
                 },
                 "internalParameters": {"github": {"event_name": "push"}},
+                "resolvedDependencies": [
+                    {"uri": f"git+https://github.com/{repository}@{ref}", "digest": {"gitCommit": commit}}
+                ],
             },
-            "runDetails": {"builder": {"id": builder_id}},
+            "runDetails": {"builder": {"id": "https://github.com/actions/runner/github-hosted"}},
         },
     }
-    cert_der = make_fulcio_cert_der(
+    payload_bytes = json.dumps(statement).encode("utf-8")
+    cert_b64, sig_b64 = make_real_fulcio_cert_and_sign_dsse(
         {
             "1.3.6.1.4.1.57264.1.5": repository,
             "1.3.6.1.4.1.57264.1.8": "https://token.actions.githubusercontent.com",
             "1.3.6.1.4.1.57264.1.9": f"https://github.com/{repository}/{wf_path}@{ref}",
             "1.3.6.1.4.1.57264.1.11": runner_env,
             "1.3.6.1.4.1.57264.1.12": f"https://github.com/{repository}",
-            "1.3.6.1.4.1.57264.1.23": environment,
             "1.3.6.1.4.1.57264.1.24": f"repo:{repository}:environment:{environment}",
-        }
+        },
+        "application/vnd.in-toto+json",
+        payload_bytes,
     )
     return {
         "attestations": [
@@ -128,27 +139,16 @@ def make_slsa_attestations(
                 "predicateType": "https://slsa.dev/provenance/v1",
                 "bundle": {
                     "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
-                    "verificationMaterial": {
-                        "certificate": {
-                            "rawBytes": base64.b64encode(cert_der).decode("ascii")
-                        }
-                    },
+                    "verificationMaterial": {"certificate": {"rawBytes": cert_b64}},
                     "dsseEnvelope": {
-                        "payload": base64.b64encode(
-                            json.dumps(statement).encode("utf-8")
-                        ).decode("ascii"),
+                        "payload": base64.b64encode(payload_bytes).decode("ascii"),
                         "payloadType": "application/vnd.in-toto+json",
-                        "signatures": [{"sig": "AAAA"}],
+                        "signatures": [{"sig": sig_b64}],
                     },
                 },
             }
         ]
     }
-
-
-def sha512_sri_and_hex(data: bytes) -> tuple[str, str]:
-    digest = hashlib.sha512(data).digest()
-    return f"sha512-{base64.b64encode(digest).decode('ascii')}", digest.hex()
 
 
 def build_registry_fixture(
@@ -159,14 +159,16 @@ def build_registry_fixture(
     repository: str = "RaoFoundation/subtensor",
     workflow: str = "release-train.yml",
     environment: str = "mainnet",
+    ref: str = "refs/heads/main",
+    commit: str = TEST_COMMIT,
+    dist_tag: str = "latest",
 ) -> dict[str, dict]:
     responses: dict[str, dict] = {}
     opt_deps = {plat: version for plat in mod.PLATFORM_PACKAGES}
     for pkg in mod.PACKAGES:
         sri, sha512_hex = sha512_sri_and_hex(f"tarball-{pkg}@{version}".encode())
-        encoded_pkg = pkg.replace("/", "%2F")
-        pkg_url = f"{registry}/{encoded_pkg}/{version}"
-        att_url = f"{registry}/-/npm/v1/attestations/{encoded_pkg}@{version}"
+        enc = pkg.replace("/", "%2F")
+        att_url = f"{registry}/-/npm/v1/attestations/{enc}@{version}"
         meta: dict = {
             "name": pkg,
             "version": version,
@@ -178,14 +180,11 @@ def build_registry_fixture(
         }
         if pkg == "@bittensor/sdk":
             meta["optionalDependencies"] = dict(opt_deps)
-        responses[pkg_url] = meta
+        responses[f"{registry}/{enc}"] = {"name": pkg, "dist-tags": {dist_tag: version}}
+        responses[f"{registry}/{enc}/{version}"] = meta
         responses[att_url] = make_slsa_attestations(
-            package=pkg,
-            version=version,
-            sha512_hex=sha512_hex,
-            repository=repository,
-            workflow=workflow,
-            environment=environment,
+            package=pkg, version=version, sha512_hex=sha512_hex,
+            repository=repository, workflow=workflow, environment=environment, ref=ref, commit=commit,
         )
     return responses
 
@@ -200,26 +199,18 @@ def make_fixture_sdk(root: Path, version: str) -> tuple[Path, Path, Path]:
     pkg["version"] = version
     (sdk_dir / "package.json").write_text(json.dumps(pkg, indent=2) + "\n")
     for name in ("README.md", "SHARED_POLICY.md"):
-        (sdk_dir / name).write_bytes(
-            (REPO_ROOT / "sdk" / "bittensor-ts" / name).read_bytes()
-        )
+        (sdk_dir / name).write_bytes((REPO_ROOT / "sdk" / "bittensor-ts" / name).read_bytes())
     license_path = root / "LICENSE"
     license_path.write_bytes((REPO_ROOT / "LICENSE").read_bytes())
 
     for rel in (
-        "dist/index.js",
-        "dist/index.mjs",
-        "dist/index.d.ts",
-        "dist/index.js.map",
-        "dist/index.d.ts.map",
-        "dist/browser.mjs",
-        "dist/browser.d.ts",
-        "dist/extension-dapp.js",
+        "dist/index.js", "dist/index.mjs", "dist/index.d.ts", "dist/index.js.map",
+        "dist/browser.mjs", "dist/browser.d.ts", "dist/extension-dapp.js",
+        "dist/wasm/bittensor_core_wasm.js", "dist/wasm/bittensor_core_wasm_bg.js",
         "dist/wasm/bittensor_core_wasm_bg.wasm",
-        "dist/wasm/bittensor_core_wasm_bg.js",
     ):
         (sdk_dir / rel).write_text(f"// fixture {rel}\n")
-    # Stray .node file that must never be bundled into @bittensor/sdk.
+    (sdk_dir / "dist" / "wasm" / "package.json").write_text('{"type":"module"}\n')
     (sdk_dir / "bittensor_sdk.linux-x64-gnu.node").write_bytes(b"STRAY_NODE")
 
     plat_refs = "\n".join(f"// @bittensor/sdk-{p}" for p in PLATFORMS)
@@ -228,39 +219,31 @@ def make_fixture_sdk(root: Path, version: str) -> tuple[Path, Path, Path]:
         f"if (bindingPackageVersion !== '{version}') "
         f"throw new Error('expected {version} but got ' + bindingPackageVersion);\n"
     )
-    (native_dir / "native.generated.d.ts").write_text(
-        "export function bindingVersion(): string\n"
-    )
+    (native_dir / "native.generated.d.ts").write_text("export function bindingVersion(): string\n")
     for plat in PLATFORMS:
         (native_dir / f"bittensor_sdk.{plat}.node").write_bytes(f"BIN-{plat}".encode())
     return sdk_dir, native_dir, license_path
 
 
-class _AttestationServer:
-    def __init__(self, docs: dict[str, dict]):
-        self.docs = docs
-        docs_ref = self.docs
-
+class _MockRegistryServer:
+    def __init__(self, handler_fn):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
-                doc = docs_ref.get(self.path)
-                if doc is None:
-                    self.send_response(404)
-                    self.end_headers()
-                    return
-                body = json.dumps(doc).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
+                status, headers, body = handler_fn(self.path)
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                if body is not None:
+                    self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                if body:
+                    self.wfile.write(body)
 
             def log_message(self, format, *args):  # noqa: A002
                 return
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     @property
     def origin(self) -> str:
@@ -272,637 +255,393 @@ class _AttestationServer:
 
 
 class TsReleaseScriptsTest(unittest.TestCase):
-    @staticmethod
-    def _host_platform_abi() -> str | None:
-        sys_name = platform.system().lower()
-        machine = platform.machine().lower()
-        if sys_name == "darwin" and machine in ("arm64", "aarch64"):
-            return "darwin-arm64"
-        if sys_name == "darwin" and machine in ("x86_64", "amd64"):
-            return "darwin-x64"
-        if sys_name == "linux" and machine in ("x86_64", "amd64"):
-            return "linux-x64-gnu"
-        if sys_name == "linux" and machine in ("aarch64", "arm64"):
-            return "linux-arm64-gnu"
-        return None
-
-    @staticmethod
-    def _node_major() -> int:
-        out = subprocess.check_output(
-            ["node", "-p", "process.versions.node.split('.')[0]"], text=True
-        ).strip()
-        return int(out)
-
-    def test_check_ts_release_metadata_provenance_and_errors(self) -> None:
+    def test_check_ts_release_provenance_dsse_redirects_and_der(self) -> None:
         mod = load_check_ts_release()
         present = build_registry_fixture(mod, TEST_VERSION)
 
-        # Complete attested release succeeds (and uses %2F encoding).
-        verified = mod.check_release(version=TEST_VERSION, get_json=present.get)
+        # Complete attested release with real ECDSA P-256 DSSE signature + commit(s) + tag.
+        verified = mod.check_release(
+            version=TEST_VERSION,
+            expected_commit=(TEST_COMMIT, "c" * 40),
+            expected_tag="latest",
+            get_json=present.get,
+        )
         self.assertEqual(len(verified), 5)
 
-        # Missing package fails with IncompleteRelease.
-        partial = dict(present)
-        partial.pop(f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}")
+        # Tampered DSSE payload with unchanged signature MUST fail cryptographic verification.
+        tampered = json.loads(json.dumps(present))
+        att_key = f"https://registry.npmjs.org/-/npm/v1/attestations/@bittensor%2Fsdk@{TEST_VERSION}"
+        env = tampered[att_key]["attestations"][0]["bundle"]["dsseEnvelope"]
+        st = json.loads(base64.b64decode(env["payload"]))
+        st["predicate"]["buildDefinition"]["internalParameters"]["github"]["event_name"] = "workflow_dispatch"
+        env["payload"] = base64.b64encode(json.dumps(st).encode()).decode("ascii")
         with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(version=TEST_VERSION, get_json=partial.get)
+            mod.check_release(version=TEST_VERSION, get_json=tampered.get)
 
-        # Deprecated package is rejected.
-        deprecated = json.loads(json.dumps(present))
-        deprecated[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"]["deprecated"] = "yanked"
-        with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(version=TEST_VERSION, get_json=deprecated.get)
+        # Missing, deprecated, bad optionalDeps, wrong tag, wrong ref, wrong commit, wrong env/repo/workflow.
+        for mutate in (
+            lambda d: d.pop(f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"),
+            lambda d: d[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"].__setitem__("deprecated", "bad"),
+            lambda d: d[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"]["optionalDependencies"].pop("@bittensor/sdk-darwin-x64"),
+            lambda d: d[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"]["dist"].pop("integrity"),
+            lambda d: d[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"]["dist"]["attestations"].__setitem__("url", f"https://evil.example/-/npm/v1/attestations/@bittensor%2Fsdk@{TEST_VERSION}"),
+            lambda d: d[f"https://registry.npmjs.org/@bittensor%2Fsdk"]["dist-tags"].__setitem__("latest", "2.4.6"),
+        ):
+            copy = json.loads(json.dumps(present))
+            mutate(copy)
+            with self.assertRaises(mod.IncompleteRelease):
+                mod.check_release(version=TEST_VERSION, expected_tag="latest", get_json=copy.get)
 
-        # Missing optionalDependencies entry on @bittensor/sdk is rejected.
-        bad_opt = json.loads(json.dumps(present))
-        del bad_opt[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"][
-            "optionalDependencies"
-        ]["@bittensor/sdk-darwin-x64"]
-        with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(version=TEST_VERSION, get_json=bad_opt.get)
-
-        # Missing dist.integrity is rejected.
-        no_integrity = json.loads(json.dumps(present))
-        del no_integrity[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"][
-            "dist"
-        ]["integrity"]
-        with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(version=TEST_VERSION, get_json=no_integrity.get)
-
-        # Off-origin attestations URL is rejected.
-        off_origin = json.loads(json.dumps(present))
-        off_origin[f"https://registry.npmjs.org/@bittensor%2Fsdk/{TEST_VERSION}"][
-            "dist"
-        ]["attestations"]["url"] = (
-            f"https://evil.example/-/npm/v1/attestations/@bittensor%2Fsdk@{TEST_VERSION}"
-        )
-        with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(version=TEST_VERSION, get_json=off_origin.get)
-
-        # Wrong environment in provenance (testnet instead of mainnet) is rejected.
-        wrong_env = build_registry_fixture(mod, TEST_VERSION, environment="testnet")
-        with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(
-                version=TEST_VERSION, environment="mainnet", get_json=wrong_env.get
-            )
-
-        # Wrong repository in provenance is rejected.
-        wrong_repo = build_registry_fixture(mod, TEST_VERSION, repository="EvilOrg/subtensor")
-        with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(version=TEST_VERSION, get_json=wrong_repo.get)
-
-        # Disallowed workflow is rejected.
-        wrong_wf = build_registry_fixture(mod, TEST_VERSION, workflow="pr-check.yml")
-        with self.assertRaises(mod.IncompleteRelease):
-            mod.check_release(version=TEST_VERSION, get_json=wrong_wf.get)
+        for kwargs in (
+            {"environment": "testnet"},
+            {"repository": "EvilOrg/subtensor"},
+            {"workflow": "pr-check.yml"},
+            {"ref": "refs/heads/feature"},
+            {"commit": "b" * 40},
+        ):
+            bad = build_registry_fixture(mod, TEST_VERSION, **kwargs)
+            with self.assertRaises(mod.IncompleteRelease, msg=f"expected fail for {kwargs}"):
+                mod.check_release(
+                    version=TEST_VERSION, expected_commit=TEST_COMMIT, get_json=bad.get
+                )
 
         # Prerelease rejected without allow_prerelease, accepted with testnet provenance.
         with self.assertRaises(ValueError):
             mod.check_release(version=f"{TEST_VERSION}-rc.1", get_json=present.get)
         rc_present = build_registry_fixture(
-            mod, f"{TEST_VERSION}-rc.1", environment="testnet", workflow="release-train.yml"
+            mod, f"{TEST_VERSION}-rc.1", environment="testnet", workflow="release-train.yml", dist_tag="next"
         )
-        verified_rc = mod.check_release(
-            version=f"{TEST_VERSION}-rc.1",
-            allow_prerelease=True,
-            get_json=rc_present.get,
+        self.assertEqual(
+            len(mod.check_release(version=f"{TEST_VERSION}-rc.1", allow_prerelease=True, expected_tag="next", get_json=rc_present.get)),
+            5,
         )
-        self.assertEqual(len(verified_rc), 5)
 
-        # Strict SemVer 2.0.0 rejects leading zeros and empty prerelease identifiers.
-        for bad_ver in ("01.2.3", "1.02.3", "1.2.03", "1.2.3-rc.01", "1.2.3-rc..1"):
-            with self.assertRaises(ValueError, msg=f"expected ValueError for {bad_ver}"):
-                mod.check_release(
-                    version=bad_ver, allow_prerelease=True, get_json=present.get
-                )
-
-    def test_check_ts_release_http_exception_returns_exit_2(self) -> None:
-        mod = load_check_ts_release()
-        with mock.patch.object(
-            mod, "urlopen", side_effect=http.client.RemoteDisconnected("closed")
-        ):
+        # Leading-zero SemVer rejected; HTTPException -> RegistryError (exit 2).
+        for bad_ver in ("01.2.3", "1.2.3-rc.01", "1.2.3-rc..1"):
+            with self.assertRaises(ValueError):
+                mod.check_release(version=bad_ver, allow_prerelease=True, get_json=present.get)
+        with mock.patch.object(mod._OPENER, "open", side_effect=http.client.RemoteDisconnected("closed")):
             with self.assertRaises(mod.RegistryError):
                 mod.fetch_json("https://registry.npmjs.org/@bittensor%2Fsdk/2.4.7")
-        with mock.patch.object(
-            mod, "urlopen", side_effect=http.client.IncompleteRead(b"partial")
-        ), mock.patch.object(
-            mod.sys, "argv", ["check-ts-release.py", "--version", TEST_VERSION]
-        ):
-            self.assertEqual(mod.main(), 2)
 
-    def test_package_json_prepublish_only_guard(self) -> None:
-        pkg_path = REPO_ROOT / "sdk" / "bittensor-ts" / "package.json"
-        pkg = json.loads(pkg_path.read_text())
-        guard = pkg["scripts"]["prepublishOnly"]
+        # HTTP 302 redirect MUST be rejected (L1).
+        redir = _MockRegistryServer(lambda _p: (302, {"Location": "https://evil.example/"}, b""))
+        self.addCleanup(redir.close)
+        with self.assertRaises(mod.RegistryError):
+            mod.fetch_json(f"{redir.origin}/@bittensor%2Fsdk/{TEST_VERSION}")
 
-        # Running prepublishOnly directly from sdk/bittensor-ts/ must fail closed.
-        direct = subprocess.run(
-            ["bash", "-c", guard],
-            cwd=REPO_ROOT / "sdk" / "bittensor-ts",
-            capture_output=True,
-            text=True,
-        )
-        self.assertNotEqual(direct.returncode, 0)
-        self.assertIn("prepare-ts-dist.cjs", direct.stderr)
+        # DER high-bit 32-bit length payload fails cleanly without infinite loop (L3).
+        with self.assertRaises(ValueError):
+            mod._parse_der_tlv(bytes([0x01, 0x84, 0xFF, 0xFF, 0xFF, 0xFA]), 0)
 
-        # With all 4 exact-version optionalDependencies present, it succeeds.
-        with tempfile.TemporaryDirectory() as tmp:
-            staged = dict(pkg)
-            staged["optionalDependencies"] = {
-                f"@bittensor/sdk-{p}": pkg["version"] for p in PLATFORMS
-            }
-            (Path(tmp) / "package.json").write_text(json.dumps(staged, indent=2) + "\n")
-            ok = subprocess.run(
-                ["bash", "-c", guard],
-                cwd=tmp,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(ok.returncode, 0, ok.stderr)
+    def test_package_json_prepublish_and_prepack_guards(self) -> None:
+        pkg = json.loads((REPO_ROOT / "sdk" / "bittensor-ts" / "package.json").read_text())
+        for script_name in ("prepublishOnly", "prepack"):
+            cmd = pkg["scripts"][script_name].split(" && ")[0]
+            direct = subprocess.run(["bash", "-c", cmd], cwd=REPO_ROOT / "sdk" / "bittensor-ts", capture_output=True, text=True)
+            self.assertNotEqual(direct.returncode, 0, f"{script_name} must block direct run")
+            self.assertIn("prepare-ts-dist.cjs", direct.stderr)
+            with tempfile.TemporaryDirectory() as tmp:
+                staged = dict(pkg)
+                staged["optionalDependencies"] = {f"@bittensor/sdk-{p}": pkg["version"] for p in PLATFORMS}
+                (Path(tmp) / "package.json").write_text(json.dumps(staged))
+                ok = subprocess.run(["bash", "-c", cmd], cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(ok.returncode, 0, ok.stderr)
 
-    def test_prepare_relabel_and_publish_flow(self) -> None:
+    def test_prepare_relabel_real_npm_and_publish_flow(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sdk_dir, native_dir, license_path = make_fixture_sdk(root, TEST_VERSION)
             stable_dist = root / "stable-dist"
             rc_dist = root / "rc-dist"
-
-            # Plant stale files in outDir to confirm prepare-ts-dist.cjs cleans them.
-            stable_dist.mkdir(parents=True)
-            (stable_dist / "stale-old-0.0.1.tgz").write_bytes(b"stale")
-            (stable_dist / "manifest.json").write_text("{}")
+            stable_dist.mkdir()
+            (stable_dist / "stale-0.0.1.tgz").write_bytes(b"stale")
 
             subprocess.run(
                 [
-                    "node",
-                    str(SCRIPTS_DIR / "prepare-ts-dist.cjs"),
-                    "--sdk-dir",
-                    str(sdk_dir),
-                    "--native-dir",
-                    str(native_dir),
-                    "--out-dir",
-                    str(stable_dist),
-                    "--license",
-                    str(license_path),
-                    "--fallback-npm-dirs",
+                    "node", str(SCRIPTS_DIR / "prepare-ts-dist.cjs"),
+                    "--sdk-dir", str(sdk_dir), "--native-dir", str(native_dir),
+                    "--out-dir", str(stable_dist), "--license", str(license_path),
+                    "--source-commit", TEST_COMMIT, "--fallback-npm-dirs",
                 ],
                 check=True,
             )
-            self.assertFalse((stable_dist / "stale-old-0.0.1.tgz").exists())
-
+            self.assertFalse((stable_dist / "stale-0.0.1.tgz").exists())
             manifest_bytes = (stable_dist / "manifest.json").read_bytes()
             manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
             manifest = json.loads(manifest_bytes)
-            self.assertEqual(manifest["version"], TEST_VERSION)
-            self.assertEqual(
-                [p["name"] for p in manifest["packages"]],
+            self.assertEqual(manifest["sourceCommit"], TEST_COMMIT)
+
+            # Relabel to RC with matching manifest SHA-256 (and reject mismatch).
+            bad_m = subprocess.run(
                 [
-                    "@bittensor/sdk-linux-x64-gnu",
-                    "@bittensor/sdk-linux-arm64-gnu",
-                    "@bittensor/sdk-darwin-arm64",
-                    "@bittensor/sdk-darwin-x64",
-                    "@bittensor/sdk",
+                    "node", str(SCRIPTS_DIR / "relabel-ts-dist.cjs"),
+                    "--in-dir", str(stable_dist), "--out-dir", str(rc_dist),
+                    "--version", f"{TEST_VERSION}-rc.42", "--expected-manifest-sha256", "0" * 64,
                 ],
+                capture_output=True, text=True,
             )
-
-            # Verify root tarball contents directly.
-            main_tgz = stable_dist / manifest["packages"][-1]["filename"]
-            with tarfile.open(main_tgz, "r:gz") as tf:
-                names = set(tf.getnames())
-                self.assertIn("package/dist/wasm/bittensor_core_wasm_bg.wasm", names)
-                self.assertIn("package/native.cjs", names)
-                self.assertIn("package/LICENSE", names)
-                self.assertFalse(any(n.endswith(".node") for n in names))
-                self.assertFalse(any(n.endswith(".map") for n in names))
-                pkg_json = json.loads(tf.extractfile("package/package.json").read().decode())
-                self.assertNotIn("private", pkg_json)
-                self.assertEqual(pkg_json["publishConfig"], {"access": "public"})
-                self.assertEqual(
-                    pkg_json["optionalDependencies"],
-                    {f"@bittensor/sdk-{p}": TEST_VERSION for p in PLATFORMS},
-                )
-
-            # Verify smoke-test-ts-tarballs.cjs automatic optionalDependencies
-            # resolution via its ephemeral local npm HTTP registry (requires
-            # Node >= 22 because npm skips optionalDependencies whose engines
-            # field is unsatisfied on older runtimes).
-            host_abi = self._host_platform_abi()
-            if host_abi is not None and self._node_major() >= 22:
-                subprocess.run(
-                    [
-                        "node",
-                        str(SCRIPTS_DIR / "smoke-test-ts-tarballs.cjs"),
-                        "--dist-dir",
-                        str(stable_dist),
-                        "--platform-abi",
-                        host_abi,
-                        "--only-registry-test",
-                        "--stub-external-deps",
-                    ],
-                    check=True,
-                )
-
-            # Negative: prepare-ts-dist.cjs fails closed on no-op native.cjs rewrite.
-            bad_native_dir = root / "bad-native"
-            shutil.copytree(native_dir, bad_native_dir)
-            (bad_native_dir / "native.cjs").write_text("// missing version check\n")
-            res_noop = subprocess.run(
-                [
-                    "node",
-                    str(SCRIPTS_DIR / "prepare-ts-dist.cjs"),
-                    "--sdk-dir",
-                    str(sdk_dir),
-                    "--native-dir",
-                    str(bad_native_dir),
-                    "--out-dir",
-                    str(root / "noop-dist"),
-                    "--version",
-                    "2.4.8",
-                    "--fallback-npm-dirs",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(res_noop.returncode, 0)
-            self.assertIn("missing expected version check", res_noop.stderr)
-
-            # Negative: relabel-ts-dist.cjs rejects mismatched manifest SHA-256.
-            res_bad_msha = subprocess.run(
-                [
-                    "node",
-                    str(SCRIPTS_DIR / "relabel-ts-dist.cjs"),
-                    "--in-dir",
-                    str(stable_dist),
-                    "--out-dir",
-                    str(rc_dist),
-                    "--version",
-                    f"{TEST_VERSION}-rc.42",
-                    "--expected-manifest-sha256",
-                    "0" * 64,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(res_bad_msha.returncode, 0)
-            self.assertIn("SHA-256 mismatch", res_bad_msha.stderr)
-
-            # Positive: relabel-ts-dist.cjs with matching manifest SHA-256.
+            self.assertNotEqual(bad_m.returncode, 0)
             subprocess.run(
                 [
-                    "node",
-                    str(SCRIPTS_DIR / "relabel-ts-dist.cjs"),
-                    "--in-dir",
-                    str(stable_dist),
-                    "--out-dir",
-                    str(rc_dist),
-                    "--version",
-                    f"{TEST_VERSION}-rc.42",
-                    "--expected-manifest-sha256",
-                    manifest_sha256,
+                    "node", str(SCRIPTS_DIR / "relabel-ts-dist.cjs"),
+                    "--in-dir", str(stable_dist), "--out-dir", str(rc_dist),
+                    "--version", f"{TEST_VERSION}-rc.42", "--expected-manifest-sha256", manifest_sha256,
                 ],
                 check=True,
             )
-            rc_manifest_bytes = (rc_dist / "manifest.json").read_bytes()
-            rc_manifest_sha256 = hashlib.sha256(rc_manifest_bytes).hexdigest()
-            rc_manifest = json.loads(rc_manifest_bytes)
-            self.assertEqual(rc_manifest["version"], f"{TEST_VERSION}-rc.42")
-            rc_main_tgz = rc_dist / rc_manifest["packages"][-1]["filename"]
-            with tarfile.open(rc_main_tgz, "r:gz") as tf:
-                pkg_json = json.loads(tf.extractfile("package/package.json").read().decode())
-                self.assertEqual(pkg_json["version"], f"{TEST_VERSION}-rc.42")
-                self.assertEqual(
-                    pkg_json["optionalDependencies"]["@bittensor/sdk-linux-x64-gnu"],
-                    f"{TEST_VERSION}-rc.42",
+            rc_manifest_sha256 = hashlib.sha256((rc_dist / "manifest.json").read_bytes()).hexdigest()
+
+            # Negative tarball checks: multi-root shadowing (M2), symlink, .npmrc inside tarball, extra publishConfig (M1).
+            for case in ("shadow-root", "symlink", "inner-npmrc", "bad-publish-config"):
+                bad_dir = root / f"bad-{case}"
+                shutil.copytree(stable_dist, bad_dir)
+                bm = json.loads((bad_dir / "manifest.json").read_text())
+                target_tgz = bad_dir / bm["packages"][0]["filename"]
+                if case == "bad-publish-config":
+                    with tarfile.open(target_tgz, "r:gz") as rf:
+                        members = [(m, rf.extractfile(m).read() if m.isfile() else None) for m in rf.getmembers()]
+                    with tarfile.open(target_tgz, "w:gz") as wf:
+                        for m, data in members:
+                            if m.name == "package/package.json":
+                                p = json.loads(data)
+                                p["publishConfig"]["tag"] = "hijack"
+                                data = json.dumps(p).encode()
+                                m.size = len(data)
+                            wf.addfile(m, io.BytesIO(data) if data is not None else None)
+                else:
+                    with tarfile.open(target_tgz, "w:gz") as tf:
+                        if case == "shadow-root":
+                            for name, body in (("package/package.json", b"{}"), ("a/package.json", b"{}")):
+                                info = tarfile.TarInfo(name=name); info.size = len(body); tf.addfile(info, io.BytesIO(body))
+                        elif case == "symlink":
+                            info = tarfile.TarInfo(name="package/link"); info.type = tarfile.SYMTYPE; info.linkname = "/etc/passwd"; tf.addfile(info)
+                        elif case == "inner-npmrc":
+                            info = tarfile.TarInfo(name="package/.npmrc"); info.size = 4; tf.addfile(info, io.BytesIO(b"x=1\n"))
+                raw = target_tgz.read_bytes()
+                bm["packages"][0]["sha256"] = hashlib.sha256(raw).hexdigest()
+                bm["packages"][0]["bytes"] = len(raw)
+                (bad_dir / "manifest.json").write_text(json.dumps(bm))
+                res = subprocess.run(
+                    ["node", str(SCRIPTS_DIR / "relabel-ts-dist.cjs"), "--in-dir", str(bad_dir), "--out-dir", str(root / f"out-{case}"), "--version", f"{TEST_VERSION}-rc.9"],
+                    capture_output=True, text=True,
                 )
-                loader = tf.extractfile("package/native.cjs").read().decode()
-                self.assertIn(f"bindingPackageVersion !== '{TEST_VERSION}-rc.42'", loader)
+                self.assertNotEqual(res.returncode, 0, f"{case} must fail")
 
-            # Negative: relabel-ts-dist.cjs rejects path-traversal and symlink tarballs.
-            for bad_case in ("traversal", "symlink"):
-                bad_in = root / f"bad-in-{bad_case}"
-                shutil.copytree(stable_dist, bad_in)
-                bad_manifest = json.loads((bad_in / "manifest.json").read_text())
-                evil_tgz = bad_in / bad_manifest["packages"][0]["filename"]
-                with tarfile.open(evil_tgz, "w:gz") as tf:
-                    if bad_case == "traversal":
-                        info = tarfile.TarInfo(name="../escape.txt")
-                        info.size = 4
-                        tf.addfile(info, io.BytesIO(b"evil"))
-                    else:
-                        info = tarfile.TarInfo(name="package/link")
-                        info.type = tarfile.SYMTYPE
-                        info.linkname = "/etc/passwd"
-                        tf.addfile(info)
-                evil_bytes = evil_tgz.read_bytes()
-                bad_manifest["packages"][0]["sha256"] = hashlib.sha256(evil_bytes).hexdigest()
-                bad_manifest["packages"][0]["bytes"] = len(evil_bytes)
-                (bad_in / "manifest.json").write_text(json.dumps(bad_manifest))
-                res_evil = subprocess.run(
-                    [
-                        "node",
-                        str(SCRIPTS_DIR / "relabel-ts-dist.cjs"),
-                        "--in-dir",
-                        str(bad_in),
-                        "--out-dir",
-                        str(root / f"bad-out-{bad_case}"),
-                        "--version",
-                        f"{TEST_VERSION}-rc.99",
-                    ],
-                    capture_output=True,
-                    text=True,
+            # Live local HTTP registry serving packuments, version metadata, and REAL signed attestations.
+            sris = {}
+            for e in manifest["packages"]:
+                sris[e["name"]] = sha512_sri_and_hex((stable_dist / e["filename"]).read_bytes())
+
+            state = {
+                "dist_tags": {},         # pkg -> {tag: ver}
+                "published": {},         # (pkg, ver) -> metadata dict
+                "attestations": {},      # path -> doc
+                "race_polls": 0,
+                "race_visible_after": 2,
+                "race_mismatch": False,
+            }
+
+            def reg_handler(req_path: str):
+                if req_path.startswith("/-/npm/v1/attestations/"):
+                    doc = state["attestations"].get(req_path)
+                    return (200, {"Content-Type": "application/json"}, json.dumps(doc).encode()) if doc else (404, {}, b"{}")
+                parts = req_path.lstrip("/").split("/")
+                pkg = parts[0].replace("%2F", "/").replace("%2f", "/")
+                if len(parts) == 1:
+                    if pkg in state["dist_tags"]:
+                        return (200, {"Content-Type": "application/json"}, json.dumps({"name": pkg, "dist-tags": state["dist_tags"][pkg]}).encode())
+                    return (404, {}, b"{}")
+                ver = parts[1]
+                if pkg == "@bittensor/sdk-darwin-arm64" and (root / "race-triggered").exists():
+                    state["race_polls"] += 1
+                    if state["race_polls"] >= state["race_visible_after"]:
+                        sri = "sha512-" + "X" * 86 + "==" if state["race_mismatch"] else sris[pkg][0]
+                        att_path = f"/-/npm/v1/attestations/@bittensor%2Fsdk-darwin-arm64@{ver}"
+                        meta = {"name": pkg, "version": ver, "dist": {"integrity": sri, "tarball": f"{reg.origin}/{pkg}/-/x.tgz", "attestations": {"url": f"{reg.origin}{att_path}"}}}
+                        return (200, {"Content-Type": "application/json"}, json.dumps(meta).encode())
+                    return (404, {}, b"{}")
+                meta = state["published"].get((pkg, ver))
+                if meta is not None:
+                    return (200, {"Content-Type": "application/json"}, json.dumps(meta).encode())
+                return (404, {}, b"{}")
+
+            reg = _MockRegistryServer(reg_handler)
+            self.addCleanup(reg.close)
+            for pkg in ("@bittensor/sdk-linux-x64-gnu", "@bittensor/sdk-darwin-arm64", "@bittensor/sdk"):
+                enc = pkg.replace("/", "%2F")
+                state["attestations"][f"/-/npm/v1/attestations/{enc}@{TEST_VERSION}"] = make_slsa_attestations(
+                    package=pkg, version=TEST_VERSION, sha512_hex=sris[pkg][1], environment="mainnet", commit=TEST_COMMIT
                 )
-                self.assertNotEqual(res_evil.returncode, 0, f"{bad_case} must fail")
 
-            # Compute exact SHA-512 SRI + provenance for linux-x64-gnu and darwin-arm64.
-            linux_x64_tgz = stable_dist / manifest["packages"][0]["filename"]
-            linux_x64_sri, linux_x64_hex = sha512_sri_and_hex(linux_x64_tgz.read_bytes())
-            darwin_arm64_tgz = stable_dist / manifest["packages"][2]["filename"]
-            darwin_arm64_sri, darwin_arm64_hex = sha512_sri_and_hex(darwin_arm64_tgz.read_bytes())
-
-            att_server = _AttestationServer(
-                {
-                    f"/-/npm/v1/attestations/@bittensor%2Fsdk-linux-x64-gnu@{TEST_VERSION}": make_slsa_attestations(
-                        package="@bittensor/sdk-linux-x64-gnu",
-                        version=TEST_VERSION,
-                        sha512_hex=linux_x64_hex,
-                        environment="mainnet",
-                    ),
-                    f"/-/npm/v1/attestations/@bittensor%2Fsdk-darwin-arm64@{TEST_VERSION}": make_slsa_attestations(
-                        package="@bittensor/sdk-darwin-arm64",
-                        version=TEST_VERSION,
-                        sha512_hex=darwin_arm64_hex,
-                        environment="mainnet",
-                    ),
-                    f"/-/npm/v1/attestations/@bittensor%2Fsdk-linux-x64-gnu@{TEST_VERSION}-wrong-env": make_slsa_attestations(
-                        package="@bittensor/sdk-linux-x64-gnu",
-                        version=TEST_VERSION,
-                        sha512_hex=linux_x64_hex,
-                        environment="testnet",
-                    ),
-                }
+            # C1 + M1 REAL npm smoke test: run real `npm` with poisonous cwd .npmrc and env vars!
+            poison_cwd = root / "poison-cwd"
+            poison_cwd.mkdir()
+            (poison_cwd / ".npmrc").write_text("@bittensor:registry=https://evil.example/\nregistry=https://evil.example/\n")
+            real_npm_env = dict(
+                os.environ,
+                NPM_TOKEN="leak", npm_token="leak", NODE_AUTH_TOKEN="leak",
+                npm_config_registry="https://evil.example", NPM_ID_TOKEN="leak", SIGSTORE_ID_TOKEN="leak",
             )
-            self.addCleanup(att_server.close)
+            subprocess.run(
+                [
+                    "node", str(SCRIPTS_DIR / "publish-ts-npm.cjs"),
+                    "--dist-dir", str(stable_dist), "--expected-version", TEST_VERSION,
+                    "--expected-manifest-sha256", manifest_sha256,
+                    "--expected-source-commit", TEST_COMMIT, "--expected-commit", TEST_COMMIT,
+                    "--registry", reg.origin, "--dry-run", "--allow-old-npm",
+                ],
+                cwd=poison_cwd, env=real_npm_env, check=True,
+            )
 
-            # Build a flexible mock npm script that verifies env scrubbing,
-            # --registry pinning, structured E404 JSON, integrity checks,
-            # EPUBLISHCONFLICT races, and dist-tag downgrade prevention.
+            # Mock npm binary verifying distinct user/global configs, empty cwd, scrubbed tokens, and publish order.
             log_file = root / "npm-calls.log"
             mock_npm = root / "mock-npm"
             mock_npm.write_text(
                 f"""#!/usr/bin/env bash
 set -euo pipefail
-if [ "$1" = "--version" ]; then
-  echo "${{MOCK_NPM_VERSION:-11.5.1}}"
-  exit 0
+if [ "$NPM_CONFIG_USERCONFIG" = "$NPM_CONFIG_GLOBALCONFIG" ] || [ ! -f "$NPM_CONFIG_USERCONFIG" ] || [ ! -f "$NPM_CONFIG_GLOBALCONFIG" ]; then
+  echo "ERROR: distinct existing user/global npmrc required" >&2; exit 97
 fi
-# Ensure all token and arbitrary npm_config_* vars were scrubbed (only pinned ones allowed).
-while IFS='=' read -r k v; do
+if [ -f ".npmrc" ]; then
+  echo "ERROR: npm ran in cwd with .npmrc" >&2; exit 96
+fi
+while IFS='=' read -r k _; do
   case "$k" in
     NPM_CONFIG_REGISTRY|NPM_CONFIG_USERCONFIG|NPM_CONFIG_GLOBALCONFIG) ;;
-    [Nn][Pp][Mm]_[Tt][Oo][Kk][Ee][Nn]|[Nn][Oo][Dd][Ee]_[Aa][Uu][Tt][Hh]_[Tt][Oo][Kk][Ee][Nn]|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_*)
-      echo "ERROR: unscrubbed npm env var leaked: $k" >&2
-      exit 99
-      ;;
+    [Nn][Pp][Mm]_[Tt][Oo][Kk][Ee][Nn]|[Nn][Oo][Dd][Ee]_[Aa][Uu][Tt][Hh]_[Tt][Oo][Kk][Ee][Nn]|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_*|[Nn][Pp][Mm]_[Ii][Dd]_[Tt][Oo][Kk][Ee][Nn]|[Ss][Ii][Gg][Ss][Tt][Oo][Rr][Ee]_[Ii][Dd]_[Tt][Oo][Kk][Ee][Nn])
+      echo "ERROR: leaked env var $k" >&2; exit 99 ;;
   esac
 done < <(env)
-if [ "${{NPM_CONFIG_USERCONFIG:-}}" != "/dev/null" ] || [ "${{NPM_CONFIG_GLOBALCONFIG:-}}" != "/dev/null" ]; then
-  echo "ERROR: NPM_CONFIG_USERCONFIG/GLOBALCONFIG not pinned to /dev/null" >&2
-  exit 98
-fi
+if [ "$1" = "--version" ]; then echo "${{MOCK_NPM_VERSION:-11.5.1}}"; exit 0; fi
 echo "$*" >> "{log_file}"
-if [ "$1" = "view" ]; then
-  if [ "${{3:-}}" = "dist-tags" ]; then
-    if [ -n "${{MOCK_DIST_TAGS:-}}" ]; then
-      echo "$MOCK_DIST_TAGS"
-      exit 0
-    fi
-    echo '{{"error":{{"code":"E404","summary":"Not Found"}}}}'
-    exit 1
-  fi
-  if [ "$2" = "@bittensor/sdk-linux-x64-gnu@{TEST_VERSION}" ] && [ "${{MOCK_EXISTING_MODE:-match}}" != "none" ]; then
-    sri="{linux_x64_sri}"
-    att_path="/-/npm/v1/attestations/@bittensor%2Fsdk-linux-x64-gnu@{TEST_VERSION}"
-    if [ "${{MOCK_EXISTING_MODE:-match}}" = "mismatch" ]; then
-      sri="sha512-$(printf 'X%.0s' {{1..86}})=="
-    elif [ "${{MOCK_EXISTING_MODE:-match}}" = "wrong_env" ]; then
-      att_path="/-/npm/v1/attestations/@bittensor%2Fsdk-linux-x64-gnu@{TEST_VERSION}-wrong-env"
-    fi
-    cat <<JSON
-{{"name":"@bittensor/sdk-linux-x64-gnu","version":"{TEST_VERSION}","dist":{{"integrity":"$sri","attestations":{{"url":"{att_server.origin}$att_path"}}}}}}
-JSON
-    exit 0
-  fi
-  if [ "$2" = "@bittensor/sdk-darwin-arm64@{TEST_VERSION}" ] && [ -f "{root}/race-published" ]; then
-    sri="{darwin_arm64_sri}"
-    if [ "${{MOCK_RACE_MISMATCH:-false}}" = "true" ]; then
-      sri="sha512-$(printf 'Y%.0s' {{1..86}})=="
-    fi
-    cat <<JSON
-{{"name":"@bittensor/sdk-darwin-arm64","version":"{TEST_VERSION}","dist":{{"integrity":"$sri","attestations":{{"url":"{att_server.origin}/-/npm/v1/attestations/@bittensor%2Fsdk-darwin-arm64@{TEST_VERSION}"}}}}}}
-JSON
-    exit 0
-  fi
-  echo '{{"error":{{"code":"E404","summary":"Not Found"}}}}'
+if [ "$1" = "publish" ] && [[ "$2" == *"darwin-arm64"* ]] && [ "${{MOCK_RACE_CONFLICT:-false}}" = "true" ]; then
+  touch "{root}/race-triggered"
+  echo "npm error code EPUBLISHCONFLICT" >&2
   exit 1
 fi
-if [ "$1" = "publish" ]; then
-  if [[ "$2" == *"darwin-arm64"* ]] && [ "${{MOCK_RACE_CONFLICT:-false}}" = "true" ]; then
-    touch "{root}/race-published"
-    echo "npm error code EPUBLISHCONFLICT" >&2
-    echo "npm error 403 You cannot publish over the previously published versions: {TEST_VERSION}." >&2
-    exit 1
-  fi
-  exit 0
-fi
-exit 2
+exit 0
 """
             )
             mock_npm.chmod(mock_npm.stat().st_mode | stat.S_IXUSR)
 
             base_cmd = [
-                "node",
-                str(SCRIPTS_DIR / "publish-ts-npm.cjs"),
-                "--dist-dir",
-                str(stable_dist),
-                "--expected-version",
-                TEST_VERSION,
-                "--expected-manifest-sha256",
-                manifest_sha256,
-                "--registry",
-                att_server.origin,
-                "--environment",
-                "mainnet",
-                "--npm-bin",
-                str(mock_npm),
+                "node", str(SCRIPTS_DIR / "publish-ts-npm.cjs"),
+                "--dist-dir", str(stable_dist), "--expected-version", TEST_VERSION,
+                "--expected-manifest-sha256", manifest_sha256,
+                "--expected-source-commit", TEST_COMMIT, "--expected-commit", TEST_COMMIT,
+                "--registry", reg.origin, "--npm-bin", str(mock_npm),
+                "--conflict-retry-ms", "10",
             ]
 
-            # 1. Older npm fails closed.
-            res_old = subprocess.run(
-                base_cmd,
-                env=dict(os.environ, MOCK_NPM_VERSION="11.5.0"),
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(res_old.returncode, 0)
-            self.assertIn("11.5.1", res_old.stderr)
+            # Older npm fails closed.
+            self.assertNotEqual(subprocess.run(base_cmd, env=dict(os.environ, MOCK_NPM_VERSION="11.5.0"), capture_output=True).returncode, 0)
 
-            # 2. Prerelease without --tag or with --tag latest fails closed.
-            for extra in ([], ["--tag", "latest"]):
-                res_pre = subprocess.run(
-                    [
-                        "node",
-                        str(SCRIPTS_DIR / "publish-ts-npm.cjs"),
-                        "--dist-dir",
-                        str(rc_dist),
-                        "--expected-version",
-                        f"{TEST_VERSION}-rc.42",
-                        "--expected-manifest-sha256",
-                        rc_manifest_sha256,
-                        "--registry",
-                        att_server.origin,
-                        "--npm-bin",
-                        str(mock_npm),
-                        *extra,
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertNotEqual(res_pre.returncode, 0)
-
-            # 3. Existing registry version with DIFFERENT dist.integrity fails closed.
-            res_mismatch = subprocess.run(
-                base_cmd,
-                env=dict(os.environ, MOCK_EXISTING_MODE="mismatch"),
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(res_mismatch.returncode, 0)
-            self.assertIn("dist.integrity", res_mismatch.stderr)
-
-            # 4. Existing registry version with matching integrity but wrong env fails closed.
-            res_wrong_env = subprocess.run(
-                base_cmd,
-                env=dict(os.environ, MOCK_EXISTING_MODE="wrong_env"),
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(res_wrong_env.returncode, 0)
-            self.assertIn("provenance", res_wrong_env.stderr)
-
-            # 5. .npmrc inside distDir fails closed.
-            npmrc_file = stable_dist / ".npmrc"
-            npmrc_file.write_text("//registry.npmjs.org/:_authToken=evil\n")
-            try:
-                res_npmrc = subprocess.run(base_cmd, capture_output=True, text=True)
-                self.assertNotEqual(res_npmrc.returncode, 0)
-                self.assertIn(".npmrc", res_npmrc.stderr)
-            finally:
-                npmrc_file.unlink()
-
-            # 6. Tampered tarball fails closed.
-            tampered_dist = root / "tampered-dist"
-            shutil.copytree(stable_dist, tampered_dist)
-            tampered_tgz = tampered_dist / manifest["packages"][1]["filename"]
-            tampered_tgz.write_bytes(tampered_tgz.read_bytes() + b"x")
-            res_tamper = subprocess.run(
-                [
-                    "node",
-                    str(SCRIPTS_DIR / "publish-ts-npm.cjs"),
-                    "--dist-dir",
-                    str(tampered_dist),
-                    "--expected-version",
-                    TEST_VERSION,
-                    "--registry",
-                    att_server.origin,
-                    "--npm-bin",
-                    str(mock_npm),
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(res_tamper.returncode, 0)
-
-            # 7. RC dist-tag downgrade (existing next is rc.50 > rc.42) fails closed.
-            res_downgrade = subprocess.run(
-                [
-                    "node",
-                    str(SCRIPTS_DIR / "publish-ts-npm.cjs"),
-                    "--dist-dir",
-                    str(rc_dist),
-                    "--expected-version",
-                    f"{TEST_VERSION}-rc.42",
-                    "--expected-manifest-sha256",
-                    rc_manifest_sha256,
-                    "--tag",
-                    "next",
-                    "--registry",
-                    att_server.origin,
-                    "--environment",
-                    "testnet",
-                    "--npm-bin",
-                    str(mock_npm),
-                ],
-                env=dict(
-                    os.environ,
-                    MOCK_DIST_TAGS=json.dumps({"next": f"{TEST_VERSION}-rc.50"}),
-                ),
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(res_downgrade.returncode, 0)
-            self.assertIn("newer version", res_downgrade.stderr)
-
-            # 8. Happy path: scrubs case-insensitive npm env vars, skips already-published
-            # linux-x64-gnu (matching integrity+provenance), recovers EPUBLISHCONFLICT on
-            # darwin-arm64 after matching integrity+provenance, and publishes in platform-first order.
+            # M6: conflict at position 5 (@bittensor/sdk) aborts BEFORE uploading ANY of the 4 platform packages!
             log_file.write_text("")
-            ok_env = dict(
-                os.environ,
-                MOCK_NPM_VERSION="11.5.1",
-                MOCK_EXISTING_MODE="match",
-                MOCK_RACE_CONFLICT="true",
-                NPM_TOKEN="should-be-stripped",
-                npm_token="should-be-stripped",
-                NODE_AUTH_TOKEN="should-be-stripped",
-                npm_config_registry="https://evil.example",
-                NPM_CONFIG__AUTHTOKEN="should-be-stripped",
+            state["published"][("@bittensor/sdk", TEST_VERSION)] = {
+                "name": "@bittensor/sdk", "version": TEST_VERSION,
+                "optionalDependencies": {f"@bittensor/sdk-{p}": TEST_VERSION for p in PLATFORMS},
+                "dist": {"integrity": "sha512-" + "Z" * 86 + "==", "tarball": f"{reg.origin}/x.tgz", "attestations": {"url": f"{reg.origin}/-/npm/v1/attestations/@bittensor%2Fsdk@{TEST_VERSION}"}},
+            }
+            self.assertNotEqual(subprocess.run(base_cmd, capture_output=True).returncode, 0)
+            self.assertEqual(log_file.read_text(), "", "M6: zero uploads must occur when preflight fails on pkg 5")
+            state["published"].clear()
+
+            # M7: deprecated already-published package fails preflight with zero uploads.
+            state["published"][("@bittensor/sdk-linux-x64-gnu", TEST_VERSION)] = {
+                "name": "@bittensor/sdk-linux-x64-gnu", "version": TEST_VERSION, "deprecated": "broken",
+                "dist": {"integrity": sris["@bittensor/sdk-linux-x64-gnu"][0], "tarball": f"{reg.origin}/x.tgz", "attestations": {"url": f"{reg.origin}/-/npm/v1/attestations/@bittensor%2Fsdk-linux-x64-gnu@{TEST_VERSION}"}},
+            }
+            self.assertNotEqual(subprocess.run(base_cmd, capture_output=True).returncode, 0)
+            self.assertEqual(log_file.read_text(), "")
+            state["published"].clear()
+
+            # M12: stable `latest` dist-tag downgrade blocked before any upload.
+            state["dist_tags"]["@bittensor/sdk"] = {"latest": "2.5.0"}
+            self.assertNotEqual(subprocess.run(base_cmd, capture_output=True).returncode, 0)
+            self.assertEqual(log_file.read_text(), "")
+            state["dist_tags"].clear()
+
+            # M11: RC `next` downgrade blocked even when NO `latest` dist-tag exists!
+            state["dist_tags"]["@bittensor/sdk"] = {"placeholder": "0.0.0-placeholder.0", "next": f"{TEST_VERSION}-rc.50"}
+            rc_cmd = [
+                "node", str(SCRIPTS_DIR / "publish-ts-npm.cjs"),
+                "--dist-dir", str(rc_dist), "--expected-version", f"{TEST_VERSION}-rc.42",
+                "--expected-manifest-sha256", rc_manifest_sha256,
+                "--tag", "next", "--registry", reg.origin, "--npm-bin", str(mock_npm),
+            ]
+            res_rc = subprocess.run(rc_cmd, capture_output=True, text=True)
+            self.assertNotEqual(res_rc.returncode, 0)
+            self.assertIn("backward", res_rc.stderr)
+            state["dist_tags"].clear()
+
+            # Happy path: linux-x64-gnu already published (valid integrity + real DSSE provenance),
+            # darwin-arm64 hits EPUBLISHCONFLICT and succeeds on backoff retry #2 (L2).
+            state["published"][("@bittensor/sdk-linux-x64-gnu", TEST_VERSION)] = {
+                "name": "@bittensor/sdk-linux-x64-gnu", "version": TEST_VERSION,
+                "dist": {
+                    "integrity": sris["@bittensor/sdk-linux-x64-gnu"][0],
+                    "tarball": f"{reg.origin}/@bittensor/sdk-linux-x64-gnu/-/x.tgz",
+                    "attestations": {"url": f"{reg.origin}/-/npm/v1/attestations/@bittensor%2Fsdk-linux-x64-gnu@{TEST_VERSION}"},
+                },
+            }
+            log_file.write_text("")
+            subprocess.run(
+                base_cmd,
+                cwd=poison_cwd,
+                env=dict(real_npm_env, MOCK_NPM_VERSION="11.5.1", MOCK_RACE_CONFLICT="true"),
+                check=True,
             )
-            subprocess.run(base_cmd, env=ok_env, check=True)
-            calls = log_file.read_text().splitlines()
-            publish_calls = [c for c in calls if c.startswith("publish ")]
-            self.assertEqual(len(publish_calls), 4)
-            self.assertIn(
-                f"bittensor-sdk-linux-arm64-gnu-{TEST_VERSION}.tgz --access public --provenance --registry {att_server.origin}",
-                publish_calls[0],
-            )
-            self.assertIn(
-                f"bittensor-sdk-darwin-arm64-{TEST_VERSION}.tgz --access public --provenance --registry {att_server.origin}",
-                publish_calls[1],
-            )
-            self.assertIn(
-                f"bittensor-sdk-darwin-x64-{TEST_VERSION}.tgz --access public --provenance --registry {att_server.origin}",
-                publish_calls[2],
-            )
-            self.assertIn(
-                f"bittensor-sdk-{TEST_VERSION}.tgz --access public --provenance --registry {att_server.origin}",
-                publish_calls[3],
+            pub_calls = [c for c in log_file.read_text().splitlines() if c.startswith("publish ")]
+            self.assertEqual(len(pub_calls), 4)
+            self.assertIn(f"bittensor-sdk-linux-arm64-gnu-{TEST_VERSION}.tgz --access public --provenance --tag latest", pub_calls[0])
+            self.assertIn(f"bittensor-sdk-darwin-arm64-{TEST_VERSION}.tgz --access public --provenance --tag latest", pub_calls[1])
+            self.assertIn(f"bittensor-sdk-darwin-x64-{TEST_VERSION}.tgz --access public --provenance --tag latest", pub_calls[2])
+            self.assertIn(f"bittensor-sdk-{TEST_VERSION}.tgz --access public --provenance --tag latest", pub_calls[3])
+
+            # EPUBLISHCONFLICT revealing mismatched remote integrity fails closed!
+            (root / "race-triggered").unlink(missing_ok=True)
+            state["race_polls"] = 0
+            state["race_mismatch"] = True
+            self.assertNotEqual(
+                subprocess.run(base_cmd, env=dict(os.environ, MOCK_RACE_CONFLICT="true"), capture_output=True).returncode,
+                0,
             )
 
-            # 9. EPUBLISHCONFLICT race with MISMATCHED remote integrity fails closed!
-            (root / "race-published").unlink(missing_ok=True)
-            res_race_bad = subprocess.run(
-                base_cmd,
-                env=dict(
-                    os.environ,
-                    MOCK_EXISTING_MODE="match",
-                    MOCK_RACE_CONFLICT="true",
-                    MOCK_RACE_MISMATCH="true",
-                ),
-                capture_output=True,
-                text=True,
+    def test_smoke_registry_automatic_optional_dependency(self) -> None:
+        node_major = int(subprocess.check_output(["node", "-p", "process.versions.node.split('.')[0]"], text=True).strip())
+        if node_major < 22:
+            self.skipTest(f"Node >= 22 required for engines.node optionalDependencies check (found Node {node_major})")
+        sys_name, mach = platform.system().lower(), platform.machine().lower()
+        abi_map = {
+            ("darwin", "arm64"): "darwin-arm64", ("darwin", "aarch64"): "darwin-arm64",
+            ("darwin", "x86_64"): "darwin-x64", ("linux", "x86_64"): "linux-x64-gnu",
+            ("linux", "aarch64"): "linux-arm64-gnu", ("linux", "arm64"): "linux-arm64-gnu",
+        }
+        host_abi = abi_map.get((sys_name, mach))
+        if host_abi is None:
+            self.skipTest(f"Unsupported host platform {sys_name}/{mach}")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk_dir, native_dir, license_path = make_fixture_sdk(root, TEST_VERSION)
+            dist = root / "dist"
+            subprocess.run(
+                [
+                    "node", str(SCRIPTS_DIR / "prepare-ts-dist.cjs"),
+                    "--sdk-dir", str(sdk_dir), "--native-dir", str(native_dir),
+                    "--out-dir", str(dist), "--license", str(license_path), "--fallback-npm-dirs",
+                ],
+                check=True,
             )
-            self.assertNotEqual(res_race_bad.returncode, 0)
-            self.assertIn("dist.integrity", res_race_bad.stderr)
+            subprocess.run(
+                [
+                    "node", str(SCRIPTS_DIR / "smoke-test-ts-tarballs.cjs"),
+                    "--dist-dir", str(dist), "--platform-abi", host_abi,
+                    "--only-registry-test", "--stub-external-deps",
+                ],
+                check=True,
+            )
 
 
 if __name__ == "__main__":

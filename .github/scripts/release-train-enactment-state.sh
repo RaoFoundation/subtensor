@@ -9,12 +9,9 @@
 #   train_deploys_docs=true|false
 #   train_publishes_ts=true|false
 #
-# true means a release-train job for COMMIT is still waiting or running, or
+# true means a release-train job for COMMIT is still waiting or actively
+# publishing (without its publish/deploy step already failed/cancelled), or
 # completed successfully with its upload/deploy step succeeding.
-# watch-mainnet-release.yml uses this to ask for its own `mainnet` approval
-# only when the train will not publish: its jobs stopped for a newer spec,
-# gave up, or failed, or the runtime was deployed outside the train. Any
-# GitHub API failure prints false, which falls back to asking for the approval.
 
 set -uo pipefail
 
@@ -39,17 +36,17 @@ python=false
 docs=false
 ts=false
 
-# Prints true when the named job is not finished yet, or completed with overall
-# conclusion == success AND the named step succeeding. Accepts either a single
-# API page object or a --paginate --slurp array of pages.
+# Prints true when the named job is not completed yet (and its upload/deploy
+# step has not already failed/cancelled, e.g. while running a failure handoff),
+# or completed with conclusion == success AND the named step succeeding.
 handles() {
   jq -r --arg job "$2" --arg step "$3" '
     [(if type == "array" then .[] else . end)
       | .jobs[]?
       | select(.name == $job)
-      | (.status != "completed")
-        or ((.conclusion == "success")
-            and ((first(.steps[]? | select(.name == $step) | .conclusion) // "") == "success"))]
+      | (first(.steps[]? | select(.name == $step) | .conclusion) // "") as $sc
+      | ((.status != "completed") and ($sc != "failure") and ($sc != "cancelled"))
+        or ((.conclusion == "success") and ($sc == "success"))]
     | any' <<<"$1"
 }
 
