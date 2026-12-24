@@ -189,9 +189,9 @@ contract Portal is
     RateLimit.Window private _deposits;
     /// @dev What deposits that name a subnet have used of its hourly rate, in dollars.
     mapping(uint16 netuid => RateLimit.Window) private _subnetDeposits;
-    /// @dev For a deposit that names a subnet: the netuid plus one, by the order's nonce.
-    /// If the hub refunds the order, the deposit gives back what it used of that subnet's
-    /// rate.
+    /// @dev For each deposit, by the order's nonce: when it was made, above bit 32, and for
+    /// one that names a subnet, the netuid plus one, below. If the hub refunds the order,
+    /// the deposit gives back what the rates still count of it.
     mapping(uint64 order => uint256) private _depositSubnetPlusOne;
 
     /// @notice Reserved for lock-and-mint: the wrapped gamma token of each subnet.
@@ -464,8 +464,12 @@ contract Portal is
             _subnetDeposits[destination.netuid].consumeUnder(
                 netuidHourly(destination.netuid), LIMIT_PERIOD, amount
             );
-            _depositSubnetPlusOne[nextOrder] = uint256(destination.netuid) + 1;
-        } else if (destination.kind == Wire.TO_BASKET) {
+            _depositSubnetPlusOne[nextOrder] =
+                block.timestamp << 32 | uint256(destination.netuid) + 1;
+            return;
+        }
+        _depositSubnetPlusOne[nextOrder] = block.timestamp << 32;
+        if (destination.kind == Wire.TO_BASKET) {
             _basketDeposits[destination.netuid].consumeUnder(
                 current.basketHourly, LIMIT_PERIOD, amount
             );
@@ -568,7 +572,17 @@ contract Portal is
         // A stablecoin's number that names no coin of the vault pays in the recipient's
         // own choice (`Vault.payoutIn`). The order of the vault's interest, whose payer
         // is the portal, is the vault's own (`Vault.reportInterest`).
-        if (payer != address(this)) Wire.check(destination);
+        if (payer != address(this)) {
+            Wire.check(destination);
+            // Nor does it serve a listed address that the order pays here, or that its
+            // credits are for.
+            address served = destination.kind == Wire.TO_CREDITS
+                ? destination.beneficiary
+                : Wire.isAddress(destination.kind)
+                    ? address(uint160(uint256(destination.recipient)))
+                    : address(0);
+            if (served != address(0) && isSanctioned(served)) revert Sanctioned(served);
+        }
         // The hub would refund an order that asks for what it pays with.
         if (_isAsset(destination, source, sourceNetuid)) revert SameAsset();
         if (_tradesABasketForAToken(destination.kind, source)) revert NoSuchRoute();
@@ -771,12 +785,12 @@ contract Portal is
             // back what it used of the hourly rates here. The portal's own interest too,
             // which anyone can report: a refunded report must not use up the rate.
             if (credit.answersOrder && credit.refund) _giveBack(credit.order, credit.amount);
-            // The portal's own interest came back: it stays in the vault as surplus.
-            if (credit.to == address(this)) return;
             if (listed) {
                 totalFrozen += amount;
                 return;
             }
+            // The portal's own interest came back: it stays in the vault as surplus.
+            if (credit.to == address(this)) return;
             owed[credit.to] += amount;
             owedIn[credit.to][credit.netuid] += amount;
             totalOwed += amount;
@@ -857,7 +871,7 @@ contract Portal is
         bytes32 id = releaseId(from, key, to, amount);
         uint256 at = releaseAt[id];
         if (at == 0 || block.timestamp < at) revert ReleaseNotReady(at);
-        if (isSanctioned(to)) revert Sanctioned(to);
+        if (to == address(0) || isSanctioned(to)) revert Sanctioned(to);
         delete releaseAt[id];
         // Reverts on more than is frozen there.
         frozen[from][key] -= amount;
@@ -893,18 +907,24 @@ contract Portal is
     /// @dev Gives back the `amount` dollars that the deposit of `order` used of the
     /// chain's hourly rate, and of the rate of the subnet that it named.
     function _giveBack(uint64 order, uint64 amount) private {
-        _deposits.restore(amount);
-        uint256 subnetPlusOne = _depositSubnetPlusOne[order];
+        uint256 packed = _depositSubnetPlusOne[order];
+        delete _depositSubnetPlusOne[order];
+        uint256 since = packed >> 32;
+        Wire.Limits memory current = limits();
+        _deposits.restoreUnder(current.chainHourly, LIMIT_PERIOD, amount, since);
+        uint256 subnetPlusOne = uint32(packed);
         if (subnetPlusOne != 0) {
-            delete _depositSubnetPlusOne[order];
             // forge-lint: disable-next-line(unsafe-typecast)
-            _subnetDeposits[uint16(subnetPlusOne - 1)].restore(amount);
+            uint16 netuid = uint16(subnetPlusOne - 1);
+            _subnetDeposits[netuid].restoreUnder(netuidHourly(netuid), LIMIT_PERIOD, amount, since);
         }
         uint256 basketPlusOne = _depositBasketPlusOne[order];
         if (basketPlusOne != 0) {
             delete _depositBasketPlusOne[order];
             // forge-lint: disable-next-line(unsafe-typecast)
-            _basketDeposits[uint16(basketPlusOne - 1)].restore(amount);
+            _basketDeposits[uint16(
+                    basketPlusOne - 1
+                )].restoreUnder(current.basketHourly, LIMIT_PERIOD, amount, since);
         }
     }
 
@@ -926,9 +946,22 @@ contract Portal is
     /// leave it. `claim` pays the debt when the stablecoin takes it.
     function _pay(address to, uint16 coin) private returns (uint256 paid) {
         uint256 amount = owedIn[to][coin];
-        // A recipient listed after the hub's answer arrived is paid nothing while it is
-        // listed: the debt stays on record.
-        if (isSanctioned(to)) return 0;
+        // A recipient listed after the hub's answer arrived is paid nothing: what it is
+        // owed is frozen, as a payment to a listed address is, and only the owner
+        // releases it (`release`).
+        if (isSanctioned(to)) {
+            if (amount != 0) {
+                owedIn[to][coin] = 0;
+                owed[to] -= amount;
+                totalOwed -= amount;
+                frozen[to][coin] += amount;
+                totalFrozen += amount;
+                // A debt is one payment's at most: within 64 bits.
+                // forge-lint: disable-next-line(unsafe-typecast)
+                emit Frozen(0, to, Wire.ASSET_STABLE, coin, uint64(amount));
+            }
+            return 0;
+        }
         uint256 available = vault.releasable();
         // A part of a payment is in whole millionths of a dollar, the least that USDC
         // carries, so that no part of the debt is lost to rounding before the last.

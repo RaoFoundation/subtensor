@@ -570,6 +570,10 @@ export const CHAIN_ERROR_CODES = {
   "NoAuthorities": "not_found",
   "PqKeyMissing": "not_found",
   "NoMarketId": "limit_exceeded",
+  "SetChangePending": "too_early",
+  "AlreadyRetired": "already_exists",
+  "InvalidAuthority": "invalid_argument",
+  "NoProtocolShares": "not_found",
   "ShortingDisabled": "disabled",
   "LongingDisabled": "disabled",
   "DissolutionInProgress": "disabled",
@@ -4707,6 +4711,13 @@ export const CHAIN_ERROR_CATALOG = [
     "docs": ""
   },
   {
+    "palletIndex": 38,
+    "errorIndex": 16,
+    "pallet": "LiquidityBook",
+    "name": "NoProtocolShares",
+    "docs": "The protocol holds no shares in the bin."
+  },
+  {
     "palletIndex": 39,
     "errorIndex": 0,
     "pallet": "Rails",
@@ -5104,6 +5115,27 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "Rails",
     "name": "NoMarketId",
     "docs": "No market id is left for a netuid registered again."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 57,
+    "pallet": "Rails",
+    "name": "SetChangePending",
+    "docs": "A change of the validator set to the portal is not delivered yet: the portal would not know the heir."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 58,
+    "pallet": "Rails",
+    "name": "AlreadyRetired",
+    "docs": "The epochs to retire are not above the ones retired before."
+  },
+  {
+    "palletIndex": 39,
+    "errorIndex": 59,
+    "pallet": "Rails",
+    "name": "InvalidAuthority",
+    "docs": "A bridge validator's key is the zero address, or is in the set twice."
   }
 ] as const
 

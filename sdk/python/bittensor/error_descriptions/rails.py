@@ -297,6 +297,19 @@ DESCRIPTIONS: dict[str, str] = {
         "No market id is left for a subnet registered again at a netuid that had a market, "
         "or the netuid is one that a market id took. Nothing changed."
     ),
+    "SetChangePending": (
+        "A change of the bridge validator set has not reached this portal yet. Deliver it "
+        "first: the portal must know the heir before the hub has it sign older messages."
+    ),
+    "AlreadyRetired": (
+        "These epochs are retired already: a retirement only reaches above the last one."
+    ),
+    "InvalidAuthority": (
+        "A bridge validator's key is the zero address, or is in the set twice. Nothing changed."
+    ),
+    "NoProtocolShares": (
+        "The protocol holds no liquidity in the bins named, so there is nothing to take out."
+    ),
     "MarketSalesOnly": (
         "The subnet's market takes sales only: its pool is too thin, or root held it back. The "
         "order was refunded; `btcli bridge markets` shows what each market takes."

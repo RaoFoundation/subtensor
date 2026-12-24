@@ -574,6 +574,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (38, 13): ErrorInfo('LiquidityBook', 'InvalidFees', ''),
     (38, 14): ErrorInfo('LiquidityBook', 'InvalidCaps', ''),
     (38, 15): ErrorInfo('LiquidityBook', 'Overflow', ''),
+    (38, 16): ErrorInfo('LiquidityBook', 'NoProtocolShares', 'The protocol holds no shares in the bin.'),
     (39, 0): ErrorInfo('Rails', 'Paused', 'The hub is paused.'),
     (39, 1): ErrorInfo('Rails', 'UnknownPortal', 'No bridge has this portal on this domain.'),
     (39, 2): ErrorInfo('Rails', 'BridgeDisabled', 'The bridge is unknown or disabled.'),
@@ -631,4 +632,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (39, 54): ErrorInfo('Rails', 'HarvestTooSoon', 'The TAO vault was harvested too recently.'),
     (39, 55): ErrorInfo('Rails', 'PqKeyMissing', 'The policy asks for post-quantum signatures, and a bridge validator has no post-quantum key.'),
     (39, 56): ErrorInfo('Rails', 'NoMarketId', 'No market id is left for a netuid registered again.'),
+    (39, 57): ErrorInfo('Rails', 'SetChangePending', 'A change of the validator set to the portal is not delivered yet: the portal would not know the heir.'),
+    (39, 58): ErrorInfo('Rails', 'AlreadyRetired', 'The epochs to retire are not above the ones retired before.'),
+    (39, 59): ErrorInfo('Rails', 'InvalidAuthority', "A bridge validator's key is the zero address, or is in the set twice."),
 }

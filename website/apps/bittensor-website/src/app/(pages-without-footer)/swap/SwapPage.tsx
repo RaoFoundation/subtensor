@@ -638,6 +638,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
             return {
               ...prev,
               status: current.status,
+              frozen: true,
               amountOut: current.amountOut,
               amountOutRaw: current.amountOut.toString(),
               finishedAt,
@@ -661,6 +662,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           });
           updateOrder(orderOwner, String(nonce), {
             status: current.status,
+            frozen: true,
             amountOut: current.amountOut.toString(),
             finishedAt,
           });
@@ -1486,6 +1488,7 @@ function storedToMockRecord(order: StoredOrder, config: RailsConfig): MockOrderR
     stays: order.stays,
     payLabel: order.payLabel,
     receiveLabel: order.receiveLabel,
+    frozen: order.frozen,
     steps: pending ? livePendingSteps(order.stays) : settledSteps(order.stays, order.status),
     proofs: {
       baseTx: {

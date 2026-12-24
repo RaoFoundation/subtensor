@@ -72,11 +72,25 @@ library RateLimit {
         window.updatedAt = SafeCast.toUint64(block.timestamp);
     }
 
-    /// @notice Gives back `amount` that the window counted and that did not count after
-    /// all. Never more than is in use.
-    function restore(Window storage window, uint256 amount) internal {
-        uint256 used = usedAt(window, block.timestamp);
-        window.used = SafeCast.toUint128(used > amount ? used - amount : 0);
+    /// @notice Gives back `amount` that the window counted at time `since` and that did
+    /// not count after all, under `limit` and `period`, which may have changed since. Only
+    /// what of it the window still counts: the refill since `since`, at the slower of the
+    /// old and the new rates, has given some or all of it back already. So a late refund
+    /// does not free what newer use took, and the window never holds less than it should.
+    function restoreUnder(
+        Window storage window,
+        uint128 limit,
+        uint64 period,
+        uint256 amount,
+        uint256 since
+    ) internal {
+        uint256 used = _usedUnder(window, limit, period, block.timestamp);
+        uint256 rate = limit < window.limit ? limit : window.limit;
+        uint256 refilled = period == 0 ? amount : rate * (block.timestamp - since) / period;
+        uint256 back = amount > refilled ? amount - refilled : 0;
+        window.limit = limit;
+        window.period = period;
+        window.used = SafeCast.toUint128(used > back ? used - back : 0);
         window.updatedAt = SafeCast.toUint64(block.timestamp);
     }
 

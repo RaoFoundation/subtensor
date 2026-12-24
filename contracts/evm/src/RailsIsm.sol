@@ -83,6 +83,7 @@ contract RailsIsm is AbstractMultisigIsm {
     error NonceMismatch(uint32 header, uint256 body);
     error OnlyOwner();
     error InvalidRetirement(uint32 below, uint32 heir);
+    error InvalidValidator(address validator);
     /// @notice The checkpoint names another merkle tree than the hub's: it was signed for
     /// another network.
     error WrongHook(bytes32 hook);
@@ -149,6 +150,13 @@ contract RailsIsm is AbstractMultisigIsm {
         // Hyperlane counts a threshold in a byte.
         if (threshold == 0 || threshold > validators.length || threshold > type(uint8).max) {
             revert InvalidThreshold();
+        }
+        // A validator listed twice would count twice. The hub sends no such set.
+        for (uint256 i = 0; i < validators.length; ++i) {
+            if (validators[i] == address(0)) revert InvalidValidator(address(0));
+            for (uint256 j = 0; j < i; ++j) {
+                if (validators[j] == validators[i]) revert InvalidValidator(validators[i]);
+            }
         }
         uint256 count = _sets.length;
         if (count != 0) {

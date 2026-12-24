@@ -2408,6 +2408,11 @@ class LiquidityBook:
         return Call('LiquidityBook', 'remove_liquidity', {'bins': bins, 'min_tao': min_tao, 'min_tusd': min_tusd})
 
     @staticmethod
+    def remove_protocol_liquidity(bins: 'BoundedVec', to: 'AccountId32') -> Call:
+        "Redeems every share that the protocol holds in `bins` and pays what they redeem to `to`. The protocol's liquidity has no key: without this call its bins would hold places of the pool's list for good once the price leaves them."
+        return Call('LiquidityBook', 'remove_protocol_liquidity', {'bins': bins, 'to': to})
+
+    @staticmethod
     def set_enabled(enabled: 'bool') -> Call:
         'Enables or disables swaps and deposits. The pause origin may only disable.'
         return Call('LiquidityBook', 'set_enabled', {'enabled': enabled})

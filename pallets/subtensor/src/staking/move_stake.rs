@@ -472,6 +472,14 @@ impl<T: Config> Pallet<T> {
         maybe_allow_partial: Option<bool>,
         check_transfer_toggle: bool,
     ) -> Result<TaoBalance, DispatchError> {
+        // An account of the hub of the rails takes no stake from another coldkey: the hub
+        // stakes for it itself. A gift would add positions that the hub does not count,
+        // and that a swap of the hotkey could leave behind.
+        ensure!(
+            origin_coldkey == destination_coldkey
+                || !subtensor_runtime_common::rails::is_hub_account(destination_coldkey),
+            Error::<T>::CannotUseSystemAccount
+        );
         // Calculate the maximum amount that can be executed
         let max_amount = if origin_netuid != destination_netuid {
             if let Some(limit_price) = maybe_limit_price {

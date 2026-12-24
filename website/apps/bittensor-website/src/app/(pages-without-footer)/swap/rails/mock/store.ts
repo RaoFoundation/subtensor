@@ -42,6 +42,8 @@ export type MockOrderRecord = {
   stays: string | null;
   payLabel: string;
   receiveLabel: string;
+  /** An AML oracle lists the recipient: the portal froze the payment and paid nothing. */
+  frozen?: boolean;
   steps: Record<PipelineStep, StepState>;
   proofs: {
     baseTx: ExplorerLink | null;

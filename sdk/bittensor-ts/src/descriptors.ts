@@ -677,6 +677,7 @@ export const storage = Object.freeze({
     RecentFlow: ["LiquidityBook", "RecentFlow"] as const,
     Accumulator: ["LiquidityBook", "Accumulator"] as const,
     OracleGuard: ["LiquidityBook", "OracleGuard"] as const,
+    DepositedInBlock: ["LiquidityBook", "DepositedInBlock"] as const,
   }),
   Rails: Object.freeze({
     Guardian: ["Rails", "Guardian"] as const,
@@ -695,6 +696,8 @@ export const storage = Object.freeze({
     BridgeThreshold: ["Rails", "BridgeThreshold"] as const,
     AuthorityEpoch: ["Rails", "AuthorityEpoch"] as const,
     AuthoritySets: ["Rails", "AuthoritySets"] as const,
+    PendingSetChanges: ["Rails", "PendingSetChanges"] as const,
+    RetiredEpochs: ["Rails", "RetiredEpochs"] as const,
     OrderVoters: ["Rails", "OrderVoters"] as const,
     OrderVotes: ["Rails", "OrderVotes"] as const,
     OrderBodies: ["Rails", "OrderBodies"] as const,
@@ -736,6 +739,8 @@ export const storage = Object.freeze({
     BasketWindows: ["Rails", "BasketWindows"] as const,
     MarketRulesOf: ["Rails", "MarketRulesOf"] as const,
     MarketBlocklist: ["Rails", "MarketBlocklist"] as const,
+    EarlyMarketBlocks: ["Rails", "EarlyMarketBlocks"] as const,
+    EarlyNetuidLimits: ["Rails", "EarlyNetuidLimits"] as const,
     MarketWalk: ["Rails", "MarketWalk"] as const,
     AlphaTokenCode: ["Rails", "AlphaTokenCode"] as const,
     BasketRulesOf: ["Rails", "BasketRulesOf"] as const,
@@ -1723,6 +1728,7 @@ export const calls = Object.freeze({
   LiquidityBook: Object.freeze({
     add_liquidity(bins: ScaleValue, expected_active: number, max_drift: number): GeneratedCall { return ["LiquidityBook", "add_liquidity", { "bins": bins, "expected_active": expected_active, "max_drift": max_drift }] },
     remove_liquidity(bins: ScaleValue, min_tao: bigint | number | string, min_tusd: ScaleValue): GeneratedCall { return ["LiquidityBook", "remove_liquidity", { "bins": bins, "min_tao": min_tao, "min_tusd": min_tusd }] },
+    remove_protocol_liquidity(bins: ScaleValue, to: string | Uint8Array): GeneratedCall { return ["LiquidityBook", "remove_protocol_liquidity", { "bins": bins, "to": to }] },
     set_enabled(enabled: boolean): GeneratedCall { return ["LiquidityBook", "set_enabled", { "enabled": enabled }] },
     set_fee_parameters(fees: ScaleValue): GeneratedCall { return ["LiquidityBook", "set_fee_parameters", { "fees": fees }] },
     set_oracle_guard(guard: ScaleValue): GeneratedCall { return ["LiquidityBook", "set_oracle_guard", { "guard": guard }] },
@@ -5424,6 +5430,14 @@ export const callDescriptors = [
       "bins",
       "min_tao",
       "min_tusd"
+    ]
+  },
+  {
+    "pallet": "LiquidityBook",
+    "function": "remove_protocol_liquidity",
+    "args": [
+      "bins",
+      "to"
     ]
   },
   {

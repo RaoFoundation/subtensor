@@ -1196,6 +1196,8 @@ pub mod pallet {
         SetChangePending,
         /// The epochs to retire are not above the ones retired before.
         AlreadyRetired,
+        /// A bridge validator's key is the zero address, or is in the set twice.
+        InvalidAuthority,
     }
 
     #[pallet::hooks]

@@ -176,6 +176,13 @@ impl<T: Config> Pallet<T> {
     /// Takes `shares` of canonical TAO that the spoke of `bridge` burned and brings what
     /// they are worth into the hub account. What is idle pays first; the rest is unstaked.
     pub(crate) fn redeem_tao(bridge: BridgeId, shares: u64) -> Result<TaoBalance, DispatchError> {
+        // A reserve of the runtime before the vault is adopted first, as a purchase adopts
+        // it: a sale that comes before any purchase must not find the vault empty.
+        if TaoShares::<T>::get() == 0
+            && TaoSupply::<T>::iter_values().any(|supply| !supply.is_zero())
+        {
+            Self::do_adopt_tao_reserve()?;
+        }
         let supply = TaoSupply::<T>::get(bridge)
             .to_u64()
             .checked_sub(shares)

@@ -694,6 +694,7 @@ class LiquidityBook:
     RecentFlow = Item('LiquidityBook', 'RecentFlow', 'Flow')
     Accumulator = Item('LiquidityBook', 'Accumulator', 'PriceAccumulator')
     OracleGuard = Item('LiquidityBook', 'OracleGuard', 'Permill')
+    DepositedInBlock = Item('LiquidityBook', 'DepositedInBlock', '(u32, u64, u64)')
 
 class Rails:
     Guardian = Item('Rails', 'Guardian', 'AccountId32')
@@ -712,6 +713,8 @@ class Rails:
     BridgeThreshold = Item('Rails', 'BridgeThreshold', 'u32')
     AuthorityEpoch = Item('Rails', 'AuthorityEpoch', 'u32')
     AuthoritySets = Item('Rails', 'AuthoritySets', 'AuthoritySet')
+    PendingSetChanges = Item('Rails', 'PendingSetChanges', 'u32')
+    RetiredEpochs = Item('Rails', 'RetiredEpochs', '(u32, u32)')
     OrderVoters = Item('Rails', 'OrderVoters', 'BoundedVec')
     OrderVotes = Item('Rails', 'OrderVotes', 'BoundedVec')
     OrderBodies = Item('Rails', 'OrderBodies', 'BoundedVec')
@@ -753,6 +756,8 @@ class Rails:
     BasketWindows = Item('Rails', 'BasketWindows', 'RateWindow')
     MarketRulesOf = Item('Rails', 'MarketRulesOf', 'MarketRules')
     MarketBlocklist = Item('Rails', 'MarketBlocklist', '()')
+    EarlyMarketBlocks = Item('Rails', 'EarlyMarketBlocks', 'u64')
+    EarlyNetuidLimits = Item('Rails', 'EarlyNetuidLimits', '(u64, Option<TusdBalance>)')
     MarketWalk = Item('Rails', 'MarketWalk', 'u16')
     AlphaTokenCode = Item('Rails', 'AlphaTokenCode', 'H256')
     BasketRulesOf = Item('Rails', 'BasketRulesOf', 'BasketRules')

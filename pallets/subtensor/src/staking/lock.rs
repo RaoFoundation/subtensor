@@ -489,7 +489,11 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn account_rejects_locked_alpha(coldkey: &T::AccountId) -> bool {
-        AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_ACCEPT_LOCKED_ALPHA != 1
+        // An account of the hub never takes locked alpha, whatever flag it came to have
+        // (as by a swap of a coldkey into it before its accounts were protected): its
+        // stake must stay free to redeem.
+        subtensor_runtime_common::rails::is_hub_account(coldkey)
+            || AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_ACCEPT_LOCKED_ALPHA != 1
     }
 
     pub fn set_accept_locked_alpha(coldkey: &T::AccountId, enabled: bool) {

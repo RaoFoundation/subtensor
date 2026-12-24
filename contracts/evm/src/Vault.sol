@@ -315,13 +315,17 @@ contract Vault is ReentrancyGuard {
     /// message's worth. It goes as an order of the portal itself, with the destination
     /// `TO_INTEREST`: the hub mints it as tUSD into the protocol's liquidity in its pool.
     /// The portal then owes it to the hub, so that no second call sends it again. If the
-    /// hub refunds it, it is surplus again. Anyone may call this.
+    /// hub refunds it, it is surplus again. Anyone may call this, once the surplus is at
+    /// least the chain's least deposit.
     function reportInterest() external nonReentrant returns (uint64 nonce) {
         uint256 extra = surplus();
         if (extra <= INTEREST_MARGIN) revert NoSurplus();
         uint256 dollars = extra - INTEREST_MARGIN;
-        uint256 most = portal.limits().perMessage;
-        if (dollars > most) dollars = most;
+        Wire.Limits memory limits = portal.limits();
+        // At least the least of one deposit: interest accrues every block, and a report of
+        // dust would take an order slot and the relayer's gas for next to nothing.
+        if (dollars < limits.minDeposit) revert NoSurplus();
+        if (dollars > limits.perMessage) dollars = limits.perMessage;
         nonce = portal.deposited(
             address(portal),
             0,

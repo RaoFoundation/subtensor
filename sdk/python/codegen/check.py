@@ -80,7 +80,13 @@ RAW_ONLY: dict[str, set[str]] = {
     # The rails' admin and guardian calls: root sets bridges, caps and markets, and
     # the bridge validators' nodes attest what they see.
     "Tusd": {"set_bridge", "set_bridge_enabled"},
-    "LiquidityBook": {"set_enabled", "set_fee_parameters", "set_swap_caps", "set_oracle_guard"},
+    "LiquidityBook": {
+        "set_enabled",
+        "set_fee_parameters",
+        "set_swap_caps",
+        "set_oracle_guard",
+        "remove_protocol_liquidity",
+    },
     "Rails": {
         # The bridge validators' nodes attest orders, signatures and deliveries.
         "attest",

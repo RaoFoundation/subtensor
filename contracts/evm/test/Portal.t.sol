@@ -240,6 +240,21 @@ contract PortalTest is Fixture {
         assertEq(stable.balanceOf(alice), 50 * USDC);
     }
 
+    function test_AnOrderForAListedRecipientOrBeneficiaryIsRefused() public {
+        sanctions.setListed(bob, true);
+        stable.mint(alice, 100 * USDC);
+        vm.startPrank(alice);
+        stable.approve(address(vault), 100 * USDC);
+        vm.expectRevert(abi.encodeWithSelector(Portal.Sanctioned.selector, bob));
+        vault.deposit(address(stable), 50 * USDC, toTao(bob), 0, type(uint64).max);
+        vm.expectRevert(abi.encodeWithSelector(Portal.Sanctioned.selector, bob));
+        vault.deposit(
+            address(stable), 50 * USDC, toCredits(1, bytes32(uint256(7)), bob), 0, type(uint64).max
+        );
+        vm.stopPrank();
+        assertEq(stable.balanceOf(alice), 100 * USDC);
+    }
+
     function test_WhatTheHubPaysAListedAddressIsFrozenForGood() public {
         deposit(alice, 100 * USDC, toTao(alice));
         sanctions.setListed(bob, true);
@@ -310,6 +325,30 @@ contract PortalTest is Fixture {
         vm.stopPrank();
         assertEq(tao.balanceOf(carol), 2 * UNIT);
         assertEq(portal.frozen(bob, taoKey), 0);
+    }
+
+    function test_ADebtOfARecipientListedLaterIsFrozen() public {
+        deposit(alice, 250 * USDC, toTao(alice));
+        vm.prank(guardian);
+        vault.pause();
+        credit(Wire.ASSET_STABLE, 0, bob, 100 * UNIT, 0);
+        assertEq(portal.owed(bob), 100 * UNIT);
+        timelocked(address(vault), abi.encodeCall(vault.unpause, ()));
+        // Listed before it claims: the debt is frozen, and the owner can release it.
+        sanctions.setListed(bob, true);
+        assertEq(portal.claim(bob, 0), 0);
+        assertEq(portal.owed(bob), 0);
+        assertEq(portal.totalOwed(), 0);
+        assertEq(portal.frozen(bob, uint256(Wire.ASSET_STABLE) << 16), 100 * UNIT);
+        assertEq(portal.totalFrozen(), 100 * UNIT);
+        assertEq(portal.liabilities(), 250 * UNIT);
+        // Never to no one.
+        vm.startPrank(address(timelock));
+        portal.scheduleRelease(bob, 0, address(0), 100 * UNIT);
+        vm.warp(block.timestamp + portal.RELEASE_DELAY());
+        vm.expectRevert(abi.encodeWithSelector(Portal.Sanctioned.selector, address(0)));
+        portal.release(bob, 0, address(0), 100 * UNIT);
+        vm.stopPrank();
     }
 
     function test_AnOracleThatCannotAnswerStopsTheBridge() public {

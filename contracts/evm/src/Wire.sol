@@ -204,11 +204,16 @@ library Wire {
     /// the hub accepts an order in exactly one encoding, with every unused field zero, and
     /// nothing can be paid to the zero address. An order to the zero address would settle on
     /// the hub and then never pay out: a token cannot be minted to it.
+    /// @notice Whether a destination of `kind` pays an address of the portal's chain.
+    function isAddress(uint8 kind_) internal pure returns (bool) {
+        return kind_ <= TO_ALPHA || kind_ == TO_BASKET;
+    }
+
     function check(Destination calldata destination) internal pure {
-        bool isAddress = destination.kind <= TO_ALPHA || destination.kind == TO_BASKET;
+        bool isAddress_ = isAddress(destination.kind);
         if (destination.kind > TO_BASKET) revert UnknownDestination(destination.kind);
         if (destination.recipient == bytes32(0)) revert NoRecipient();
-        if (isAddress && uint256(destination.recipient) >> 160 != 0) {
+        if (isAddress_ && uint256(destination.recipient) >> 160 != 0) {
             revert NotAnAddress(destination.recipient);
         }
         bool hasNetuid = destination.kind == TO_STABLE || destination.kind == TO_ALPHA

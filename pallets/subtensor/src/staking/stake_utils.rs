@@ -1188,7 +1188,9 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
     ) -> Result<(), Error<T>> {
         let interval = RootStakeUnlockInterval::<T>::get();
-        if interval > 0 {
+        // A vault of the hub of the rails stakes on root with every purchase: a hold would
+        // keep its holders from redeeming for as long as others buy.
+        if interval > 0 && !is_hub_account(coldkey) {
             let last = LastColdkeyHotkeyStakeBlock::<T>::get(coldkey, hotkey).unwrap_or(0);
             let now = Self::get_current_block_as_u64();
             ensure!(

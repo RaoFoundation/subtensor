@@ -81,7 +81,7 @@ fn pow(base: u128, mut exponent: u32) -> Option<u128> {
 }
 
 /// The price of bin `id` for a bin step of `step` basis points, scaled by [`P`]. `None` for
-/// a bin too far from [`CENTER`].
+/// a bin too far from [`CENTER`], or so far below it that its price rounds to zero.
 pub fn price_of(id: u32, step: u16) -> Option<u128> {
     let base = P.checked_add(u128::from(step).checked_mul(P)?.checked_div(10_000)?)?;
     if id >= CENTER {
@@ -91,7 +91,8 @@ pub fn price_of(id: u32, step: u16) -> Option<u128> {
     } else {
         let distance = CENTER.checked_sub(id)?;
         (distance <= MAX_DISTANCE).then_some(())?;
-        mul_div(P, P, pow(base, distance)?, Rounding::Down)
+        // Far enough below, the price rounds to nothing: no bin is there.
+        mul_div(P, P, pow(base, distance)?, Rounding::Down).filter(|price| *price != 0)
     }
 }
 

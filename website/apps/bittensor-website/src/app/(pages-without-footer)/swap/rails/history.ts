@@ -20,6 +20,8 @@ export type StoredOrder = {
   stays: string | null;
   payLabel: string;
   receiveLabel: string;
+  /** The portal froze the payment: an AML oracle lists the recipient. */
+  frozen?: boolean;
   messageId?: string | null;
   supportId: string;
 };

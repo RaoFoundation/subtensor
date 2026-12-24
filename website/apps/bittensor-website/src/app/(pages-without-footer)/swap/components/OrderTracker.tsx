@@ -52,15 +52,21 @@ export function OrderTracker({progress, onClose, watch}: Props) {
   ];
   if (!stays || status === 'refunded') {
     steps.push({
-      label: answer?.refund
-        ? 'Refunded to your wallet'
-        : paid
-          ? 'Paid to your wallet'
-          : status === 'refunded'
-            ? 'The refund arrives'
-            : 'The payment arrives',
-      state: paid ? 'done' : hubDone ? 'active' : 'waiting',
-      detail: answer?.refund ? 'exactly what you paid' : undefined,
+      label: answer?.frozen
+        ? 'Frozen on Base: an AML oracle lists the recipient'
+        : answer?.refund
+          ? 'Refunded to your wallet'
+          : paid
+            ? 'Paid to your wallet'
+            : status === 'refunded'
+              ? 'The refund arrives'
+              : 'The payment arrives',
+      state: answer?.frozen ? 'failed' : paid ? 'done' : hubDone ? 'active' : 'waiting',
+      detail: answer?.frozen
+        ? 'nothing was paid; only the owner can release it'
+        : answer?.refund
+          ? 'exactly what you paid'
+          : undefined,
     });
   }
 
@@ -92,7 +98,7 @@ export function OrderTracker({progress, onClose, watch}: Props) {
           completes on its own.
         </p>
       )}
-      {watch && paid && !answer.refund && (
+      {watch && paid && !answer.refund && !answer.frozen && (
         <button type='button' className={styles.link} onClick={watch.run}>
           Show {watch.symbol} in your wallet
         </button>

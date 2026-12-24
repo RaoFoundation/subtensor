@@ -1245,6 +1245,24 @@ fn the_old_reserve_becomes_shares_of_the_vault_once() {
     });
 }
 
+#[test]
+fn a_sale_before_any_purchase_adopts_the_old_reserve() {
+    new_test_ext().execute_with(|| {
+        let reserve = Rails::reserve_account();
+        fund_tao(reserve.clone(), 50 * UNIT);
+        TaoSupply::<Test>::insert(BASE, TaoBalance::from(50 * UNIT));
+        // The first order after the upgrade sells: it finds the reserve in the vault.
+        let paid = settled(
+            SpokeAsset::Tao,
+            10 * UNIT,
+            Destination::NativeTao { to: ALICE },
+        );
+        assert!(paid > 9 * UNIT);
+        assert_eq!(TaoShares::<Test>::get(), 40 * UNIT);
+        assert_invariants();
+    });
+}
+
 // ---------------------------------------------------------------- alpha tokens
 
 #[test]
@@ -3526,5 +3544,19 @@ fn post_quantum_signing_waits_for_the_messages_of_validators_that_left() {
             RuntimeOrigin::root(),
             Policy::Hybrid
         ));
+    });
+}
+
+#[test]
+fn the_zero_address_is_no_bridge_validator() {
+    new_test_ext().execute_with(|| {
+        assert_noop!(
+            Rails::add_bridge_authority(RuntimeOrigin::root(), H160::zero()),
+            Error::<Test>::InvalidAuthority
+        );
+        assert_noop!(
+            Rails::replace_bridge_authority(RuntimeOrigin::root(), validator(0), H160::zero()),
+            Error::<Test>::InvalidAuthority
+        );
     });
 }

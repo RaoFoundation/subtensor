@@ -589,7 +589,7 @@ fn send_root_stake(
 
 /// Each unstake of a vault reads the stake at every hotkey that the vault stakes at. An
 /// account of the hub has no key to refuse new hotkeys with, so the staking pallet
-/// refuses for it: what another account sends there adds no hotkey to the list.
+/// refuses for it: no other account sends it stake.
 #[test]
 fn no_other_account_adds_a_staking_hotkey_to_an_account_of_the_hub() {
     new_test_ext(1).execute_with(|| {
@@ -607,30 +607,32 @@ fn no_other_account_adds_a_staking_hotkey_to_an_account_of_the_hub() {
 
         assert_eq!(
             send_root_stake(&sender, &hub, &validator, TAO),
-            Err(Error::<Test>::AccountRejectsStakingHotkeyGrowth.into())
+            Err(Error::<Test>::CannotUseSystemAccount.into())
         );
         assert!(StakingHotkeys::<Test>::get(hub).is_empty());
 
-        // The hub's account stakes at the validator itself. A gift to that stake adds no
-        // hotkey, and passes.
+        // The hub's account stakes at the validator itself. No other account adds to that
+        // stake either: a gift would be a position that the hub does not count.
         add_balance_to_coldkey_account(&hub, TaoBalance::from(existential_deposit() + 5 * TAO));
         assert_ok!(<Staking as RailsStaking<U256>>::stake_root(
             &hub,
             &validator,
             (5 * TAO).into()
         ));
-        assert_ok!(send_root_stake(&sender, &hub, &validator, TAO));
+        assert_eq!(
+            send_root_stake(&sender, &hub, &validator, TAO),
+            Err(Error::<Test>::CannotUseSystemAccount.into())
+        );
         assert_eq!(StakingHotkeys::<Test>::get(hub), vec![validator]);
         assert_eq!(
             u64::from(<Staking as RailsStaking<U256>>::root_staked(
                 &hub, &validator
             )),
-            6 * TAO
+            5 * TAO
         );
-        // At a validator where it has no stake, the gift is still refused.
         assert_eq!(
             send_root_stake(&sender, &hub, &other, TAO),
-            Err(Error::<Test>::AccountRejectsStakingHotkeyGrowth.into())
+            Err(Error::<Test>::CannotUseSystemAccount.into())
         );
         assert_eq!(StakingHotkeys::<Test>::get(hub), vec![validator]);
     });
@@ -698,7 +700,7 @@ fn an_account_of_the_hub_takes_no_stake_at_a_hotkey_that_it_was_given() {
         add_balance_to_coldkey_account(&sender, TaoBalance::from(existential_deposit()));
         assert_eq!(
             send_root_stake(&sender, &hub, &validator, TAO),
-            Err(Error::<Test>::AccountRejectsStakingHotkeyGrowth.into())
+            Err(Error::<Test>::CannotUseSystemAccount.into())
         );
         assert!(StakingHotkeys::<Test>::get(hub).is_empty());
 
@@ -828,5 +830,30 @@ fn the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys() {
         let leg = <Staking as RailsStaking<U256>>::root_leg_weight();
         assert!(leg.all_gte(<Test as Config>::WeightInfo::add_stake()));
         assert!(leg.all_gte(<Test as Config>::WeightInfo::remove_stake()));
+    });
+}
+
+/// A vault of the hub stakes on root with every purchase: the hold of root stake would
+/// keep its holders from redeeming. Nor does an account of the hub take locked alpha,
+/// whatever its flags say.
+#[test]
+fn an_account_of_the_hub_redeems_without_the_root_hold_and_takes_no_locked_alpha() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        let hub = basket_account(7);
+        RootStakeUnlockInterval::<Test>::put(100);
+        add_balance_to_coldkey_account(&hub, TaoBalance::from(existential_deposit() + 5 * TAO));
+        assert_ok!(<Staking as RailsStaking<U256>>::stake_root(
+            &hub,
+            &validator,
+            (5 * TAO).into()
+        ));
+        assert_ok!(<Staking as RailsStaking<U256>>::unstake_root(
+            &hub,
+            &validator,
+            TAO.into()
+        ));
+        AccountFlags::<Test>::insert(hub, ACCOUNT_FLAGS_ACCEPT_LOCKED_ALPHA);
+        assert!(SubtensorModule::account_rejects_locked_alpha(&hub));
     });
 }

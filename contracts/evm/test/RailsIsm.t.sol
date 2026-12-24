@@ -101,6 +101,17 @@ contract RailsIsmTest is Test {
         ism.verify(metadata, body);
     }
 
+    function test_ASetWithAValidatorTwiceOrNoneIsRefused() public {
+        address[] memory twice = new address[](2);
+        twice[0] = validators[0];
+        twice[1] = validators[0];
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.InvalidValidator.selector, validators[0]));
+        new RailsIsm(portal, HOOK, 1, 2, twice);
+        address[] memory none = new address[](1);
+        vm.expectRevert(abi.encodeWithSelector(RailsIsm.InvalidValidator.selector, address(0)));
+        new RailsIsm(portal, HOOK, 1, 1, none);
+    }
+
     function test_TooFewOrOutOfOrderSignaturesFail() public {
         bytes memory body = message(0);
         uint256[] memory one = new uint256[](1);

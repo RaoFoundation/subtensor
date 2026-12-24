@@ -1164,12 +1164,12 @@ fn no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub() {
         };
         assert_eq!(
             send().unwrap_err().error,
-            pallet_subtensor::Error::<Runtime>::AccountRejectsStakingHotkeyGrowth.into()
+            pallet_subtensor::Error::<Runtime>::CannotUseSystemAccount.into()
         );
         assert!(pallet_subtensor::StakingHotkeys::<Runtime>::get(&vault).is_empty());
 
-        // The basket stakes there itself after a purchase. A gift to that stake adds no
-        // hotkey to the list: it passes, and raises what a share is worth.
+        // The basket stakes there itself after a purchase. A gift to that stake is refused
+        // too: it would move what a share is worth by an amount nobody bought.
         let (status, shares, _) = deliver(&order(
             0,
             4_000 * UNIT,
@@ -1181,13 +1181,15 @@ fn no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub() {
         assert_eq!(status, 1);
         let listed = pallet_subtensor::StakingHotkeys::<Runtime>::get(&vault);
         assert_eq!(listed.len(), 2);
-        assert_ok!(send());
+        assert_eq!(
+            send().unwrap_err().error,
+            pallet_subtensor::Error::<Runtime>::CannotUseSystemAccount.into()
+        );
         assert_eq!(
             pallet_subtensor::StakingHotkeys::<Runtime>::get(&vault),
             listed
         );
-        assert_eq!(basket_staked(), shares + UNIT / 2);
-        assert!(Rails::basket_rate(BASKET).unwrap() > 1_000_000_000_000_000_000);
+        assert_eq!(basket_staked(), shares);
         assert_ok!(Rails::do_try_state());
     });
 }

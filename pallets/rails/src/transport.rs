@@ -611,6 +611,14 @@ impl<T: Config> Pallet<T> {
             validators.is_empty() || (threshold >= 1 && threshold as usize <= validators.len()),
             Error::<T>::InvalidThreshold
         );
+        // A key twice would count twice on the spokes, and the zero address is no key:
+        // the portals' `RailsIsm` refuses such a set, and its change would wait for good.
+        ensure!(
+            validators.iter().enumerate().all(|(at, validator)| {
+                !validator.is_zero() && !validators.iter().take(at).any(|other| other == validator)
+            }),
+            Error::<T>::InvalidAuthority
+        );
         let threshold = if validators.is_empty() { 0 } else { threshold };
         let had_set = !BridgeAuthorities::<T>::get().is_empty();
         let epoch = AuthorityEpoch::<T>::get().saturating_add(1);

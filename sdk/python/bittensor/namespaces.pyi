@@ -831,7 +831,9 @@ class Rails(_ReadNamespace):
         `sales_only` (the subnet's pool is too thin, or it is held back) or
         `winding_down` (the subnet was dissolved: holders sell what is left).
         `rate` is the alpha that one token is worth now, or None while the market
-        winds down.
+        winds down. `netuid` is the market's id, which the spokes know it by;
+        `subnet` is the netuid of its subnet. They differ for a netuid that was
+        registered again: its new subnet has a market of another id.
         """
 
     async def rails_tokens(self, *, block: Optional[int] = None) -> list[dict]:

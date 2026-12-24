@@ -152,6 +152,19 @@ contract VaultTest is Fixture {
         assertEq(vault.surplus(), 10 * UNIT);
     }
 
+    function test_InterestBelowTheLeastDepositWaits() public {
+        deposit(alice, 1_000 * USDC, toTao(alice));
+        Wire.Limits memory limits = portal.limits();
+        limits.minDeposit = uint64(5 * UNIT);
+        setLimits(limits);
+        // sUSDS earned 2 dollars: less than the least of one deposit.
+        usds.mint(address(this), 2 * ONE_USDS);
+        usds.approve(address(psm), 2 * ONE_USDS);
+        psm.swapExactIn(address(usds), address(susds), 2 * ONE_USDS, 0, address(vault), 0);
+        vm.expectRevert(Vault.NoSurplus.selector);
+        vault.reportInterest();
+    }
+
     function test_NoPayerSendsAnOrderOfInterest() public {
         stable.mint(alice, 100 * USDC);
         vm.startPrank(alice);

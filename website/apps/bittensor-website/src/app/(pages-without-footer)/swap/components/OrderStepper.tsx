@@ -121,7 +121,7 @@ export function OrderStepper({
       <div className={styles.body}>
         <p className={styles.note}>
           {order.payLabel} → {order.receiveLabel}
-          {order.status !== 'pending' && ` · ${order.status}`}
+          {order.status !== 'pending' && ` · ${order.frozen ? 'frozen' : order.status}`}
         </p>
         <ol className={styles.steps}>
           {ORDERED.map((step) => {
@@ -162,7 +162,13 @@ export function OrderStepper({
             use Collect from the vault. {orderLabel(order.supportId)}
           </p>
         )}
-        {done && order.status === 'settled' && (
+        {done && order.frozen && (
+          <p className={styles.bad}>
+            Frozen on Base: an AML oracle lists the recipient, and nothing was paid. Only the
+            portal&apos;s owner can release it. {orderLabel(order.supportId)}
+          </p>
+        )}
+        {done && order.status === 'settled' && !order.frozen && (
           <p className={styles.good}>Done. {orderLabel(order.supportId)}</p>
         )}
         {done && order.status === 'refunded' && (
@@ -196,7 +202,7 @@ export function OrderHistoryList({
             <li key={order.nonce}>
               <button type='button' className={styles.historyItem} onClick={() => onSelect(order)}>
                 <span>
-                  #{order.nonce} · {order.status}
+                  #{order.nonce} · {order.frozen ? 'frozen' : order.status}
                 </span>
                 <span className={styles.stepDetail}>
                   {order.payLabel} → {order.receiveLabel}

@@ -23,7 +23,11 @@ contract RateLimitHarness {
     }
 
     function restore(uint256 amount) external {
-        window.restore(amount);
+        window.restoreUnder(window.limit, window.period, amount, block.timestamp);
+    }
+
+    function restoreUnder(uint128 limit, uint64 period, uint256 amount, uint256 since) external {
+        window.restoreUnder(limit, period, amount, since);
     }
 
     function available() external view returns (uint256) {
@@ -151,6 +155,32 @@ contract RateLimitTest is Test {
         assertEq(limiter.available(), 1_000);
         limiter.restore(1);
         assertEq(limiter.available(), 1_000);
+    }
+
+    function test_ALateRefundFreesOnlyWhatTheWindowStillCounts() public {
+        uint256 start = block.timestamp;
+        limiter.consume(1_000);
+        // A period later the window is full again, and newer use takes it all.
+        skip(100);
+        limiter.consume(1_000);
+        // The refund of the first use frees nothing: the refill gave it back already.
+        limiter.restoreUnder(1_000, 100, 1_000, start);
+        assertEq(limiter.available(), 0);
+        // Half a period after its use, half of it is still counted.
+        uint256 half = block.timestamp;
+        skip(100);
+        limiter.consume(1_000);
+        skip(50);
+        limiter.restoreUnder(1_000, 100, 1_000, half + 100);
+        assertEq(limiter.available(), 1_000);
+        // Under a lower limit, the refill is the slower one: of 1,000 used half a period
+        // ago, 900 is still counted, and all of it comes back.
+        RateLimitHarness lowered = new RateLimitHarness();
+        lowered.consumeUnder(1_000, 100, 1_000);
+        uint256 at = block.timestamp;
+        skip(50);
+        lowered.restoreUnder(200, 100, 1_000, at);
+        assertEq(lowered.availableUnder(200, 100), 200);
     }
 
     /// Under terms that change at any time, no span of one period lets through more than

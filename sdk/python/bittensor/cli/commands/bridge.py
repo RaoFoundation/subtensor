@@ -126,6 +126,19 @@ def _spoke(app_ctx: AppContext, name: Optional[str], manifest: Optional[str]) ->
         raise typer.Exit(1)
 
 
+def _spoke_rpc(app_ctx: AppContext, spoke: rails.Spoke) -> evm_rpc.EvmRpc:
+    """The spoke's RPC, once it proves to serve the chain that the manifest names: an RPC
+    of another chain would have the wallet sign there."""
+    rpc = evm_rpc.EvmRpc(spoke.rpc_url)
+    served = _run_evm(app_ctx, rpc.chain_id)
+    if served != spoke.chain_id:
+        app_ctx.output.error(
+            f"The RPC {spoke.rpc_url} serves chain {served}, not {spoke.name}'s {spoke.chain_id}."
+        )
+        raise typer.Exit(1)
+    return rpc
+
+
 def _coin(app_ctx: AppContext, spoke: rails.Spoke, symbol: Optional[str]) -> rails.Coin:
     try:
         return spoke.coin(symbol)
@@ -254,9 +267,15 @@ def deposit(
         help="Account on Bittensor that receives tUSD or TAO. Defaults to the wallet's coldkey.",
     ),
     coin_symbol: Optional[str] = typer.Option(None, "--coin", help=COIN_HELP),
-    rate_tolerance: float = typer.Option(0.05, "--rate-tolerance", help=TOLERANCE_HELP),
+    rate_tolerance: float = typer.Option(
+        0.05, "--rate-tolerance", min=0.0, max=0.5, help=TOLERANCE_HELP
+    ),
     deadline_minutes: int = typer.Option(
-        30, "--deadline-minutes", help="Minutes after which the hub refunds the order unsettled."
+        30,
+        "--deadline-minutes",
+        min=1,
+        max=7 * 24 * 60,
+        help="Minutes after which the hub refunds the order unsettled.",
     ),
     key: Optional[str] = typer.Option(None, "--evm-key", help=EVM_KEY_HELP),
     spoke_name: Optional[str] = SPOKE_OPTION,
@@ -283,7 +302,7 @@ def deposit(
     """
     app_ctx = ctx_of(ctx)
     spoke = _spoke(app_ctx, spoke_name, manifest)
-    rpc = evm_rpc.EvmRpc(spoke.rpc_url)
+    rpc = _spoke_rpc(app_ctx, spoke)
     owner = _key_info(app_ctx, key).address
     coin = _coin(app_ctx, spoke, coin_symbol)
     units = _units(app_ctx, amount, coin.decimals, "--amount")
@@ -398,9 +417,15 @@ def sell(
         "--account",
         help="Account on Bittensor that receives tUSD or TAO. Defaults to the wallet's coldkey.",
     ),
-    rate_tolerance: float = typer.Option(0.05, "--rate-tolerance", help=TOLERANCE_HELP),
+    rate_tolerance: float = typer.Option(
+        0.05, "--rate-tolerance", min=0.0, max=0.5, help=TOLERANCE_HELP
+    ),
     deadline_minutes: int = typer.Option(
-        30, "--deadline-minutes", help="Minutes after which the hub refunds the order unsettled."
+        30,
+        "--deadline-minutes",
+        min=1,
+        max=7 * 24 * 60,
+        help="Minutes after which the hub refunds the order unsettled.",
     ),
     key: Optional[str] = typer.Option(None, "--evm-key", help=EVM_KEY_HELP),
     spoke_name: Optional[str] = SPOKE_OPTION,
@@ -417,7 +442,7 @@ def sell(
     """
     app_ctx = ctx_of(ctx)
     spoke = _spoke(app_ctx, spoke_name, manifest)
-    rpc = evm_rpc.EvmRpc(spoke.rpc_url)
+    rpc = _spoke_rpc(app_ctx, spoke)
     owner = _key_info(app_ctx, key).address
     kind = token.strip().lower()
     if kind == "tao" and netuid is None and basket is None:
@@ -497,7 +522,7 @@ def status(
     except (ValueError, OSError, KeyError):
         spoke = None
     if spoke is not None and spoke.bridge == bridge:
-        rpc = evm_rpc.EvmRpc(spoke.rpc_url)
+        rpc = _spoke_rpc(app_ctx, spoke)
         answers = _find_answers(app_ctx, rpc, spoke, order)
         for answer in answers:
             # A credit to an AML-listed address logs `Credited` and pays nothing.
@@ -870,7 +895,7 @@ def claim(
     """
     app_ctx = ctx_of(ctx)
     spoke = _spoke(app_ctx, spoke_name, manifest)
-    rpc = evm_rpc.EvmRpc(spoke.rpc_url)
+    rpc = _spoke_rpc(app_ctx, spoke)
     owner = to or _key_info(app_ctx, key).address
     scale = Decimal(10) ** rails.HUB_DECIMALS
 
@@ -928,7 +953,7 @@ def payout(
     """
     app_ctx = ctx_of(ctx)
     spoke = _spoke(app_ctx, spoke_name, manifest)
-    rpc = evm_rpc.EvmRpc(spoke.rpc_url)
+    rpc = _spoke_rpc(app_ctx, spoke)
     owner = _key_info(app_ctx, key).address
     if coin_symbol is not None:
         coin = _coin(app_ctx, spoke, coin_symbol)
