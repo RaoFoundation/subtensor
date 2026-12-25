@@ -84,13 +84,13 @@ struct Statement {
 
 ### Retention, quotas, and moderation
 
-Full nodes retain statements for 30 days (`RETENTION_SECS = 2_592_000`) with 60 seconds of allowed clock skew. Local `statement_submit` requires `|time / 1000 - now| <= 60 s`; network gossip and sync accept `[now - 30 d, now + 60 s]` strictly above any local disk horizon.
+Full nodes reconcile and enforce quotas over a 30-day active window (`RETENTION_SECS = 2_592_000`) with 60 seconds of allowed clock skew. Local `statement_submit` requires `|time / 1000 - now| <= 60 s`; network gossip and sync accept `[now - 30 d, now + 60 s]` strictly above any local disk horizon. Nodes may retain statements longer locally via `--statement-retention-days` (`>= 30`) or permanently via `--statement-archive`.
 
 Each stored statement is charged `encoded_len + 256` bytes. Within the 30-day window, statements under an account's quota are ordered with slotted (`channel.is_some()`) statements before unslotted statements, and newest-first by `(time, hash)` within each group. A statement is retained while the bytes strictly before it total less than `messaging_budget(author)`. Slotted private statements keep only the highest `(time, hash)` per `(author, scope, channel)`.
 
 Active moderators of a public space post canonical `SCALE(ModAction)` under `Scope::Moderation { space }`, sharing a `1 MiB` per-space moderation quota and shared `(space, channel)` slots:
 
-- `Remove { target }` at `H("samp/rm", target)` removes `target` if it belongs to `Scope::Public { space, .. }` and blocks re-admission while the `Remove` statement remains live (30 days on non-archive nodes; permanently on archive nodes unless the authoring moderator's proxy is revoked or they cease to be a moderator).
+- `Remove { target }` at `H("samp/rm", target)` removes `target` if it belongs to `Scope::Public { space, .. }` and blocks re-admission while the `Remove` statement remains live (for the node's retention period on rolling nodes; permanently on archive nodes).
 - `Ban { account, active }` at `H("samp/ban", account)` blocks or unblocks non-moderators in `space` while the `Ban` statement remains live. Clients republish active bans every 15 days.
 
 ## Direct messages

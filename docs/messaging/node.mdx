@@ -10,7 +10,8 @@ The statement store is an opt-in subsystem in `node-subtensor` (disabled by defa
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--enable-statement-store` | `false` | Enables the statement store, gossip, sync, and `statement_*` RPC methods. |
-| `--statement-archive` | `false` | Retains expired statements and removal tombstones past 30 days. |
+| `--statement-retention-days <DAYS>` | `30` | Local disk retention in days on non-archive nodes (minimum `30`). Statements past 30 days age out of active quotas while remaining readable until expiry. |
+| `--statement-archive` | `false` | Retains all admitted statements and removal tombstones permanently (conflicts with `--statement-retention-days` and `--statement-max-gib`). |
 | `--statement-max-gib <GIB>` | `16` | Maximum logical statement bytes on non-archive full nodes (~3–4× physical disk with DB indexes). |
 
 ## Storage and admission
@@ -27,7 +28,7 @@ Admission evaluates each statement in order:
 6. Per-quota token bucket (`capacity = budget + 64 KiB + 256 B`, `refill = budget / 86_400` bytes/s for accounts and `1 MiB / 3_600` bytes/s for per-space moderation) charged on admitted statements across all ingress sources, followed by atomic commit on a dedicated writer thread (reserving half the queue for local RPC submits).
 7. Global disk cap enforcement on non-archive nodes by evicting oldest `(time, hash)` entries and advancing the disk horizon.
 
-A background sweep runs every 30 seconds (paused during major block sync) against the finalized block to expire aged statements (or age archive bytes out of active quotas), incrementally sweep up to 256 authors per tick directly from quota-index metadata (removing statements from revoked messaging proxies, dissolved spaces, removed channels, departed moderators, or accounts failing `PostRule`), and trim accounts whose stake budget decreased.
+A background sweep runs every 30 seconds (paused during major block sync) against the finalized block. On archive nodes, it ages statements older than 30 days out of active quotas and preserves all admitted history on disk (even after subnet dissolution, channel removal, proxy rotation, or unstaking; explicit `Remove` still deletes on admission and retains its tombstone). On non-archive nodes, it ages statements past 30 days out of active quotas when local retention exceeds 30 days, deletes entries past `--statement-retention-days`, sweeps up to 256 authors per tick inside the active 30-day window (removing statements from revoked proxies, dissolved spaces, removed channels, departed moderators, or accounts failing `PostRule`), and trims accounts whose stake budget decreased.
 
 ## Gossip and sync
 

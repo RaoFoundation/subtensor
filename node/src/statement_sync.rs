@@ -188,7 +188,7 @@ pub async fn run_sync<B: BlockT>(
             let cfg = store.config();
             let now = now_ms();
             let window_start = now
-                .saturating_sub(cfg.retention_ms)
+                .saturating_sub(cfg.active_window_ms)
                 .max(store.disk_horizon_ms());
             let window_end = now.saturating_add(cfg.clock_skew_ms);
 

@@ -55,12 +55,28 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub enable_statement_store: bool,
 
-    /// Keep statements past expiry in the statement store and serve them to `statement_read`.
-    #[arg(long, requires = "enable_statement_store")]
+    /// Keep all admitted statements permanently instead of expiring them after local retention.
+    #[arg(
+        long,
+        requires = "enable_statement_store",
+        conflicts_with = "statement_retention_days"
+    )]
     pub statement_archive: bool,
 
+    /// Local statement retention in days on non-archive nodes (default 30, minimum 30).
+    #[arg(
+        long,
+        requires = "enable_statement_store",
+        value_parser = clap::value_parser!(u64).range(30..=36_500),
+    )]
+    pub statement_retention_days: Option<u64>,
+
     /// Maximum statement store disk budget in GiB for non-archive nodes (default 16).
-    #[arg(long, requires = "enable_statement_store")]
+    #[arg(
+        long,
+        requires = "enable_statement_store",
+        conflicts_with = "statement_archive"
+    )]
     pub statement_max_gib: Option<u64>,
 }
 
@@ -70,6 +86,11 @@ impl Cli {
         self.enable_statement_store
             .then(|| subtensor_statement_store::Config {
                 archive: self.statement_archive,
+                retention_ms: self
+                    .statement_retention_days
+                    .map_or(subtensor_statement::RETENTION_MS, |days| {
+                        days.saturating_mul(86_400_000)
+                    }),
                 max_store_bytes: self
                     .statement_max_gib
                     .unwrap_or(16)

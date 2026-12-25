@@ -149,6 +149,9 @@ pub trait Chain: Send + Sync {
 /// Statement store configuration.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
+    /// Active network/sync/quota window in milliseconds (default 30 days).
+    pub active_window_ms: u64,
+    /// Local disk retention in milliseconds on non-archive nodes (clamped `>= active_window_ms`).
     pub retention_ms: u64,
     pub clock_skew_ms: u64,
     pub archive: bool,
@@ -160,6 +163,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            active_window_ms: RETENTION_MS,
             retention_ms: RETENTION_MS,
             clock_skew_ms: CLOCK_SKEW_MS,
             archive: false,
@@ -660,7 +664,8 @@ struct PageBounds {
 
 impl Store {
     /// Opens or creates the disk-backed statement store at `path`.
-    pub fn open(path: &Path, config: Config, chain: Arc<dyn Chain>) -> Result<Self> {
+    pub fn open(path: &Path, mut config: Config, chain: Arc<dyn Chain>) -> Result<Self> {
+        config.retention_ms = config.retention_ms.max(config.active_window_ms);
         let mut opts = Options::with_columns(path, NUM_COLS);
         for &col in &[COL_BY_TIME, COL_BY_SCOPE, COL_BY_QUOTA, COL_TOTALS] {
             if let Some(c) = opts.columns.get_mut(col as usize) {
@@ -999,11 +1004,11 @@ impl Store {
             return Ok(SubmitResult::Malformed);
         }
 
-        // 3. Time bounds (30-day ingest window everywhere; local requires |t - now| <= 60 s).
+        // 3. Time bounds (30-day active ingest window everywhere; local requires |t - now| <= 60 s).
         let min_time_ms = match source {
             StatementSource::Local => now.saturating_sub(self.config.clock_skew_ms),
             StatementSource::Network | StatementSource::Sync => {
-                now.saturating_sub(self.config.retention_ms)
+                now.saturating_sub(self.config.active_window_ms)
             }
         };
         if stmt.body.time < min_time_ms
@@ -1227,7 +1232,7 @@ impl Store {
             quota_index_key(qkind, &qowner, new_slotted, stmt.body.time, &id),
             Some(meta.encode()),
         ));
-        if !self.config.archive || stmt.body.time >= quota_cutoff_ms {
+        if stmt.body.time >= quota_cutoff_ms {
             batch.add_quota((qkind, qowner), eff_size as i64);
         }
         batch.global_delta = batch.global_delta.saturating_add(eff_size as i64);
@@ -1698,10 +1703,19 @@ impl Store {
     }
 
     fn maintain_inner(&self, now: u64, max_authors: Option<usize>) -> Result<()> {
-        let window_start_ms = now.saturating_sub(self.config.retention_ms);
+        let active_start_ms = now.saturating_sub(self.config.active_window_ms);
+        let retain_start_ms = now.saturating_sub(self.config.retention_ms);
 
-        // 1. Expiry (releases writer lock between bounded chunks so live writes can interleave).
-        self.sweep_expiry(window_start_ms)?;
+        // 1. Age statements past the active window out of active quotas, and on non-archive
+        // nodes delete entries older than local retention (releasing writer lock between chunks).
+        self.sweep_expiry(active_start_ms, retain_start_ms)?;
+
+        // Archive nodes preserve all admitted history on disk regardless of later subnet
+        // dissolution, channel removal, proxy rotation, or unstaking (explicit `Remove` still
+        // deletes on admission and retains its tombstone).
+        if self.config.archive {
+            return Ok(());
+        }
 
         // 2. Collect next batch of distinct authors from `COL_TOTALS` using incremental cursor.
         let authors = self.next_author_batch(max_authors)?;
@@ -1770,55 +1784,59 @@ impl Store {
         Ok(authors)
     }
 
-    fn sweep_expiry(&self, window_start_ms: u64) -> Result<()> {
+    fn sweep_expiry(&self, active_start_ms: u64, retain_start_ms: u64) -> Result<()> {
+        if self.config.archive || self.config.retention_ms > self.config.active_window_ms {
+            self.advance_quota_cursor(active_start_ms)?;
+        }
         if !self.config.archive {
-            loop {
-                let _guard = self.writer.lock();
-                let archive_cursor = self.quota_cutoff_ms()?;
-                let mut batch = Batch::new();
-                let mut count = 0usize;
+            self.delete_expired(retain_start_ms)?;
+        }
+        Ok(())
+    }
+
+    fn delete_expired(&self, retain_start_ms: u64) -> Result<()> {
+        loop {
+            let _guard = self.writer.lock();
+            let archive_cursor = self.quota_cutoff_ms()?;
+            let mut batch = Batch::new();
+            let mut count = 0usize;
+            {
+                let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
+                iter.seek_to_first().map_err(db_err)?;
+                while count < MAX_EVICT_BATCH
+                    && let Some((k, _)) = iter.next().map_err(db_err)?
                 {
-                    let mut iter = self.db.iter(COL_BY_TIME).map_err(db_err)?;
-                    iter.seek_to_first().map_err(db_err)?;
-                    while count < MAX_EVICT_BATCH
-                        && let Some((k, _)) = iter.next().map_err(db_err)?
-                    {
-                        let Some((t, id)) = decode_time_id(&k) else {
-                            break;
-                        };
-                        if t >= window_start_ms {
-                            break;
-                        }
-                        if let Some((stmt, raw)) = self.load(&id)? {
-                            self.queue_delete(
-                                &id,
-                                &stmt,
-                                raw.len(),
-                                archive_cursor,
-                                true,
-                                &mut batch,
-                            )?;
-                        } else {
-                            batch.changes.push((COL_BY_TIME, k, None));
-                        }
-                        count = count.saturating_add(1);
+                    let Some((t, id)) = decode_time_id(&k) else {
+                        break;
+                    };
+                    if t >= retain_start_ms {
+                        break;
                     }
-                }
-                if count == 0 {
-                    break;
-                }
-                let _ = self.commit_batch(batch)?;
-                if count < MAX_EVICT_BATCH {
-                    break;
+                    if let Some((stmt, raw)) = self.load(&id)? {
+                        self.queue_delete(&id, &stmt, raw.len(), archive_cursor, true, &mut batch)?;
+                    } else {
+                        batch.changes.push((COL_BY_TIME, k, None));
+                    }
+                    count = count.saturating_add(1);
                 }
             }
-            return Ok(());
+            if count == 0 {
+                break;
+            }
+            let _ = self.commit_batch(batch)?;
+            if count < MAX_EVICT_BATCH {
+                break;
+            }
         }
-        // Archive node: never delete expired objects, only subtract newly aged bytes from quota in bounded chunks.
+        Ok(())
+    }
+
+    /// Ages statements older than `active_start_ms` out of active quotas without deleting them.
+    fn advance_quota_cursor(&self, active_start_ms: u64) -> Result<()> {
         let mut seek_key = {
             let _guard = self.writer.lock();
             let cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
-            if window_start_ms <= cursor {
+            if active_start_ms <= cursor {
                 return Ok(());
             }
             encode_time_id(cursor, &[0u8; 32])
@@ -1826,7 +1844,7 @@ impl Store {
         loop {
             let _guard = self.writer.lock();
             let mut cursor = self.get_u64_total(KEY_ARCHIVE_CURSOR)?;
-            if window_start_ms <= cursor {
+            if active_start_ms <= cursor {
                 break;
             }
             let mut batch = Batch::new();
@@ -1841,7 +1859,7 @@ impl Store {
                     let Some((t, id)) = decode_time_id(&k) else {
                         break;
                     };
-                    if t >= window_start_ms {
+                    if t >= active_start_ms {
                         break;
                     }
                     if let Some((stmt, raw)) = self.load(&id)? {
@@ -1856,7 +1874,7 @@ impl Store {
                 }
             }
             let done = count < MAX_EVICT_BATCH;
-            let new_cursor = if done { window_start_ms } else { cursor };
+            let new_cursor = if done { active_start_ms } else { cursor };
             batch.changes.push((
                 COL_TOTALS,
                 KEY_ARCHIVE_CURSOR.to_vec(),
@@ -1941,6 +1959,7 @@ impl Store {
     }
 
     fn plan_moderation_deletions(&self) -> Result<Vec<Hash>> {
+        let quota_cutoff_ms = self.quota_cutoff_ms()?;
         let chain = self.chain.snapshot();
         let mut to_delete = Vec::new();
         let mut iter = self.db.iter(COL_BY_QUOTA).map_err(db_err)?;
@@ -1949,13 +1968,16 @@ impl Store {
             if k.first() != Some(&b'M') || k.len() != 74 {
                 break;
             }
-            let (Some(Ok(space)), Some((_, id)), Ok(meta)) = (
+            let (Some(Ok(space)), Some((t, id)), Ok(meta)) = (
                 k.get(1..33).map(SpaceId::try_from),
                 k.get(34..74).and_then(decode_time_id),
                 QuotaMeta::decode_all(&mut v.as_slice()),
             ) else {
                 break;
             };
+            if t < quota_cutoff_ms {
+                continue;
+            }
             let mod_ok = chain.is_moderator(&space, &meta.author);
             let signer_ok = chain.messaging_can_sign(&meta.author, &meta.signer);
             if mod_ok == Ok(false) || signer_ok == Ok(false) {

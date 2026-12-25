@@ -1524,3 +1524,185 @@ fn admission_pins_single_finalized_snapshot() {
         SubmitResult::New
     );
 }
+
+#[test]
+fn archive_preserves_dissolved_and_extended_retention_ages_quota_before_expiry() {
+    let space = [0xD1; 32];
+    let author_pair = sr25519::Pair::from_seed(&[0x51; 32]);
+    let proxy_pair = sr25519::Pair::from_seed(&[0x52; 32]);
+    let mod_pair = sr25519::Pair::from_seed(&[0x53; 32]);
+    let author = author_pair.public().0;
+    let moderator = mod_pair.public().0;
+    let now = 1_800_000_000_000u64;
+
+    // 1. Archive node preserves admitted posts across subnet dissolution, proxy rotation, and
+    // unstaking (even within 30 days), while honoring explicit `Remove` and keeping its tombstone.
+    {
+        let chain = Arc::new(MockChain::new());
+        chain.add_space(space, &[0], &[moderator]);
+        chain.register_account(author, proxy_pair.public().0, 1024 * 1024);
+        chain.register_account(moderator, moderator, 1024 * 1024);
+        chain.allow_post(author, space, 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            dir.path(),
+            Config {
+                archive: true,
+                ..Default::default()
+            },
+            chain.clone(),
+        )
+        .unwrap();
+
+        let kept = make_stmt(
+            &chain.genesis,
+            &proxy_pair,
+            author,
+            Scope::Public {
+                space,
+                channel_id: 0,
+            },
+            None,
+            now,
+            b"kept history".to_vec(),
+        );
+        let removed = make_stmt(
+            &chain.genesis,
+            &proxy_pair,
+            author,
+            Scope::Public {
+                space,
+                channel_id: 0,
+            },
+            None,
+            now + 1,
+            b"explicitly removed".to_vec(),
+        );
+        let kept_id = Statement::hash_encoded(&kept);
+        let removed_id = Statement::hash_encoded(&removed);
+        assert_eq!(
+            store.submit_bytes_at(kept, StatementSource::Local, now),
+            SubmitResult::New
+        );
+        assert_eq!(
+            store.submit_bytes_at(removed.clone(), StatementSource::Local, now + 1),
+            SubmitResult::New
+        );
+
+        let rm_action = ModAction::Remove { target: removed_id };
+        let rm_stmt = make_stmt(
+            &chain.genesis,
+            &mod_pair,
+            moderator,
+            Scope::Moderation { space },
+            Some(rm_action.expected_channel()),
+            now + 2,
+            rm_action.encode(),
+        );
+        let rm_id = Statement::hash_encoded(&rm_stmt);
+        assert_eq!(
+            store.submit_bytes_at(rm_stmt, StatementSource::Local, now + 2),
+            SubmitResult::New
+        );
+        assert!(!store.has_statement_id(&removed_id));
+
+        // Dissolve space, revoke proxy, unstake author, and remove moderator.
+        chain.spaces.lock().remove(&space);
+        chain.moderators.lock().remove(&space);
+        chain.proxies.lock().remove(&author);
+        chain.budgets.lock().insert(author, 0);
+
+        // Maintenance inside the 30d window preserves both `kept` and the `Remove` tombstone.
+        store.maintain_at(now + 10_000).unwrap();
+        assert!(store.has_statement_id(&kept_id));
+        assert!(store.has_statement_id(&rm_id));
+        let page = store
+            .read(&Filter::Scopes {
+                scopes: vec![Scope::Public {
+                    space,
+                    channel_id: 0,
+                }],
+                authors: None,
+                since: None,
+                before: None,
+                limit: Some(10),
+            })
+            .unwrap();
+        assert_eq!(page.statements.len(), 1);
+
+        // Past 30 days, active quota ages to 0 while history stays on disk.
+        store.maintain_at(now + RETENTION_MS + 10_000).unwrap();
+        assert!(store.has_statement_id(&kept_id));
+        assert!(store.has_statement_id(&rm_id));
+        let st = store.status(Some(author)).unwrap();
+        assert_eq!(st.account.unwrap().used_bytes, 0);
+        assert!(st.global_bytes > 0);
+    }
+
+    // 2. Extended local retention (60d) ages quota at 30d, keeps posts readable until 60d, then
+    // deletes cleanly with zero global or quota bytes left.
+    {
+        let chain = Arc::new(MockChain::new());
+        chain.add_space(space, &[0], &[]);
+        chain.register_account(author, author, 1024 * 1024);
+        chain.allow_post(author, space, 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            dir.path(),
+            Config {
+                active_window_ms: RETENTION_MS,
+                retention_ms: RETENTION_MS * 2,
+                ..Default::default()
+            },
+            chain.clone(),
+        )
+        .unwrap();
+
+        let post = make_stmt(
+            &chain.genesis,
+            &author_pair,
+            author,
+            Scope::Public {
+                space,
+                channel_id: 0,
+            },
+            None,
+            now,
+            b"sixty day post".to_vec(),
+        );
+        let post_id = Statement::hash_encoded(&post);
+        assert_eq!(
+            store.submit_bytes_at(post, StatementSource::Local, now),
+            SubmitResult::New
+        );
+        assert!(
+            store
+                .status(Some(author))
+                .unwrap()
+                .account
+                .unwrap()
+                .used_bytes
+                > 0
+        );
+
+        // At day 30 + 10s: active quota is 0, post remains on disk even if space dissolves later.
+        store.maintain_at(now + RETENTION_MS + 10_000).unwrap();
+        assert!(store.has_statement_id(&post_id));
+        let st30 = store.status(Some(author)).unwrap();
+        assert_eq!(st30.account.unwrap().used_bytes, 0);
+        assert!(st30.global_bytes > 0);
+
+        chain.spaces.lock().remove(&space);
+        store.maintain_at(now + RETENTION_MS + 20_000).unwrap();
+        assert!(store.has_statement_id(&post_id));
+
+        // At day 60 + 10s: post expires and deletes cleanly with exact zero totals.
+        store.maintain_at(now + RETENTION_MS * 2 + 10_000).unwrap();
+        assert!(!store.has_statement_id(&post_id));
+        let st60 = store.status(Some(author)).unwrap();
+        assert_eq!(st60.account.unwrap().used_bytes, 0);
+        assert_eq!(st60.global_bytes, 0);
+    }
+}
