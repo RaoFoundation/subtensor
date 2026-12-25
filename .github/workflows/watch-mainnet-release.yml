@@ -154,7 +154,8 @@ jobs:
               "repos/$GITHUB_REPOSITORY/git/ref/tags/${release_tag}" 2>/tmp/release-tag.err); then
             if grep -q 'HTTP 404' /tmp/release-tag.err; then
               echo "No ${release_tag} tag: runtime ${chain_spec} was not deployed by the release train."
-              echo "Dispatch 'Publish Deployed Runtime' to publish it."
+              echo "'Publish Deployed Runtime' publishes it when the release app merges its source."
+              echo "Merged by a person instead? Then start that workflow by hand."
               echo "release_needed=false" >> "$GITHUB_OUTPUT"
               echo "python_needed=false" >> "$GITHUB_OUTPUT"
               exit 0
