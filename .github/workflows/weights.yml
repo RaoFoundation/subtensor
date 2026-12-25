@@ -5,7 +5,8 @@ name: Weights
 # The summary lists the calls whose weight changed noticeably, those that are new and
 # those that no longer run. Then only these are measured again, one at a time, which
 # gives the numbers for weights.rs. Both jobs put their result into the artifact
-# `weights`; the second one replaces the first.
+# `weights`; the second one replaces the first. `weights-compared` always keeps the first,
+# so that the exact job can run again.
 #
 # This only informs. It is red when a benchmark that ran before no longer runs, and it
 # must not become a required check: it does not start for a change that cannot reach the
@@ -120,6 +121,18 @@ jobs:
           name: weights
           path: ${{ runner.temp }}/weights/weights.json
           if-no-files-found: ignore
+          # When this job runs again.
+          overwrite: true
+          retention-days: 30
+
+      # What the exact job starts from.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: weights-compared
+          path: ${{ runner.temp }}/weights/weights.json
+          if-no-files-found: ignore
+          overwrite: true
           retention-days: 30
 
   build:
@@ -151,6 +164,7 @@ jobs:
           name: weights-build
           path: ${{ runner.temp }}/head
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   exact:
@@ -172,7 +186,7 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: weights
+          name: weights-compared
           path: ${{ runner.temp }}/weights
 
       - name: Measure
