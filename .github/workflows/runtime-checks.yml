@@ -585,7 +585,10 @@ jobs:
   # sdk/python/, the only input that can move the generated pages).
   sdk-tests:
     name: SDK offline tests
-    needs: [changes, bittensor-core-wheel]
+    # Not queued behind the wheel: these tests keep 20 cores busy. Started together
+    # with the runtime builds they get a machine of their own; started seconds later
+    # they often shared one with a build, which then took 30 s longer.
+    needs: changes
     if: >-
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.runtime == 'true' || needs.changes.outputs.python_sdk == 'true') &&
       !(github.event_name == 'workflow_dispatch' && inputs.try_runtime_only)
@@ -595,19 +598,25 @@ jobs:
       matrix:
         part: [1, 2]
     timeout-minutes: 60
+    permissions:
+      contents: read
+      # Waiting for the wheel reads this run's jobs and artifacts.
+      actions: read
     env:
       # A syncing `uv run` would replace the shared wheel with a source build.
       UV_NO_SYNC: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: bittensor-core-wheel
-          path: ${{ runner.temp }}/bittensor-core-wheel
-
       - name: Install uv
         run: .github/scripts/install-tool.sh uv
+
+      - name: Fetch bittensor-core wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/fetch-run-artifact.sh bittensor-core-wheel \
+            "bittensor-core wheel / build bittensor-core wheel" "$RUNNER_TEMP/bittensor-core-wheel"
 
       # The key files these tests write are encrypted with production cost, so
       # the time depends on the number of cores: two machines share the tests.
