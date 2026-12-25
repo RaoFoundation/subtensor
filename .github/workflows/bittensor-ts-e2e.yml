@@ -63,6 +63,7 @@ jobs:
       # Appended to the Shield jobs' runtime: `-2s` selects 2 s blocks, empty the
       # production runtime. Anything unexpected selects production.
       shield_suffix: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'shield-12s') && steps.filter.outputs.shield_12s == 'false' && '-2s' || '' }}
+      shield_12s_reason: ${{ steps.filter.outputs.shield_12s_reason }}
       shield_count: ${{ steps.plan.outputs.shield_count }}
       shield_matrix: ${{ steps.plan.outputs.shield_matrix }}
       fast_state_count: ${{ steps.lanes.outputs.fast_state_count }}
@@ -858,6 +859,7 @@ jobs:
           BUILD_RESULT: ${{ needs.build-release.result == 'skipped' && needs.changes.outputs.plain_release == 'false' && needs.changes.outputs.base_node_release != '' && 'success' || needs.build-release.result }}
           BUILD_METADATA_RESULT: ${{ needs.build-release-metadata-hash.result }}
           SHIELD_SUFFIX: ${{ needs.changes.outputs.shield_suffix }}
+          SHIELD_12S_REASON: ${{ contains(github.event.pull_request.labels.*.name, 'shield-12s') && 'the shield-12s label' || needs.changes.outputs.shield_12s_reason || 'the choice of all suites' }}
           BUILD_2S_RESULT: ${{ needs.build-release-2s.result }}
           SHIELD_RESULT: ${{ needs.run-shield-tests.result }}
           SHIELD_METADATA_RESULT: ${{ needs.run-shield-metadata-hash-tests.result }}
@@ -879,6 +881,13 @@ jobs:
               exit 1
               ;;
           esac
+          # The block time often decides when a pull request's last test ends, so
+          # show it on the run's page.
+          if [[ -n "$SHIELD_SUFFIX" ]]; then
+            echo "::notice title=Shield tests::2 s blocks"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "::notice title=Shield tests::12 s blocks because of ${SHIELD_12S_REASON}. This takes over a minute longer than 2 s blocks."
+          fi
           if [[ "$BUILD_RESULT" != "success" || "$BUILD_METADATA_RESULT" != "success" || "$SHIELD_METADATA_RESULT" != "success" ]]; then
             echo "Shield metadata-hash prerequisites failed: build=$BUILD_RESULT wasm=$BUILD_METADATA_RESULT shards=$SHIELD_METADATA_RESULT" >&2
             exit 1
